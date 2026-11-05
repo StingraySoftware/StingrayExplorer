@@ -64,6 +64,27 @@ tests and the pre-registry project fixture must keep passing.
 Tests must check what the installed Stingray can actually do, through a
 capability probe, rather than assume it.
 
+Stingray parity
+---------------
+
+``parity_manifest.toml`` maps every public Stingray class, function and method
+to how the app reaches it: ``page:``, ``panel:``, ``option:`` or ``export:``
+followed by a route, ``not-exposed:`` followed by the reason, or
+``planned:phase-N`` while the work is still scheduled. Symbols that only older
+supported releases define go in ``[older_releases]``.
+
+``python-backend/tests/test_parity_manifest.py`` walks the installed Stingray
+and fails on an unmapped symbol, an unknown status, a route the renderer does
+not define, or an exposed symbol the backend never uses. On the manifest's
+target release it also fails on entries Stingray no longer defines. When you
+expose a symbol, change its entry in the same commit. To see a summary, or the
+lines to add after a Stingray upgrade:
+
+.. code-block:: bash
+
+   pixi run -e dev python scripts/parity_manifest.py
+   pixi run -e dev python scripts/parity_manifest.py --suggest
+
 Checks
 ------
 

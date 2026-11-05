@@ -1,0 +1,118 @@
+"""Every public Stingray symbol is mapped to how the app reaches it."""
+
+import importlib.util
+from pathlib import Path
+import sys
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+_spec = importlib.util.spec_from_file_location(
+    "parity_manifest", ROOT / "scripts/parity_manifest.py"
+)
+parity = importlib.util.module_from_spec(_spec)
+sys.modules["parity_manifest"] = parity
+_spec.loader.exec_module(parity)
+
+ROUTES = {"quicklook/power-spectrum", "utilities/misc"}
+BACKEND = "from stingray import Powerspectrum\nps.rebin(f=0.1)\n"
+SETTINGS = {"target_stingray": "2.3.2"}
+
+
+def _check(installed, symbols, older=None, version="2.3.2", backend=BACKEND):
+    manifest = (SETTINGS, symbols, older or {})
+    return parity.check(installed, manifest, ROUTES, backend, version)
+
+
+def test_installed_stingray_matches_the_manifest():
+    version, installed, mapped, problems = parity.run_check()
+    assert problems == [], "\n".join(problems)
+    assert len(installed) > 400
+
+
+def test_walker_keys_methods_by_their_defining_class():
+    installed = parity.public_symbols()
+    assert installed["stingray.powerspectrum.Powerspectrum"] == "class"
+    assert installed["stingray.crossspectrum.Crossspectrum.to_norm"] == "method"
+    # Inherited unchanged, so it is listed only under Crossspectrum.
+    assert "stingray.powerspectrum.Powerspectrum.to_norm" not in installed
+    assert installed["stingray.fourier.poisson_level"] == "function"
+    assert not any(".tests." in symbol for symbol in installed)
+
+
+def test_renderer_routes_come_from_the_router():
+    routes = parity.renderer_routes(parity.ROUTER.read_text(encoding="utf-8"))
+    assert "quicklook/power-spectrum" in routes
+    assert "utilities/statistical-functions" in routes
+    assert "*" not in routes and "" not in routes
+
+
+def test_a_complete_manifest_has_no_problems():
+    installed = {"stingray.powerspectrum.Powerspectrum": "class"}
+    symbols = {"stingray.powerspectrum.Powerspectrum": "page:quicklook/power-spectrum"}
+    assert _check(installed, symbols) == []
+
+
+def test_an_unmapped_symbol_fails():
+    installed = {"stingray.fourier.poisson_level": "function"}
+    assert _check(installed, {}) == ["unmapped: stingray.fourier.poisson_level (function)"]
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["page:", "planned:phase-1", "planned:later", "exposed:quicklook/power-spectrum", "page"],
+)
+def test_an_unknown_status_fails(status):
+    symbols = {"stingray.powerspectrum.Powerspectrum": status}
+    problems = _check({"stingray.powerspectrum.Powerspectrum": "class"}, symbols)
+    assert problems == [f"invalid status for stingray.powerspectrum.Powerspectrum: {status!r}"]
+
+
+def test_a_route_the_renderer_does_not_define_fails():
+    symbols = {"stingray.powerspectrum.Powerspectrum": "page:quicklook/old-page"}
+    problems = _check({"stingray.powerspectrum.Powerspectrum": "class"}, symbols)
+    assert problems == [
+        "unknown route for stingray.powerspectrum.Powerspectrum: 'quicklook/old-page'"
+    ]
+
+
+def test_an_exposed_symbol_the_backend_never_uses_fails():
+    symbols = {"stingray.fourier.poisson_level": "option:quicklook/power-spectrum"}
+    problems = _check({"stingray.fourier.poisson_level": "function"}, symbols)
+    assert problems == [
+        "stingray.fourier.poisson_level is mapped to 'option:quicklook/power-spectrum' "
+        "but the backend never uses poisson_level"
+    ]
+
+
+def test_planned_and_not_exposed_symbols_need_no_route_or_backend_use():
+    symbols = {
+        "stingray.fourier.poisson_level": "planned:phase-3",
+        "stingray.utils.njit": "not-exposed:Numba stand-in",
+    }
+    installed = {name: "function" for name in symbols}
+    assert _check(installed, symbols) == []
+
+
+def test_entries_missing_from_the_target_release_are_stale():
+    symbols = {"stingray.fourier.removed": "planned:phase-3"}
+    assert _check({}, symbols) == [
+        "stale: stingray.fourier.removed is not defined by Stingray 2.3.2; "
+        "remove it or move it to [older_releases]"
+    ]
+    # Older supported releases may lack newer symbols.
+    assert _check({}, symbols, version="2.2") == []
+
+
+def test_older_release_symbols_count_as_mapped_without_being_stale():
+    older = {"stingray.utils.njit": "not-exposed:Numba stand-in"}
+    assert _check({"stingray.utils.njit": "function"}, {}, older, version="2.3.0") == []
+    assert _check({}, {}, older) == []
+
+
+def test_a_symbol_in_both_tables_fails():
+    entry = {"stingray.utils.njit": "not-exposed:Numba stand-in"}
+    problems = _check({"stingray.utils.njit": "function"}, entry, entry)
+    assert problems == [
+        "duplicate: stingray.utils.njit is in both [symbols] and [older_releases]"
+    ]
