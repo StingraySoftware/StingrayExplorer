@@ -154,7 +154,7 @@ describe('StatisticalFunctionsPage', () => {
     apiMocks.detectPdm.mockResolvedValue(success(detectionResult('phase_dispersion')));
   });
 
-  it('renders five linked workbench tabs and is marked ready', () => {
+  it('renders six linked workbench tabs and is marked ready', () => {
     renderWithProviders(<StatisticalFunctionsPage />);
 
     const tabs = screen.getAllByRole('tab');
@@ -164,6 +164,7 @@ describe('StatisticalFunctionsPage', () => {
       'Z-squared',
       'Epoch folding',
       'Phase dispersion',
+      'Confidence & limits',
     ]);
     expect(tabs[0]).toHaveAttribute('aria-controls', 'statistics-panel-0');
     expect(screen.getByRole('tabpanel')).toHaveAttribute('aria-labelledby', 'statistics-tab-0');

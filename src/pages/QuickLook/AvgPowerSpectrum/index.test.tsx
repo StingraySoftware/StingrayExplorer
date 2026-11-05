@@ -8,15 +8,16 @@ import type { BackendState } from '@/hooks/useBackendStatus';
 
 const {
   createAveragedPowerSpectrum, listSpectra, chartProps, bandRms, subtractWhiteNoise,
+  modulationUpperLimit,
 } = vi.hoisted(() => ({
   createAveragedPowerSpectrum: vi.fn(), listSpectra: vi.fn(), chartProps: vi.fn(),
-  bandRms: vi.fn(), subtractWhiteNoise: vi.fn(),
+  bandRms: vi.fn(), subtractWhiteNoise: vi.fn(), modulationUpperLimit: vi.fn(),
 }));
 vi.mock('@/api/dataApi', () => ({ dataApi: { listEventLists: async () => ({
   success: true, data: [{ name: 'obs1', n_events: 1000 }],
 }) } }));
 vi.mock('@/api/spectrumApi', () => ({ spectrumApi: {
-  createAveragedPowerSpectrum, listSpectra, bandRms, subtractWhiteNoise,
+  createAveragedPowerSpectrum, listSpectra, bandRms, subtractWhiteNoise, modulationUpperLimit,
 } }));
 vi.mock('@/api/lightcurveApi', () => ({ lightcurveApi: { listLightcurves: async () => ({
   success: true, data: [],
@@ -62,7 +63,7 @@ describe('Averaged power spectrum toolkit', () => {
   beforeEach(() => {
     catalog = [];
     chartProps.mockClear(); createAveragedPowerSpectrum.mockReset(); listSpectra.mockReset();
-    bandRms.mockReset(); subtractWhiteNoise.mockReset();
+    bandRms.mockReset(); subtractWhiteNoise.mockReset(); modulationUpperLimit.mockReset();
     createAveragedPowerSpectrum.mockImplementation(async () => {
       catalog = [{ name: original.name, result_id: firstId, type: 'AveragedPowerspectrum', n_freq: 3 }];
       return { success: true, data: original, message: 'computed', error: null };
@@ -86,6 +87,24 @@ describe('Averaged power spectrum toolkit', () => {
       name: 'saved_aps', expected_result_id: firstId, min_freq: 1, max_freq: 3,
     }));
     expect(await screen.findByText('rms 1–3 Hz: 10.0 ± 1.0 %')).toBeInTheDocument();
+  });
+
+  it('computes a modulation upper limit from the stored averaged spectrum', async () => {
+    modulationUpperLimit.mockResolvedValue({ success: true, message: '', error: null, data: {
+      name: 'saved_aps', result_id: firstId, norm: 'frac', band: [null, null], confidence: 0.95,
+      peak_frequency: 2, peak_power: 0.01, peak_leahy_power: 3.1, m: 8, n_photons_per_segment: 125,
+      nyq_ratio: 0.67, signal_power_upper_limit: 1.2, amplitude_upper_limit: 0.21,
+      pulsed_fraction_upper_limit: 0.347, stingray_version: '2.3.2',
+    } });
+    renderPage();
+    await computeStored();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Compute upper limit' })).toBeEnabled());
+    await userEvent.click(screen.getByRole('button', { name: 'Compute upper limit' }));
+    expect(modulationUpperLimit).toHaveBeenCalledWith({
+      name: 'saved_aps', expected_result_id: firstId, confidence: 0.95,
+    });
+    expect(await screen.findByText(/Amplitude < 0\.210, pulsed fraction < 34\.7 %/)).toBeInTheDocument();
+    expect(screen.getByText(/frac powers were converted to Leahy/)).toBeInTheDocument();
   });
 
   it('keeps the segment count on a noise-subtracted derivative', async () => {

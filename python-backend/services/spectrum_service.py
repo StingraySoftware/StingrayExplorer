@@ -16,6 +16,7 @@ from stingray import (
     DynamicalPowerspectrum,
     Powerspectrum,
 )
+from stingray import stats as stingray_stats
 from stingray.fourier import (
     integrate_power_in_frequency_range,
     poisson_level,
@@ -26,7 +27,10 @@ from models.event_selection import EventSelection
 
 from .base_service import BaseService
 from .event_selection import EventSelectionError, band_overlap_warning
-from .scientific_compatibility import compatible_event_lightcurve
+from .scientific_compatibility import (
+    compatible_event_lightcurve,
+    compatible_modulation_upper_limit,
+)
 from .analysis_helpers import (
     analysis_event_copy,
     collect_warnings,
@@ -1080,6 +1084,195 @@ class SpectrumService(BaseService):
         except Exception as e:
             return self.handle_error(
                 e, "Computing band rms", name=name, min_freq=min_freq, max_freq=max_freq
+            )
+
+    def _noise_statistics_spectrum(self, name, expected_result_id):
+        """A stored power spectrum whose powers follow the Leahy noise statistics.
+
+        Returns the spectrum, its identity and a Leahy copy (to_norm when the
+        spectrum is stored in another normalisation).
+        """
+        spectrum, identity = self._power_spectrum_for_toolkit(name, expected_result_id)
+        if getattr(spectrum, "err_dist", "poisson") != "poisson":
+            raise ValueError(
+                "Significances and upper limits assume Poisson counts, but this "
+                f"spectrum comes from data with {spectrum.err_dist} errors"
+            )
+        if _white_noise_subtracted(identity):
+            raise ValueError(
+                f"White noise was subtracted from '{name}', so its powers no longer "
+                "follow the noise distribution these statistics assume; use the "
+                "spectrum it was derived from"
+            )
+        leahy = spectrum if spectrum.norm == "leahy" else spectrum.to_norm("leahy")
+        return spectrum, identity, leahy
+
+    def significant_powers(
+        self,
+        name: str,
+        threshold: float = 0.01,
+        trial_correction: bool = True,
+        expected_result_id: Optional[str] = None,
+        max_rows: int = 50,
+    ) -> Dict[str, Any]:
+        """Powers whose white-noise false-alarm probability is below a threshold.
+
+        Uses Powerspectrum.classical_significances. With trial correction the
+        p-values are post-trial over every frequency bin. Rows are sorted from
+        the most significant; ``max_rows`` caps the list but not the count.
+        """
+        try:
+            threshold = float(threshold)
+            if not 0 < threshold <= 1:
+                raise ValueError("The threshold must be greater than 0 and at most 1")
+            if int(max_rows) < 1:
+                raise ValueError("max_rows must be at least 1")
+            spectrum, identity, leahy = self._noise_statistics_spectrum(
+                name, expected_result_id
+            )
+            n_bins = int(np.size(leahy.power))
+            n_trials = n_bins if trial_correction else 1
+            leahy_power = np.asarray(leahy.power, dtype=float)
+            averages = np.broadcast_to(np.asarray(leahy.m), leahy_power.shape)
+            warnings = []
+            with collect_warnings(warnings):
+                p_values, indices = leahy.classical_significances(
+                    threshold=threshold, trial_correction=bool(trial_correction)
+                )
+                indices = np.asarray(indices, dtype=int)
+                log_p = np.empty(indices.size)
+                for m in np.unique(averages[indices]):
+                    group = averages[indices] == m
+                    log_p[group] = stingray_stats.pds_logprobability(
+                        leahy_power[indices[group]],
+                        ntrial=n_trials,
+                        n_summed_spectra=m,
+                    )
+                order = np.lexsort((-leahy_power[indices], log_p))[: int(max_rows)]
+                rows = []
+                for position in order:
+                    index = int(indices[position])
+                    rows.append(
+                        {
+                            "index": index,
+                            "frequency": float(leahy.freq[index]),
+                            "power": _finite_scalar(spectrum.power[index]),
+                            "leahy_power": _finite_scalar(leahy_power[index]),
+                            "m": _finite_scalar(averages[index]),
+                            "p_value": _finite_scalar(p_values[position]),
+                            "log_p_value": _finite_scalar(log_p[position]),
+                            "sigma": _finite_scalar(
+                                stingray_stats.equivalent_gaussian_Nsigma_from_logp(
+                                    log_p[position]
+                                )
+                            ),
+                        }
+                    )
+                detection_level = None
+                if np.size(leahy.m) == 1:
+                    detection_level = _finite_scalar(
+                        stingray_stats.pds_detection_level(
+                            epsilon=threshold,
+                            ntrial=n_trials,
+                            n_summed_spectra=int(leahy.m),
+                        )
+                    )
+            # Every normalisation is a fixed multiple of Leahy; the ideal noise
+            # levels (Leahy 2) give the factor.
+            scale = self._poisson_noise(spectrum)[0] / 2
+            data = {
+                "name": name,
+                "result_id": identity["result_id"],
+                "norm": spectrum.norm,
+                "converted_to_leahy": spectrum.norm != "leahy",
+                "threshold": threshold,
+                "trial_correction": bool(trial_correction),
+                "n_trials": n_trials,
+                "p_value_scope": "post-trial" if trial_correction else "single-trial",
+                "n_bins": n_bins,
+                "m": _finite_scalar(leahy.m) if np.size(leahy.m) == 1 else None,
+                "n_significant": int(indices.size),
+                "rows": rows,
+                "detection_level": detection_level,
+                "detection_level_in_norm": (
+                    None if detection_level is None else detection_level * scale
+                ),
+                "assumption": (
+                    "Powers follow the white-noise chi-squared distribution with 2M "
+                    "degrees of freedom: Poisson counts, no other variability, and no "
+                    "dead time or pile-up."
+                ),
+                "stingray_version": stingray.__version__,
+            }
+            return self.create_result(
+                success=True,
+                data=data,
+                message=f"{indices.size} power(s) below p = {threshold:g}",
+                warnings=warnings,
+            )
+        except Exception as e:
+            return self.handle_error(
+                e, "Finding significant powers", name=name, threshold=threshold
+            )
+
+    def modulation_upper_limit(
+        self,
+        name: str,
+        min_freq: Optional[float] = None,
+        max_freq: Optional[float] = None,
+        confidence: float = 0.95,
+        expected_result_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Upper limit on a sinusoidal modulation from the highest power in a band."""
+        try:
+            confidence = float(confidence)
+            if not 0 < confidence < 1:
+                raise ValueError("The confidence must be between 0 and 1")
+            if min_freq is not None and min_freq < 0:
+                raise ValueError("The lower frequency must not be negative")
+            if min_freq is not None and max_freq is not None and not min_freq < max_freq:
+                raise ValueError("The lower frequency must be below the upper frequency")
+            spectrum, identity, leahy = self._noise_statistics_spectrum(
+                name, expected_result_id
+            )
+            warnings = []
+            with collect_warnings(warnings):
+                limit = compatible_modulation_upper_limit(
+                    leahy, min_freq, max_freq, c=confidence
+                )
+                amplitude = limit["amplitude_upper_limit"]
+                pulsed_fraction = (
+                    None if amplitude is None else float(stingray_stats.pf_from_a(amplitude))
+                )
+            if limit["warning"]:
+                warnings.append(limit["warning"])
+            index = limit["index"]
+            data = {
+                "name": name,
+                "result_id": identity["result_id"],
+                "norm": spectrum.norm,
+                "band": [min_freq, max_freq],
+                "confidence": confidence,
+                "peak_frequency": limit["frequency"],
+                "peak_power": _finite_scalar(spectrum.power[index]),
+                "peak_leahy_power": limit["leahy_power"],
+                "m": limit["m"],
+                "n_photons_per_segment": float(leahy.nphots),
+                "nyq_ratio": limit["nyq_ratio"],
+                "signal_power_upper_limit": limit["signal_power_upper_limit"],
+                "amplitude_upper_limit": amplitude,
+                "pulsed_fraction_upper_limit": pulsed_fraction,
+                "stingray_version": stingray.__version__,
+            }
+            return self.create_result(
+                success=True,
+                data=data,
+                message=f"Modulation upper limit at {confidence:.0%} confidence",
+                warnings=warnings,
+            )
+        except Exception as e:
+            return self.handle_error(
+                e, "Computing the modulation upper limit", name=name, confidence=confidence
             )
 
     def list_spectra(self) -> Dict[str, Any]:

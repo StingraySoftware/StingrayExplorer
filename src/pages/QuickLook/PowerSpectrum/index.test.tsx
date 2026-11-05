@@ -8,16 +8,18 @@ import type { BackendState } from '@/hooks/useBackendStatus';
 
 const {
   createPowerSpectrum, rebinSpectrum, listSpectra, chartProps,
-  renormalizeSpectrum, subtractWhiteNoise, whiteNoiseLevel,
+  renormalizeSpectrum, subtractWhiteNoise, whiteNoiseLevel, significantPowers,
 } = vi.hoisted(() => ({
   createPowerSpectrum: vi.fn(), rebinSpectrum: vi.fn(), listSpectra: vi.fn(), chartProps: vi.fn(),
   renormalizeSpectrum: vi.fn(), subtractWhiteNoise: vi.fn(), whiteNoiseLevel: vi.fn(),
+  significantPowers: vi.fn(),
 }));
 vi.mock('@/api/dataApi', () => ({ dataApi: { listEventLists: async () => ({
   success: true, data: [{ name: 'obs1', n_events: 1000 }, { name: 'obs2', n_events: 2000 }],
 }) } }));
 vi.mock('@/api/spectrumApi', () => ({ spectrumApi: {
   createPowerSpectrum, rebinSpectrum, listSpectra, renormalizeSpectrum, subtractWhiteNoise, whiteNoiseLevel,
+  significantPowers,
 } }));
 vi.mock('@/api/lightcurveApi', () => ({ lightcurveApi: { listLightcurves: async () => ({
   success: true, data: [{ name: 'nicer lc', n_bins: 100, dt: 1, time_range: [0, 100] }],
@@ -67,6 +69,7 @@ describe('PowerSpectrum result identity', () => {
     catalog = [];
     chartProps.mockClear(); createPowerSpectrum.mockReset(); rebinSpectrum.mockReset(); listSpectra.mockReset();
     renormalizeSpectrum.mockReset(); subtractWhiteNoise.mockReset(); whiteNoiseLevel.mockReset();
+    significantPowers.mockReset();
     createPowerSpectrum.mockImplementation(async () => {
       catalog = [{ name: original.name, result_id: firstId, type: 'Powerspectrum', n_freq: 2 }];
       return { success: true, data: original, message: 'computed', error: null };
@@ -165,6 +168,31 @@ describe('PowerSpectrum result identity', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Show white-noise level' }));
     await waitFor(() => expect(chartProps.mock.lastCall?.[0]).toMatchObject({
       data: [{ name: 'Power' }, { name: 'White-noise level', x: [1, 2], y: [2, 2] }],
+    }));
+  });
+
+  it('marks significant powers and the detection level on the plot', async () => {
+    significantPowers.mockResolvedValue({ success: true, message: '', error: null, data: {
+      name: 'saved_psd', result_id: firstId, norm: 'leahy', converted_to_leahy: false,
+      threshold: 0.01, trial_correction: true, n_trials: 2, p_value_scope: 'post-trial',
+      n_bins: 2, m: 1, n_significant: 1,
+      rows: [{ index: 1, frequency: 2, power: 7, leahy_power: 7, m: 1, p_value: 0.004,
+        log_p_value: -5.5, sigma: 2.65 }],
+      detection_level: 6.2, detection_level_in_norm: 6.2, assumption: 'White noise.',
+      stingray_version: '2.3.2',
+    } });
+    renderPage();
+    await computeStored();
+    await userEvent.click(screen.getByRole('button', { name: 'Find significant powers' }));
+    expect(significantPowers).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'saved_psd', expected_result_id: firstId,
+    }));
+    await waitFor(() => expect(chartProps.mock.lastCall?.[0]).toMatchObject({
+      data: [
+        { name: 'Power' },
+        { name: 'Significant powers', x: [2], y: [7], mode: 'markers' },
+        { name: 'Detection level (p = 0.01)', x: [1, 2], y: [6.2, 6.2] },
+      ],
     }));
   });
 

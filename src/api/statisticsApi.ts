@@ -139,6 +139,66 @@ export interface PdmDetectionRequest {
   n_trials?: number;
 }
 
+export interface ConfidenceLimitsRequest {
+  power: number;
+  n: number;
+  confidence: number;
+  averaged: boolean;
+}
+
+export interface ConfidenceLimitsResult extends StatisticsResultBase {
+  calculation: 'power_confidence_limits';
+  signal_power: number;
+  n: number;
+  confidence: number;
+  averaged: boolean;
+  lower: number | null;
+  upper: number | null;
+  interval: 'central';
+}
+
+export interface UpperLimitsRequest {
+  power: number;
+  n: number;
+  confidence: number;
+  averaged: boolean;
+  counts?: number;
+  fft_corr: boolean;
+  nyq_ratio: number;
+}
+
+export interface UpperLimitsResult extends StatisticsResultBase {
+  calculation: 'power_upper_limits';
+  measured_power: number;
+  n: number;
+  confidence: number;
+  averaged: boolean;
+  counts: number | null;
+  fft_corr: boolean;
+  nyq_ratio: number;
+  /** Null when this Stingray release's solver did not converge. */
+  power_upper_limit: number | null;
+  amplitude_upper_limit: number | null;
+  pulsed_fraction_upper_limit: number | null;
+}
+
+export type ModulationQuantity = 'amplitude' | 'pulsed_fraction' | 'signal_power';
+
+export interface ModulationConversionRequest {
+  quantity: ModulationQuantity;
+  value: number;
+  counts?: number;
+}
+
+export interface ModulationConversionResult extends StatisticsResultBase {
+  calculation: 'modulation_conversion';
+  quantity: ModulationQuantity;
+  counts: number | null;
+  amplitude: number | null;
+  pulsed_fraction: number | null;
+  signal_power: number | null;
+}
+
 const PREFIX = '/api/utilities/statistics';
 
 export const statisticsApi = {
@@ -218,6 +278,20 @@ export const statisticsApi = {
       n_phase_bins: params.n_phase_bins,
       n_trials: params.n_trials ?? 1,
     });
+  },
+
+  confidenceLimits(params: ConfidenceLimitsRequest): Promise<ApiResponse<ConfidenceLimitsResult>> {
+    return apiClient.post(`${PREFIX}/limits/confidence`, params);
+  },
+
+  upperLimits(params: UpperLimitsRequest): Promise<ApiResponse<UpperLimitsResult>> {
+    return apiClient.post(`${PREFIX}/limits/upper`, params);
+  },
+
+  convertModulation(
+    params: ModulationConversionRequest
+  ): Promise<ApiResponse<ModulationConversionResult>> {
+    return apiClient.post(`${PREFIX}/limits/convert`, params);
   },
 };
 

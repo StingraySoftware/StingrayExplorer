@@ -24,7 +24,18 @@ They:
   ``filter_detector_id`` only exists from 2.2.9 and ``filter_at_time_intervals``
   only from 2.2.4;
 * fall back to 64-bit times where a release cannot handle extended precision
-  (see :doc:`science`).
+  (see :doc:`science`);
+* give power confidence limits as central intervals with summed or averaged
+  powers, as 2.3 does; earlier releases returned one-sided quantiles;
+* pass measured powers to the upper-limit functions in the convention each
+  release expects (2.2.9 read them as averages, other releases before 2.2.10 as
+  sums), and divide by the per-segment photon count in the modulation upper
+  limit, which releases before 2.2.10 overstated by √m for averaged spectra.
+
+Every upper limit on a signal power is checked against its definition. The
+solver in 2.2.10 searches too narrow a range and misses the limit for many
+powers summed or averaged over more than one spectrum or bin; such a limit is
+reported as unavailable, with a note to use 2.3.0 or newer, rather than shown.
 
 They also keep repeated FITS commentary cards when serialising, and drop FITS
 reader options that an older release does not accept.

@@ -24,6 +24,9 @@ PositiveCount = Annotated[int, Field(strict=True, ge=1, le=MAX_COUNT_PARAMETER)]
 FoldPhaseBins = Annotated[int, Field(strict=True, ge=3, le=MAX_COUNT_PARAMETER)]
 PdmPhaseBins = Annotated[int, Field(strict=True, ge=2, le=MAX_COUNT_PARAMETER)]
 PdmSamples = Annotated[int, Field(strict=True, ge=3, le=MAX_COUNT_PARAMETER)]
+Confidence = Annotated[float, Field(gt=0.0, lt=1.0)]
+NonnegativePower = Annotated[float, Field(ge=0.0)]
+PositiveCounts = Annotated[float, Field(gt=0.0)]
 
 
 class StrictRequest(BaseModel):
@@ -129,6 +132,29 @@ class PdmEvaluateRequest(PdmBaseRequest):
 
 class PdmDetectionRequest(PdmBaseRequest):
     false_alarm_probability: Probability
+
+
+class ConfidenceLimitsRequest(StrictRequest):
+    power: NonnegativePower
+    n: PositiveCount = 1
+    confidence: Confidence = 0.95
+    averaged: bool = False
+
+
+class UpperLimitsRequest(StrictRequest):
+    power: NonnegativePower
+    n: PositiveCount = 1
+    confidence: Confidence = 0.95
+    averaged: bool = False
+    counts: PositiveCounts | None = None
+    fft_corr: bool = False
+    nyq_ratio: Annotated[float, Field(ge=0.0, le=1.0)] = 0.0
+
+
+class ModulationConversionRequest(StrictRequest):
+    quantity: Literal["amplitude", "pulsed_fraction", "signal_power"]
+    value: NonnegativePower
+    counts: PositiveCounts | None = None
 
 
 def get_statistics_service(request: Request) -> StatisticsService:
@@ -282,4 +308,51 @@ async def detect_pdm(
         n_samples=request.n_samples,
         n_phase_bins=request.n_phase_bins,
         n_trials=request.n_trials,
+    )
+
+
+@router.post("/limits/confidence", response_model=ServiceResponse)
+async def power_confidence_limits(
+    request: ConfidenceLimitsRequest,
+    service: StatisticsService = Depends(get_statistics_service),
+) -> dict[str, Any]:
+    """Central confidence limits on a measured power for a known signal power."""
+    return await asyncio.to_thread(
+        service.power_confidence_limits,
+        power=request.power,
+        n=request.n,
+        confidence=request.confidence,
+        averaged=request.averaged,
+    )
+
+
+@router.post("/limits/upper", response_model=ServiceResponse)
+async def power_upper_limits(
+    request: UpperLimitsRequest,
+    service: StatisticsService = Depends(get_statistics_service),
+) -> dict[str, Any]:
+    """Upper limits on signal power, amplitude and pulsed fraction."""
+    return await asyncio.to_thread(
+        service.power_upper_limits,
+        power=request.power,
+        n=request.n,
+        confidence=request.confidence,
+        averaged=request.averaged,
+        counts=request.counts,
+        fft_corr=request.fft_corr,
+        nyq_ratio=request.nyq_ratio,
+    )
+
+
+@router.post("/limits/convert", response_model=ServiceResponse)
+async def modulation_conversion(
+    request: ModulationConversionRequest,
+    service: StatisticsService = Depends(get_statistics_service),
+) -> dict[str, Any]:
+    """Convert between modulation amplitude, pulsed fraction and signal power."""
+    return await asyncio.to_thread(
+        service.modulation_conversion,
+        quantity=request.quantity,
+        value=request.value,
+        counts=request.counts,
     )

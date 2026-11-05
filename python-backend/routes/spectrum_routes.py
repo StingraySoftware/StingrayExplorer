@@ -128,6 +128,22 @@ class BandRmsRequest(BaseModel):
     expected_result_id: Optional[str] = None
 
 
+class SignificantPowersRequest(BaseModel):
+    name: str
+    threshold: float = Field(default=0.01, gt=0, le=1, allow_inf_nan=False)
+    trial_correction: bool = True
+    max_rows: int = Field(default=50, ge=1, le=1000)
+    expected_result_id: Optional[str] = None
+
+
+class ModulationUpperLimitRequest(BaseModel):
+    name: str
+    min_freq: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
+    max_freq: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
+    confidence: float = Field(default=0.95, gt=0, lt=1, allow_inf_nan=False)
+    expected_result_id: Optional[str] = None
+
+
 # Routes
 @router.post("/power-spectrum")
 async def create_power_spectrum(
@@ -306,6 +322,38 @@ async def band_rms(
         max_freq=request.max_freq,
         noise=request.noise,
         noise_level=request.noise_level,
+        expected_result_id=request.expected_result_id,
+    )
+
+
+@router.post("/significant-powers")
+async def significant_powers(
+    request: SignificantPowersRequest,
+    service: SpectrumService = Depends(get_spectrum_service),
+):
+    """Powers below a white-noise false-alarm threshold (classical_significances)."""
+    return await asyncio.to_thread(
+        service.significant_powers,
+        name=request.name,
+        threshold=request.threshold,
+        trial_correction=request.trial_correction,
+        expected_result_id=request.expected_result_id,
+        max_rows=request.max_rows,
+    )
+
+
+@router.post("/modulation-upper-limit")
+async def modulation_upper_limit(
+    request: ModulationUpperLimitRequest,
+    service: SpectrumService = Depends(get_spectrum_service),
+):
+    """Upper limit on a sinusoidal modulation in a frequency band."""
+    return await asyncio.to_thread(
+        service.modulation_upper_limit,
+        name=request.name,
+        min_freq=request.min_freq,
+        max_freq=request.max_freq,
+        confidence=request.confidence,
         expected_result_id=request.expected_result_id,
     )
 

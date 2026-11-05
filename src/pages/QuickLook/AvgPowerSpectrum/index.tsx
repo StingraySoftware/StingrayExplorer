@@ -35,6 +35,9 @@ import PowerSpectrumToolkit, {
   isDerivedSpectrumOperation,
   RebinPresets,
 } from '@/components/analysis/PowerSpectrumToolkit';
+import SpectrumSignificance, {
+  type SignificanceMarkers,
+} from '@/components/analysis/SpectrumSignificance';
 import { spectrumSendTo } from '@/utils/sendTo';
 import { useEventSelection } from '@/hooks/useEventSelection';
 import AnalysisResultIdentity from '@/components/analysis/AnalysisResultIdentity';
@@ -62,6 +65,7 @@ const AvgPowerSpectrumPage: React.FC = () => {
   const [logRebin, setLogRebin] = useWorkspaceState('QuickLook/AvgPowerSpectrum/index.tsx:logRebin:9', true);
   const [rebinOutputName, setRebinOutputName] = useWorkspaceState('QuickLook/AvgPowerSpectrum/index.tsx:rebinOutputName:10', '');
   const [noiseLevel, setNoiseLevel] = React.useState<number | null>(null);
+  const [markers, setMarkers] = React.useState<SignificanceMarkers | null>(null);
   const queryClient = useQueryClient();
   const { result, running, error, run, resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable } = useAnalysisRunner<PowerSpectrumData>('Averaged Power Spectrum');
 
@@ -193,6 +197,26 @@ const AvgPowerSpectrumPage: React.FC = () => {
               mode: 'lines',
               name: 'White-noise level',
               line: { color: '#ff9800', width: 1.5, dash: 'dash' },
+            } satisfies Data]
+          : []),
+        ...(markers !== null && markers.points.length > 0
+          ? [{
+              x: markers.points.map((point) => point.frequency),
+              y: markers.points.map((point) => point.power),
+              type: 'scatter',
+              mode: 'markers',
+              name: 'Significant powers',
+              marker: { color: '#e91e63', size: 8, symbol: 'circle-open' },
+            } satisfies Data]
+          : []),
+        ...(markers?.detectionLevel != null && result.freq.length > 0
+          ? [{
+              x: [result.freq[0], result.freq[result.freq.length - 1]],
+              y: [markers.detectionLevel, markers.detectionLevel],
+              type: 'scatter',
+              mode: 'lines',
+              name: `Detection level (p = ${markers.threshold})`,
+              line: { color: '#e91e63', width: 1, dash: 'dot' },
             } satisfies Data]
           : []),
       ]
@@ -361,6 +385,16 @@ const AvgPowerSpectrumPage: React.FC = () => {
                       running={running}
                       onDerive={handleDerive}
                       onNoiseLevelChange={setNoiseLevel}
+                    />
+                    <SpectrumSignificance
+                      workspaceKey='QuickLook/AvgPowerSpectrum/index.tsx'
+                      spectrumName={lastStoredName}
+                      resultId={result?.result_id}
+                      norm={result?.norm}
+                      whiteNoiseSubtracted={result?.white_noise_subtracted === true}
+                      available={storedResultAvailable}
+                      running={running}
+                      onMarkersChange={setMarkers}
                     />
                   </Box>
                 </>

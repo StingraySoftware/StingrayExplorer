@@ -3,6 +3,7 @@ import {} from 'react';
 import { Alert, Card, Tab, Tabs } from '@mui/material';
 import PageTemplate from '@/components/common/PageTemplate';
 import { FAMILY_CONFIGS } from './familyConfigs';
+import { LimitsWorkbench } from './LimitsWorkbench';
 import { ProbabilityWorkbench } from './ProbabilityWorkbench';
 import { StatisticFamilyPanel } from './StatisticFamilyPanel';
 import { WorkbenchTabPanel } from './WorkbenchComponents';
@@ -13,6 +14,7 @@ const TAB_LABELS = [
   'Z-squared',
   'Epoch folding',
   'Phase dispersion',
+  'Confidence & limits',
 ];
 
 export default function StatisticalFunctionsPage() {
@@ -21,7 +23,7 @@ export default function StatisticalFunctionsPage() {
   return (
     <PageTemplate
       title="Statistical Functions"
-      description="Probability, significance, trial correction, and detection thresholds backed by public Stingray statistics APIs"
+      description="Probability, significance, trial correction, detection thresholds and upper limits backed by public Stingray statistics APIs"
       category="Utilities"
       status="ready"
     >
@@ -62,6 +64,9 @@ export default function StatisticalFunctionsPage() {
       </WorkbenchTabPanel>
       <WorkbenchTabPanel active={tab} index={4}>
         <StatisticFamilyPanel config={FAMILY_CONFIGS.pdm} />
+      </WorkbenchTabPanel>
+      <WorkbenchTabPanel active={tab} index={5}>
+        <LimitsWorkbench />
       </WorkbenchTabPanel>
     </PageTemplate>
   );

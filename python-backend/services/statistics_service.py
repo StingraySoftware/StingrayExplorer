@@ -14,6 +14,11 @@ from stingray import stats as stingray_stats
 
 from .analysis_helpers import collect_warnings
 from .base_service import BaseService
+from .scientific_compatibility import (
+    central_power_confidence_limits,
+    modulation_upper_limits,
+    verified_power_upper_limit,
+)
 from .utility_helpers import finite_or_none, json_safe, operation_provenance
 
 # Plain Python integers dispatch to the int32 Numba overload used by Stingray's
@@ -23,6 +28,8 @@ MAX_COUNT_PARAMETER = 2_147_483_647
 
 PROBABILITY_UNITS = "dimensionless probability"
 LOG_PROBABILITY_UNITS = "natural logarithm of a dimensionless probability"
+LEAHY_POWER_UNITS = "Leahy-normalized power"
+MODULATION_QUANTITIES = ("amplitude", "pulsed_fraction", "signal_power")
 
 
 def _number_error(
@@ -81,6 +88,13 @@ def _append_underflow_warning(
         )
         if warning not in warning_messages:
             warning_messages.append(warning)
+
+
+def _optional_finite(value: Any, warning_messages: list[str], label: str) -> float | None:
+    """A JSON-safe float, keeping an intentionally absent value as None."""
+    if value is None:
+        return None
+    return finite_or_none(value, warning_messages, label)
 
 
 class StatisticsService(BaseService):
@@ -769,6 +783,228 @@ class StatisticsService(BaseService):
             return self.handle_error(
                 exc, "Calculating phase-dispersion detection level", **parameters
             )
+
+    def _limit_parameters_error(self, power, n, confidence) -> str | None:
+        return (
+            _number_error(power, "power", minimum=0.0)
+            or _count_error(n, "n")
+            or _number_error(
+                confidence,
+                "confidence",
+                minimum=0.0,
+                maximum=1.0,
+                minimum_inclusive=False,
+                maximum_inclusive=False,
+            )
+        )
+
+    def power_confidence_limits(
+        self,
+        *,
+        power: float,
+        n: int = 1,
+        confidence: float = 0.95,
+        averaged: bool = False,
+    ) -> dict[str, Any]:
+        """The central interval a measured power falls in for a known signal power."""
+        error = self._limit_parameters_error(power, n, confidence)
+        if error:
+            return self._invalid(error)
+        parameters = {
+            "power": power,
+            "n": n,
+            "confidence": confidence,
+            "averaged": averaged,
+        }
+        try:
+            warning_messages: list[str] = []
+            with collect_warnings(warning_messages):
+                lower, upper = central_power_confidence_limits(
+                    float(power), n=int(n), c=float(confidence), averaged=bool(averaged)
+                )
+            core = {
+                "calculation": "power_confidence_limits",
+                "signal_power": float(power),
+                "n": int(n),
+                "confidence": float(confidence),
+                "averaged": bool(averaged),
+                "lower": finite_or_none(lower, warning_messages, "lower limit"),
+                "upper": finite_or_none(upper, warning_messages, "upper limit"),
+                "interval": "central",
+                "units": {"signal_power": LEAHY_POWER_UNITS, "limits": LEAHY_POWER_UNITS},
+            }
+            return self._finish(
+                core,
+                warning_messages,
+                operation="statistics.power_confidence_limits",
+                parameters=parameters,
+                public_api_calls=["stingray.stats.power_confidence_limits"],
+                message="Calculated confidence limits on the measured power",
+            )
+        except Exception as exc:
+            return self.handle_error(exc, "Calculating power confidence limits", **parameters)
+
+    def power_upper_limits(
+        self,
+        *,
+        power: float,
+        n: int = 1,
+        confidence: float = 0.95,
+        averaged: bool = False,
+        counts: float | None = None,
+        fft_corr: bool = False,
+        nyq_ratio: float = 0.0,
+    ) -> dict[str, Any]:
+        """Upper limits on the signal power, amplitude and pulsed fraction."""
+        error = self._limit_parameters_error(power, n, confidence)
+        if error is None and counts is not None:
+            error = _number_error(counts, "counts", minimum=0.0, minimum_inclusive=False)
+        if error is None:
+            error = _number_error(nyq_ratio, "nyq_ratio", minimum=0.0, maximum=1.0)
+        if error:
+            return self._invalid(error)
+        parameters = {
+            "power": power,
+            "n": n,
+            "confidence": confidence,
+            "averaged": averaged,
+            "counts": counts,
+            "fft_corr": fft_corr,
+            "nyq_ratio": nyq_ratio,
+        }
+        try:
+            warning_messages: list[str] = []
+            with collect_warnings(warning_messages):
+                signal, warning = verified_power_upper_limit(
+                    float(power), n=int(n), c=float(confidence), averaged=bool(averaged)
+                )
+                if warning:
+                    warning_messages.append(warning)
+                amplitude = pulsed_fraction = None
+                calls = ["stingray.stats.power_upper_limit"]
+                if counts is not None and signal is not None:
+                    amplitude, pulsed_fraction = modulation_upper_limits(
+                        float(power),
+                        float(counts),
+                        int(n),
+                        float(confidence),
+                        bool(averaged),
+                        bool(fft_corr),
+                        float(nyq_ratio),
+                        signal,
+                    )
+                    calls += [
+                        "stingray.stats.amplitude_upper_limit",
+                        "stingray.stats.pf_upper_limit",
+                    ]
+            core = {
+                "calculation": "power_upper_limits",
+                "measured_power": float(power),
+                "n": int(n),
+                "confidence": float(confidence),
+                "averaged": bool(averaged),
+                "counts": None if counts is None else float(counts),
+                "fft_corr": bool(fft_corr),
+                "nyq_ratio": float(nyq_ratio),
+                "power_upper_limit": _optional_finite(
+                    signal, warning_messages, "signal power upper limit"
+                ),
+                "amplitude_upper_limit": _optional_finite(
+                    amplitude, warning_messages, "amplitude upper limit"
+                ),
+                "pulsed_fraction_upper_limit": _optional_finite(
+                    pulsed_fraction, warning_messages, "pulsed fraction upper limit"
+                ),
+                "units": {
+                    "measured_power": LEAHY_POWER_UNITS,
+                    "power_upper_limit": LEAHY_POWER_UNITS,
+                    "amplitude_upper_limit": "fractional amplitude a in p(1 + a sin x)",
+                    "pulsed_fraction_upper_limit": "pulsed fraction 2a / (1 + a)",
+                },
+            }
+            return self._finish(
+                core,
+                warning_messages,
+                operation="statistics.power_upper_limits",
+                parameters=parameters,
+                public_api_calls=calls,
+                message="Calculated upper limits on the signal",
+            )
+        except Exception as exc:
+            return self.handle_error(exc, "Calculating upper limits", **parameters)
+
+    def modulation_conversion(
+        self,
+        *,
+        quantity: str,
+        value: float,
+        counts: float | None = None,
+    ) -> dict[str, Any]:
+        """Convert between amplitude, pulsed fraction and signal power."""
+        if quantity not in MODULATION_QUANTITIES:
+            return self._invalid(
+                f"quantity must be one of {', '.join(MODULATION_QUANTITIES)}"
+            )
+        if quantity == "signal_power":
+            error = _number_error(value, "signal power", minimum=0.0)
+        else:
+            error = _number_error(value, quantity.replace("_", " "), minimum=0.0, maximum=1.0)
+        if error is None and counts is not None:
+            error = _number_error(counts, "counts", minimum=0.0, minimum_inclusive=False)
+        if error is None and quantity == "signal_power" and counts is None:
+            error = "counts are needed to convert a signal power"
+        if error:
+            return self._invalid(error)
+        parameters = {"quantity": quantity, "value": value, "counts": counts}
+        try:
+            warning_messages: list[str] = []
+            value = float(value)
+            with collect_warnings(warning_messages):
+                if quantity == "amplitude":
+                    amplitude = value
+                    pulsed_fraction = stingray_stats.pf_from_a(value)
+                    calls = ["stingray.stats.pf_from_a"]
+                elif quantity == "pulsed_fraction":
+                    amplitude = stingray_stats.a_from_pf(value)
+                    pulsed_fraction = value
+                    calls = ["stingray.stats.a_from_pf"]
+                else:
+                    amplitude = stingray_stats.a_from_ssig(value, float(counts))
+                    pulsed_fraction = stingray_stats.pf_from_ssig(value, float(counts))
+                    calls = ["stingray.stats.a_from_ssig", "stingray.stats.pf_from_ssig"]
+                signal_power = value if quantity == "signal_power" else None
+                if signal_power is None and counts is not None:
+                    if quantity == "amplitude":
+                        signal_power = stingray_stats.ssig_from_a(value, float(counts))
+                        calls.append("stingray.stats.ssig_from_a")
+                    else:
+                        signal_power = stingray_stats.ssig_from_pf(value, float(counts))
+                        calls.append("stingray.stats.ssig_from_pf")
+            core = {
+                "calculation": "modulation_conversion",
+                "quantity": quantity,
+                "counts": None if counts is None else float(counts),
+                "amplitude": finite_or_none(amplitude, warning_messages, "amplitude"),
+                "pulsed_fraction": finite_or_none(
+                    pulsed_fraction, warning_messages, "pulsed fraction"
+                ),
+                "signal_power": _optional_finite(signal_power, warning_messages, "signal power"),
+                "units": {
+                    "amplitude": "fractional amplitude a in p(1 + a sin x)",
+                    "pulsed_fraction": "pulsed fraction 2a / (1 + a)",
+                    "signal_power": LEAHY_POWER_UNITS,
+                },
+            }
+            return self._finish(
+                core,
+                warning_messages,
+                operation="statistics.modulation_conversion",
+                parameters=parameters,
+                public_api_calls=calls,
+                message=f"Converted {quantity.replace('_', ' ')}",
+            )
+        except Exception as exc:
+            return self.handle_error(exc, "Converting the modulation", **parameters)
 
     def _finish_evaluation(
         self,

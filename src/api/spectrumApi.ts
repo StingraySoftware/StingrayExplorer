@@ -62,6 +62,60 @@ export interface BandRmsData {
   stingray_version: string;
 }
 
+export interface SignificantPowerRow {
+  index: number;
+  frequency: number;
+  /** Power in the spectrum's own normalisation. */
+  power: number | null;
+  leahy_power: number | null;
+  m: number | null;
+  /** Underflows to 0 for very strong powers; log_p_value keeps the significance. */
+  p_value: number | null;
+  /** Natural logarithm of the p-value. */
+  log_p_value: number | null;
+  sigma: number | null;
+}
+
+export interface SignificantPowersData {
+  name: string;
+  result_id: string;
+  norm: PowerNorm;
+  converted_to_leahy: boolean;
+  threshold: number;
+  trial_correction: boolean;
+  n_trials: number;
+  p_value_scope: 'post-trial' | 'single-trial';
+  n_bins: number;
+  m: number | null;
+  n_significant: number;
+  /** The most significant powers first, capped at max_rows. */
+  rows: SignificantPowerRow[];
+  /** Leahy power at the threshold; null when m varies between bins. */
+  detection_level: number | null;
+  detection_level_in_norm: number | null;
+  assumption: string;
+  stingray_version: string;
+}
+
+export interface ModulationUpperLimitData {
+  name: string;
+  result_id: string;
+  norm: PowerNorm;
+  band: [number | null, number | null];
+  confidence: number;
+  peak_frequency: number;
+  peak_power: number | null;
+  peak_leahy_power: number;
+  m: number;
+  n_photons_per_segment: number;
+  nyq_ratio: number;
+  /** Null when this Stingray release's solver did not converge. */
+  signal_power_upper_limit: number | null;
+  amplitude_upper_limit: number | null;
+  pulsed_fraction_upper_limit: number | null;
+  stingray_version: string;
+}
+
 export interface DynamicalPowerSpectrumData {
   name: string | null;
   freq: number[];
@@ -286,6 +340,26 @@ export const spectrumApi = {
     expected_result_id?: string;
   }): Promise<ApiResponse<BandRmsData>> {
     return apiClient.post('/api/spectrum/band-rms', params);
+  },
+
+  async significantPowers(params: {
+    name: string;
+    threshold: number;
+    trial_correction: boolean;
+    max_rows?: number;
+    expected_result_id?: string;
+  }): Promise<ApiResponse<SignificantPowersData>> {
+    return apiClient.post('/api/spectrum/significant-powers', params);
+  },
+
+  async modulationUpperLimit(params: {
+    name: string;
+    min_freq?: number;
+    max_freq?: number;
+    confidence: number;
+    expected_result_id?: string;
+  }): Promise<ApiResponse<ModulationUpperLimitData>> {
+    return apiClient.post('/api/spectrum/modulation-upper-limit', params);
   },
 
   /**

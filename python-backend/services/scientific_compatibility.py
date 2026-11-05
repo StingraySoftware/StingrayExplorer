@@ -235,3 +235,166 @@ def correct_pds_deadtime(pds, **options):
         if value is not None:
             setattr(result, attribute, value * factor)
     return result
+
+
+def _release():
+    import stingray
+    from packaging.version import Version
+
+    return Version(stingray.__version__)
+
+
+def central_power_confidence_limits(preal, n=1, c=0.95, averaged=False):
+    """The central c-level interval on a measured power (Stingray 2.3 convention).
+
+    Before 2.3.0, power_confidence_limits returned the one-sided [1 - c, c]
+    quantiles and had no averaged option. Both are argument conventions: the
+    central interval is the old call at (1 + c) / 2, and an average of n
+    powers is the summed result for n * preal divided by n.
+    """
+    from packaging.version import Version
+    from stingray import stats
+
+    if _release() >= Version("2.3.0"):
+        limits = stats.power_confidence_limits(preal, n=n, c=c, summed_flag=not averaged)
+    elif averaged:
+        limits = stats.power_confidence_limits(preal * n, n=n, c=(1 + c) / 2) / n
+    else:
+        limits = stats.power_confidence_limits(preal, n=n, c=(1 + c) / 2)
+    return float(limits[0]), float(limits[1])
+
+
+def verified_power_upper_limit(pmeas, n=1, c=0.95, averaged=False):
+    """Stingray's upper limit on a signal power, checked against its definition.
+
+    Returns ``(limit, warning)``. The limit is the signal power whose (1 - c)
+    quantile equals the measured power (Vaughan et al. 1994), in the same
+    convention (summed or averaged over n) as ``pmeas``. Releases differ in
+    how they read ``pmeas``: 2.2.9 took an average, other releases before
+    2.2.10 a sum, and 2.2.10+ take ``summed_flag``. Below the noise there is no
+    solution, and 2.3.0+ define the limit as 0; that rule is applied on every
+    release. Any other result that does not solve the equation (the bounded
+    solver in 2.2.10 misses low powers) is refused rather than shown.
+    """
+    from inspect import signature
+    from packaging.version import Version
+    from scipy import stats as scipy_stats
+    from stingray import stats
+
+    summed = float(pmeas) * n if averaged else float(pmeas)
+    if summed < scipy_stats.chi2(2 * n).ppf(1 - c):
+        return 0.0, (
+            "The measured power is below the noise-only threshold for this "
+            "confidence, so the upper limit on the signal power is 0. A power "
+            "this low is unusual even for pure noise."
+        )
+    release = _release()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        if "summed_flag" in signature(stats.power_upper_limit).parameters:
+            limit = stats.power_upper_limit(summed, n, c, summed_flag=True)
+        elif Version("2.2.9") <= release < Version("2.2.10"):
+            limit = stats.power_upper_limit(summed / n, n, c) * n
+        else:
+            limit = stats.power_upper_limit(summed, n, c)
+        limit = float(limit)
+        quantile = float(scipy_stats.ncx2(2 * n, limit).ppf(1 - c)) if limit > 0 else np.nan
+    if not np.isfinite(quantile) or abs(quantile - summed) > 1e-3 * max(summed, 1.0):
+        return None, (
+            f"Stingray {release}'s upper-limit solver did not converge for this "
+            "power, so no limit is reported. Stingray 2.3.0 or newer solves it "
+            "reliably."
+        )
+    return (limit / n if averaged else limit), None
+
+
+def amplitude_from_signal_power(signal_power, counts, fft_corr=False, nyq_ratio=0.0):
+    """The sinusoid amplitude for a signal power, as amplitude_upper_limit computes it.
+
+    a_from_ssig, with Vaughan et al.'s corrections for the average response
+    inside an FFT bin (fft_corr) and the sinc fall-off towards Nyquist.
+    """
+    from stingray import stats
+
+    amplitude = float(stats.a_from_ssig(signal_power, counts))
+    if fft_corr:
+        amplitude /= np.sqrt(0.773)
+    if nyq_ratio > 0:
+        angle = np.pi / 2 * nyq_ratio
+        amplitude /= np.sin(angle) / angle
+    return amplitude
+
+
+def modulation_upper_limits(pmeas, counts, n, c, averaged, fft_corr, nyq_ratio, signal_power):
+    """Amplitude and pulsed-fraction upper limits for a verified signal-power limit.
+
+    On 2.3.0+ these are amplitude_upper_limit and pf_upper_limit themselves;
+    older releases call their own power_upper_limit inside them, with the
+    conventions verified_power_upper_limit corrects, so the same quantities are
+    built from the verified limit.
+    """
+    from packaging.version import Version
+    from stingray import stats
+
+    if _release() >= Version("2.3.0"):
+        options = dict(
+            n=n, c=c, fft_corr=fft_corr, nyq_ratio=nyq_ratio, summed_flag=not averaged
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            amplitude = float(stats.amplitude_upper_limit(pmeas, counts, **options))
+            pulsed_fraction = float(stats.pf_upper_limit(pmeas, counts, **options))
+        return amplitude, pulsed_fraction
+    amplitude = amplitude_from_signal_power(
+        signal_power, counts, fft_corr=fft_corr, nyq_ratio=nyq_ratio
+    )
+    return amplitude, float(stats.pf_from_a(amplitude))
+
+
+def compatible_modulation_upper_limit(leahy_spectrum, fmin, fmax, c=0.95):
+    """Powerspectrum.modulation_upper_limit with the 2.3 conventions on every release.
+
+    Releases before 2.2.10 multiplied an averaged power by m but divided by
+    the per-segment photon count, inflating the limit by sqrt(m); a
+    log-rebinned spectrum has an array of m, which no release accepts. The
+    peak bin's own m is used here. On 2.3.0+ with a single m the method is
+    called directly.
+    """
+    from packaging.version import Version
+
+    freq = np.asarray(leahy_spectrum.freq, dtype=float)
+    power = np.asarray(leahy_spectrum.power, dtype=float)
+    mask = freq > 0
+    if fmin is not None:
+        mask &= freq >= fmin
+    if fmax is not None:
+        mask &= freq <= fmax
+    if not mask.any():
+        raise ValueError("There are no frequency bins in this band; widen it")
+    index = int(np.flatnonzero(mask)[np.argmax(power[mask])])
+    m = np.asarray(leahy_spectrum.m)
+    m_peak = int(m if m.size == 1 else m[index])
+    nyq_ratio = float(freq[index] / freq.max())
+    signal, warning = verified_power_upper_limit(power[index], n=m_peak, c=c, averaged=True)
+    amplitude = None
+    if signal is not None:
+        if _release() >= Version("2.3.0") and m.size == 1:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                amplitude = float(
+                    leahy_spectrum.modulation_upper_limit(fmin=fmin, fmax=fmax, c=c)
+                )
+        else:
+            amplitude = amplitude_from_signal_power(
+                signal, leahy_spectrum.nphots, fft_corr=True, nyq_ratio=nyq_ratio
+            )
+    return {
+        "index": index,
+        "frequency": float(freq[index]),
+        "leahy_power": float(power[index]),
+        "m": m_peak,
+        "nyq_ratio": nyq_ratio,
+        "signal_power_upper_limit": signal,
+        "amplitude_upper_limit": amplitude,
+        "warning": warning,
+    }

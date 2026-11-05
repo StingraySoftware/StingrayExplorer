@@ -75,7 +75,8 @@ Power-spectrum tools
 --------------------
 
 Once a power spectrum or averaged power spectrum is stored under a name, its
-page offers these tools. The first two each store a new derived spectrum.
+page offers these tools. Renormalising and subtracting white noise each store a
+new derived spectrum.
 
 - **Rebin presets** fill in a common logarithmic fraction (0.01 to 0.1) or
   linear factor (2 to 16).
@@ -93,6 +94,27 @@ page offers these tools. The first two each store a new derived spectrum.
   the integrated power (``integrate_power_in_frequency_range``), after removing
   the ideal level, a custom level, or nothing when the noise was already
   subtracted.
+
+Significance and limits
+-----------------------
+
+The same pages test a stored power spectrum for periodic signals. Both tools
+convert other normalisations to Leahy, and both refuse a spectrum whose white
+noise was subtracted or that comes from data with Gaussian errors, because they
+rely on the white-noise distribution of Poisson powers.
+
+- **Significant powers** lists the frequencies whose false-alarm probability
+  (``classical_significances``) is below a threshold, most significant first,
+  with the Gaussian equivalent in σ. With trial correction, on by default, the
+  probabilities are corrected for every frequency bin. The powers and the
+  matching detection level can be marked on the plot.
+- **Modulation upper limit** (``modulation_upper_limit``) takes the highest
+  power in a band, or in the whole spectrum, and gives the largest sinusoidal
+  amplitude and pulsed fraction it allows at the chosen confidence. For an
+  averaged spectrum it uses the photons per segment.
+
+These statistics assume nothing but white noise is present. Red noise or a
+broad QPO produces many spurious detections.
 
 *Send to* passes a result to the next step. A light curve can go to the power
 spectrum or averaged power spectrum pages, and a power spectrum to the averaged

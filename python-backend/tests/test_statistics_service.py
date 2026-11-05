@@ -552,6 +552,9 @@ def test_router_exposes_only_the_explicit_statistics_operations():
         "/fold/detection",
         "/pdm/evaluate",
         "/pdm/detection",
+        "/limits/confidence",
+        "/limits/upper",
+        "/limits/convert",
     }
 
     assert actual == {(path, frozenset({"POST"})) for path in expected_paths}

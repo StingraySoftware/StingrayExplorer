@@ -10,6 +10,15 @@ Statistical Functions
    minimisation. Probabilities too small for a floating-point number are kept
    as natural logarithms, so the significance is not lost.
 
+   *Confidence & limits* follows Vaughan et al. (1994). *Confidence limits*
+   gives the central interval a measured power falls in for a known signal
+   power. *Upper limits* gives the largest signal power consistent with a
+   measured one and, with the number of counts, the matching amplitude and
+   pulsed fraction; the FFT bin response and Nyquist corrections are optional.
+   Both accept powers summed over n (harmonics, adjacent bins, Z\ :sup:`2`\
+   :sub:`n`) or averaged over n spectra. *Convert modulation* converts between
+   amplitude, pulsed fraction and signal power.
+
 GTI Functionality
    Check, merge, cross and append GTI lists; find bad time intervals and large
    gaps; build GTI masks; split GTIs by exposure; and turn GTIs into time
