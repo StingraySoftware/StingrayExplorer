@@ -8,12 +8,18 @@ from typing import Any, Dict, Optional
 from copy import deepcopy
 
 import numpy as np
+import stingray
 from stingray import (
     AveragedCrossspectrum,
     AveragedPowerspectrum,
     Crossspectrum,
     DynamicalPowerspectrum,
     Powerspectrum,
+)
+from stingray.fourier import (
+    integrate_power_in_frequency_range,
+    poisson_level,
+    unnormalize_periodograms,
 )
 
 from models.event_selection import EventSelection
@@ -60,6 +66,30 @@ def _finite_list(arr) -> list:
     if np.isfinite(values).all():
         return values.tolist()
     return [float(v) if np.isfinite(v) else None for v in values]
+
+
+def _finite_scalar(value):
+    value = float(np.real(value))
+    return value if np.isfinite(value) else None
+
+
+POWER_NORMS = ("leahy", "frac", "abs", "none")
+
+WHITE_NOISE_ASSUMPTION = (
+    "Ideal Poisson noise with no dead time or background (Leahy 2, frac "
+    "2/rate, abs 2 x rate). Dead time lowers the real level; measure it above "
+    "the highest signal frequency and enter it as a custom level if needed."
+)
+
+
+def _white_noise_subtracted(identity) -> bool:
+    """Whether any step in a spectrum's lineage removed its white noise."""
+    provenance = identity.get("provenance") or {}
+    while provenance:
+        if provenance.get("operation") == "subtract_white_noise":
+            return True
+        provenance = provenance.get("parent_provenance") or {}
+    return False
 
 
 class SpectrumService(BaseService):
@@ -170,6 +200,7 @@ class SpectrumService(BaseService):
             data = spectrum_projection(spectrum)
         data["name"] = name
         data["norm"] = getattr(spectrum, "norm", None)
+        data["white_noise_subtracted"] = _white_noise_subtracted(identity)
         for field in ("dt", "segment_size", "requested_segment_size"):
             if field in parameters:
                 data[field] = parameters[field]
@@ -773,6 +804,282 @@ class SpectrumService(BaseService):
         except Exception as e:
             return self.handle_error(
                 e, "Rebinning spectrum", name=name, rebin_factor=rebin_factor, log=log
+            )
+
+    def _power_spectrum_for_toolkit(self, name, expected_result_id):
+        """A detached stored single or averaged power spectrum and its identity."""
+        spectrum = self.state.copy_spectrum_for_analysis(
+            name, expected_result_id=expected_result_id
+        )
+        if spectrum is None:
+            raise ValueError(f"Spectrum '{name}' not found")
+        if (
+            getattr(spectrum, "dyn_ps", None) is not None
+            or getattr(spectrum, "type", None) != "powerspectrum"
+        ):
+            raise ValueError(
+                f"'{name}' is not a single or averaged power spectrum; this tool "
+                "works on power spectra only"
+            )
+        return spectrum, spectrum_identity(spectrum)
+
+    def _poisson_noise(self, spectrum):
+        """The ideal Poisson white-noise level in the spectrum's normalisation."""
+        if getattr(spectrum, "err_dist", "poisson") != "poisson":
+            raise ValueError(
+                "The ideal white-noise level assumes Poisson counts, but this "
+                f"spectrum comes from data with {spectrum.err_dist} errors. "
+                "Enter a level measured from the spectrum instead."
+            )
+        mean_rate = float(spectrum.nphots / (spectrum.n * spectrum.dt))
+        level = float(
+            poisson_level(spectrum.norm, meanrate=mean_rate, n_ph=spectrum.nphots)
+        )
+        return level, mean_rate
+
+    def _unnormalised_level(self, spectrum, level):
+        """Express a level in unnormalised powers, the way to_norm reads them."""
+        variance = None
+        if getattr(spectrum, "err_dist", "poisson") != "poisson":
+            variance = spectrum.variance
+        return unnormalize_periodograms(
+            level,
+            spectrum.dt,
+            spectrum.n,
+            spectrum.nphots,
+            variance=variance,
+            norm=spectrum.norm,
+            power_type=getattr(spectrum, "power_type", "all"),
+        )
+
+    def renormalize_spectrum(
+        self,
+        name: str,
+        norm: str,
+        output_name: Optional[str] = None,
+        expected_result_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Store a copy of a power spectrum in another normalisation (to_norm)."""
+        try:
+            if norm not in POWER_NORMS:
+                raise ValueError(
+                    f"Unknown normalisation '{norm}'; choose one of "
+                    f"{', '.join(POWER_NORMS)}"
+                )
+            spectrum, parent_identity = self._power_spectrum_for_toolkit(
+                name, expected_result_id
+            )
+            if spectrum.norm == norm:
+                raise ValueError(f"'{name}' is already in {norm} normalisation")
+            warnings = []
+            with collect_warnings(warnings):
+                renormalised = spectrum.to_norm(norm)
+            data = self._complete(
+                renormalised,
+                output_name,
+                "renormalize_spectrum",
+                parent_identity["inputs"],
+                {"norm": norm, "from_norm": spectrum.norm, "output_name": output_name},
+                warnings,
+                parent=(parent_identity, name),
+            )
+            return self.create_result(
+                success=True,
+                data=data,
+                message=f"Spectrum renormalised from {spectrum.norm} to {norm}",
+                warnings=warnings,
+            )
+        except Exception as e:
+            return self.handle_error(e, "Renormalising spectrum", name=name, norm=norm)
+
+    def white_noise_level(
+        self, name: str, expected_result_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """The ideal Poisson white-noise level of a stored power spectrum."""
+        try:
+            spectrum, identity = self._power_spectrum_for_toolkit(
+                name, expected_result_id
+            )
+            level, mean_rate = self._poisson_noise(spectrum)
+            data = {
+                "name": name,
+                "result_id": identity["result_id"],
+                "norm": spectrum.norm,
+                "level": level,
+                "mean_rate": mean_rate,
+                "n_photons": float(spectrum.nphots),
+                "white_noise_subtracted": _white_noise_subtracted(identity),
+                "assumption": WHITE_NOISE_ASSUMPTION,
+            }
+            return self.create_result(
+                success=True,
+                data=data,
+                message=f"White-noise level {level:.6g} ({spectrum.norm})",
+            )
+        except Exception as e:
+            return self.handle_error(e, "Estimating the white-noise level", name=name)
+
+    def subtract_white_noise(
+        self,
+        name: str,
+        output_name: Optional[str] = None,
+        level: Optional[float] = None,
+        expected_result_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Store a copy of a power spectrum with a white-noise level removed.
+
+        The level is the ideal Poisson one unless the caller gives a measured
+        level in the spectrum's normalisation. The unnormalised powers lose it
+        too, so a later to_norm keeps the noise removed.
+        """
+        try:
+            spectrum, parent_identity = self._power_spectrum_for_toolkit(
+                name, expected_result_id
+            )
+            if _white_noise_subtracted(parent_identity):
+                raise ValueError(f"White noise was already subtracted from '{name}'")
+            if level is None:
+                level, _ = self._poisson_noise(spectrum)
+                level_source = "poisson"
+            else:
+                level = float(level)
+                if not np.isfinite(level) or level <= 0:
+                    raise ValueError("A white-noise level must be a positive number")
+                level_source = "custom"
+            warnings = []
+            with collect_warnings(warnings):
+                subtracted = deepcopy(spectrum)
+                subtracted.power = spectrum.power - level
+                if getattr(spectrum, "unnorm_power", None) is not None:
+                    subtracted.unnorm_power = spectrum.unnorm_power - (
+                        self._unnormalised_level(spectrum, level)
+                    )
+            data = self._complete(
+                subtracted,
+                output_name,
+                "subtract_white_noise",
+                parent_identity["inputs"],
+                {
+                    "white_noise_level": level,
+                    "level_source": level_source,
+                    "norm": spectrum.norm,
+                    "output_name": output_name,
+                },
+                warnings,
+                parent=(parent_identity, name),
+            )
+            return self.create_result(
+                success=True,
+                data=data,
+                message=f"Subtracted white-noise level {level:.6g} ({spectrum.norm})",
+                warnings=warnings,
+            )
+        except Exception as e:
+            return self.handle_error(e, "Subtracting white noise", name=name, level=level)
+
+    def band_rms(
+        self,
+        name: str,
+        min_freq: float,
+        max_freq: float,
+        noise: str = "poisson",
+        noise_level: Optional[float] = None,
+        expected_result_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Fractional rms and integrated power between two frequencies.
+
+        ``noise`` is "poisson" (subtract the ideal level), "custom" (subtract
+        ``noise_level``, in the spectrum's normalisation) or "none" (for a
+        spectrum whose white noise is already removed).
+        """
+        try:
+            spectrum, identity = self._power_spectrum_for_toolkit(
+                name, expected_result_id
+            )
+            min_freq, max_freq = float(min_freq), float(max_freq)
+            if not min_freq < max_freq:
+                raise ValueError("The lower frequency must be below the upper frequency")
+            freq = np.asarray(spectrum.freq, dtype=float)
+            widths = np.broadcast_to(np.asarray(spectrum.df, dtype=float), freq.shape)
+            low_edge = float(freq[0] - widths[0] / 2)
+            high_edge = float(freq[-1] + widths[-1] / 2)
+            if min_freq < low_edge or max_freq > high_edge:
+                raise ValueError(
+                    f"The band {min_freq:g}-{max_freq:g} Hz is outside the "
+                    f"spectrum's frequency range {low_edge:.6g}-{high_edge:.6g} Hz"
+                )
+            n_bins = int(np.count_nonzero((freq >= min_freq) & (freq <= max_freq)))
+            if n_bins == 0:
+                raise ValueError(
+                    f"There are no frequency bins between {min_freq:g} and "
+                    f"{max_freq:g} Hz; widen the band"
+                )
+            subtracted = _white_noise_subtracted(identity)
+            if noise == "poisson":
+                if subtracted:
+                    raise ValueError(
+                        f"White noise was already subtracted from '{name}'; "
+                        "choose no further noise subtraction"
+                    )
+                level, _ = self._poisson_noise(spectrum)
+                stingray_level = None
+            elif noise == "custom":
+                if noise_level is None or not np.isfinite(noise_level) or noise_level < 0:
+                    raise ValueError(
+                        "Give a non-negative noise level in the spectrum's normalisation"
+                    )
+                level = stingray_level = float(noise_level)
+            elif noise == "none":
+                level = stingray_level = 0.0
+            else:
+                raise ValueError(f"Unknown noise handling '{noise}'")
+            warnings = []
+            with collect_warnings(warnings):
+                rms, rms_err = spectrum.compute_rms(
+                    min_freq, max_freq, poisson_noise_level=stingray_level
+                )
+                integrated, integrated_err = integrate_power_in_frequency_range(
+                    spectrum.freq,
+                    spectrum.power,
+                    [min_freq, max_freq],
+                    power_err=getattr(spectrum, "power_err", None),
+                    df=spectrum.df,
+                    m=spectrum.m,
+                    poisson_power=level,
+                )
+            rms, rms_err = _finite_scalar(rms), _finite_scalar(rms_err)
+            # Stingray reports power below the noise as exactly 0 +/- 0, which
+            # no real measurement produces; it is undefined, not zero.
+            if rms is None or (rms == 0 and rms_err == 0):
+                rms = rms_err = None
+                warnings.append(
+                    "The band's power does not exceed the subtracted noise, so its "
+                    "fractional rms is undefined"
+                )
+            data = {
+                "name": name,
+                "result_id": identity["result_id"],
+                "norm": spectrum.norm,
+                "band": [min_freq, max_freq],
+                "n_bins": n_bins,
+                "rms": rms,
+                "rms_err": rms_err,
+                "integrated_power": _finite_scalar(integrated),
+                "integrated_power_err": _finite_scalar(integrated_err),
+                "noise": noise,
+                "white_noise_level": level,
+                "white_noise_subtracted": subtracted,
+                "stingray_version": stingray.__version__,
+            }
+            return self.create_result(
+                success=True,
+                data=data,
+                message=f"Fractional rms in {min_freq:g}-{max_freq:g} Hz",
+                warnings=warnings,
+            )
+        except Exception as e:
+            return self.handle_error(
+                e, "Computing band rms", name=name, min_freq=min_freq, max_freq=max_freq
             )
 
     def list_spectra(self) -> Dict[str, Any]:

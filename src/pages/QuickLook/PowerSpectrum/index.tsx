@@ -31,11 +31,16 @@ import EventListSelector from '@/components/analysis/EventListSelector';
 import LightcurveSelector from '@/components/analysis/LightcurveSelector';
 import EventSelectionField from '@/components/analysis/EventSelectionField';
 import SendToMenu from '@/components/analysis/SendToMenu';
+import PowerSpectrumToolkit, {
+  isDerivedSpectrumOperation,
+  RebinPresets,
+} from '@/components/analysis/PowerSpectrumToolkit';
 import { spectrumSendTo } from '@/utils/sendTo';
 import { useEventSelection } from '@/hooks/useEventSelection';
 import AnalysisResultIdentity from '@/components/analysis/AnalysisResultIdentity';
 import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
 import { spectrumApi, PowerSpectrumData } from '@/api/spectrumApi';
+import type { ApiResponse } from '@/api/client';
 import { parsePositiveNumber } from '@/utils/numbers';
 
 const NORM_OPTIONS = ['leahy', 'frac', 'abs', 'none'];
@@ -55,6 +60,7 @@ const PowerSpectrumPage: React.FC = () => {
   const [rebinFactor, setRebinFactor] = useWorkspaceState('QuickLook/PowerSpectrum/index.tsx:rebinFactor:7', '0.02');
   const [logRebin, setLogRebin] = useWorkspaceState('QuickLook/PowerSpectrum/index.tsx:logRebin:8', true);
   const [rebinOutputName, setRebinOutputName] = useWorkspaceState('QuickLook/PowerSpectrum/index.tsx:rebinOutputName:9', '');
+  const [noiseLevel, setNoiseLevel] = React.useState<number | null>(null);
   const queryClient = useQueryClient();
   const { result, running, error, run, resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable } = useAnalysisRunner<PowerSpectrumData>('Power Spectrum');
 
@@ -112,7 +118,9 @@ const PowerSpectrumPage: React.FC = () => {
   const creationInputs = { operation: 'power_spectrum', ...createParams };
   const currentInputs = resultInputs?.operation === 'rebin_spectrum'
     ? { ...resultInputs, rebin_factor: rebinNum, log: logRebin, creation_inputs: creationInputs }
-    : creationInputs;
+    : isDerivedSpectrumOperation(resultInputs?.operation)
+      ? { ...resultInputs, creation_inputs: creationInputs }
+      : creationInputs;
 
   const sendTo = result ? spectrumSendTo(resultInputs, 'power_spectrum', ['averaged', 'dynamical']) : null;
 
@@ -140,8 +148,8 @@ const PowerSpectrumPage: React.FC = () => {
       log: logRebin,
       output_name: rebinOutputName.trim(),
     };
-    const originalInputs = resultInputs?.operation === 'rebin_spectrum'
-      ? resultInputs.creation_inputs : resultInputs;
+    const originalInputs = isDerivedSpectrumOperation(resultInputs?.operation)
+      ? resultInputs?.creation_inputs : resultInputs;
     void run(() => spectrumApi.rebinSpectrum(params), {
       operation: 'rebin_spectrum',
       ...params,
@@ -149,6 +157,19 @@ const PowerSpectrumPage: React.FC = () => {
     });
   };
 
+  const handleDerive = React.useCallback((
+    call: () => Promise<ApiResponse<PowerSpectrumData>>,
+    inputs: Record<string, unknown>
+  ): void => {
+    const originalInputs = isDerivedSpectrumOperation(resultInputs?.operation)
+      ? resultInputs?.creation_inputs : resultInputs;
+    void run(call, { ...inputs, creation_inputs: originalInputs });
+  }, [resultInputs, run]);
+
+  // A noise-subtracted spectrum has zero and negative powers that a log axis
+  // would silently drop, so its power axis is drawn linear.
+  const hasNonPositivePower = result?.power.some((value) => value !== null && value <= 0) ?? false;
+  const logPower = logY && !hasNonPositivePower;
   const plotData: Data[] = result
     ? [
         {
@@ -156,8 +177,19 @@ const PowerSpectrumPage: React.FC = () => {
           y: result.power,
           type: 'scattergl',
           mode: 'lines',
+          name: 'Power',
           line: { color: '#00d4aa', width: 1 },
         },
+        ...(noiseLevel !== null && result.freq.length > 0
+          ? [{
+              x: [result.freq[0], result.freq[result.freq.length - 1]],
+              y: [noiseLevel, noiseLevel],
+              type: 'scatter',
+              mode: 'lines',
+              name: 'White-noise level',
+              line: { color: '#ff9800', width: 1.5, dash: 'dash' },
+            } satisfies Data]
+          : []),
       ]
     : [];
 
@@ -283,6 +315,13 @@ const PowerSpectrumPage: React.FC = () => {
                       }
                       label="Logarithmic"
                     />
+                    <RebinPresets
+                      disabled={running}
+                      onPick={(factor, log) => {
+                        setRebinFactor(factor);
+                        setLogRebin(log);
+                      }}
+                    />
                     <TextField
                       label="Store rebinned as"
                       size="small"
@@ -298,6 +337,19 @@ const PowerSpectrumPage: React.FC = () => {
                       Rebin
                     </Button>
                   </Stack>
+                  <Box sx={{ mt: 2 }}>
+                    <PowerSpectrumToolkit
+                      workspaceKey='QuickLook/PowerSpectrum/index.tsx'
+                      spectrumName={lastStoredName}
+                      resultId={result?.result_id}
+                      norm={result?.norm}
+                      whiteNoiseSubtracted={result?.white_noise_subtracted === true}
+                      available={storedResultAvailable}
+                      running={running}
+                      onDerive={handleDerive}
+                      onNoiseLevelChange={setNoiseLevel}
+                    />
+                  </Box>
                 </>
               )}
             </CardContent>
@@ -331,7 +383,14 @@ const PowerSpectrumPage: React.FC = () => {
                   label="log f"
                 />
                 <FormControlLabel
-                  control={<Switch size="small" checked={logY} onChange={(e) => setLogY(e.target.checked)} />}
+                  control={
+                    <Switch
+                      size="small"
+                      checked={logPower}
+                      disabled={hasNonPositivePower}
+                      onChange={(e) => setLogY(e.target.checked)}
+                    />
+                  }
                   label="log P"
                 />
               </Box>
@@ -357,11 +416,16 @@ const PowerSpectrumPage: React.FC = () => {
                   The stored spectrum could not be verified. Rebinning is unavailable until its list refreshes.
                 </Alert>
               ) : null}
+              {hasNonPositivePower ? (
+                <Typography variant="caption" component="p" sx={{ color: 'text.secondary', mb: 1 }}>
+                  The power axis is linear because this spectrum has zero or negative powers.
+                </Typography>
+              ) : null}
               {result ? (
                 <PlotlyChart workspaceKey='QuickLook/PowerSpectrum/index.tsx:chart:1'                   data={plotData}
                   layout={{
                     xaxis: { title: { text: 'Frequency (Hz)' }, type: logX ? 'log' : 'linear' },
-                    yaxis: { title: { text: 'Power' }, type: logY ? 'log' : 'linear' },
+                    yaxis: { title: { text: 'Power' }, type: logPower ? 'log' : 'linear' },
                   }}
                 />
               ) : (

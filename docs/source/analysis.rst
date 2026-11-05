@@ -71,6 +71,29 @@ form, or a later failed run, never relabels a plot already on screen.
 Rebinning or deriving a product makes a new result that names its parent; it
 never overwrites the original, and a stored name cannot silently be reused.
 
+Power-spectrum tools
+--------------------
+
+Once a power spectrum or averaged power spectrum is stored under a name, its
+page offers these tools. The first two each store a new derived spectrum.
+
+- **Rebin presets** fill in a common logarithmic fraction (0.01 to 0.1) or
+  linear factor (2 to 16).
+- **Renormalise** converts the spectrum to Leahy, fractional rms, absolute rms
+  or no normalisation (``to_norm``).
+- **White noise** shows the ideal Poisson level (``poisson_level``: 2 in Leahy,
+  2/rate in fractional rms, 2 × rate in absolute rms), draws it on the plot,
+  and subtracts it. You can enter a measured level instead. Dead time lowers
+  the real level, and a light curve with Gaussian errors has no ideal one.
+  Subtraction also removes the noise from the unnormalised powers, so a later
+  renormalisation keeps it removed, and a spectrum cannot have its noise
+  subtracted twice. A noise-subtracted spectrum has negative powers, so its
+  plot uses a linear power axis.
+- **Fractional rms in a band** gives ``compute_rms`` with its uncertainty, and
+  the integrated power (``integrate_power_in_frequency_range``), after removing
+  the ideal level, a custom level, or nothing when the noise was already
+  subtracted.
+
 *Send to* passes a result to the next step. A light curve can go to the power
 spectrum or averaged power spectrum pages, and a power spectrum to the averaged
 or dynamical pages.

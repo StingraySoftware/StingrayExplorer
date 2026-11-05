@@ -26,6 +26,40 @@ export interface PowerSpectrumData {
   provenance?: Record<string, unknown>;
   warnings?: string[];
   created_at?: string;
+  /** True when this spectrum, or one it was derived from, had its white noise removed. */
+  white_noise_subtracted?: boolean;
+}
+
+export type PowerNorm = 'leahy' | 'frac' | 'abs' | 'none';
+
+export interface WhiteNoiseLevelData {
+  name: string;
+  result_id: string;
+  norm: PowerNorm;
+  level: number;
+  mean_rate: number;
+  n_photons: number;
+  white_noise_subtracted: boolean;
+  assumption: string;
+}
+
+export type BandRmsNoise = 'poisson' | 'custom' | 'none';
+
+export interface BandRmsData {
+  name: string;
+  result_id: string;
+  norm: PowerNorm;
+  band: [number, number];
+  n_bins: number;
+  /** Fractional rms; null when the band holds no power above the noise. */
+  rms: number | null;
+  rms_err: number | null;
+  integrated_power: number | null;
+  integrated_power_err: number | null;
+  noise: BandRmsNoise;
+  white_noise_level: number;
+  white_noise_subtracted: boolean;
+  stingray_version: string;
 }
 
 export interface DynamicalPowerSpectrumData {
@@ -204,6 +238,54 @@ export const spectrumApi = {
       output_name: params.output_name,
       expected_result_id: params.expected_result_id,
     });
+  },
+
+  /**
+   * Store a power spectrum in another normalisation
+   */
+  async renormalizeSpectrum(params: {
+    name: string;
+    norm: PowerNorm;
+    output_name: string;
+    expected_result_id?: string;
+  }): Promise<ApiResponse<PowerSpectrumData>> {
+    return apiClient.post('/api/spectrum/renormalize', params);
+  },
+
+  /**
+   * The ideal Poisson white-noise level of a stored power spectrum
+   */
+  async whiteNoiseLevel(params: {
+    name: string;
+    expected_result_id?: string;
+  }): Promise<ApiResponse<WhiteNoiseLevelData>> {
+    return apiClient.post('/api/spectrum/white-noise-level', params);
+  },
+
+  /**
+   * Store a power spectrum with its white noise removed; omit level for ideal Poisson noise
+   */
+  async subtractWhiteNoise(params: {
+    name: string;
+    output_name: string;
+    level?: number;
+    expected_result_id?: string;
+  }): Promise<ApiResponse<PowerSpectrumData>> {
+    return apiClient.post('/api/spectrum/subtract-white-noise', params);
+  },
+
+  /**
+   * Fractional rms and integrated power between two frequencies
+   */
+  async bandRms(params: {
+    name: string;
+    min_freq: number;
+    max_freq: number;
+    noise?: BandRmsNoise;
+    noise_level?: number;
+    expected_result_id?: string;
+  }): Promise<ApiResponse<BandRmsData>> {
+    return apiClient.post('/api/spectrum/band-rms', params);
   },
 
   /**

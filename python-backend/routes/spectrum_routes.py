@@ -3,10 +3,10 @@ API routes for spectrum operations.
 """
 
 import asyncio
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, model_validator
 from models.event_selection import EventSelection
 
 from services.spectrum_service import SpectrumService
@@ -93,6 +93,38 @@ class RebinSpectrumRequest(BaseModel):
     rebin_factor: float
     log: bool = False
     output_name: Optional[str] = None
+    expected_result_id: Optional[str] = None
+
+
+PowerNorm = Literal["leahy", "frac", "abs", "none"]
+
+
+class RenormalizeSpectrumRequest(BaseModel):
+    name: str
+    norm: PowerNorm
+    output_name: str
+    expected_result_id: Optional[str] = None
+
+
+class WhiteNoiseLevelRequest(BaseModel):
+    name: str
+    expected_result_id: Optional[str] = None
+
+
+class SubtractWhiteNoiseRequest(BaseModel):
+    name: str
+    output_name: str
+    #: A measured level in the spectrum's normalisation; omit for ideal Poisson.
+    level: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
+    expected_result_id: Optional[str] = None
+
+
+class BandRmsRequest(BaseModel):
+    name: str
+    min_freq: float = Field(ge=0, allow_inf_nan=False)
+    max_freq: float = Field(gt=0, allow_inf_nan=False)
+    noise: Literal["poisson", "custom", "none"] = "poisson"
+    noise_level: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
     expected_result_id: Optional[str] = None
 
 
@@ -214,6 +246,66 @@ async def rebin_spectrum(
         rebin_factor=request.rebin_factor,
         log=request.log,
         output_name=request.output_name,
+        expected_result_id=request.expected_result_id,
+    )
+
+
+@router.post("/renormalize")
+async def renormalize_spectrum(
+    request: RenormalizeSpectrumRequest,
+    service: SpectrumService = Depends(get_spectrum_service),
+):
+    """Store a power spectrum in another normalisation."""
+    return await asyncio.to_thread(
+        service.renormalize_spectrum,
+        name=request.name,
+        norm=request.norm,
+        output_name=request.output_name,
+        expected_result_id=request.expected_result_id,
+    )
+
+
+@router.post("/white-noise-level")
+async def white_noise_level(
+    request: WhiteNoiseLevelRequest,
+    service: SpectrumService = Depends(get_spectrum_service),
+):
+    """The ideal Poisson white-noise level of a power spectrum."""
+    return await asyncio.to_thread(
+        service.white_noise_level,
+        name=request.name,
+        expected_result_id=request.expected_result_id,
+    )
+
+
+@router.post("/subtract-white-noise")
+async def subtract_white_noise(
+    request: SubtractWhiteNoiseRequest,
+    service: SpectrumService = Depends(get_spectrum_service),
+):
+    """Store a power spectrum with its white-noise level removed."""
+    return await asyncio.to_thread(
+        service.subtract_white_noise,
+        name=request.name,
+        output_name=request.output_name,
+        level=request.level,
+        expected_result_id=request.expected_result_id,
+    )
+
+
+@router.post("/band-rms")
+async def band_rms(
+    request: BandRmsRequest,
+    service: SpectrumService = Depends(get_spectrum_service),
+):
+    """Fractional rms and integrated power in a frequency band."""
+    return await asyncio.to_thread(
+        service.band_rms,
+        name=request.name,
+        min_freq=request.min_freq,
+        max_freq=request.max_freq,
+        noise=request.noise,
+        noise_level=request.noise_level,
         expected_result_id=request.expected_result_id,
     )
 

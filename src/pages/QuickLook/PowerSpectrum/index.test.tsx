@@ -6,13 +6,19 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BackendContext } from '@/context/BackendContext';
 import type { BackendState } from '@/hooks/useBackendStatus';
 
-const { createPowerSpectrum, rebinSpectrum, listSpectra, chartProps } = vi.hoisted(() => ({
+const {
+  createPowerSpectrum, rebinSpectrum, listSpectra, chartProps,
+  renormalizeSpectrum, subtractWhiteNoise, whiteNoiseLevel,
+} = vi.hoisted(() => ({
   createPowerSpectrum: vi.fn(), rebinSpectrum: vi.fn(), listSpectra: vi.fn(), chartProps: vi.fn(),
+  renormalizeSpectrum: vi.fn(), subtractWhiteNoise: vi.fn(), whiteNoiseLevel: vi.fn(),
 }));
 vi.mock('@/api/dataApi', () => ({ dataApi: { listEventLists: async () => ({
   success: true, data: [{ name: 'obs1', n_events: 1000 }, { name: 'obs2', n_events: 2000 }],
 }) } }));
-vi.mock('@/api/spectrumApi', () => ({ spectrumApi: { createPowerSpectrum, rebinSpectrum, listSpectra } }));
+vi.mock('@/api/spectrumApi', () => ({ spectrumApi: {
+  createPowerSpectrum, rebinSpectrum, listSpectra, renormalizeSpectrum, subtractWhiteNoise, whiteNoiseLevel,
+} }));
 vi.mock('@/api/lightcurveApi', () => ({ lightcurveApi: { listLightcurves: async () => ({
   success: true, data: [{ name: 'nicer lc', n_bins: 100, dt: 1, time_range: [0, 100] }],
 }) } }));
@@ -60,6 +66,7 @@ describe('PowerSpectrum result identity', () => {
   beforeEach(() => {
     catalog = [];
     chartProps.mockClear(); createPowerSpectrum.mockReset(); rebinSpectrum.mockReset(); listSpectra.mockReset();
+    renormalizeSpectrum.mockReset(); subtractWhiteNoise.mockReset(); whiteNoiseLevel.mockReset();
     createPowerSpectrum.mockImplementation(async () => {
       catalog = [{ name: original.name, result_id: firstId, type: 'Powerspectrum', n_freq: 2 }];
       return { success: true, data: original, message: 'computed', error: null };
@@ -102,6 +109,63 @@ describe('PowerSpectrum result identity', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Rebin' })).toBeEnabled());
     await userEvent.click(screen.getByRole('button', { name: 'Rebin' }));
     await waitFor(() => expect(rebinSpectrum.mock.calls[1][0]).toMatchObject({ name: 'rebinned_psd', expected_result_id: secondId }));
+  });
+
+  it('stores a renormalised derivative and rebins it by its own identity', async () => {
+    renormalizeSpectrum.mockImplementation(async (params) => {
+      const data = { ...original, name: params.output_name, result_id: secondId, norm: params.norm, power: [0.01, 0.02] };
+      catalog = [...catalog, { name: data.name, result_id: secondId, type: 'Powerspectrum', n_freq: 2 }];
+      return { success: true, data, message: 'renormalised', error: null };
+    });
+    renderPage();
+    await computeStored();
+    await userEvent.click(screen.getByRole('button', { name: 'Renormalise' }));
+    await waitFor(() => expect(renormalizeSpectrum).toHaveBeenCalledWith({
+      name: 'saved_psd', expected_result_id: firstId, norm: 'frac', output_name: 'saved_psd_frac',
+    }));
+    expect(await screen.findByText('Stored result: saved_psd_frac')).toBeInTheDocument();
+    expect(screen.getByText('norm: frac')).toBeInTheDocument();
+    expect(screen.queryByText('Inputs have changed since this result.')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Rebin' })).toBeEnabled());
+    await userEvent.click(screen.getByText('×4'));
+    expect(screen.getByLabelText('Linear rebin factor (× df)')).toHaveValue('4');
+    await userEvent.click(screen.getByRole('button', { name: 'Rebin' }));
+    await waitFor(() => expect(rebinSpectrum).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'saved_psd_frac', expected_result_id: secondId, rebin_factor: 4, log: false,
+    })));
+  });
+
+  it('draws a noise-subtracted spectrum on a linear power axis', async () => {
+    subtractWhiteNoise.mockImplementation(async (params) => {
+      const data = {
+        ...original, name: params.output_name, result_id: secondId, power: [-0.5, 1.5],
+        white_noise_subtracted: true,
+      };
+      catalog = [...catalog, { name: data.name, result_id: secondId, type: 'Powerspectrum', n_freq: 2 }];
+      return { success: true, data, message: 'subtracted', error: null };
+    });
+    renderPage();
+    await computeStored();
+    expect(chartProps.mock.lastCall?.[0]).toMatchObject({ layout: { yaxis: { type: 'log' } } });
+    await userEvent.click(screen.getByRole('button', { name: 'Subtract white noise' }));
+    expect(await screen.findByText('Stored result: saved_psd_nsub')).toBeInTheDocument();
+    expect(screen.getByText(/power axis is linear/)).toBeInTheDocument();
+    expect(screen.getByLabelText('log P')).toBeDisabled();
+    expect(chartProps.mock.lastCall?.[0]).toMatchObject({ layout: { yaxis: { type: 'linear' } } });
+    expect(screen.getByText(/already been subtracted/)).toBeInTheDocument();
+  });
+
+  it('overlays the white-noise level on the plot', async () => {
+    whiteNoiseLevel.mockResolvedValue({ success: true, message: '', error: null, data: {
+      name: 'saved_psd', result_id: firstId, norm: 'leahy', level: 2, mean_rate: 100, n_photons: 6400,
+      white_noise_subtracted: false, assumption: 'Ideal Poisson noise.',
+    } });
+    renderPage();
+    await computeStored();
+    await userEvent.click(screen.getByRole('button', { name: 'Show white-noise level' }));
+    await waitFor(() => expect(chartProps.mock.lastCall?.[0]).toMatchObject({
+      data: [{ name: 'Power' }, { name: 'White-noise level', x: [1, 2], y: [2, 2] }],
+    }));
   });
 
   it('keeps the plot read-only after a same-port backend restart', async () => {
