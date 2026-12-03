@@ -205,6 +205,10 @@ export class PythonManager {
       // Keep workers spawned by Python in one owned POSIX session so a forced
       // shutdown can terminate the whole tree, even if Python exits first.
       detached: process.platform !== 'win32',
+      // The frozen backend is a console program; on Windows it would otherwise
+      // open a console window beside the app. Workers it spawns share that
+      // hidden console. Ignored on other platforms.
+      windowsHide: true,
     });
     this.process = child;
     this.lastLaunch = child;

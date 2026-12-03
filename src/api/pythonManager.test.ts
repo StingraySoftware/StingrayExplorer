@@ -150,6 +150,8 @@ describe('PythonManager cancelled launches and owned process trees', () => {
     await first;
     expect(mocks.spawn).toHaveBeenCalledOnce();
     expect(mocks.spawn.mock.calls[0][2].detached).toBe(process.platform !== 'win32');
+    // No console window opens beside the app on Windows.
+    expect(mocks.spawn.mock.calls[0][2].windowsHide).toBe(true);
     await manager.stop();
   });
 
