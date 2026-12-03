@@ -55,17 +55,27 @@ def test_a_complete_manifest_has_no_problems():
 
 def test_an_unmapped_symbol_fails():
     installed = {"stingray.fourier.poisson_level": "function"}
-    assert _check(installed, {}) == ["unmapped: stingray.fourier.poisson_level (function)"]
+    assert _check(installed, {}) == [
+        "unmapped: stingray.fourier.poisson_level (function)"
+    ]
 
 
 @pytest.mark.parametrize(
     "status",
-    ["page:", "planned:phase-1", "planned:later", "exposed:quicklook/power-spectrum", "page"],
+    [
+        "page:",
+        "planned:phase-1",
+        "planned:later",
+        "exposed:quicklook/power-spectrum",
+        "page",
+    ],
 )
 def test_an_unknown_status_fails(status):
     symbols = {"stingray.powerspectrum.Powerspectrum": status}
     problems = _check({"stingray.powerspectrum.Powerspectrum": "class"}, symbols)
-    assert problems == [f"invalid status for stingray.powerspectrum.Powerspectrum: {status!r}"]
+    assert problems == [
+        f"invalid status for stingray.powerspectrum.Powerspectrum: {status!r}"
+    ]
 
 
 def test_a_route_the_renderer_does_not_define_fails():
@@ -116,3 +126,97 @@ def test_a_symbol_in_both_tables_fails():
     assert problems == [
         "duplicate: stingray.utils.njit is in both [symbols] and [older_releases]"
     ]
+
+
+def test_backend_scan_ignores_build_output_and_tests(tmp_path):
+    (tmp_path / "services").mkdir()
+    (tmp_path / "services/a.py").write_text("used_by_the_app = 1\n")
+    # A local frozen build bundles all of Stingray; scanning it would make
+    # every "the backend never uses" check pass trivially.
+    for folder in ("dist/stingray-backend/_internal/stingray", "build/x", "tests"):
+        (tmp_path / folder).mkdir(parents=True)
+        (tmp_path / folder / "b.py").write_text("bundled_only = 1\n")
+    source = parity._backend_source(tmp_path)
+    assert "used_by_the_app" in source
+    assert "bundled_only" not in source
+
+
+INSTALLED = {
+    "stingray.gti.create_gti_from_condition": "function",
+    "stingray.fourier.poisson_level": "function",
+    "stingray.lightcurve.Lightcurve": "class",
+    "stingray.lightcurve.Lightcurve.rebin": "method",
+}
+
+
+def test_backend_references_resolve_imports_aliases_and_reexports(tmp_path):
+    (tmp_path / "service.py").write_text(
+        "from stingray.gti import create_gti_from_condition\n"
+        "import stingray.fourier as fourier\n"
+        "from stingray import Lightcurve\n"
+        "level = fourier.poisson_level(norm='leahy')\n"
+    )
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "dist/bundled.py").write_text(
+        "from stingray.fourier import poisson_level\n"
+    )
+    assert parity.backend_references(INSTALLED, tmp_path) == {
+        "stingray.gti.create_gti_from_condition",
+        "stingray.fourier.poisson_level",
+        "stingray.lightcurve.Lightcurve",
+    }
+
+
+def test_a_planned_function_the_backend_imports_fails():
+    symbols = {"stingray.gti.create_gti_from_condition": "planned:phase-4"}
+    installed = {"stingray.gti.create_gti_from_condition": "function"}
+    problems = parity.check(
+        installed,
+        (SETTINGS, symbols, {}),
+        ROUTES,
+        BACKEND,
+        "2.3.2",
+        backend_references={"stingray.gti.create_gti_from_condition"},
+    )
+    assert problems == [
+        "planned but used: stingray.gti.create_gti_from_condition is imported by the "
+        "backend; map it to the route that reaches it, or to 'not-exposed:' with the "
+        "internal use and the planned feature"
+    ]
+
+
+def test_internal_use_recorded_as_not_exposed_passes():
+    symbols = {
+        "stingray.gti.create_gti_from_condition": "not-exposed:used internally; "
+        "GTIs from conditions are planned for phase-4"
+    }
+    installed = {"stingray.gti.create_gti_from_condition": "function"}
+    assert (
+        parity.check(
+            installed,
+            (SETTINGS, symbols, {}),
+            ROUTES,
+            BACKEND,
+            "2.3.2",
+            backend_references={"stingray.gti.create_gti_from_condition"},
+        )
+        == []
+    )
+
+
+def test_methods_are_never_flagged_from_a_name_alone():
+    # `.rebin(` cannot be tied to a class statically, so planned methods are
+    # listed by --suggest-used for review instead of failing the check.
+    symbols = {"stingray.lightcurve.Lightcurve.rebin": "planned:phase-4"}
+    installed = {"stingray.lightcurve.Lightcurve.rebin": "method"}
+    assert (
+        parity.check(
+            installed,
+            (SETTINGS, symbols, {}),
+            ROUTES,
+            "lc.rebin(dt=2)\n",
+            "2.3.2",
+            backend_references={"stingray.lightcurve.Lightcurve.rebin"},
+        )
+        == []
+    )

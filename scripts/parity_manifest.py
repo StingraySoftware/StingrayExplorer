@@ -4,14 +4,17 @@ Every public Stingray class, function and method must map to how the app
 reaches it (a page, panel, option or export route) or say why it is not
 user-facing. The check fails on an unmapped symbol, an unknown status, a route
 the renderer does not define, an exposed symbol the backend never references,
-and, on the manifest's target release, a manifest entry Stingray no longer
-defines.
+a planned function or class the backend already imports, and, on the
+manifest's target release, a manifest entry Stingray no longer defines.
 
 Run it directly for a summary; ``--suggest`` prints manifest lines for the
-symbols that are not mapped yet.
+symbols that are not mapped yet, and ``--suggest-used`` lists planned methods
+whose names the backend calls, for review: a method name alone cannot be tied
+to the class that defines it.
 """
 
 import argparse
+import ast
 import importlib
 import inspect
 from pathlib import Path
@@ -26,6 +29,10 @@ ROUTER = ROOT / "src/App.tsx"
 BACKEND = ROOT / "python-backend"
 
 ROUTED_KINDS = ("page", "panel", "option", "export")
+#: Backend folders that are not application source. A local frozen build
+#: bundles all of Stingray under dist/, which would satisfy every
+#: "the backend never uses" check.
+SKIPPED_BACKEND_PARTS = frozenset({"tests", "dist", "build", "__pycache__"})
 SKIPPED_MODULE_PARTS = ("tests", "conftest", "version")
 PLANNED = re.compile(r"phase-[3-9]")
 
@@ -34,7 +41,8 @@ def _public_module_names(package):
     for info in pkgutil.walk_packages(package.__path__, package.__name__ + "."):
         parts = info.name.split(".")[1:]
         if any(
-            part.startswith(("_", "test")) or part in SKIPPED_MODULE_PARTS for part in parts
+            part.startswith(("_", "test")) or part in SKIPPED_MODULE_PARTS
+            for part in parts
         ):
             continue
         yield info.name
@@ -62,7 +70,10 @@ def public_symbols(package=None):
     for module_name in _public_module_names(package):
         module = importlib.import_module(module_name)
         for name, value in vars(module).items():
-            if name.startswith("_") or getattr(value, "__module__", None) != module_name:
+            if (
+                name.startswith("_")
+                or getattr(value, "__module__", None) != module_name
+            ):
                 continue
             if inspect.isclass(value):
                 path = f"{module_name}.{value.__qualname__}"
@@ -90,12 +101,75 @@ def renderer_routes(router_source):
     }
 
 
+def _backend_files(backend=BACKEND):
+    for path in sorted(backend.rglob("*.py")):
+        if not SKIPPED_BACKEND_PARTS & set(path.relative_to(backend).parts):
+            yield path
+
+
 def _backend_source(backend=BACKEND):
     return "\n".join(
-        path.read_text(encoding="utf-8")
-        for path in sorted(backend.rglob("*.py"))
-        if "tests" not in path.relative_to(backend).parts
+        path.read_text(encoding="utf-8") for path in _backend_files(backend)
     )
+
+
+def _referenced_names(tree):
+    """Dotted stingray names a module imports or reaches through a module alias."""
+    aliases, names = {}, set()
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.ImportFrom)
+            and (node.module or "").split(".")[0] == "stingray"
+        ):
+            for alias in node.names:
+                full = f"{node.module}.{alias.name}"
+                names.add(full)
+                aliases[alias.asname or alias.name] = full
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[0] == "stingray":
+                    aliases[alias.asname or "stingray"] = (
+                        alias.name if alias.asname else "stingray"
+                    )
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Attribute):
+            continue
+        chain, current = [], node
+        while isinstance(current, ast.Attribute):
+            chain.append(current.attr)
+            current = current.value
+        if isinstance(current, ast.Name) and current.id in aliases:
+            names.add(".".join([aliases[current.id], *reversed(chain)]))
+    return names
+
+
+def backend_references(installed, backend=BACKEND):
+    """Installed functions and classes the backend imports or names explicitly.
+
+    A name imported from the package itself (``from stingray import
+    Lightcurve``) resolves to the one function or class defined with that name.
+    Methods are not included: a call such as ``.rebin(`` cannot be tied to the
+    class that defines it without running the code.
+    """
+    reachable = {
+        name: kind for name, kind in installed.items() if kind in ("class", "function")
+    }
+    by_name = {}
+    for symbol in reachable:
+        by_name.setdefault(symbol.rsplit(".", 1)[1], []).append(symbol)
+    found = set()
+    for path in _backend_files(backend):
+        for name in _referenced_names(ast.parse(path.read_text(encoding="utf-8"))):
+            parts = name.split(".")
+            for end in range(len(parts), 1, -1):
+                prefix = ".".join(parts[:end])
+                if prefix in reachable:
+                    found.add(prefix)
+                    break
+                if end == 2 and len(by_name.get(parts[1], [])) == 1:
+                    found.add(by_name[parts[1]][0])
+                    break
+    return found
 
 
 def parse_status(status):
@@ -110,13 +184,22 @@ def parse_status(status):
     return None, status
 
 
-def check(installed, manifest, routes, backend_source, installed_version):
+def check(
+    installed,
+    manifest,
+    routes,
+    backend_source,
+    installed_version,
+    backend_references=frozenset(),
+):
     """Return a list of human-readable problems; empty means the manifest holds."""
     settings, symbols, older = manifest
     mapped = {**older, **symbols}
     problems = []
     for symbol in sorted(set(symbols) & set(older)):
-        problems.append(f"duplicate: {symbol} is in both [symbols] and [older_releases]")
+        problems.append(
+            f"duplicate: {symbol} is in both [symbols] and [older_releases]"
+        )
     for symbol in sorted(set(installed) - set(mapped)):
         problems.append(f"unmapped: {symbol} ({installed[symbol]})")
     if installed_version == settings["target_stingray"]:
@@ -129,12 +212,28 @@ def check(installed, manifest, routes, backend_source, installed_version):
         kind, detail = parse_status(status)
         if kind is None:
             problems.append(f"invalid status for {symbol}: {status!r}")
+        elif (
+            kind == "planned"
+            and symbol in backend_references
+            and installed.get(symbol)
+            in (
+                "class",
+                "function",
+            )
+        ):
+            problems.append(
+                f"planned but used: {symbol} is imported by the backend; map it to the "
+                "route that reaches it, or to 'not-exposed:' with the internal use and "
+                "the planned feature"
+            )
         elif kind in ROUTED_KINDS:
             if detail not in routes:
                 problems.append(f"unknown route for {symbol}: {detail!r}")
             leaf = symbol.rsplit(".", 1)[-1]
             if not re.search(rf"\b{re.escape(leaf)}\b", backend_source):
-                problems.append(f"{symbol} is mapped to {status!r} but the backend never uses {leaf}")
+                problems.append(
+                    f"{symbol} is mapped to {status!r} but the backend never uses {leaf}"
+                )
     return problems
 
 
@@ -144,24 +243,51 @@ def run_check():
     manifest = load_manifest()
     routes = renderer_routes(ROUTER.read_text(encoding="utf-8"))
     installed = public_symbols(stingray)
-    problems = check(installed, manifest, routes, _backend_source(), stingray.__version__)
+    problems = check(
+        installed,
+        manifest,
+        routes,
+        _backend_source(),
+        stingray.__version__,
+        backend_references(installed),
+    )
     return stingray.__version__, installed, {**manifest[2], **manifest[1]}, problems
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--suggest", action="store_true", help="print lines for unmapped symbols")
+    parser.add_argument(
+        "--suggest", action="store_true", help="print lines for unmapped symbols"
+    )
+    parser.add_argument(
+        "--suggest-used",
+        action="store_true",
+        help="list planned methods whose names the backend calls, for review",
+    )
     args = parser.parse_args()
     version, installed, mapped, problems = run_check()
     if args.suggest:
         for symbol in sorted(set(installed) - set(mapped)):
             print(f'"{symbol}" = "planned:phase-9"')
         return 0
+    if args.suggest_used:
+        source = _backend_source()
+        for symbol, status in sorted(mapped.items()):
+            leaf = symbol.rsplit(".", 1)[-1]
+            if (
+                installed.get(symbol) == "method"
+                and parse_status(status)[0] == "planned"
+                and re.search(rf"\.{re.escape(leaf)}\(", source)
+            ):
+                print(f"{symbol} = {status!r}  (the backend calls .{leaf}(...))")
+        return 0
     counts = {}
     for status in mapped.values():
         kind = parse_status(status)[0] or "invalid"
         counts[kind] = counts.get(kind, 0) + 1
-    print(f"Stingray {version}: {len(installed)} public symbols, {len(mapped)} manifest entries")
+    print(
+        f"Stingray {version}: {len(installed)} public symbols, {len(mapped)} manifest entries"
+    )
     print(", ".join(f"{kind} {count}" for kind, count in sorted(counts.items())))
     if problems:
         print(*problems, sep="\n", file=sys.stderr)

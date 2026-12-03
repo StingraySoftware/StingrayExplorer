@@ -79,15 +79,31 @@ supported releases define go in ``[older_releases]``.
 
 ``python-backend/tests/test_parity_manifest.py`` walks the installed Stingray
 and fails on an unmapped symbol, an unknown status, a route the renderer does
-not define, or an exposed symbol the backend never uses. On the manifest's
-target release it also fails on entries Stingray no longer defines. When you
-expose a symbol, change its entry in the same commit. To see a summary, or the
-lines to add after a Stingray upgrade:
+not define, an exposed symbol the backend never uses, or a planned function or
+class that the backend already imports. On the manifest's target release it
+also fails on entries Stingray no longer defines. The backend scan skips
+``tests``, ``dist`` and ``build``, so a local frozen build, which bundles
+Stingray, cannot satisfy it.
+
+A symbol the backend only uses internally, without offering it to the user, is
+``not-exposed:``. Its reason names the internal use and keeps the planned
+feature, for example ``not-exposed:used internally for light-curve GTIs read
+from FITS; GTIs from conditions are planned for phase-4``.
+
+When you expose a symbol, change its entry in the same commit. To see a
+summary, the lines to add after a Stingray upgrade, or the planned methods
+whose names the backend calls:
 
 .. code-block:: bash
 
    pixi run -e dev python scripts/parity_manifest.py
    pixi run -e dev python scripts/parity_manifest.py --suggest
+   pixi run -e dev python scripts/parity_manifest.py --suggest-used
+
+A method name alone does not show which class defines the method, so
+``--suggest-used`` is for review and does not fail the check. For example,
+``cs.time_lag()`` on an ``AveragedCrossspectrum`` runs that class's own
+``time_lag``, not ``Crossspectrum.time_lag``.
 
 Checks
 ------
