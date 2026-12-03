@@ -455,8 +455,43 @@ ipcMain.handle('workspace:respond', (event, response: WorkspaceActionResponse) =
   return workspaceActionGate.respond(response);
 });
 
+// One instance per user profile. A second instance cannot share the first
+// one's authenticated backend and would refuse the backend it finds on the
+// port, so it hands focus to the running window and exits. app.exit skips
+// 'before-quit', whose unsaved-work gate would wait for a renderer that a
+// second instance never starts.
+const primaryInstance = app.requestSingleInstanceLock();
+if (!primaryInstance) {
+  app.exit(0);
+} else {
+  app.on('second-instance', () => {
+    void showMainWindow();
+  });
+}
+
+async function showMainWindow(): Promise<void> {
+  if (!app.isReady() || quitting || allowQuit) return;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    return;
+  }
+  if (BrowserWindow.getAllWindows().length > 0) return;
+  // On macOS the app outlives its last window; reopen it as the dock does.
+  await createWindow();
+  if (quitting || allowQuit) return;
+  // The freshly-loaded renderer subscribes and reads the authoritative
+  // snapshot, so a ready notification does not need to be timed around its
+  // mount. Reinitialize only if the process is no longer running.
+  if (!backendLifecycle.getManager()?.getIsRunning()) {
+    await backendLifecycle.start();
+  }
+}
+
 // App lifecycle
 app.whenReady().then(async () => {
+  if (!primaryInstance) return;
   // Set the application name (important for Linux desktop integration)
   app.setName('Stingray Explorer');
 
@@ -474,17 +509,7 @@ app.whenReady().then(async () => {
   app.on('activate', async () => {
     if (quitting || allowQuit) return;
     // On macOS, re-create the window when the dock icon is clicked.
-    if (BrowserWindow.getAllWindows().length === 0) {
-      await createWindow();
-      if (quitting || allowQuit) return;
-
-      // The freshly-loaded renderer subscribes and reads the authoritative
-      // snapshot, so a ready notification does not need to be timed around its
-      // mount. Reinitialize only if the process is no longer running.
-      if (!backendLifecycle.getManager()?.getIsRunning()) {
-        await backendLifecycle.start();
-      }
-    }
+    if (BrowserWindow.getAllWindows().length === 0) await showMainWindow();
   });
 });
 
