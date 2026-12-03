@@ -18,6 +18,7 @@ declare module '@mui/material/styles' {
 // Layout
 import MainLayout from '@/components/layout/MainLayout';
 import BackendWorkspaceBoundary from '@/components/analysis/BackendWorkspaceBoundary';
+import RouteErrorView, { withPageErrorBoundary } from '@/components/common/RouteErrorView';
 
 // Pages
 import HomePage from '@/pages/Home';
@@ -639,7 +640,8 @@ const router = createHashRouter([
   {
     path: '/',
     element: <MainLayout />,
-    children: [
+    errorElement: <RouteErrorView scope="app" />,
+    children: [withPageErrorBoundary([
       { index: true, element: <HomePage /> },
       { path: 'data-ingestion', element: withBackendWorkspace(<DataIngestionPage />) },
 
@@ -688,7 +690,7 @@ const router = createHashRouter([
 
       // 404
       { path: '*', element: <NotFoundPage /> },
-    ],
+    ])],
   },
 ]);
 
