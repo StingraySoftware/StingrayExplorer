@@ -2,6 +2,7 @@
 # Stingray itself is selected by the supported-release CI matrix.
 numpy==2.5.4
 scipy==1.18.1
+emcee==3.1.6
 astropy==8.0.2
 numba==0.68.1
 llvmlite==0.50.0

@@ -73,6 +73,7 @@ lxml = ">=6.1.3"
 
 # Node.js (npm is included with nodejs)
 nodejs = ">=26,<27"
+emcee = "==3.1.6"
 
 [feature.dev.tasks]
 test-python = { cmd = "pytest python-backend/tests", description = "Run Python backend tests" }
