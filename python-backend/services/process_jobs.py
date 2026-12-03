@@ -128,7 +128,16 @@ def run_process_job(
         daemon=True,
         name="stingray-analysis",
     )
-    worker.start()
+    try:
+        worker.start()
+    except BaseException:
+        # Spawn serializes the payload before execution. A serialization or
+        # launch failure must not strand the queue or a partly started child.
+        if worker.pid is not None:
+            _kill_tree(worker)
+        messages.close()
+        messages.join_thread()
+        raise
     outcome: Optional[ProcessJobOutcome] = None
     partials: List[Any] = []
     try:

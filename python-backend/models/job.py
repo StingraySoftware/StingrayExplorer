@@ -211,7 +211,14 @@ class Job:
             "progress": self.progress,
             "progress_message": (
                 self.progress_message
-                if self.type == JobType.ANALYSIS and self.status == JobStatus.RUNNING
+                if self.type == JobType.ANALYSIS
+                and (
+                    self.status == JobStatus.RUNNING
+                    or (
+                        self.status == JobStatus.PENDING
+                        and self.progress_message == "Waiting for shared memory budget"
+                    )
+                )
                 else progress_messages[self.status]
             ),
             "total_items": self.total_items,

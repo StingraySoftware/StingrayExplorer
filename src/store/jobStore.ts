@@ -77,6 +77,11 @@ const isCompletedStatus = (status: JobStatus): boolean => {
   return status === 'completed' || status === 'failed' || status === 'cancelled';
 };
 
+/** A job ID identifies one execution; its first terminal snapshot is final. */
+function terminalSnapshot(existing: Job | undefined, incoming: Job): Job {
+  return existing && isCompletedStatus(existing.status) ? existing : incoming;
+}
+
 export const useJobStore = create<JobStore>((set, get) => ({
   // Initial state
   jobs: {},
@@ -98,15 +103,17 @@ export const useJobStore = create<JobStore>((set, get) => ({
   },
 
   upsertJob: (job: Job): void => {
-    set((state) => ({
-      jobs: { ...state.jobs, [job.id]: job },
-    }));
+    set((state) => {
+      const accepted = terminalSnapshot(state.jobs[job.id], job);
+      if (accepted === state.jobs[job.id]) return state;
+      return { jobs: { ...state.jobs, [job.id]: accepted } };
+    });
   },
 
   updateJob: (jobId: string, updates: Partial<Job>): void => {
     set((state) => {
       const existing = state.jobs[jobId];
-      if (!existing) return state;
+      if (!existing || isCompletedStatus(existing.status)) return state;
 
       return {
         jobs: {
@@ -129,12 +136,7 @@ export const useJobStore = create<JobStore>((set, get) => ({
 
     switch (type) {
       case 'initial_state': {
-        // Set all jobs from initial state
-        const jobsMap: Record<string, Job> = {};
-        for (const job of event.jobs) {
-          jobsMap[job.id] = job;
-        }
-        set({ jobs: jobsMap });
+        get().setJobs(event.jobs);
         break;
       }
 
@@ -144,10 +146,7 @@ export const useJobStore = create<JobStore>((set, get) => ({
       case 'job_completed':
       case 'job_failed':
       case 'job_cancelled': {
-        // Update the job
-        set((state) => ({
-          jobs: { ...state.jobs, [event.job.id]: event.job },
-        }));
+        get().upsertJob(event.job);
         break;
       }
 
@@ -173,11 +172,15 @@ export const useJobStore = create<JobStore>((set, get) => ({
   },
 
   setJobs: (jobs: Job[]): void => {
-    const jobsMap: Record<string, Job> = {};
-    for (const job of jobs) {
-      jobsMap[job.id] = job;
-    }
-    set({ jobs: jobsMap });
+    set((state) => {
+      const jobsMap: Record<string, Job> = {};
+      for (const job of jobs) {
+        jobsMap[job.id] = terminalSnapshot(jobsMap[job.id] ?? state.jobs[job.id], job);
+      }
+      // Snapshot replacement still removes absent jobs. In particular, an
+      // empty snapshot or backend-generation reset clears terminal history.
+      return { jobs: jobsMap };
+    });
   },
 
   // Computed selectors

@@ -4,8 +4,9 @@ python-backend is not an installable package (hyphenated dir name), so tests
 add it to sys.path and import the same way main.py does (cwd=python-backend).
 """
 
-import sys
+import os
 from pathlib import Path
+import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -14,6 +15,27 @@ import pytest
 from stingray import EventList
 
 from services.state_manager import StateManager
+
+
+def pytest_addoption(parser):
+    parser.addoption(
+        "--qualification-no-git",
+        action="store_true",
+        help="Skip tests requiring Git and refuse direct Git subprocesses throughout this session.",
+    )
+
+
+def pytest_configure(config):
+    if not config.getoption("--qualification-no-git"):
+        return
+
+    def refuse_git(event, args):
+        if event in {"subprocess.Popen", "os.exec", "os.posix_spawn"}:
+            executable = Path(os.fsdecode(args[0])).name.lower()
+            if executable in {"git", "git.exe"}:
+                raise PermissionError("Git is disabled for this qualification run")
+
+    sys.addaudithook(refuse_git)
 
 
 def make_event_list(

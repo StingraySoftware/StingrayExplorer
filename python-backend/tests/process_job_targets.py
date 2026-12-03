@@ -26,6 +26,26 @@ def sleeper_with_child(payload, emit):
     time.sleep(120)
 
 
+def memory_baseline(payload, emit):
+    """Report actual scientific-worker startup memory before any test allocation."""
+    import psutil
+
+    resident = psutil.Process().memory_info().rss
+    peak = resident
+    try:
+        import resource
+
+        # getrusage reports bytes on macOS and KiB on other Unix platforms.
+        multiplier = 1 if sys.platform == "darwin" else 1024
+        peak = max(
+            peak, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * multiplier
+        )
+    except ImportError:
+        pass
+    emit("partial", {"worker_pid": os.getpid(), "resident_bytes": resident})
+    return {"startup_peak_bytes": peak}
+
+
 def runaway(payload, emit):
     blocks = []
     emit("partial", {"worker_pid": os.getpid()})

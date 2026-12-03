@@ -11,10 +11,17 @@ export interface BackendEpoch {
 }
 
 let epoch: BackendEpoch = { generation: null, isReady: true, version: 0 };
+const listeners = new Set<() => void>();
 
 export function publishBackendEpoch(generation: number | null, isReady: boolean): void {
   if (epoch.generation === generation && epoch.isReady === isReady) return;
   epoch = { generation, isReady, version: epoch.version + 1 };
+  for (const listener of [...listeners]) listener();
+}
+
+export function subscribeBackendEpoch(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
 }
 
 export function captureBackendEpoch(): BackendEpoch {

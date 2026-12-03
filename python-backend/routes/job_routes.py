@@ -498,6 +498,16 @@ async def stream_job_updates(request: Request):
     )
 
 
+@router.get("/resources", response_model=ApiResponse)
+async def get_job_resources(request: Request) -> ApiResponse:
+    """Shared scientific-worker/input allowances, excluding private job data."""
+    return ApiResponse(
+        success=True,
+        data=get_job_manager(request).memory_status(),
+        message="Background analysis memory allowances",
+    )
+
+
 @router.get("/{job_id}", response_model=ApiResponse)
 async def get_job(request: Request, job_id: JobIdText) -> ApiResponse:
     """Get a specific job by ID."""

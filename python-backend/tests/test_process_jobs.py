@@ -74,16 +74,43 @@ def test_cancellation_terminates_the_worker_and_its_children():
     assert _gone(seen["child_pid"])
 
 
-def test_memory_cap_kills_a_runaway_worker_cleanly():
-    started = time.monotonic()
-    outcome = run_process_job(
-        f"{TARGETS}:runaway", {}, memory_cap_bytes=400 * 1024**2
+def test_memory_cap_kills_a_runaway_worker_cleanly(monkeypatch):
+    sampled_peak = 0
+    resident_bytes = process_jobs._resident_bytes
+
+    def sample_resident_bytes(pid):
+        nonlocal sampled_peak
+        measured = resident_bytes(pid)
+        sampled_peak = max(sampled_peak, measured)
+        return measured
+
+    monkeypatch.setattr(process_jobs, "_resident_bytes", sample_resident_bytes)
+    # Scientific import RSS varies across Python/Stingray versions and native
+    # libraries. Measure it instead of assuming the target starts below 400MiB.
+    baseline = run_process_job(
+        f"{TARGETS}:memory_baseline", {}, memory_cap_bytes=psutil.virtual_memory().total
     )
+    assert baseline.status == "completed", baseline
+    startup_peak = max(sampled_peak, baseline.result["startup_peak_bytes"])
+    # Four 32MiB blocks are a bounded, deliberate allowance above startup;
+    # the target still has to allocate and hit the measured hard cap.
+    cap = startup_peak + 128 * 1024**2
+    started = time.monotonic()
+    outcome = run_process_job(f"{TARGETS}:runaway", {}, memory_cap_bytes=cap)
     assert outcome.status == "memory_exceeded", outcome
-    assert "400 MB" in outcome.error
+    assert f"{cap / 1024**2:.0f} MB" in outcome.error
     assert outcome.partials, "the worker started allocating before it was stopped"
     assert _gone(outcome.worker_pid)
     assert time.monotonic() - started < 60
+
+
+def test_memory_cap_also_covers_worker_imports_before_target_execution():
+    outcome = run_process_job(
+        f"{TARGETS}:memory_baseline", {}, memory_cap_bytes=2 * 1024**2
+    )
+    assert outcome.status == "memory_exceeded", outcome
+    assert not outcome.partials, "the import cap must apply before target execution"
+    assert _gone(outcome.worker_pid)
 
 
 # --- the dynamical power spectrum behind its existing endpoint ------------
@@ -162,6 +189,45 @@ async def test_background_dynamical_power_spectrum_matches_the_direct_result(app
         assert partials[0]["preview"] is True
         assert partials[0]["n_segments"] <= 16
         json.dumps(partials, allow_nan=False)
+
+
+@pytest.mark.asyncio
+async def test_unnamed_direct_and_background_display_results_retain_full_matrices(app):
+    """A bounded response cannot be the only surviving copy of a full result."""
+    async with await _client(app) as client:
+        direct = (
+            await client.post(
+                "/api/spectrum/dynamical-power-spectrum",
+                json={**BODY, "segment_size": 128.0},
+            )
+        ).json()
+        assert direct["success"], direct
+        submitted = (
+            await client.post(
+                "/api/spectrum/dynamical-power-spectrum",
+                json={**BODY, "segment_size": 128.0, "background": True},
+            )
+        ).json()
+        assert submitted["success"], submitted
+        job = await _wait(client, submitted["data"]["job_id"])
+        assert job["status"] == "completed", job
+        background = (await client.get(f"/api/jobs/{job['id']}/result")).json()
+        assert background["success"], background
+        records = [direct["data"], background["data"]]
+        assert records[0]["name"] != records[1]["name"]
+        assert records[0]["result_id"] != records[1]["result_id"]
+        matrices = []
+        for record in records:
+            assert isinstance(record["name"], str) and record["name"]
+            stored = app.state.state_manager.get_spectrum_data(record["name"])
+            assert stored is not None
+            assert stored.result_identity["result_id"] == record["result_id"]
+            assert record["shape"] == list(stored.dyn_ps.shape)
+            assert stored.dyn_ps.shape[0] > len(record["freq"])
+            assert record["display_projection"]["method"] == "finite_mean"
+            matrices.append(stored.dyn_ps)
+        assert job["result"]["name"] == background["data"]["name"]
+        np.testing.assert_array_equal(matrices[0], matrices[1])
 
 
 @pytest.mark.asyncio

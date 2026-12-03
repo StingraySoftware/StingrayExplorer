@@ -130,17 +130,20 @@ export function useJobStream(): void {
    * Handle job completion/failure notifications.
    * Only triggers notifications for jobs we haven't already notified about.
    */
-  const handleJobNotification = useCallback((event: JobStreamEvent): void => {
+  const handleJobNotification = useCallback((
+    event: JobStreamEvent,
+    policy: { notify?: boolean; refreshQueries?: boolean } = {},
+  ): boolean => {
     // Only handle completion and failure events
     if (event.type !== 'job_completed' && event.type !== 'job_failed') {
-      return;
+      return false;
     }
 
     const job = event.job;
 
     // Skip if we've already notified about this job
     if (notifiedJobsRef.current.has(job.id)) {
-      return;
+      return false;
     }
 
     // Mark as notified
@@ -157,26 +160,27 @@ export function useJobStream(): void {
       // queries (e.g. analysis page selectors). Kept inside the
       // notifiedJobsRef dedup guard so SSE reconnect replays don't
       // re-invalidate for jobs we've already processed.
-      void queryClient.invalidateQueries({ queryKey: EVENT_LISTS_QUERY_KEY });
+      if (policy.refreshQueries !== false) void queryClient.invalidateQueries({ queryKey: EVENT_LISTS_QUERY_KEY });
 
-      const message = buildCompletionMessage(job);
-      addNotification({
-        type: 'success',
-        title: job.type === 'analysis' ? 'Analysis Finished' : 'Data Loaded',
-        message,
-      });
+      if (policy.notify !== false) {
+        const message = buildCompletionMessage(job);
+        addNotification({
+          type: 'success',
+          title: job.type === 'analysis' ? 'Analysis Finished' : 'Data Loaded',
+          message,
+        });
 
-      // For batch jobs, show individual error notifications for failed files
-      if (job.type === 'load_batch') {
-        handleBatchWarnings(job, addNotification);
+        // For batch jobs, show individual error notifications for failed files.
+        if (job.type === 'load_batch') handleBatchWarnings(job, addNotification);
       }
-    } else if (event.type === 'job_failed') {
+    } else if (event.type === 'job_failed' && policy.notify !== false) {
       addNotification({
         type: 'error',
         title: job.type === 'analysis' ? 'Analysis Failed' : 'Load Failed',
         message: job.error || `Failed to load: ${job.display_name}`,
       });
     }
+    return true;
   }, [addNotification, queryClient]);
 
   const connect = useCallback(async () => {
@@ -208,6 +212,7 @@ export function useJobStream(): void {
       isBackendEpochCurrent(epoch);
 
     console.log('[JobStream] Connecting to job stream...');
+    let receivedInitialState = false;
 
     try {
       // Process events from the stream
@@ -222,11 +227,33 @@ export function useJobStream(): void {
         setConnected(true, null);
         resetReconnectAttempts();
 
-        // Handle the event (update job store)
-        handleEvent(event);
-
-        // Trigger notifications for completed/failed jobs
-        handleJobNotification(event);
+        if (event.type === 'initial_state') {
+          // Read this before the authoritative snapshot replaces the map.
+          // Recovered completions of known active jobs retain the normal
+          // notifications; historical jobs on first connection remain quiet.
+          const previouslyActive = new Set(useJobStore.getState().getActiveJobs().map((job) => job.id));
+          const previouslyTerminal = new Set(useJobStore.getState().getCompletedJobs().map((job) => job.id));
+          handleEvent(event);
+          let refreshQueries = !receivedInitialState;
+          receivedInitialState = true;
+          const terminalJobs = event.jobs
+            .filter((job) => job.status === 'completed' || job.status === 'failed')
+            .sort((first, second) => (first.completed_at ?? first.created_at).localeCompare(second.completed_at ?? second.created_at));
+          for (const job of terminalJobs) {
+            const recovered = handleJobNotification({
+              type: job.status === 'completed' ? 'job_completed' : 'job_failed',
+              timestamp: event.timestamp,
+              job,
+            }, { notify: previouslyActive.has(job.id), refreshQueries: false });
+            if (recovered && job.status === 'completed' && !previouslyTerminal.has(job.id)) refreshQueries = true;
+          }
+          // One refresh reconciles even an empty first snapshot. Later
+          // overflow snapshots refresh only newly recovered completions.
+          if (refreshQueries) void queryClient.invalidateQueries({ queryKey: EVENT_LISTS_QUERY_KEY });
+        } else {
+          handleEvent(event);
+          handleJobNotification(event);
+        }
 
         // Log non-heartbeat events for debugging
         if (event.type !== 'heartbeat') {
@@ -266,6 +293,7 @@ export function useJobStream(): void {
     handleJobNotification,
     incrementReconnectAttempts,
     resetReconnectAttempts,
+    queryClient,
   ]);
 
   useInsertionEffect(() => {

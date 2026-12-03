@@ -21,7 +21,8 @@ from models.event_formats import (
     require_input_event_format,
 )
 from models.job import Job, JobStatus, JobType
-from services.process_jobs import run_process_job
+from services.job_memory import JobMemoryBudget
+from services.process_jobs import default_memory_cap_bytes, run_process_job
 from services.utility_helpers import (
     GrantedReadFile,
     open_verified_read_grant,
@@ -34,6 +35,9 @@ logger = logging.getLogger(__name__)
 MAX_COMPLETED_JOBS = 100
 MAX_ACTIVE_JOBS = 32
 MAX_RETAINED_CAPABILITIES = 256
+# A slow SSE listener receives a current-state resynchronization rather than
+# retaining an unbounded history of intermediate progress updates.
+MAX_STREAM_UPDATES = 128
 _SUBMITTING = object()
 
 
@@ -72,6 +76,7 @@ class JobManager:
         state_manager: Any,
         data_service: Any,
         max_workers: int = 4,
+        memory_budget: JobMemoryBudget | None = None,
     ) -> None:
         """
         Initialize the job manager.
@@ -84,6 +89,8 @@ class JobManager:
         self._state_manager = state_manager
         self._data_service = data_service
         self._lock = threading.RLock()
+        self._memory_budget = memory_budget or JobMemoryBudget(max_workers)
+        self._shutdown_requested = threading.Event()
 
         # Job storage: id -> Job
         self._jobs: Dict[str, Job] = {}
@@ -104,8 +111,10 @@ class JobManager:
         self._reserved_jobs = 0
         self._retained_capabilities = 0
 
-        # SSE update queue for broadcasting job updates
+        # Bounded diagnostic journal retained for lifecycle auditing. Live SSE
+        # connections have their own buffers and never replay this history.
         self._update_queue: queue.Queue[Dict[str, Any]] = queue.Queue(maxsize=1000)
+        self._stream_subscribers: set[queue.Queue[Dict[str, Any]]] = set()
 
         # Active SSE connections counter
         self._active_connections = 0
@@ -115,6 +124,8 @@ class JobManager:
     def shutdown(self) -> None:
         """Shutdown the job manager and its thread pool."""
         logger.info("Shutting down JobManager...")
+        self._shutdown_requested.set()
+        self._memory_budget.close()
         with self._lock:
             jobs_to_cancel = [job for job in self._jobs.values() if job.is_active]
             for job in jobs_to_cancel:
@@ -203,6 +214,7 @@ class JobManager:
             if not submitting:
                 self._broadcast_created_once_locked(job)
             job.cancel()
+            self._memory_budget.wake()
             if not submitting:
                 self._broadcast_update("job_cancelled", job)
 
@@ -356,6 +368,8 @@ class JobManager:
 
     def _reserve_submission(self, capability_count: int) -> None:
         with self._capacity_lock:
+            if self._shutdown_requested.is_set():
+                raise RuntimeError("The background job manager is shutting down")
             if self._reserved_jobs >= MAX_ACTIVE_JOBS:
                 raise RuntimeError("The background job queue is full")
             if (
@@ -454,6 +468,10 @@ class JobManager:
         target,
     ) -> Job:
         with self._lock:
+            if self._shutdown_requested.is_set():
+                self._analysis_outputs.pop(job.id, None)
+                resources.close()
+                raise RuntimeError("The background job manager is shutting down")
             self._jobs[job.id] = job
             self._resources[job.id] = resources
             self._futures[job.id] = _SUBMITTING
@@ -467,6 +485,7 @@ class JobManager:
                 if self._futures.get(job.id) is _SUBMITTING:
                     self._futures.pop(job.id, None)
                 self._created_job_ids.discard(job.id)
+                self._analysis_outputs.pop(job.id, None)
             resources.close()
             raise
         with self._lock:
@@ -752,15 +771,36 @@ class JobManager:
         """
         self._reserve_submission(0)
         job = Job(type=JobType.ANALYSIS, display_name=display_name)
+        try:
+            # Preserve the existing per-process configuration as an additional
+            # ceiling, while the aggregate policy remains the upper bound.
+            requested_cap = (
+                min(
+                    self._memory_budget.default_worker_cap_bytes,
+                    default_memory_cap_bytes(),
+                )
+                if memory_cap_bytes is None
+                else memory_cap_bytes
+            )
+            effective_cap = self._memory_budget.worker_cap(requested_cap)
+            release_payload = self._memory_budget.retain_payload(job.id, payload)
+        except Exception:
+            self._release_submission(0)
+            raise
+
+        def release_reservation() -> None:
+            release_payload()
+            self._release_submission(0)
+
         resources = _JobResources(
             ExitStack(),
             {
                 "target": target,
                 "payload": payload,
                 "publish": publish,
-                "memory_cap_bytes": memory_cap_bytes,
+                "memory_cap_bytes": effective_cap,
             },
-            lambda: self._release_submission(0),
+            release_reservation,
         )
         with self._lock:
             self._analysis_outputs[job.id] = {"partials": [], "response": None}
@@ -770,12 +810,43 @@ class JobManager:
         """The full response and partial previews of an analysis job."""
         with self._lock:
             output = self._analysis_outputs.get(job_id)
-            return None if output is None else dict(output, partials=list(output["partials"]))
+            return (
+                None
+                if output is None
+                else dict(output, partials=list(output["partials"]))
+            )
 
     def _execute_analysis_job(self, job: Job) -> None:
+        private = self._private_resources(job.id)
+        with self._lock:
+            if job.status != JobStatus.PENDING:
+                return
+            job.progress_message = "Waiting for shared memory budget"
+            self._broadcast_created_once_locked(job)
+            self._broadcast_update("job_progress", job)
+        release_worker = self._memory_budget.acquire_worker(
+            job.id,
+            private["memory_cap_bytes"],
+            lambda: (
+                job.status == JobStatus.CANCELLED or self._shutdown_requested.is_set()
+            ),
+        )
+        if release_worker is None:
+            return
+        try:
+            self._run_admitted_analysis_job(job, private)
+        finally:
+            # A public CANCELLED status can precede process-tree termination.
+            # Keep the entire allowance until cleanup and publication finish.
+            release_worker()
+
+    def memory_status(self) -> Dict[str, Any]:
+        """Public aggregate allowances; never exposes payloads or capabilities."""
+        return self._memory_budget.snapshot()
+
+    def _run_admitted_analysis_job(self, job: Job, private: Dict[str, Any]) -> None:
         if not self._start_job(job):
             return
-        private = self._private_resources(job.id)
         with self._lock:
             output = self._analysis_outputs.setdefault(
                 job.id, {"partials": [], "response": None}
@@ -935,8 +1006,9 @@ class JobManager:
                             fmt=fmt,
                             notes=notes,
                             _file_source=private["file_sources"][index],
-                            _cancellation_check=lambda: job.status
-                            == JobStatus.CANCELLED,
+                            _cancellation_check=lambda: (
+                                job.status == JobStatus.CANCELLED
+                            ),
                         )
                     elif use_partial:
                         result = self._data_service.load_event_list_by_event_count(
@@ -947,8 +1019,9 @@ class JobManager:
                             fmt=fmt,
                             notes=notes,
                             _file_source=private["file_sources"][index],
-                            _cancellation_check=lambda: job.status
-                            == JobStatus.CANCELLED,
+                            _cancellation_check=lambda: (
+                                job.status == JobStatus.CANCELLED
+                            ),
                         )
                     else:
                         result = self._data_service.load_event_list(
@@ -962,8 +1035,9 @@ class JobManager:
                             notes=notes,
                             _file_source=private["file_sources"][index],
                             _rmf_source=private["rmf_sources"][index],
-                            _cancellation_check=lambda: job.status
-                            == JobStatus.CANCELLED,
+                            _cancellation_check=lambda: (
+                                job.status == JobStatus.CANCELLED
+                            ),
                         )
                     if result.get("success"):
                         successful.append({"name": name, "data": result.get("data")})
@@ -1073,23 +1147,45 @@ class JobManager:
     # SSE Streaming
     # =========================================================================
 
-    def _broadcast_update(self, event_type: str, job: Job) -> None:
-        """Broadcast a job update to all SSE connections."""
-        update = {
-            "type": event_type,
+    def _stream_snapshot_locked(self) -> Dict[str, Any]:
+        """Current retained state, including terminal jobs and the empty state."""
+        return {
+            "type": "initial_state",
             "timestamp": datetime.now(timezone.utc).isoformat(),
-            "job": job.to_dict(),
+            "jobs": [job.to_dict() for job in self._jobs.values()],
         }
 
-        try:
-            self._update_queue.put_nowait(update)
-        except queue.Full:
-            # Queue full, drop oldest and try again
+    def _broadcast_update(self, event_type: str, job: Job) -> None:
+        """Broadcast a job update to all SSE connections."""
+        with self._lock:
+            update = {
+                "type": event_type,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "job": job.to_dict(),
+            }
             try:
+                self._update_queue.put_nowait(update)
+            except queue.Full:
                 self._update_queue.get_nowait()
                 self._update_queue.put_nowait(update)
-            except queue.Empty:
-                pass
+
+            snapshot = None
+            for subscriber in self._stream_subscribers:
+                try:
+                    subscriber.put_nowait(update)
+                except queue.Full:
+                    # A slow consumer needs authoritative current truth, not
+                    # an old running update whose completion was discarded.
+                    # The shared lock orders this snapshot with registration
+                    # and every subsequent job lifecycle update.
+                    if snapshot is None:
+                        snapshot = self._stream_snapshot_locked()
+                    while True:
+                        try:
+                            subscriber.get_nowait()
+                        except queue.Empty:
+                            break
+                    subscriber.put_nowait(snapshot)
 
     async def stream_updates(
         self,
@@ -1106,45 +1202,57 @@ class JobManager:
         Yields:
             Job update dictionaries ready for JSON serialization
         """
-        self._active_connections += 1
-        last_heartbeat = asyncio.get_event_loop().time()
-
-        # First, send current state of all active jobs
-        active_jobs = self.get_active_jobs()
-        if active_jobs:
-            yield {
-                "type": "initial_state",
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "jobs": [job.to_dict() for job in active_jobs],
-            }
+        subscriber: queue.Queue[Dict[str, Any]] = queue.Queue(
+            maxsize=MAX_STREAM_UPDATES
+        )
+        loop = asyncio.get_running_loop()
+        last_heartbeat = loop.time()
+        with self._lock:
+            # Snapshot and registration are one coherent operation: no event
+            # can fall into a gap between observing state and subscribing.
+            initial = self._stream_snapshot_locked()
+            self._stream_subscribers.add(subscriber)
+            self._active_connections = len(self._stream_subscribers)
 
         try:
+            # Even an empty snapshot is necessary to clear stale client state.
+            # Keep the first yield inside finally's scope so an immediate
+            # disconnect releases its subscriber buffer as well.
+            yield initial
             while True:
-                # Check for updates in the queue
                 try:
-                    update = self._update_queue.get_nowait()
+                    update = subscriber.get_nowait()
                     yield update
-                    last_heartbeat = asyncio.get_event_loop().time()
+                    last_heartbeat = loop.time()
+                    # Drain a burst promptly, while allowing other requests
+                    # and connections to run between available updates.
+                    await asyncio.sleep(0)
                 except queue.Empty:
-                    # No updates, check if we need a heartbeat
-                    current_time = asyncio.get_event_loop().time()
+                    current_time = loop.time()
                     if current_time - last_heartbeat >= heartbeat_interval:
                         yield {
                             "type": "heartbeat",
                             "timestamp": datetime.now(timezone.utc).isoformat(),
                         }
-                        last_heartbeat = current_time
-
-                # Small sleep to yield control
-                await asyncio.sleep(0.1)
-
+                        last_heartbeat = loop.time()
+                    # Only an idle listener polls at this interval. Applying
+                    # this delay per event creates seconds of stale progress.
+                    await asyncio.sleep(
+                        min(
+                            0.1,
+                            max(0, heartbeat_interval - (loop.time() - last_heartbeat)),
+                        )
+                    )
         finally:
-            self._active_connections -= 1
+            with self._lock:
+                self._stream_subscribers.discard(subscriber)
+                self._active_connections = len(self._stream_subscribers)
 
     @property
     def active_connections(self) -> int:
         """Get the number of active SSE connections."""
-        return self._active_connections
+        with self._lock:
+            return self._active_connections
 
 
 # Global singleton instance (initialized in main.py lifespan)
