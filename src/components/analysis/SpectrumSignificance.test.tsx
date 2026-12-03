@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModulationUpperLimitData, SignificantPowersData } from '@/api/spectrumApi';
@@ -8,6 +8,10 @@ const { significantPowers, modulationUpperLimit } = vi.hoisted(() => ({
 }));
 vi.mock('@/api/spectrumApi', () => ({ spectrumApi: { significantPowers, modulationUpperLimit } }));
 import SpectrumSignificance, { type SpectrumSignificanceProps } from './SpectrumSignificance';
+import { clearDiagnostics, savedDiagnostics } from '@/api/diagnosticResults';
+import { publishBackendEpoch } from '@/api/backendEpoch';
+import { restoreAnalyses, savedAnalyses } from '@/api/projectResults';
+import { restoreWorkspaceSession, workspaceSession } from '@/api/workspaceSession';
 
 const resultId = '22222222-2222-4222-8222-222222222222';
 let workspace = 0;
@@ -54,6 +58,8 @@ function ok<T>(data: T, warnings: string[] = []) {
 
 describe('SpectrumSignificance', () => {
   beforeEach(() => {
+    publishBackendEpoch(null, true);
+    clearDiagnostics();
     workspace += 1;
     significantPowers.mockReset();
     modulationUpperLimit.mockReset();
@@ -152,5 +158,59 @@ describe('SpectrumSignificance', () => {
     for (const name of ['Find significant powers', 'Compute upper limit']) {
       expect(screen.getByRole('button', { name })).toBeDisabled();
     }
+  });
+
+  it('does not publish significant powers or markers after the displayed parent changes and returns', async () => {
+    let resolve!: (value: unknown) => void;
+    significantPowers.mockReturnValue(new Promise((yes) => { resolve = yes; }));
+    const { props, rerender } = renderPanel();
+    await userEvent.click(screen.getByRole('button', { name: 'Find significant powers' }));
+    rerender(<SpectrumSignificance {...props} resultId="replacement" />);
+    rerender(<SpectrumSignificance {...props} />);
+    await act(async () => { resolve(ok(significant)); });
+    expect(screen.queryByLabelText('Significant powers result')).not.toBeInTheDocument();
+    expect(props.onMarkersChange).toHaveBeenLastCalledWith(null);
+    expect(savedDiagnostics()).toEqual({});
+    expect(screen.getByRole('button', { name: 'Find significant powers' })).toBeEnabled();
+  });
+
+  it('rejects an old upper-limit response across a same-port backend restart', async () => {
+    publishBackendEpoch(7, true);
+    let resolve!: (value: unknown) => void;
+    modulationUpperLimit.mockReturnValue(new Promise((yes) => { resolve = yes; }));
+    const { props, rerender } = renderPanel();
+    await userEvent.click(screen.getByRole('button', { name: 'Compute upper limit' }));
+    publishBackendEpoch(7, false);
+    publishBackendEpoch(7, true);
+    await act(async () => { resolve(ok(limit)); });
+    rerender(<SpectrumSignificance {...props} />);
+    expect(screen.queryByLabelText('Modulation upper limit result')).not.toBeInTheDocument();
+    expect(savedDiagnostics()).toEqual({});
+    expect(screen.getByRole('button', { name: 'Compute upper limit' })).toBeEnabled();
+  });
+
+  it('restores saved significance, upper limits, warnings and annotations as read-only', async () => {
+    significantPowers.mockResolvedValue(ok(significant, ['saved search warning']));
+    modulationUpperLimit.mockResolvedValue(ok(limit, ['saved limit warning']));
+    const { unmount } = renderPanel();
+    await userEvent.click(screen.getByRole('button', { name: 'Find significant powers' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Compute upper limit' }));
+    expect(await screen.findByLabelText('Modulation upper limit result')).toBeInTheDocument();
+    const records = savedAnalyses();
+    const workspace = workspaceSession();
+    unmount();
+    act(() => { restoreAnalyses(records); restoreWorkspaceSession(workspace); });
+    const { props } = renderPanel({ available: false });
+    expect(screen.getByText('saved search warning')).toBeInTheDocument();
+    expect(screen.getByText('saved limit warning')).toBeInTheDocument();
+    expect(screen.getByLabelText('Significant powers result')).toBeInTheDocument();
+    expect(screen.getByLabelText('Modulation upper limit result')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Find significant powers' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Compute upper limit' })).toBeDisabled();
+    await waitFor(() => expect(props.onMarkersChange).toHaveBeenLastCalledWith(expect.objectContaining({
+      detectionLevel: 0.0182, threshold: 0.01,
+    })));
+    expect(significantPowers).toHaveBeenCalledTimes(1);
+    expect(modulationUpperLimit).toHaveBeenCalledTimes(1);
   });
 });

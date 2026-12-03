@@ -2,6 +2,7 @@
  * Type definitions for Electron API exposed via preload script
  */
 import type { BackendStatus } from './backendStatus';
+import type { MenuCommand, WorkspaceActionRequest, WorkspaceActionResponse, WorkspaceState } from './workspaceCommands';
 
 export interface ElectronAPI {
   // File System Operations
@@ -27,6 +28,14 @@ export interface ElectronAPI {
   onBackendStatus: (callback: (status: BackendStatus) => void) => () => void;
 
   restartPython: () => Promise<void>;
+
+  setWorkspaceState: (state: WorkspaceState) => Promise<void>;
+
+  onMenuCommand: (callback: (command: MenuCommand) => void) => () => void;
+
+  onWorkspaceActionRequested: (callback: (request: WorkspaceActionRequest) => void) => () => void;
+
+  respondToWorkspaceAction: (response: WorkspaceActionResponse) => Promise<boolean>;
 
   onPythonReady: (callback: (port: number) => void) => () => void;
 

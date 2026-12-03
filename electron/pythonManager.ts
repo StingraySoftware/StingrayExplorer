@@ -3,6 +3,7 @@ import { randomBytes } from 'crypto';
 import path from 'path';
 import { app } from 'electron';
 import http from 'http';
+import { accessSync, constants } from 'fs';
 import {
   MAX_FILE_GRANT_RESPONSE_BYTES,
   parseFileGrantResponse,
@@ -52,6 +53,14 @@ export interface PythonExitInfo {
 
 export type UnexpectedExitCallback = (info: PythonExitInfo) => void;
 
+/** An explicit stop/restart superseded a startup; it is not a backend failure. */
+export class PythonStartupCancelledError extends Error {
+  constructor() {
+    super('Python backend startup was cancelled');
+    this.name = 'PythonStartupCancelledError';
+  }
+}
+
 export class PythonManager {
   private process: ChildProcess | null = null;
   private port: number = DEFAULT_BACKEND_PORT;
@@ -70,6 +79,11 @@ export class PythonManager {
   private logCallback: LogCallback | null = null;
   private unexpectedExitCallback: UnexpectedExitCallback | null = null;
   private readonly expectedExits = new WeakSet<ChildProcess>();
+  private readonly exitedProcesses = new WeakSet<ChildProcess>();
+  private lastLaunch: ChildProcess | null = null;
+  private pendingStart: { controller: AbortController; promise: Promise<void> } | null = null;
+  private stopping: Promise<void> | null = null;
+  private stopRevision = 0;
   // Shared only with Electron main and the child backend. The renderer never
   // receives this credential; main adds it to trusted loopback requests.
   private readonly backendSessionSecret: string = randomBytes(32).toString('hex');
@@ -104,11 +118,35 @@ export class PythonManager {
   /**
    * Start the Python backend process
    */
-  async start(): Promise<void> {
+  start(): Promise<void> {
     if (this.isRunning) {
       this.sendLog('info', 'Python backend is already running');
-      return;
+      return Promise.resolve();
     }
+    if (this.pendingStart) return this.pendingStart.promise;
+    // A failed root can leave an inherited worker group behind. Finish that
+    // captured launch before creating another one in this manager.
+    if (this.lastLaunch && !this.process && !this.stopping) {
+      void this.stopCapturedProcess(this.lastLaunch).catch(() => undefined);
+    }
+    const controller = new AbortController();
+    const promise = Promise.resolve().then(async () => {
+      // A replacement cannot race the shutdown timers of its predecessor.
+      if (this.stopping) await this.stopping;
+      this.assertStartupActive(controller.signal);
+      await this.startProcess(controller.signal);
+    }).finally(() => {
+      if (this.pendingStart?.controller === controller) this.pendingStart = null;
+    });
+    this.pendingStart = { controller, promise };
+    return promise;
+  }
+
+  private assertStartupActive(signal: AbortSignal): void {
+    if (signal.aborted) throw new PythonStartupCancelledError();
+  }
+
+  private async startProcess(signal: AbortSignal): Promise<void> {
 
     this.announcedPort = null;
     this.port = DEFAULT_BACKEND_PORT;
@@ -117,7 +155,8 @@ export class PythonManager {
 
     // An external backend cannot prove that it shares this launch credential.
     // Refuse it instead of silently attaching to an unauthenticated process.
-    const alreadyRunning = await this.checkHealth(DEFAULT_BACKEND_PORT);
+    const alreadyRunning = await this.checkHealth(DEFAULT_BACKEND_PORT, signal);
+    this.assertStartupActive(signal);
     if (alreadyRunning) {
       throw new Error(
         `A backend is already responding on 127.0.0.1:${this.port}, but Electron did not launch it and cannot authenticate it. ` +
@@ -126,8 +165,15 @@ export class PythonManager {
     }
 
     // Not running, start it ourselves
-    const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
+    const isDev = !app.isPackaged;
     const { pythonPath, args } = this.getPythonCommand();
+
+    if (app.isPackaged) {
+      try { accessSync(pythonPath, constants.X_OK); }
+      catch {
+        throw new Error('The bundled scientific backend is missing or is not executable. Reinstall Stingray Explorer; the packaged app cannot use a system Python installation.');
+      }
+    }
 
     this.sendLog('info', `Starting Python backend: ${pythonPath} ${args.join(' ')}`);
 
@@ -152,8 +198,12 @@ export class PythonManager {
         STINGRAY_EXPLORER_VERSION: app.getVersion(),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
+      // Keep workers spawned by Python in one owned POSIX session so a forced
+      // shutdown can terminate the whole tree, even if Python exits first.
+      detached: process.platform !== 'win32',
     });
     this.process = child;
+    this.lastLaunch = child;
 
     let stdoutBuffer = '';
     let stderrBuffer = '';
@@ -162,6 +212,7 @@ export class PythonManager {
       defaultLevel: LogLevel,
       stream: 'stdout' | 'stderr'
     ) => {
+      if (signal.aborted || this.process !== child) return;
       const buffer = stream === 'stdout' ? stdoutBuffer : stderrBuffer;
       const lines = (buffer + chunk.toString()).split('\n');
       const partial = lines.pop() ?? '';
@@ -194,6 +245,7 @@ export class PythonManager {
 
     // Handle process exit
     child.on('exit', (code, signal) => {
+      this.exitedProcesses.add(child);
       const wasRunning = this.process === child && this.isRunning;
       const wasExpected = this.expectedExits.delete(child);
       const message = `Python backend exited with code ${code}, signal ${signal}`;
@@ -207,27 +259,41 @@ export class PythonManager {
       if (wasRunning && !wasExpected) {
         this.unexpectedExitCallback?.({ code, signal });
       }
+      if (this.lastLaunch === child && child.pid !== undefined && !this.stopping) {
+        void this.stopCapturedProcess(child).catch((error) => {
+          this.sendLog('error', `Failed to stop exited backend workers: ${error.message}`);
+        });
+      }
     });
 
     // Handle process error
     child.on('error', (error) => {
+      if (signal.aborted || this.process !== child) return;
       this.sendLog('error', `Failed to start Python backend: ${error.message}`);
       if (this.process === child) {
         this.isRunning = false;
         this.announcedPort = null;
         this.port = DEFAULT_BACKEND_PORT;
         this.startupError = error;
+        // A failed spawn has no native process to wait for or terminate.
+        if (child.pid === undefined) {
+          this.process = null;
+          if (this.lastLaunch === child) this.lastLaunch = null;
+          this.exitedProcesses.add(child);
+        }
       }
     });
 
     // Wait for backend to be ready
     try {
-      await this.waitForReady();
-      if (this.process === child && this.announcedPort !== null) {
-        this.isRunning = true;
+      await this.waitForReady(child, signal);
+      this.assertStartupActive(signal);
+      if (this.process !== child || this.announcedPort === null) {
+        throw new Error('Python backend process exited before becoming ready');
       }
+      this.isRunning = true;
     } catch (error) {
-      if (this.process === child) {
+      if (!signal.aborted && this.process === child) {
         await this.stop();
       }
       throw error;
@@ -266,51 +332,126 @@ export class PythonManager {
   /**
    * Stop the Python backend process
    */
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
+    this.stopRevision += 1;
+    // Cancel preflight too: it must never spawn after a window has quit.
+    this.pendingStart?.controller.abort();
+    this.pendingStart = null;
     this.sendLog('info', 'Stopping Python backend...');
 
     // If we spawned it, kill the process
     this.announcedPort = null;
     this.port = DEFAULT_BACKEND_PORT;
     this.isRunning = false;
-    if (!this.process) {
-      return;
-    }
+    if (this.stopping) return this.stopping;
+    const proc = this.process ?? this.lastLaunch;
+    if (!proc) return Promise.resolve();
+    return this.stopCapturedProcess(proc);
+  }
 
-    return new Promise((resolve) => {
-      // Capture the process we are stopping: this.process gets reassigned by a
-      // subsequent start(), and an uncancelled timer reading this.process would
-      // SIGKILL the freshly started replacement backend (seen during restart()).
-      const proc = this.process;
-      if (!proc) {
-        resolve();
-        return;
-      }
+  private stopCapturedProcess(proc: ChildProcess): Promise<void> {
+    if (this.stopping) return this.stopping;
+    const completion = this.stopProcessTree(proc).finally(() => {
+      if (this.stopping === completion) this.stopping = null;
+    });
+    this.stopping = completion;
+    return completion;
+  }
+
+  /** Bounded shutdown of the captured launch, never the manager's replacement. */
+  private stopProcessTree(proc: ChildProcess): Promise<void> {
+    return new Promise((resolve, reject) => {
       this.expectedExits.add(proc);
-
-      // Force kill after 5 seconds if this same process is still running
-      const forceKillTimer = setTimeout(() => {
-        if (this.process === proc) {
-          this.sendLog('warn', 'Force killing Python backend...');
-          proc.kill('SIGKILL');
+      const pid = proc.pid;
+      const ownsGroup = process.platform !== 'win32' && Number.isInteger(pid) && Number(pid) > 0;
+      let rootExited = this.exitedProcesses.has(proc) || proc.exitCode != null || proc.signalCode != null;
+      let settled = false;
+      let taskkillPending = 0;
+      const groupAlive = (): boolean => {
+        if (!ownsGroup) return false;
+        try {
+          process.kill(-Number(pid), 0);
+          return true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+          return true;
         }
-      }, 5000);
-
-      // Try graceful shutdown first
-      proc.once('exit', () => {
+      };
+      const finish = (error?: Error) => {
+        if (settled) return;
+        settled = true;
+        clearInterval(pollTimer);
         clearTimeout(forceKillTimer);
+        clearTimeout(deadlineTimer);
+        proc.removeListener('exit', onExit);
         if (this.process === proc) {
-          this.process = null;
           this.announcedPort = null;
           this.port = DEFAULT_BACKEND_PORT;
           this.isRunning = false;
+          if (!error) this.process = null;
         }
-        this.sendLog('info', 'Python backend stopped');
-        resolve();
-      });
-
-      // Send SIGTERM for graceful shutdown
-      proc.kill('SIGTERM');
+        if (!error && this.lastLaunch === proc) this.lastLaunch = null;
+        if (error) reject(error);
+        else {
+          this.sendLog('info', 'Python backend stopped');
+          resolve();
+        }
+      };
+      const checkStopped = () => {
+        if (rootExited && !groupAlive() && taskkillPending === 0) finish();
+      };
+      const signalTree = (force: boolean) => {
+        try {
+          if (ownsGroup) {
+            try { process.kill(-Number(pid), force ? 'SIGKILL' : 'SIGTERM'); }
+            catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+            }
+          } else if (process.platform === 'win32' && pid !== undefined) {
+            // Node maps SIGTERM to immediate root termination on Windows.
+            // taskkill /T retains the tree relationship while stopping workers.
+            taskkillPending += 1;
+            const killer = spawn('taskkill', ['/pid', String(pid), '/t', ...(force ? ['/f'] : [])], {
+              windowsHide: true, stdio: 'ignore',
+            });
+            let completed = false;
+            const timeout = setTimeout(() => { killer.kill(); complete(); }, 2000);
+            const complete = () => {
+              if (completed) return;
+              completed = true;
+              clearTimeout(timeout);
+              taskkillPending -= 1;
+              checkStopped();
+            };
+            killer.once('exit', complete);
+            killer.once('error', complete);
+          } else {
+            proc.kill(force ? 'SIGKILL' : 'SIGTERM');
+          }
+        } catch (error) {
+          finish(error instanceof Error ? error : new Error(String(error)));
+        }
+      };
+      const onExit = () => {
+        rootExited = true;
+        // A root exit is not enough when a worker outlives its parent.
+        if (groupAlive()) signalTree(true);
+        checkStopped();
+      };
+      const pollTimer = setInterval(checkStopped, 50);
+      const forceKillTimer = setTimeout(() => {
+        this.sendLog('warn', 'Force killing Python backend process tree...');
+        signalTree(true);
+        checkStopped();
+      }, 5000);
+      const deadlineTimer = setTimeout(() => {
+        finish(new Error('The Python backend process tree did not stop within 8 seconds'));
+      }, 8000);
+      proc.once('exit', onExit);
+      checkStopped();
+      if (settled) return;
+      signalTree(false);
+      checkStopped();
     });
   }
 
@@ -318,12 +459,12 @@ export class PythonManager {
    * Get the Python command and arguments based on environment
    */
   private getPythonCommand(): { pythonPath: string; args: string[] } {
-    const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
+    const isDev = !app.isPackaged;
 
     if (isDev) {
       // Development: run main.py from python-backend directory
       // The cwd is set to python-backend in the spawn call
-      // Use pixi environment Python if available, otherwise fall back to system python
+      // Use only the checkout's configured Pixi interpreter.
       const pixiPython = pixiPythonExecutable(app.getAppPath(), process.platform);
       return {
         pythonPath: pixiPython,
@@ -350,7 +491,7 @@ export class PythonManager {
   /**
    * Wait for the Python backend to be ready
    */
-  private async waitForReady(): Promise<void> {
+  private async waitForReady(child: ChildProcess, signal: AbortSignal): Promise<void> {
     this.sendLog(
       'info',
       'Waiting for Python backend to be ready (first launch can take ~60s while the scientific stack and numba caches warm up)...'
@@ -366,19 +507,22 @@ export class PythonManager {
     // state even though the backend became healthy seconds later. A live
     // process is either booting or serving — only a dead one is a failure.
     for (;;) {
+      this.assertStartupActive(signal);
       // If we spawned the process and it has already exited, fail fast so the
       // real error (crash, missing dependency, etc.) surfaces immediately.
       // The exit handler in start() sets this.process to null on child exit.
       if (this.startupError) {
         throw this.startupError;
       }
-      if (!this.process) {
+      if (this.process !== child) {
         throw new Error('Python backend process exited before becoming ready');
       }
 
       try {
         const announcedPort = this.announcedPort;
-        if (announcedPort !== null && await this.checkAuthenticatedReady(announcedPort)) {
+        if (announcedPort !== null && await this.checkAuthenticatedReady(announcedPort, signal)) {
+          this.assertStartupActive(signal);
+          if (this.process !== child) throw new Error('Python backend process exited before becoming ready');
           const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
           this.sendLog('info', `Python backend is ready! (took ${elapsed}s)`);
           return;
@@ -386,6 +530,7 @@ export class PythonManager {
       } catch {
         // Ignore errors, keep trying
       }
+      this.assertStartupActive(signal);
 
       // Periodic progress so a slow cold start doesn't look like a hang, with
       // a one-time escalation to warn once the start is unusually slow.
@@ -403,15 +548,24 @@ export class PythonManager {
         lastProgressLog = Date.now();
       }
 
-      await this.sleep(this.retryInterval);
+      await this.sleep(this.retryInterval, signal);
     }
   }
 
   /**
    * Check if the backend is healthy
    */
-  private checkHealth(port: number = this.getPort()): Promise<boolean> {
+  private checkHealth(port: number = this.getPort(), signal?: AbortSignal): Promise<boolean> {
     return new Promise((resolve) => {
+      if (signal?.aborted) { resolve(false); return; }
+      let settled = false;
+      const finish = (healthy: boolean) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener('abort', onAbort);
+        resolve(healthy);
+      };
+      const onAbort = () => { req.destroy(); finish(false); };
       const req = http.request(
         {
           hostname: '127.0.0.1',
@@ -421,26 +575,36 @@ export class PythonManager {
           timeout: 1000,
         },
         (res) => {
-          resolve(res.statusCode === 200);
+          res.resume();
+          finish(res.statusCode === 200);
         }
       );
 
       req.on('error', () => {
-        resolve(false);
+        finish(false);
       });
 
       req.on('timeout', () => {
         req.destroy();
-        resolve(false);
+        finish(false);
       });
-
+      signal?.addEventListener('abort', onAbort, { once: true });
       req.end();
     });
   }
 
   /** Confirm that the child received this launch's private session credential. */
-  private checkAuthenticatedReady(port: number): Promise<boolean> {
+  private checkAuthenticatedReady(port: number, signal?: AbortSignal): Promise<boolean> {
     return new Promise((resolve) => {
+      if (signal?.aborted) { resolve(false); return; }
+      let settled = false;
+      const finish = (ready: boolean) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener('abort', onAbort);
+        resolve(ready);
+      };
+      const onAbort = () => { req.destroy(); finish(false); };
       const req = http.request(
         {
           hostname: '127.0.0.1',
@@ -452,15 +616,16 @@ export class PythonManager {
         },
         (res) => {
           res.resume();
-          resolve(res.statusCode === 200);
+          finish(res.statusCode === 200);
         }
       );
 
-      req.on('error', () => resolve(false));
+      req.on('error', () => finish(false));
       req.on('timeout', () => {
         req.destroy();
-        resolve(false);
+        finish(false);
       });
+      signal?.addEventListener('abort', onAbort, { once: true });
       req.end();
     });
   }
@@ -468,8 +633,21 @@ export class PythonManager {
   /**
    * Sleep for a specified number of milliseconds
    */
-  private sleep(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
+  private sleep(ms: number, signal?: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) { reject(new PythonStartupCancelledError()); return; }
+      const finish = () => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      const timer = setTimeout(finish, ms);
+      const onAbort = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        reject(new PythonStartupCancelledError());
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
   }
 
   /**
@@ -523,17 +701,16 @@ export class PythonManager {
 
     return new Promise((resolve, reject) => {
       let settled = false;
-      let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
       const fail = (message: string) => {
         if (settled) return;
         settled = true;
-        if (deadlineTimer) clearTimeout(deadlineTimer);
+        clearTimeout(deadlineTimer);
         reject(new Error(message));
       };
       const succeed = (grant: NativeFileGrant) => {
         if (settled) return;
         settled = true;
-        if (deadlineTimer) clearTimeout(deadlineTimer);
+        clearTimeout(deadlineTimer);
         resolve(grant);
       };
 
@@ -629,7 +806,8 @@ export class PythonManager {
           'Native file authorization could not reach the Electron-managed backend. Restart Stingray Explorer and try again.'
         );
       });
-      deadlineTimer = setTimeout(() => {
+      // Install the deadline before end() can start asynchronous callbacks.
+      const deadlineTimer = setTimeout(() => {
         req.destroy();
         fail(
           'Native file authorization timed out. Check that the backend is running, then select the file again.'
@@ -643,7 +821,10 @@ export class PythonManager {
    * Restart the Python backend
    */
   async restart(): Promise<void> {
-    await this.stop();
+    const stopping = this.stop();
+    const revision = this.stopRevision;
+    await stopping;
+    if (revision !== this.stopRevision) throw new PythonStartupCancelledError();
     await this.start();
   }
 }

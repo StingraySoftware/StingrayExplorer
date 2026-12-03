@@ -1,11 +1,19 @@
 import { app, Menu, shell, BrowserWindow, MenuItemConstructorOptions } from 'electron';
+import type { MenuCommand } from '../src/types/workspaceCommands';
 
 const isMac = process.platform === 'darwin';
 
 /**
  * Create the application menu
  */
-export function createAppMenu(mainWindow: BrowserWindow): void {
+export function createAppMenu(
+  mainWindow: BrowserWindow,
+  onCommand: (command: MenuCommand) => void,
+  reloadWindow: (ignoreCache?: boolean) => void
+): void {
+  const dispatch = (command: MenuCommand): void => {
+    if (!mainWindow.isDestroyed()) onCommand(command);
+  };
   const template: MenuItemConstructorOptions[] = [
     // App menu (macOS only)
     ...(isMac
@@ -19,7 +27,7 @@ export function createAppMenu(mainWindow: BrowserWindow): void {
                 label: 'Preferences...',
                 accelerator: 'CmdOrCtrl+,',
                 click: (): void => {
-                  mainWindow.webContents.send('menu:preferences');
+                  dispatch({ type: 'preferences' });
                 },
               },
               { type: 'separator' as const },
@@ -40,14 +48,20 @@ export function createAppMenu(mainWindow: BrowserWindow): void {
       label: 'File',
       submenu: [
         {
-          label: 'Open File...',
+          label: 'Open Data File...',
           accelerator: 'CmdOrCtrl+O',
           click: (): void => {
-            mainWindow.webContents.send('menu:openFile');
+            dispatch({ type: 'open-data' });
           },
         },
         {
+          label: 'Open Project...',
+          accelerator: 'CmdOrCtrl+Shift+O',
+          click: (): void => dispatch({ type: 'open-project' }),
+        },
+        {
           label: 'Open Recent',
+          enabled: false,
           role: 'recentDocuments' as const,
           submenu: [
             {
@@ -61,21 +75,21 @@ export function createAppMenu(mainWindow: BrowserWindow): void {
           label: 'Save',
           accelerator: 'CmdOrCtrl+S',
           click: (): void => {
-            mainWindow.webContents.send('menu:save');
+            dispatch({ type: 'save-project' });
           },
         },
         {
           label: 'Save As...',
           accelerator: 'CmdOrCtrl+Shift+S',
           click: (): void => {
-            mainWindow.webContents.send('menu:saveAs');
+            dispatch({ type: 'save-project-as' });
           },
         },
         {
           label: 'Export...',
           accelerator: 'CmdOrCtrl+E',
           click: (): void => {
-            mainWindow.webContents.send('menu:export');
+            dispatch({ type: 'export' });
           },
         },
         { type: 'separator' },
@@ -99,7 +113,8 @@ export function createAppMenu(mainWindow: BrowserWindow): void {
               { role: 'delete' as const },
               { role: 'selectAll' as const },
             ]
-          : [{ role: 'delete' as const }, { type: 'separator' as const }, { role: 'selectAll' as const }]),
+          : [{ role: 'delete' as const }, { type: 'separator' as const }, { role: 'selectAll' as const },
+            { type: 'separator' as const }, { label: 'Preferences...', accelerator: 'CmdOrCtrl+,', click: (): void => dispatch({ type: 'preferences' }) }]),
       ],
     },
 
@@ -107,8 +122,8 @@ export function createAppMenu(mainWindow: BrowserWindow): void {
     {
       label: 'View',
       submenu: [
-        { role: 'reload' },
-        { role: 'forceReload' },
+        { label: 'Reload', accelerator: 'CmdOrCtrl+R', click: (): void => reloadWindow() },
+        { label: 'Force Reload', accelerator: 'CmdOrCtrl+Shift+R', click: (): void => reloadWindow(true) },
         { role: 'toggleDevTools' },
         { type: 'separator' },
         { role: 'resetZoom' },
@@ -121,7 +136,7 @@ export function createAppMenu(mainWindow: BrowserWindow): void {
           label: 'Toggle Sidebar',
           accelerator: 'CmdOrCtrl+B',
           click: (): void => {
-            mainWindow.webContents.send('menu:toggleSidebar');
+            dispatch({ type: 'toggle-sidebar' });
           },
         },
       ],
@@ -137,19 +152,19 @@ export function createAppMenu(mainWindow: BrowserWindow): void {
             {
               label: 'Power Spectrum',
               click: (): void => {
-                mainWindow.webContents.send('menu:navigate', '/quicklook/power-spectrum');
+                dispatch({ type: 'navigate', path: '/quicklook/power-spectrum' });
               },
             },
             {
               label: 'Light Curve',
               click: (): void => {
-                mainWindow.webContents.send('menu:navigate', '/quicklook/light-curve');
+                dispatch({ type: 'navigate', path: '/quicklook/light-curve' });
               },
             },
             {
               label: 'Cross Spectrum',
               click: (): void => {
-                mainWindow.webContents.send('menu:navigate', '/quicklook/cross-spectrum');
+                dispatch({ type: 'navigate', path: '/quicklook/cross-spectrum' });
               },
             },
           ],
@@ -160,13 +175,19 @@ export function createAppMenu(mainWindow: BrowserWindow): void {
             {
               label: 'Period Search',
               click: (): void => {
-                mainWindow.webContents.send('menu:navigate', '/pulsar/search');
+                dispatch({ type: 'navigate', path: '/pulsar/search' });
               },
             },
             {
               label: 'Phase Folding',
               click: (): void => {
-                mainWindow.webContents.send('menu:navigate', '/pulsar/folding');
+                dispatch({ type: 'navigate', path: '/pulsar/folding' });
+              },
+            },
+            {
+              label: 'Phaseogram',
+              click: (): void => {
+                dispatch({ type: 'navigate', path: '/pulsar/phaseogram' });
               },
             },
           ],
@@ -177,13 +198,19 @@ export function createAppMenu(mainWindow: BrowserWindow): void {
             {
               label: 'Model Builder',
               click: (): void => {
-                mainWindow.webContents.send('menu:navigate', '/modeling/builder');
+                dispatch({ type: 'navigate', path: '/modeling/builder' });
               },
             },
             {
               label: 'MCMC Fitting',
               click: (): void => {
-                mainWindow.webContents.send('menu:navigate', '/modeling/mcmc');
+                dispatch({ type: 'navigate', path: '/modeling/mcmc' });
+              },
+            },
+            {
+              label: 'Model Comparison',
+              click: (): void => {
+                dispatch({ type: 'navigate', path: '/modeling/comparison' });
               },
             },
           ],
@@ -192,7 +219,7 @@ export function createAppMenu(mainWindow: BrowserWindow): void {
         {
           label: 'Simulator',
           click: (): void => {
-            mainWindow.webContents.send('menu:navigate', '/simulator');
+            dispatch({ type: 'navigate', path: '/simulator' });
           },
         },
       ],

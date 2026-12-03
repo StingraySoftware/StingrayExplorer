@@ -2,6 +2,7 @@
  * API client for communicating with the Python backend
  */
 import { captureBackendEpoch, isBackendEpochCurrent } from './backendEpoch';
+import { beginWorkspaceRequest, markWorkspaceChanged } from './workspaceChanges';
 
 export interface ApiResponse<T = unknown> {
   success: boolean;
@@ -70,6 +71,11 @@ class ApiClient {
       },
     };
 
+    const method = (options.method || 'GET').toUpperCase();
+    const isNameValidation = method === 'POST' && endpoint.split('?')[0] === '/api/jobs/check-name';
+    const isWorkspaceRequest = !['GET', 'HEAD', 'OPTIONS'].includes(method) &&
+      !endpoint.startsWith('/api/projects/') && !endpoint.includes('selection-preview') && !isNameValidation;
+    const finishRequest = isWorkspaceRequest ? beginWorkspaceRequest(epoch.version) : () => undefined;
     try {
       const response = await fetch(url, config);
       if (!isBackendEpochCurrent(epoch)) return obsoleteResponse();
@@ -103,6 +109,13 @@ class ApiClient {
 
       const data = await response.json();
       if (!isBackendEpochCurrent(epoch)) return obsoleteResponse();
+      // Background submissions and loads can publish data after the initiating
+      // page unmounts. Protect that intent immediately, before status polling.
+      // Observing jobs is not an edit: periodic GETs must not invalidate a save
+      // captured while those same completed jobs are still listed.
+      if (data.success && isWorkspaceRequest && (method === 'DELETE' || /^\/api\/(jobs\/|data\/(load|derived\/))/.test(endpoint))) {
+        markWorkspaceChanged('Data workspace changed');
+      }
       console.log(`[ApiClient] Response:`, data.success ? 'success' : 'failed');
       return data;
     } catch (error) {
@@ -115,6 +128,8 @@ class ApiClient {
         message: `Request failed: ${errorMessage}`,
         error: errorMessage,
       };
+    } finally {
+      finishRequest();
     }
   }
 

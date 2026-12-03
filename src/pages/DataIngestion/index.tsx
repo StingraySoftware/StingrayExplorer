@@ -1,5 +1,6 @@
 import { useWorkspaceState } from '@/api/workspaceSession';
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useEffectEvent, useCallback, useRef } from 'react';
+import { useLocation, useNavigate } from 'react-router';
 import {
   Box,
   Typography,
@@ -90,6 +91,7 @@ import ShowChartIcon from '@mui/icons-material/ShowChart';
 import { apiClient } from '@/api/client';
 import { useUIStore } from '@/store/uiStore';
 import { useJobStore } from '@/store/jobStore';
+import { captureBackendEpoch, isBackendEpochCurrent } from '@/api/backendEpoch';
 
 type AlertSeverity = 'success' | 'error' | 'warning' | 'info';
 
@@ -207,6 +209,19 @@ export const mergeGrantedSelections = (
 };
 
 const DataIngestionPage: React.FC = () => {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const mounted = useRef(true);
+  const nativeDialogRequest = useRef(0);
+  const selectionRevision = useRef(0);
+  const sizeRequest = useRef(0);
+  const metadataRequest = useRef(0);
+  const rmfDialogRequest = useRef(0);
+  const perFileRmfRequests = useRef(new Map<string, number>());
+  const eventListsRequest = useRef(0);
+  const loadRequest = useRef(0);
+  const consumedNativeImports = useRef(new Set<string>());
+  const selectionEpoch = useRef(captureBackendEpoch());
   // Global notification store
   const { addNotification } = useUIStore();
 
@@ -214,6 +229,7 @@ const DataIngestionPage: React.FC = () => {
 
   // Form state - Local File (batch mode)
   const [selectedFiles, setSelectedFiles] = useState<GrantedFileSelection[]>([]);
+  const selectedFilesRef = useRef<GrantedFileSelection[]>([]);
   const [fileNames, setFileNames] = useState<Record<string, string>>({});
   const [fileFormat, setFileFormat] = useWorkspaceState<EventInputFormat>('DataIngestion/index.tsx:fileFormat:1', 'ogip');
   const [isLoading, setIsLoading] = useState<boolean>(false);
@@ -316,23 +332,43 @@ const DataIngestionPage: React.FC = () => {
     () => getLastLoadedFiles()?.files ?? []
   );
 
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      nativeDialogRequest.current += 1;
+      selectionRevision.current += 1;
+      sizeRequest.current += 1;
+      metadataRequest.current += 1;
+      rmfDialogRequest.current += 1;
+      eventListsRequest.current += 1;
+      loadRequest.current += 1;
+    };
+  }, []);
+
   // Fetch loaded event lists on mount and after operations. The result is
   // applied from promise callbacks so the mount effect sets no state synchronously.
-  const applyEventLists = useCallback((): Promise<void> => apiClient
+  const applyEventLists = useCallback((): Promise<void> => {
+    const request = ++eventListsRequest.current;
+    const epoch = captureBackendEpoch();
+    const current = () => mounted.current && request === eventListsRequest.current &&
+      isBackendEpochCurrent(epoch);
+    return apiClient
     // Ensure we have the correct port
     .getPort()
-    .then(() => dataApi.listEventLists())
+    .then(() => current() ? dataApi.listEventLists() : null)
     .then((response) => {
-      if (response.success && response.data) {
+      if (current() && response?.success && response.data) {
         setLoadedEventLists(response.data);
       }
     })
     .catch((error: unknown) => {
-      console.error('Failed to fetch event lists:', error);
+      if (current()) console.error('Failed to fetch event lists:', error);
     })
     .finally(() => {
-      setIsRefreshing(false);
-    }), []);
+      if (current()) setIsRefreshing(false);
+    });
+  }, []);
 
   const fetchEventLists = useCallback(async (): Promise<void> => {
     setIsRefreshing(true);
@@ -387,13 +423,20 @@ const DataIngestionPage: React.FC = () => {
 
   // Check file size when file is selected (single file)
   const checkFileSize = async (file: GrantedFileSelection): Promise<void> => {
+    const request = ++sizeRequest.current;
+    const revision = selectionRevision.current;
+    const epoch = captureBackendEpoch();
+    const current = () => mounted.current && request === sizeRequest.current &&
+      revision === selectionRevision.current && isBackendEpochCurrent(epoch);
     setIsCheckingFileSize(true);
     try {
       await apiClient.getPort();
+      if (!current()) return;
       const response = await dataApi.checkFileSize({
         file_path: file.path,
         file_grant: file.grant,
       });
+      if (!current()) return;
       if (response.success && response.data) {
         setFileSizeInfo(response.data);
         // Auto-enable lazy loading if recommended for large files
@@ -402,10 +445,11 @@ const DataIngestionPage: React.FC = () => {
         }
       }
     } catch (error) {
+      if (!current()) return;
       console.error('Failed to check file size:', error);
       setFileSizeInfo(null);
     } finally {
-      setIsCheckingFileSize(false);
+      if (current()) setIsCheckingFileSize(false);
     }
   };
 
@@ -413,12 +457,19 @@ const DataIngestionPage: React.FC = () => {
   const checkBatchFileSize = async (files: GrantedFileSelection[]): Promise<void> => {
     if (files.length === 0) return;
 
+    const request = ++sizeRequest.current;
+    const revision = selectionRevision.current;
+    const epoch = captureBackendEpoch();
+    const current = () => mounted.current && request === sizeRequest.current &&
+      revision === selectionRevision.current && isBackendEpochCurrent(epoch);
     setIsCheckingBatchSize(true);
     try {
       await apiClient.getPort();
+      if (!current()) return;
       const response = await dataApi.checkBatchFileSize(
         files.map((file) => ({ file_path: file.path, file_grant: file.grant }))
       );
+      if (!current()) return;
       if (response.success && response.data) {
         setBatchSizeInfo(response.data);
         setBatchSizeSelectionPaths(files.map((file) => file.path));
@@ -431,11 +482,12 @@ const DataIngestionPage: React.FC = () => {
         setBatchSizeSelectionPaths([]);
       }
     } catch (error) {
+      if (!current()) return;
       console.error('Failed to check batch file sizes:', error);
       setBatchSizeInfo(null);
       setBatchSizeSelectionPaths([]);
     } finally {
-      setIsCheckingBatchSize(false);
+      if (current()) setIsCheckingBatchSize(false);
     }
   };
 
@@ -446,15 +498,27 @@ const DataIngestionPage: React.FC = () => {
       return;
     }
 
+    const request = ++metadataRequest.current;
+    const revision = selectionRevision.current;
+    const epoch = captureBackendEpoch();
+    const source = selectedFiles[0];
+    const current = () => mounted.current && request === metadataRequest.current &&
+      revision === selectionRevision.current && isBackendEpochCurrent(epoch);
+    if (!isBackendEpochCurrent(selectionEpoch.current)) {
+      showAlert('Select the files again after the backend changes.', 'warning');
+      return;
+    }
     setIsLoadingMetadata(true);
     try {
       await apiClient.getPort();
+      if (!current()) return;
       // Use first file for metadata preview
       const response = await dataApi.getFileMetadata({
-        file_path: selectedFiles[0].path,
-        file_grant: selectedFiles[0].grant,
+        file_path: source.path,
+        file_grant: source.grant,
         fmt: fileFormat,
       });
+      if (!current()) return;
       if (response.success && response.data) {
         setFileMetadata(response.data);
         // Auto-populate time range with full file duration
@@ -474,59 +538,94 @@ const DataIngestionPage: React.FC = () => {
         showAlert(response.message || 'Failed to fetch file metadata', 'error', 'Metadata Error');
       }
     } catch (error) {
+      if (!current()) return;
       console.error('Failed to fetch file metadata:', error);
       showAlert('Failed to fetch file metadata', 'error', 'Metadata Error');
     } finally {
-      setIsLoadingMetadata(false);
+      if (current()) setIsLoadingMetadata(false);
     }
+  };
+
+  const invalidateSelectionDetails = (): void => {
+    selectionRevision.current += 1;
+    sizeRequest.current += 1;
+    metadataRequest.current += 1;
+    setFileSizeInfo(null);
+    setBatchSizeInfo(null);
+    setBatchSizeSelectionPaths([]);
+    setFileMetadata(null);
+    setIsCheckingFileSize(false);
+    setIsCheckingBatchSize(false);
+    setIsLoadingMetadata(false);
+  };
+
+  const changeFileFormat = (format: EventInputFormat): void => {
+    metadataRequest.current += 1;
+    setFileMetadata(null);
+    setIsLoadingMetadata(false);
+    setFileFormat(format);
   };
 
   const addGrantedFiles = (
     files: GrantedFileSelection[],
     preferredNames: Record<string, string> = {}
   ): void => {
+    const previousAuthorityIsCurrent = isBackendEpochCurrent(selectionEpoch.current);
     const { merged: mergedFiles, added: newFiles } = mergeGrantedSelections(
-      selectedFiles,
+      previousAuthorityIsCurrent ? selectedFilesRef.current : [],
       files
     );
+    const wasEmpty = !previousAuthorityIsCurrent || selectedFilesRef.current.length === 0;
+    invalidateSelectionDetails();
+    if (!previousAuthorityIsCurrent) {
+      rmfDialogRequest.current += 1;
+      setRmfSelection(null);
+      setPerFileRmfSelections({});
+    }
+    selectionEpoch.current = captureBackendEpoch();
+    selectedFilesRef.current = mergedFiles;
     setSelectedFiles(mergedFiles);
 
-    if (newFiles.length > 0 && selectedFiles.length === 0) {
-      setFileFormat(detectFormatFromExtension(newFiles[0].path));
+    if (newFiles.length > 0 && wasEmpty) {
+      changeFileFormat(detectFormatFromExtension(newFiles[0].path));
     }
 
-    const mergedNames = { ...fileNames };
-    newFiles.forEach((file) => {
-      const filename = file.path.split(/[\\/]/).pop() || 'event_list';
-      const fallbackName = filename.split('.')[0] || 'event_list';
-      const preferredName = preferredNames[file.path]?.trim();
-      const baseName = preferredName || fallbackName;
-      let uniqueName = baseName;
-      let counter = 1;
-      while (Object.values(mergedNames).includes(uniqueName)) {
-        uniqueName = `${baseName}_${counter}`;
-        counter++;
-      }
-      mergedNames[file.path] = uniqueName;
+    setFileNames((previous) => {
+      const mergedNames = previousAuthorityIsCurrent ? { ...previous } : {};
+      newFiles.forEach((file) => {
+        const filename = file.path.split(/[\\/]/).pop() || 'event_list';
+        const fallbackName = filename.split('.')[0] || 'event_list';
+        const preferredName = preferredNames[file.path]?.trim();
+        const baseName = preferredName || fallbackName;
+        let uniqueName = baseName;
+        let counter = 1;
+        while (Object.values(mergedNames).includes(uniqueName)) {
+          uniqueName = `${baseName}_${counter}`;
+          counter++;
+        }
+        mergedNames[file.path] = uniqueName;
+      });
+      return mergedNames;
     });
-    setFileNames(mergedNames);
 
-    const mergedConfigs = { ...perFileConfigs };
-    newFiles.forEach((file) => {
-      mergedConfigs[file.path] = {
-        fmt: detectFormatFromExtension(file.path),
-        high_precision: false,
-        skip_checks: false,
-        use_partial_loading: false,
-        partial_mode: 'time_range',
-        time_range_start: 0,
-        time_range_end: 100,
-        event_start_index: 0,
-        event_count: 10000,
-        notes: '',
-      };
+    setPerFileConfigs((previous) => {
+      const mergedConfigs = previousAuthorityIsCurrent ? { ...previous } : {};
+      newFiles.forEach((file) => {
+        mergedConfigs[file.path] = {
+          fmt: detectFormatFromExtension(file.path),
+          high_precision: false,
+          skip_checks: false,
+          use_partial_loading: false,
+          partial_mode: 'time_range',
+          time_range_start: 0,
+          time_range_end: 100,
+          event_start_index: 0,
+          event_count: 10000,
+          notes: '',
+        };
+      });
+      return mergedConfigs;
     });
-    setPerFileConfigs(mergedConfigs);
 
     if (mergedFiles.length > 1) {
       void checkBatchFileSize(mergedFiles);
@@ -540,6 +639,15 @@ const DataIngestionPage: React.FC = () => {
 
   // Handle file selection via Electron dialog (supports multiple files).
   const handleBrowseFiles = async (): Promise<void> => {
+    const request = ++nativeDialogRequest.current;
+    const revision = selectionRevision.current;
+    const epoch = captureBackendEpoch();
+    const current = () => mounted.current && request === nativeDialogRequest.current &&
+      revision === selectionRevision.current && isBackendEpochCurrent(epoch);
+    if (!epoch.isReady) {
+      showAlert('Wait for the backend to reconnect before selecting files.', 'warning');
+      return;
+    }
     if (!window.electronAPI?.openGrantedFile) {
       showAlert('Granted file dialog not available (Electron API not found)', 'error');
       return;
@@ -551,16 +659,45 @@ const DataIngestionPage: React.FC = () => {
         filters: EVENT_FILE_FILTERS,
         multiple: true,
       });
-      if (files?.length) addGrantedFiles(files);
+      if (current() && files?.length) addGrantedFiles(files);
     } catch (error) {
+      if (!current()) return;
       const detail = error instanceof Error ? error.message : String(error);
       showAlert(`Could not open the granted file dialog: ${detail}`, 'error');
     }
   };
 
+  const browseFilesFromMenu = useEffectEvent(() => {
+    setDataInputTab(0);
+    void handleBrowseFiles();
+  });
+  const nativeImportRequest = typeof location.state?.nativeImportRequest === 'string'
+    ? location.state.nativeImportRequest as string
+    : null;
+  useEffect(() => {
+    if (!nativeImportRequest) return;
+    let active = true;
+    // Strict Mode replays effects before this microtask. Only the surviving
+    // effect consumes the intent and opens one operating-system dialog.
+    queueMicrotask(() => {
+      if (!active || consumedNativeImports.current.has(nativeImportRequest)) return;
+      consumedNativeImports.current.add(nativeImportRequest);
+      const nextState = { ...location.state };
+      delete nextState.nativeImportRequest;
+      void navigate(
+        { pathname: location.pathname, search: location.search, hash: location.hash },
+        { replace: true, state: Object.keys(nextState).length ? nextState : null }
+      );
+      browseFilesFromMenu();
+    });
+    return () => { active = false; };
+  }, [nativeImportRequest, location.state, location.pathname, location.search, location.hash, navigate]);
+
   // Remove a file from the selection
   const handleRemoveFile = (filePath: string): void => {
-    const newFiles = selectedFiles.filter((file) => file.path !== filePath);
+    invalidateSelectionDetails();
+    const newFiles = selectedFilesRef.current.filter((file) => file.path !== filePath);
+    selectedFilesRef.current = newFiles;
     setSelectedFiles(newFiles);
 
     // Update file names
@@ -596,6 +733,8 @@ const DataIngestionPage: React.FC = () => {
 
   // Clear all selected files
   const handleClearSelection = (): void => {
+    invalidateSelectionDetails();
+    selectedFilesRef.current = [];
     setSelectedFiles([]);
     setFileNames({});
     setPerFileConfigs({});
@@ -609,6 +748,15 @@ const DataIngestionPage: React.FC = () => {
 
   // Historical paths are display hints only. A fresh native selection creates new grants.
   const handleRestoreLastFiles = async (): Promise<void> => {
+    const request = ++nativeDialogRequest.current;
+    const revision = selectionRevision.current;
+    const epoch = captureBackendEpoch();
+    const current = () => mounted.current && request === nativeDialogRequest.current &&
+      revision === selectionRevision.current && isBackendEpochCurrent(epoch);
+    if (!epoch.isReady) {
+      showAlert('Wait for the backend to reconnect before selecting files.', 'warning');
+      return;
+    }
     const lastLoaded = getLastLoadedFiles();
     if (!lastLoaded || lastLoaded.files.length === 0) {
       showAlert('No previously loaded files found', 'info');
@@ -626,13 +774,14 @@ const DataIngestionPage: React.FC = () => {
         filters: EVENT_FILE_FILTERS,
         multiple: true,
       });
-      if (!files?.length) return;
+      if (!current() || !files?.length) return;
       addGrantedFiles(files, lastLoaded.fileNames);
       showAlert(
         `Granted ${files.length} freshly selected file${files.length === 1 ? '' : 's'}.`,
         'success'
       );
     } catch (error) {
+      if (!current()) return;
       const detail = error instanceof Error ? error.message : String(error);
       showAlert(`Could not reselect previous files: ${detail}`, 'error');
     }
@@ -670,6 +819,11 @@ const DataIngestionPage: React.FC = () => {
 
   // Handle RMF file selection
   const handleBrowseRmfFile = async (): Promise<void> => {
+    const request = ++rmfDialogRequest.current;
+    const revision = selectionRevision.current;
+    const epoch = captureBackendEpoch();
+    const current = () => mounted.current && request === rmfDialogRequest.current &&
+      revision === selectionRevision.current && isBackendEpochCurrent(epoch);
     if (!window.electronAPI?.openGrantedFile) {
       showAlert('Granted file dialog not available (Electron API not found)', 'error');
       return;
@@ -681,8 +835,9 @@ const DataIngestionPage: React.FC = () => {
         filters: RMF_FILE_FILTERS,
         multiple: false,
       });
-      if (files?.length) setRmfSelection(files[0]);
+      if (current() && files?.length) setRmfSelection(files[0]);
     } catch (error) {
+      if (!current()) return;
       const detail = error instanceof Error ? error.message : String(error);
       showAlert(`Could not open the granted RMF dialog: ${detail}`, 'error');
     }
@@ -690,6 +845,14 @@ const DataIngestionPage: React.FC = () => {
 
   // Handle per-file RMF file browsing
   const handleBrowsePerFileRmf = async (filePath: string): Promise<void> => {
+    const request = (perFileRmfRequests.current.get(filePath) ?? 0) + 1;
+    perFileRmfRequests.current.set(filePath, request);
+    const revision = selectionRevision.current;
+    const epoch = captureBackendEpoch();
+    const current = () => mounted.current &&
+      request === perFileRmfRequests.current.get(filePath) &&
+      revision === selectionRevision.current && isBackendEpochCurrent(epoch) &&
+      selectedFilesRef.current.some((file) => file.path === filePath);
     if (!window.electronAPI?.openGrantedFile) {
       showAlert('Granted file dialog not available (Electron API not found)', 'error');
       return;
@@ -701,20 +864,37 @@ const DataIngestionPage: React.FC = () => {
         filters: RMF_FILE_FILTERS,
         multiple: false,
       });
-      if (files?.length) {
+      if (current() && files?.length) {
         setPerFileRmfSelections((previous) => ({
           ...previous,
           [filePath]: files[0],
         }));
       }
     } catch (error) {
+      if (!current()) return;
       const detail = error instanceof Error ? error.message : String(error);
       showAlert(`Could not open the granted RMF dialog: ${detail}`, 'error');
     }
   };
 
+  const clearRmfSelection = (): void => {
+    rmfDialogRequest.current += 1;
+    setRmfSelection(null);
+  };
+
+  const clearPerFileRmf = (filePath: string): void => {
+    perFileRmfRequests.current.set(filePath, (perFileRmfRequests.current.get(filePath) ?? 0) + 1);
+    setPerFileRmfSelections((previous) => ({ ...previous, [filePath]: undefined }));
+  };
+
   // Handle loading files (single or batch) - submits background jobs
   const handleLoadFile = async (): Promise<void> => {
+    if (!isBackendEpochCurrent(selectionEpoch.current)) {
+      handleClearSelection();
+      setRmfSelection(null);
+      showAlert('Select the files again after the backend changes.', 'warning');
+      return;
+    }
     if (selectedFiles.length === 0) {
       showAlert('Please select a file first', 'warning');
       return;
@@ -735,12 +915,19 @@ const DataIngestionPage: React.FC = () => {
       return;
     }
 
+    const request = ++loadRequest.current;
+    const epoch = captureBackendEpoch();
+    const revision = selectionRevision.current;
+    const current = () => mounted.current && request === loadRequest.current &&
+      isBackendEpochCurrent(epoch);
+    const currentSelection = () => current() && revision === selectionRevision.current;
     setIsLoading(true);
     // Batch result cleared (job queue handles results)
     setAlert({ open: false, message: '', severity: 'info' });
 
     try {
       await apiClient.getPort();
+      if (!currentSelection()) return;
 
       // Parse additional columns if provided (for shared settings)
       const additionalColumnsArray = additionalColumns.trim()
@@ -776,6 +963,7 @@ const DataIngestionPage: React.FC = () => {
             : jobParams
         );
 
+        if (!currentSelection()) return;
         if (response.success && response.data) {
           showAlert(
             `Job submitted: ${response.data.display_name}. Check sidebar for progress.`,
@@ -846,6 +1034,7 @@ const DataIngestionPage: React.FC = () => {
             : batchParams
         );
 
+        if (!currentSelection()) return;
         if (response.success && response.data) {
           showAlert(
             `Batch job submitted: ${selectedFiles.length} files. Check sidebar for progress.`,
@@ -862,15 +1051,19 @@ const DataIngestionPage: React.FC = () => {
         }
       }
     } catch (error) {
+      if (!currentSelection()) return;
       const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
       showAlert(`Error: ${errorMessage}`, 'error', 'Job Submit Error');
     } finally {
-      setIsLoading(false);
+      if (current()) setIsLoading(false);
     }
   };
 
   // Reset form after successful load
   const resetForm = (): void => {
+    invalidateSelectionDetails();
+    selectedFilesRef.current = [];
+    rmfDialogRequest.current += 1;
     setSelectedFiles([]);
     setFileNames({});
     setPerFileConfigs({});
@@ -1560,10 +1753,7 @@ const DataIngestionPage: React.FC = () => {
                                           {perFileRmfSelections[filePath] && (
                                             <IconButton
                                               size="small"
-                                              onClick={() => setPerFileRmfSelections((previous) => ({
-                                                ...previous,
-                                                [filePath]: undefined,
-                                              }))}
+                                              onClick={() => clearPerFileRmf(filePath)}
                                             >
                                               <CloseIcon sx={{ fontSize: '0.875rem' }} />
                                             </IconButton>
@@ -1758,7 +1948,7 @@ const DataIngestionPage: React.FC = () => {
                   <Select
                     value={fileFormat}
                     label="File Format"
-                    onChange={(e) => setFileFormat(e.target.value as EventInputFormat)}
+                    onChange={(e) => changeFileFormat(e.target.value as EventInputFormat)}
                   >
                     <MenuItem value="ogip">OGIP/FITS (recommended)</MenuItem>
                     <MenuItem value="hdf5">HDF5</MenuItem>
@@ -1815,7 +2005,7 @@ const DataIngestionPage: React.FC = () => {
                       Browse
                     </Button>
                     {rmfSelection && (
-                      <IconButton size="small" onClick={() => setRmfSelection(null)}>
+                      <IconButton size="small" onClick={clearRmfSelection}>
                         <CloseIcon fontSize="small" />
                       </IconButton>
                     )}

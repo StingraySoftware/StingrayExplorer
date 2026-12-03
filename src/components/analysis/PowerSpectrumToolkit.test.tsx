@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -13,6 +13,10 @@ import PowerSpectrumToolkit, {
   RebinPresets,
   type PowerSpectrumToolkitProps,
 } from './PowerSpectrumToolkit';
+import { clearDiagnostics, savedDiagnostics } from '@/api/diagnosticResults';
+import { publishBackendEpoch } from '@/api/backendEpoch';
+import { restoreAnalyses, savedAnalyses } from '@/api/projectResults';
+import { restoreWorkspaceSession, workspaceSession } from '@/api/workspaceSession';
 
 const resultId = '11111111-1111-4111-8111-111111111111';
 let workspace = 0;
@@ -40,6 +44,8 @@ const level = {
 
 describe('PowerSpectrumToolkit', () => {
   beforeEach(() => {
+    publishBackendEpoch(null, true);
+    clearDiagnostics();
     workspace += 1;
     renormalizeSpectrum.mockReset(); whiteNoiseLevel.mockReset();
     subtractWhiteNoise.mockReset(); bandRms.mockReset();
@@ -137,7 +143,9 @@ describe('PowerSpectrumToolkit', () => {
     });
     const output = await screen.findByLabelText('Band rms result');
     expect(within(output).getByText('rms 4–6 Hz: 21.2 ± 0.42 %')).toBeInTheDocument();
-    expect(within(output).getByText(/over 33 bins/)).toBeInTheDocument();
+    expect(within(output).getByText(/RMS uses 33 center-selected bins/)).toBeInTheDocument();
+    expect(within(output).getByText(/RMS uses whole bins whose centers lie in the band/)).toBeInTheDocument();
+    expect(within(output).getByText(/only the overlapping parts of boundary bins/)).toBeInTheDocument();
     expect(within(output).getByText('All power spectral bins have M<30.')).toBeInTheDocument();
   });
 
@@ -160,6 +168,55 @@ describe('PowerSpectrumToolkit', () => {
     for (const name of ['Renormalise', 'Show white-noise level', 'Subtract white noise', 'Compute rms']) {
       expect(screen.getByRole('button', { name })).toBeDisabled();
     }
+  });
+
+  it('does not attach a delayed noise level to a replacement spectrum', async () => {
+    let resolve!: (value: unknown) => void;
+    whiteNoiseLevel.mockReturnValue(new Promise((yes) => { resolve = yes; }));
+    const { props, rerender } = renderToolkit();
+    await userEvent.click(screen.getByRole('button', { name: 'Show white-noise level' }));
+    rerender(<PowerSpectrumToolkit {...props} spectrumName="replacement" resultId="new-parent" />);
+    await act(async () => { resolve({ success: true, data: level, message: '', error: null }); });
+    expect(screen.queryByText(/Level 2\.000/)).not.toBeInTheDocument();
+    expect(props.onNoiseLevelChange).toHaveBeenLastCalledWith(null);
+    expect(savedDiagnostics()).toEqual({});
+    expect(screen.getByRole('button', { name: 'Show white-noise level' })).toBeEnabled();
+  });
+
+  it('reopens a saved noise level and overlay on the matching read-only parent without recalculating', async () => {
+    whiteNoiseLevel.mockResolvedValue({ success: true, data: level, message: '', error: null });
+    const { props, unmount } = renderToolkit();
+    await userEvent.click(screen.getByRole('button', { name: 'Show white-noise level' }));
+    expect(await screen.findByText(/Level 2\.000/)).toBeInTheDocument();
+    const records = savedAnalyses();
+    const workspace = workspaceSession();
+    unmount();
+    act(() => { restoreAnalyses(records); restoreWorkspaceSession(workspace); });
+    const restored = renderToolkit({ available: false });
+    expect(screen.getByText(/Level 2\.000/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Show white-noise level' })).toBeDisabled();
+    await waitFor(() => expect(restored.props.onNoiseLevelChange).toHaveBeenLastCalledWith(2));
+    expect(whiteNoiseLevel).toHaveBeenCalledTimes(1);
+    expect(props.onNoiseLevelChange).toHaveBeenLastCalledWith(null);
+  });
+
+  it('keeps a completed band result and its warnings when navigating away and back', async () => {
+    bandRms.mockResolvedValue({
+      success: true, error: null, message: '', warnings: ['finite-sample uncertainty'],
+      data: { name: 'saved_psd', result_id: resultId, norm: 'leahy', band: [4, 6], n_bins: 33,
+        rms: 0.2, rms_err: 0.01, integrated_power: 12, integrated_power_err: 1,
+        noise: 'poisson', white_noise_level: 2, white_noise_subtracted: false, stingray_version: '2.3.2' },
+    });
+    const { unmount } = renderToolkit();
+    await userEvent.type(screen.getByLabelText('From (Hz)'), '4');
+    await userEvent.type(screen.getByLabelText('To (Hz)'), '6');
+    await userEvent.click(screen.getByRole('button', { name: 'Compute rms' }));
+    expect(await screen.findByText(/rms 4–6 Hz: 20\.0/)).toBeInTheDocument();
+    unmount();
+    renderToolkit();
+    expect(screen.getByText(/rms 4–6 Hz: 20\.0/)).toBeInTheDocument();
+    expect(screen.getByText('finite-sample uncertainty')).toBeInTheDocument();
+    expect(bandRms).toHaveBeenCalledTimes(1);
   });
 });
 

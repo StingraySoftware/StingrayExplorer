@@ -7,6 +7,8 @@ export const MAX_FILE_GRANT_RESPONSE_BYTES = 32 * 1024;
 
 const MAX_GRANTED_PATH_LENGTH = 4096;
 const MAX_GRANT_LENGTH = 4096;
+// Native paths and opaque grants must reject embedded ASCII controls.
+// eslint-disable-next-line no-control-regex
 const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
 
 /**

@@ -1,14 +1,18 @@
 import { EventEmitter } from 'node:events';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   request: vi.fn(),
   spawn: vi.fn(),
+  isPackaged: false,
 }));
 
 vi.mock('electron', () => ({
   app: {
-    isPackaged: false,
+    get isPackaged() { return mocks.isPackaged; },
     getAppPath: () => '/test-app',
     getVersion: () => '9.8.7',
   },
@@ -27,7 +31,11 @@ import {
   parseBackendPortAnnouncement,
   pixiPythonExecutable,
   PythonManager,
+  PythonStartupCancelledError,
 } from '../../electron/pythonManager';
+
+const originalResourcesPath = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
+const temporaryDirectories: string[] = [];
 
 class FakeChild extends EventEmitter {
   readonly stdout = new EventEmitter();
@@ -61,7 +69,366 @@ function installHttpResponses(statusFor: (options: { port?: number; path?: strin
 }
 
 afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
+  vi.unstubAllEnvs();
+  mocks.isPackaged = false;
+  if (originalResourcesPath) Object.defineProperty(process, 'resourcesPath', originalResourcesPath);
+  else Reflect.deleteProperty(process, 'resourcesPath');
+  for (const directory of temporaryDirectories.splice(0)) rmSync(directory, { recursive: true, force: true });
+});
+
+describe('PythonManager packaged launch isolation', () => {
+  function resourcesDirectory(): string {
+    const directory = mkdtempSync(path.join(tmpdir(), 'stingray-packaged-runtime-'));
+    temporaryDirectories.push(directory);
+    Object.defineProperty(process, 'resourcesPath', { configurable: true, value: directory });
+    return directory;
+  }
+
+  it('uses only the shipped onedir executable even with inherited development settings', async () => {
+    mocks.isPackaged = true;
+    vi.stubEnv('NODE_ENV', 'development');
+    vi.stubEnv('ELECTRON_RENDERER_URL', 'http://127.0.0.1:1/foreign-renderer');
+    const resources = resourcesDirectory();
+    const executable = path.join(resources, 'python-backend', process.platform === 'win32' ? 'stingray-backend.exe' : 'stingray-backend');
+    mkdirSync(path.dirname(executable));
+    writeFileSync(executable, 'test-owned executable placeholder', { mode: 0o700 });
+    const child = new FakeChild();
+    installHttpResponses((options) => options.path === '/health' ? 404 : 200);
+    mocks.spawn.mockImplementation(() => {
+      queueMicrotask(() => child.stdout.emit('data', Buffer.from('BACKEND_PORT:54321\n')));
+      return child;
+    });
+    const manager = new PythonManager();
+    await manager.start();
+    expect(mocks.spawn).toHaveBeenCalledOnce();
+    const [command, args, options] = mocks.spawn.mock.calls[0];
+    expect(command).toBe(executable);
+    expect(args).toEqual([]);
+    expect(options.cwd).toBeUndefined();
+    await manager.stop();
+  });
+
+  it('refuses a missing bundled backend instead of falling back to Pixi or system Python', async () => {
+    mocks.isPackaged = true;
+    vi.stubEnv('NODE_ENV', 'development');
+    resourcesDirectory();
+    installHttpResponses(() => 404);
+    const manager = new PythonManager();
+    await expect(manager.start()).rejects.toThrow('bundled scientific backend is missing or is not executable');
+    expect(mocks.spawn).not.toHaveBeenCalled();
+    expect(manager.getIsRunning()).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('refuses a nonexecutable bundled backend', async () => {
+    mocks.isPackaged = true;
+    const resources = resourcesDirectory();
+    const executable = path.join(resources, 'python-backend', 'stingray-backend');
+    mkdirSync(path.dirname(executable));
+    writeFileSync(executable, 'not executable');
+    chmodSync(executable, 0o600);
+    installHttpResponses(() => 404);
+    await expect(new PythonManager().start()).rejects.toThrow('bundled scientific backend is missing or is not executable');
+    expect(mocks.spawn).not.toHaveBeenCalled();
+  });
+});
+
+describe('PythonManager cancelled launches and owned process trees', () => {
+  it('coalesces overlapping starts into one child launch', async () => {
+    const child = new FakeChild();
+    installHttpResponses((options) => options.path === '/health' ? 404 : 200);
+    mocks.spawn.mockImplementation(() => {
+      queueMicrotask(() => child.stdout.emit('data', Buffer.from('BACKEND_PORT:54321\n')));
+      return child;
+    });
+    const manager = new PythonManager();
+    const first = manager.start();
+    const second = manager.start();
+    expect(second).toBe(first);
+    await first;
+    expect(mocks.spawn).toHaveBeenCalledOnce();
+    expect(mocks.spawn.mock.calls[0][2].detached).toBe(process.platform !== 'win32');
+    await manager.stop();
+  });
+
+  it('cancels preflight without spawning a child after stop', async () => {
+    const destroy = vi.fn();
+    mocks.request.mockImplementation(() => {
+      const request = new EventEmitter();
+      return Object.assign(request, { end: () => undefined, destroy });
+    });
+    const manager = new PythonManager();
+    const started = manager.start();
+    const cancelled = expect(started).rejects.toBeInstanceOf(PythonStartupCancelledError);
+    await Promise.resolve();
+    await manager.stop();
+    await cancelled;
+    expect(destroy).toHaveBeenCalledOnce();
+    expect(mocks.spawn).not.toHaveBeenCalled();
+    expect(manager.getIsRunning()).toBe(false);
+  });
+
+  it('can retry after a failed spawn without waiting for a nonexistent process tree', async () => {
+    const failed = new FakeChild();
+    const ready = new FakeChild();
+    installHttpResponses((options) => options.path === '/health' ? 404 : 200);
+    mocks.spawn
+      .mockImplementationOnce(() => {
+        queueMicrotask(() => failed.emit('error', new Error('interpreter unavailable')));
+        return failed;
+      })
+      .mockImplementationOnce(() => {
+        queueMicrotask(() => ready.stdout.emit('data', Buffer.from('BACKEND_PORT:54322\n')));
+        return ready;
+      });
+    const manager = new PythonManager();
+    await expect(manager.start()).rejects.toThrow('interpreter unavailable');
+    await manager.start();
+    expect(manager.getPort()).toBe(54322);
+    expect(ready.kill).not.toHaveBeenCalled();
+    await manager.stop();
+  });
+
+  it('rejects a root exit between the readiness response and startup completion', async () => {
+    const child = new FakeChild();
+    mocks.request.mockImplementation((options, callback) => Object.assign(new EventEmitter(), {
+      destroy: vi.fn(),
+      end: () => queueMicrotask(() => {
+        callback(Object.assign(new EventEmitter(), {
+          statusCode: options.path === '/health' ? 404 : 200,
+          resume: () => undefined,
+        }));
+        if (options.path === '/api/status') queueMicrotask(() => child.emit('exit', 1, null));
+      }),
+    }));
+    mocks.spawn.mockImplementation(() => {
+      queueMicrotask(() => child.stdout.emit('data', Buffer.from('BACKEND_PORT:54321\n')));
+      return child;
+    });
+    const manager = new PythonManager();
+    await expect(manager.start()).rejects.toThrow('exited before becoming ready');
+    expect(manager.getIsRunning()).toBe(false);
+    expect(manager.getPort()).toBe(DEFAULT_BACKEND_PORT);
+  });
+
+  it('cancels a living startup and ignores its later output after replacement', async () => {
+    const firstChild = new FakeChild();
+    const secondChild = new FakeChild();
+    installHttpResponses((options) => options.path === '/health' ? 404 : 200);
+    mocks.spawn
+      .mockImplementationOnce(() => firstChild)
+      .mockImplementationOnce(() => {
+        queueMicrotask(() => secondChild.stdout.emit('data', Buffer.from('BACKEND_PORT:54322\n')));
+        return secondChild;
+      });
+    const manager = new PythonManager();
+    const started = manager.start();
+    const cancelled = expect(started).rejects.toBeInstanceOf(PythonStartupCancelledError);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mocks.spawn).toHaveBeenCalledOnce();
+    await manager.stop();
+    await cancelled;
+    const replacement = manager.start();
+    firstChild.stdout.emit('data', Buffer.from('BACKEND_PORT:65432\n'));
+    firstChild.emit('error', new Error('late old child error'));
+    await replacement;
+    expect(manager.getPort()).toBe(54322);
+    expect(manager.getIsRunning()).toBe(true);
+    expect(secondChild.kill).not.toHaveBeenCalled();
+    await manager.stop();
+  });
+
+  it('aborts an outstanding authenticated probe so an old success cannot authorize a new child', async () => {
+    const firstChild = new FakeChild();
+    const secondChild = new FakeChild();
+    let oldCallback!: (response: EventEmitter & { statusCode: number; resume: () => void }) => void;
+    let probeStarted!: () => void;
+    const oldProbe = new Promise<void>((resolve) => { probeStarted = resolve; });
+    const oldDestroy = vi.fn();
+    mocks.request.mockImplementation((options, callback) => {
+      const request = new EventEmitter();
+      const old = options.path === '/api/status' && options.port === 54321;
+      return Object.assign(request, {
+        destroy: old ? oldDestroy : vi.fn(),
+        end: () => {
+          if (old) {
+            oldCallback = callback;
+            probeStarted();
+          } else {
+            queueMicrotask(() => callback(Object.assign(new EventEmitter(), {
+              statusCode: options.path === '/health' ? 404 : 200,
+              resume: () => undefined,
+            })));
+          }
+        },
+      });
+    });
+    mocks.spawn
+      .mockImplementationOnce(() => {
+        queueMicrotask(() => firstChild.stdout.emit('data', Buffer.from('BACKEND_PORT:54321\n')));
+        return firstChild;
+      })
+      .mockImplementationOnce(() => {
+        queueMicrotask(() => secondChild.stdout.emit('data', Buffer.from('BACKEND_PORT:54322\n')));
+        return secondChild;
+      });
+    const manager = new PythonManager();
+    const started = manager.start();
+    const cancelled = expect(started).rejects.toBeInstanceOf(PythonStartupCancelledError);
+    await oldProbe;
+    await manager.stop();
+    await cancelled;
+    await manager.start();
+    oldCallback(Object.assign(new EventEmitter(), { statusCode: 200, resume: () => undefined }));
+    expect(oldDestroy).toHaveBeenCalledOnce();
+    expect(manager.getPort()).toBe(54322);
+    expect(manager.getIsRunning()).toBe(true);
+    expect(secondChild.kill).not.toHaveBeenCalled();
+    await manager.stop();
+  });
+
+  it.skipIf(process.platform === 'win32')('kills surviving workers even when the root exits first', async () => {
+    const child = Object.assign(new FakeChild(), { pid: 43210 });
+    let groupAlive = true;
+    const signals = vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => {
+      if (signal === 0) {
+        if (!groupAlive) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+      } else if (signal === 'SIGTERM') {
+        queueMicrotask(() => child.emit('exit', 0, null));
+      } else if (signal === 'SIGKILL') {
+        groupAlive = false;
+      }
+      return true;
+    });
+    installHttpResponses((options) => options.path === '/health' ? 404 : 200);
+    mocks.spawn.mockImplementation(() => {
+      queueMicrotask(() => child.stdout.emit('data', Buffer.from('BACKEND_PORT:54321\n')));
+      return child;
+    });
+    const manager = new PythonManager();
+    await manager.start();
+    await manager.stop();
+    expect(signals).toHaveBeenCalledWith(-43210, 'SIGTERM');
+    expect(signals).toHaveBeenCalledWith(-43210, 'SIGKILL');
+    expect(groupAlive).toBe(false);
+    expect(manager.getIsRunning()).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('retains and cleans the owned worker group after an unexpected root exit', async () => {
+    const child = Object.assign(new FakeChild(), { pid: 43210 });
+    let groupAlive = true;
+    const signals = vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => {
+      if (signal === 0 && !groupAlive) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+      if (signal === 'SIGTERM') groupAlive = false;
+      return true;
+    });
+    installHttpResponses((options) => options.path === '/health' ? 404 : 200);
+    mocks.spawn.mockImplementation(() => {
+      queueMicrotask(() => child.stdout.emit('data', Buffer.from('BACKEND_PORT:54321\n')));
+      return child;
+    });
+    const manager = new PythonManager();
+    await manager.start();
+    child.emit('exit', 137, null);
+    await manager.stop();
+    expect(signals).toHaveBeenCalledWith(-43210, 'SIGTERM');
+    expect(groupAlive).toBe(false);
+    expect(manager.getIsRunning()).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('shares bounded shutdown and never targets a replacement with old timers', async () => {
+    vi.useFakeTimers();
+    const firstChild = Object.assign(new FakeChild(), { pid: 43210 });
+    const secondChild = new FakeChild();
+    let groupAlive = true;
+    const signals = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      expect(pid).toBe(-43210);
+      if (signal === 0 && !groupAlive) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+      if (signal === 'SIGKILL') {
+        groupAlive = false;
+        queueMicrotask(() => firstChild.emit('exit', null, 'SIGKILL'));
+      }
+      return true;
+    });
+    installHttpResponses((options) => options.path === '/health' ? 404 : 200);
+    mocks.spawn
+      .mockImplementationOnce(() => {
+        queueMicrotask(() => firstChild.stdout.emit('data', Buffer.from('BACKEND_PORT:54321\n')));
+        return firstChild;
+      })
+      .mockImplementationOnce(() => {
+        queueMicrotask(() => secondChild.stdout.emit('data', Buffer.from('BACKEND_PORT:54322\n')));
+        return secondChild;
+      });
+    const manager = new PythonManager();
+    const started = manager.start();
+    await vi.advanceTimersByTimeAsync(500);
+    await started;
+    const stopping = manager.stop();
+    expect(manager.stop()).toBe(stopping);
+    const replacement = manager.start();
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(mocks.spawn).toHaveBeenCalledOnce();
+    expect(signals).not.toHaveBeenCalledWith(-43210, 'SIGKILL');
+    await vi.advanceTimersByTimeAsync(501);
+    await stopping;
+    await replacement;
+    expect(manager.getPort()).toBe(54322);
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(secondChild.kill).not.toHaveBeenCalled();
+    await manager.stop();
+  });
+
+  it.skipIf(process.platform === 'win32')('rejects within the shutdown deadline if the owned tree cannot terminate', async () => {
+    vi.useFakeTimers();
+    const child = Object.assign(new FakeChild(), { pid: 43210 });
+    const signals = vi.spyOn(process, 'kill').mockReturnValue(true);
+    installHttpResponses((options) => options.path === '/health' ? 404 : 200);
+    mocks.spawn.mockImplementation(() => {
+      queueMicrotask(() => child.stdout.emit('data', Buffer.from('BACKEND_PORT:54321\n')));
+      return child;
+    });
+    const manager = new PythonManager();
+    const started = manager.start();
+    await vi.advanceTimersByTimeAsync(500);
+    await started;
+    const stopped = expect(manager.stop()).rejects.toThrow('did not stop within 8 seconds');
+    await vi.advanceTimersByTimeAsync(8000);
+    await stopped;
+    expect(signals).toHaveBeenCalledWith(-43210, 'SIGKILL');
+    expect(manager.getIsRunning()).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('cancels a queued restart when a later stop supersedes it', async () => {
+    vi.useFakeTimers();
+    const child = Object.assign(new FakeChild(), { pid: 43210 });
+    let groupAlive = true;
+    vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => {
+      if (signal === 0 && !groupAlive) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+      if (signal === 'SIGKILL') {
+        groupAlive = false;
+        queueMicrotask(() => child.emit('exit', null, 'SIGKILL'));
+      }
+      return true;
+    });
+    installHttpResponses((options) => options.path === '/health' ? 404 : 200);
+    mocks.spawn.mockImplementation(() => {
+      queueMicrotask(() => child.stdout.emit('data', Buffer.from('BACKEND_PORT:54321\n')));
+      return child;
+    });
+    const manager = new PythonManager();
+    const started = manager.start();
+    await vi.advanceTimersByTimeAsync(500);
+    await started;
+    const restarting = expect(manager.restart()).rejects.toBeInstanceOf(PythonStartupCancelledError);
+    const stopped = manager.stop();
+    await vi.advanceTimersByTimeAsync(5000);
+    await stopped;
+    await restarting;
+    expect(mocks.spawn).toHaveBeenCalledOnce();
+  });
 });
 
 describe('PythonManager backend announcement protocol', () => {

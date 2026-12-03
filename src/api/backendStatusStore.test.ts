@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BackendOperationGate, BackendStatusStore } from '../../electron/backendStatus';
+import { BackendStatusStore } from '../../electron/backendStatus';
 
 describe('BackendStatusStore', () => {
   it('owns an atomic, monotonically revisioned lifecycle snapshot', () => {
@@ -85,40 +85,11 @@ describe('BackendStatusStore', () => {
     snapshot.generation = 99;
     expect(store.getSnapshot().generation).toBe(1);
   });
-});
 
-describe('BackendOperationGate', () => {
-  it('coalesces concurrent initialization and restart into one launch', async () => {
-    const gate = new BackendOperationGate();
-    let finish!: () => void;
-    const initialization = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
-    const restart = vi.fn(async () => undefined);
-
-    const initial = gate.run(initialization);
-    const duplicateInitial = gate.run(initialization);
-    const duringStartup = gate.run(restart);
-    await Promise.resolve();
-
-    expect(initialization).toHaveBeenCalledOnce();
-    expect(restart).not.toHaveBeenCalled();
-    expect(initial).toBe(duplicateInitial);
-    expect(initial).toBe(duringStartup);
-    finish();
-    await initial;
-
-    await gate.run(restart);
-    expect(restart).toHaveBeenCalledOnce();
-  });
-
-  it('releases the gate after a failed operation so a new launch can retry', async () => {
-    const gate = new BackendOperationGate();
-    const failure = new Error('failed to launch');
-    const first = gate.run(async () => { throw failure; });
-    expect(gate.run(async () => undefined)).toBe(first);
-    await expect(first).rejects.toBe(failure);
-
-    const retry = vi.fn(async () => undefined);
-    await gate.run(retry);
-    expect(retry).toHaveBeenCalledOnce();
+  it('invalidates an unfinished launch when an explicit replacement begins', () => {
+    const store = new BackendStatusStore(() => undefined);
+    expect(store.publish({ phase: 'starting', newGeneration: true }).generation).toBe(1);
+    expect(store.publish({ phase: 'starting', newGeneration: true }).generation).toBe(2);
+    expect(store.publish({ phase: 'ready', port: 54321 }).generation).toBe(2);
   });
 });

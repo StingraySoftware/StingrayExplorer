@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { StrictMode, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router';
 import DataIngestionPage, {
   detectFormatFromExtension,
   getLastLoadedFiles,
@@ -9,6 +11,7 @@ import DataIngestionPage, {
   validateRemoteSourceUrl,
 } from './index';
 import { renderWithProviders } from '@/test/testUtils';
+import { publishBackendEpoch } from '@/api/backendEpoch';
 
 const mocks = vi.hoisted(() => ({
   addNotification: vi.fn(),
@@ -16,6 +19,9 @@ const mocks = vi.hoisted(() => ({
   listEventLists: vi.fn(),
   checkFileSize: vi.fn(),
   checkBatchFileSize: vi.fn(),
+  getFileMetadata: vi.fn(),
+  submitLoadJob: vi.fn(),
+  submitBatchJob: vi.fn(),
   listExportableObjects: vi.fn(),
   exportObject: vi.fn(),
   jobStoreListeners: new Set<(state: unknown, previous: unknown) => void>(),
@@ -27,9 +33,12 @@ vi.mock('@/api/dataApi', () => ({
     listEventLists: mocks.listEventLists,
     checkFileSize: mocks.checkFileSize,
     checkBatchFileSize: mocks.checkBatchFileSize,
+    getFileMetadata: mocks.getFileMetadata,
   },
 }));
-vi.mock('@/api/jobApi', () => ({ jobApi: {} }));
+vi.mock('@/api/jobApi', () => ({ jobApi: {
+  submitLoadJob: mocks.submitLoadJob, submitBatchJob: mocks.submitBatchJob,
+} }));
 vi.mock('@/api/ioApi', () => ({
   ioApi: {
     listExportableObjects: mocks.listExportableObjects,
@@ -84,6 +93,29 @@ function deferred<T>(): {
   return { promise, resolve };
 }
 
+function ImportMenuHarness() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [visible, setVisible] = useState(true);
+  return <>
+    <button onClick={() => void navigate('/data-ingestion', {
+      state: { nativeImportRequest: 'native-import-1', preserved: 'context' },
+    })}>Native import command</button>
+    <button onClick={() => setVisible((value) => !value)}>Toggle ingestion page</button>
+    <output data-testid="navigation-state">{JSON.stringify(location.state)}</output>
+    {visible ? <DataIngestionPage /> : null}
+  </>;
+}
+
+const selectedFile = (name: string) => ({ path: `/science/${name}.fits`, grant: `${name}-grant` });
+const fileSize = (size: number) => ({
+  success: true, message: '', error: null,
+  data: {
+    file_size_bytes: size * 1024 * 1024, file_size_mb: size, file_size_gb: size / 1024,
+    risk_level: 'safe', recommend_lazy: false,
+  },
+});
+
 describe('Data Ingestion granted selections', () => {
   const originalElectronApi = window.electronAPI;
   const storage = new Map<string, string>();
@@ -108,6 +140,7 @@ describe('Data Ingestion granted selections', () => {
       value: localStorageMock,
     });
     localStorage.clear();
+    publishBackendEpoch(null, true);
     vi.clearAllMocks();
     mocks.getPort.mockResolvedValue(8765);
     mocks.listEventLists.mockResolvedValue({
@@ -128,6 +161,9 @@ describe('Data Ingestion granted selections', () => {
       message: 'not needed in this UI test',
       error: null,
     });
+    mocks.getFileMetadata.mockReset();
+    mocks.submitLoadJob.mockReset();
+    mocks.submitBatchJob.mockReset();
     mocks.listExportableObjects.mockReset();
     mocks.exportObject.mockResolvedValue({
       success: true,
@@ -138,10 +174,168 @@ describe('Data Ingestion granted selections', () => {
   });
 
   afterEach(() => {
+    publishBackendEpoch(null, true);
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
       value: originalElectronApi,
     });
+  });
+
+  it('consumes a native import intent once through Strict Mode and removes it before remounting', async () => {
+    const openGrantedFile = vi.fn().mockResolvedValue([selectedFile('native')]);
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { openGrantedFile } });
+    renderWithProviders(<StrictMode><ImportMenuHarness /></StrictMode>);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Native import command' }));
+    expect(await screen.findByText('native.fits')).toBeInTheDocument();
+    expect(openGrantedFile).toHaveBeenCalledTimes(1);
+    expect(openGrantedFile).toHaveBeenCalledWith(expect.objectContaining({ multiple: true }));
+    await waitFor(() => expect(screen.getByTestId('navigation-state')).toHaveTextContent('{"preserved":"context"}'));
+    await userEvent.click(screen.getByRole('button', { name: 'Toggle ingestion page' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Toggle ingestion page' }));
+    expect(await screen.findByRole('button', { name: 'Browse Files' })).toBeInTheDocument();
+    expect(openGrantedFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores an older file dialog after a newer dialog selects different files', async () => {
+    const older = deferred<ReturnType<typeof selectedFile>[]>();
+    const openGrantedFile = vi.fn().mockReturnValueOnce(older.promise)
+      .mockResolvedValueOnce([selectedFile('newer')]);
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { openGrantedFile } });
+    renderWithProviders(<DataIngestionPage />);
+    const browse = screen.getByRole('button', { name: 'Browse Files' });
+    await userEvent.click(browse);
+    await userEvent.click(browse);
+    expect(await screen.findByText('newer.fits')).toBeInTheDocument();
+    await act(async () => { older.resolve([selectedFile('older')]); await older.promise; });
+    expect(screen.queryByText('older.fits')).not.toBeInTheDocument();
+    expect(mocks.checkFileSize).toHaveBeenCalledTimes(1);
+    expect(mocks.checkFileSize).toHaveBeenCalledWith({ file_path: '/science/newer.fits', file_grant: 'newer-grant' });
+  });
+
+  it('ignores a dialog that completes after the current selection was cleared', async () => {
+    const pending = deferred<ReturnType<typeof selectedFile>[]>();
+    const openGrantedFile = vi.fn().mockResolvedValueOnce([selectedFile('initial')])
+      .mockReturnValueOnce(pending.promise);
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { openGrantedFile } });
+    renderWithProviders(<DataIngestionPage />);
+    await userEvent.click(screen.getByRole('button', { name: 'Browse Files' }));
+    expect(await screen.findByText('initial.fits')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Browse Files' }));
+    await userEvent.click(screen.getByRole('button', { name: /^Clear All$/ }));
+    await act(async () => { pending.resolve([selectedFile('cleared')]); await pending.promise; });
+    expect(screen.queryByText('cleared.fits')).not.toBeInTheDocument();
+    expect(screen.queryByText('initial.fits')).not.toBeInTheDocument();
+  });
+
+  it('rejects late native authority across a same-port backend restart', async () => {
+    publishBackendEpoch(1, true);
+    const pending = deferred<ReturnType<typeof selectedFile>[]>();
+    const openGrantedFile = vi.fn().mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce([selectedFile('fresh')]);
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { openGrantedFile } });
+    renderWithProviders(<DataIngestionPage />);
+    await userEvent.click(screen.getByRole('button', { name: 'Browse Files' }));
+    publishBackendEpoch(2, false);
+    publishBackendEpoch(2, true);
+    await act(async () => { pending.resolve([selectedFile('stale')]); await pending.promise; });
+    expect(screen.queryByText('stale.fits')).not.toBeInTheDocument();
+    expect(mocks.checkFileSize).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Browse Files' }));
+    expect(await screen.findByText('fresh.fits')).toBeInTheDocument();
+  });
+
+  it('does not fetch metadata or notify when a native dialog completes after unmount', async () => {
+    const pending = deferred<ReturnType<typeof selectedFile>[]>();
+    const openGrantedFile = vi.fn().mockReturnValue(pending.promise);
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { openGrantedFile } });
+    const { unmount } = renderWithProviders(<DataIngestionPage />);
+    await userEvent.click(screen.getByRole('button', { name: 'Browse Files' }));
+    unmount();
+    await act(async () => { pending.resolve([selectedFile('abandoned')]); await pending.promise; });
+    expect(mocks.checkFileSize).not.toHaveBeenCalled();
+    expect(mocks.addNotification).not.toHaveBeenCalled();
+  });
+
+  it('keeps size information for the current selection when an old response arrives late', async () => {
+    const pending = deferred<ReturnType<typeof fileSize>>();
+    const openGrantedFile = vi.fn().mockResolvedValueOnce([selectedFile('old')])
+      .mockResolvedValueOnce([selectedFile('current')]);
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { openGrantedFile } });
+    mocks.checkFileSize.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(fileSize(12));
+    renderWithProviders(<DataIngestionPage />);
+    await userEvent.click(screen.getByRole('button', { name: 'Browse Files' }));
+    await waitFor(() => expect(mocks.checkFileSize).toHaveBeenCalledTimes(1));
+    await userEvent.click(screen.getByRole('button', { name: /^Clear All$/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Browse Files' }));
+    expect(await screen.findByText('12.0 MB')).toBeInTheDocument();
+    await act(async () => { pending.resolve(fileSize(991)); await pending.promise; });
+    expect(screen.getByText('12.0 MB')).toBeInTheDocument();
+    expect(screen.queryByText('991.0 MB')).not.toBeInTheDocument();
+  });
+
+  it('ignores metadata from a removed file instead of changing the new file loading settings', async () => {
+    const pending = deferred<{ success: boolean; message: string; error: null; data: object }>();
+    const openGrantedFile = vi.fn().mockResolvedValueOnce([selectedFile('old')])
+      .mockResolvedValueOnce([selectedFile('current')]);
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { openGrantedFile } });
+    mocks.getFileMetadata.mockReturnValueOnce(pending.promise);
+    renderWithProviders(<DataIngestionPage />);
+    await userEvent.click(screen.getByRole('button', { name: 'Browse Files' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Advanced Options' }));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Partial loading' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Get File Metadata' }));
+    await waitFor(() => expect(mocks.getFileMetadata).toHaveBeenCalledTimes(1));
+    await userEvent.click(screen.getByRole('button', { name: /^Clear All$/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Browse Files' }));
+    await act(async () => {
+      pending.resolve({ success: true, message: '', error: null, data: {
+        total_events: 999999, duration: 9000, time_range: [0, 9000],
+        recommended_loading: { suggested_chunk_size: 99999 },
+      } });
+      await pending.promise;
+    });
+    expect(await screen.findByText('current.fits')).toBeInTheDocument();
+    expect(screen.queryByText('999,999')).not.toBeInTheDocument();
+    expect(mocks.addNotification).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'File Metadata' }));
+  });
+
+  it('does not submit a stale file grant when the backend changes while its port is being resolved', async () => {
+    publishBackendEpoch(1, true);
+    const openGrantedFile = vi.fn().mockResolvedValue([selectedFile('selected')]);
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { openGrantedFile } });
+    renderWithProviders(<DataIngestionPage />);
+    await userEvent.click(screen.getByRole('button', { name: 'Browse Files' }));
+    await waitFor(() => expect(mocks.checkFileSize).toHaveBeenCalledTimes(1));
+    const pendingPort = deferred<number>();
+    mocks.getPort.mockReturnValue(pendingPort.promise);
+    await userEvent.click(screen.getByRole('button', { name: /^Load Event List$/ }));
+    publishBackendEpoch(2, false);
+    publishBackendEpoch(2, true);
+    await act(async () => { pendingPort.resolve(8765); await pendingPort.promise; });
+    expect(mocks.submitLoadJob).not.toHaveBeenCalled();
+  });
+
+  it('does not clear newer file selections when an older load submission completes', async () => {
+    const openGrantedFile = vi.fn().mockResolvedValueOnce([selectedFile('submitted')])
+      .mockResolvedValueOnce([selectedFile('new-selection')]);
+    const pendingJob = deferred<{ success: boolean; data: { display_name: string }; message: string; error: null }>();
+    mocks.submitLoadJob.mockReturnValue(pendingJob.promise);
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { openGrantedFile } });
+    renderWithProviders(<DataIngestionPage />);
+    await userEvent.click(screen.getByRole('button', { name: 'Browse Files' }));
+    await userEvent.click(screen.getByRole('button', { name: /^Load Event List$/ }));
+    await waitFor(() => expect(mocks.submitLoadJob).toHaveBeenCalledTimes(1));
+    await userEvent.click(screen.getByRole('button', { name: /^Clear All$/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Browse Files' }));
+    expect(await screen.findByText('new-selection.fits')).toBeInTheDocument();
+    await act(async () => {
+      pendingJob.resolve({ success: true, data: { display_name: 'submitted' }, message: '', error: null });
+      await pendingJob.promise;
+    });
+    expect(screen.getByText('new-selection.fits')).toBeInTheDocument();
+    expect(mocks.addNotification).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'Job Submitted' }));
+    expect(getLastLoadedFiles()).toBeNull();
   });
 
   it('refreshes loaded event lists when a load job completes', async () => {

@@ -1,5 +1,5 @@
 import { useWorkspaceState, onWorkspaceRestored, recordWorkspacePath } from '@/api/workspaceSession';
-import React, { useEffect, useCallback } from 'react';
+import React, { useEffect, useCallback, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router';
 import { Box, Toolbar } from '@mui/material';
 import Sidebar from './Sidebar';
@@ -8,6 +8,8 @@ import RightToolbar, { TOOLBAR_WIDTH } from './RightToolbar';
 import LogPanel from '@/components/common/LogPanel';
 import NotificationToast from '@/components/common/NotificationToast';
 import { useUIStore } from '@/store/uiStore';
+import NativeWorkspaceCommands from '@/components/analysis/NativeWorkspaceCommands';
+import WorkspaceChangesBridge from '@/components/analysis/WorkspaceChangesBridge';
 
 // Sidebar widths
 const MAIN_DRAWER_WIDTH = 240;
@@ -24,6 +26,7 @@ const LOG_PANEL_HEADER_HEIGHT = 40;
 const MainLayout: React.FC = () => {
   const [sidebarOpen, setSidebarOpen] = useWorkspaceState<boolean>('$sidebarOpen', true);
   const [submenuOpen, setSubmenuOpen] = useWorkspaceState<boolean>('$submenuOpen', false);
+  const [preferencesOpen, setPreferencesOpen] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
   useEffect(() => { recordWorkspacePath(location.pathname); }, [location.pathname]);
@@ -63,6 +66,7 @@ const MainLayout: React.FC = () => {
         sidebarOpen={sidebarOpen}
         onToggleRightToolbar={toggleRightToolbar}
         rightToolbarOpen={!rightToolbarCollapsed}
+        onOpenPreferences={() => setPreferencesOpen(true)}
       />
 
       {/* Toolbar spacer to account for fixed header */}
@@ -118,6 +122,12 @@ const MainLayout: React.FC = () => {
 
       {/* Toast notifications - auto-popup for new notifications */}
       <NotificationToast />
+      <WorkspaceChangesBridge />
+      <NativeWorkspaceCommands
+        onToggleSidebar={handleToggleSidebar}
+        preferencesOpen={preferencesOpen}
+        onPreferencesOpenChange={setPreferencesOpen}
+      />
     </Box>
   );
 };

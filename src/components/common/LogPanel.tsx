@@ -226,6 +226,8 @@ const LogPanel: React.FC<LogPanelProps> = ({ leftOffset = 0, rightOffset = 0 }) 
   // The filter builds a new array; compare entries so unchanged logs keep a stable snapshot.
   const logs = useLogStore(useShallow(selectFilteredLogs));
   const logsEndRef = useRef<HTMLDivElement>(null);
+  const userScrollIntent = useRef(false);
+  const scrollIntentTimer = useRef<number | null>(null);
   const [autoScroll, setAutoScroll] = useWorkspaceState('$logAutoScroll', true);
   const [rawView, setRawView] = useWorkspaceState('$logRawView', false);
   const { isReady: backendReady } = useBackendContext();
@@ -257,15 +259,38 @@ const LogPanel: React.FC<LogPanelProps> = ({ leftOffset = 0, rightOffset = 0 }) 
     }
   }, [backendReady]);
 
-  // Auto-scroll to bottom when new logs arrive
+  const clearScrollIntent = React.useCallback(() => {
+    userScrollIntent.current = false;
+    if (scrollIntentTimer.current !== null) window.clearTimeout(scrollIntentTimer.current);
+    scrollIntentTimer.current = null;
+  }, []);
+  const noteUserScrollIntent = React.useCallback(() => {
+    userScrollIntent.current = true;
+    if (scrollIntentTimer.current !== null) window.clearTimeout(scrollIntentTimer.current);
+    // Boundary gestures may produce no scrollend. Keep the intent bounded;
+    // continuing wheel/drag/touch and scroll events renew it.
+    scrollIntentTimer.current = window.setTimeout(() => {
+      userScrollIntent.current = false;
+      scrollIntentTimer.current = null;
+    }, 250);
+  }, []);
+  useEffect(() => clearScrollIntent, [clearScrollIntent]);
+
+  // Following log output is a programmatic viewport update, not an edit to
+  // the saved following preference. Do not move a collapsed console.
   useEffect(() => {
-    if (autoScroll && logsEndRef.current) {
+    if (!isOpen) { clearScrollIntent(); return; }
+    if (autoScroll && logsEndRef.current && !userScrollIntent.current) {
+      clearScrollIntent();
       logsEndRef.current.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [logs, autoScroll]);
+  }, [logs, autoScroll, isOpen, clearScrollIntent]);
 
-  // Handle scroll to detect if user scrolled up
+  // Browser smooth scrolling emits intermediate scroll events too. Persist
+  // following changes only when a user's wheel, drag, touch or key caused it.
   const handleScroll = (e: React.UIEvent<HTMLDivElement>): void => {
+    if (!userScrollIntent.current) return;
+    noteUserScrollIntent();
     const element = e.currentTarget;
     const isAtBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 50;
     setAutoScroll(isAtBottom);
@@ -446,6 +471,15 @@ const LogPanel: React.FC<LogPanelProps> = ({ leftOffset = 0, rightOffset = 0 }) 
           {/* Log entries */}
           <Box
             onScroll={handleScroll}
+            onScrollEnd={clearScrollIntent}
+            onWheel={noteUserScrollIntent}
+            onPointerDown={noteUserScrollIntent}
+            onPointerMove={(event) => { if (event.buttons !== 0) noteUserScrollIntent(); }}
+            onTouchStart={noteUserScrollIntent}
+            onTouchMove={noteUserScrollIntent}
+            onKeyDown={(event) => {
+              if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) noteUserScrollIntent();
+            }}
             sx={{
               flex: 1,
               overflow: 'auto',

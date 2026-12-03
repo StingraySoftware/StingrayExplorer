@@ -1,6 +1,7 @@
 import { useUIStore } from '@/store/uiStore';
 import { Dispatch, SetStateAction, useCallback, useState, useSyncExternalStore } from 'react';
 import { captureBackendEpoch } from './backendEpoch';
+import { markWorkspaceChanged } from './workspaceChanges';
 
 export interface WorkspaceSession {
   version: 1;
@@ -11,10 +12,26 @@ export interface WorkspaceSession {
 let fields: Record<string, unknown> = {};
 let epoch = captureBackendEpoch().version;
 let path = '/';
+let restoringPreferences = false;
+useUIStore.subscribe((next, previous) => {
+  if (!restoringPreferences && (next.logPanelOpen !== previous.logPanelOpen ||
+    next.rightToolbarCollapsed !== previous.rightToolbarCollapsed)) {
+    markWorkspaceChanged('Workspace layout');
+  }
+});
 const restoreListeners = new Set<(path?: string) => void>();
 export function recordWorkspacePath(value: string): void { path = value; }
 export function onWorkspaceRestored(listener: (path?: string) => void): () => void { restoreListeners.add(listener); return () => { restoreListeners.delete(listener); }; }
 const listeners = new Set<() => void>();
+/** Observe stored values without initializing, coercing or repairing them. */
+export function readWorkspaceField(key: string): unknown {
+  current();
+  return fields[key];
+}
+export function subscribeWorkspaceFields(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
 function current() {
   const next = captureBackendEpoch().version;
   if (epoch !== next) {
@@ -27,6 +44,17 @@ function current() {
   }
 }
 function notify() { for (const listener of listeners) listener(); }
+function tracksWorkspaceEdit(key: string): boolean {
+  // Persist navigation choices without treating page or workflow browsing
+  // as an unsaved edit to the analysis inputs.
+  return !key.startsWith('ephemeral:') && key !== '$submenuOpen' && key !== 'Simulator:activeTab';
+}
+function sameFieldValue(first: unknown, second: unknown): boolean {
+  if (Object.is(first, second)) return true;
+  if (first === null || second === null || typeof first !== 'object' || typeof second !== 'object') return false;
+  try { return JSON.stringify(first) === JSON.stringify(second); }
+  catch { return false; }
+}
 export function workspaceSession(): WorkspaceSession {
   current();
   const { logPanelOpen, rightToolbarCollapsed } = useUIStore.getState();
@@ -35,14 +63,26 @@ export function workspaceSession(): WorkspaceSession {
 /** Prefill other pages' inputs, e.g. before "Send to" navigates to them. */
 export function setWorkspaceFields(values: Record<string, unknown>): void {
   current();
-  for (const [key, value] of Object.entries(values)) fields[key] = structuredClone(value);
-  notify();
+  let changed = false;
+  let persistentChange = false;
+  for (const [key, value] of Object.entries(values)) {
+    if (key in fields && sameFieldValue(fields[key], value)) continue;
+    fields[key] = structuredClone(value);
+    changed = true;
+    if (tracksWorkspaceEdit(key)) persistentChange = true;
+  }
+  if (persistentChange) markWorkspaceChanged('Analysis inputs');
+  if (changed) notify();
 }
 export function restoreWorkspaceSession(value?: WorkspaceSession): void {
   if (value && (value.version !== 1 || !value.fields || typeof value.fields !== 'object' || Array.isArray(value.fields))) throw new Error('Unsupported workspace session');
   fields = structuredClone(value?.fields ?? {});
   epoch = captureBackendEpoch().version;
-  if (value?.preferences) useUIStore.setState(value.preferences);
+  if (value?.preferences) {
+    restoringPreferences = true;
+    try { useUIStore.setState(value.preferences); }
+    finally { restoringPreferences = false; }
+  }
   if (value?.path) path = value.path;
   notify();
   for (const listener of restoreListeners) listener(value?.path);
@@ -66,7 +106,10 @@ export function useWorkspaceState<T>(key: string, initial: T | (() => T)): [T, D
   const setValue = useCallback<Dispatch<SetStateAction<T>>>((next) => {
     current();
     const previous = key in fields ? fields[key] as T : fallback();
-    fields[key] = typeof next === 'function' ? (next as (value: T) => T)(previous) : next;
+    const value = typeof next === 'function' ? (next as (value: T) => T)(previous) : next;
+    if (sameFieldValue(previous, value)) return;
+    fields[key] = structuredClone(value);
+    if (tracksWorkspaceEdit(key)) markWorkspaceChanged('Workspace edit');
     notify();
   }, [key, fallback]);
   return [value, setValue];

@@ -1,8 +1,9 @@
 import { act, renderHook } from '@testing-library/react';
 import { expect, it } from 'vitest';
-import { useWorkspaceState, workspaceSession, restoreWorkspaceSession, onWorkspaceRestored, recordWorkspacePath } from './workspaceSession';
+import { useWorkspaceState, workspaceSession, restoreWorkspaceSession, onWorkspaceRestored, recordWorkspacePath, setWorkspaceFields } from './workspaceSession';
 import { publishBackendEpoch } from './backendEpoch';
 import { useUIStore } from '@/store/uiStore';
+import { captureWorkspaceRevision, getWorkspaceChanges, markWorkspaceSaved, resetWorkspaceChanges } from './workspaceChanges';
 
 it('round trips selected inputs, invalid unsent text and display choices independently', () => {
   const first = renderHook(() => {
@@ -56,4 +57,102 @@ it('rejects unsupported versions and safely defaults incompatible field types', 
   restoreWorkspaceSession({ version: 1, fields: { draft: { invalid: true } } });
   const value = renderHook(() => useWorkspaceState('draft', 'default'));
   expect(value.result.current[0]).toBe('default');
+});
+
+it('keeps default initialization, navigation and restoration clean', () => {
+  resetWorkspaceChanges();
+  const value = renderHook(() => useWorkspaceState('draft', 'default'));
+  expect(getWorkspaceChanges().dirty).toBe(false);
+  recordWorkspacePath('/quicklook/light-curve');
+  act(() => restoreWorkspaceSession({ version: 1, fields: { draft: 'restored' } }));
+  expect(value.result.current[0]).toBe('restored');
+  expect(getWorkspaceChanges().dirty).toBe(false);
+  act(() => value.result.current[1]('restored'));
+  expect(getWorkspaceChanges().dirty).toBe(false);
+  setWorkspaceFields({ $submenuOpen: true });
+  expect(workspaceSession().fields.$submenuOpen).toBe(true);
+  expect(getWorkspaceChanges().dirty).toBe(false);
+});
+
+it('persists and restores the exact Simulator workflow tab without hiding drafts or explicit plot edits', () => {
+  resetWorkspaceChanges();
+  const state = renderHook(() => ({
+    tab: useWorkspaceState('Simulator:activeTab', 0),
+    nearby: useWorkspaceState('Simulator:activeTab:extra', 'initial'),
+    draft: useWorkspaceState('Simulator/Observation:draft', {}),
+    view: useWorkspaceState('chart:view', {}),
+  }));
+  act(() => state.result.current.tab[1](1));
+  expect(getWorkspaceChanges().dirty).toBe(false);
+  expect(workspaceSession().fields['Simulator:activeTab']).toBe(1);
+  const saved = workspaceSession();
+  act(() => state.result.current.tab[1](0));
+  expect(getWorkspaceChanges().dirty).toBe(false);
+  act(() => restoreWorkspaceSession(saved));
+  expect(state.result.current.tab[0]).toBe(1);
+  expect(getWorkspaceChanges().dirty).toBe(false);
+  act(() => setWorkspaceFields({ 'Simulator:activeTab': 0 }));
+  expect(state.result.current.tab[0]).toBe(0);
+  expect(getWorkspaceChanges().dirty).toBe(false);
+  act(() => state.result.current.nearby[1]('changed'));
+  expect(getWorkspaceChanges().dirty).toBe(true);
+  markWorkspaceSaved(captureWorkspaceRevision());
+  act(() => state.result.current.draft[1]({ seed: '101' }));
+  expect(getWorkspaceChanges().dirty).toBe(true);
+  markWorkspaceSaved(captureWorkspaceRevision());
+  act(() => state.result.current.view[1]({ xaxis: { range: [1, 2] } }));
+  expect(getWorkspaceChanges().dirty).toBe(true);
+});
+
+it('marks actual draft and saved presentation edits, without marking equivalent values twice', () => {
+  resetWorkspaceChanges();
+  const value = renderHook(() => ({
+    draft: useWorkspaceState('draft', '.1'),
+    appearance: useWorkspaceState('$darkMode', true),
+    view: useWorkspaceState('chart:view', {}),
+  }));
+  act(() => value.result.current.draft[1]('not-yet-valid'));
+  expect(getWorkspaceChanges().dirty).toBe(true);
+  const revision = getWorkspaceChanges().revision;
+  act(() => value.result.current.draft[1]('not-yet-valid'));
+  expect(getWorkspaceChanges().revision).toBe(revision);
+  markWorkspaceSaved(captureWorkspaceRevision());
+  act(() => value.result.current.appearance[1](false));
+  expect(getWorkspaceChanges().dirty).toBe(true);
+  markWorkspaceSaved(captureWorkspaceRevision());
+  act(() => value.result.current.view[1]({ xaxis: { range: [1, 2] } }));
+  expect(getWorkspaceChanges().dirty).toBe(true);
+});
+
+it('owns changed field values and batches prefilled inputs without dirtying transient plot state', () => {
+  resetWorkspaceChanges();
+  const initial = { source: ['a'] };
+  setWorkspaceFields({ input: initial });
+  initial.source[0] = 'external edit';
+  expect(workspaceSession().fields.input).toEqual({ source: ['a'] });
+  markWorkspaceSaved(captureWorkspaceRevision());
+  const revision = getWorkspaceChanges().revision;
+  setWorkspaceFields({ input: { source: ['a'] } });
+  expect(getWorkspaceChanges().revision).toBe(revision);
+  const transient = renderHook(() => useWorkspaceState('ephemeral:plot', {}));
+  act(() => transient.result.current[1]({ xaxis: { range: [1, 2] } }));
+  expect(getWorkspaceChanges().dirty).toBe(false);
+  expect(workspaceSession().fields).not.toHaveProperty('ephemeral:plot');
+});
+
+it('tracks explicit layout preferences while applying saved preferences without an edit', () => {
+  restoreWorkspaceSession({
+    version: 1, fields: {}, preferences: { logPanelOpen: false, rightToolbarCollapsed: false },
+  });
+  resetWorkspaceChanges();
+  useUIStore.getState().toggleLogPanel();
+  expect(getWorkspaceChanges().dirty).toBe(true);
+  markWorkspaceSaved(captureWorkspaceRevision());
+  useUIStore.getState().toggleRightToolbar();
+  expect(getWorkspaceChanges().dirty).toBe(true);
+  markWorkspaceSaved(captureWorkspaceRevision());
+  restoreWorkspaceSession({
+    version: 1, fields: {}, preferences: { logPanelOpen: false, rightToolbarCollapsed: false },
+  });
+  expect(getWorkspaceChanges().dirty).toBe(false);
 });

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import {
   Alert,
   Box,
@@ -27,6 +27,7 @@ import {
   type WhiteNoiseLevelData,
 } from '@/api/spectrumApi';
 import { parseNumber, parsePositiveNumber } from '@/utils/numbers';
+import { useSpectrumDiagnostic } from '@/hooks/useSpectrumDiagnostic';
 
 const POWER_NORMS: PowerNorm[] = ['leahy', 'frac', 'abs', 'none'];
 
@@ -125,13 +126,11 @@ const PowerSpectrumToolkit: React.FC<PowerSpectrumToolkitProps> = ({
   const [maxFreq, setMaxFreq] = useWorkspaceState(key('maxFreq'), '');
   const [rmsNoiseChoice, setRmsNoise] = useWorkspaceState<BandRmsNoise | null>(key('rmsNoise'), null);
   const [rmsNoiseLevel, setRmsNoiseLevel] = useWorkspaceState(key('rmsNoiseLevel'), '');
-  const [level, setLevel] = useState<WhiteNoiseLevelData | null>(null);
-  const [levelError, setLevelError] = useState<string | null>(null);
-  const [levelLoading, setLevelLoading] = useState(false);
-  const [rms, setRms] = useState<BandRmsData | null>(null);
-  const [rmsWarnings, setRmsWarnings] = useState<string[]>([]);
-  const [rmsError, setRmsError] = useState<string | null>(null);
-  const [rmsLoading, setRmsLoading] = useState(false);
+  const diagnosticSource = { workspaceKey, spectrumName, resultId, available: available && !running };
+  const levelDiagnostic = useSpectrumDiagnostic<WhiteNoiseLevelData>({ ...diagnosticSource, kind: 'white-noise' });
+  const rmsDiagnostic = useSpectrumDiagnostic<BandRmsData>({ ...diagnosticSource, kind: 'band-rms' });
+  const { data: level, error: levelError, loading: levelLoading } = levelDiagnostic;
+  const { data: rms, warnings: rmsWarnings, error: rmsError, loading: rmsLoading } = rmsDiagnostic;
 
   const targetNorm = targetNormChoice !== null && targetNormChoice !== norm
     ? targetNormChoice
@@ -142,25 +141,22 @@ const PowerSpectrumToolkit: React.FC<PowerSpectrumToolkitProps> = ({
     ? (whiteNoiseSubtracted ? 'none' : 'poisson')
     : rmsNoiseChoice;
 
-  const shownResult = React.useRef(resultId);
+  const sourceKey = JSON.stringify([spectrumName, resultId]);
+  const shownResult = React.useRef(sourceKey);
   useEffect(() => {
-    if (shownResult.current === resultId) return;
-    shownResult.current = resultId;
-    setLevel(null);
-    setLevelError(null);
-    setRms(null);
-    setRmsWarnings([]);
-    setRmsError(null);
+    if (shownResult.current === sourceKey) return;
+    shownResult.current = sourceKey;
     setNormOutput(null);
     setNoiseOutput(null);
     setRmsNoise(null);
-  }, [resultId, setNormOutput, setNoiseOutput, setRmsNoise]);
+  }, [sourceKey, setNormOutput, setNoiseOutput, setRmsNoise]);
 
   useEffect(() => {
     onNoiseLevelChange(showNoise && level !== null ? level.level : null);
+    return () => onNoiseLevelChange(null);
   }, [showNoise, level, onNoiseLevelChange]);
 
-  const busy = running || !available;
+  const busy = running || !available || !resultId;
   const customLevelNum = parsePositiveNumber(customLevel);
   const minNum = parseNumber(minFreq);
   const maxNum = parsePositiveNumber(maxFreq);
@@ -178,22 +174,10 @@ const PowerSpectrumToolkit: React.FC<PowerSpectrumToolkitProps> = ({
   };
 
   const handleShowLevel = async (): Promise<void> => {
-    setLevelLoading(true);
-    setLevelError(null);
-    try {
-      const response = await spectrumApi.whiteNoiseLevel(identity);
-      if (response.success && response.data) {
-        setLevel(response.data);
-        setShowNoise(true);
-      } else {
-        setLevel(null);
-        setLevelError(response.message || 'The white-noise level is unavailable');
-      }
-    } catch (caught) {
-      setLevelError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setLevelLoading(false);
-    }
+    if (busy) return;
+    setShowNoise(true);
+    await levelDiagnostic.run(() => spectrumApi.whiteNoiseLevel(identity), identity,
+      'The white-noise level is unavailable');
   };
 
   const handleSubtract = (): void => {
@@ -210,30 +194,13 @@ const PowerSpectrumToolkit: React.FC<PowerSpectrumToolkitProps> = ({
   };
 
   const handleRms = async (): Promise<void> => {
-    if (!bandValid || !rmsLevelValid || minNum === null || maxNum === null) return;
-    setRmsLoading(true);
-    setRmsError(null);
-    try {
-      const response = await spectrumApi.bandRms({
-        ...identity,
-        min_freq: minNum,
-        max_freq: maxNum,
-        noise: rmsNoise,
-        ...(rmsNoise === 'custom' && rmsLevelNum !== null ? { noise_level: rmsLevelNum } : {}),
-      });
-      if (response.success && response.data) {
-        setRms(response.data);
-        setRmsWarnings(response.warnings ?? []);
-      } else {
-        setRms(null);
-        setRmsWarnings([]);
-        setRmsError(response.message || 'The band rms could not be computed');
-      }
-    } catch (caught) {
-      setRmsError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setRmsLoading(false);
-    }
+    if (busy || !bandValid || !rmsLevelValid || minNum === null || maxNum === null) return;
+    const params = {
+      ...identity, min_freq: minNum, max_freq: maxNum, noise: rmsNoise,
+      ...(rmsNoise === 'custom' && rmsLevelNum !== null ? { noise_level: rmsLevelNum } : {}),
+    };
+    await rmsDiagnostic.run(() => spectrumApi.bandRms(params), params,
+      'The band rms could not be computed');
   };
 
   return (
@@ -388,9 +355,14 @@ const PowerSpectrumToolkit: React.FC<PowerSpectrumToolkitProps> = ({
             <Typography variant="caption" sx={{ color: 'text.secondary' }}>
               Integrated power {rms.integrated_power.toPrecision(4)}
               {rms.integrated_power_err !== null ? ` ± ${rms.integrated_power_err.toPrecision(2)}` : ''}
-              {' '}({rms.norm} × Hz) over {rms.n_bins} bins, noise {rms.white_noise_level.toPrecision(4)}
+              {' '}({rms.norm} × Hz); RMS uses {rms.n_bins} center-selected bins,
+              {' '}noise {rms.white_noise_level.toPrecision(4)}
             </Typography>
           )}
+          <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+            RMS uses whole bins whose centers lie in the band. Integrated power includes
+            only the overlapping parts of boundary bins.
+          </Typography>
           {rmsWarnings.map((warning) => (
             <Alert key={warning} severity="warning">{warning}</Alert>
           ))}

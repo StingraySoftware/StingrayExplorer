@@ -6,6 +6,7 @@ import { useUIStore } from '@/store/uiStore';
 import { publishBackendEpoch } from '@/api/backendEpoch';
 import { BackendContext } from '@/context/BackendContext';
 import type { BackendState } from './useBackendStatus';
+import { restoreAnalyses, savedAnalyses } from '@/api/projectResults';
 
 describe('useAnalysisRunner', () => {
   beforeEach(() => {
@@ -241,6 +242,71 @@ describe('analysis result identity and request lifetime', () => {
   });
 });
 
+describe('scientific warnings stay attached to the displayed result', () => {
+  beforeEach(() => {
+    publishBackendEpoch(null, true);
+    restoreAnalyses({});
+    useUIStore.setState({ notifications: [], unreadNotificationCount: 0 });
+  });
+
+  it('retains successful warnings during pending and failed reruns without accumulating failed advisories', async () => {
+    const label = 'Warning preservation';
+    const { result } = renderHook(() => useAnalysisRunner<{ value: number }>(label));
+    await act(async () => {
+      await result.current.run(async () => ({
+        ...success({ value: 1 }), warnings: ['Instrument bin width was adjusted.'],
+      }));
+    });
+    const pending = deferredResult<{
+      success: boolean; data: null; message: string; error: null; warnings: string[];
+    }>();
+    let completion!: Promise<void>;
+    act(() => { completion = result.current.run(() => pending.promise); });
+    expect(result.current.warnings).toEqual(['Instrument bin width was adjusted.']);
+    await act(async () => {
+      pending.resolve({
+        success: false, data: null, message: 'Rejected', error: null,
+        warnings: ['Instrument bin width was adjusted.', 'No complete segments in the new selection.'],
+      });
+      await completion;
+    });
+    expect(result.current.result).toEqual({ value: 1 });
+    expect(result.current.warnings).toEqual([
+      'Instrument bin width was adjusted.', 'No complete segments in the new selection.',
+    ]);
+    // A failed attempt must not rewrite the successful saved calculation.
+    expect(savedAnalyses()[label].warnings).toEqual(['Instrument bin width was adjusted.']);
+    await act(async () => {
+      await result.current.run(async () => { throw new Error('Connection lost'); });
+    });
+    expect(result.current.warnings).toEqual(['Instrument bin width was adjusted.']);
+    await act(async () => {
+      await result.current.run(async () => success({ value: 2 }));
+    });
+    expect(result.current.result).toEqual({ value: 2 });
+    expect(result.current.warnings).toEqual([]);
+  });
+
+  it('restores successful warnings from a project and retains them after a failed request', async () => {
+    const label = 'Restored warnings';
+    restoreAnalyses({ [label]: {
+      result: { value: 3 }, resultInputs: { dt: 0.6 },
+      resultIdentity: null, warnings: ['Saved instrument advisory.'], stale: false,
+    } });
+    const { result } = renderHook(() => useAnalysisRunner<{ value: number }>(label));
+    expect(result.current.warnings).toEqual(['Saved instrument advisory.']);
+    await act(async () => {
+      await result.current.run(async () => ({
+        success: false, data: null, message: 'Rejected', error: null,
+      }));
+    });
+    expect(result.current.result).toEqual({ value: 3 });
+    expect(result.current.warnings).toEqual(['Saved instrument advisory.']);
+    act(() => result.current.reset());
+    expect(result.current.warnings).toEqual([]);
+  });
+});
+
 it('owns a detached response so caller mutations cannot rewrite original result parameters', async () => {
   const response = { result_id: 'original-id', power: [1, 2], parameters: { dt: 0.125 } };
   const { result } = renderHook(() => useAnalysisRunner<typeof response>('Spectrum'));
@@ -250,6 +316,23 @@ it('owns a detached response so caller mutations cannot rewrite original result 
   expect(result.current.result?.parameters.dt).toBe(0.125);
   expect(result.current.result?.power).toEqual([1, 2]);
   expect(Object.isFrozen(result.current.result?.power)).toBe(false);
+});
+
+it('does not start new work through a detached view callback or cancel a remounted request', async () => {
+  publishBackendEpoch(1, true);
+  const first = renderHook(() => useAnalysisRunner<{ value: number }>('Detached callback'));
+  const detachedRun = first.result.current.run;
+  first.unmount();
+  const second = renderHook(() => useAnalysisRunner<{ value: number }>('Detached callback'));
+  const pending = deferredResult<ReturnType<typeof success<{ value: number }>>>();
+  let completion!: Promise<void>;
+  act(() => { completion = second.result.current.run(() => pending.promise); });
+  const obsoleteCall = vi.fn(async () => success({ value: 99 }));
+  await act(async () => { await detachedRun(obsoleteCall); });
+  expect(obsoleteCall).not.toHaveBeenCalled();
+  expect(second.result.current.running).toBe(true);
+  await act(async () => { pending.resolve(success({ value: 7 })); await completion; });
+  expect(second.result.current.result).toEqual({ value: 7 });
 });
 
 it('does not cancel new-generation work started in a layout effect while retaining an older result', async () => {

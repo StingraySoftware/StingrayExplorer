@@ -33,6 +33,7 @@ interface HeaderProps {
   sidebarOpen: boolean;
   onToggleRightToolbar: () => void;
   rightToolbarOpen: boolean;
+  onOpenPreferences?: () => void;
 }
 
 /**
@@ -43,6 +44,7 @@ const Header: React.FC<HeaderProps> = ({
   sidebarOpen,
   onToggleRightToolbar,
   rightToolbarOpen,
+  onOpenPreferences,
 }) => {
   const { darkMode, toggleDarkMode } = useContext(ThemeContext);
   const { isReady, error } = useBackendContext();
@@ -301,7 +303,7 @@ const Header: React.FC<HeaderProps> = ({
 
           {/* Settings */}
           <Tooltip title="Settings">
-            <IconButton color="inherit" sx={{ color: 'text.secondary' }}>
+            <IconButton color="inherit" aria-label="Preferences" onClick={onOpenPreferences} sx={{ color: 'text.secondary' }}>
               <SettingsIcon />
             </IconButton>
           </Tooltip>

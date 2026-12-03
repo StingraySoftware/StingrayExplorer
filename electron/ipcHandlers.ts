@@ -6,6 +6,7 @@ import {
   clipboard,
   BrowserWindow,
   type OpenDialogOptions,
+  type IpcMainInvokeEvent,
 } from 'electron';
 import { PythonManager, type NativeFileGrant } from './pythonManager';
 import type { BackendStatus } from '../src/types/backendStatus';
@@ -29,7 +30,8 @@ function requirePythonManager(pythonManager: PythonManager | null): PythonManage
 export function setupIpcHandlers(
   getPythonManager: PythonManagerGetter,
   restartPython: PythonRestarter,
-  getBackendStatus: BackendStatusGetter
+  getBackendStatus: BackendStatusGetter,
+  isTrustedSender: (event: IpcMainInvokeEvent) => boolean
 ): void {
   // ============================================
   // File Dialog Handlers
@@ -119,7 +121,10 @@ export function setupIpcHandlers(
   // python:starting/python:ready/python:error events as initial startup —
   // calling pythonManager.restart() directly would leave the renderer's
   // backend status stale until a window reload.
-  ipcMain.handle('python:restart', () => restartPython());
+  ipcMain.handle('python:restart', (event) => {
+    if (!isTrustedSender(event)) throw new Error('Backend restart is not from the trusted application frame');
+    return restartPython();
+  });
 
   // ============================================
   // Application Info Handlers
@@ -138,7 +143,7 @@ export function setupIpcHandlers(
   });
 
   ipcMain.handle('app:isDev', () => {
-    return process.env.NODE_ENV === 'development' || !app.isPackaged;
+    return !app.isPackaged;
   });
 
   // ============================================

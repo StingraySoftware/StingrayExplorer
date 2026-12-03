@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import {
   Alert,
   Box,
@@ -24,6 +24,7 @@ import {
   type SignificantPowersData,
 } from '@/api/spectrumApi';
 import { parseNumber, parsePositiveNumber } from '@/utils/numbers';
+import { useSpectrumDiagnostic } from '@/hooks/useSpectrumDiagnostic';
 
 /** Significant powers and the detection level, in the spectrum's normalisation. */
 export interface SignificanceMarkers {
@@ -77,26 +78,13 @@ const SpectrumSignificance: React.FC<SpectrumSignificanceProps> = ({
   const [minFreq, setMinFreq] = useWorkspaceState(key('minFreq'), '');
   const [maxFreq, setMaxFreq] = useWorkspaceState(key('maxFreq'), '');
   const [rawConfidence, setRawConfidence] = useWorkspaceState(key('confidence'), '0.95');
-  const [found, setFound] = useState<SignificantPowersData | null>(null);
-  const [foundWarnings, setFoundWarnings] = useState<string[]>([]);
-  const [foundError, setFoundError] = useState<string | null>(null);
-  const [searching, setSearching] = useState(false);
-  const [limit, setLimit] = useState<ModulationUpperLimitData | null>(null);
-  const [limitWarnings, setLimitWarnings] = useState<string[]>([]);
-  const [limitError, setLimitError] = useState<string | null>(null);
-  const [limiting, setLimiting] = useState(false);
-
-  const shownResult = React.useRef(resultId);
-  useEffect(() => {
-    if (shownResult.current === resultId) return;
-    shownResult.current = resultId;
-    setFound(null);
-    setFoundWarnings([]);
-    setFoundError(null);
-    setLimit(null);
-    setLimitWarnings([]);
-    setLimitError(null);
-  }, [resultId]);
+  const diagnosticSource = {
+    workspaceKey, spectrumName, resultId, available: available && !running && !whiteNoiseSubtracted,
+  };
+  const foundDiagnostic = useSpectrumDiagnostic<SignificantPowersData>({ ...diagnosticSource, kind: 'significance' });
+  const limitDiagnostic = useSpectrumDiagnostic<ModulationUpperLimitData>({ ...diagnosticSource, kind: 'modulation-upper-limit' });
+  const { data: found, warnings: foundWarnings, error: foundError, loading: searching } = foundDiagnostic;
+  const { data: limit, warnings: limitWarnings, error: limitError, loading: limiting } = limitDiagnostic;
 
   useEffect(() => {
     if (!showMarkers || found === null) {
@@ -110,9 +98,10 @@ const SpectrumSignificance: React.FC<SpectrumSignificanceProps> = ({
       detectionLevel: found.detection_level_in_norm,
       threshold: found.threshold,
     });
+    return () => onMarkersChange(null);
   }, [showMarkers, found, onMarkersChange]);
 
-  const busy = running || !available || whiteNoiseSubtracted;
+  const busy = running || !available || whiteNoiseSubtracted || !resultId;
   const threshold = parsePositiveNumber(rawThreshold);
   const thresholdValid = threshold !== null && threshold <= 1;
   const confidence = parsePositiveNumber(rawConfidence);
@@ -126,54 +115,20 @@ const SpectrumSignificance: React.FC<SpectrumSignificanceProps> = ({
   const identity = { name: spectrumName, expected_result_id: resultId };
 
   const handleSearch = async (): Promise<void> => {
-    if (!thresholdValid || threshold === null) return;
-    setSearching(true);
-    setFoundError(null);
-    try {
-      const response = await spectrumApi.significantPowers({
-        ...identity,
-        threshold,
-        trial_correction: trialCorrection,
-      });
-      if (response.success && response.data) {
-        setFound(response.data);
-        setFoundWarnings(response.warnings ?? []);
-      } else {
-        setFound(null);
-        setFoundWarnings([]);
-        setFoundError(response.message || 'The significances could not be computed');
-      }
-    } catch (caught) {
-      setFoundError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setSearching(false);
-    }
+    if (busy || !thresholdValid || threshold === null) return;
+    const params = { ...identity, threshold, trial_correction: trialCorrection };
+    await foundDiagnostic.run(() => spectrumApi.significantPowers(params), params,
+      'The significances could not be computed');
   };
 
   const handleLimit = async (): Promise<void> => {
-    if (!bandValid || !confidenceValid || confidence === null) return;
-    setLimiting(true);
-    setLimitError(null);
-    try {
-      const response = await spectrumApi.modulationUpperLimit({
-        ...identity,
-        ...(minNum !== null ? { min_freq: minNum } : {}),
-        ...(maxNum !== null ? { max_freq: maxNum } : {}),
-        confidence,
-      });
-      if (response.success && response.data) {
-        setLimit(response.data);
-        setLimitWarnings(response.warnings ?? []);
-      } else {
-        setLimit(null);
-        setLimitWarnings([]);
-        setLimitError(response.message || 'The upper limit could not be computed');
-      }
-    } catch (caught) {
-      setLimitError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setLimiting(false);
-    }
+    if (busy || !bandValid || !confidenceValid || confidence === null) return;
+    const params = {
+      ...identity, ...(minNum !== null ? { min_freq: minNum } : {}),
+      ...(maxNum !== null ? { max_freq: maxNum } : {}), confidence,
+    };
+    await limitDiagnostic.run(() => spectrumApi.modulationUpperLimit(params), params,
+      'The upper limit could not be computed');
   };
 
   return (

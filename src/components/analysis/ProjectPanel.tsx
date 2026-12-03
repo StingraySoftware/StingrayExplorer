@@ -1,53 +1,27 @@
-import { workspaceSession, restoreWorkspaceSession, WorkspaceSession } from '@/api/workspaceSession';
 import { useState } from 'react';
 import { Alert, Button, Stack, Typography } from '@mui/material';
 import { useQueryClient } from '@tanstack/react-query';
 import GrantedFileField, { GrantedFileSelection } from '@/components/utilities/GrantedFileField';
-import { apiClient } from '@/api/client';
-import { captureBackendEpoch, isBackendEpochCurrent } from '@/api/backendEpoch';
-import { savedAnalyses, restoreAnalyses, SavedAnalysis } from '@/api/projectResults';
+import { openAnalysisProject, saveAnalysisProject, useProjectCommandState } from '@/api/projectCommands';
 
 export default function ProjectPanel() {
   const queryClient = useQueryClient();
   const [source, setSource] = useState<GrantedFileSelection | null>(null);
-  const [busy, setBusy] = useState(false);
+  const operation = useProjectCommandState();
+  const busy = operation !== null;
   const [message, setMessage] = useState<{ error: boolean; text: string } | null>(null);
   const act = async (opening: boolean) => {
-    const epoch = captureBackendEpoch();
-    setBusy(true);
     setMessage(null);
-    try {
-      let response;
-      if (opening) {
-        if (!source) return;
-        response = await apiClient.post<{ renderer: Record<string, SavedAnalysis>; workspace?: WorkspaceSession }>('/api/projects/open', {
-          file_path: source.path, file_grant: source.grant,
-        });
-        if (response.success && response.data && isBackendEpochCurrent(epoch)) {
-          await queryClient.invalidateQueries();
-          restoreAnalyses(response.data.renderer);
-          restoreWorkspaceSession(response.data.workspace);
-        }
-      } else {
-        const destination = await window.electronAPI?.saveGrantedFile({
-          title: 'Save analysis project', defaultPath: 'analysis.srproj',
-          filters: [{ name: 'Stingray project', extensions: ['srproj'] }],
-        });
-        if (!isBackendEpochCurrent(epoch) || !destination) return;
-        response = await apiClient.post('/api/projects/save', {
-          destination_path: destination.path, destination_grant: destination.grant,
-          renderer: savedAnalyses(),
-          workspace: workspaceSession(),
-        });
-      }
-      if (isBackendEpochCurrent(epoch)) setMessage({ error: !response.success, text: response.message || response.error || 'Project operation failed' });
-    } catch (error) {
-      if (isBackendEpochCurrent(epoch)) setMessage({ error: true, text: String(error) });
-    } finally { setBusy(false); }
+    if (opening && !source) return;
+    const result = opening
+      ? await openAnalysisProject(queryClient, source ?? undefined)
+      : await saveAnalysisProject();
+    if (result.status === 'cancelled' || result.status === 'stale') return;
+    setMessage({ error: result.status !== 'opened' && result.status !== 'saved', text: result.message });
   };
   return <Stack spacing={2} sx={{ mb: 3 }}>
     <Typography variant="h6">Analysis projects</Typography>
-    <Typography variant="body2">Save loaded data, calculation settings, results and provenance in a self-contained project. Reopen into an empty backend, or a workspace with no conflicting object names. Existing files are never overwritten.</Typography>
+    <Typography variant="body2">Save loaded data, calculation settings, results and provenance in a self-contained project. Each save creates a new snapshot; choose a new filename because existing files are never overwritten. Reopen into an empty backend, or merge into a workspace with no conflicting object names.</Typography>
     <Button disabled={busy} onClick={() => void act(false)}>Save analysis project</Button>
     <GrantedFileField label="Analysis project" value={source} onChange={setSource} disabled={busy} filters={[{ name: 'Stingray project', extensions: ['srproj'] }]} />
     <Button disabled={busy || !source} onClick={() => void act(true)}>Reopen analysis project</Button>

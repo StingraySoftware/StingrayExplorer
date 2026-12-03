@@ -1,5 +1,8 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { BackendStatus } from '../src/types/backendStatus';
+import type { MenuCommand, WorkspaceActionRequest, WorkspaceActionResponse, WorkspaceState } from '../src/types/workspaceCommands';
+
+let workspaceGuardListeners = 0;
 
 /**
  * Electron API exposed to the renderer process via context bridge
@@ -55,6 +58,32 @@ const electronAPI = {
    * Restart the Python backend
    */
   restartPython: (): Promise<void> => ipcRenderer.invoke('python:restart'),
+
+  setWorkspaceState: (state: WorkspaceState): Promise<void> => ipcRenderer.invoke('workspace:state', state),
+
+  onMenuCommand: (callback: (command: MenuCommand) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, command: MenuCommand): void => callback(command);
+    ipcRenderer.on('menu:command', handler);
+    return () => ipcRenderer.removeListener('menu:command', handler);
+  },
+
+  onWorkspaceActionRequested: (callback: (request: WorkspaceActionRequest) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, request: WorkspaceActionRequest): void => callback(request);
+    ipcRenderer.on('workspace:action', handler);
+    workspaceGuardListeners += 1;
+    ipcRenderer.send('workspace:guardReady', true);
+    let active = true;
+    return () => {
+      if (!active) return;
+      active = false;
+      ipcRenderer.removeListener('workspace:action', handler);
+      workspaceGuardListeners -= 1;
+      if (workspaceGuardListeners === 0) ipcRenderer.send('workspace:guardReady', false);
+    };
+  },
+
+  respondToWorkspaceAction: (response: WorkspaceActionResponse): Promise<boolean> =>
+    ipcRenderer.invoke('workspace:respond', response),
 
   /** @deprecated Use onBackendStatus for revision-safe lifecycle updates. */
   onPythonReady: (callback: (port: number) => void): (() => void) => {

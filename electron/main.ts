@@ -1,11 +1,9 @@
-import { app, BrowserWindow, dialog, shell, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, shell, ipcMain, Menu, MenuItem, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
 import path from 'path';
-import { pathToFileURL } from 'url';
 import { PythonManager, LogLevel, LogSource, LogMessage } from './pythonManager';
 import { setupIpcHandlers } from './ipcHandlers';
 import { createAppMenu } from './menu';
 import {
-  BackendOperationGate,
   BackendStatusStore,
   type BackendStatusTransition,
 } from './backendStatus';
@@ -14,11 +12,27 @@ import {
   shouldAuthenticateBackendRequest,
   withBackendSessionHeader,
 } from './backendSessionPolicy';
+import { BackendLifecycle } from './backendLifecycle';
+import { WorkspaceActionGate, validatedWorkspaceState } from './workspaceActionGate';
+import { watchWorkspaceDocument } from './workspaceDocument';
+import { rendererEntry } from './rendererEntry';
+import type { MenuCommand, WorkspaceAction, WorkspaceActionResponse, WorkspaceState } from '../src/types/workspaceCommands';
 
 let mainWindow: BrowserWindow | null = null;
-let pythonManager: PythonManager | null = null;
 let rendererReady = false;
-const backendOperationGate = new BackendOperationGate();
+let rendererEntryUrl = '';
+let workspaceRendererReady = false;
+let workspaceGuardRegistered = false;
+let pendingWorkspaceState: WorkspaceState | null = null;
+let allowQuit = false;
+let quitting = false;
+let executionBlocked = false;
+let lockedWindow: BrowserWindow | null = null;
+let lockedWindowWasEnabled = true;
+let lockedMenuItems: { item: MenuItem; enabled: boolean }[] = [];
+const approvedWindowClose = new WeakSet<BrowserWindow>();
+const approvedReload = new WeakSet<BrowserWindow>();
+const pendingMenuCommands: MenuCommand[] = [];
 const logHistory: LogMessage[] = [];  // Persistent history for replay
 const MAX_LOG_HISTORY = 100;
 
@@ -48,6 +62,137 @@ function publishBackendStatus(transition: BackendStatusTransition): void {
   backendStatusStore.publish(transition);
 }
 
+const backendLifecycle = new BackendLifecycle<PythonManager>({
+  create: () => {
+    const manager = new PythonManager();
+    manager.setLogCallback((level, message, source) => sendLog(level, message, source));
+    manager.setUnexpectedExitCallback(({ code, signal }) => {
+      if (!backendLifecycle.isCurrent(manager)) return;
+      const reason = getUnexpectedExitReason(code, signal);
+      sendLog('error', `Python backend exited unexpectedly with ${reason}`);
+      publishBackendStatus({ phase: 'error', error: `The Python backend exited unexpectedly (${reason}). Restart the backend to continue.` });
+    });
+    return manager;
+  },
+  publish: publishBackendStatus,
+  onError: (error) => {
+    sendLog('error', `Failed to start Python backend: ${getSafeBackendError(error)}`);
+    dialog.showErrorBox('Python Backend Error', `Failed to start the Python backend.\n\n${getSafeBackendError(error)}`);
+  },
+});
+
+const workspaceActionGate = new WorkspaceActionGate({
+  setExecutionBlocked: (blocked) => setWorkspaceInputBlocked(blocked),
+  sendRequest: (request) => {
+    if (!mainWindow || mainWindow.isDestroyed() || !workspaceRendererReady) throw new Error('The workspace renderer is unavailable');
+    mainWindow.webContents.send('workspace:action', request);
+  },
+  confirmUnavailable: async (action, state) => {
+    if (state.busy) {
+      const options = {
+        type: 'warning' as const,
+        title: 'Project operation in progress',
+        message: 'A project save or reopen operation is still in progress.',
+        detail: 'Keep the application open until that operation finishes before closing, restarting, or reloading the workspace.',
+        buttons: ['Keep Application Open'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      };
+      if (mainWindow && !mainWindow.isDestroyed()) await dialog.showMessageBox(mainWindow, options);
+      else await dialog.showMessageBox(options);
+      return false;
+    }
+    const options = {
+      type: 'warning' as const,
+      title: 'Unsaved analysis workspace',
+      message: `The workspace cannot respond before ${action === 'quit' ? 'quitting' : action === 'close' ? 'closing' : action === 'reload' ? 'reloading' : 'restarting'}.`,
+      detail: `${state.dirty ? 'There may be unsaved analysis data or edits. ' : ''}${state.busy ? 'Scientific work is still running. ' : ''}Cancel to keep the backend available, or explicitly discard this work and continue.`,
+      buttons: ['Discard Changes and Continue', 'Cancel'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    };
+    const result = mainWindow && !mainWindow.isDestroyed()
+      ? await dialog.showMessageBox(mainWindow, options)
+      : await dialog.showMessageBox(options);
+    return result.response === 0;
+  },
+});
+
+function isTrustedWorkspaceSender(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
+  if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return false;
+  const frame = event.senderFrame;
+  return frame !== null && frame === mainWindow.webContents.mainFrame &&
+    isTrustedRendererLocation(frame.url, rendererEntryUrl);
+}
+
+function dispatchMenuCommand(command: MenuCommand): void {
+  if (executionBlocked || quitting) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!workspaceRendererReady) {
+    if (pendingMenuCommands.length < 10) pendingMenuCommands.push(command);
+    return;
+  }
+  mainWindow.webContents.send('menu:command', command);
+}
+
+function setWorkspaceInputBlocked(blocked: boolean): void {
+  if (executionBlocked === blocked) return;
+  executionBlocked = blocked;
+  if (blocked) {
+    lockedWindow = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+    lockedWindowWasEnabled = lockedWindow?.isEnabled() ?? true;
+    lockedWindow?.setEnabled(false);
+    const visit = (items: MenuItem[]): void => {
+      for (const item of items) {
+        lockedMenuItems.push({ item, enabled: item.enabled });
+        item.enabled = false;
+        if (item.submenu) visit(item.submenu.items);
+      }
+    };
+    const menu = Menu.getApplicationMenu();
+    if (menu) visit(menu.items);
+  } else {
+    if (lockedWindow && !lockedWindow.isDestroyed()) lockedWindow.setEnabled(lockedWindowWasEnabled);
+    lockedWindow = null;
+    for (const { item, enabled } of lockedMenuItems) item.enabled = enabled;
+    lockedMenuItems = [];
+  }
+}
+
+function protectedAction(action: WorkspaceAction, perform: () => Promise<void> | void): Promise<boolean> {
+  return workspaceActionGate.run(action, perform).catch((error) => {
+    sendLog('error', `Could not ${action} the workspace: ${getSafeBackendError(error)}`);
+    dialog.showErrorBox('Workspace operation failed', getSafeBackendError(error));
+    return false;
+  });
+}
+
+async function restartBackend(): Promise<void> {
+  await protectedAction('restart', () => backendLifecycle.restart());
+}
+
+function reloadWindow(ignoreCache = false): void {
+  const window = mainWindow;
+  if (!window || window.isDestroyed()) return;
+  void protectedAction('reload', () => {
+    if (window.isDestroyed()) return;
+    approvedReload.add(window);
+    if (ignoreCache) window.webContents.reloadIgnoringCache();
+    else window.webContents.reload();
+  });
+}
+
+async function finishQuit(): Promise<void> {
+  quitting = true;
+  try { await backendLifecycle.stop(); }
+  catch (error) { quitting = false; throw error; }
+  allowQuit = true;
+  if (mainWindow && !mainWindow.isDestroyed()) approvedWindowClose.add(mainWindow);
+  app.quit();
+}
+
 function getSafeBackendError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -57,7 +202,7 @@ function getUnexpectedExitReason(code: number | null, signal: NodeJS.Signals | n
   return `exit code ${code ?? 'unknown'}`;
 }
 
-const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
+const isDev = !app.isPackaged;
 
 /**
  * Send a log message to the renderer process
@@ -80,9 +225,14 @@ function sendLog(level: LogLevel, message: string, source: LogSource = 'electron
 }
 
 async function createWindow(): Promise<void> {
-  const rendererEntryUrl = isDev
-    ? 'http://localhost:5173'
-    : pathToFileURL(path.join(__dirname, '../dist/index.html')).toString();
+  if (quitting || allowQuit) return;
+  const entry = rendererEntry(app.isPackaged, __dirname, process.env.ELECTRON_RENDERER_URL);
+  rendererEntryUrl = entry.url;
+  rendererReady = false;
+  workspaceRendererReady = false;
+  workspaceGuardRegistered = false;
+  pendingWorkspaceState = null;
+  workspaceActionGate.setRendererReady(false);
   mainWindow = new BrowserWindow({
     width: 1400,
     height: 900,
@@ -111,7 +261,59 @@ async function createWindow(): Promise<void> {
   });
 
   // Set up the application menu
-  createAppMenu(mainWindow);
+  createAppMenu(mainWindow, dispatchMenuCommand, reloadWindow);
+
+  const ownedWindow = mainWindow;
+  ownedWindow.webContents.on('before-input-event', (event) => {
+    if (executionBlocked) event.preventDefault();
+  });
+  ownedWindow.webContents.on('before-mouse-event', (event) => {
+    if (executionBlocked) event.preventDefault();
+  });
+  ownedWindow.on('close', (event) => {
+    if (allowQuit || approvedWindowClose.has(ownedWindow)) return;
+    event.preventDefault();
+    if (process.platform !== 'darwin') {
+      void protectedAction('quit', finishQuit);
+    } else {
+      void protectedAction('close', () => {
+        if (ownedWindow.isDestroyed()) return;
+        approvedWindowClose.add(ownedWindow);
+        ownedWindow.close();
+      });
+    }
+  });
+  ownedWindow.webContents.on('will-prevent-unload', (event) => {
+    if (allowQuit || approvedWindowClose.has(ownedWindow) || approvedReload.has(ownedWindow)) {
+      // Electron intentionally reverses the usual meaning for this event:
+      // preventDefault overrides the renderer's beforeunload cancellation.
+      event.preventDefault();
+    } else {
+      reloadWindow();
+    }
+  });
+  const rendererUnavailable = () => {
+    workspaceRendererReady = false;
+    workspaceActionGate.setRendererReady(false);
+  };
+  const documentUnavailable = () => {
+    workspaceGuardRegistered = false;
+    pendingWorkspaceState = null;
+    rendererUnavailable();
+  };
+  const stopWatchingDocument = watchWorkspaceDocument(ownedWindow.webContents, documentUnavailable);
+  ownedWindow.webContents.on('unresponsive', rendererUnavailable);
+  ownedWindow.webContents.on('responsive', () => {
+    if (workspaceGuardRegistered) {
+      if (pendingWorkspaceState) {
+        workspaceActionGate.updateState(pendingWorkspaceState);
+        pendingWorkspaceState = null;
+      }
+      workspaceRendererReady = true;
+      workspaceActionGate.setRendererReady(true);
+    }
+  });
+  ownedWindow.webContents.on('did-finish-load', () => approvedReload.delete(ownedWindow));
 
   // Show window when ready
   mainWindow.once('ready-to-show', () => {
@@ -135,7 +337,7 @@ async function createWindow(): Promise<void> {
   trustedWindow.webContents.session.webRequest.onBeforeSendHeaders(
     { urls: ['http://127.0.0.1/*'] },
     (details, callback) => {
-      const manager = pythonManager;
+      const manager = backendLifecycle.getManager();
       const authenticate =
         manager !== null &&
         shouldAuthenticateBackendRequest({
@@ -166,7 +368,6 @@ async function createWindow(): Promise<void> {
 
   // Add right-click context menu for copy/paste
   mainWindow.webContents.on('context-menu', (_event, params) => {
-    const { Menu, MenuItem } = require('electron');
     const menu = new Menu();
 
     // Add "Copy" if text is selected
@@ -208,96 +409,50 @@ async function createWindow(): Promise<void> {
   });
 
   // Load the app
-  if (isDev) {
-    await mainWindow.loadURL(rendererEntryUrl);
-  } else {
-    await mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
-  }
+  if (entry.kind === 'packaged') await mainWindow.loadFile(entry.filePath);
+  else await mainWindow.loadURL(entry.url);
 
   mainWindow.on('closed', () => {
+    stopWatchingDocument();
+    documentUnavailable();
+    pendingMenuCommands.length = 0;
     mainWindow = null;
   });
 }
 
-async function initializeBackend(): Promise<void> {
-  try {
-    // Start Python backend
-    const manager = new PythonManager();
-    pythonManager = manager;
-
-    // Set the log callback so pythonManager uses our buffered logging
-    manager.setLogCallback((level, message, source) => {
-      sendLog(level, message, source);
-    });
-    manager.setUnexpectedExitCallback(({ code, signal }) => {
-      // Ignore a delayed notification from a manager that has since been
-      // replaced by a fresh initialization attempt.
-      if (pythonManager !== manager) return;
-      const reason = getUnexpectedExitReason(code, signal);
-      sendLog('error', `Python backend exited unexpectedly with ${reason}`);
-      publishBackendStatus({
-        phase: 'error',
-        error: `The Python backend exited unexpectedly (${reason}). Restart the backend to continue.`,
-      });
-    });
-
-    publishBackendStatus({ phase: 'starting' });
-    sendLog('info', 'Starting Python backend...');
-
-    await manager.start();
-
-    publishBackendStatus({ phase: 'ready', port: manager.getPort() });
-
-    sendLog('info', `Python backend started successfully on port ${manager.getPort()}`);
-  } catch (error) {
-    sendLog('error', `Failed to start Python backend: ${error}`);
-    publishBackendStatus({ phase: 'error', error: getSafeBackendError(error) });
-
-    // Show error dialog
-    dialog.showErrorBox(
-      'Python Backend Error',
-      `Failed to start the Python backend. Please ensure Python and required dependencies are installed.\n\nError: ${error}`
-    );
-  }
-}
-
-function initializeApp(): Promise<void> {
-  return backendOperationGate.run(initializeBackend);
-}
-
-/**
- * Restart the Python backend, emitting the same renderer events as initial
- * startup so the backend status in the UI never goes stale. Errors are
- * reported via python:error rather than rethrown — the renderer's restart
- * button awaits the IPC call without a catch.
- */
-function restartBackend(): Promise<void> {
-  return backendOperationGate.run(async () => {
-    if (!pythonManager) {
-      await initializeBackend();
-      return;
-    }
-
-    publishBackendStatus({ phase: 'starting' });
-    sendLog('info', 'Restarting Python backend...');
-
-    try {
-      await pythonManager.restart();
-      publishBackendStatus({ phase: 'ready', port: pythonManager.getPort() });
-      sendLog('info', `Python backend restarted successfully on port ${pythonManager.getPort()}`);
-    } catch (error) {
-      sendLog('error', `Failed to restart Python backend: ${error}`);
-      publishBackendStatus({ phase: 'error', error: getSafeBackendError(error) });
-    }
-  });
-}
-
 // Handle renderer ready signal
-ipcMain.on('log:rendererReady', () => {
+ipcMain.on('log:rendererReady', (event) => {
+  if (!isTrustedWorkspaceSender(event)) return;
   rendererReady = true;
   // Note: We no longer replay log history here to avoid duplicate logs.
   // Early startup logs are visible in the terminal.
   // Real-time logs come through the Python SSE stream once the backend is ready.
+});
+
+ipcMain.handle('workspace:state', (event, state: WorkspaceState) => {
+  if (!isTrustedWorkspaceSender(event)) throw new Error('Workspace state is not from the trusted application frame');
+  const value = validatedWorkspaceState(state);
+  // A new document may start its local revision at zero. Do not clear the
+  // last-known dirty fail-safe until its action handler has completed setup.
+  if (workspaceRendererReady) workspaceActionGate.updateState(value);
+  else pendingWorkspaceState = value;
+});
+ipcMain.on('workspace:guardReady', (event, ready: boolean) => {
+  if (!isTrustedWorkspaceSender(event) || typeof ready !== 'boolean') return;
+  workspaceGuardRegistered = ready;
+  workspaceRendererReady = ready;
+  if (ready && pendingWorkspaceState) {
+    workspaceActionGate.updateState(pendingWorkspaceState);
+    pendingWorkspaceState = null;
+  }
+  workspaceActionGate.setRendererReady(ready);
+  if (ready) {
+    for (const command of pendingMenuCommands.splice(0)) dispatchMenuCommand(command);
+  }
+});
+ipcMain.handle('workspace:respond', (event, response: WorkspaceActionResponse) => {
+  if (!isTrustedWorkspaceSender(event)) throw new Error('Workspace response is not from the trusted application frame');
+  return workspaceActionGate.respond(response);
 });
 
 // App lifecycle
@@ -307,52 +462,47 @@ app.whenReady().then(async () => {
 
   // Set up IPC handlers before creating window
   setupIpcHandlers(
-    () => pythonManager,
+    () => backendLifecycle.getManager(),
     restartBackend,
-    () => backendStatusStore.getSnapshot()
+    () => backendStatusStore.getSnapshot(),
+    isTrustedWorkspaceSender
   );
 
   await createWindow();
-  await initializeApp();
+  if (!quitting && !allowQuit) await backendLifecycle.start();
 
   app.on('activate', async () => {
+    if (quitting || allowQuit) return;
     // On macOS, re-create the window when the dock icon is clicked.
     if (BrowserWindow.getAllWindows().length === 0) {
       await createWindow();
+      if (quitting || allowQuit) return;
 
       // The freshly-loaded renderer subscribes and reads the authoritative
       // snapshot, so a ready notification does not need to be timed around its
       // mount. Reinitialize only if the process is no longer running.
-      if (!pythonManager || !pythonManager.getIsRunning()) {
-        await initializeApp();
+      if (!backendLifecycle.getManager()?.getIsRunning()) {
+        await backendLifecycle.start();
       }
     }
   });
 });
 
-app.on('window-all-closed', async () => {
+app.on('window-all-closed', () => {
   // On macOS the app (and its Python backend) stays alive when all windows are
   // closed — the user reopens via the dock and we want the backend still there
   // to reconnect to. Tearing it down here meant a reopened window had no backend
   // and got stuck on "Starting...". Only fully shut down on platforms where
   // closing the last window means quitting; final cleanup lives in 'before-quit'.
   if (process.platform !== 'darwin') {
-    if (pythonManager) {
-      await pythonManager.stop();
-      pythonManager = null;
-      publishBackendStatus({ phase: 'stopped' });
-    }
     app.quit();
   }
 });
 
-app.on('before-quit', async () => {
-  // Ensure Python backend is stopped
-  if (pythonManager) {
-    await pythonManager.stop();
-    pythonManager = null;
-    publishBackendStatus({ phase: 'stopped' });
-  }
+app.on('before-quit', (event) => {
+  if (allowQuit) return;
+  event.preventDefault();
+  void protectedAction('quit', finishQuit);
 });
 
 // Handle uncaught exceptions
