@@ -4,6 +4,7 @@ import HomeIcon from '@mui/icons-material/Home';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import { isRouteErrorResponse, useNavigate, useRouteError } from 'react-router';
 import type { RouteObject } from 'react-router';
+import { getWorkspaceChanges } from '@/api/workspaceChanges';
 import { addLog } from '@/store/logStore';
 
 function describe(error: unknown): string {
@@ -26,6 +27,23 @@ const RouteErrorView: React.FC<RouteErrorViewProps> = ({ scope }) => {
   const error = useRouteError();
   const navigate = useNavigate();
   const message = describe(error);
+
+  useEffect(() => {
+    if (scope !== 'app') return undefined;
+    // The app-level view replaces the layout, and with it the guard that
+    // NativeWorkspaceCommands keeps. Cancelling the unload sends a reload
+    // through Electron's unsaved-work gate, which asks natively while no
+    // renderer guard is registered.
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      const changes = getWorkspaceChanges();
+      if (changes.dirty || changes.busy || changes.pending) {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', beforeUnload);
+    return () => window.removeEventListener('beforeunload', beforeUnload);
+  }, [scope]);
 
   useEffect(() => {
     addLog({
@@ -58,7 +76,9 @@ const RouteErrorView: React.FC<RouteErrorViewProps> = ({ scope }) => {
         {message}
       </Typography>
       <Typography variant="body2" sx={{ color: 'text.secondary', mb: 4, maxWidth: 640 }}>
-        Your inputs and loaded data are kept. The details are in the log panel.
+        {scope === 'page'
+          ? 'Your inputs and loaded data are kept. The details are in the log panel.'
+          : 'Reloading asks first if there is unsaved work.'}
       </Typography>
       <Stack direction="row" spacing={2}>
         <Button variant="contained" startIcon={<HomeIcon />} onClick={() => navigate('/')}>

@@ -75,3 +75,28 @@ it('recovers when the user leaves the failed page', async () => {
   await act(() => router.navigate('/broken'));
   expect(screen.getByRole('alert')).toHaveTextContent('spectrum payload was malformed');
 });
+
+it('keeps unsaved work behind the reload gate when the layout itself fails', async () => {
+  const { markWorkspaceChanged, resetWorkspaceChanges } = await import('@/api/workspaceChanges');
+  const BrokenShell = (): never => {
+    throw new Error('layout failed');
+  };
+  const router = createMemoryRouter([
+    { path: '/', element: <BrokenShell />, errorElement: <RouteErrorView scope="app" /> },
+  ]);
+  render(<RouterProvider router={router} />);
+  expect(screen.getByRole('alert')).toHaveTextContent('Stingray Explorer stopped working');
+
+  const unload = () => {
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  resetWorkspaceChanges();
+  expect(unload()).toBe(false);
+  markWorkspaceChanged('test edit');
+  // Cancelling the unload is what sends Electron's reload through the
+  // unsaved-work gate; without it the reload would discard the edit.
+  expect(unload()).toBe(true);
+  resetWorkspaceChanges();
+});
