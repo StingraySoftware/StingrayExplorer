@@ -74,7 +74,7 @@ it('keeps default initialization, navigation and restoration clean', () => {
   expect(getWorkspaceChanges().dirty).toBe(false);
 });
 
-it('persists and restores the exact Simulator workflow tab without hiding drafts or explicit plot edits', () => {
+it('persists and restores the exact Simulator workflow tab without hiding drafts', () => {
   resetWorkspaceChanges();
   const state = renderHook(() => ({
     tab: useWorkspaceState('Simulator:activeTab', 0),
@@ -100,11 +100,13 @@ it('persists and restores the exact Simulator workflow tab without hiding drafts
   act(() => state.result.current.draft[1]({ seed: '101' }));
   expect(getWorkspaceChanges().dirty).toBe(true);
   markWorkspaceSaved(captureWorkspaceRevision());
+  // Zooming a plot is a view change: saved with the project, never unsaved work.
   act(() => state.result.current.view[1]({ xaxis: { range: [1, 2] } }));
-  expect(getWorkspaceChanges().dirty).toBe(true);
+  expect(getWorkspaceChanges().dirty).toBe(false);
+  expect(workspaceSession().fields['chart:view']).toEqual({ xaxis: { range: [1, 2] } });
 });
 
-it('marks actual draft and saved presentation edits, without marking equivalent values twice', () => {
+it('marks actual draft edits once and keeps saved view choices out of unsaved work', () => {
   resetWorkspaceChanges();
   const value = renderHook(() => ({
     draft: useWorkspaceState('draft', '.1'),
@@ -118,10 +120,14 @@ it('marks actual draft and saved presentation edits, without marking equivalent 
   expect(getWorkspaceChanges().revision).toBe(revision);
   markWorkspaceSaved(captureWorkspaceRevision());
   act(() => value.result.current.appearance[1](false));
-  expect(getWorkspaceChanges().dirty).toBe(true);
-  markWorkspaceSaved(captureWorkspaceRevision());
   act(() => value.result.current.view[1]({ xaxis: { range: [1, 2] } }));
-  expect(getWorkspaceChanges().dirty).toBe(true);
+  // Theme and plot zoom are still saved with the project, but changing only
+  // them does not ask the user to save before closing.
+  expect(getWorkspaceChanges().dirty).toBe(false);
+  expect(workspaceSession().fields).toMatchObject({
+    $darkMode: false,
+    'chart:view': { xaxis: { range: [1, 2] } },
+  });
 });
 
 it('owns changed field values and batches prefilled inputs without dirtying transient plot state', () => {
@@ -140,19 +146,18 @@ it('owns changed field values and batches prefilled inputs without dirtying tran
   expect(workspaceSession().fields).not.toHaveProperty('ephemeral:plot');
 });
 
-it('tracks explicit layout preferences while applying saved preferences without an edit', () => {
+it('saves and restores the panel layout without counting layout changes as unsaved work', () => {
   restoreWorkspaceSession({
     version: 1, fields: {}, preferences: { logPanelOpen: false, rightToolbarCollapsed: false },
   });
   resetWorkspaceChanges();
   useUIStore.getState().toggleLogPanel();
-  expect(getWorkspaceChanges().dirty).toBe(true);
-  markWorkspaceSaved(captureWorkspaceRevision());
   useUIStore.getState().toggleRightToolbar();
-  expect(getWorkspaceChanges().dirty).toBe(true);
-  markWorkspaceSaved(captureWorkspaceRevision());
+  expect(getWorkspaceChanges().dirty).toBe(false);
+  expect(workspaceSession().preferences).toEqual({ logPanelOpen: true, rightToolbarCollapsed: true });
   restoreWorkspaceSession({
     version: 1, fields: {}, preferences: { logPanelOpen: false, rightToolbarCollapsed: false },
   });
+  expect(useUIStore.getState().logPanelOpen).toBe(false);
   expect(getWorkspaceChanges().dirty).toBe(false);
 });

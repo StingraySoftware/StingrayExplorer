@@ -12,13 +12,6 @@ export interface WorkspaceSession {
 let fields: Record<string, unknown> = {};
 let epoch = captureBackendEpoch().version;
 let path = '/';
-let restoringPreferences = false;
-useUIStore.subscribe((next, previous) => {
-  if (!restoringPreferences && (next.logPanelOpen !== previous.logPanelOpen ||
-    next.rightToolbarCollapsed !== previous.rightToolbarCollapsed)) {
-    markWorkspaceChanged('Workspace layout');
-  }
-});
 const restoreListeners = new Set<(path?: string) => void>();
 export function recordWorkspacePath(value: string): void { path = value; }
 export function onWorkspaceRestored(listener: (path?: string) => void): () => void { restoreListeners.add(listener); return () => { restoreListeners.delete(listener); }; }
@@ -45,9 +38,13 @@ function current() {
 }
 function notify() { for (const listener of listeners) listener(); }
 function tracksWorkspaceEdit(key: string): boolean {
-  // Persist navigation choices without treating page or workflow browsing
-  // as an unsaved edit to the analysis inputs.
-  return !key.startsWith('ephemeral:') && key !== '$submenuOpen' && key !== 'Simulator:activeTab';
+  // Persist navigation and view choices without treating page browsing, the
+  // theme or a plot's zoom (PlotlyChart's `${workspaceKey}:view`) as an
+  // unsaved edit. They are saved with the project but never prompt a save.
+  // The panel layout is saved from the UI store in workspaceSession() and
+  // likewise never marks the workspace changed.
+  return !key.startsWith('ephemeral:') && key !== '$submenuOpen' && key !== 'Simulator:activeTab' &&
+    key !== '$darkMode' && !key.endsWith(':view');
 }
 function sameFieldValue(first: unknown, second: unknown): boolean {
   if (Object.is(first, second)) return true;
@@ -78,11 +75,7 @@ export function restoreWorkspaceSession(value?: WorkspaceSession): void {
   if (value && (value.version !== 1 || !value.fields || typeof value.fields !== 'object' || Array.isArray(value.fields))) throw new Error('Unsupported workspace session');
   fields = structuredClone(value?.fields ?? {});
   epoch = captureBackendEpoch().version;
-  if (value?.preferences) {
-    restoringPreferences = true;
-    try { useUIStore.setState(value.preferences); }
-    finally { restoringPreferences = false; }
-  }
+  if (value?.preferences) useUIStore.setState(value.preferences);
   if (value?.path) path = value.path;
   notify();
   for (const listener of restoreListeners) listener(value?.path);
