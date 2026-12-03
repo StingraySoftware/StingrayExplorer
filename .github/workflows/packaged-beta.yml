@@ -1,0 +1,87 @@
+name: Packaged beta
+
+# Local beta artifacts only. Signing, notarization and publication are separate.
+on:
+  workflow_dispatch:
+    inputs:
+      include_linux:
+        description: Also build and check the frozen backend of the native Linux x64 package
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packaged-beta-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  native-beta:
+    name: Native beta / ${{ matrix.platform }} / ${{ matrix.architecture }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.include_linux && '[{"runner":"macos-15","platform":"mac","architecture":"arm64","app":"Stingray Explorer.app","archive":"stingray-explorer-mac-arm64-beta.zip"},{"runner":"ubuntu-24.04","platform":"linux","architecture":"x64","app":"linux-unpacked","archive":"stingray-explorer-linux-x64-beta.tar.gz"}]' || '[{"runner":"macos-15","platform":"mac","architecture":"arm64","app":"Stingray Explorer.app","archive":"stingray-explorer-mac-arm64-beta.zip"}]') }}
+    env:
+      MPLBACKEND: Agg
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          lfs: true
+      - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
+        with:
+          pixi-version: v0.84.1
+          environments: default
+          locked: true
+          cache: true
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '26'
+          cache: npm
+      - name: Require the native Electron architecture
+        env:
+          EXPECTED_NATIVE_ARCH: ${{ matrix.architecture }}
+        run: node -e "if (process.arch !== process.env.EXPECTED_NATIVE_ARCH) throw new Error('Runner architecture does not match the scientific package')"
+      - run: npm ci
+      - name: Install the locked Electron binary
+        run: node node_modules/electron/install.js
+      - name: Build and verify the native beta and archive
+        run: >-
+          pixi run --locked python scripts/qualify_release.py candidate
+          --runtime "$PWD/.pixi/envs/default/bin/python"
+          --output "${{ runner.temp }}/stingray-packaged-qualification"
+          --workdir "${{ runner.temp }}/stingray-packaged-work"
+          --app "${{ runner.temp }}/stingray-packaged-candidate/${{ matrix.app }}"
+          --archive "${{ runner.temp }}/stingray-packaged-candidate/${{ matrix.archive }}"
+      - name: Run the six frozen backend checks
+        run: >-
+          pixi run --locked python scripts/qualify_release.py frozen
+          --output "${{ runner.temp }}/stingray-packaged-qualification"
+          --workdir "${{ runner.temp }}/stingray-packaged-work"
+          --app "${{ runner.temp }}/stingray-packaged-candidate/${{ matrix.app }}"
+      - name: Collect packaged qualification evidence
+        if: always()
+        run: >-
+          pixi run --locked python scripts/qualify_release.py collect --profile ci-frozen
+          --output "${{ runner.temp }}/stingray-packaged-qualification"
+      - name: Upload local beta artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: stingray-explorer-${{ matrix.platform }}-${{ matrix.architecture }}-beta
+          path: ${{ runner.temp }}/stingray-packaged-candidate/${{ matrix.archive }}
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - name: Upload build and frozen-worker evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: packaged-evidence-${{ matrix.platform }}-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/stingray-packaged-qualification/
+          if-no-files-found: warn
+          retention-days: 7

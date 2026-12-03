@@ -1,0 +1,374 @@
+"""Execute and collect the real macOS desktop workflows and separate startup smoke."""
+
+from datetime import datetime
+import json
+import platform
+from pathlib import Path
+
+from qualification_evidence import load_json, path_identity, process_passed, sha256_file
+
+
+PLAYWRIGHT_VERSION = "1.65.1"
+WORKFLOWS = {
+    "core": "packaged", "modeling": "modeling", "posterior": "posterior",
+    "assessment": "assessment", "simulator": "simulator", "pulsar": "pulsar",
+}
+FRESH_WORKFLOWS = ("assessment", "simulator", "pulsar")
+NATIVE_GATES = tuple(f"native-{name}" for name in WORKFLOWS) + tuple(
+    f"native-{name}-fresh" for name in FRESH_WORKFLOWS
+)
+REQUIRED_CHECKS = {
+    "core": (
+        "frozen multiprocessing completes a real dynamical spectrum and renders it",
+        "a late diagnostic from the frozen backend cannot attach to a replacement spectrum",
+        "cancelling a real frozen background job stops its child process",
+        "packaged Save and Save As preserve an existing project byte-for-byte",
+        "packaged reload, restart and save-picker cancellation preserve unsaved work",
+        "reopened dynamical export retains every scientific cell beyond the bounded display projection",
+    ),
+    "modeling": (
+        "a real frozen constant-noise fit matches the independent mean-power MLE",
+        "cancelling an actual frozen fit worker preserves the previous successful fit",
+        "restart and reopen preserve exact fit IDs, arrays, parameters, warnings and unsent drafts without recalculation",
+        "reopened ECSV, JSON and FITS fit exports pass independent numeric, identity, model and Gamma-likelihood readback",
+    ),
+    "posterior": (
+        "frozen MCMC renders posterior traces, marginals, predictive bands and qualified diagnostics",
+        "cancelling a real frozen sampler stops the worker and preserves the prior posterior",
+        "clean restart and read-only reopen preserve exact posterior views, source IDs and a separate unsent prior draft without recalculation",
+        "reopened ECSV, JSON and FITS exports preserve full chains and metadata with independent posterior and Gamma-density checks",
+    ),
+    "assessment": (
+        "native Model Comparison menu runs a frozen assessment and renders both posterior-predictive distributions",
+        "cancelling a real frozen assessment worker preserves the completed calibration",
+        "clean restart and native reopen preserve exact assessment views and drafts without recalculation",
+        "reopened ECSV, JSON and FITS preserve all trial statistics, fitted parameters and metadata with independent Gamma checks",
+    ),
+    "simulator": (
+        "a real frozen recovery worker retains 544 disjoint calibration, held-out null and injected trials beyond the bounded display",
+        "cancelling an actual frozen recovery worker leaves the completed experiment intact without publishing partial results",
+        "clean restart and native reopen restore exact full-product views and distinct drafts without scientific recomputation",
+        "reopened ECSV, JSON and FITS preserve all observation bins, event times and full recovery trajectories with independent stochastic and FFT checks",
+    ),
+    "pulsar": (
+        "a real frozen worker completes an epoch-folding frequency search",
+        "the native Phaseogram menu and folded-profile handoff share one source and timing solution while preserving the observing gap",
+        "cancelling a running frozen search preserves the completed search and publishes no partial product",
+        "clean backend restart and native reopen restore exact read-only results and drafts without scientific recomputation",
+        "independent ECSV, JSON and FITS readers verify complete search statistics, phase counts and exposure matrices against original photon times",
+    ),
+    "assessment-fresh": ("the read-only restored assessment renders comparison and both calibration distributions",),
+    "simulator-fresh": ("read-only restored observations and recovery render their full scientific plots with no active jobs",),
+    "pulsar-fresh": ("read-only restored search, pulse profile and phaseogram render with no active jobs",),
+}
+EXPORT_GROUPS = {
+    "modeling": ("exports",), "posterior": ("exports",), "assessment": ("exports",),
+    "simulator": ("observationExports", "recoveryExports"),
+    "pulsar": ("productExports.search", "productExports.fold", "productExports.phaseogram"),
+}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def fail_if_unavailable(tools_dir):
+    require(platform.system() == "Darwin", "Native acceptance requires a macOS GUI session")
+    require(tools_dir is not None, "Native acceptance requires --tools-dir with Playwright")
+    for path in playwright_paths(tools_dir):
+        package = path / "package.json"
+        require(package.is_file(), f"Missing Playwright runtime {package}")
+        require(load_json(package).get("version") == PLAYWRIGHT_VERSION,
+                f"Use the pinned Playwright {PLAYWRIGHT_VERSION}: {package}")
+
+
+def playwright_paths(tools_dir):
+    return tuple(Path(tools_dir) / "node_modules" / item for item in ("playwright", "playwright-core"))
+
+
+def app_files(app):
+    asar = app / "Contents/Resources/app.asar"
+    backend = app / "Contents/Resources/python-backend/stingray-backend"
+    executables = sorted((app / "Contents/MacOS").iterdir())
+    require(len(executables) == 1, "Expected exactly one packaged macOS executable")
+    return (asar, executables[0], backend, backend.with_name("build-receipt.json"))
+
+
+def fresh_paths(name, prior):
+    output = Path(prior["attempt_dir"]) / "workflow"
+    return (
+        output / f"{name}-workspace-copy.srproj",
+        output / f"expected-{name}-summary.json",
+        output / f"expected-{name}-draft{'s' if name != 'assessment' else ''}.json",
+    )
+
+
+def flag(command, name):
+    require(isinstance(command, list) and command.count(name) == 1,
+            f"Native command is missing a unique {name} option")
+    index = command.index(name) + 1
+    require(index < len(command) and isinstance(command[index], str), f"No value for {name}")
+    return command[index]
+
+
+def verify_watched(attempt, paths):
+    before = attempt.get("inputs_before", {})
+    after = attempt.get("inputs_after", {})
+    require(before == after, "Native input changed during execution")
+    for path in paths:
+        require(str(path) in before and before[str(path)] == path_identity(path),
+                f"Missing or stale native input binding for {path}")
+
+
+def automation_inputs(command):
+    playwright = playwright_paths(Path(flag(command, "--tools-dir")))
+    for path in playwright:
+        require(load_json(path / "package.json").get("version") == PLAYWRIGHT_VERSION, "Unpinned Playwright runtime")
+    return (*playwright, Path(command[0]).resolve(), Path(flag(command, "--python")).resolve())
+
+
+def checked_report(attempt, output):
+    require(process_passed(attempt), "Native automation did not exit zero with observed cleanup")
+    report = load_json(output / "result.json")
+    require(report.get("status") == "passed", "Native application harness failed or has no success report")
+    return report
+
+
+def verify_exit(attempt, output, report, app, *, worker_required):
+    process_exit = report.get("process_exit", {})
+    require(type(process_exit.get("code")) is int and process_exit == {
+        "code": 0, "signal": None, "captured_owned_children_remaining": 0,
+    }, "Native Electron process did not exit normally with all captured children gone")
+    exit_receipt = load_json(output / "application-exit.json")
+    require(exit_receipt == report.get("root_exit_receipt") and type(exit_receipt.get("pid")) is int
+            and exit_receipt["pid"] > 0 and type(exit_receipt.get("code")) is int
+            and exit_receipt["code"] == 0 and exit_receipt.get("signal", "missing") is None,
+            "Electron process-exit receipt does not match the workflow report")
+    require(any(item["pid"] == exit_receipt["pid"] for item in attempt["observed_children"]),
+            "The qualification runner did not independently observe the reported Electron PID")
+    start = datetime.fromisoformat(attempt["started_at"]).timestamp() * 1000
+    stop = datetime.fromisoformat(attempt["finished_at"]).timestamp() * 1000
+    require(start <= exit_receipt.get("at_epoch_ms", 0) <= stop,
+            "Electron process-exit timestamp falls outside this attempt")
+    lifecycle_path = output / "application-lifecycle.jsonl"
+    markers = [json.loads(line) for line in lifecycle_path.read_text(encoding="utf-8").splitlines()]
+    require(markers == report.get("lifecycle_markers"), "Native lifecycle report differs from its event log")
+    final_times = []
+    for event in ("will-quit", "quit"):
+        times = [item.get("at_epoch_ms", 0) for item in markers if item.get("event") == event and item.get("windows") == 0]
+        require(len(times) == 1, f"Missing unambiguous native {event} with zero windows")
+        final_times.extend(times)
+    require(start <= final_times[0] <= final_times[1] <= exit_receipt["at_epoch_ms"],
+            "Native lifecycle times do not match the observed exit sequence")
+    for dialog in report.get("javascript_dialogs", []):
+        require(dialog.get("type") == "beforeunload" and dialog.get("quit_requested") is True
+                and dialog.get("disposition") in {"accepted", "obsolete_after_public_quit", "closed_before_acknowledgement"},
+                "Unexpected browser dialog or unresolved quit race")
+    inventory = load_json(output / "application-processes.json")
+    require(inventory == report.get("process_inventory") and inventory.get("root") == exit_receipt
+            and inventory.get("remaining") == [], "Native process inventory is inconsistent or lists live children")
+    children = inventory.get("captured")
+    require(isinstance(children, list) and children, "No native process descendants were captured")
+    require(all(type(child.get("pid")) is int and child["pid"] > 0 and
+                type(child.get("created")) in (int, float) and 0 < child["created"] * 1000 <= exit_receipt["at_epoch_ms"]
+                and Path(child.get("executable", "")).is_relative_to(app)
+                and ".." not in Path(child.get("executable", "")).parts for child in children),
+            "Native descendant inventory includes invalid identities or an executable outside the App")
+    observed = {(item["pid"], item["created"]) for item in attempt["observed_children"]}
+    backend = str(app_files(app)[2])
+    require(any(child["executable"] == backend and (child["pid"], child["created"]) in observed for child in children),
+            "The qualification runner did not observe the actual bundled backend")
+    if worker_required:
+        require(any(child.get("frozen_worker") is True and child["executable"] == backend
+                    and (child["pid"], child["created"]) in observed for child in children),
+                "No actual frozen scientific worker was independently observed")
+    return {"pid": exit_receipt["pid"], "code": 0, "signal": None, "captured_children": len(children),
+            "captured_owned_children_remaining": 0}
+
+
+def verify_isolation(shell, isolation, output, app):
+    asar, executable, *_ = app_files(app)
+    expected_architecture = {"aarch64": "arm64", "x86_64": "x64"}.get(platform.machine(), platform.machine())
+    require(shell.get("isPackaged") is True and shell.get("architecture") == expected_architecture
+            and shell.get("appPath") == str(asar) and shell.get("executable") == str(executable),
+            "Runtime renderer/executable identity does not match the expected native App")
+    cwd = output / ("working-directory" if "profile" in isolation else "isolated-working-directory")
+    path = output / "empty-tool-path"
+    profile = output / "chromium-profile"
+    require(isolation.get("cwd") == str(cwd) and shell.get("cwd") == str(cwd)
+            and isolation.get("path") == str(path) and path.is_dir() and not any(path.iterdir()),
+            "Native application working directory or executable path is not isolated")
+    for key in ("userData", "sessionData"):
+        require(Path(shell.get(key, "")).is_relative_to(profile), f"Native profile is not isolated: {key}")
+    require(isolation.get("user_data", isolation.get("profile")) == str(profile), "Native profile evidence is inconsistent")
+
+
+def verify_product(path, output, extension=None):
+    require(isinstance(path, str), "Missing native project or full export path")
+    actual = Path(path)
+    require(actual.is_relative_to(output) and actual.resolve() == actual and actual.is_file() and actual.stat().st_size
+            and (extension is None or actual.suffix == extension), f"Missing or invalid native artifact: {path}")
+    return actual
+
+
+def verify_exports(name, report, output):
+    artifacts = report.get("artifacts", {})
+    projects = [verify_product(artifacts.get(key), output, ".srproj") for key in ("project", "projectCopy")]
+    require(len(set(projects)) == 2, "Save and Save As must produce distinct projects")
+    if name == "core":
+        for key in ("exported", "exportedDynamic"):
+            verify_product(artifacts.get(key), output, ".ecsv")
+    for group in EXPORT_GROUPS.get(name, ()):
+        exports = artifacts
+        for key in group.split("."):
+            exports = exports.get(key, {})
+        require(set(exports) == {"ecsv", "json", "fits"}, f"Missing complete export formats for {group}")
+        for fmt, path in exports.items():
+            verify_product(path, output, f".{fmt}")
+
+
+def verify_native(gate_id, attempt, run, *, application=None, fresh_inputs=None):
+    require(gate_id in NATIVE_GATES, f"Unknown native gate {gate_id}")
+    name = gate_id.removeprefix("native-")
+    family = name.removesuffix("-fresh")
+    fresh = name != family
+    require(fresh_inputs is None or fresh, "External project inputs require a fresh reopen gate")
+    app, app_digest = application or qualification_application(run, None)
+    output = Path(attempt["attempt_dir"]) / "workflow"
+    report = checked_report(attempt, output)
+    command = attempt.get("command")
+    harness = run.root / "e2e" / f"{WORKFLOWS[family]}-workflow.mjs"
+    require(isinstance(command, list) and len(command) >= 2 and command[1] == str(harness)
+            and flag(command, "--app") == str(app)
+            and flag(command, "--output") == str(output), "Native command does not match this workflow and App")
+    verify_watched(attempt, (app, *automation_inputs(command)))
+    suffix = f"{family}-fresh-reopen" if fresh else f"{WORKFLOWS[family]}-workflow"
+    require(report.get("schema") == f"stingray-explorer.{suffix}.v1", "Native report has the wrong workflow schema")
+    checks = report.get("checks")
+    require(isinstance(checks, list) and checks and all(check.get("status") == "passed" for check in checks),
+            "Missing or failed native workflow checks")
+    names = [check.get("name") for check in checks]
+    require(len(names) == len(set(names)) and set(REQUIRED_CHECKS[name]) <= set(names),
+            f"Missing named check evidence for {gate_id}")
+    verify_isolation(checks[0].get("shell", {}), report.get("isolation", {}), output, app)
+    exit_summary = verify_exit(attempt, output, report, app, worker_required=not fresh)
+    asar, executable, _, backend_receipt = app_files(app)
+    if family in ("simulator", "pulsar"):
+        require(flag(command, "--app-manifest-sha256") == app_digest and report.get("application_binding") == {
+            "manifest_sha256": app_digest, "asar_sha256": sha256_file(asar), "executable_sha256": sha256_file(executable),
+        }, "Native harness processed the wrong App manifest or executable bytes")
+    if "harness_source_sha256" in report:
+        require(report["harness_source_sha256"] == sha256_file(harness), "Native harness version mismatch")
+    if fresh:
+        if fresh_inputs is None:
+            prior = run.latest(f"native-{family}")
+            require(prior is not None, "Missing native main workflow for this fresh-profile reopen")
+            fresh_inputs = fresh_paths(family, prior)
+        project, summary, draft = fresh_inputs
+        for option, path in zip(("--reopen-project", "--expected-summary", "--expected-draft"), (project, summary, draft)):
+            require(flag(command, option) == str(path), "Fresh workflow input does not match its main workflow")
+        verify_watched(attempt, (project, summary, draft))
+        require(report.get("source_project_sha256") == sha256_file(project) and
+                report.get("api_posts") == ["/api/projects/open"], "Fresh reopen used stale project bytes or submitted extra API POSTs")
+        require("--exercise-unsaved-quit" in command and report.get("protected_quit_exercised") is True,
+                "Fresh profile did not exercise the unsaved-draft quit guard")
+    else:
+        verify_exports(family, report, output)
+    return {"kind": "native-fresh-reopen" if fresh else "native-workflow", "workflow": family,
+            "architecture": checks[0]["shell"]["architecture"], "checks": len(checks), "check_names": names,
+            "application": str(app), "application_manifest_sha256": app_digest,
+            "backend_receipt_sha256": sha256_file(backend_receipt), "exit": exit_summary,
+            "report": str(output / "result.json"), "report_sha256": sha256_file(output / "result.json")}
+
+
+def verify_portable(attempt, expected_app, root):
+    app = Path(expected_app)
+    command = attempt.get("command")
+    output = Path(flag(command, "--output"))
+    require(output.parent == Path(attempt["attempt_dir"]) and not app.is_relative_to(root)
+            and command[1] == str(root / "e2e" / "packaged-portability-smoke.mjs")
+            and flag(command, "--app") == str(app), "Portable startup did not run the relocated extracted App")
+    report = checked_report(attempt, output)
+    require(report.get("schema") == "stingray-explorer.portable-startup.v1" and not report.get("checks")
+            and report.get("isolation", {}).get("app_outside_checkout") is True
+            and report.get("backend_status", {}).get("phase") == "ready",
+            "Portable startup required separate authenticated frozen readiness evidence")
+    verify_watched(attempt, (app, *automation_inputs(command)))
+    verify_isolation(report.get("shell", {}), report.get("isolation", {}), output, app)
+    exit_summary = verify_exit(attempt, output, report, app, worker_required=False)
+    return {"kind": "portable-startup", "architecture": report["shell"]["architecture"], "checks": 0,
+            "application": str(app), "exit": exit_summary, "report": str(output / "result.json"),
+            "report_sha256": sha256_file(output / "result.json")}
+
+
+def qualification_application(run, args):
+    from qualification_candidate import candidate_application
+
+    return candidate_application(run, args)
+
+
+def execute_native(run, args, gate_id, application, *, fresh_inputs=(), additional_inputs=(),
+                   receipt_gate=None):
+    name = gate_id.removeprefix("native-")
+    family = name.removesuffix("-fresh")
+    require(bool(fresh_inputs) == (name != family), "Fresh reopen requires explicit previous inputs")
+    app, digest = application
+    harness = run.root / "e2e" / f"{WORKFLOWS[family]}-workflow.mjs"
+    watch = (app, *playwright_paths(args.tools_dir), Path(args.node).resolve(),
+             Path(args.python).resolve(), *fresh_inputs, *additional_inputs)
+    arguments = ["--app", app, "--tools-dir", args.tools_dir, "--python", args.python,
+                 "--disconnect-inspector-on-quit"]
+    if family in ("simulator", "pulsar"):
+        arguments += ["--app-manifest-sha256", digest]
+    if fresh_inputs:
+        project, summary, draft = fresh_inputs
+        arguments += ["--reopen-project", project, "--expected-summary", summary,
+                      "--expected-draft", draft, "--exercise-unsaved-quit"]
+    return run.execute(
+        receipt_gate or gate_id,
+        lambda path: [args.node, harness, *arguments, "--output", path / "workflow"],
+        cwd=run.workdir, watch=watch, timeout=2400,
+    )
+
+
+def run_native(run, args, *, application=None, additional_inputs=()):
+    fail_if_unavailable(args.tools_dir)
+    launch_application = application or qualification_application(run, args)
+    failures = []
+    passed = {}
+    for gate_id in NATIVE_GATES:
+        name = gate_id.removeprefix("native-")
+        family = name.removesuffix("-fresh")
+        previous = ()
+        if family != name:
+            prior = passed.get(f"native-{family}")
+            if not prior:
+                print(f"{gate_id}: requires a successful {family} main workflow", flush=True)
+                failures.append(gate_id)
+                continue
+            previous = fresh_paths(family, prior)
+        attempt = run.latest(gate_id)
+        if attempt and process_passed(attempt):
+            try:
+                verify_native(gate_id, attempt, run, application=application)
+                verify_watched(attempt, additional_inputs)
+            except (OSError, ValueError) as error:
+                print(f"{gate_id}: retrying after evidence verification: {error}", flush=True)
+            else:
+                print(f"{gate_id}: verified previous successful attempt", flush=True)
+                passed[gate_id] = attempt
+                continue
+        print(f"{gate_id}: running", flush=True)
+        attempt = execute_native(run, args, gate_id, launch_application, fresh_inputs=previous,
+                                 additional_inputs=additional_inputs)
+        print(f"{gate_id}: exit {attempt['exit_code']} ({attempt['attempt_dir']})", flush=True)
+        try:
+            verify_native(gate_id, attempt, run, application=application)
+            verify_watched(attempt, additional_inputs)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            print(f"{gate_id}: {error}", flush=True)
+            failures.append(gate_id)
+        else:
+            passed[gate_id] = attempt
+    require(not failures, "Native gates need a qualifying attempt: " + ", ".join(failures))

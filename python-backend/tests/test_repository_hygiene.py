@@ -10,7 +10,12 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/check_repository_hygiene.py"
 
-pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+@pytest.fixture()
+def git_subprocesses(request):
+    if request.config.getoption("--qualification-no-git"):
+        pytest.skip("Git subprocesses disabled for this qualification run")
+    if shutil.which("git") is None:
+        pytest.skip("needs git")
 
 
 def _git(repository, *args):
@@ -39,7 +44,7 @@ def _check(repository):
     )
 
 
-def test_clean_repository_passes(tmp_path):
+def test_clean_repository_passes(tmp_path, git_subprocesses):
     result = _check(_repository(tmp_path, ["README.md", "docs/claude.txt"]))
 
     assert result.returncode == 0, result.stderr
@@ -55,14 +60,16 @@ def test_clean_repository_passes(tmp_path):
         "nested/.claude/launch.json",
     ],
 )
-def test_tracked_private_material_fails_and_is_named(tmp_path, private_path):
+def test_tracked_private_material_fails_and_is_named(
+    tmp_path, private_path, git_subprocesses
+):
     result = _check(_repository(tmp_path, ["README.md", private_path]))
 
     assert result.returncode == 1
     assert private_path in result.stderr
 
 
-def test_this_repository_tracks_no_private_material():
+def test_this_repository_tracks_no_private_material(git_subprocesses):
     result = _check(ROOT)
 
     assert result.returncode == 0, result.stderr

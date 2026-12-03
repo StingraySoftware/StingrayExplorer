@@ -1,0 +1,361 @@
+/**
+ * Actual Electron + renderer + authenticated Python acceptance workflow.
+ *
+ * The OS dialog chooser is replaced through Electron's public dialog API so
+ * the run uses only generated files. Native grant signing, IPC, HTTP routes,
+ * scientific calculations, archive publication and exports remain real.
+ * No environment files, credentials, request headers, or HAR traces are read.
+ *
+ * Run after `npm run build`:
+ * node e2e/workspace-workflow.mjs --tools-dir /temporary/npm-prefix
+ * Install Playwright in that prefix with npm install --prefix PREFIX playwright.
+ */
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
+import { replaceSpectrumWithPendingDiagnostic } from './workspace_observations.mjs';
+
+const { values } = parseArgs({ options: {
+  'tools-dir': { type: 'string' },
+  output: { type: 'string' },
+  root: { type: 'string' },
+} });
+const root = values.root ? resolve(values.root) : resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const requireProject = createRequire(join(root, 'package.json'));
+const requireTools = values['tools-dir']
+  ? createRequire(join(resolve(values['tools-dir']), 'package.json')) : requireProject;
+const { _electron: electron } = requireTools('playwright');
+const { createServer } = await import(pathToFileURL(requireProject.resolve('vite')).href);
+const { default: react } = await import(pathToFileURL(requireProject.resolve('@vitejs/plugin-react')).href);
+const output = values.output ? resolve(values.output) : await mkdtemp(join(tmpdir(), 'stingray-workspace-workflow-'));
+await mkdir(output, { recursive: true });
+const emptyEnvironmentDirectory = join(output, 'empty-vite-environment');
+await mkdir(emptyEnvironmentDirectory);
+const python = join(root, '.pixi', 'envs', 'default', process.platform === 'win32' ? 'python.exe' : 'bin/python');
+const fixture = join(output, 'workspace_observation.evt');
+const project = join(output, 'workspace.srproj');
+const projectCopy = join(output, 'workspace-copy.srproj');
+const protectedProject = join(output, 'workspace-before-restart.srproj');
+const exported = join(output, 'workspace-spectrum.ecsv');
+execFileSync(python, [join(root, 'e2e/create_workspace_fixture.py'), fixture], { stdio: 'pipe' });
+
+const checks = [];
+let electronApp;
+let applicationProcess;
+let page;
+let successfulQuit = false;
+let initialChildren = [];
+const rendererNavigations = [];
+const rendererErrors = [];
+const server = await createServer({
+  configFile: false,
+  envDir: emptyEnvironmentDirectory,
+  root,
+  plugins: [react()],
+  resolve: { alias: { '@': join(root, 'src') } },
+  server: {
+    host: 'localhost', port: 5173, strictPort: true,
+    watch: { ignored: ['**/.pixi/**', '**/node_modules/**', '**/.git/**', '**/dist/**', '**/dist-electron/**'] },
+  },
+  logLevel: 'warn',
+});
+
+function record(name, details = {}) {
+  checks.push({ name, status: 'passed', ...details });
+  console.log(`PASS ${name}`);
+}
+
+async function poll(operation, predicate, description, timeout = 120_000) {
+  const deadline = Date.now() + timeout;
+  let last;
+  do {
+    last = await operation();
+    if (predicate(last)) return last;
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 250));
+  } while (Date.now() < deadline);
+  throw new Error(`Timed out waiting for ${description}`);
+}
+
+async function clickMenu(path) {
+  await electronApp.evaluate(({ Menu }, labels) => {
+    let items = Menu.getApplicationMenu()?.items ?? [];
+    let selected;
+    for (const label of labels) {
+      selected = items.find((item) => item.label.replaceAll('&', '') === label);
+      if (!selected) throw new Error(`Missing native menu item: ${label}`);
+      items = selected.submenu?.items ?? [];
+    }
+    if (!selected?.enabled) throw new Error('Native menu command is disabled');
+    selected.click();
+  }, path);
+}
+
+async function choose(label, option) {
+  await page.getByRole('combobox', { name: label, exact: true }).click();
+  await page.getByRole('option', { name: option }).click();
+}
+
+async function navigate(path, heading) {
+  // HashRouter handles an in-app route transition; the renderer is not reloaded.
+  await page.evaluate((next) => { location.hash = next; }, path);
+  await page.getByRole('heading', { name: heading, exact: true }).waitFor();
+}
+
+async function responseAfter(endpoint, action) {
+  const pending = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === endpoint && response.request().method() === 'POST');
+  await action();
+  const response = await pending;
+  const payload = await response.json();
+  assert.equal(response.status(), 200, endpoint);
+  assert.equal(payload.success, true, `${endpoint}: ${payload.message}`);
+  return payload;
+}
+
+async function selectDialog(kind, path) {
+  await electronApp.evaluate(({ dialog }, selection) => {
+    if (selection.kind === 'open') {
+      dialog.showOpenDialogSync = () => {
+        globalThis.__acceptanceOpenDialogCalls = (globalThis.__acceptanceOpenDialogCalls ?? 0) + 1;
+        return [selection.path];
+      };
+      dialog.showOpenDialog = async () => {
+        globalThis.__acceptanceOpenDialogCalls = (globalThis.__acceptanceOpenDialogCalls ?? 0) + 1;
+        return { canceled: false, filePaths: [selection.path] };
+      };
+    } else {
+      dialog.showSaveDialogSync = () => selection.path || undefined;
+      dialog.showSaveDialog = async () => selection.path
+        ? ({ canceled: false, filePath: selection.path }) : ({ canceled: true });
+    }
+  }, { kind, path });
+}
+
+async function backendStatus() {
+  return page.evaluate(() => window.electronAPI.getBackendStatus());
+}
+
+async function workspaceSettled(requireClean = false) {
+  return poll(async () => page.evaluate(async () => {
+    const { getWorkspaceChanges } = await import('/src/api/workspaceChanges.ts');
+    return getWorkspaceChanges();
+  }), (state) => !state.busy && !state.pending && (!requireClean || !state.dirty), 'completed workspace operation');
+}
+
+async function processChildren() {
+  const parent = applicationProcess.pid;
+  return JSON.parse(execFileSync(python, ['-c',
+    'import json,psutil,sys; print(json.dumps([{ "pid":p.pid,"created":p.create_time(),"name":p.name()} for p in psutil.Process(int(sys.argv[1])).children(recursive=True)]))',
+    String(parent)], { encoding: 'utf8' }));
+}
+
+async function liveChildren(children) {
+  return JSON.parse(execFileSync(python, ['-c',
+    'import json,psutil,sys\nremaining=[]\nfor entry in json.loads(sys.argv[1]):\n try:\n  p=psutil.Process(entry["pid"])\n  if p.create_time()==entry["created"] and p.is_running() and p.status()!=psutil.STATUS_ZOMBIE: remaining.append(entry["pid"])\n except psutil.NoSuchProcess: pass\nprint(json.dumps(remaining))',
+    JSON.stringify(children)], { encoding: 'utf8' }));
+}
+
+try {
+  await server.listen();
+  electronApp = await electron.launch({
+    executablePath: requireProject('electron'),
+    cwd: root,
+    args: [root, `--user-data-dir=${join(output, 'chromium-profile')}`],
+    timeout: 120_000,
+  });
+  // Keep the real ChildProcess handle: Playwright disposes its application
+  // dispatcher after graceful quit, so process() cannot be called afterward.
+  applicationProcess = electronApp.process();
+  page = await electronApp.firstWindow();
+  page.on('framenavigated', (frame) => {
+    if (frame === page.mainFrame()) rendererNavigations.push(frame.url());
+  });
+  page.on('pageerror', (error) => rendererErrors.push(String(error)));
+  page.setDefaultTimeout(30_000);
+  await page.waitForFunction(() => Boolean(window.electronAPI));
+  const ready = await poll(backendStatus, (status) => status.phase === 'ready', 'authenticated backend readiness', 240_000);
+  initialChildren = await processChildren();
+  await page.evaluate(() => {
+    window.__acceptanceMenuCommands = [];
+    window.electronAPI.onMenuCommand((command) => window.__acceptanceMenuCommands.push(command));
+  });
+  record('real Electron and authenticated backend start', { generation: ready.generation, renderer_url: page.url() });
+
+  const applicationMenu = await electronApp.evaluate(({ app }) => app.name);
+  await clickMenu([process.platform === 'darwin' ? applicationMenu : 'Edit', 'Preferences...']);
+  const preferences = page.getByRole('dialog', { name: 'Preferences', exact: true });
+  await preferences.waitFor();
+  await preferences.getByRole('switch', { name: 'Dark appearance', exact: true }).waitFor();
+  await preferences.getByRole('button', { name: 'Done', exact: true }).click();
+  await clickMenu(['View', 'Toggle Sidebar']);
+  await page.getByRole('button', { name: 'toggle sidebar', exact: true }).getByTestId('MenuIcon').waitFor();
+  await clickMenu(['View', 'Toggle Sidebar']);
+  await page.getByRole('button', { name: 'toggle sidebar', exact: true }).getByTestId('MenuOpenIcon').waitFor();
+  record('native Preferences and sidebar commands reach renderer controls');
+
+  await selectDialog('open', fixture);
+  await clickMenu(['File', 'Open Data File...']);
+  await page.getByRole('heading', { name: 'Data Ingestion', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Load Event List', exact: true }).click();
+  await poll(async () => page.evaluate(async () => {
+    const { dataApi } = await import('/src/api/dataApi.ts');
+    return dataApi.listEventLists();
+  }), (payload) => payload.success && payload.data?.some((item) => item.name === 'workspace_observation'), 'native-granted event ingestion');
+  record('native import menu loads synthetic FITS through signed grants');
+
+  await clickMenu(['Analysis', 'QuickLook', 'Light Curve']);
+  await page.getByRole('heading', { name: 'Light Curve', exact: true }).waitFor();
+  await choose('Event list', /workspace_observation/);
+  await page.getByRole('button', { name: 'PI', exact: true }).click();
+  await page.getByRole('textbox', { name: 'From (PI channel)', exact: true }).fill('200');
+  await page.getByRole('textbox', { name: 'To (PI channel)', exact: true }).fill('600');
+  await page.getByLabel('Time bin dt (s)', { exact: true }).fill('0.06');
+  await page.getByLabel('Store as', { exact: true }).fill('workflow_lc');
+  const lightcurve = await responseAfter('/api/lightcurve/from-event-list', () => page.getByRole('button', { name: 'Generate', exact: true }).click());
+  assert.equal(lightcurve.data.dt, 0.0625);
+  assert.ok(lightcurve.data.warnings.length > 0);
+  record('selected photons create a warning-preserving light curve', { result_id: lightcurve.data.result_id });
+
+  await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
+  await page.getByRole('button', { name: 'Light curve', exact: true }).click();
+  await choose('Light curve', /workflow_lc/);
+  await page.getByLabel('Segment size (s)', { exact: true }).fill('16');
+  await page.getByLabel('Store as (optional)', { exact: true }).fill('workflow_original');
+  const original = await responseAfter('/api/spectrum/averaged-power-spectrum', () => page.getByRole('button', { name: 'Compute', exact: true }).click());
+
+  const current = await replaceSpectrumWithPendingDiagnostic(page, original.data.result_id, async () => {
+    await choose('Normalization', 'frac');
+    await page.getByLabel('Store as (optional)', { exact: true }).fill('workflow_current');
+    return responseAfter('/api/spectrum/averaged-power-spectrum', () => page.getByRole('button', { name: 'Compute', exact: true }).click());
+  });
+  record('late diagnostic response cannot attach to a replacement spectrum');
+
+  await page.getByRole('button', { name: 'Show white-noise level', exact: true }).click();
+  await page.getByText(/^Level /).waitFor();
+  await page.getByLabel('From (Hz)', { exact: true }).fill('4');
+  await page.getByLabel('To (Hz)', { exact: true }).fill('6');
+  const rms = await responseAfter('/api/spectrum/band-rms', () => page.getByRole('button', { name: 'Compute rms', exact: true }).click());
+  await responseAfter('/api/spectrum/significant-powers', () => page.getByRole('button', { name: 'Find significant powers', exact: true }).click());
+  const rmsText = await page.getByLabel('Band rms result').innerText();
+  const significanceText = await page.getByLabel('Significant powers result').innerText();
+  await navigate('/quicklook/light-curve', 'Light Curve');
+  await page.getByText(`Result ID: ${lightcurve.data.result_id}`, { exact: true }).waitFor();
+  await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
+  assert.equal(await page.getByLabel('Band rms result').innerText(), rmsText);
+  assert.equal(await page.getByLabel('Significant powers result').innerText(), significanceText);
+  await page.getByText(`Result ID: ${current.data.result_id}`, { exact: true }).waitFor();
+  record('results and diagnostics survive route navigation', { parent_result_id: current.data.result_id, rms: rms.data.rms });
+
+  await selectDialog('save', project);
+  await responseAfter('/api/projects/save', () => clickMenu(['File', 'Save']));
+  await workspaceSettled(true);
+  const initialProjectDigest = createHash('sha256').update(await readFile(project)).digest('hex');
+  record('native Save writes a real self-contained project');
+  await selectDialog('save', projectCopy);
+  await responseAfter('/api/projects/save', () => clickMenu(['File', 'Save As...']));
+  await workspaceSettled(true);
+  assert.ok((await readFile(projectCopy)).length > 0);
+  assert.equal(createHash('sha256').update(await readFile(project)).digest('hex'), initialProjectDigest);
+  record('native Save As writes a fresh snapshot without overwriting the original');
+
+  await page.getByLabel('Segment size (s)', { exact: true }).fill('24');
+  const guard = page.getByRole('dialog', { name: 'Unsaved analysis work', exact: true });
+  await clickMenu(['View', 'Reload']);
+  await guard.waitFor();
+  await guard.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.getByText(`Result ID: ${current.data.result_id}`, { exact: true }).waitFor();
+  assert.equal(await page.getByLabel('Segment size (s)', { exact: true }).inputValue(), '24');
+  record('Cancel protects the current result and unsaved draft from native reload');
+
+  await page.getByRole('button', { name: 'Restart Python backend', exact: true }).click();
+  await guard.waitFor();
+  await guard.getByRole('button', { name: 'Cancel', exact: true }).click();
+  assert.equal((await backendStatus()).generation, ready.generation);
+  await page.getByText(`Result ID: ${current.data.result_id}`, { exact: true }).waitFor();
+  record('Cancel protects unsaved work from backend restart');
+
+  await selectDialog('save', null);
+  await page.getByRole('button', { name: 'Restart Python backend', exact: true }).click();
+  await guard.getByRole('button', { name: 'Save project and continue', exact: true }).click();
+  await poll(async () => guard.getByRole('button', { name: 'Save project and continue', exact: true }).isEnabled(), Boolean, 'cancelled save guard');
+  assert.equal((await backendStatus()).generation, ready.generation);
+  await guard.getByRole('button', { name: 'Cancel', exact: true }).click();
+  record('cancelled native Save does not discard work or restart');
+
+  await selectDialog('save', protectedProject);
+  await page.getByRole('button', { name: 'Restart Python backend', exact: true }).click();
+  await responseAfter('/api/projects/save', () => guard.getByRole('button', { name: 'Save project and continue', exact: true }).click());
+  const restarted = await poll(backendStatus, (status) => status.phase === 'ready' && status.generation > ready.generation, 'saved restart', 240_000);
+  assert.equal(createHash('sha256').update(await readFile(project)).digest('hex'), initialProjectDigest);
+  record('successful protected Save completes before restart and preserves the prior snapshot', { generation: restarted.generation });
+
+  await selectDialog('open', protectedProject);
+  const reopened = await responseAfter('/api/projects/open', () => clickMenu(['File', 'Open Project...']));
+  await page.getByRole('heading', { name: 'Averaged Power Spectrum', exact: true }).waitFor();
+  await page.getByText(`Result ID: ${current.data.result_id}`, { exact: true }).waitFor();
+  assert.equal(await page.getByLabel('Segment size (s)', { exact: true }).inputValue(), '24');
+  assert.equal(await page.getByLabel('Band rms result').innerText(), rmsText);
+  assert.equal(await page.getByLabel('Significant powers result').innerText(), significanceText);
+  assert.ok(reopened.data);
+  record('native Open restores original result identities, diagnostic outputs and unsent drafts');
+
+  await selectDialog('save', exported);
+  await clickMenu(['File', 'Export...']);
+  await page.getByRole('tab', { name: 'Export / conversion', exact: true }).waitFor();
+  await choose('Loaded object', /workflow_current \(spectrum\)/);
+  await choose('Format', 'ECSV');
+  await page.getByRole('button', { name: 'Choose destination', exact: true }).click();
+  const exportReceipt = await responseAfter('/api/utilities/io/export', () => page.getByRole('button', { name: 'Export', exact: true }).click());
+  assert.equal(exportReceipt.data.result_id, current.data.result_id);
+  assert.equal(exportReceipt.data.verified, true);
+  const exportedText = await readFile(exported, 'utf8');
+  assert.ok(exportedText.includes(current.data.result_id));
+  record('native Export reaches verified scientific export with original result identity');
+  await workspaceSettled();
+
+  initialChildren = [...initialChildren, ...await processChildren()];
+  // Exercise explicit discard on application quit after one final unsaved edit.
+  await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
+  await page.getByLabel('Segment size (s)', { exact: true }).fill('32');
+  await electronApp.evaluate(({ app }) => { app.quit(); });
+  await guard.getByRole('button', { name: 'Discard changes and continue', exact: true }).click();
+  const exit = await poll(async () => ({
+    code: applicationProcess.exitCode, signal: applicationProcess.signalCode,
+  }), (status) => status.code !== null || status.signal !== null, 'graceful application exit');
+  assert.equal(exit.code, 0, 'The desktop must quit successfully rather than crash or be killed');
+  assert.equal(exit.signal, null);
+  await poll(() => liveChildren(initialChildren), (remaining) => remaining.length === 0, 'child process shutdown', 20_000);
+  successfulQuit = true;
+  record('protected quit waits for backend and child process shutdown');
+  await writeFile(join(output, 'result.json'), JSON.stringify({ status: 'passed', checks, artifacts: { project, projectCopy, protectedProject, exported } }, null, 2));
+  console.log(`Acceptance report: ${join(output, 'result.json')}`);
+} catch (error) {
+  const boundary = electronApp ? await electronApp.evaluate(() => ({
+    openDialogCalls: globalThis.__acceptanceOpenDialogCalls ?? 0,
+  })).catch(() => null) : null;
+  const renderer = page && !page.isClosed() ? await page.evaluate(() => ({
+    url: location.href, routerState: history.state, menuCommands: window.__acceptanceMenuCommands,
+  })).catch(() => null) : null;
+  await writeFile(join(output, 'result.json'), JSON.stringify({ status: 'failed', checks, boundary, renderer, rendererNavigations, rendererErrors, error: String(error) }, null, 2));
+  if (page && !page.isClosed()) await page.screenshot({ path: join(output, 'failure.png'), fullPage: true }).catch(() => {});
+  throw error;
+} finally {
+  if (electronApp && !successfulQuit) {
+    // Cleanup belongs only to this generated test session. Never leave a real
+    // scientific worker running after a failed acceptance assertion.
+    initialChildren = [...initialChildren, ...await processChildren().catch(() => [])];
+    await electronApp.evaluate(({ app }) => { app.exit(1); }).catch(() => {});
+    if (initialChildren.length) {
+      execFileSync(python, ['-c',
+        'import json,psutil,sys\nowned=[]\nfor entry in json.loads(sys.argv[1]):\n try:\n  p=psutil.Process(entry["pid"])\n  if p.create_time()==entry["created"] and p.is_running():\n   p.terminate()\n   owned.append(p)\n except psutil.NoSuchProcess: pass\n_,alive=psutil.wait_procs(owned,timeout=3)\nfor p in alive:\n try: p.kill()\n except psutil.NoSuchProcess: pass\npsutil.wait_procs(alive,timeout=3)',
+        JSON.stringify(initialChildren)], { stdio: 'pipe' });
+    }
+  }
+  await server.close();
+}

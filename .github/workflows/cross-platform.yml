@@ -72,7 +72,14 @@ jobs:
           python-backend/tests/test_platform_compatibility.py
           python-backend/tests/test_project_numeric_platforms.py
       - name: Run the complete backend suite
-        run: python scripts/scientific_compatibility.py --runtime "${{ matrix.stingray }}=" --jobs 1 --output test-results/backend
+        run: >-
+          python scripts/qualify_release.py compatibility --release "${{ matrix.stingray }}"
+          --coverage full --allow-git --output "${{ runner.temp }}/stingray-backend-qualification"
+      - name: Collect backend qualification evidence
+        if: always()
+        run: >-
+          python scripts/qualify_release.py collect --profile ci-backend
+          --output "${{ runner.temp }}/stingray-backend-qualification"
       - name: Write an actual project interchange fixture
         if: matrix.stingray == '2.2.10'
         run: python scripts/project_platform_fixture.py write test-results/project-fixture
@@ -88,7 +95,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: backend-${{ matrix.os }}-${{ matrix.stingray }}
-          path: test-results/backend/
+          path: ${{ runner.temp }}/stingray-backend-qualification/
           if-no-files-found: error
 
   desktop:
@@ -108,18 +115,27 @@ jobs:
         with:
           node-version: '26'
           cache: npm
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Install qualification process monitor
+        run: python -m pip install psutil==7.2.2
       - run: npm ci
-      - run: npm run typecheck
-      - run: npm run lint
-      - name: Run all renderer and Electron unit tests
-        run: npx vitest run --maxWorkers=1 --reporter=default --reporter=junit --outputFile.junit=test-results/renderer.xml
-      - run: npm run build
-      - name: Upload renderer evidence
+      - name: Run desktop source qualification checks
+        run: >-
+          python scripts/qualify_release.py source --subset desktop
+          --output "${{ runner.temp }}/stingray-desktop-qualification"
+      - name: Collect desktop qualification evidence
+        if: always()
+        run: >-
+          python scripts/qualify_release.py collect --profile ci-desktop
+          --output "${{ runner.temp }}/stingray-desktop-qualification"
+      - name: Upload desktop source evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: desktop-${{ matrix.os }}
-          path: test-results/renderer.xml
+          path: ${{ runner.temp }}/stingray-desktop-qualification/
           if-no-files-found: error
 
   project-interchange:

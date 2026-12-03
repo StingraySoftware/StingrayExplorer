@@ -16,14 +16,14 @@
     "dev:linux": "ELECTRON_DISABLE_SANDBOX=1 electron-vite dev",
     "build": "electron-vite build",
     "preview": "electron-vite preview",
-    "package": "npm run build && electron-builder",
-    "package:mac": "npm run build && electron-builder --mac",
-    "package:win": "npm run build && electron-builder --win",
-    "package:linux": "npm run build && electron-builder --linux",
-    "package:all": "npm run build && electron-builder -mwl",
+    "package": "node scripts/package.mjs",
+    "package:mac": "node scripts/package.mjs mac",
+    "package:win": "node scripts/package.mjs win",
+    "package:linux": "node scripts/package.mjs linux",
+    "package:all": "node scripts/package.mjs all",
     "python:install": "cd python-backend && pip install -r requirements.txt",
     "python:dev": "cd python-backend && python -X context_aware_warnings=1 main.py 8765",
-    "python:build": "cd python-backend && pyinstaller --onefile --name stingray-backend main.py",
+    "python:build": "node scripts/package.mjs backend",
     "lint": "eslint src",
     "lint:fix": "eslint src --fix",
     "typecheck": "tsc --noEmit",
@@ -33,6 +33,7 @@
   "build": {
     "appId": "com.stingray.explorer",
     "productName": "Stingray Explorer",
+    "electronDist": "node_modules/electron/dist",
     "copyright": "Copyright (c) 2024 Kartik Mandar",
     "directories": {
       "output": "release",
@@ -40,11 +41,12 @@
     },
     "files": [
       "dist/**/*",
-      "dist-electron/**/*"
+      "dist-electron/**/*",
+      "!node_modules/**/*"
     ],
     "extraResources": [
       {
-        "from": "python-backend/dist/",
+        "from": "python-backend/dist/stingray-backend/",
         "to": "python-backend",
         "filter": [
           "**/*"
@@ -54,7 +56,16 @@
         "from": "files/",
         "to": "files",
         "filter": [
-          "**/*"
+          "data/DATA_README.txt",
+          "data/nomission.evt",
+          "data/monol_testA_calib.evt",
+          "data/lcurve_new.fits",
+          "data/LightCurve_bexvar.fits",
+          "data/xte_gx_test.evt.gz",
+          "data/monol_testA_calib_unsrt.evt",
+          "data/xte_test.evt.gz",
+          "data/lcurveA.fits",
+          "data/monol_testA.evt"
         ]
       },
       {
@@ -63,23 +74,8 @@
       }
     ],
     "mac": {
-      "target": [
-        {
-          "target": "dmg",
-          "arch": [
-            "x64",
-            "arm64"
-          ]
-        },
-        {
-          "target": "zip",
-          "arch": [
-            "x64",
-            "arm64"
-          ]
-        }
-      ],
-      "icon": "resources/icon.png",
+      "target": ["dmg", "zip"],
+      "icon": "resources/icon.icns",
       "category": "public.app-category.developer-tools",
       "hardenedRuntime": true,
       "gatekeeperAssess": false,
@@ -87,44 +83,14 @@
       "entitlementsInherit": "resources/entitlements.mac.plist"
     },
     "win": {
-      "target": [
-        {
-          "target": "nsis",
-          "arch": [
-            "x64"
-          ]
-        },
-        {
-          "target": "portable",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
+      "target": ["nsis", "portable"],
       "icon": "resources/icon.ico",
-      "publisherName": "Kartik Mandar"
+      "signtoolOptions": {
+        "publisherName": "Kartik Mandar"
+      }
     },
     "linux": {
-      "target": [
-        {
-          "target": "AppImage",
-          "arch": [
-            "x64"
-          ]
-        },
-        {
-          "target": "deb",
-          "arch": [
-            "x64"
-          ]
-        },
-        {
-          "target": "rpm",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
+      "target": ["AppImage", "deb", "rpm"],
       "icon": "resources/icon.png",
       "category": "Science",
       "maintainer": "kartik4321mandar@gmail.com"

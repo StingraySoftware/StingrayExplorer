@@ -1,0 +1,266 @@
+"""Freeze the active, locked scientific runtime without changing that runtime."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.metadata
+import json
+import os
+from pathlib import Path
+import platform
+import stat
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+BACKEND = ROOT / "python-backend"
+PYINSTALLER_VERSION = "6.22.3"
+PUBLIC_CA_STORES = {
+    "_internal/botocore/cacert.pem",
+    "_internal/certifi/cacert.pem",
+}
+
+
+def is_public_ca_store(path, directory):
+    if path.suffix.lower() not in {".pem", ".key"}:
+        return False
+    if path.relative_to(directory).as_posix() not in PUBLIC_CA_STORES:
+        raise ValueError(f"Unexpected PEM or key file in frozen bundle: {path}")
+    return True
+
+
+def runtime_distributions():
+    return sorted(
+        [distribution.metadata["Name"], distribution.version]
+        for distribution in importlib.metadata.distributions()
+        if distribution.metadata["Name"]
+    )
+
+
+def backend_sources():
+    sources = [
+        BACKEND / "stingray-backend.spec",
+        BACKEND / "requirements-build.txt",
+        ROOT / "scripts" / "build_backend.py",
+        ROOT / "scripts" / "audit_frozen_bundle.py",
+        ROOT / "scripts" / "packaging_capabilities.py",
+        ROOT / "pixi.lock",
+    ]
+    sources.extend(
+        path
+        for path in BACKEND.rglob("*.py")
+        if not {"build", "dist", "tests", "__pycache__"}.intersection(
+            path.relative_to(BACKEND).parts
+        )
+    )
+    return sorted(sources)
+
+
+def source_digest():
+    digest = hashlib.sha256()
+    for path in backend_sources():
+        digest.update(path.relative_to(ROOT).as_posix().encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def bundle_digest(directory):
+    """Cover supporting libraries and symlinks as well as the launcher."""
+    digest = hashlib.sha256()
+    bundle_root = directory.resolve()
+    for path in sorted(directory.rglob("*")):
+        if path == directory / "build-receipt.json" or not (
+            path.is_file() or path.is_symlink()
+        ):
+            continue
+        digest.update(path.relative_to(directory).as_posix().encode())
+        digest.update(str(stat.S_IMODE(path.lstat().st_mode)).encode())
+        if path.is_symlink():
+            try:
+                target = path.resolve(strict=True)
+            except (OSError, RuntimeError) as error:
+                raise ValueError(f"Invalid frozen bundle symlink: {path}") from error
+            if not target.is_relative_to(bundle_root):
+                raise ValueError(f"Frozen bundle symlink leaves the bundle: {path}")
+            digest.update(b"symlink:")
+            digest.update(os.readlink(path).encode())
+        elif is_public_ca_store(path, directory):
+            # Public CA stores are copied by PyInstaller and sealed by macOS
+            # signing. Keep their entries without opening PEM files.
+            digest.update(f"public-ca-store:{path.stat().st_size}".encode())
+        else:
+            if (
+                path.name == ".env"
+                or path.name.startswith(".env.")
+                or path.suffix.lower() in {".p12", ".pfx"}
+            ):
+                raise ValueError(
+                    f"Unexpected environment file in frozen bundle: {path}"
+                )
+            digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def build_backend(
+    tools_directory: Path,
+    force=False,
+    dist_directory: Path = BACKEND / "dist",
+    work_directory: Path = BACKEND / "build" / "pyinstaller",
+):
+    from packaging_capabilities import optional_native_capabilities
+
+    executable = (
+        dist_directory
+        / "stingray-backend"
+        / ("stingray-backend.exe" if sys.platform == "win32" else "stingray-backend")
+    )
+    receipt_path = executable.parent / "build-receipt.json"
+    digest = source_digest()
+    versions = {
+        name: importlib.metadata.version(name)
+        for name in (
+            "stingray",
+            "numpy",
+            "scipy",
+            "emcee",
+            "astropy",
+            "numba",
+            "llvmlite",
+            "pandas",
+            "tables",
+            "h5py",
+            "fastapi",
+            "pydantic",
+            "psutil",
+        )
+    }
+    pinned_tools = {
+        line.split("==", 1)[0]: line.split("==", 1)[1]
+        for line in (BACKEND / "requirements-build.txt").read_text().splitlines()
+        if "==" in line and not line.startswith("#")
+    }
+    expected = {
+        "schema": "stingray-explorer.frozen-backend.v1",
+        "stage": "PyInstaller bundle before Electron signing",
+        "source_sha256": digest,
+        "python": platform.python_version(),
+        "platform": sys.platform,
+        "architecture": platform.machine(),
+        "versions": versions,
+        "runtime_distributions": runtime_distributions(),
+        "pyinstaller": PYINSTALLER_VERSION,
+        "build_tools": pinned_tools,
+        "optional_native_capabilities": optional_native_capabilities(),
+        "entry": "frozen_main.py",
+        "layout": "onedir/_internal",
+        "context_aware_warnings": True,
+    }
+    if not force and executable.is_file() and receipt_path.is_file():
+        existing = json.loads(receipt_path.read_text())
+        if all(existing.get(key) == value for key, value in expected.items()):
+            actual = hashlib.sha256(executable.read_bytes()).hexdigest()
+            if existing.get("executable_sha256") == actual and existing.get(
+                "bundle_sha256"
+            ) == bundle_digest(executable.parent):
+                print(f"Frozen backend is current: {executable}", flush=True)
+                return executable
+
+    tools_directory.mkdir(parents=True, exist_ok=True)
+    environment = dict(os.environ)
+    # Do not inherit an unrelated PYTHONPATH into analysis or read environment files.
+    environment["PYTHONPATH"] = str(tools_directory)
+    probe_code = (
+        "import importlib.metadata,json; "
+        f"print(json.dumps({{name:importlib.metadata.version(name) for name in {list(pinned_tools)!r}}}))"
+    )
+    tool_probe = subprocess.run(
+        [sys.executable, "-c", probe_code],
+        env=environment,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if tool_probe.returncode or json.loads(tool_probe.stdout) != pinned_tools:
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pip",
+                "install",
+                "--disable-pip-version-check",
+                "--no-input",
+                "--keyring-provider",
+                "disabled",
+                "--upgrade",
+                "--target",
+                str(tools_directory),
+                "-r",
+                str(BACKEND / "requirements-build.txt"),
+            ],
+            check=True,
+            env=dict(os.environ, PIP_CONFIG_FILE=os.devnull),
+        )
+    print(
+        f"Freezing {sys.executable} for {sys.platform}/{platform.machine()}", flush=True
+    )
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "PyInstaller",
+            "--noconfirm",
+            "--distpath",
+            str(dist_directory),
+            "--workpath",
+            str(work_directory),
+            str(BACKEND / "stingray-backend.spec"),
+        ],
+        cwd=BACKEND,
+        env=environment,
+        check=True,
+    )
+    if source_digest() != digest:
+        raise RuntimeError(
+            "Backend sources changed while freezing. Re-run the build before packaging."
+        )
+    if runtime_distributions() != expected["runtime_distributions"]:
+        raise RuntimeError("Scientific runtime dependencies changed while freezing.")
+    if sys.platform == "darwin":
+        from audit_frozen_bundle import audit_macos_bundle
+
+        expected["macho_closure"] = audit_macos_bundle(executable.parent)
+    expected["executable_sha256"] = hashlib.sha256(executable.read_bytes()).hexdigest()
+    expected["bundle_sha256"] = bundle_digest(executable.parent)
+    expected["file_count"] = sum(
+        path.is_file() for path in executable.parent.rglob("*")
+    )
+    expected["bundle_bytes"] = sum(
+        path.stat().st_size for path in executable.parent.rglob("*") if path.is_file()
+    )
+    receipt_path.write_text(json.dumps(expected, indent=2) + "\n")
+    print(f"Frozen backend receipt: {receipt_path}", flush=True)
+    return executable
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--tools-directory", type=Path, default=BACKEND / "build" / "tooling"
+    )
+    parser.add_argument("--force", action="store_true")
+    parser.add_argument("--dist-directory", type=Path, default=BACKEND / "dist")
+    parser.add_argument(
+        "--work-directory", type=Path, default=BACKEND / "build" / "pyinstaller"
+    )
+    arguments = parser.parse_args()
+    build_backend(
+        arguments.tools_directory.resolve(),
+        arguments.force,
+        arguments.dist_directory.resolve(),
+        arguments.work_directory.resolve(),
+    )
+
+
+if __name__ == "__main__":
+    main()

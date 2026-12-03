@@ -1,0 +1,7 @@
+# Build tools only. Install in an isolated target, not the scientific runtime.
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.10
+altgraph==0.17.5
+macholib==1.16.4
+packaging==26.3
+setuptools==84.2.1

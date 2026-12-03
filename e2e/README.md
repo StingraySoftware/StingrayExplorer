@@ -1,0 +1,419 @@
+# Desktop workspace acceptance
+
+For release qualification, start with the [release qualification guide](../docs/source/qualification.rst).
+The qualification runner binds the named native workflow reports, frozen-backend
+checks, and extracted-app startup smoke to the candidate and its source snapshot.
+It uses the harnesses documented below. The extracted-app smoke checks launch,
+runtime isolation, and clean shutdown. Named workflow acceptance also exercises
+the actual analysis, persistence, and export paths.
+
+`workspace-workflow.mjs` runs the actual Electron application, its Vite renderer,
+and its owned authenticated Python backend. It generates an OGIP FITS observation
+and uses the native application menu and renderer controls to open Preferences,
+toggle the sidebar, import it, select photons, compute results and diagnostics,
+save two project snapshots, protect unsaved edits during reload and restart,
+reopen the saved workspace, export a spectrum, and quit with backend shutdown.
+
+The deterministic automation boundary is the operating-system file chooser:
+Electron's synchronous and asynchronous `dialog.showOpenDialog*` and
+`dialog.showSaveDialog*` APIs return paths in a fresh temporary directory. Native
+IPC, file-grant signing and verification, scientific services, project archives,
+and export verification run without replacement. One real diagnostic response is
+delayed in the renderer to exercise stale-response rejection. The response data
+is produced by the real backend.
+
+Install Playwright outside the project to avoid changing project dependencies:
+
+```sh
+npm install --prefix /tmp/stingray-workspace-acceptance-tools --no-audit --no-fund playwright
+npm run build
+node e2e/workspace-workflow.mjs --tools-dir /tmp/stingray-workspace-acceptance-tools
+```
+
+The default output is a fresh temporary directory. An explicit `--output` directory
+must be new; the fixture and project snapshots refuse accidental overwrite. Port
+5173 must be available. The harness uses an empty Vite environment-file directory
+and an isolated Chromium user-data directory. It records no request headers,
+credentials, or HAR trace. The report path is printed on success. Failures produce
+`result.json` and a screenshot, and the harness cleans up only its own Electron
+session and child processes.
+
+`python-backend/tests/test_workspace_workflow.py` independently exercises the
+authenticated HTTP workflow and reads exported ECSV, JSON, and FITS with Astropy
+and Python. It checks archive round-trip equality, immutable identities,
+diagnostic records, warnings, version receipts, no-overwrite behavior, and
+atomic failure when restoring invalid archives or publishing invalid exports.
+
+## Packaged macOS acceptance
+
+`packaged-workflow.mjs` launches the built `.app` executable and its bundled,
+frozen Python backend. It uses no Vite server or source-module imports. Build
+the local beta first, then run:
+
+```sh
+node e2e/packaged-workflow.mjs \
+  --app '/absolute/path/Stingray Explorer.app' \
+  --tools-dir /tmp/stingray-workspace-acceptance-tools
+```
+
+The app starts from a fresh working directory with an empty task-owned directory
+as `PATH`, an isolated Chromium data directory, and deliberately misleading
+development-mode variables. The harness checks that the packaged app still
+loads its shipped `file://` renderer, reports production mode, and launches
+the backend and multiprocessing workers from inside the bundle. It does not
+change `HOME`, read application credentials or inspect request headers.
+
+The generated observation lasts 2,048 seconds and contains approximately two
+million photons. The workflow completes and cancels actual frozen dynamical
+power-spectrum jobs, renders the bounded heatmap, creates a selected light
+curve and averaged spectrum, computes diagnostics, saves two snapshots,
+restarts a clean saved workspace without a false unsaved-work prompt, checks
+cancellation, saves before another restart, reopens and exports. Independent
+Astropy and direct Stingray readbacks verify that the reopened dynamical
+export contains every original scientific cell, beyond the smaller display
+projection. Quit must exit normally and remove all captured owned children.
+
+The report includes operation timings, a heatmap screenshot and process-tree
+memory samples. RSS is summed across processes and can count shared pages
+more than once; USS is reported only when the operating system exposes it for
+every sampled process. Peaks between samples and before the sampler attaches
+can be missed, and concurrent machine load affects timings.
+
+Host Python is required by this test harness to generate input, monitor owned
+processes and perform independent readback. Its path is never supplied to the
+app. This controlled isolation verifies the packaged execution path on the
+development machine; it does not certify installation or Gatekeeper behavior
+on a fresh macOS machine without developer tools. The operating-system chooser
+selection remains the same automated boundary as the source workflow.
+
+`packaged-portability-smoke.mjs` performs a shorter launch and quit check on an
+app extracted outside the checkout. It verifies production renderer/backend
+paths, empty executable search path, isolated application data and normal
+process-tree exit. Its public Electron lifecycle markers distinguish
+`will-quit` from the eventual automation process exit. The optional
+`--disconnect-inspector-on-quit` measurement closes Node's debugger only after
+the application reaches `will-quit`; it helps identify debugger-drain overhead
+and does not replace the full workflow's unmodified exit check.
+
+## Packaged PSD fitting acceptance
+
+After building the backend and macOS app with the PSD fitting package, run:
+
+```sh
+node e2e/modeling-workflow.mjs \
+  --app '/absolute/path/Stingray Explorer.app' \
+  --tools-dir /tmp/stingray-workspace-acceptance-tools
+```
+
+`modeling-workflow.mjs` uses the same isolated packaged execution and native
+chooser boundary. Its dedicated fixture, generated by
+`create_modeling_fixture.py`, contains Poisson events from a stochastic positive
+intensity with a broad oscillatory component. The input is suitable for exercising
+the fitting controls; the oscillator settings are not treated as exact PSD
+parameter truth after event sampling and windowing.
+
+The workflow imports the events, preserves a time-bin adjustment warning, builds
+an original averaged Leahy spectrum, and completes constant and Lorentzian fits
+in actual frozen workers. The constant fit is checked against the independent
+sample-mean maximum-likelihood solution. It cancels another worker, verifies
+result continuity across navigation, and saves both the completed fit and a
+different, unsubmitted draft. A clean backend restart and native project reopen
+must preserve the exact fit record and draft without submitting a replacement
+fit. ECSV, JSON, and FITS exports are independently read by
+`check_modeling_exports.py`; its Astropy/scipy checks cover every scientific
+column, the full fit metadata, component equations, the ratio, and the normalized
+Gamma log likelihood. The report includes the fit screenshot, process evidence,
+receipts, operation timings, and normal shutdown of all captured owned children.
+
+`python-backend/tests/test_modeling_workflow.py` separately exercises real
+authenticated HTTP routes, independent fit optima and uncertainty checks, all
+three export readers, exact project round trips, immutable parent/result IDs,
+and atomic refusal of stale IDs or malformed fit archives. The pure scientific
+tests cover synthetic Gamma-distributed powers directly, independently of the
+native observation fixture.
+
+## Packaged Bayesian PSD acceptance
+
+After building the application with its pinned sampler dependency, run:
+
+```sh
+node e2e/posterior-workflow.mjs \
+  --app '/absolute/path/Stingray Explorer.app' \
+  --tools-dir /tmp/stingray-workspace-acceptance-tools \
+  --disconnect-inspector-on-quit
+```
+
+`posterior-workflow.mjs` uses an isolated profile and working directory, an empty
+task-owned executable search path, production renderer assets and real frozen
+scientific workers. It uses the same synthetic observation generator as the PSD
+fitting workflow. The native file chooser's selected paths are automated; priors,
+sampling, scientific services, state publication, project persistence and export
+verification run without replacement. Authentication headers and private renderer
+stores are not inspected.
+
+The workflow creates an original averaged spectrum and a stored constant-noise
+MLE fit. It explicitly selects a bounded log-uniform prior, completes a short
+chain that must be shown as qualified, then completes a longer run with adequate
+declared diagnostics. It checks posterior trace, marginal and predictive plots,
+cancels an actual frozen sampler, and retains the previous posterior while
+navigating and editing a separate, unsubmitted prior draft. Native Save and Save
+As must preserve the first snapshot. A clean restart and reopen must restore the
+exact bounded posterior view and draft without refitting or resampling.
+
+The renderer receives explicitly bounded previews. Full-chain preservation is
+checked separately: the harness exports JSON before saving, then exports ECSV,
+JSON and FITS after reopening. `check_posterior_exports.py` independently reads
+all four files with Astropy/Python and checks every retained sample, step/walker
+row order, physical log-likelihood/prior/posterior, units and complete metadata.
+Its independent Gamma-density and truncated inverse-Gamma posterior checks use
+the original fitted powers. Batch-means tolerances account for Monte Carlo
+variation rather than treating ensemble draws as independent.
+
+The reader also reconstructs declared predictive draws with explicit component
+equations and the recorded random stream. A separate inverse-Gamma/Gamma
+mixture-CDF check distinguishes mean-model uncertainty from observed-power
+predictive scatter. These checks validate the declared prior and bin-center
+Gamma model; they do not establish a physical QPO detection significance or
+finite-observation-window calibration.
+
+The output includes a full-workbench screenshot, the original and Save As
+projects, pre-save full-chain reference, reopened exports, bounded display
+reference, process evidence and a structured report. Protected quit must exit
+normally and remove every captured owned child process. Host Python is used
+only by the harness for fixture generation, process monitoring and independent
+readback, and is not supplied to the application.
+
+The optional `--disconnect-inspector-on-quit` closes the automation debugger
+only after Electron emits its public `will-quit` event. It does not exit the
+application or bypass its unsaved-work guard, backend shutdown or child cleanup.
+The report records lifecycle markers and debugger detachment explicitly; the
+same actual exit-code-zero and owned-process cleanup checks remain mandatory.
+
+`python-backend/tests/test_posterior_workflow.py` separately exercises real
+authenticated routes, explicit priors on the supported presets, independent
+physical densities and posterior marginal oracles, full project round trips,
+three export readers, overwrite refusal and atomic rejection of malformed
+posterior archives.
+
+## Packaged PSD assessment acceptance
+
+After building the application with PSD model comparison support, run:
+
+```sh
+node e2e/assessment-workflow.mjs \
+  --app '/absolute/path/Stingray Explorer.app' \
+  --tools-dir /tmp/stingray-workspace-acceptance-tools \
+  --output /tmp/stingray-assessment-native \
+  --disconnect-inspector-on-quit
+```
+
+`assessment-workflow.mjs` launches the production renderer and bundled backend
+from an unrelated working directory, with an empty executable search path and
+a fresh application profile. Native file chooser path selection is the automated
+boundary. Import, fits, sampling, assessment workers, signed grants, project
+publication and export verification remain real.
+
+The workflow imports the synthetic observation, creates an original averaged
+PSD and fits a continuum and a continuum plus Lorentzian on exactly the same
+bins. The null continuum has zero fixed power-law amplitude, making its free
+noise parameter independently tractable; the alternative additionally searches
+Lorentzian amplitude, centroid and width. A real null-posterior chain must pass
+the application's declared sampling diagnostics before assessment is admitted.
+
+The assessment runs both likelihood-improvement and highest-outlier checks in a
+frozen worker. The main native run retains 640 trials, exceeding the 512-trial
+renderer cap, so exports must prove preservation beyond the display subset.
+Its result must render both simulated reference distributions and
+the compared models. The harness cancels another real assessment, verifies
+navigation continuity and a separate unsent draft, uses native Save and Save As,
+restarts and reopens without fitting, sampling or assessment requests, and
+exports all trial rows to ECSV, JSON and FITS.
+
+`check_assessment_exports.py` independently reads those exports and their
+pre-save JSON reference. It checks physical units, column types, every trial,
+complete metadata and the saved parent identities. It reconstructs every
+synthetic power vector from the recorded local Gamma random stream and generating
+parameters, checks the refitted models with separate component equations and
+SciPy Gamma densities, and recomputes the tail counts and binomial intervals.
+The optional full null-posterior baseline also binds each recorded draw index
+to the generating parameters in the actual retained chain. Failed fits remain
+accounted for, and do not become silently removed simulation rows.
+
+A second, separate process can verify fresh-profile renderer restoration using
+the first run's explicit artifacts:
+
+```sh
+node e2e/assessment-workflow.mjs \
+  --app '/absolute/path/Stingray Explorer.app' \
+  --tools-dir /tmp/stingray-workspace-acceptance-tools \
+  --output /tmp/stingray-assessment-fresh-reopen \
+  --reopen-project /tmp/stingray-assessment-native/assessment-workspace-copy.srproj \
+  --expected-summary /tmp/stingray-assessment-native/expected-assessment-summary.json \
+  --expected-draft /tmp/stingray-assessment-native/expected-assessment-draft.json \
+  --disconnect-inspector-on-quit
+```
+
+This mode requires exact restoration of the saved assessment view and draft,
+zero fit/sample/assessment requests, rendered read-only plots and normal exit.
+Both modes record public lifecycle markers and require actual exit code zero,
+no termination signal and zero captured owned children. The optional inspector
+detachment is confined to public `will-quit` and never substitutes for those
+exit checks. Only failure cleanup uses forced termination.
+
+The harness installs a documented Playwright dialog listener before any close
+action. It accepts `beforeunload` only during its explicitly requested quit.
+Electron may already have closed its windows when that notification arrives;
+the harness records such a notification as obsolete instead of sending an
+unnecessary browser command. A missing-dialog or closed-target acknowledgement
+race is acceptable only alongside both public final-quit lifecycle events with
+zero windows, actual root exit zero and complete child cleanup. Unexpected
+dialogs or other transport errors fail acceptance. Root-exit and lifecycle receipts are also
+written independently of the final report. `--exercise-unsaved-quit` makes the
+fresh-profile mode edit an unsent draft and exercise the native discard guard.
+
+`python-backend/tests/test_assessment_workflow.py` separately exercises actual
+authenticated HTTP routes, independent numerical readback, project restoration,
+all three metadata-capable exports and atomic refusal of stale or malformed
+inputs. These tests assess the declared independent-bin Gamma model and search
+procedure; they do not establish observation-window calibration, a posterior
+probability that a QPO exists or uniform frequentist posterior-predictive
+tail probabilities.
+
+
+## Packaged observation simulation and injection recovery
+
+After building the application with the Simulator package and recording the
+strict immutable-app manifest, run the new workflow:
+
+```sh
+node e2e/simulator-workflow.mjs \
+  --app '/absolute/path/Stingray Explorer.app' \
+  --app-manifest-sha256 '<64-character SHA-256 from the app-ready proof>' \
+  --tools-dir /tmp/stingray-assessment-acceptance-tools \
+  --output /tmp/stingray-simulator-native-2026-11-16 \
+  --disconnect-inspector-on-quit
+```
+
+`simulator-workflow.mjs` starts the packaged application from an unrelated
+working directory with an empty executable search path and a fresh application
+profile. It enters Simulator through the actual native Analysis menu. The
+renderer controls generate the observation; host Python supplies process
+monitoring and independent export readback. Native chooser paths are automated,
+while scientific jobs, generated native objects, file grants, project archives
+and verified exports remain real.
+
+The acceptance observation has 2,048 time bins over 128 seconds, a
+positive intensity with a red-noise component and a damped stochastic oscillator,
+Poisson counts and optional event times sampled uniformly within observed bins.
+The saved observation retains its complete hypothetical trajectory, observation
+mask and random-stream provenance. Generated native light curves, optional
+events and a valid averaged PSD have distinct identities. The workflow also
+computes an original averaged PSD from the generated count light curve and fits
+it through the existing modeling workbench. Its constant-noise fit has an
+independent sample-mean maximum-likelihood check. The latent oscillator controls
+are simulation settings; they are not exact fitted Lorentzian parameter truth
+after exponentiation, Poisson sampling and finite observing windows.
+
+The recovery experiment uses separate calibration-null, held-out null and
+injected observations. Its native configuration retains 64 calibration
+trials, 160 held-out null trials and 160 trials at each of two injection levels,
+for 544 complete rows. This exceeds the 512-trial display cap and remains within
+the full-trajectory budget for the 2,048-bin recipe. The declared fixture uses
+2,228,224 rate/count trajectory cells and 21,542,400 fit-bin iterations, within the respective 4,000,000 and 500,000,000 limits. The
+source numerical preflight and independent replay are separate from packaged
+application acceptance.
+
+All requested rows remain in the product, including failed realizations or
+refits. The finite calibration order statistic uses a strict comparison; held-out
+false-positive and recovery fractions use separate trials. Their intervals
+retain unknown outcomes. The marginal exchangeability bound does not guarantee
+a conditional false-positive rate for a particular realized threshold.
+
+The native workflow cancels an actual recovery worker, checks completed-result
+continuity across navigation, and saves each result alongside a different,
+unsubmitted draft. Native Save As must preserve the original project bytes.
+After a clean backend restart, reopening must restore both exact result views
+and both drafts without scientific submissions. ECSV, JSON and FITS exports
+preserve the complete observation and every recovery trajectory, selected PSD,
+fit vector, role, outcome and metadata record beyond the display projection.
+
+`check_simulator_exports.py` reads these public formats independently. It
+reconstructs the red process with a linear filter and the oscillator with a
+complex recurrence, replays the named PCG64 streams, verifies Poisson counts
+and optional event-bin identities, and computes segmented FFT powers directly.
+It checks full trial roles and disjoint namespaces, physical models and Gamma
+likelihoods, high-precision likelihood improvements, calibration rank and tie
+rules, recovery fractions and conservative confidence intervals. Related native
+light-curve, event, original-PSD and fit exports bind the generated realization
+to the existing analysis workflow. Full metadata preserves the PCG64 integers
+without passing them through a JavaScript number representation.
+
+A second process verifies saved-state restoration with an independent profile:
+
+```sh
+node e2e/simulator-workflow.mjs \
+  --app '/absolute/path/Stingray Explorer.app' \
+  --app-manifest-sha256 '<the same immutable-app manifest SHA-256>' \
+  --tools-dir /tmp/stingray-assessment-acceptance-tools \
+  --output /tmp/stingray-simulator-fresh-reopen-2026-11-16 \
+  --reopen-project /tmp/stingray-simulator-native-2026-11-16/simulator-workspace-copy.srproj \
+  --expected-summary /tmp/stingray-simulator-native-2026-11-16/expected-simulator-summary.json \
+  --expected-draft /tmp/stingray-simulator-native-2026-11-16/expected-simulator-drafts.json \
+  --disconnect-inspector-on-quit
+```
+
+The report records emitted scientific-request counters before and after restore,
+export and quit. Fresh reopening requires every counter to remain zero. Each
+run binds the expected manifest to actual ASAR and executable hashes and checks
+that those bytes, the harness and the independent reader remain unchanged.
+Both runs require actual exit code zero, no signal, all captured owned children
+gone, and public `will-quit` and `quit` events with zero windows. The documented
+beforeunload handler and optional inspector detachment use the same narrow test
+instrumentation as the assessment workflow; they do not replace those exit
+requirements. Separate exit JSON and lifecycle JSONL files retain that evidence.
+
+`python-backend/tests/test_simulator_workflow.py` exercises the real authenticated
+HTTP workflow independently. Its smaller recovery fixture covers strict source
+identities, scientific generation and original-PSD integration, full project
+round trips, exact exports and atomic refusal paths. Earlier workflow harnesses,
+validation reports and release archives remain separate evidence.
+
+## Packaged Pulsar acceptance
+
+`pulsar-workflow.mjs` exercises the actual frozen application with an independent
+coherent Poisson event fixture, an explicit large mission-clock reference and
+gapped GTIs. It computes epoch-folding and unbinned Z-squared searches, selects a
+candidate, creates a pulse profile and phaseogram, cancels another real worker,
+and preserves different unsent drafts on all three pages. Run it against a
+source-bound immutable application:
+
+```sh
+node e2e/pulsar-workflow.mjs \
+  --app '/absolute/path/Stingray Explorer.app' \
+  --app-manifest-sha256 '<the immutable-app manifest SHA-256>' \
+  --tools-dir /tmp/stingray-assessment-acceptance-tools \
+  --output /tmp/stingray-pulsar-native-acceptance \
+  --disconnect-inspector-on-quit
+```
+
+The native chooser is the automated boundary. Scientific services, workers,
+candidate handoffs, source authority, project archives and exports run through
+the shipped application. The independent `create_pulsar_fixture.py` generator
+declares its coherent phase model; Package 7's stochastic QPO oscillator is not
+used as coherent frequency truth.
+
+Native Save and Save As, backend restart and a separate fresh-profile reopen
+must preserve complete products and distinct drafts. The harness records all
+scientific POST counters; fresh reopening must leave them zero. The separate
+`verify_pulsar_exports.py` reader checks every frequency, phase bin and matrix
+cell against the declared photon times and GTIs using independent histograms,
+Fourier sums and exposure integration. It reads complete ECSV, JSON and FITS,
+including full source snapshots and numerical arrays beyond display previews.
+
+Each report binds actual ASAR and executable bytes to the expected immutable
+manifest and records unchanged harness, reader and fixture-generator hashes.
+Actual exit code zero, no exit signal, public zero-window quit markers and no
+owned child processes are required. Frozen-backend acceptance additionally uses
+`scripts/check_packaged_pulsar.py`; a source-only preflight is distinguished from
+an actual frozen-runtime result. Earlier package reports and archives are
+preserved independently.
