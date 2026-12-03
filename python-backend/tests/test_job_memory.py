@@ -237,8 +237,22 @@ def test_executor_rejection_does_not_retain_inputs_or_a_public_job():
 
 
 def test_existing_configured_memory_ceiling_is_respected(monkeypatch):
+    from services.process_jobs import run_process_job
+
+    # Scientific worker startup RSS varies across Python, Stingray and native
+    # library builds (about 300-330 MiB on Python 3.14). Configure a ceiling a
+    # bounded allowance above the measured startup instead of a fixed figure,
+    # so the test checks that the configured value is honoured, not the import
+    # footprint of this machine.
+    baseline = run_process_job(
+        f"{TARGETS}:memory_baseline", {}, memory_cap_bytes=psutil.virtual_memory().total
+    )
+    assert baseline.status == "completed", baseline
+    ceiling_mib = int(np.ceil(baseline.result["startup_peak_bytes"] / MIB)) + 64
+    # The ceiling has to fit inside the 768 MiB worker share of _manager()'s budget.
+    assert ceiling_mib < 768, ceiling_mib
     # This is a literal, non-secret test setting, never a user configuration read.
-    monkeypatch.setenv("STINGRAY_JOB_MEMORY_CAP_MB", "300")
+    monkeypatch.setenv("STINGRAY_JOB_MEMORY_CAP_MB", str(ceiling_mib))
     manager = _manager()
     try:
         job = manager.submit_analysis_job(
@@ -253,7 +267,7 @@ def test_existing_configured_memory_ceiling_is_respected(monkeypatch):
         _wait(lambda: job.is_finished)
         assert job.status == JobStatus.COMPLETED
         _wait(lambda: _released(manager))
-        assert manager.memory_status()["peak_reserved_bytes"] < 301 * MIB
+        assert manager.memory_status()["peak_reserved_bytes"] < (ceiling_mib + 1) * MIB
     finally:
         manager.shutdown()
 
