@@ -54,8 +54,10 @@ export interface BandRmsData {
   /** Fractional rms; null when the band holds no power above the noise. */
   rms: number | null;
   rms_err: number | null;
+  rms_bin_policy?: 'whole_bins_with_centers_in_band';
   integrated_power: number | null;
   integrated_power_err: number | null;
+  integration_bin_policy?: 'clip_bins_to_band_edges';
   noise: BandRmsNoise;
   white_noise_level: number;
   white_noise_subtracted: boolean;
@@ -116,6 +118,25 @@ export interface ModulationUpperLimitData {
   stingray_version: string;
 }
 
+export interface DynamicalDisplayProjection {
+  version: 1;
+  method: 'identity' | 'finite_mean';
+  full_shape: [number, number];
+  display_shape: [number, number];
+  max_shape: [number, number];
+  frequency_index_edges: number[];
+  time_index_edges: number[];
+  /** First and last source bin centers; these are not exposure bounds. */
+  frequency_ranges: Array<[number, number]>;
+  time_ranges: Array<[number, number]>;
+  axis_range_meaning: string;
+  nonfinite_policy: 'omit_from_display_mean';
+  omitted_nonfinite: number;
+  time_gap_count: number;
+  time_groups_crossing_gaps: number[];
+  full_resolution_preserved: true;
+}
+
 export interface DynamicalPowerSpectrumData {
   name: string | null;
   freq: number[];
@@ -124,6 +145,8 @@ export interface DynamicalPowerSpectrumData {
   norm: string;
   segment_size: number;
   shape: [number, number];
+  /** Display-only averaging; shape continues to describe the scientific matrix. */
+  display_projection?: DynamicalDisplayProjection;
   result_id?: string;
   backend_session_id?: string;
   inputs?: unknown[];

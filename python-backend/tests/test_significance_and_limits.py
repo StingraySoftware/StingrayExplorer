@@ -30,7 +30,9 @@ FREQUENCY = 7.25
 AMPLITUDE = 0.1
 
 
-def _pulsed_events(seed=11, rate=400.0, length=256.0, frequency=FREQUENCY, amplitude=AMPLITUDE):
+def _pulsed_events(
+    seed=11, rate=400.0, length=256.0, frequency=FREQUENCY, amplitude=AMPLITUDE
+):
     """Poisson events whose rate is rate * (1 + amplitude * sin(2 pi f t))."""
     rng = np.random.default_rng(seed)
     peak = rate * (1 + amplitude)
@@ -83,9 +85,16 @@ def _success(result):
 
 @pytest.mark.parametrize(
     "n, averaged, expected",
-    [(1, False, [127, 176]), (8, False, [141, 190]), (1, True, [127, 176]), (8, True, [143, 160])],
+    [
+        (1, False, [127, 176]),
+        (8, False, [141, 190]),
+        (1, True, [127, 176]),
+        (8, True, [143, 160]),
+    ],
 )
-def test_confidence_limits_are_central_intervals_on_every_release(n, averaged, expected):
+def test_confidence_limits_are_central_intervals_on_every_release(
+    n, averaged, expected
+):
     # Stingray 2.3.2's own documented examples; releases before 2.3 returned
     # the one-sided [1 - c, c] quantiles and had no averaged option.
     lower, upper = central_power_confidence_limits(150, n=n, c=0.68, averaged=averaged)
@@ -132,10 +141,14 @@ def test_power_upper_limit_refuses_an_unconverged_release_solver():
     _assert_limit(limit, warning, _signal_power_limit(12, 8, 0.95))
 
 
-@pytest.mark.parametrize("fft_corr, nyq_ratio", [(False, 0.0), (True, 0.0), (True, 0.4)])
+@pytest.mark.parametrize(
+    "fft_corr, nyq_ratio", [(False, 0.0), (True, 0.0), (True, 0.4)]
+)
 def test_amplitude_from_signal_power_matches_stingray(fft_corr, nyq_ratio):
     limit, _ = verified_power_upper_limit(40, n=1, c=0.99, averaged=False)
-    amplitude = amplitude_from_signal_power(limit, 30000, fft_corr=fft_corr, nyq_ratio=nyq_ratio)
+    amplitude = amplitude_from_signal_power(
+        limit, 30000, fft_corr=fft_corr, nyq_ratio=nyq_ratio
+    )
     if RELEASE >= Version("2.3.0"):
         expected = stingray_stats.amplitude_upper_limit(
             40, 30000, 1, 0.99, fft_corr=fft_corr, nyq_ratio=nyq_ratio
@@ -156,13 +169,18 @@ def statistics(state_manager):
 
 def test_confidence_limits_service(statistics):
     data = _success(
-        statistics.power_confidence_limits(power=150, n=8, confidence=0.68, averaged=True)
+        statistics.power_confidence_limits(
+            power=150, n=8, confidence=0.68, averaged=True
+        )
     )
     assert [data["lower"], data["upper"]] == pytest.approx([143, 160], abs=1)
     assert data["interval"] == "central"
     assert data["averaged"] is True
     assert data["provenance"]["parameters"]["confidence"] == 0.68
-    assert "stingray.stats.power_confidence_limits" in data["provenance"]["public_api_calls"]
+    assert (
+        "stingray.stats.power_confidence_limits"
+        in data["provenance"]["public_api_calls"]
+    )
 
 
 def test_upper_limits_service_without_counts(statistics):
@@ -190,7 +208,9 @@ def test_upper_limits_service_with_counts(statistics):
 
 
 def test_upper_limits_service_reports_a_limit_below_the_noise(statistics):
-    data = _success(statistics.power_upper_limits(power=3, n=8, confidence=0.95, counts=1000))
+    data = _success(
+        statistics.power_upper_limits(power=3, n=8, confidence=0.95, counts=1000)
+    )
     assert data["power_upper_limit"] == 0.0
     assert data["amplitude_upper_limit"] == 0.0
     assert any("below" in warning for warning in data["warnings"])
@@ -217,7 +237,9 @@ def test_upper_limits_service_validates(statistics, arguments, message):
     [("amplitude", 0.1), ("pulsed_fraction", 2 * 0.1 / 1.1), ("signal_power", 150.0)],
 )
 def test_modulation_conversion_round_trips(statistics, quantity, value):
-    data = _success(statistics.modulation_conversion(quantity=quantity, value=value, counts=30000))
+    data = _success(
+        statistics.modulation_conversion(quantity=quantity, value=value, counts=30000)
+    )
     assert data["amplitude"] == pytest.approx(0.1, rel=1e-9)
     assert data["pulsed_fraction"] == pytest.approx(stingray_stats.pf_from_a(0.1))
     assert data["signal_power"] == pytest.approx(stingray_stats.ssig_from_a(0.1, 30000))
@@ -260,9 +282,13 @@ def pulsed(state_manager):
 
 
 def test_significant_powers_find_the_pulsation(pulsed, state_manager):
-    data = _success(pulsed.significant_powers("pulsed_ps", threshold=0.01, trial_correction=True))
+    data = _success(
+        pulsed.significant_powers("pulsed_ps", threshold=0.01, trial_correction=True)
+    )
     spectrum = state_manager.get_spectrum_data("pulsed_ps")
-    p_values, indices = spectrum.classical_significances(threshold=0.01, trial_correction=True)
+    p_values, indices = spectrum.classical_significances(
+        threshold=0.01, trial_correction=True
+    )
     assert data["n_significant"] == len(indices)
     best = data["rows"][0]
     assert best["frequency"] == pytest.approx(FREQUENCY, abs=float(spectrum.df))
@@ -273,7 +299,9 @@ def test_significant_powers_find_the_pulsation(pulsed, state_manager):
     # Every reported p-value is Stingray's.
     by_index = dict(zip(indices.astype(int), p_values))
     for row in data["rows"]:
-        assert row["p_value"] == pytest.approx(by_index[row["index"]], rel=1e-9, abs=1e-300)
+        assert row["p_value"] == pytest.approx(
+            by_index[row["index"]], rel=1e-9, abs=1e-300
+        )
     assert data["detection_level"] == pytest.approx(
         stingray_stats.pds_detection_level(epsilon=0.01, ntrial=spectrum.power.size)
     )
@@ -281,10 +309,17 @@ def test_significant_powers_find_the_pulsation(pulsed, state_manager):
 
 def test_significant_powers_on_white_noise_find_nothing(pulsed, state_manager):
     state_manager.add_event_data(
-        "noise", EventList(np.sort(np.random.default_rng(5).uniform(0, 256, 100000)), gti=[[0, 256]])
+        "noise",
+        EventList(
+            np.sort(np.random.default_rng(5).uniform(0, 256, 100000)), gti=[[0, 256]]
+        ),
     )
-    assert pulsed.create_power_spectrum("noise", dt=1 / 64, output_name="noise_ps")["success"]
-    data = _success(pulsed.significant_powers("noise_ps", threshold=0.01, trial_correction=True))
+    assert pulsed.create_power_spectrum("noise", dt=1 / 64, output_name="noise_ps")[
+        "success"
+    ]
+    data = _success(
+        pulsed.significant_powers("noise_ps", threshold=0.01, trial_correction=True)
+    )
     assert data["n_significant"] == 0
     assert data["rows"] == []
 
@@ -299,7 +334,9 @@ def test_significant_powers_without_trial_correction_are_single_trial(pulsed):
     assert single["n_significant"] > corrected["n_significant"]
 
 
-def test_significant_powers_convert_other_normalisations_to_leahy(pulsed, state_manager):
+def test_significant_powers_convert_other_normalisations_to_leahy(
+    pulsed, state_manager
+):
     data = _success(pulsed.significant_powers("pulsed_aps", threshold=0.01))
     assert data["norm"] == "frac"
     assert data["converted_to_leahy"] is True
@@ -311,13 +348,17 @@ def test_significant_powers_convert_other_normalisations_to_leahy(pulsed, state_
     assert data["m"] == 16
     # The detection level is also given in the spectrum's own normalisation.
     assert data["detection_level_in_norm"] == pytest.approx(
-        data["detection_level"] * spectrum.power[best["index"]] / leahy.power[best["index"]]
+        data["detection_level"]
+        * spectrum.power[best["index"]]
+        / leahy.power[best["index"]]
     )
 
 
 def test_significant_powers_list_is_capped_but_counted(pulsed):
     data = _success(
-        pulsed.significant_powers("pulsed_ps", threshold=1.0, trial_correction=False, max_rows=5)
+        pulsed.significant_powers(
+            "pulsed_ps", threshold=1.0, trial_correction=False, max_rows=5
+        )
     )
     assert len(data["rows"]) == 5
     assert data["n_significant"] > 5
@@ -328,7 +369,9 @@ def test_significant_powers_list_is_capped_but_counted(pulsed):
 def test_significant_powers_keep_log_probability_after_underflow(state_manager):
     state_manager.add_event_data("strong", _pulsed_events(amplitude=0.6, rate=2000.0))
     service = SpectrumService(state_manager)
-    assert service.create_power_spectrum("strong", dt=1 / 64, output_name="strong_ps")["success"]
+    assert service.create_power_spectrum("strong", dt=1 / 64, output_name="strong_ps")[
+        "success"
+    ]
     best = _success(service.significant_powers("strong_ps", threshold=0.01))["rows"][0]
     assert best["p_value"] == 0.0
     assert best["log_p_value"] < -745
@@ -349,11 +392,17 @@ def _gaussian_spectrum(service, state_manager):
     time = np.arange(0, 64, 0.0625) + 0.03125
     counts = np.random.default_rng(3).poisson(20.0, time.size).astype(float)
     lightcurve = Lightcurve(
-        time, counts, err=np.full(time.size, 4.0), dt=0.0625, err_dist="gauss",
+        time,
+        counts,
+        err=np.full(time.size, 4.0),
+        dt=0.0625,
+        err_dist="gauss",
         skip_checks=True,
     )
     state_manager.add_lightcurve_data("lc", lightcurve)
-    assert service.create_power_spectrum(lightcurve_name="lc", output_name="ps_lc")["success"]
+    assert service.create_power_spectrum(lightcurve_name="lc", output_name="ps_lc")[
+        "success"
+    ]
     return "ps_lc"
 
 
@@ -368,7 +417,9 @@ def test_significance_and_limits_need_poisson_counts(pulsed, state_manager):
 
 
 def test_modulation_upper_limit_of_a_single_spectrum(pulsed, state_manager):
-    data = _success(pulsed.modulation_upper_limit("pulsed_ps", min_freq=1.0, max_freq=4.0))
+    data = _success(
+        pulsed.modulation_upper_limit("pulsed_ps", min_freq=1.0, max_freq=4.0)
+    )
     spectrum = state_manager.get_spectrum_data("pulsed_ps")
     mask = (spectrum.freq >= 1.0) & (spectrum.freq <= 4.0)
     peak = np.argmax(np.where(mask, spectrum.power, -np.inf))
@@ -376,7 +427,9 @@ def test_modulation_upper_limit_of_a_single_spectrum(pulsed, state_manager):
     assert data["peak_leahy_power"] == pytest.approx(spectrum.power[peak])
     nyq_ratio = spectrum.freq[peak] / spectrum.freq.max()
     assert data["nyq_ratio"] == pytest.approx(nyq_ratio)
-    expected = _amplitude_limit(spectrum.power[peak], 1, spectrum.nphots, 0.95, nyq_ratio)
+    expected = _amplitude_limit(
+        spectrum.power[peak], 1, spectrum.nphots, 0.95, nyq_ratio
+    )
     assert data["amplitude_upper_limit"] == pytest.approx(expected, rel=1e-3)
     assert data["pulsed_fraction_upper_limit"] == pytest.approx(
         stingray_stats.pf_from_a(data["amplitude_upper_limit"])
@@ -390,7 +443,9 @@ def test_modulation_upper_limit_of_an_averaged_spectrum(pulsed, state_manager):
     # Releases before 2.2.10 multiplied an averaged power by m but divided by
     # the per-segment counts, inflating the limit by sqrt(m).
     data = _success(
-        pulsed.modulation_upper_limit("pulsed_aps", min_freq=6.0, max_freq=9.0, confidence=0.9)
+        pulsed.modulation_upper_limit(
+            "pulsed_aps", min_freq=6.0, max_freq=9.0, confidence=0.9
+        )
     )
     spectrum = state_manager.get_spectrum_data("pulsed_aps").to_norm("leahy")
     peak = int(np.argmin(np.abs(spectrum.freq - data["peak_frequency"])))
@@ -404,15 +459,137 @@ def test_modulation_upper_limit_of_an_averaged_spectrum(pulsed, state_manager):
     assert AMPLITUDE < data["amplitude_upper_limit"]
 
 
+@pytest.mark.parametrize("source_name", ["pulsed_ps", "pulsed_aps"])
+@pytest.mark.parametrize(
+    "factor, logarithmic", [(4, False), (16, False), (64, False), (0.1, True)]
+)
+def test_modulation_limits_refuse_frequency_averaging_of_an_injected_signal(
+    pulsed, state_manager, source_name, factor, logarithmic
+):
+    """Frequency averaging must not turn a 10% signal into an apparent <10% limit."""
+    original = state_manager.get_spectrum_data(source_name)
+    original_power = original.power.copy()
+    original_identity = json.dumps(original.result_identity, sort_keys=True)
+    supported = _success(
+        pulsed.modulation_upper_limit(source_name, min_freq=6, max_freq=9)
+    )
+    # Independent injection truth, not parity with an upstream upper-limit call.
+    assert supported["amplitude_upper_limit"] > AMPLITUDE
+    rebinned = pulsed.rebin_spectrum(
+        source_name, factor, log=logarithmic, output_name="frequency_averaged"
+    )
+    assert rebinned["success"], rebinned
+    derived = state_manager.get_spectrum_data("frequency_averaged")
+    derived_power = derived.power.copy()
+    derived_identity = json.dumps(derived.result_identity, sort_keys=True)
+    result = pulsed.modulation_upper_limit("frequency_averaged", min_freq=6, max_freq=9)
+    assert not result["success"], result
+    assert "frequency-rebinned" in result["message"]
+    assert "original" in result["message"]
+    np.testing.assert_array_equal(original.power, original_power)
+    np.testing.assert_array_equal(derived.power, derived_power)
+    assert json.dumps(original.result_identity, sort_keys=True) == original_identity
+    assert json.dumps(derived.result_identity, sort_keys=True) == derived_identity
+
+
+def test_modulation_limit_refusal_survives_renormalisation(pulsed):
+    assert pulsed.rebin_spectrum("pulsed_ps", 4, output_name="coarse")["success"]
+    assert pulsed.renormalize_spectrum("coarse", "frac", output_name="coarse_frac")[
+        "success"
+    ]
+    refused = pulsed.modulation_upper_limit("coarse_frac", min_freq=6, max_freq=9)
+    assert not refused["success"]
+    assert "frequency-rebinned" in refused["message"]
+    # Changing normalisation without changing frequency bins remains supported,
+    # including an averaged spectrum with m > 1.
+    assert pulsed.renormalize_spectrum("pulsed_aps", "leahy", output_name="aps_leahy")[
+        "success"
+    ]
+    original = _success(
+        pulsed.modulation_upper_limit("pulsed_aps", min_freq=6, max_freq=9)
+    )
+    converted = _success(
+        pulsed.modulation_upper_limit("aps_leahy", min_freq=6, max_freq=9)
+    )
+    assert converted["amplitude_upper_limit"] == pytest.approx(
+        original["amplitude_upper_limit"]
+    )
+
+
+def test_modulation_limit_refuses_legacy_linear_rebin_without_recorded_operation(
+    pulsed, state_manager
+):
+    assert pulsed.rebin_spectrum("pulsed_ps", 4, output_name="legacy")["success"]
+    spectrum = state_manager.get_spectrum_data("legacy")
+    # Older records may lack derivation ancestry. Linear rebinning is still
+    # identifiable from df versus the original Fourier spacing 1/(n*dt).
+    spectrum.result_identity["provenance"] = {}
+    spectrum.result_identity["operation"] = "unrecorded_spectrum"
+    result = pulsed.modulation_upper_limit("legacy", min_freq=6, max_freq=9)
+    assert not result["success"]
+    assert "frequency-rebinned" in result["message"]
+
+
+def test_modulation_limit_refuses_legacy_log_rebin_with_missing_k(
+    pulsed, state_manager
+):
+    assert pulsed.rebin_spectrum("pulsed_ps", 0.1, log=True, output_name="legacy")[
+        "success"
+    ]
+    spectrum = state_manager.get_spectrum_data("legacy")
+    # Compatibility migration supplies k=1 when an old archive omitted it;
+    # the saved provenance must still prevent treating these bins as original.
+    spectrum.k = 1
+    result = pulsed.modulation_upper_limit("legacy", min_freq=6, max_freq=9)
+    assert not result["success"]
+    assert "frequency-rebinned" in result["message"]
+
+
+def test_modulation_limit_guard_survives_project_round_trip(
+    pulsed, state_manager, tmp_path, monkeypatch
+):
+    from services.project_service import ProjectService
+    from services.state_manager import StateManager
+    from tests.test_io_utility_service import TEST_SECRET, make_grant
+
+    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+    assert pulsed.rebin_spectrum("pulsed_ps", 0.1, log=True, output_name="coarse")[
+        "success"
+    ]
+    path = tmp_path / "frequency-bins.srproj"
+    saved = ProjectService(state_manager).save(str(path), make_grant(path, "write"), {})
+    assert saved["success"], saved
+    restored = StateManager()
+    opened = ProjectService(restored).reopen(str(path), make_grant(path, "read"))
+    assert opened["success"], opened
+    restored_service = SpectrumService(restored)
+    for name in ("pulsed_ps", "pulsed_aps", "coarse"):
+        before = state_manager.get_spectrum_data(name)
+        after = restored.get_spectrum_data(name)
+        np.testing.assert_array_equal(after.power, before.power)
+        assert after.result_identity == before.result_identity
+    assert restored_service.modulation_upper_limit(
+        "pulsed_aps", min_freq=6, max_freq=9
+    )["success"]
+    refused = restored_service.modulation_upper_limit("coarse", min_freq=6, max_freq=9)
+    assert not refused["success"]
+    assert "frequency-rebinned" in refused["message"]
+
+
 def test_modulation_upper_limit_validates_the_band(pulsed):
-    for arguments in ({"min_freq": 5.0, "max_freq": 4.0}, {"min_freq": 40.0, "max_freq": 50.0}):
+    for arguments in (
+        {"min_freq": 5.0, "max_freq": 4.0},
+        {"min_freq": 40.0, "max_freq": 50.0},
+    ):
         result = pulsed.modulation_upper_limit("pulsed_ps", **arguments)
         assert not result["success"]
     assert not pulsed.modulation_upper_limit("pulsed_ps", confidence=1.0)["success"]
 
 
 def test_modulation_upper_limit_refuses_noise_subtracted_spectra(pulsed):
-    assert pulsed.subtract_white_noise("pulsed_ps", output_name="pulsed_nsub")["success"]
+    assert pulsed.subtract_white_noise("pulsed_ps", output_name="pulsed_nsub")[
+        "success"
+    ]
     result = pulsed.modulation_upper_limit("pulsed_nsub")
     assert not result["success"]
     assert "subtracted" in result["message"]
@@ -433,16 +610,27 @@ async def test_significance_and_limit_routes_round_trip():
         result_id = created.json()["data"]["result_id"]
         significant = await client.post(
             "/api/spectrum/significant-powers",
-            json={"name": "ps", "threshold": 0.01, "trial_correction": True,
-                  "expected_result_id": result_id},
+            json={
+                "name": "ps",
+                "threshold": 0.01,
+                "trial_correction": True,
+                "expected_result_id": result_id,
+            },
         )
         body = significant.json()
         assert body["success"], body
-        assert body["data"]["rows"][0]["frequency"] == pytest.approx(FREQUENCY, abs=0.01)
+        assert body["data"]["rows"][0]["frequency"] == pytest.approx(
+            FREQUENCY, abs=0.01
+        )
         limit = await client.post(
             "/api/spectrum/modulation-upper-limit",
-            json={"name": "ps", "min_freq": 1.0, "max_freq": 4.0, "confidence": 0.95,
-                  "expected_result_id": result_id},
+            json={
+                "name": "ps",
+                "min_freq": 1.0,
+                "max_freq": 4.0,
+                "confidence": 0.95,
+                "expected_result_id": result_id,
+            },
         )
         assert limit.json()["data"]["amplitude_upper_limit"] > 0
         confidence = await client.post(
@@ -454,7 +642,9 @@ async def test_significance_and_limit_routes_round_trip():
             "/api/utilities/statistics/limits/upper",
             json={"power": 40.0, "n": 1, "confidence": 0.99, "counts": 30000},
         )
-        assert upper.json()["data"]["pulsed_fraction_upper_limit"] == pytest.approx(0.13, abs=0.01)
+        assert upper.json()["data"]["pulsed_fraction_upper_limit"] == pytest.approx(
+            0.13, abs=0.01
+        )
         converted = await client.post(
             "/api/utilities/statistics/limits/convert",
             json={"quantity": "amplitude", "value": 0.1, "counts": 30000},
@@ -467,13 +657,19 @@ async def test_significance_and_limit_routes_round_trip():
     "path, body",
     [
         ("/api/spectrum/significant-powers", {"name": "ps", "threshold": 0.0}),
-        ("/api/spectrum/significant-powers", {"name": "ps", "threshold": 0.01, "max_rows": 0}),
+        (
+            "/api/spectrum/significant-powers",
+            {"name": "ps", "threshold": 0.01, "max_rows": 0},
+        ),
         ("/api/spectrum/modulation-upper-limit", {"name": "ps", "confidence": 1.0}),
         ("/api/spectrum/modulation-upper-limit", {"name": "ps", "min_freq": -1.0}),
         ("/api/utilities/statistics/limits/confidence", {"power": -1.0}),
         ("/api/utilities/statistics/limits/upper", {"power": 1.0, "nyq_ratio": 2.0}),
         ("/api/utilities/statistics/limits/upper", {"power": 1.0, "counts": 0}),
-        ("/api/utilities/statistics/limits/convert", {"quantity": "flux", "value": 0.1}),
+        (
+            "/api/utilities/statistics/limits/convert",
+            {"quantity": "flux", "value": 0.1},
+        ),
     ],
 )
 async def test_significance_and_limit_routes_validate_requests(path, body):

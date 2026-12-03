@@ -34,6 +34,7 @@ import { BACKGROUND_CANCELLED_MESSAGE, runBackgroundAnalysis } from '@/api/backg
 import { jobApi } from '@/api/jobApi';
 import type { Job } from '@/types/job';
 import { parsePositiveNumber } from '@/utils/numbers';
+import { dynamicalDisplay } from '@/utils/dynamicalDisplay';
 
 const NORM_OPTIONS = ['leahy', 'frac', 'abs', 'none'];
 
@@ -101,35 +102,36 @@ const DynamicalPowerSpectrumPage: React.FC = () => {
       inputs
     );
   };
-  const jobRunning = running && backgroundJob !== null && backgroundJob.status === 'running';
+  const jobRunning = running && backgroundJob !== null && ['pending', 'running'].includes(backgroundJob.status);
+  const displayResult = useMemo(() => result ? dynamicalDisplay(result) : null, [result]);
 
   // dyn_ps rows correspond to frequencies (n_freq x n_times) — matches
   // Plotly's convention that z[i] pairs with y[i].
   const zValues: Array<Array<number | null>> | undefined = useMemo(
     () =>
-      result
+      displayResult
         ? logZ
-          ? result.dyn_ps.map((row) => row.map((v) => (v !== null && v > 0 ? Math.log10(v) : null)))
-          : result.dyn_ps
+          ? displayResult.dyn_ps.map((row) => row.map((v) => (v !== null && v > 0 ? Math.log10(v) : null)))
+          : displayResult.dyn_ps
         : undefined,
-    [result, logZ]
+    [displayResult, logZ]
   );
 
   const heatmap: Data[] = useMemo<Data[]>(
     () =>
-      result && zValues
+      displayResult && zValues
         ? [
             {
               z: zValues,
-              x: result.time,
-              y: result.freq,
+              x: displayResult.time,
+              y: displayResult.freq,
               type: 'heatmap',
               colorscale: 'Viridis',
               colorbar: { title: { text: logZ ? 'log10 P' : 'Power' } },
             } as Data,
           ]
         : [],
-    [result, zValues, logZ]
+    [displayResult, zValues, logZ]
   );
 
   return (
@@ -192,6 +194,7 @@ const DynamicalPowerSpectrumPage: React.FC = () => {
                   size="small"
                   value={outputName}
                   onChange={(e) => setOutputName(e.target.value)}
+                  helperText="Leave blank to generate a name and retain the full matrix."
                 />
                 <FormControlLabel
                   control={
@@ -295,6 +298,28 @@ const DynamicalPowerSpectrumPage: React.FC = () => {
                 result={result}
                 latestRequestCancelled={error === BACKGROUND_CANCELLED_MESSAGE}
               />
+              {displayResult?.display_projection?.method === 'finite_mean' && (
+                <Alert severity="info" sx={{ mb: 1 }}>
+                  Displaying {displayResult.display_projection.display_shape[0]} × {displayResult.display_projection.display_shape[1]} averaged cells
+                  from the full {displayResult.display_projection.full_shape[0]} × {displayResult.display_projection.full_shape[1]} matrix.
+                  Each display cell is the mean of its finite source powers. The full scientific matrix is unchanged;
+                  these display averages are not a rebinned spectrum or a basis for statistical calculations.
+                </Alert>
+              )}
+              {displayResult?.display_projection && displayResult.display_projection.omitted_nonfinite > 0 && (
+                <Alert severity="warning" sx={{ mb: 1 }}>
+                  {displayResult.display_projection.omitted_nonfinite} nonfinite source powers were omitted from display means.
+                  Cells with no finite powers are blank; the stored scientific values are unchanged.
+                </Alert>
+              )}
+              {displayResult?.display_projection && displayResult.display_projection.time_gap_count > 0 && (
+                <Alert severity="warning" sx={{ mb: 1 }}>
+                  This observation contains time gaps. Axis ranges describe bin centers, not continuous exposure.
+                  {displayResult.display_projection.time_groups_crossing_gaps.length > 0
+                    ? ' Some display averages combine observed segments on both sides of a gap; missing exposure is not filled with zero powers.'
+                    : ''}
+                </Alert>
+              )}
               {result ? (
                 <PlotlyChart workspaceKey='QuickLook/DynamicalPowerSpectrum/index.tsx:chart:1'                   data={heatmap}
                   layout={{

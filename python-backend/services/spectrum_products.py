@@ -205,13 +205,113 @@ def _numeric_column(value, length, name, unit):
     )
 
 
+def dynamical_spectrum_geometry(spectrum):
+    """Validate the stored grid without creating a display or export copy."""
+    matrix = getattr(spectrum, "dyn_ps", None)
+    if not isinstance(matrix, np.ndarray) or np.ma.isMaskedArray(matrix):
+        raise ValueError("Dynamical power must be an unmasked numeric array")
+    frequency = np.asarray(getattr(spectrum, "freq", None))
+    time = np.asarray(getattr(spectrum, "time", None))
+    for name, values in (("frequency", frequency), ("time", time)):
+        if (
+            values.ndim != 1
+            or not values.size
+            or values.dtype.kind not in "fiu"
+            or not np.isfinite(values).all()
+        ):
+            raise ValueError(
+                f"Dynamical {name} must be a nonempty finite real one-dimensional array"
+            )
+    if matrix.ndim != 2 or matrix.shape != (frequency.size, time.size):
+        raise ValueError(
+            "Dynamical power must have shape (number of frequencies, number of times)"
+        )
+    if matrix.dtype.kind not in "fiuc":
+        raise ValueError("Dynamical power must contain real or complex numeric values")
+    if _unit(getattr(spectrum, "norm", None)) is None:
+        raise ValueError(
+            "Spectrum normalization is unsupported for a scientific export"
+        )
+    return frequency, time, matrix
+
+
+def dynamical_spectrum_table(spectrum, *, schema_only=False):
+    """Serialize every stored grid cell, never the bounded browser projection.
+
+    The long-form table is understood by all maintained tabular codecs. Index
+    columns make reconstruction independent of axis spacing or repeated times.
+    A schema-only table validates catalog capabilities without allocating the
+    full Cartesian product merely to populate a picker.
+    """
+    identity = spectrum_identity(spectrum)
+    frequency, time, matrix = dynamical_spectrum_geometry(spectrum)
+    unit = _unit(spectrum.norm)
+    table = Table()
+    if schema_only:
+        table["frequency_index"] = np.empty(0, dtype=np.int64)
+        table["time_index"] = np.empty(0, dtype=np.int64)
+        table["freq"] = np.empty(0, dtype=frequency.dtype)
+        table["time"] = np.empty(0, dtype=time.dtype)
+        power = np.empty(0, dtype=matrix.dtype)
+    else:
+        table["frequency_index"] = np.repeat(np.arange(frequency.size), time.size)
+        table["time_index"] = np.tile(np.arange(time.size), frequency.size)
+        table["freq"] = np.repeat(frequency, time.size)
+        table["time"] = np.tile(time, frequency.size)
+        power = matrix.ravel(order="C")
+    table["freq"].unit = u.Hz
+    table["time"].unit = u.s
+    if np.iscomplexobj(power):
+        for name, values, column_unit in (
+            ("power_real", power.real, unit),
+            ("power_imag", power.imag, unit),
+            ("power_magnitude", np.abs(power), unit),
+            ("power_phase", np.angle(power), u.rad),
+        ):
+            table[name] = _numeric_column(values, len(table), name, column_unit)
+    else:
+        table["power"] = _numeric_column(power, len(table), "power", unit)
+    table.meta.update(deepcopy(identity))
+    table.meta["result_identity"] = deepcopy(identity)
+    table.meta["norm"] = str(spectrum.norm)
+    table.meta["spectrum_type"] = type(spectrum).__name__
+    table.meta["dynamical_layout"] = {
+        "schema": "stingray-explorer.dynamical-grid.v1",
+        "full_shape": [int(frequency.size), int(time.size)],
+        "axis_order": ["frequency", "time"],
+        "flattening": "C",
+        "row_semantics": "one row per original frequency-time power cell",
+    }
+    table.meta["dynamical_parameters"] = {
+        name: _plain(getattr(spectrum, name))
+        for name in (
+            "df",
+            "dt",
+            "segment_size",
+            "sample_time",
+            "m",
+            "meanrate",
+            "nphots",
+            "unnorm_conversion",
+        )
+        if getattr(spectrum, name, None) is not None
+    }
+    table.meta["units"] = {
+        name: column.unit.to_string() if column.unit is not None else ""
+        for name, column in table.columns.items()
+    }
+    if getattr(spectrum, "gti", None) is not None:
+        table.meta["gti"] = [
+            [_decimal(start), _decimal(stop)] for start, stop in spectrum.gti
+        ]
+    return table
+
+
 def spectrum_table(spectrum):
-    """Project a one-dimensional spectrum without discarding complex components."""
+    """Project stored scientific powers without discarding grid cells or phase."""
     identity = spectrum_identity(spectrum)
     if getattr(spectrum, "dyn_ps", None) is not None:
-        raise ValueError(
-            "Dynamical spectra require a two-dimensional export and are not supported by this table exporter"
-        )
+        return dynamical_spectrum_table(spectrum)
     frequency = np.asarray(getattr(spectrum, "freq", None))
     power = np.asarray(getattr(spectrum, "power", None))
     if (

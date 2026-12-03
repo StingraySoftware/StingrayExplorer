@@ -19,12 +19,12 @@ from .event_selection import (
     selection_record,
 )
 from .scientific_compatibility import compatible_bispectrum
-from .scientific_compatibility import compatible_event_lightcurve
 from .scientific_compatibility import averaged_raw_coherence
 from .analysis_helpers import (
     analysis_event_copy,
     collect_warnings,
     common_gtis,
+    continuous_event_lightcurve,
     overlap_error as _overlap_error,
     pair_binning_error,
     segment_size_error as _segment_size_error,
@@ -79,6 +79,7 @@ class TimingService(BaseService):
         Returns:
             Result dictionary with bispectrum data
         """
+        scientific_warnings = []
         try:
             if not self.state.has_event_data(event_list_name):
                 return self.create_result(
@@ -89,11 +90,32 @@ class TimingService(BaseService):
                 )
 
             event_list = self.state.event_data_for_analysis(event_list_name, selection)
-            lc = compatible_event_lightcurve(event_list, dt)
-            bs = compatible_bispectrum(lc, maxlag=maxlag, scale=scale, window=window)
-
-            if output_name:
-                self.state.add_analysis_result(output_name, bs)
+            with collect_warnings(scientific_warnings):
+                lc = continuous_event_lightcurve(event_list, dt, analysis="Bispectrum")
+                bs = compatible_bispectrum(lc, maxlag=maxlag, scale=scale, window=window)
+            provenance = operation_provenance(
+                "timing_bispectrum",
+                input_source={
+                    "kind": "event_list",
+                    "name": event_list_name,
+                    "selection": selection_record(event_list),
+                },
+                parameters={
+                    "requested_dt": float(dt),
+                    "dt": float(lc.dt),
+                    "maxlag": maxlag,
+                    "scale": scale,
+                    "window": window,
+                    "analysis_gti": np.asarray(lc.gti).astype(str).tolist(),
+                    "bin_policy": "continuous_gti_complete_half_open_bins",
+                    "output_name": output_name,
+                },
+            )
+            # Bispectrum objects are saved losslessly by the project codec.
+            # Retain warnings and effective binning on that stored product as
+            # well as the response, rather than losing them on reopen.
+            bs.warnings = list(scientific_warnings)
+            bs.provenance = provenance
 
             bs_data = {
                 "name": output_name,
@@ -107,22 +129,32 @@ class TimingService(BaseService):
                 "scale": scale,
                 "window": window,
                 "selection": selection_record(event_list),
+                "dt": float(lc.dt),
+                "requested_dt": float(dt),
+                "warnings": list(scientific_warnings),
+                "provenance": provenance,
             }
+
+            if output_name:
+                self.state.add_analysis_result(output_name, bs)
 
             return self.create_result(
                 success=True,
                 data=bs_data,
                 message=f"Bispectrum created (maxlag={maxlag})",
+                warnings=scientific_warnings,
             )
 
         except Exception as e:
-            return self.handle_error(
+            result = self.handle_error(
                 e,
                 "Creating bispectrum",
                 event_list=event_list_name,
                 dt=dt,
                 maxlag=maxlag,
             )
+            result["warnings"] = scientific_warnings
+            return result
 
     def calculate_power_colors(
         self,

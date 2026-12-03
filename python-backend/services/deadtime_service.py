@@ -9,18 +9,21 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 from stingray import AveragedPowerspectrum, EventList
 from stingray.deadtime.fad import FAD
+from stingray.gti import generate_indices_of_segment_boundaries_unbinned
+from stingray.utils import fix_segment_size_to_integer_samples
 
 from models.event_selection import EventSelection
 
 from .event_selection import selection_record
 from .analysis_helpers import (
+    analysis_event_copy,
     collect_warnings,
     finite_list,
     overlap_error,
     segment_size_error,
 )
 from .base_service import BaseService
-from .scientific_compatibility import correct_pds_deadtime
+from .scientific_compatibility import compatible_event_dt, correct_pds_deadtime
 
 # Below this many averaged segments the FAD correction is unreliable
 # (Bachetti & Huppenkothen 2018 / stingray docstring recommendation).
@@ -65,7 +68,7 @@ def _detached_copy(event_list) -> EventList:
     this wrapper cannot reach the stored object, and `time` is shared by
     reference so large event lists are not duplicated.
     """
-    return EventList(time=event_list.time, gti=np.array(event_list.gti, copy=True))
+    return analysis_event_copy(event_list)
 
 
 class DeadtimeService(BaseService):
@@ -95,6 +98,7 @@ class DeadtimeService(BaseService):
         Returns:
             Result dictionary with uncorrected and corrected power spectra
         """
+        warning_messages: List[str] = []
         try:
             if not self.state.has_event_data(event_list_name):
                 return self.create_result(
@@ -121,9 +125,13 @@ class DeadtimeService(BaseService):
                     success=False, data=None, message=seg_error, error=None
                 )
 
-            event_list = self.state.event_data_for_analysis(event_list_name, selection)
-            n_events = int(len(event_list.time))
-            if n_events == 0:
+            selected_events = self.state.event_data_for_analysis(
+                event_list_name, selection
+            )
+            selected_n_events = (
+                0 if selected_events.time is None else int(len(selected_events.time))
+            )
+            if selected_n_events == 0:
                 return self.create_result(
                     success=False,
                     data=None,
@@ -131,8 +139,19 @@ class DeadtimeService(BaseService):
                     error=None,
                 )
 
-            exposure = _gti_exposure(event_list)
-            if exposure <= 0:
+            stored_gtis = getattr(selected_events, "_gti", None)
+            if stored_gtis is not None and np.asarray(stored_gtis).size == 0:
+                return self.create_result(
+                    success=False,
+                    data=None,
+                    message=(
+                        f"EventList '{event_list_name}' has no good-time exposure; "
+                        "cannot derive a count rate"
+                    ),
+                )
+            event_list = analysis_event_copy(selected_events)
+            gti_exposure = _gti_exposure(event_list)
+            if gti_exposure <= 0:
                 return self.create_result(
                     success=False,
                     data=None,
@@ -142,20 +161,83 @@ class DeadtimeService(BaseService):
                     ),
                     error=None,
                 )
-            if segment_size > exposure:
-                return self.create_result(
-                    success=False,
-                    data=None,
-                    message=(
-                        f"segment_size ({segment_size}s) is longer than the total "
-                        f"good-time exposure ({exposure:.1f}s)"
-                    ),
-                    error=None,
+            with collect_warnings(warning_messages):
+                actual_dt = compatible_event_dt(event_list, dt)
+                actual_segment_size, _ = fix_segment_size_to_integer_samples(
+                    segment_size, actual_dt
+                )
+                actual_error = segment_size_error(actual_segment_size, actual_dt)
+                if actual_error:
+                    raise ValueError(actual_error)
+                if actual_segment_size > gti_exposure:
+                    return self.create_result(
+                        success=False,
+                        data=None,
+                        message=(
+                            f"segment_size ({actual_segment_size:g}s) is longer than "
+                            f"the total good-time exposure ({gti_exposure:.1f}s)"
+                        ),
+                        warnings=warning_messages,
+                    )
+                # Match the event FFT's half-open complete segments and its
+                # exclusion of intervals containing fewer than two photons.
+                # This cheap preflight avoids upstream None-result dereferences
+                # for fully screened, sparse, or too-fragmented observations.
+                try:
+                    usable_segment = any(
+                        stop_index - start_index >= 2
+                        for _, _, start_index, stop_index in (
+                            generate_indices_of_segment_boundaries_unbinned(
+                                event_list.time, event_list.gti, actual_segment_size
+                            )
+                        )
+                    )
+                except AssertionError as exception:
+                    if "No GTIs" not in str(exception):
+                        raise
+                    usable_segment = False
+                if not usable_segment:
+                    return self.create_result(
+                        success=False,
+                        data=None,
+                        message=(
+                            "No complete segment contains at least two photons "
+                            "inside the GTIs; shorten segment_size or choose an "
+                            "observation with more events."
+                        ),
+                        warnings=warning_messages,
+                    )
+                # norm is hard-locked to "leahy": deadtime_correct() applies
+                # `2 / model` assuming the Leahy white-noise level of 2.
+                pds = AveragedPowerspectrum.from_events(
+                    event_list, dt=actual_dt, segment_size=segment_size, norm="leahy"
                 )
 
-            # `rate` for the Zhang model is the DETECTED rate, i.e. the events
-            # that survived dead time divided by the live exposure.
-            rate = n_events / exposure
+            # `nphots` is the mean photon count of the segments actually
+            # accepted into the FFT. Counting all selected photons over the
+            # full GTI exposure includes out-of-GTI photons, incomplete tails,
+            # short GTIs and sparse segments which did not form this PDS.
+            actual_dt = float(pds.dt)
+            actual_segment_size = float(pds.n * pds.dt)
+            n_segments = int(pds.m)
+            n_events = int(round(float(pds.nphots) * n_segments))
+            exposure = actual_segment_size * n_segments
+            rate = float(pds.nphots) / actual_segment_size
+            if not np.isclose(actual_segment_size, segment_size, rtol=1e-10, atol=0):
+                warning_messages.append(
+                    f"segment_size was rounded from {segment_size:g}s to "
+                    f"{actual_segment_size:g}s to contain whole time bins."
+                )
+            if n_events != selected_n_events or not np.isclose(
+                exposure, gti_exposure, rtol=1e-10, atol=0
+            ):
+                warning_messages.append(
+                    f"{n_events} of the {selected_n_events} selected photons and "
+                    f"{exposure:g}s of the {gti_exposure:g}s GTI exposure "
+                    "contributed to the averaged PDS. The detected rate uses "
+                    "only accepted complete segments; photons outside those "
+                    "segments are excluded."
+                )
 
             # stingray raises a bare ValueError from inside the numba model for
             # this; pre-empt it with a message naming the actual numbers.
@@ -172,17 +254,10 @@ class DeadtimeService(BaseService):
                         "Lower the dead time or check the event list."
                     ),
                     error=None,
+                    warnings=warning_messages,
                 )
 
-            warning_messages: List[str] = []
             with collect_warnings(warning_messages):
-                # norm is hard-locked to "leahy": deadtime_correct() applies
-                # `2 / model` without ever checking self.norm, i.e. it assumes
-                # the Leahy white-noise level of 2. Any other norm would be
-                # silently mis-corrected.
-                pds = AveragedPowerspectrum.from_events(
-                    event_list, dt=dt, segment_size=segment_size, norm="leahy"
-                )
                 corrected = correct_pds_deadtime(
                     pds,
                     dead_time=dead_time,
@@ -198,9 +273,14 @@ class DeadtimeService(BaseService):
                 "rate": float(rate),
                 "n_events": n_events,
                 "exposure": exposure,
-                "n_segments": int(pds.m),
-                "dt": float(dt),
-                "segment_size": float(segment_size),
+                "selected_n_events": selected_n_events,
+                "gti_exposure": gti_exposure,
+                "rate_population": "accepted_pds_segments",
+                "n_segments": n_segments,
+                "dt": actual_dt,
+                "segment_size": actual_segment_size,
+                "requested_dt": float(dt),
+                "requested_segment_size": float(segment_size),
                 "dead_time": float(dead_time),
                 "background_rate": float(background_rate),
                 "limit_k": int(limit_k),
@@ -213,13 +293,14 @@ class DeadtimeService(BaseService):
                 success=True,
                 data=result_data,
                 message=(
-                    f"Dead-time corrected PDS ({int(pds.m)} segments, "
+                    f"Dead-time corrected PDS ({n_segments} segments, "
                     f"detected rate {rate:.1f} c/s)"
                 ),
+                warnings=warning_messages,
             )
 
         except Exception as e:
-            return self.handle_error(
+            result = self.handle_error(
                 e,
                 "Applying model dead-time correction",
                 event_list=event_list_name,
@@ -227,6 +308,8 @@ class DeadtimeService(BaseService):
                 segment_size=segment_size,
                 dead_time=dead_time,
             )
+            result["warnings"] = warning_messages
+            return result
 
     def calculate_fad_correction(
         self,

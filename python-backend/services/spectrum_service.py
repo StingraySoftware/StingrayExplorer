@@ -6,6 +6,7 @@ Handles power spectrum, cross spectrum, and dynamical power spectrum operations.
 
 from typing import Any, Dict, Optional
 from copy import deepcopy
+from uuid import uuid4
 
 import numpy as np
 import stingray
@@ -47,6 +48,8 @@ from .spectrum_products import (
     spectrum_identity,
     spectrum_projection,
 )
+from .spectrum_binning import frequency_bin_widths, rebin_history
+from .display_projection import dynamical_projection
 from .utility_helpers import validate_derived_name
 
 
@@ -138,7 +141,10 @@ class SpectrumService(BaseService):
             "time_range": [_decimal(np.min(times)), _decimal(np.max(times))],
             "mjdref": _decimal(getattr(lightcurve, "mjdref", None)),
             "lineage": _public_lineage(
-                {key: identity.get(key) for key in ("operation", "inputs", "parameters")}
+                {
+                    key: identity.get(key)
+                    for key in ("operation", "inputs", "parameters", "warnings")
+                }
             ),
         }
         return lightcurve, source
@@ -147,11 +153,24 @@ class SpectrumService(BaseService):
         self, spectrum, name, operation, inputs, parameters, warnings, *, parent=None
     ):
         """Freeze inputs/settings, validate the projection, then publish atomically."""
+        if parent is not None:
+            # A derived normalization/binning does not remove the scientific
+            # caveats of its source. Keep the response sink and frozen record
+            # in agreement without modifying the parent's warning list.
+            warnings[:] = list(
+                dict.fromkeys([*parent[0].get("warnings", []), *warnings])
+            )
         if name is not None:
             problem = validate_derived_name(name)
             if problem:
                 raise ValueError(problem)
         parameters = deepcopy(parameters)
+        if getattr(spectrum, "dyn_ps", None) is not None:
+            # A bounded display is insufficient to recover the full product.
+            # Keep unnamed dynamical spectra addressable for projects/export.
+            if name is None:
+                name = f"dynamical-{uuid4()}"
+            parameters["effective_output_name"] = name
         if "dt" in parameters:
             parameters["requested_dt"] = parameters["dt"]
         actual_dt = (
@@ -193,10 +212,7 @@ class SpectrumService(BaseService):
         )
         if getattr(spectrum, "dyn_ps", None) is not None:
             data = {
-                "freq": np.asarray(spectrum.freq, dtype=float).tolist(),
-                "time": np.asarray(spectrum.time, dtype=float).tolist(),
-                "dyn_ps": [_finite_list(row) for row in spectrum.dyn_ps],
-                "shape": list(spectrum.dyn_ps.shape),
+                **dynamical_projection(spectrum),
                 "metadata": {"units": {"freq": "Hz", "time": "s"}},
                 **identity,
             }
@@ -243,7 +259,9 @@ class SpectrumService(BaseService):
         """
         try:
             if (event_list_name is None) == (lightcurve_name is None):
-                raise ValueError("Choose exactly one source: an event list or a light curve")
+                raise ValueError(
+                    "Choose exactly one source: an event list or a light curve"
+                )
             if lightcurve_name is not None:
                 lc, source = self._lightcurve_source(lightcurve_name, dt, selection)
             else:
@@ -256,7 +274,9 @@ class SpectrumService(BaseService):
                     )
                 event_list, source = self._source(event_list_name, selection)
                 lc = None
-            warnings = []
+            warnings = (
+                list(source["lineage"].get("warnings") or []) if lc is not None else []
+            )
             with collect_warnings(warnings):
                 if lc is None:
                     lc = compatible_event_lightcurve(event_list, dt)
@@ -312,7 +332,9 @@ class SpectrumService(BaseService):
         """
         try:
             if (event_list_name is None) == (lightcurve_name is None):
-                raise ValueError("Choose exactly one source: an event list or a light curve")
+                raise ValueError(
+                    "Choose exactly one source: an event list or a light curve"
+                )
             if lightcurve_name is not None:
                 lc, source = self._lightcurve_source(lightcurve_name, dt, selection)
                 effective_dt = float(lc.dt)
@@ -335,7 +357,9 @@ class SpectrumService(BaseService):
 
             if lc is None:
                 event_list, source = self._source(event_list_name, selection)
-            warnings = []
+            warnings = (
+                list(source["lineage"].get("warnings") or []) if lc is not None else []
+            )
             with collect_warnings(warnings):
                 if lc is None:
                     lc = compatible_event_lightcurve(event_list, dt)
@@ -623,15 +647,16 @@ class SpectrumService(BaseService):
                 if not response.get("success"):
                     raise ValueError(response.get("message") or "The analysis failed")
                 stored = worker_result["stored"]
+                data = response["data"]
+                result_name = data.get("name")
                 if stored is not None and not state.add_spectrum_data_if_absent(
-                    output_name, stored
+                    result_name, stored
                 ):
                     raise ValueError(
-                        f"Spectrum '{output_name}' already exists; choose a new name"
+                        f"Spectrum '{result_name}' already exists; choose a new name"
                     )
-                data = response["data"]
                 summary = {
-                    "name": output_name or "",
+                    "name": result_name or "",
                     "kind": "dynamical_power_spectrum",
                     "result_id": data.get("result_id") or "",
                 }
@@ -776,6 +801,17 @@ class SpectrumService(BaseService):
                 raise ValueError(f"Spectrum '{name}' not found")
             parent_identity = spectrum_identity(spectrum)
 
+            widths = frequency_bin_widths(spectrum)
+            if any(
+                operation.get("log") for operation in rebin_history(spectrum)
+            ) or not np.allclose(widths, widths[0], rtol=1e-7, atol=0):
+                raise ValueError(
+                    "Rebinning a logarithmically or variably binned spectrum is "
+                    "not supported: its frequency-bin weights cannot be safely "
+                    "combined by Stingray. Rebin the original spectrum or a "
+                    "uniformly rebinned parent instead."
+                )
+
             warnings = []
             with collect_warnings(warnings):
                 if log:
@@ -825,6 +861,7 @@ class SpectrumService(BaseService):
                 f"'{name}' is not a single or averaged power spectrum; this tool "
                 "works on power spectra only"
             )
+        frequency_bin_widths(spectrum)
         return spectrum, spectrum_identity(spectrum)
 
     def _poisson_noise(self, spectrum):
@@ -979,7 +1016,9 @@ class SpectrumService(BaseService):
                 warnings=warnings,
             )
         except Exception as e:
-            return self.handle_error(e, "Subtracting white noise", name=name, level=level)
+            return self.handle_error(
+                e, "Subtracting white noise", name=name, level=level
+            )
 
     def band_rms(
         self,
@@ -1002,9 +1041,11 @@ class SpectrumService(BaseService):
             )
             min_freq, max_freq = float(min_freq), float(max_freq)
             if not min_freq < max_freq:
-                raise ValueError("The lower frequency must be below the upper frequency")
+                raise ValueError(
+                    "The lower frequency must be below the upper frequency"
+                )
             freq = np.asarray(spectrum.freq, dtype=float)
-            widths = np.broadcast_to(np.asarray(spectrum.df, dtype=float), freq.shape)
+            widths = frequency_bin_widths(spectrum)
             low_edge = float(freq[0] - widths[0] / 2)
             high_edge = float(freq[-1] + widths[-1] / 2)
             if min_freq < low_edge or max_freq > high_edge:
@@ -1028,7 +1069,11 @@ class SpectrumService(BaseService):
                 level, _ = self._poisson_noise(spectrum)
                 stingray_level = None
             elif noise == "custom":
-                if noise_level is None or not np.isfinite(noise_level) or noise_level < 0:
+                if (
+                    noise_level is None
+                    or not np.isfinite(noise_level)
+                    or noise_level < 0
+                ):
                     raise ValueError(
                         "Give a non-negative noise level in the spectrum's normalisation"
                     )
@@ -1042,15 +1087,38 @@ class SpectrumService(BaseService):
                 rms, rms_err = spectrum.compute_rms(
                     min_freq, max_freq, poisson_noise_level=stingray_level
                 )
-                integrated, integrated_err = integrate_power_in_frequency_range(
-                    spectrum.freq,
-                    spectrum.power,
-                    [min_freq, max_freq],
-                    power_err=getattr(spectrum, "power_err", None),
-                    df=spectrum.df,
-                    m=spectrum.m,
-                    poisson_power=level,
+                overlaps = (freq + widths / 2 > min_freq) & (
+                    freq - widths / 2 < max_freq
                 )
+                errors = getattr(spectrum, "power_err", None)
+                if errors is None:
+                    # Older products can omit optional uncertainties. Form the
+                    # full aligned error array before the integrator masks the
+                    # band; it otherwise divides masked powers by unmasked m.
+                    errors = np.abs(spectrum.power) / np.sqrt(
+                        np.broadcast_to(spectrum.m, freq.shape)
+                    )
+                if np.count_nonzero(overlaps) == 1:
+                    # Upstream overwrites its first-bin correction with its
+                    # last-bin correction when both edges lie in one bin.
+                    # The contribution is the density times the clipped width.
+                    index = int(np.flatnonzero(overlaps)[0])
+                    included_width = min(
+                        max_freq, freq[index] + widths[index] / 2
+                    ) - max(min_freq, freq[index] - widths[index] / 2)
+                    integrated = (spectrum.power[index] - level) * included_width
+                    error = np.asarray(errors)[index]
+                    integrated_err = abs(error) * included_width
+                else:
+                    integrated, integrated_err = integrate_power_in_frequency_range(
+                        spectrum.freq,
+                        spectrum.power,
+                        [min_freq, max_freq],
+                        power_err=errors,
+                        df=widths,
+                        m=spectrum.m,
+                        poisson_power=level,
+                    )
             rms, rms_err = _finite_scalar(rms), _finite_scalar(rms_err)
             # Stingray reports power below the noise as exactly 0 +/- 0, which
             # no real measurement produces; it is undefined, not zero.
@@ -1070,6 +1138,8 @@ class SpectrumService(BaseService):
                 "rms_err": rms_err,
                 "integrated_power": _finite_scalar(integrated),
                 "integrated_power_err": _finite_scalar(integrated_err),
+                "rms_bin_policy": "whole_bins_with_centers_in_band",
+                "integration_bin_policy": "clip_bins_to_band_edges",
                 "noise": noise,
                 "white_noise_level": level,
                 "white_noise_subtracted": subtracted,
@@ -1230,8 +1300,14 @@ class SpectrumService(BaseService):
                 raise ValueError("The confidence must be between 0 and 1")
             if min_freq is not None and min_freq < 0:
                 raise ValueError("The lower frequency must not be negative")
-            if min_freq is not None and max_freq is not None and not min_freq < max_freq:
-                raise ValueError("The lower frequency must be below the upper frequency")
+            if (
+                min_freq is not None
+                and max_freq is not None
+                and not min_freq < max_freq
+            ):
+                raise ValueError(
+                    "The lower frequency must be below the upper frequency"
+                )
             spectrum, identity, leahy = self._noise_statistics_spectrum(
                 name, expected_result_id
             )
@@ -1242,7 +1318,9 @@ class SpectrumService(BaseService):
                 )
                 amplitude = limit["amplitude_upper_limit"]
                 pulsed_fraction = (
-                    None if amplitude is None else float(stingray_stats.pf_from_a(amplitude))
+                    None
+                    if amplitude is None
+                    else float(stingray_stats.pf_from_a(amplitude))
                 )
             if limit["warning"]:
                 warnings.append(limit["warning"])
@@ -1272,7 +1350,10 @@ class SpectrumService(BaseService):
             )
         except Exception as e:
             return self.handle_error(
-                e, "Computing the modulation upper limit", name=name, confidence=confidence
+                e,
+                "Computing the modulation upper limit",
+                name=name,
+                confidence=confidence,
             )
 
     def list_spectra(self) -> Dict[str, Any]:

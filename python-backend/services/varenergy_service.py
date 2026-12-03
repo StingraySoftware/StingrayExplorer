@@ -32,7 +32,12 @@ from stingray.varenergyspectrum import (
 from models.event_selection import NonSpectralEventSelection
 
 from .event_selection import selection_record
-from .analysis_helpers import collect_warnings, finite_list, segment_size_error
+from .analysis_helpers import (
+    analysis_event_copy,
+    collect_warnings,
+    finite_list,
+    segment_size_error,
+)
 from .scientific_compatibility import mask_legacy_low_count_rms
 from .base_service import BaseService
 
@@ -270,7 +275,14 @@ class VarEnergyService(BaseService):
                 f"EventList '{event_list_name}' has no energy column; "
                 "energy-resolved spectra need per-event energies"
             )
-        return event_list, None
+        # The upstream FFT paths use searchsorted for both subject and
+        # reference bands. Sort every aligned photon attribute on a detached
+        # wrapper, including the input used by the legacy low-count guard.
+        # A permutation of the same photons must not change a spectrum.
+        working = analysis_event_copy(event_list, filter_gtis=True)
+        if len(working.time) == 0:
+            return None, f"EventList '{event_list_name}' contains no photons within its GTIs"
+        return working, None
 
     def _energy_spec_error(
         self, energy_min: float, energy_max: float, n_bands: int, log_bands: bool

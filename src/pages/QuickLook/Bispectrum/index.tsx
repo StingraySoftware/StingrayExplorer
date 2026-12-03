@@ -29,6 +29,7 @@ import EventListSelector from '@/components/analysis/EventListSelector';
 import EventSelectionField from '@/components/analysis/EventSelectionField';
 import { useEventSelection } from '@/hooks/useEventSelection';
 import AnalysisResultIdentity from '@/components/analysis/AnalysisResultIdentity';
+import { UtilityWarnings } from '@/components/utilities/UtilityResult';
 import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
 import { timingApi, BispectrumData } from '@/api/timingApi';
 import { parsePositiveNumber } from '@/utils/numbers';
@@ -49,8 +50,9 @@ const BispectrumPage: React.FC = () => {
   const [tab, setTab] = useWorkspaceState('QuickLook/Bispectrum/index.tsx:tab:7', 0);
   const [logZ, setLogZ] = useWorkspaceState('QuickLook/Bispectrum/index.tsx:logZ:8', true);
   const {
-    result, running, error, run, resultInputs, resultIdentity, resultStatus, backendAvailable,
+    result, running, error, warnings, run, resultInputs, resultIdentity, resultStatus, backendAvailable,
   } = useAnalysisRunner<BispectrumData>('Bispectrum');
+  const scientificWarnings = [...new Set([...warnings, ...(result?.warnings ?? [])])];
 
   const dtNum = parsePositiveNumber(dt);
   const maxlagNum = parsePositiveNumber(maxlag);
@@ -128,6 +130,10 @@ const BispectrumPage: React.FC = () => {
                   value={selectionDraft}
                   onChange={setSelectionDraft}
                 />
+                <Typography variant="body2" color="text.secondary">
+                  Requires one continuous good-time interval. Use GTI tools to select a
+                  continuous interval before computing a gapped observation.
+                </Typography>
                 <TextField
                   label="Time bin dt (s)"
                   size="small"
@@ -212,6 +218,9 @@ const BispectrumPage: React.FC = () => {
                 </Tabs>
                 {result && <Chip size="small" label={`maxlag ${result.maxlag}`} variant="outlined" />}
                 {result && <Chip size="small" label={result.window} variant="outlined" />}
+                {typeof result?.dt === 'number' && (
+                  <Chip size="small" label={`dt = ${result.dt} s`} variant="outlined" />
+                )}
                 {tab === 0 && (
                   <FormControlLabel
                     control={<Switch size="small" checked={logZ} onChange={(e) => setLogZ(e.target.checked)} />}
@@ -229,7 +238,13 @@ const BispectrumPage: React.FC = () => {
                 identity={resultIdentity}
                 status={resultStatus}
                 currentInputs={currentInputs}
+                result={result}
               />
+              {scientificWarnings.length > 0 ? (
+                <Box sx={{ mb: 1 }}>
+                  <UtilityWarnings warnings={scientificWarnings} />
+                </Box>
+              ) : null}
               {result ? (
                 <PlotlyChart workspaceKey='QuickLook/Bispectrum/index.tsx:chart:1'                   data={heatmapData}
                   layout={{

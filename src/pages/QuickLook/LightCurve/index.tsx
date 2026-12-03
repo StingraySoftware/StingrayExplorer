@@ -33,6 +33,7 @@ import SendToMenu from '@/components/analysis/SendToMenu';
 import { lightcurveToSpectra } from '@/utils/sendTo';
 import { useEventSelection } from '@/hooks/useEventSelection';
 import AnalysisResultIdentity from '@/components/analysis/AnalysisResultIdentity';
+import { UtilityWarnings } from '@/components/utilities/UtilityResult';
 import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
 import { lightcurveApi, LightcurveData, LightcurveSummary } from '@/api/lightcurveApi';
 import { parsePositiveNumber } from '@/utils/numbers';
@@ -52,7 +53,8 @@ const LightCurvePage: React.FC = () => {
   const addNotification = useUIStore((s) => s.addNotification);
   const queryClient = useQueryClient();
   const { generation } = useBackendContext();
-  const { result, running, error, run, resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable } = useAnalysisRunner<LightcurveData>('Light Curve');
+  const { result, running, error, warnings, run, resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable } = useAnalysisRunner<LightcurveData>('Light Curve');
+  const scientificWarnings = [...new Set([...warnings, ...(result?.warnings ?? [])])];
 
   const selectionBackend = React.useRef(`${generation}:${backendAvailable}`);
   useEffect(() => {
@@ -342,6 +344,11 @@ const LightCurvePage: React.FC = () => {
                 currentInputs={currentInputs}
                 result={result}
               />
+              {scientificWarnings.length > 0 ? (
+                <Box sx={{ mb: 1 }}>
+                  <UtilityWarnings warnings={scientificWarnings} />
+                </Box>
+              ) : null}
               {backingResultMissing ? (
                 <Alert severity="warning" sx={{ mb: 1 }}>
                   The stored light curve was deleted or replaced. This plot is a read-only snapshot.

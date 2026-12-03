@@ -12,7 +12,14 @@ export const DEFAULT_PLOT_COMPONENTS = {
   time_lags: 'SpectrumPlot',
   coherence: 'SpectrumPlot',
   table: 'NumericResultTable',
-  // Arrive with the pulsar and modelling phases.
+  psd_fit: 'PSDModelingWorkbench model and ratio plots',
+  psd_posterior: 'PSDMCMCWorkbench predictive, trace and marginal plots',
+  psd_assessment: 'PSDAssessmentWorkbench model comparison and calibration plots',
+  simulated_observation: 'Simulator observation light curve and power spectrum plots',
+  qpo_recovery: 'Simulator injection recovery calibration and fraction plots',
+  pulsar_fold: 'Pulsar folded count-rate profile',
+  pulsar_search: 'Pulsar frequency search and candidate statistics',
+  pulsar_phaseogram: 'Pulsar phase against time and integrated profile',
   pulse_profile: 'PulseProfilePlot',
   posterior: 'CornerPlot',
 } as const;

@@ -98,6 +98,48 @@ describe('DynamicalPowerSpectrumPage background jobs', () => {
     expect(await screen.findByText('The background analysis was cancelled', {}, { timeout: 3000 })).toBeInTheDocument();
   });
 
+  it('explains visual averaging, missing powers and observing gaps', async () => {
+    getJob.mockResolvedValue({ success: true, data: { id: 'job-1', status: 'completed', partial_count: 0 } });
+    getJobResult.mockResolvedValue({
+      ...final,
+      data: {
+        ...final.data,
+        display_projection: {
+          method: 'finite_mean', full_shape: [1024, 1024], display_shape: [1, 1],
+          time_gap_count: 1, time_groups_crossing_gaps: [0], omitted_nonfinite: 3,
+        },
+      },
+    });
+    await prepare();
+    await userEvent.click(screen.getByRole('button', { name: 'Compute' }));
+    expect(await screen.findByText(/Displaying 1 × 1 averaged cells/)).toBeInTheDocument();
+    expect(screen.getByText(/not a rebinned spectrum or a basis for statistical calculations/)).toBeInTheDocument();
+    expect(screen.getByText(/both sides of a gap/)).toBeInTheDocument();
+    expect(screen.getByText(/3 nonfinite source powers were omitted/)).toBeInTheDocument();
+    expect(screen.getByText('Leave blank to generate a name and retain the full matrix.')).toBeInTheDocument();
+  });
+
+  it('shows and cancels a pending job waiting for memory admission', async () => {
+    let cancelled = false;
+    cancelJob.mockImplementation(async () => {
+      cancelled = true;
+      return { success: true, data: null, message: '', error: null };
+    });
+    getJob.mockImplementation(async () => ({
+      success: true,
+      data: {
+        id: 'job-1', status: cancelled ? 'cancelled' : 'pending', progress: 0,
+        progress_message: 'Waiting for application memory', partial_count: 0,
+      },
+    }));
+    await prepare();
+    await userEvent.click(screen.getByRole('button', { name: 'Compute' }));
+    expect(await screen.findByText('Waiting for application memory')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(cancelJob).toHaveBeenCalledWith('job-1');
+    expect(await screen.findByText('The background analysis was cancelled', {}, { timeout: 3000 })).toBeInTheDocument();
+  });
+
   async function computeOnceThenRunAgain(secondStatus: 'cancelled' | 'failed') {
     let run = 0;
     let cancelled = false;

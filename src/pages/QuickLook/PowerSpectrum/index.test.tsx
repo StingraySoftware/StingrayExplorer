@@ -82,9 +82,20 @@ describe('PowerSpectrum result identity', () => {
     });
   });
 
-  it('retains original inputs and normalization after edits and a failed rerun', async () => {
+  it('retains original inputs, normalization, and science warnings after a failed rerun', async () => {
+    const recordedWarning = 'The effective time bin was adjusted to the instrument clock.';
+    const responseWarning = 'The selected exposure contains a partial terminal bin.';
+    createPowerSpectrum.mockImplementationOnce(async () => {
+      catalog = [{ name: original.name, result_id: firstId, type: 'Powerspectrum', n_freq: 2 }];
+      return {
+        success: true, data: { ...original, warnings: [recordedWarning, recordedWarning] },
+        warnings: [recordedWarning, responseWarning], message: 'computed', error: null,
+      };
+    });
     renderPage();
     await computeStored();
+    expect(screen.getAllByText(recordedWarning)).toHaveLength(1);
+    expect(screen.getAllByText(responseWarning)).toHaveLength(1);
     await userEvent.click(screen.getByLabelText('Normalization'));
     await userEvent.click(screen.getByRole('option', { name: 'frac' }));
     expect(screen.getByText('Inputs have changed since this result.')).toBeInTheDocument();
@@ -97,6 +108,8 @@ describe('PowerSpectrum result identity', () => {
     expect(await screen.findByText(/The latest request failed/)).toBeInTheDocument();
     expect(within(panel).getByText('Result ID: ' + firstId)).toBeInTheDocument();
     expect(screen.getByText('norm: leahy')).toBeInTheDocument();
+    expect(screen.getAllByText(recordedWarning)).toHaveLength(1);
+    expect(screen.getAllByText(responseWarning)).toHaveLength(1);
   });
 
   it('stores each rebinned derivative and uses the displayed source identity', async () => {
@@ -241,7 +254,12 @@ it('reopens the selected input, unsent edits and axes without relabelling the sa
   const { savedAnalyses, restoreAnalyses } = await import('@/api/projectResults');
   publishBackendEpoch(1, true);
   catalog = [];
-  createPowerSpectrum.mockResolvedValue({ success: true, data: original, message: '', error: null });
+  const recordedWarning = 'The stored spectrum excludes bins outside the good-time intervals.';
+  const responseWarning = 'The requested time resolution was rounded.';
+  createPowerSpectrum.mockResolvedValue({
+    success: true, data: { ...original, warnings: [recordedWarning] },
+    warnings: [recordedWarning, responseWarning], message: '', error: null,
+  });
   listSpectra.mockImplementation(async () => ({ success: true, data: [{ name: original.name, result_id: firstId }], message: '', error: null }));
   const view = renderPage();
   await computeStored();
@@ -264,6 +282,8 @@ it('reopens the selected input, unsent edits and axes without relabelling the sa
   expect(screen.getByLabelText('Store rebinned as')).toHaveValue('unsent_derived');
   expect(screen.getByText('norm: leahy')).toBeInTheDocument();
   expect(screen.getByText('Inputs have changed since this result.')).toBeInTheDocument();
+  expect(screen.getAllByText(recordedWarning)).toHaveLength(1);
+  expect(screen.getAllByText(responseWarning)).toHaveLength(1);
   restoreAnalyses({});
   publishBackendEpoch(null, true);
 });

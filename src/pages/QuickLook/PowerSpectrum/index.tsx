@@ -41,6 +41,7 @@ import SpectrumSignificance, {
 import { spectrumSendTo } from '@/utils/sendTo';
 import { useEventSelection } from '@/hooks/useEventSelection';
 import AnalysisResultIdentity from '@/components/analysis/AnalysisResultIdentity';
+import { UtilityWarnings } from '@/components/utilities/UtilityResult';
 import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
 import { spectrumApi, PowerSpectrumData } from '@/api/spectrumApi';
 import type { ApiResponse } from '@/api/client';
@@ -66,7 +67,8 @@ const PowerSpectrumPage: React.FC = () => {
   const [noiseLevel, setNoiseLevel] = React.useState<number | null>(null);
   const [markers, setMarkers] = React.useState<SignificanceMarkers | null>(null);
   const queryClient = useQueryClient();
-  const { result, running, error, run, resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable } = useAnalysisRunner<PowerSpectrumData>('Power Spectrum');
+  const { result, running, error, warnings, run, resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable } = useAnalysisRunner<PowerSpectrumData>('Power Spectrum');
+  const scientificWarnings = [...new Set([...warnings, ...(result?.warnings ?? [])])];
 
   const lastStoredName = result?.name ?? null;
   const existingSpectra = useQuery({
@@ -440,6 +442,11 @@ const PowerSpectrumPage: React.FC = () => {
                 currentInputs={currentInputs}
                 result={result}
               />
+              {scientificWarnings.length > 0 ? (
+                <Box sx={{ mb: 1 }}>
+                  <UtilityWarnings warnings={scientificWarnings} />
+                </Box>
+              ) : null}
               {backingResultMissing ? (
                 <Alert severity="warning" sx={{ mb: 1 }}>
                   The stored spectrum was deleted or replaced. This plot is a read-only snapshot.

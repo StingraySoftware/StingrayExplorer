@@ -2,9 +2,10 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BackendContext } from '@/context/BackendContext';
 import type { BackendState } from '@/hooks/useBackendStatus';
+import { restoreAnalyses } from '@/api/projectResults';
 
 const {
   createAveragedPowerSpectrum, listSpectra, chartProps, bandRms, subtractWhiteNoise,
@@ -60,7 +61,10 @@ async function computeStored() {
 }
 
 describe('Averaged power spectrum toolkit', () => {
+  afterEach(() => restoreAnalyses({}));
+
   beforeEach(() => {
+    restoreAnalyses({});
     catalog = [];
     chartProps.mockClear(); createAveragedPowerSpectrum.mockReset(); listSpectra.mockReset();
     bandRms.mockReset(); subtractWhiteNoise.mockReset(); modulationUpperLimit.mockReset();
@@ -69,6 +73,39 @@ describe('Averaged power spectrum toolkit', () => {
       return { success: true, data: original, message: 'computed', error: null };
     });
     listSpectra.mockImplementation(async () => ({ success: true, data: catalog, message: '', error: null }));
+  });
+
+  it('shows recorded and response warnings once beside the averaged spectrum', async () => {
+    const adjustedSegment = 'The segment size was rounded to complete time bins.';
+    const shortExposure = 'A shorter good-time interval did not contribute a segment.';
+    createAveragedPowerSpectrum.mockImplementationOnce(async () => {
+      catalog = [{ name: original.name, result_id: firstId, type: 'AveragedPowerspectrum', n_freq: 3 }];
+      return {
+        success: true, data: { ...original, warnings: [adjustedSegment, adjustedSegment] },
+        warnings: [adjustedSegment, shortExposure], message: 'computed', error: null,
+      };
+    });
+    renderPage();
+    await computeStored();
+    expect(screen.getAllByText(adjustedSegment)).toHaveLength(1);
+    expect(screen.getAllByText(shortExposure)).toHaveLength(1);
+  });
+
+  it('shows warnings restored with an averaged spectrum without recomputing', async () => {
+    const recordedWarning = 'Only complete segments within the saved GTIs were averaged.';
+    const responseWarning = 'The saved averaging count is small.';
+    restoreAnalyses({ 'Averaged Power Spectrum': {
+      result: { ...original, warnings: [recordedWarning] },
+      resultInputs: { operation: 'averaged_power_spectrum', segment_size: 16 },
+      resultIdentity: null,
+      warnings: [recordedWarning, responseWarning],
+      stale: false,
+    } });
+    renderPage();
+    expect(await screen.findByTestId('spectrum-chart')).toBeInTheDocument();
+    expect(screen.getAllByText(recordedWarning)).toHaveLength(1);
+    expect(screen.getAllByText(responseWarning)).toHaveLength(1);
+    expect(createAveragedPowerSpectrum).not.toHaveBeenCalled();
   });
 
   it('computes the band rms of the stored averaged spectrum', async () => {

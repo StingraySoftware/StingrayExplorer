@@ -14,7 +14,7 @@ from astropy.io import fits
 from stingray import Lightcurve
 from stingray.gti import create_gti_mask, cross_two_gtis
 
-from .analysis_helpers import event_gtis
+from .analysis_helpers import collect_warnings, event_gtis
 from models.event_selection import EventSelection
 
 from .base_service import BaseService
@@ -130,6 +130,7 @@ class LightcurveService(BaseService):
         Returns:
             Result dictionary with lightcurve data
         """
+        warning_messages: list[str] = []
         try:
             source = self.state.copy_event_data_with_identity(
                 event_list_name, selection
@@ -161,7 +162,8 @@ class LightcurveService(BaseService):
             # Preserve the EventList's bin origin and instrument-compatible dt.
             # to_lc creates a detached Lightcurve, but does not remove gap bins
             # or carry all timing metadata from its input.
-            lc = compatible_event_lightcurve(event_list, dt)
+            with collect_warnings(warning_messages):
+                lc = compatible_event_lightcurve(event_list, dt)
             if len(lc.time) == 0:
                 raise ValueError(
                     "The GTI selection contains no complete light-curve bins"
@@ -238,7 +240,7 @@ class LightcurveService(BaseService):
                     else None,
                     "gti_selection": deepcopy(lc.gti_selection),
                 },
-                warnings=[],
+                warnings=warning_messages,
                 result_kind="lightcurve",
             )
 
@@ -270,12 +272,15 @@ class LightcurveService(BaseService):
                 success=True,
                 data=lc_data,
                 message=f"Lightcurve '{output_name}' created (dt={lc.dt}s, {len(lc.time)} bins)",
+                warnings=deepcopy(identity["warnings"]),
             )
 
         except Exception as e:
-            return self.handle_error(
+            result = self.handle_error(
                 e, "Creating lightcurve", event_list=event_list_name, dt=dt
             )
+            result["warnings"] = warning_messages
+            return result
 
     def create_lightcurve_from_arrays(
         self,
@@ -296,6 +301,7 @@ class LightcurveService(BaseService):
         Returns:
             Result dictionary with lightcurve data
         """
+        warning_messages: list[str] = []
         try:
             times_arr = np.asarray(times, dtype=float).copy()
             counts_arr = np.asarray(counts, dtype=float).copy()
@@ -313,7 +319,8 @@ class LightcurveService(BaseService):
                     "Time and count arrays must be nonempty, finite and aligned"
                 )
 
-            lc = Lightcurve(times_arr, counts_arr, dt=dt, skip_checks=True)
+            with collect_warnings(warning_messages):
+                lc = Lightcurve(times_arr, counts_arr, dt=dt, skip_checks=True)
 
             identity = attach_spectrum_identity(
                 lc,
@@ -338,7 +345,7 @@ class LightcurveService(BaseService):
                     "dt": float(lc.dt),
                     "output_name": output_name,
                 },
-                warnings=[],
+                warnings=warning_messages,
                 result_kind="lightcurve",
                 input_kind="arrays",
             )
@@ -361,10 +368,13 @@ class LightcurveService(BaseService):
                 success=True,
                 data=lc_data,
                 message=f"Lightcurve '{output_name}' created from arrays",
+                warnings=deepcopy(identity["warnings"]),
             )
 
         except Exception as e:
-            return self.handle_error(e, "Creating lightcurve from arrays", dt=dt)
+            result = self.handle_error(e, "Creating lightcurve from arrays", dt=dt)
+            result["warnings"] = warning_messages
+            return result
 
     def rebin_lightcurve(
         self,
@@ -386,6 +396,7 @@ class LightcurveService(BaseService):
         Returns:
             Result dictionary with rebinned lightcurve data
         """
+        warning_messages: list[str] = []
         try:
             source = self.state.copy_lightcurve_data_with_identity(
                 name, expected_result_id=expected_result_id
@@ -404,11 +415,13 @@ class LightcurveService(BaseService):
             parent_identity = _result_identity(
                 lightcurve, parent_id, self.state.session_id
             )
+            warning_messages.extend(parent_identity.get("warnings", []))
             # stingray's first positional param is dt_new (absolute); we promise
             # factor semantics, so pass f= explicitly.
-            rebinned_lc, uncertainty_workaround = rebin_lightcurve_with_standard_errors(
-                lightcurve, rebin_factor
-            )
+            with collect_warnings(warning_messages):
+                rebinned_lc, uncertainty_workaround = (
+                    rebin_lightcurve_with_standard_errors(lightcurve, rebin_factor)
+                )
             # Stingray constructs a fresh object but does not carry these
             # scientific metadata fields across, and its GTIs retain fractional
             # tail exposure even when rebinning discarded the last partial bin.
@@ -455,7 +468,7 @@ class LightcurveService(BaseService):
                     "dt": float(rebinned_lc.dt),
                     "output_name": output_name,
                 },
-                warnings=deepcopy(parent_identity.get("warnings", [])),
+                warnings=warning_messages,
                 parent=(parent_identity, name),
                 result_kind="lightcurve",
                 input_kind="lightcurve",
@@ -484,12 +497,15 @@ class LightcurveService(BaseService):
                 success=True,
                 data=lc_data,
                 message=f"Lightcurve rebinned (factor={rebin_factor})",
+                warnings=deepcopy(identity["warnings"]),
             )
 
         except Exception as e:
-            return self.handle_error(
+            result = self.handle_error(
                 e, "Rebinning lightcurve", name=name, rebin_factor=rebin_factor
             )
+            result["warnings"] = warning_messages
+            return result
 
     def get_lightcurve_data(
         self, name: str, max_points: Optional[int] = DEFAULT_MAX_PLOT_POINTS
@@ -542,12 +558,15 @@ class LightcurveService(BaseService):
                 success=True,
                 data=lc_data,
                 message=f"Lightcurve '{name}' data retrieved",
+                warnings=deepcopy(identity["warnings"]),
             )
 
         except Exception as e:
             return self.handle_error(e, "Getting lightcurve data", name=name)
 
-    def inspect_lightcurve_file(self, file_path: str, file_grant: str) -> Dict[str, Any]:
+    def inspect_lightcurve_file(
+        self, file_path: str, file_grant: str
+    ) -> Dict[str, Any]:
         """Describe the light-curve tables in a natively selected FITS file."""
         try:
             with open_verified_read_grant(file_path, file_grant) as granted:

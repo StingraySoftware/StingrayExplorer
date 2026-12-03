@@ -274,7 +274,7 @@ def pair_binning_error(events1, events2, dt: float) -> Optional[str]:
     return None
 
 
-def analysis_event_copy(events):
+def analysis_event_copy(events, *, filter_gtis=False):
     """Make a spectral-analysis wrapper with explicit GTIs and sorted photons.
 
     Stingray's averaged event FFT slices with searchsorted and silently assumes
@@ -282,6 +282,8 @@ def analysis_event_copy(events):
     photon permutations cannot change a spectrum or mutate the saved dataset.
     Already sorted arrays can remain shared because these analysis paths only
     read them; GTIs and lazy caches belong to the wrapper in all cases.
+    ``filter_gtis`` also removes photons outside half-open observing intervals,
+    for estimators whose counts/reference-band paths do not apply GTIs.
     """
     intervals = event_gtis(events)
     detached = copy.copy(events)
@@ -290,7 +292,71 @@ def analysis_event_copy(events):
     if np.any(times[1:] < times[:-1]):
         order = np.argsort(times, kind="stable")
         detached = detached.apply_mask(order, inplace=False)
+    if filter_gtis:
+        times = np.asarray(detached.time)
+        boundaries = np.searchsorted(times, intervals, side="left")
+        inside = np.zeros(times.size, dtype=bool)
+        for first, last in boundaries:
+            inside[first:last] = True
+        if not inside.all():
+            detached = detached.apply_mask(inside, inplace=False)
+        # Photon filtering must retain the full observed exposure, including
+        # bins with no photons, rather than infer new GTIs from event extrema.
+        detached.gti = intervals
     return detached
+
+
+def continuous_event_lightcurve(events, dt, *, analysis="This analysis"):
+    """Bin only complete observed samples for an unweighted time estimator.
+
+    Gaps cannot be filled with zeros or removed by concatenating intervals:
+    both operations invent time samples for a cumulant/correlation estimator.
+    Exact GTI adjacency is already merged by ``event_gtis``; every positive
+    gap is refused. Histogram on a relative grid to retain the requested bin
+    width at large mission epochs and explicitly exclude the final right edge.
+    The parent photons, aligned attributes, and GTI cache remain untouched.
+    """
+    from stingray import Lightcurve
+
+    from .scientific_compatibility import compatible_event_dt
+
+    if not np.isfinite(dt) or dt <= 0:
+        raise ValueError("dt must be a finite positive number of seconds")
+    working = analysis_event_copy(events)
+    intervals = event_gtis(working)
+    if len(intervals) != 1:
+        raise ValueError(
+            f"{analysis} requires one continuous good-time interval (GTI); "
+            "multiple disjoint intervals would treat gaps as exposure. "
+            "Select one continuous interval with the GTI utility."
+        )
+    start, stop = intervals[0]
+    actual_dt = compatible_event_dt(working, dt)
+    ratio = (stop - start) / np.longdouble(actual_dt)
+    nearest = np.rint(ratio)
+    tolerance = 8 * np.finfo(float).eps * max(np.longdouble(1), abs(ratio))
+    n_bins = int(nearest if abs(ratio - nearest) <= tolerance else np.floor(ratio))
+    if n_bins < 3:
+        raise ValueError(
+            f"{analysis} requires at least three complete observed time bins; "
+            "use a smaller dt or select a longer continuous GTI."
+        )
+    edges = np.arange(n_bins + 1, dtype=np.longdouble) * np.longdouble(actual_dt)
+    times = np.asarray(working.time, dtype=np.longdouble)
+    relative = times - start
+    inside = (relative >= 0) & (relative < edges[-1]) & (times < stop)
+    if not np.any(inside):
+        raise ValueError(f"{analysis} has no photons within the complete observed bins")
+    counts, _ = np.histogram(relative[inside], bins=edges)
+    centres = start + edges[:-1] + np.longdouble(actual_dt) / 2
+    return Lightcurve(
+        time=centres,
+        counts=counts,
+        dt=float(actual_dt),
+        gti=[[start, min(stop, start + edges[-1])]],
+        mjdref=getattr(working, "mjdref", 0),
+        skip_checks=True,
+    )
 
 
 def overlap_error(

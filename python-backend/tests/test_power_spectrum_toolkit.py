@@ -1,6 +1,7 @@
 """Power-spectrum toolkit: normalisation, white noise and band rms."""
 
 import json
+from copy import deepcopy
 
 import numpy as np
 import pytest
@@ -8,6 +9,7 @@ from stingray import EventList, Lightcurve
 from stingray.fourier import integrate_power_in_frequency_range, poisson_level
 
 from services.spectrum_service import SpectrumService
+from services.spectrum_products import attach_spectrum_identity
 
 from tests.test_spectrum_identity_routes import client_for, scientific_app
 
@@ -92,6 +94,72 @@ def test_renormalize_needs_a_unique_output_name(service, leahy_ps):
     assert "already exists" in result["message"]
 
 
+@pytest.mark.parametrize("operation", ["rebin", "renormalize", "subtract_noise"])
+def test_derived_spectra_preserve_real_binning_warnings(state_manager, operation):
+    events = _qpo_events()
+    events.dt = 0.3
+    state_manager.add_event_data("clock", events)
+    service = SpectrumService(state_manager)
+    source = service.create_power_spectrum("clock", dt=0.5, output_name="source")
+    assert source["success"], source
+    original_warnings = source["data"]["warnings"].copy()
+    assert any("time resolution" in message for message in original_warnings)
+    parent_identity = deepcopy(_stored(state_manager, "source").result_identity)
+    if operation == "rebin":
+        derived = service.rebin_spectrum("source", 2, output_name="derived")
+    elif operation == "renormalize":
+        derived = service.renormalize_spectrum("source", "frac", output_name="derived")
+    else:
+        derived = service.subtract_white_noise("source", output_name="derived")
+    assert derived["success"], derived
+    assert set(original_warnings) <= set(derived["warnings"])
+    assert set(original_warnings) <= set(derived["data"]["warnings"])
+    stored = _stored(state_manager, "derived")
+    assert set(original_warnings) <= set(stored.result_identity["warnings"])
+    assert _stored(state_manager, "source").result_identity == parent_identity
+    derived["data"]["warnings"].append("changed response")
+    derived["warnings"].append("changed envelope")
+    assert "changed response" not in stored.result_identity["warnings"]
+    assert "changed envelope" not in stored.result_identity["warnings"]
+
+
+@pytest.mark.parametrize("averaged", [False, True])
+def test_lightcurve_binning_warnings_survive_creation_of_a_spectrum(
+    state_manager, averaged
+):
+    from services.lightcurve_service import LightcurveService
+
+    events = _qpo_events()
+    events.dt = 0.3
+    state_manager.add_event_data("clock", events)
+    lightcurve = LightcurveService(state_manager).create_lightcurve_from_event_list(
+        "clock", dt=0.5, output_name="clock_lc"
+    )
+    assert lightcurve["success"], lightcurve
+    original_warnings = lightcurve["data"]["warnings"].copy()
+    assert any("time resolution" in message for message in original_warnings)
+    source = state_manager.get_lightcurve_data("clock_lc")
+    original_identity = deepcopy(source.result_identity)
+    service = SpectrumService(state_manager)
+    if averaged:
+        response = service.create_averaged_power_spectrum(
+            lightcurve_name="clock_lc", segment_size=6, output_name="ps"
+        )
+    else:
+        response = service.create_power_spectrum(
+            lightcurve_name="clock_lc", output_name="ps"
+        )
+    assert response["success"], response
+    assert set(original_warnings) <= set(response["warnings"])
+    assert set(original_warnings) <= set(response["data"]["warnings"])
+    assert response["data"]["inputs"][0]["lineage"]["warnings"] == original_warnings
+    assert set(original_warnings) <= set(
+        _stored(state_manager, "ps").result_identity["warnings"]
+    )
+    response["data"]["inputs"][0]["lineage"]["warnings"].append("changed response")
+    assert source.result_identity == original_identity
+
+
 def test_toolkit_refuses_a_replaced_spectrum_handle(service, leahy_ps):
     result = service.renormalize_spectrum(
         "ps", "frac", output_name="ps_frac", expected_result_id="not-the-current-id"
@@ -135,7 +203,11 @@ def test_white_noise_level_needs_poisson_errors(service, state_manager):
     time = np.arange(0, 64, 0.0625) + 0.03125
     counts = np.random.default_rng(3).poisson(20.0, time.size).astype(float)
     lightcurve = Lightcurve(
-        time, counts, err=np.full(time.size, 4.0), dt=0.0625, err_dist="gauss",
+        time,
+        counts,
+        err=np.full(time.size, 4.0),
+        dt=0.0625,
+        err_dist="gauss",
         skip_checks=True,
     )
     state_manager.add_lightcurve_data("lc", lightcurve)
@@ -165,20 +237,28 @@ def test_subtract_white_noise_derives_a_new_spectrum(service, loaded_state, leah
     np.testing.assert_allclose(_stored(loaded_state, "ps").power, leahy_ps["power"])
 
 
-def test_subtracted_spectrum_renormalises_without_its_noise(service, loaded_state, leahy_ps):
+def test_subtracted_spectrum_renormalises_without_its_noise(
+    service, loaded_state, leahy_ps
+):
     """The unnormalised powers lose the noise too, so to_norm keeps it removed."""
     assert service.subtract_white_noise("ps", output_name="ps_sub")["success"]
-    renormalised = service.renormalize_spectrum("ps_sub", "frac", output_name="ps_sub_frac")
+    renormalised = service.renormalize_spectrum(
+        "ps_sub", "frac", output_name="ps_sub_frac"
+    )
     assert renormalised["success"], renormalised
     frac = _stored(loaded_state, "ps").to_norm("frac").power
     expected = frac - poisson_level("frac", meanrate=MEAN_RATE)
-    np.testing.assert_allclose(renormalised["data"]["power"], expected, rtol=1e-9, atol=1e-12)
+    np.testing.assert_allclose(
+        renormalised["data"]["power"], expected, rtol=1e-9, atol=1e-12
+    )
     assert renormalised["data"]["white_noise_subtracted"] is True
 
 
 def test_white_noise_subtraction_is_not_repeated(service, leahy_ps):
     assert service.subtract_white_noise("ps", output_name="ps_sub")["success"]
-    rebinned = service.rebin_spectrum("ps_sub", rebin_factor=4.0, output_name="ps_sub_r")
+    rebinned = service.rebin_spectrum(
+        "ps_sub", rebin_factor=4.0, output_name="ps_sub_r"
+    )
     assert rebinned["success"], rebinned
     for name in ("ps_sub", "ps_sub_r"):
         again = service.subtract_white_noise(name, output_name=f"{name}_again")
@@ -189,7 +269,9 @@ def test_white_noise_subtraction_is_not_repeated(service, leahy_ps):
 def test_subtract_a_custom_level(service, leahy_ps):
     result = service.subtract_white_noise("ps", output_name="ps_custom", level=1.9)
     assert result["success"], result
-    np.testing.assert_allclose(result["data"]["power"], np.asarray(leahy_ps["power"]) - 1.9)
+    np.testing.assert_allclose(
+        result["data"]["power"], np.asarray(leahy_ps["power"]) - 1.9
+    )
     assert result["data"]["parameters"]["level_source"] == "custom"
 
 
@@ -213,7 +295,9 @@ def qpo_service(state_manager):
     return service
 
 
-def test_band_rms_matches_compute_rms_and_the_injected_signal(qpo_service, state_manager):
+def test_band_rms_matches_compute_rms_and_the_injected_signal(
+    qpo_service, state_manager
+):
     result = qpo_service.band_rms("qpo_aps", 4.0, 6.0)
     assert result["success"], result
     json.dumps(result, allow_nan=False)
@@ -226,17 +310,26 @@ def test_band_rms_matches_compute_rms_and_the_injected_signal(qpo_service, state
     assert data["noise"] == "poisson"
     level = poisson_level("frac", meanrate=spectrum.nphots / (spectrum.n * spectrum.dt))
     integrated, integrated_err = integrate_power_in_frequency_range(
-        spectrum.freq, spectrum.power, [4.0, 6.0], power_err=spectrum.power_err,
-        df=spectrum.df, m=spectrum.m, poisson_power=level,
+        spectrum.freq,
+        spectrum.power,
+        [4.0, 6.0],
+        power_err=spectrum.power_err,
+        df=spectrum.df,
+        m=spectrum.m,
+        poisson_power=level,
     )
     assert data["integrated_power"] == pytest.approx(integrated, rel=1e-12)
     assert data["integrated_power_err"] == pytest.approx(integrated_err, rel=1e-12)
     assert data["white_noise_level"] == pytest.approx(level, rel=1e-12)
-    assert data["n_bins"] == int(np.count_nonzero((spectrum.freq >= 4) & (spectrum.freq <= 6)))
+    assert data["n_bins"] == int(
+        np.count_nonzero((spectrum.freq >= 4) & (spectrum.freq <= 6))
+    )
 
 
 def test_band_rms_is_independent_of_normalisation(qpo_service):
-    assert qpo_service.renormalize_spectrum("qpo_aps", "leahy", output_name="qpo_leahy")["success"]
+    assert qpo_service.renormalize_spectrum(
+        "qpo_aps", "leahy", output_name="qpo_leahy"
+    )["success"]
     frac = qpo_service.band_rms("qpo_aps", 4.0, 6.0)["data"]
     leahy = qpo_service.band_rms("qpo_leahy", 4.0, 6.0)["data"]
     assert leahy["rms"] == pytest.approx(frac["rms"], rel=1e-9)
@@ -256,7 +349,9 @@ def test_band_rms_on_a_subtracted_spectrum(qpo_service, state_manager):
 
 def test_band_rms_with_a_custom_noise_level(qpo_service, state_manager):
     spectrum = _stored(state_manager, "qpo_aps")
-    result = qpo_service.band_rms("qpo_aps", 4.0, 6.0, noise="custom", noise_level=0.004)
+    result = qpo_service.band_rms(
+        "qpo_aps", 4.0, 6.0, noise="custom", noise_level=0.004
+    )
     assert result["success"], result
     rms, rms_err = spectrum.compute_rms(4.0, 6.0, poisson_noise_level=0.004)
     assert result["data"]["rms"] == pytest.approx(rms, rel=1e-12)
@@ -271,6 +366,205 @@ def test_band_rms_on_a_log_rebinned_spectrum(qpo_service, state_manager):
     assert result["success"], result
     rms, _ = _stored(state_manager, "qpo_log").compute_rms(4.0, 6.0)
     assert result["data"]["rms"] == pytest.approx(rms, rel=1e-12)
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [(4.0, False)],
+        [(2.0, False), (2.0, False)],
+        [(0.05, True)],
+        [(4.0, False), (0.05, True)],
+    ],
+)
+def test_rebinned_band_integrals_use_observed_bin_areas(
+    qpo_service, state_manager, steps
+):
+    """Integrate the known sinusoid with geometric overlap, not Stingray's integrator."""
+    name = "qpo_aps"
+    parent = _stored(state_manager, name)
+    parent_power = parent.power.copy()
+    parent_identity = json.dumps(parent.result_identity, sort_keys=True)
+    for index, (factor, logarithmic) in enumerate(steps):
+        output = f"rebin_{index}"
+        response = qpo_service.rebin_spectrum(
+            name, factor, log=logarithmic, output_name=output
+        )
+        assert response["success"], response
+        name = output
+    spectrum = _stored(state_manager, name)
+    result = qpo_service.band_rms(name, 4.0, 6.0)
+    assert result["success"], result
+    data = result["data"]
+    # Each binned density contributes only the part of its rectangle within
+    # the chosen band. This oracle also checks partial boundary bins.
+    widths = spectrum.df * np.asarray(spectrum.k)
+    overlaps = np.maximum(
+        0.0,
+        np.minimum(spectrum.freq + widths / 2, 6.0)
+        - np.maximum(spectrum.freq - widths / 2, 4.0),
+    )
+    noise = 2.0 * spectrum.n * spectrum.dt / spectrum.nphots
+    expected_area = np.sum((spectrum.power - noise) * overlaps)
+    expected_error = np.sqrt(np.sum((spectrum.power_err * overlaps) ** 2))
+    assert data["integrated_power"] == pytest.approx(expected_area, rel=1e-12)
+    assert data["integrated_power_err"] == pytest.approx(expected_error, rel=1e-12)
+    # The injected amplitude is 0.3, so fractional variance is a^2/2.
+    assert data["integrated_power"] == pytest.approx(0.3**2 / 2, abs=0.008)
+    np.testing.assert_array_equal(parent.power, parent_power)
+    assert json.dumps(parent.result_identity, sort_keys=True) == parent_identity
+
+
+def test_band_integral_clips_both_edges_inside_one_log_bin(qpo_service, state_manager):
+    assert qpo_service.rebin_spectrum("qpo_aps", 0.1, log=True, output_name="qpo_log")[
+        "success"
+    ]
+    spectrum = _stored(state_manager, "qpo_log")
+    index = int(np.argmin(np.abs(spectrum.freq - 5.0)))
+    width = float(spectrum.df * spectrum.k[index])
+    low = float(spectrum.freq[index] - 0.2 * width)
+    high = float(spectrum.freq[index] + 0.3 * width)
+    result = qpo_service.band_rms("qpo_log", low, high)
+    assert result["success"], result
+    data = result["data"]
+    noise = 2.0 * spectrum.n * spectrum.dt / spectrum.nphots
+    assert data["n_bins"] == 1
+    assert data["integrated_power"] == pytest.approx(
+        (spectrum.power[index] - noise) * (high - low), rel=1e-12
+    )
+    assert data["integrated_power_err"] == pytest.approx(
+        spectrum.power_err[index] * (high - low), rel=1e-12
+    )
+    assert data["rms_bin_policy"] == "whole_bins_with_centers_in_band"
+    assert data["integration_bin_policy"] == "clip_bins_to_band_edges"
+    # RMS retains Stingray's whole, center-selected bin convention. The
+    # clipped integral above includes half of this bin, so these deliberately
+    # answer different boundary questions without relabeling either estimate.
+    expected_rms, _ = spectrum.compute_rms(low, high)
+    assert data["rms"] == pytest.approx(expected_rms, rel=1e-12)
+    assert data["rms"] ** 2 == pytest.approx(
+        (spectrum.power[index] - noise) * width, rel=1e-12
+    )
+
+
+def test_log_integral_recovers_optional_errors_before_masking_the_band(
+    qpo_service, state_manager
+):
+    assert qpo_service.rebin_spectrum("qpo_aps", 0.05, log=True, output_name="qpo_log")[
+        "success"
+    ]
+    spectrum = _stored(state_manager, "qpo_log")
+    spectrum.power_err = None
+    identity = deepcopy(spectrum.result_identity)
+    result = qpo_service.band_rms("qpo_log", 4, 6)
+    assert result["success"], result
+    widths = spectrum.df * np.asarray(spectrum.k)
+    overlaps = np.maximum(
+        0,
+        np.minimum(spectrum.freq + widths / 2, 6)
+        - np.maximum(spectrum.freq - widths / 2, 4),
+    )
+    # Chi-squared periodogram variance gives sigma(P_i)=|P_i|/sqrt(m_i),
+    # independently of the upstream integrator and its band-mask handling.
+    errors = np.abs(spectrum.power) / np.sqrt(spectrum.m)
+    expected_error = np.sqrt(np.sum((errors * overlaps) ** 2))
+    assert result["data"]["integrated_power_err"] == pytest.approx(
+        expected_error, rel=1e-12
+    )
+    assert spectrum.power_err is None
+    assert spectrum.result_identity == identity
+
+
+def test_log_band_coverage_uses_the_outer_bin_edges(qpo_service, state_manager):
+    assert qpo_service.rebin_spectrum("qpo_aps", 0.1, log=True, output_name="qpo_log")[
+        "success"
+    ]
+    spectrum = _stored(state_manager, "qpo_log")
+    width = float(spectrum.df * spectrum.k[-1])
+    low = float(spectrum.freq[-1] - 0.2 * width)
+    high = float(spectrum.freq[-1] + 0.4 * width)
+    result = qpo_service.band_rms("qpo_log", low, high, noise="none")
+    assert result["success"], result
+    assert result["data"]["integrated_power"] == pytest.approx(
+        spectrum.power[-1] * (high - low), rel=1e-12
+    )
+
+
+@pytest.mark.parametrize("factor, logarithmic", [(4.0, False), (0.1, True)])
+def test_further_rebinning_a_log_spectrum_is_refused_without_mutation(
+    qpo_service, state_manager, factor, logarithmic
+):
+    assert qpo_service.rebin_spectrum("qpo_aps", 0.1, log=True, output_name="qpo_log")[
+        "success"
+    ]
+    # Renormalisation preserves the frequency-bin history and must not bypass
+    # the protection against unsafe upstream recombination of variable bins.
+    assert qpo_service.renormalize_spectrum(
+        "qpo_log", "leahy", output_name="qpo_log_leahy"
+    )["success"]
+    original = _stored(state_manager, "qpo_log_leahy")
+    attributes = {
+        name: deepcopy(getattr(original, name))
+        for name in ("freq", "power", "m", "k", "df", "result_identity")
+    }
+    refused = qpo_service.rebin_spectrum(
+        "qpo_log_leahy", factor, log=logarithmic, output_name="unsupported"
+    )
+    assert not refused["success"], refused
+    assert "original" in refused["message"]
+    assert "logarithmically" in refused["message"]
+    assert not state_manager.has_spectrum_data("unsupported")
+    for name, values in attributes.items():
+        if name == "result_identity":
+            assert original.result_identity == values
+        else:
+            np.testing.assert_array_equal(getattr(original, name), values)
+
+
+def test_legacy_post_log_rebin_is_preserved_but_not_used_for_diagnostics(
+    qpo_service, state_manager, tmp_path, monkeypatch
+):
+    from services.project_service import ProjectService
+    from services.state_manager import StateManager
+    from tests.test_io_utility_service import TEST_SECRET, make_grant
+
+    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+    assert qpo_service.rebin_spectrum("qpo_aps", 0.1, log=True, output_name="qpo_log")[
+        "success"
+    ]
+    source = _stored(state_manager, "qpo_log")
+    # Reproduce a historical upstream operation: a second logarithmic rebin
+    # can silently overwrite k while retaining an aligned frequency array.
+    legacy = source.rebin_log(0.1)
+    attach_spectrum_identity(
+        legacy,
+        operation="rebin_spectrum",
+        backend_session_id=state_manager.session_id,
+        inputs=source.result_identity["inputs"],
+        parameters={"rebin_factor": 0.1, "log": True},
+        warnings=[],
+        parent=(source.result_identity, "qpo_log"),
+    )
+    state_manager.add_spectrum_data("legacy", legacy)
+    identity = deepcopy(legacy.result_identity)
+    power = legacy.power.copy()
+    path = tmp_path / "legacy-log-rebin.srproj"
+    saved = ProjectService(state_manager).save(str(path), make_grant(path, "write"), {})
+    assert saved["success"], saved
+    restored = StateManager()
+    opened = ProjectService(restored).reopen(str(path), make_grant(path, "read"))
+    assert opened["success"], opened
+    restored_product = restored.get_spectrum_data("legacy")
+    restored_service = SpectrumService(restored)
+    for response in (
+        restored_service.band_rms("legacy", 4, 6),
+        restored_service.modulation_upper_limit("legacy", min_freq=4, max_freq=6),
+    ):
+        assert not response["success"], response
+        assert "frequency-bin widths are not reliable" in response["message"]
+        assert "original" in response["message"]
+    np.testing.assert_array_equal(restored_product.power, power)
+    assert restored_product.result_identity == identity
 
 
 @pytest.mark.parametrize(
@@ -308,7 +602,9 @@ def test_band_rms_custom_noise_needs_a_level(qpo_service):
 
 
 def test_toolkit_refuses_cross_and_dynamical_spectra(service):
-    assert service.create_cross_spectrum("ev1", "ev2", dt=0.0625, output_name="cs")["success"]
+    assert service.create_cross_spectrum("ev1", "ev2", dt=0.0625, output_name="cs")[
+        "success"
+    ]
     assert service.create_dynamical_power_spectrum(
         "ev1", dt=0.0625, segment_size=8.0, output_name="dps"
     )["success"]
@@ -333,8 +629,13 @@ async def test_toolkit_routes_round_trip():
     async with client_for(app) as client:
         created = await client.post(
             "/api/spectrum/averaged-power-spectrum",
-            json={"event_list_name": "ev1", "dt": 1 / 64, "segment_size": 16.0,
-                  "norm": "frac", "output_name": "aps"},
+            json={
+                "event_list_name": "ev1",
+                "dt": 1 / 64,
+                "segment_size": 16.0,
+                "norm": "frac",
+                "output_name": "aps",
+            },
         )
         result_id = created.json()["data"]["result_id"]
         level = await client.post(
@@ -344,33 +645,108 @@ async def test_toolkit_routes_round_trip():
         assert level.json()["success"], level.json()
         renormalised = await client.post(
             "/api/spectrum/renormalize",
-            json={"name": "aps", "norm": "leahy", "output_name": "aps_leahy",
-                  "expected_result_id": result_id},
+            json={
+                "name": "aps",
+                "norm": "leahy",
+                "output_name": "aps_leahy",
+                "expected_result_id": result_id,
+            },
         )
         assert renormalised.json()["data"]["norm"] == "leahy"
         subtracted = await client.post(
             "/api/spectrum/subtract-white-noise",
-            json={"name": "aps", "output_name": "aps_sub", "expected_result_id": result_id},
+            json={
+                "name": "aps",
+                "output_name": "aps_sub",
+                "expected_result_id": result_id,
+            },
         )
         assert subtracted.json()["data"]["white_noise_subtracted"] is True
         rms = await client.post(
             "/api/spectrum/band-rms",
-            json={"name": "aps", "min_freq": 4.0, "max_freq": 6.0,
-                  "expected_result_id": result_id},
+            json={
+                "name": "aps",
+                "min_freq": 4.0,
+                "max_freq": 6.0,
+                "expected_result_id": result_id,
+            },
         )
         assert rms.json()["data"]["rms"] == pytest.approx(0.3 / np.sqrt(2), abs=0.03)
+
+
+@pytest.mark.asyncio
+async def test_log_rebin_routes_use_bin_areas_and_refuse_a_modulation_limit():
+    """Exercise request parsing, stored identity, and real scientific services."""
+    app = scientific_app()
+    app.state.state_manager.add_event_data("events", _qpo_events())
+    async with client_for(app) as client:
+        created = await client.post(
+            "/api/spectrum/averaged-power-spectrum",
+            json={
+                "event_list_name": "events",
+                "dt": 1 / 64,
+                "segment_size": 16,
+                "norm": "frac",
+                "output_name": "aps",
+            },
+        )
+        assert created.json()["success"], created.json()
+        rebinned = await client.post(
+            "/api/spectrum/rebin",
+            json={
+                "name": "aps",
+                "rebin_factor": 0.1,
+                "log": True,
+                "output_name": "log",
+                "expected_result_id": created.json()["data"]["result_id"],
+            },
+        )
+        assert rebinned.json()["success"], rebinned.json()
+        result_id = rebinned.json()["data"]["result_id"]
+        integrated = await client.post(
+            "/api/spectrum/band-rms",
+            json={
+                "name": "log",
+                "min_freq": 4,
+                "max_freq": 6,
+                "expected_result_id": result_id,
+            },
+        )
+        assert integrated.json()["success"], integrated.json()
+        assert integrated.json()["data"]["integrated_power"] == pytest.approx(
+            0.3**2 / 2, abs=0.008
+        )
+        refused = await client.post(
+            "/api/spectrum/modulation-upper-limit",
+            json={
+                "name": "log",
+                "min_freq": 4,
+                "max_freq": 6,
+                "expected_result_id": result_id,
+            },
+        )
+        assert refused.status_code == 200
+        assert not refused.json()["success"]
+        assert "frequency-rebinned" in refused.json()["message"]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "path, body",
     [
-        ("/api/spectrum/renormalize", {"name": "aps", "norm": "rms", "output_name": "x"}),
+        (
+            "/api/spectrum/renormalize",
+            {"name": "aps", "norm": "rms", "output_name": "x"},
+        ),
         ("/api/spectrum/band-rms", {"name": "aps", "min_freq": -1.0, "max_freq": 2.0}),
-        ("/api/spectrum/band-rms", {"name": "aps", "min_freq": 1.0, "max_freq": 2.0,
-                                    "noise": "fitted"}),
-        ("/api/spectrum/subtract-white-noise", {"name": "aps", "output_name": "x",
-                                                "level": -2.0}),
+        (
+            "/api/spectrum/band-rms",
+            {"name": "aps", "min_freq": 1.0, "max_freq": 2.0, "noise": "fitted"},
+        ),
+        (
+            "/api/spectrum/subtract-white-noise",
+            {"name": "aps", "output_name": "x", "level": -2.0},
+        ),
     ],
 )
 async def test_toolkit_routes_validate_requests(path, body):

@@ -77,7 +77,7 @@ def mask_legacy_low_count_rms(spectrum, events, segment_size, warning_list):
             )
 
 
-def compatible_event_lightcurve(events, dt):
+def compatible_event_dt(events, dt):
     """Apply the same instrument-clock rounding on every supported release."""
     resolution = getattr(events, "dt", 0) or 0
     actual = dt
@@ -88,7 +88,12 @@ def compatible_event_lightcurve(events, dt):
                 f"The input event list has a time resolution of {resolution}. Using a multiple as dt ({actual}).",
                 UserWarning,
             )
-    return events.to_lc(dt=actual)
+    return actual
+
+
+def compatible_event_lightcurve(events, dt):
+    """Bin events with the instrument-compatible width used on every release."""
+    return events.to_lc(dt=compatible_event_dt(events, dt))
 
 
 def rebin_lightcurve_with_standard_errors(lightcurve, factor):
@@ -256,7 +261,9 @@ def central_power_confidence_limits(preal, n=1, c=0.95, averaged=False):
     from stingray import stats
 
     if _release() >= Version("2.3.0"):
-        limits = stats.power_confidence_limits(preal, n=n, c=c, summed_flag=not averaged)
+        limits = stats.power_confidence_limits(
+            preal, n=n, c=c, summed_flag=not averaged
+        )
     elif averaged:
         limits = stats.power_confidence_limits(preal * n, n=n, c=(1 + c) / 2) / n
     else:
@@ -298,7 +305,9 @@ def verified_power_upper_limit(pmeas, n=1, c=0.95, averaged=False):
         else:
             limit = stats.power_upper_limit(summed, n, c)
         limit = float(limit)
-        quantile = float(scipy_stats.ncx2(2 * n, limit).ppf(1 - c)) if limit > 0 else np.nan
+        quantile = (
+            float(scipy_stats.ncx2(2 * n, limit).ppf(1 - c)) if limit > 0 else np.nan
+        )
     if not np.isfinite(quantile) or abs(quantile - summed) > 1e-3 * max(summed, 1.0):
         return None, (
             f"Stingray {release}'s upper-limit solver did not converge for this "
@@ -325,7 +334,9 @@ def amplitude_from_signal_power(signal_power, counts, fft_corr=False, nyq_ratio=
     return amplitude
 
 
-def modulation_upper_limits(pmeas, counts, n, c, averaged, fft_corr, nyq_ratio, signal_power):
+def modulation_upper_limits(
+    pmeas, counts, n, c, averaged, fft_corr, nyq_ratio, signal_power
+):
     """Amplitude and pulsed-fraction upper limits for a verified signal-power limit.
 
     On 2.3.0+ these are amplitude_upper_limit and pf_upper_limit themselves;
@@ -355,13 +366,14 @@ def compatible_modulation_upper_limit(leahy_spectrum, fmin, fmax, c=0.95):
     """Powerspectrum.modulation_upper_limit with the 2.3 conventions on every release.
 
     Releases before 2.2.10 multiplied an averaged power by m but divided by
-    the per-segment photon count, inflating the limit by sqrt(m); a
-    log-rebinned spectrum has an array of m, which no release accepts. The
-    peak bin's own m is used here. On 2.3.0+ with a single m the method is
-    called directly.
+    the per-segment photon count, inflating the limit by sqrt(m). Frequency
+    rebinning dilutes narrow signals and is deliberately unsupported; m may
+    describe temporal averaging only. On 2.3.0+ the method is called directly.
     """
     from packaging.version import Version
+    from .spectrum_binning import require_unrebinned_frequencies
 
+    require_unrebinned_frequencies(leahy_spectrum)
     freq = np.asarray(leahy_spectrum.freq, dtype=float)
     power = np.asarray(leahy_spectrum.power, dtype=float)
     mask = freq > 0
@@ -375,7 +387,9 @@ def compatible_modulation_upper_limit(leahy_spectrum, fmin, fmax, c=0.95):
     m = np.asarray(leahy_spectrum.m)
     m_peak = int(m if m.size == 1 else m[index])
     nyq_ratio = float(freq[index] / freq.max())
-    signal, warning = verified_power_upper_limit(power[index], n=m_peak, c=c, averaged=True)
+    signal, warning = verified_power_upper_limit(
+        power[index], n=m_peak, c=c, averaged=True
+    )
     amplitude = None
     if signal is not None:
         if _release() >= Version("2.3.0") and m.size == 1:

@@ -250,12 +250,12 @@ def test_missing_native_gtis_are_inferred_without_mutating_parent(state_manager)
 def test_result_reports_instrument_compatible_dt(state_manager):
     events = _counted_events(state_manager)
     events.dt = 1.0
-    with pytest.warns(UserWarning, match="time resolution"):
-        result = LightcurveService(state_manager).create_lightcurve_from_event_list(
-            "counted", dt=1.8, output_name="compatible", gti=[[2, 8]]
-        )
+    result = LightcurveService(state_manager).create_lightcurve_from_event_list(
+        "counted", dt=1.8, output_name="compatible", gti=[[2, 8]]
+    )
 
     assert result["success"], result
+    assert any("time resolution" in warning for warning in result["warnings"])
     assert result["data"]["dt"] == 2.0
     assert result["data"]["parameters"]["dt"] == 2.0
     assert result["data"]["parameters"]["requested_dt"] == 1.8

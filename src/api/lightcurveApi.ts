@@ -16,6 +16,7 @@ export interface LightcurveData {
   backend_session_id?: string;
   inputs?: unknown[];
   parameters?: Record<string, unknown>;
+  warnings?: string[];
   plot_stride?: number;
   time_range?: [number, number];
   count_rate_mean?: number;

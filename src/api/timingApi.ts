@@ -15,6 +15,10 @@ export interface BispectrumData {
   maxlag: number;
   scale: string;
   window: string;
+  dt?: number;
+  requested_dt?: number;
+  warnings?: string[];
+  provenance?: Record<string, unknown>;
 }
 
 export interface PowerColorsData {
