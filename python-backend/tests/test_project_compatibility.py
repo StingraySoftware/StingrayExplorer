@@ -1,4 +1,3 @@
-
 """Compatibility policy, lossless migration, and persisted origin regressions."""
 
 import stingray
@@ -185,3 +184,54 @@ def test_legacy_json_cross_version_preserves_input_identity(tmp_path, monkeypatc
     assert (
         target.get_event_data("input").mjdref == source.get_event_data("input").mjdref
     )
+
+
+def _declared_stingray_ranges():
+    """Every Stingray range a checkout or pip installation can resolve against."""
+    import re
+    import tomllib
+    from pathlib import Path
+
+    from packaging.specifiers import SpecifierSet
+
+    root = Path(__file__).resolve().parents[2]
+    pixi = tomllib.loads((root / "pixi.toml").read_text(encoding="utf-8"))
+    requirements = (root / "python-backend/requirements.txt").read_text(
+        encoding="utf-8"
+    )
+    pip = re.search(r"^stingray([^#\n]*)", requirements, re.M)
+    assert pip, "python-backend/requirements.txt must declare stingray"
+    return {
+        "pixi.toml": SpecifierSet(pixi["dependencies"]["stingray"]),
+        "python-backend/requirements.txt": SpecifierSet(pip[1].strip()),
+    }
+
+
+def _untested_neighbours():
+    """Releases next to the supported set, which the policy rejects."""
+    from packaging.version import Version
+
+    from services.project_compatibility import SUPPORTED
+
+    candidates = {Version("2.0.0"), Version("2.1.0"), Version("3.0.0")}
+    for version in SUPPORTED:
+        major, minor, patch = (*version.release, 0, 0)[:3]
+        candidates |= {
+            Version(f"{major}.{minor}.{patch + 1}"),
+            Version(f"{major}.{minor + 1}.0"),
+        }
+    return {version for version in candidates if version not in SUPPORTED}
+
+
+@pytest.mark.parametrize("source", ["pixi.toml", "python-backend/requirements.txt"])
+def test_dependency_ranges_cannot_install_a_release_projects_refuse(source):
+    """An upgrade must never reach a Stingray that cannot save the project."""
+    from services.project_compatibility import SUPPORTED
+
+    allowed = _declared_stingray_ranges()[source]
+    admitted = sorted(str(v) for v in _untested_neighbours() if v in allowed)
+    assert not admitted, (
+        f"{source} allows untested Stingray {admitted}; widen SUPPORTED, the CI "
+        "matrix and the documentation together, or narrow the range"
+    )
+    assert max(SUPPORTED) in allowed

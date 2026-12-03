@@ -7,7 +7,14 @@ Supported releases
 The application is developed against Stingray 2.3.2 and supports 13 releases:
 2.2 (also written 2.2.0), 2.2.1 to 2.2.7, 2.2.9, 2.2.10, and 2.3.0 to 2.3.2.
 Any other version, including pre-releases and development builds, is refused
-when a project is opened.
+when a project is saved or opened.
+
+``pixi.toml`` and ``python-backend/requirements.txt`` allow only the newest
+supported release, so updating the environment cannot install a Stingray that
+cannot save projects. A test fails if either range admits a release outside the
+supported set. To adopt a new Stingray release, add it to ``SUPPORTED`` in
+``python-backend/services/project_compatibility.py``, to the CI matrix and to
+this page, then widen both ranges.
 
 Compatibility adapters
 ----------------------

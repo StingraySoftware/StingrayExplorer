@@ -40,7 +40,7 @@ python = ">=3.14,<3.15"
 pip = "*"
 
 # Stingray and scientific stack
-stingray = ">=2.3.2"
+stingray = ">=2.3.2,<2.3.3"  # newest release in project_compatibility.SUPPORTED
 numpy = ">=2.5.4"
 scipy = ">=1.18.1"
 astropy = ">=8.0.2"

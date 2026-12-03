@@ -6,7 +6,7 @@ uvicorn[standard]>=0.54.0
 pydantic>=2.14.2
 
 # Stingray and scientific stack
-stingray>=2.0.0
+stingray>=2.3.2,<2.3.3  # newest release in project_compatibility.SUPPORTED
 numpy>=2.5.4
 scipy>=1.18.1
 emcee==3.1.6
