@@ -90,7 +90,8 @@ Acceptance includes a completed frozen background calculation, cancellation,
 save/reopen/export, backend replacement and owned-process cleanup. The
 performance sampler records the Electron process tree as well as the backend.
 Reproduction commands and the precise measurement boundaries are in
-``e2e/README.md`` and the dated records in ``docs/validation/``.
+``e2e/README.md`` and in the dated validation records, which are archived
+outside the repository.
 
 ``.github/workflows/packaged-beta.yml`` provides a manually dispatched native
 macOS arm64 build with Linux x64 opt-in. It runs the real frozen-backend checks

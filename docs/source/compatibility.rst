@@ -119,4 +119,6 @@ import.
 Validation records
 ------------------
 
-Dated records of full validation runs are kept in ``docs/validation/``.
+The first dated compatibility records are in ``docs/validation/``. Records of
+later validation runs are archived outside the repository, and Git ignores new
+files written to that folder.

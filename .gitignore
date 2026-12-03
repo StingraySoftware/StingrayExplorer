@@ -75,3 +75,8 @@ test-results/
 release/
 python-backend/dist/
 python-backend/build/
+
+# Dated validation evidence is archived outside the repository
+docs/validation/*
+!docs/validation/cross-platform-compatibility-2026-10-30.json
+!docs/validation/scientific-compatibility-2026-10-30.json
