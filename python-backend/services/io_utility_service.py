@@ -31,11 +31,41 @@ from astropy.utils.masked import Masked
 from stingray.io import high_precision_keyword_read, pi_to_energy, read_rmf
 
 from .result_registry import REGISTRY, kind_of
+from .fit_products import claims_psd_fit, fit_identity, fit_table, validate_psd_fit
+from .posterior_products import (
+    claims_psd_posterior,
+    posterior_identity,
+    posterior_table,
+    validate_psd_posterior,
+)
+from .assessment_products import (
+    assessment_identity,
+    assessment_table,
+    claims_psd_assessment,
+    validate_psd_assessment,
+)
+from .simulator_products import (
+    claims_simulator_product,
+    simulation_identity,
+    simulator_table,
+    validate_simulator_product,
+)
+from .pulsar_products import (
+    claims_pulsar_product,
+    pulsar_identity,
+    pulsar_table,
+    validate_pulsar_product,
+)
 from .derived_events import make_lineage, parent_record
 from .analysis_helpers import collect_warnings
 from .base_service import BaseService
 from .secure_publication import open_secure_publication
-from .spectrum_products import spectrum_table
+from .spectrum_products import (
+    _public_lineage,
+    dynamical_spectrum_geometry,
+    dynamical_spectrum_table,
+    spectrum_table,
+)
 from .state_manager import _enforce_precopy_caps
 from .utility_helpers import (
     MAX_ARRAY_INPUT,
@@ -1061,6 +1091,63 @@ def _validate_analysis_allocation(
 
 def _analysis_result_row_count(result: Any) -> int:
     """Validate tabular shape and return rows before copying/building a Table."""
+    if claims_pulsar_product(result):
+        validate_pulsar_product(result)
+        arrays = result["arrays"]
+        rows = (
+            len(arrays["frequencies"])
+            if result["kind"] == "pulsar_search"
+            else len(arrays["time_centers"])
+            if result["kind"] == "pulsar_phaseogram"
+            else len(arrays["counts"])
+        )
+        cells = sum(int(np.asarray(value).size) for value in arrays.values())
+        if cells > MAX_EXPORT_CELLS:
+            raise ValueError("Full pulsar export exceeds the scientific cell limit")
+        _validate_analysis_allocation(
+            rows,
+            len(arrays),
+            _estimated_value_bytes(result, MAX_EXPORT_ESTIMATED_BYTES),
+        )
+        return rows
+    if claims_simulator_product(result):
+        validate_simulator_product(result)
+        if result["schema"] == "stingray-explorer.simulated-observation.v1":
+            rows, columns, cells = len(result["time"]), 6, 6 * len(result["time"])
+        else:
+            rows, columns = len(result["trials"]["index"]), len(result["trials"])
+            cells = sum(
+                int(np.asarray(value).size) for value in result["trials"].values()
+            )
+        if cells > MAX_EXPORT_CELLS:
+            raise ValueError("Full simulator export exceeds the scientific cell limit")
+        _validate_analysis_allocation(
+            rows, columns, _estimated_value_bytes(result, MAX_EXPORT_ESTIMATED_BYTES)
+        )
+        return rows
+    if claims_psd_assessment(result):
+        validate_psd_assessment(result)
+        rows = len(result["trials"]["index"])
+        _validate_analysis_allocation(
+            rows, 20, _estimated_value_bytes(result, MAX_EXPORT_ESTIMATED_BYTES)
+        )
+        return rows
+    if claims_psd_posterior(result):
+        validate_psd_posterior(result)
+        rows = int(np.prod(np.asarray(result["chain"]).shape[:2]))
+        columns = 5 + len(result["parameter_order"])
+        _validate_analysis_allocation(
+            rows, columns, _estimated_value_bytes(result, MAX_EXPORT_ESTIMATED_BYTES)
+        )
+        return rows
+    if claims_psd_fit(result):
+        validate_psd_fit(result)
+        rows = len(result["freq"])
+        columns = 5 + len(result["components"])
+        _validate_analysis_allocation(
+            rows, columns, _estimated_value_bytes(result, MAX_EXPORT_ESTIMATED_BYTES)
+        )
+        return rows
     if isinstance(result, Table):
         row_count = len(result)
         if row_count <= MAX_EXPORT_ROWS:
@@ -1198,6 +1285,16 @@ def _analysis_table(result: Any) -> Table:
             f"Analysis result has {row_count:,} rows; the export cap is "
             f"{MAX_EXPORT_ROWS:,}"
         )
+    if claims_psd_fit(result):
+        return fit_table(result)
+    if claims_psd_posterior(result):
+        return posterior_table(result)
+    if claims_psd_assessment(result):
+        return assessment_table(result)
+    if claims_simulator_product(result):
+        return simulator_table(result)
+    if claims_pulsar_product(result):
+        return pulsar_table(result)
     if isinstance(result, Table):
         table = result.copy(copy_data=True)
         hdf5_fill_reasons: dict[str, str] = {}
@@ -1444,13 +1541,57 @@ def _apply_known_units(
 def _object_row_count(obj: Any, object_type: str) -> int:
     if object_type == "event_list":
         values = getattr(obj, "time", None)
+        if (
+            values is None
+            and isinstance(getattr(obj, "event_lineage", None), dict)
+            and obj.event_lineage.get("operation") == "simulated_observation_events"
+        ):
+            values = np.empty(0, dtype=float)
     elif object_type == "lightcurve":
         values = getattr(obj, "time", None)
     elif object_type == "spectrum":
         if getattr(obj, "dyn_ps", None) is not None:
-            raise ValueError(
-                "Dynamical spectra require a two-dimensional export; only one-dimensional power and cross spectra are currently supported"
+            frequency, time, matrix = dynamical_spectrum_geometry(obj)
+            row_count = int(frequency.size) * int(time.size)
+            if row_count > MAX_EXPORT_ROWS:
+                return row_count
+            # Long-form export repeats axes and indices. Bound that expansion
+            # before allocating it, as well as the scientific source copy.
+            columns = 8 if np.iscomplexobj(matrix) else 5
+            if columns > MAX_EXPORT_COLUMNS:
+                raise ValueError(
+                    f"Dynamical export has {columns:,} projected columns; "
+                    f"the export column cap is {MAX_EXPORT_COLUMNS:,}"
+                )
+            projected_bytes = row_count * (
+                16
+                + frequency.dtype.itemsize
+                + time.dtype.itemsize
+                + (
+                    4 * matrix.real.dtype.itemsize
+                    if np.iscomplexobj(matrix)
+                    else matrix.dtype.itemsize
+                )
             )
+            if row_count * columns > MAX_EXPORT_CELLS:
+                raise ValueError(
+                    f"Dynamical export has {row_count * columns:,} projected cells; "
+                    f"the export cell cap is {MAX_EXPORT_CELLS:,}"
+                )
+            if projected_bytes > MAX_EXPORT_ESTIMATED_BYTES:
+                raise ValueError(
+                    "Dynamical export projection exceeds the export size cap of "
+                    f"{MAX_EXPORT_ESTIMATED_BYTES / 1024**2:.1f} MiB"
+                )
+            _enforce_precopy_caps(
+                obj,
+                "Loaded dynamical spectrum",
+                max_rows=MAX_EXPORT_ROWS,
+                max_columns=MAX_EXPORT_COLUMNS,
+                max_cells=MAX_EXPORT_CELLS,
+                max_bytes=MAX_EXPORT_ESTIMATED_BYTES,
+            )
+            return row_count
         values = getattr(obj, "freq", None)
     else:
         row_count = _analysis_result_row_count(obj)
@@ -1494,6 +1635,16 @@ def _table_for_object(
     *,
     preserve_timing_precision: bool = False,
 ) -> Table:
+    if object_type == "analysis_result" and claims_psd_fit(obj):
+        return fit_table(obj)
+    if object_type == "analysis_result" and claims_psd_posterior(obj):
+        return posterior_table(obj)
+    if object_type == "analysis_result" and claims_psd_assessment(obj):
+        return assessment_table(obj)
+    if object_type == "analysis_result" and claims_simulator_product(obj):
+        return simulator_table(obj)
+    if object_type == "analysis_result" and claims_pulsar_product(obj):
+        return pulsar_table(obj)
     if object_type == "spectrum":
         # The maintained projection uses real-valued scientific columns for
         # complex products and carries the original frozen result identity.
@@ -1507,7 +1658,36 @@ def _table_for_object(
         explicit_gti = _gti_array_for_export(
             obj, preserve_dtype=preserve_timing_precision
         )
-        table = obj.to_astropy_table()
+        empty_simulated_events = (
+            object_type == "event_list"
+            and getattr(obj, "time", None) is None
+            and isinstance(getattr(obj, "event_lineage", None), dict)
+            and obj.event_lineage.get("operation") == "simulated_observation_events"
+        )
+        if empty_simulated_events:
+            # Supported Stingray releases represent an explicitly empty native
+            # EventList as time=None and cannot tabulate that scalar sentinel.
+            # The full simulation record still distinguishes events=[] from
+            # unrequested materialization. Preserve an actual empty time column
+            # and the library's declared scientific metadata for this case.
+            table = Table({"time": np.empty(0, dtype=float)})
+            for attribute in obj.meta_attrs():
+                if attribute != "gti":
+                    table.meta[attribute] = copy.deepcopy(getattr(obj, attribute))
+        else:
+            table = obj.to_astropy_table()
+        if object_type == "event_list":
+            lineage = getattr(obj, "event_lineage", None)
+            if isinstance(lineage, dict):
+                # Preserve only the known scientific lineage, not arbitrary
+                # object attributes that a native library may omit as objects.
+                table.meta["event_lineage"] = _public_lineage(copy.deepcopy(lineage))
+                if (
+                    lineage.get("operation") == "simulated_observation_events"
+                    and getattr(obj, "time", None) is None
+                    and "time" not in table.colnames
+                ):
+                    table["time"] = np.empty(0, dtype=float)
         if isinstance(getattr(obj, "header", None), fits.Header):
             # Preserve every FITS card, including repeated COMMENT/HISTORY,
             # instead of older Stingray's lossy dict/header commentary proxies.
@@ -1696,19 +1876,28 @@ def _json_export_payload(
                     "they are represented as null."
                 )
             if nonfinite_count or masked_count:
-                columns[name] = [
-                    float(value) if is_finite and not is_masked else None
-                    for value, is_finite, is_masked in zip(
-                        values, finite, masked, strict=True
+                # A table row may itself be a fixed-shape scientific array.
+                # Apply nulls per scalar cell and then restore every dimension;
+                # testing an entire row mask as a Boolean is ambiguous.
+                columns[name] = (
+                    np.asarray(
+                        [
+                            float(value) if is_finite and not is_masked else None
+                            for value, is_finite, is_masked in zip(
+                                values.flat, finite.flat, masked.flat, strict=True
+                            )
+                        ],
+                        dtype=object,
                     )
-                ]
+                    .reshape(values.shape)
+                    .tolist()
+                )
                 continue
         safe_values = json_safe(values, warnings_out, f"columns.{name}")
         if masked_count:
-            safe_values = [
-                None if is_masked else value
-                for value, is_masked in zip(safe_values, masked, strict=True)
-            ]
+            safe_array = np.asarray(safe_values, dtype=object)
+            safe_array[masked] = None
+            safe_values = safe_array.tolist()
         columns[name] = safe_values
     return {
         "schema": "stingray-explorer.tabular.v1",
@@ -2186,9 +2375,12 @@ def _hdf5_object_support_reason(
     try:
         # A shallow object copy keeps array allocation bounded while isolating
         # Stingray's lazy GTI/property caches from the catalog operation.
-        table = _table_for_object(
-            copy.copy(obj), object_type, preserve_timing_precision=True
-        )
+        if object_type == "spectrum" and getattr(obj, "dyn_ps", None) is not None:
+            table = dynamical_spectrum_table(copy.copy(obj), schema_only=True)
+        else:
+            table = _table_for_object(
+                copy.copy(obj), object_type, preserve_timing_precision=True
+            )
         _prepare_hdf5_table(table)
     except Exception as exception:
         return str(exception)
@@ -2755,7 +2947,41 @@ def _verify_spectrum_table(
         actual_values = np.ma.asarray(actual[name])
         expected_data = np.asarray(expected_values.data)
         actual_data = np.asarray(actual_values.data)
-        if expected_data.dtype.kind not in "fiu" or actual_data.dtype.kind not in "fiu":
+        assessment_success_flag = (
+            name == "success"
+            and expected.meta.get("psd_assessment", {}).get("schema")
+            == "stingray-explorer.psd-assessment.v1"
+            and expected_data.dtype.kind == "b"
+            and actual_data.dtype.kind == "b"
+        )
+        simulator_flag = (
+            (
+                expected.meta.get("simulated_observation", {}).get("schema")
+                == "stingray-explorer.simulated-observation.v1"
+                and name == "observed_mask"
+            )
+            or (
+                expected.meta.get("qpo_recovery", {}).get("schema")
+                == "stingray-explorer.qpo-recovery.v1"
+                and name
+                in {
+                    "generation_success",
+                    "psd_success",
+                    "success",
+                    "detected",
+                    "decision_valid",
+                    "localized",
+                }
+            )
+        ) and expected_data.dtype.kind == actual_data.dtype.kind == "b"
+        if (
+            not assessment_success_flag
+            and not simulator_flag
+            and (
+                expected_data.dtype.kind not in "fiu"
+                or actual_data.dtype.kind not in "fiu"
+            )
+        ):
             raise ValueError(
                 f"Spectrum column '{name}' was not reopened as numeric data"
             )
@@ -3110,7 +3336,9 @@ class IOUtilityService(BaseService):
                 common[format_name]["notes"] += (
                     " Spectrum columns preserve real/imaginary cross power and "
                     "frozen result identity with original inputs; reopened values, "
-                    "units, and metadata are verified before publication."
+                    "units, and metadata are verified before publication. "
+                    "Dynamical grids retain every original frequency-time cell "
+                    "with explicit indices and full-grid layout metadata."
                 )
             common["csv"]["notes"] += (
                 " Spectrum numeric columns are verified, including separate "
@@ -3146,7 +3374,12 @@ class IOUtilityService(BaseService):
                             # Validate the shared scientific projection even
                             # without optional HDF5. Shape, identity, and norm
                             # failures apply to every advertised format.
-                            spectrum_table(copy.copy(obj))
+                            if getattr(obj, "dyn_ps", None) is not None:
+                                dynamical_spectrum_table(
+                                    copy.copy(obj), schema_only=True
+                                )
+                            else:
+                                spectrum_table(copy.copy(obj))
                     except Exception as exception:
                         row_count = None
                         reason = str(exception)
@@ -3164,6 +3397,16 @@ class IOUtilityService(BaseService):
                             if "hdf5" in formats:
                                 formats.remove("hdf5")
                     kind = kind_of(STORE_FOR_OBJECT_TYPE[object_type], obj)
+                    if claims_simulator_product(obj) or claims_pulsar_product(obj):
+                        # Full simulator products require shared axes, role
+                        # conventions and provenance as well as every row.
+                        # These are the three verified v1 representations.
+                        for unsupported in ("csv", "hdf5"):
+                            if unsupported in formats:
+                                formats.remove(unsupported)
+                            format_reasons[unsupported] = (
+                                "Full identified timing products are verified in ECSV, JSON and FITS; choose a metadata-preserving v1 format"
+                            )
                     entry = {
                         "object_type": object_type,
                         "kind": kind.key,
@@ -3175,8 +3418,27 @@ class IOUtilityService(BaseService):
                         "format_reasons": format_reasons,
                         "reason": reason,
                     }
-                    if object_type in {"spectrum", "lightcurve"}:
-                        identity = getattr(obj, "result_identity", {})
+                    if (
+                        object_type in {"spectrum", "lightcurve"}
+                        or claims_psd_fit(obj)
+                        or claims_psd_posterior(obj)
+                        or claims_psd_assessment(obj)
+                        or claims_simulator_product(obj)
+                        or claims_pulsar_product(obj)
+                    ):
+                        identity = (
+                            fit_identity(obj)
+                            if claims_psd_fit(obj)
+                            else posterior_identity(obj)
+                            if claims_psd_posterior(obj)
+                            else assessment_identity(obj)
+                            if claims_psd_assessment(obj)
+                            else pulsar_identity(obj)
+                            if claims_pulsar_product(obj)
+                            else simulation_identity(obj)
+                            if claims_simulator_product(obj)
+                            else getattr(obj, "result_identity", {})
+                        )
                         if identity.get("result_id"):
                             entry["result_id"] = identity["result_id"]
                             entry["backend_session_id"] = identity.get(
@@ -3255,12 +3517,24 @@ class IOUtilityService(BaseService):
                 max_columns=MAX_EXPORT_COLUMNS,
                 max_cells=MAX_EXPORT_CELLS,
                 max_bytes=MAX_EXPORT_ESTIMATED_BYTES,
+                expected_result_id=expected_result_id,
             )
         elif object_type == "spectrum":
             if not isinstance(expected_result_id, str) or not expected_result_id:
                 raise ValueError(
                     "Spectrum export requires expected_result_id from the current catalog; refresh and select the result again"
                 )
+            candidate = self.state.get_spectrum_data(object_name)
+            if candidate is not None and getattr(candidate, "dyn_ps", None) is not None:
+                candidate = self.state.copy_spectrum_for_analysis(
+                    object_name, expected_result_id=expected_result_id
+                )
+                if candidate is not None:
+                    rows = _object_row_count(candidate, object_type)
+                    if rows > MAX_EXPORT_ROWS:
+                        raise ValueError(
+                            f"Object has {rows:,} rows; the export cap is {MAX_EXPORT_ROWS:,}"
+                        )
             result = self.state.copy_spectrum_data(
                 object_name,
                 max_rows=MAX_EXPORT_ROWS,
@@ -3325,6 +3599,24 @@ class IOUtilityService(BaseService):
                     raise ValueError(name_reason)
             publication.assert_destination_available()
             obj = self._copy_export_object(object_type, object_name, expected_result_id)
+            if (
+                claims_simulator_product(obj) or claims_pulsar_product(obj)
+            ) and requested_format not in {
+                "ecsv",
+                "json",
+                "fits",
+            }:
+                raise ValueError(
+                    "Full identified timing products require verified ECSV, JSON or FITS output"
+                )
+            semantic_projection = (
+                object_type == "spectrum"
+                or claims_psd_fit(obj)
+                or claims_psd_posterior(obj)
+                or claims_psd_assessment(obj)
+                or claims_simulator_product(obj)
+                or claims_pulsar_product(obj)
+            )
             row_count = _object_row_count(obj, object_type)
             if row_count > MAX_EXPORT_ROWS:
                 raise ValueError(
@@ -3428,7 +3720,7 @@ class IOUtilityService(BaseService):
                         ),
                     )
                     reopened_rows = len(reopened)
-                    if object_type == "spectrum":
+                    if semantic_projection:
                         spectrum_checks = _verify_spectrum_table(
                             table, reopened, requested_format
                         )
@@ -3464,7 +3756,7 @@ class IOUtilityService(BaseService):
                             raise ValueError(
                                 "FITS verification could not find object metadata"
                             )
-                        if object_type == "spectrum":
+                        if semantic_projection:
                             reopened = Table(hdul[1].data)
                             for column in hdul[1].columns:
                                 if column.unit:
@@ -3489,7 +3781,7 @@ class IOUtilityService(BaseService):
                     )
                     hdf5_checks = _verify_hdf5_table(table, reopened)
                     reopened_rows = len(reopened)
-                    if object_type == "spectrum":
+                    if semantic_projection:
                         spectrum_checks = _verify_spectrum_table(
                             table, reopened, requested_format
                         )
@@ -3498,21 +3790,49 @@ class IOUtilityService(BaseService):
                     if reopened_json.get("schema") != "stingray-explorer.tabular.v1":
                         raise ValueError("JSON verification found an unexpected schema")
                     reopened_rows = int(reopened_json.get("row_count", -1))
-                    if object_type == "spectrum":
+                    if semantic_projection:
                         if reopened_json != payload or list(
                             reopened_json.get("columns", {})
                         ) != list(payload["columns"]):
                             raise ValueError(
                                 "Spectrum semantic verification changed numeric values, units, or frozen result identity"
                             )
-                        spectrum_checks = [
-                            "ordered_columns",
-                            "numeric_values",
-                            "nullable_values",
-                            "complex_components",
-                            "column_units",
-                            "result_identity_and_original_inputs",
-                        ]
+                        # Comparing JSON only to its encoded payload cannot
+                        # detect loss in that encoding (e.g. float128 ->
+                        # float64). Reconstruct numeric columns and compare
+                        # them to the original scientific table as well.
+                        reopened = Table()
+                        for name, values in reopened_json["columns"].items():
+                            cells = np.asarray(values, dtype=object)
+                            missing = np.asarray(
+                                [value is None for value in cells.flat]
+                            ).reshape(cells.shape)
+                            if not np.any(missing):
+                                # A full recovery row has fixed-shape numeric
+                                # trajectories. A one-dimensional row mask
+                                # cannot be attached to that two-dimensional
+                                # array; retain its actual cell dimensions.
+                                reopened[name] = Column(
+                                    np.asarray(values),
+                                    unit=reopened_json["column_units"].get(name),
+                                )
+                            else:
+                                reopened[name] = MaskedColumn(
+                                    np.asarray(
+                                        [
+                                            0 if absent else value
+                                            for value, absent in zip(
+                                                cells.flat, missing.flat, strict=True
+                                            )
+                                        ]
+                                    ).reshape(cells.shape),
+                                    mask=missing,
+                                    unit=reopened_json["column_units"].get(name),
+                                )
+                        reopened.meta = reopened_json["metadata"]
+                        spectrum_checks = _verify_spectrum_table(
+                            table, reopened, requested_format
+                        )
             if reopened_rows != row_count:
                 raise ValueError(
                     f"Reopened artifact has {reopened_rows:,} rows; expected {row_count:,}"
@@ -3546,7 +3866,19 @@ class IOUtilityService(BaseService):
                     parameters=provenance_parameters,
                 ),
             }
-            source_identity = getattr(obj, "result_identity", None)
+            source_identity = (
+                fit_identity(obj)
+                if claims_psd_fit(obj)
+                else posterior_identity(obj)
+                if claims_psd_posterior(obj)
+                else assessment_identity(obj)
+                if claims_psd_assessment(obj)
+                else pulsar_identity(obj)
+                if claims_pulsar_product(obj)
+                else simulation_identity(obj)
+                if claims_simulator_product(obj)
+                else getattr(obj, "result_identity", None)
+            )
             if isinstance(source_identity, dict) and source_identity.get("result_id"):
                 identity = copy.deepcopy(source_identity)
                 data["result_id"] = identity["result_id"]
@@ -3558,10 +3890,20 @@ class IOUtilityService(BaseService):
                         "backend_session_id": identity["backend_session_id"],
                     }
                 )
-            if object_type == "spectrum":
+            if semantic_projection:
                 assert spectrum_checks is not None
                 data["verification"] = {
-                    "schema": "stingray-explorer.spectrum-export.v1",
+                    "schema": "stingray-explorer.psd-fit-export.v1"
+                    if claims_psd_fit(obj)
+                    else "stingray-explorer.psd-posterior-export.v1"
+                    if claims_psd_posterior(obj)
+                    else "stingray-explorer.psd-assessment-export.v1"
+                    if claims_psd_assessment(obj)
+                    else "stingray-explorer.pulsar-export.v1"
+                    if claims_pulsar_product(obj)
+                    else "stingray-explorer.simulator-export.v1"
+                    if claims_simulator_product(obj)
+                    else "stingray-explorer.spectrum-export.v1",
                     "format": requested_format,
                     "semantic_round_trip": True,
                     "metadata_preserved": requested_format != "csv",

@@ -1,0 +1,891 @@
+"""Independent distribution, estimator and recovery checks for PSD fitting.
+
+The oracles below come from Gamma(shape=m, scale=model/m), analytic score
+equations, and explicitly constructed model curves. Matching another fitting
+adapter's optimum would not detect a likelihood or covariance scale error.
+"""
+
+from copy import deepcopy
+import json
+
+import numpy as np
+import pytest
+from scipy.stats import gamma
+
+from services.psd_fit_math import (
+    FitCancelled,
+    evaluate_components,
+    evaluate_model,
+    fit_psd,
+    gamma_log_likelihood,
+    gamma_negative_log_likelihood,
+)
+
+
+def _parameter(value, lower, upper, fixed=False):
+    return {"value": value, "lower": lower, "upper": upper, "fixed": fixed}
+
+
+def _constant_parameters(value=1.0, lower=0.01, upper=50.0):
+    return {"noise": _parameter(value, lower, upper)}
+
+
+def _continuum_parameters(noise=2.0, amplitude=10.0, index=1.2):
+    return {
+        "noise": _parameter(noise, 0.05, 20.0),
+        "continuum_amplitude": _parameter(amplitude, 0.01, 100.0),
+        "continuum_index": _parameter(index, 0.0, 4.0),
+    }
+
+
+def _lorentzian_parameters():
+    return {
+        "noise": _parameter(2.2, 0.05, 10.0),
+        "continuum_amplitude": _parameter(3.5, 0.05, 30.0),
+        "continuum_index": _parameter(1.0, 0.0, 3.0),
+        "lorentzian_amplitude": _parameter(6.0, 0.01, 30.0),
+        "lorentzian_frequency": _parameter(4.7, 3.0, 7.0),
+        "lorentzian_fwhm": _parameter(0.8, 0.05, 2.0),
+    }
+
+
+def _row(result, name):
+    return next(item for item in result["parameters"] if item["name"] == name)
+
+
+def _value(result, name):
+    return _row(result, name)["value"]
+
+
+@pytest.mark.parametrize("averages", [1, 2, 4, 16, 128])
+def test_normalized_likelihood_matches_independent_gamma_density(averages):
+    power = np.array([0.25, 1.0, 2.5, 7.0])
+    model = np.array([0.7, 1.3, 3.7, 8.2])
+    expected = np.sum(gamma.logpdf(power, a=averages, scale=model / averages))
+    assert gamma_log_likelihood(power, model, averages) == pytest.approx(
+        expected, rel=2e-12, abs=2e-11
+    )
+    assert gamma_negative_log_likelihood(power, model, averages) == pytest.approx(
+        -expected, rel=2e-12, abs=2e-11
+    )
+
+
+def test_scalar_one_and_unit_averaging_vector_define_the_same_density():
+    power = np.array([0.25, 1.0, 2.5, 7.0])
+    model = np.full(power.size, 3.7)
+    scalar = gamma_log_likelihood(power, model, 1)
+    vector = gamma_log_likelihood(power, model, np.ones(power.size))
+    assert vector == pytest.approx(scalar, rel=1e-13, abs=1e-13)
+
+
+def test_per_bin_gamma_shapes_match_the_distribution_oracle():
+    power = np.array([0.25, 1.0, 2.5, 7.0])
+    model = np.array([0.7, 1.3, 3.7, 8.2])
+    averages = np.array([1.0, 2.0, 5.0, 9.0])
+    expected = np.sum(gamma.logpdf(power, a=averages, scale=model / averages))
+    assert gamma_log_likelihood(power, model, averages) == pytest.approx(
+        expected, rel=2e-12, abs=2e-12
+    )
+
+
+@pytest.mark.parametrize("averages", [1e6, 1e12, 9e15])
+def test_large_averaging_mode_density_avoids_gamma_normalization_cancellation(
+    averages,
+):
+    # Directly subtracting m*log(m), gammaln(m) and m loses the entire density
+    # near 2**53. scipy.stats.gamma.logpdf uses a similarly cancelling formula,
+    # so a separately derived Stirling-series mode is the independent oracle.
+    model = 2.0
+    correction = (
+        1 / (12 * averages) - 1 / (360 * averages**3) + 1 / (1260 * averages**5)
+    )
+    expected = 0.5 * np.log(averages / (2 * np.pi)) - np.log(model) - correction
+    result = gamma_log_likelihood(np.array([model]), np.array([model]), averages)
+    assert result == pytest.approx(expected, rel=2e-13, abs=2e-12)
+
+
+@pytest.mark.parametrize("averages", [1e12, 9e15])
+def test_large_averaging_density_retains_resolved_near_mode_curvature(averages):
+    model = 2.0
+    power = model * (1 + 0.5 / np.sqrt(averages))
+    delta = (power - model) / model
+    mode = 0.5 * np.log(averages / (2 * np.pi)) - np.log(model) - 1 / (12 * averages)
+    # Terms beyond delta**5 contribute below 1e-24 for these inputs. Writing
+    # the expansion independently avoids the subtraction in log(1+d)-d.
+    centered = -(delta**2) / 2 + delta**3 / 3 - delta**4 / 4 + delta**5 / 5
+    expected = mode - np.log1p(delta) + averages * centered
+    result = gamma_log_likelihood(np.array([power]), np.array([model]), averages)
+    assert result == pytest.approx(expected, rel=2e-12, abs=2e-11)
+
+
+@pytest.mark.parametrize("averages", [1e12, 9e15])
+def test_large_averaging_saturated_deviance_retains_small_residuals(averages):
+    offset = 0.5 / np.sqrt(averages)
+    power = 2 * np.array([1 - offset, 1 + offset])
+    result = fit_psd(
+        np.array([0.1, 0.2]),
+        power,
+        averages,
+        "constant",
+        _constant_parameters(2),
+        starts=1,
+    )
+    fitted = power.mean()
+    delta = (power - fitted) / fitted
+    terms = delta**2 / 2 - delta**3 / 3 + delta**4 / 4 - delta**5 / 5
+    expected = 2 * averages * terms.sum()
+    assert result["statistics"]["saturated_deviance"] == pytest.approx(
+        expected, rel=2e-8, abs=2e-10
+    )
+
+
+@pytest.mark.parametrize("averages", [1, 4, 32])
+@pytest.mark.parametrize("scale", [1e-6, 3.7, 1e6])
+def test_power_unit_change_has_the_exact_density_jacobian(averages, scale):
+    power = np.array([0.5, 1.25, 3.0, 7.0, 12.0])
+    model = np.array([0.8, 1.5, 2.4, 6.0, 9.0])
+    original = gamma_negative_log_likelihood(power, model, averages)
+    changed_units = gamma_negative_log_likelihood(
+        power * scale, model * scale, averages
+    )
+    assert changed_units - original == pytest.approx(
+        power.size * np.log(scale), rel=2e-12, abs=2e-10
+    )
+
+
+@pytest.mark.parametrize("averages", [1, 4, 32])
+def test_constant_score_and_curvature_follow_analytic_derivatives(averages):
+    power = np.array([1.0, 2.0, 3.0, 4.0])
+    trial = 1.7
+    step = 1e-5
+
+    def objective(value):
+        return gamma_negative_log_likelihood(
+            power, np.full(power.size, value), averages
+        )
+
+    numeric_score = (objective(trial + step) - objective(trial - step)) / (2 * step)
+    exact_score = averages * (power.size / trial - power.sum() / trial**2)
+    assert numeric_score == pytest.approx(exact_score, rel=2e-8, abs=2e-8)
+
+    maximum = power.mean()
+    curvature_step = maximum * 2e-4
+    numeric_curvature = (
+        objective(maximum + curvature_step)
+        - 2 * objective(maximum)
+        + objective(maximum - curvature_step)
+    ) / curvature_step**2
+    exact_curvature = averages * power.size / maximum**2
+    assert numeric_curvature == pytest.approx(exact_curvature, rel=2e-6)
+
+
+@pytest.mark.parametrize("averages", [1, 2, 4, 16, 128])
+def test_constant_mle_and_error_have_the_correct_averaging_scale(averages):
+    frequency = np.linspace(0.1, 1.0, 4)
+    power = np.array([1.0, 2.0, 3.0, 4.0])
+    result = fit_psd(
+        frequency,
+        power,
+        averages,
+        "constant",
+        _constant_parameters(),
+        starts=1,
+    )
+    estimate = power.mean()
+    expected_variance = estimate**2 / (averages * power.size)
+    assert result["convergence"]["success"] is True
+    assert _value(result, "noise") == pytest.approx(estimate, rel=2e-5)
+    assert result["uncertainty"]["status"] == "available"
+    assert result["uncertainty"]["parameter_order"] == ["noise"]
+    assert _row(result, "noise")["standard_error"] == pytest.approx(
+        np.sqrt(expected_variance), rel=2e-3
+    )
+    np.testing.assert_allclose(
+        result["uncertainty"]["covariance"], [[expected_variance]], rtol=4e-3
+    )
+    expected_log_likelihood = gamma.logpdf(
+        power, a=averages, scale=estimate / averages
+    ).sum()
+    assert result["statistics"]["log_likelihood"] == pytest.approx(
+        expected_log_likelihood, abs=2e-8
+    )
+    assert result["statistics"]["deviance"] == pytest.approx(
+        -2 * expected_log_likelihood, abs=4e-8
+    )
+    json.dumps(result, allow_nan=False)
+
+
+def test_reported_statistics_use_the_declared_likelihood_and_free_count():
+    frequency = np.linspace(0.1, 2.0, 20)
+    power = np.linspace(0.5, 4.0, frequency.size)
+    result = fit_psd(frequency, power, 8, "constant", _constant_parameters(), starts=1)
+    mean = _value(result, "noise")
+    log_likelihood = gamma.logpdf(power, a=8, scale=mean / 8).sum()
+    expected_saturated_deviance = 2 * np.sum(
+        8 * (power / mean - 1 - np.log(power / mean))
+    )
+    statistics = result["statistics"]
+    assert statistics["n_free"] == 1
+    assert statistics["n_bins"] == len(power)
+    assert statistics["aic"] == pytest.approx(2 - 2 * log_likelihood)
+    assert statistics["bic"] == pytest.approx(np.log(len(power)) - 2 * log_likelihood)
+    assert statistics["saturated_deviance"] == pytest.approx(
+        expected_saturated_deviance, rel=2e-10
+    )
+    assert statistics["saturated_deviance"] >= 0
+
+
+def test_multi_parameter_covariance_matches_an_independent_fisher_matrix():
+    # At powers equal to the model mean the score is exactly zero and the
+    # observed Hessian equals Fisher information, including cross terms.
+    frequency = np.linspace(0.1, 20.0, 256)
+    noise, amplitude, index, averages = 2.0, 10.0, 1.2, 16
+    continuum = frequency ** (-index)
+    power = noise + amplitude * continuum
+    result = fit_psd(
+        frequency,
+        power,
+        averages,
+        "power_law_constant",
+        _continuum_parameters(noise, amplitude, index),
+        starts=1,
+    )
+    assert result["convergence"]["success"] is True
+    assert result["uncertainty"]["status"] == "available"
+    derivatives = {
+        "noise": np.ones_like(frequency),
+        "continuum_amplitude": continuum,
+        "continuum_index": -amplitude * continuum * np.log(frequency),
+    }
+    order = result["uncertainty"]["parameter_order"]
+    jacobian = np.column_stack([derivatives[name] for name in order])
+    expected_information = jacobian.T @ ((averages / power**2)[:, None] * jacobian)
+    expected_covariance = np.linalg.inv(expected_information)
+    np.testing.assert_allclose(
+        result["uncertainty"]["covariance"],
+        expected_covariance,
+        rtol=0.015,
+        atol=2e-7,
+    )
+    for position, name in enumerate(order):
+        assert _row(result, name)["standard_error"] == pytest.approx(
+            np.sqrt(expected_covariance[position, position]), rel=0.01
+        )
+
+
+def test_lorentzian_amplitude_is_peak_height_and_width_is_fwhm():
+    frequency = np.array([4.5, 5.0, 5.5])
+    parameters = {
+        "noise": 2.0,
+        "continuum_amplitude": 3.0,
+        "continuum_index": 2.0,
+        "lorentzian_amplitude": 8.0,
+        "lorentzian_frequency": 5.0,
+        "lorentzian_fwhm": 1.0,
+    }
+    components = evaluate_components(
+        frequency, "power_law_lorentzian_constant", parameters
+    )
+    np.testing.assert_allclose(components["lorentzian"], [4.0, 8.0, 4.0])
+    np.testing.assert_allclose(components["continuum"], 3 / frequency**2)
+    np.testing.assert_array_equal(components["noise"], [2, 2, 2])
+    np.testing.assert_allclose(
+        evaluate_model(frequency, "power_law_lorentzian_constant", parameters),
+        2 + 3 / frequency**2 + np.array([4, 8, 4]),
+    )
+
+
+def test_fixed_parameter_is_not_counted_or_given_a_fitted_uncertainty():
+    frequency = np.linspace(0.1, 10, 256)
+    power = 2 + 5 / frequency**1.5
+    parameters = _continuum_parameters(1.5, 4.0, 1.5)
+    parameters["continuum_index"]["fixed"] = True
+    result = fit_psd(frequency, power, 16, "power_law_constant", parameters, starts=1)
+    assert result["convergence"]["success"] is True
+    assert result["statistics"]["n_free"] == 2
+    assert _value(result, "continuum_index") == 1.5
+    assert _row(result, "continuum_index")["fixed"] is True
+    assert _row(result, "continuum_index")["standard_error"] is None
+    assert "continuum_index" not in result["uncertainty"]["parameter_order"]
+    assert _value(result, "noise") == pytest.approx(2, rel=2e-4)
+    assert _value(result, "continuum_amplitude") == pytest.approx(5, rel=2e-4)
+
+
+def test_all_fixed_model_evaluates_without_inventing_fit_parameters():
+    frequency = np.linspace(0.1, 2, 16)
+    power = np.linspace(1, 5, 16)
+    parameters = _constant_parameters(3)
+    parameters["noise"]["fixed"] = True
+    result = fit_psd(frequency, power, 4, "constant", parameters, starts=1)
+    assert result["convergence"]["success"] is True
+    assert result["statistics"]["n_free"] == 0
+    assert result["uncertainty"]["status"] == "fixed"
+    assert _row(result, "noise")["standard_error"] is None
+    np.testing.assert_array_equal(result["model_power"], np.full(16, 3.0))
+
+
+def test_bound_limited_fit_does_not_report_symmetric_local_error():
+    frequency = np.linspace(0.1, 2, 8)
+    power = np.arange(1.0, 9.0)
+    result = fit_psd(
+        frequency,
+        power,
+        16,
+        "constant",
+        _constant_parameters(value=2.0, lower=0.1, upper=3.0),
+        starts=1,
+    )
+    assert result["convergence"]["success"] is True
+    assert _value(result, "noise") == pytest.approx(3.0, abs=1e-7)
+    assert _row(result, "noise")["at_bound"] is True
+    assert _row(result, "noise")["standard_error"] is None
+    assert result["uncertainty"]["status"] == "unavailable"
+    assert result["uncertainty"]["limitations"]
+    assert result["warnings"]
+
+
+def test_nonidentifiable_constant_components_have_no_fabricated_errors():
+    frequency = np.linspace(0.1, 8, 128)
+    power = np.tile(np.array([1.0, 2, 3, 4, 5, 6, 7, 14]), 16)
+    parameters = {
+        "noise": _parameter(2.0, 0.01, 20.0),
+        "continuum_amplitude": _parameter(power.mean() - 2.0, 0.01, 20.0),
+        "continuum_index": _parameter(0.0, 0.0, 4.0, fixed=True),
+    }
+    result = fit_psd(frequency, power, 16, "power_law_constant", parameters, starts=1)
+    assert result["convergence"]["success"] is True
+    assert result["uncertainty"]["status"] == "unavailable"
+    assert result["uncertainty"]["covariance"] is None
+    assert _row(result, "noise")["standard_error"] is None
+    assert _row(result, "continuum_amplitude")["standard_error"] is None
+    assert result["uncertainty"]["limitations"]
+    json.dumps(result, allow_nan=False)
+
+
+def test_iteration_exhaustion_is_a_failed_fit_with_unavailable_errors():
+    frequency = np.linspace(0.05, 16, 512)
+    power = 2 + 3 / frequency**1.1 + 8 / (1 + 4 * ((frequency - 5) / 0.6) ** 2)
+    parameters = _lorentzian_parameters()
+    parameters["noise"]["value"] = 8.0
+    parameters["continuum_amplitude"]["value"] = 20.0
+    parameters["continuum_index"]["value"] = 2.8
+    parameters["lorentzian_frequency"]["value"] = 6.5
+    result = fit_psd(
+        frequency,
+        power,
+        32,
+        "power_law_lorentzian_constant",
+        parameters,
+        max_iterations=1,
+        starts=1,
+    )
+    assert result["convergence"]["success"] is False
+    assert result["convergence"]["message"]
+    assert result["uncertainty"]["status"] == "unavailable"
+    assert all(item["standard_error"] is None for item in result["parameters"])
+    assert result["warnings"]
+
+
+def test_fit_does_not_mutate_scientific_arrays_or_requested_parameters():
+    frequency = np.linspace(0.1, 4.0, 32)
+    power = np.linspace(1.0, 5.0, 32)
+    frequency.setflags(write=False)
+    power.setflags(write=False)
+    before_frequency, before_power = frequency.tobytes(), power.tobytes()
+    parameters = _constant_parameters()
+    before_parameters = deepcopy(parameters)
+    result = fit_psd(frequency, power, 8, "constant", parameters, starts=1)
+    assert result["convergence"]["success"] is True
+    assert frequency.tobytes() == before_frequency
+    assert power.tobytes() == before_power
+    assert not frequency.flags.writeable and not power.flags.writeable
+    assert parameters == before_parameters
+
+
+@pytest.mark.parametrize("bad_power", [0.0, -1.0, np.nan, np.inf])
+def test_invalid_power_is_refused_before_optimization(bad_power):
+    power = np.array([1.0, bad_power, 3.0, 4.0])
+    with pytest.raises(ValueError):
+        fit_psd(
+            np.array([0.1, 0.2, 0.3, 0.4]),
+            power,
+            4,
+            "constant",
+            _constant_parameters(),
+            starts=1,
+        )
+
+
+@pytest.mark.parametrize("averages", [0, -1, np.nan, np.inf])
+def test_invalid_averaging_is_refused(averages):
+    with pytest.raises(ValueError):
+        gamma_log_likelihood(np.array([1, 2]), np.array([2, 2]), averages)
+
+
+@pytest.mark.parametrize(
+    "frequency",
+    [
+        [0.0, 0.1, 0.2, 0.3],
+        [0.1, 0.2, 0.2, 0.4],
+        [0.1, 0.3, 0.2, 0.4],
+        [0.1, np.nan, 0.3, 0.4],
+    ],
+)
+def test_nonphysical_frequency_coordinates_are_refused(frequency):
+    with pytest.raises(ValueError):
+        fit_psd(
+            np.asarray(frequency),
+            np.array([1.0, 2.0, 3.0, 4.0]),
+            4,
+            "constant",
+            _constant_parameters(),
+            starts=1,
+        )
+
+
+def test_seeded_constant_ensemble_has_the_expected_local_error_scale():
+    # An ensemble sanity check complements the exact deterministic curvature
+    # tests. It is not a guarantee of nominal coverage at arbitrary bounds,
+    # model misspecification, or small effective sample sizes.
+    rng = np.random.default_rng(92311)
+    frequency = np.linspace(0.05, 10.0, 128)
+    averages, truth, repeats = 8, 2.0, 64
+    standardized = []
+    for _ in range(repeats):
+        power = rng.gamma(averages, truth / averages, frequency.size)
+        result = fit_psd(
+            frequency,
+            power,
+            averages,
+            "constant",
+            _constant_parameters(1.5),
+            starts=1,
+        )
+        assert result["convergence"]["success"] is True
+        row = _row(result, "noise")
+        standardized.append((row["value"] - truth) / row["standard_error"])
+    standardized = np.asarray(standardized)
+    assert abs(standardized.mean()) < 0.35
+    assert 0.7 < standardized.std(ddof=1) < 1.3
+    assert np.count_nonzero(np.abs(standardized) <= 1.96) >= 55
+
+
+def test_seeded_continuum_realizations_recover_the_known_parameters():
+    frequency = np.linspace(0.05, 16.0, 2048)
+    truth = np.array([2.0, 4.0, 1.3])
+    mean_power = truth[0] + truth[1] * frequency ** (-truth[2])
+    estimates = []
+    for seed in (617, 818, 1009, 1210):
+        power = np.random.default_rng(seed).gamma(64, mean_power / 64)
+        result = fit_psd(
+            frequency,
+            power,
+            64,
+            "power_law_constant",
+            _continuum_parameters(2.5, 3.0, 1.0),
+            starts=3,
+        )
+        assert result["convergence"]["success"] is True
+        estimates.append(
+            [
+                _value(result, name)
+                for name in ("noise", "continuum_amplitude", "continuum_index")
+            ]
+        )
+    estimates = np.asarray(estimates)
+    # Tolerances allow realization scatter rather than demanding that a noisy
+    # observation equal the injected parameters exactly.
+    np.testing.assert_allclose(estimates.mean(axis=0), truth, rtol=0.025)
+    assert np.all(np.abs(estimates[:, 2] - truth[2]) < 0.08)
+
+
+def test_seeded_continuum_and_lorentzian_recover_frequency_width_and_height():
+    frequency = np.linspace(0.05, 16.0, 2048)
+    noise, amplitude, index = 2.0, 3.0, 1.1
+    height, center, width = 8.0, 5.0, 0.6
+    mean_power = (
+        noise
+        + amplitude * frequency ** (-index)
+        + height / (1 + 4 * ((frequency - center) / width) ** 2)
+    )
+    estimates = []
+    for seed in (5501, 6602, 7703, 8804):
+        power = np.random.default_rng(seed).gamma(64, mean_power / 64)
+        result = fit_psd(
+            frequency,
+            power,
+            64,
+            "power_law_lorentzian_constant",
+            _lorentzian_parameters(),
+            starts=3,
+        )
+        assert result["convergence"]["success"] is True
+        estimates.append(
+            [
+                _value(result, "lorentzian_amplitude"),
+                _value(result, "lorentzian_frequency"),
+                _value(result, "lorentzian_fwhm"),
+            ]
+        )
+    estimates = np.asarray(estimates)
+    np.testing.assert_allclose(
+        estimates.mean(axis=0), [height, center, width], rtol=0.04
+    )
+    assert np.max(np.abs(estimates[:, 1] - center)) < 0.03
+
+
+def test_lorentzian_covariance_matches_independent_observed_curvature():
+    # Noisy powers make the second derivatives of the model contribute. The
+    # oracle differentiates scipy's Gamma density, not production derivatives.
+    frequency = np.linspace(0.05, 16.0, 512)
+    mean = 2 + 3 / frequency**1.1 + 8 / (1 + 4 * ((frequency - 5) / 0.6) ** 2)
+    power = np.random.default_rng(81721).gamma(8, mean / 8)
+    result = fit_psd(
+        frequency,
+        power,
+        8,
+        "power_law_lorentzian_constant",
+        _lorentzian_parameters(),
+        starts=3,
+    )
+    assert result["convergence"]["success"] is True
+    assert result["uncertainty"]["status"] == "available"
+    order = result["uncertainty"]["parameter_order"]
+    optimum = np.array([_value(result, name) for name in order])
+    steps = np.maximum(np.abs(optimum), 0.1) * 1e-4
+
+    def independent_objective(values):
+        params = dict(zip(order, values))
+        model = (
+            params["noise"]
+            + params["continuum_amplitude"] * frequency ** (-params["continuum_index"])
+            + params["lorentzian_amplitude"]
+            / (
+                1
+                + 4
+                * (
+                    (frequency - params["lorentzian_frequency"])
+                    / params["lorentzian_fwhm"]
+                )
+                ** 2
+            )
+        )
+        return -gamma.logpdf(power, a=8, scale=model / 8).sum()
+
+    hessian = np.empty((len(order), len(order)))
+    origin = independent_objective(optimum)
+    for row in range(len(order)):
+        delta_row = np.zeros(len(order))
+        delta_row[row] = steps[row]
+        hessian[row, row] = (
+            independent_objective(optimum + delta_row)
+            - 2 * origin
+            + independent_objective(optimum - delta_row)
+        ) / steps[row] ** 2
+        for column in range(row):
+            delta_column = np.zeros(len(order))
+            delta_column[column] = steps[column]
+            derivative = (
+                independent_objective(optimum + delta_row + delta_column)
+                - independent_objective(optimum + delta_row - delta_column)
+                - independent_objective(optimum - delta_row + delta_column)
+                + independent_objective(optimum - delta_row - delta_column)
+            ) / (4 * steps[row] * steps[column])
+            hessian[row, column] = hessian[column, row] = derivative
+    assert np.linalg.eigvalsh(hessian).min() > 0
+    numerical_covariance = np.linalg.inv(hessian)
+    production_covariance = np.asarray(result["uncertainty"]["covariance"])
+    standard_errors = np.sqrt(np.diag(numerical_covariance))
+    # Compare correlation-scaled entries so almost-zero cross terms do not
+    # require meaningless relative precision.
+    np.testing.assert_allclose(
+        (production_covariance - numerical_covariance)
+        / np.outer(standard_errors, standard_errors),
+        np.zeros_like(hessian),
+        atol=0.003,
+    )
+
+
+@pytest.mark.parametrize("scale", [5e-5, 5e5])
+def test_nonlinear_fit_and_covariance_transform_between_power_units(scale):
+    frequency = np.linspace(0.05, 16.0, 1024)
+    mean = 2 + 3 / frequency**1.1 + 8 / (1 + 4 * ((frequency - 5) / 0.6) ** 2)
+    power = np.random.default_rng(665512).gamma(32, mean / 32)
+    parameters = _lorentzian_parameters()
+    original = fit_psd(
+        frequency,
+        power,
+        32,
+        "power_law_lorentzian_constant",
+        parameters,
+        starts=3,
+    )
+    scaled_parameters = deepcopy(parameters)
+    power_parameters = {"noise", "continuum_amplitude", "lorentzian_amplitude"}
+    for name in power_parameters:
+        for field in ("value", "lower", "upper"):
+            scaled_parameters[name][field] *= scale
+    changed = fit_psd(
+        frequency,
+        power * scale,
+        32,
+        "power_law_lorentzian_constant",
+        scaled_parameters,
+        starts=3,
+    )
+    assert original["convergence"]["success"] is True
+    assert changed["convergence"]["success"] is True
+    np.testing.assert_allclose(
+        np.asarray(changed["model_power"]) / scale,
+        original["model_power"],
+        rtol=3e-4,
+    )
+    np.testing.assert_allclose(changed["ratio"], original["ratio"], rtol=3e-4)
+    order = original["uncertainty"]["parameter_order"]
+    assert order == changed["uncertainty"]["parameter_order"]
+    factors = np.array([scale if name in power_parameters else 1 for name in order])
+    expected_covariance = (
+        np.asarray(original["uncertainty"]["covariance"])
+        * factors[:, None]
+        * factors[None, :]
+    )
+    np.testing.assert_allclose(
+        changed["uncertainty"]["covariance"], expected_covariance, rtol=0.005
+    )
+
+
+def test_cooperative_cancellation_cannot_return_a_successful_partial_fit():
+    frequency = np.linspace(0.05, 16.0, 256)
+    power = 2 + 3 / frequency**1.1 + 8 / (1 + 4 * ((frequency - 5) / 0.6) ** 2)
+    calls = 0
+
+    def cancel():
+        nonlocal calls
+        calls += 1
+        return calls >= 4
+
+    with pytest.raises(FitCancelled, match="cancelled"):
+        fit_psd(
+            frequency,
+            power,
+            16,
+            "power_law_lorentzian_constant",
+            _lorentzian_parameters(),
+            should_cancel=cancel,
+        )
+    assert calls >= 4
+
+
+@pytest.mark.parametrize("width_in_bins", [0.5, 1.5])
+def test_narrow_lorentzian_preserves_frequency_resolution_qualifications(
+    width_in_bins,
+):
+    frequency = np.arange(1, 101, dtype=float) / 10
+    bin_width = 0.1
+    width = width_in_bins * bin_width
+    mean = 2 + 3 / frequency**1.1 + 8 / (1 + 4 * ((frequency - 5) / width) ** 2)
+    parameters = {
+        "noise": _parameter(2, 0.05, 10, fixed=True),
+        "continuum_amplitude": _parameter(3, 0.05, 30, fixed=True),
+        "continuum_index": _parameter(1.1, 0, 3, fixed=True),
+        "lorentzian_amplitude": _parameter(8, 0.01, 30, fixed=True),
+        "lorentzian_frequency": _parameter(5, 3, 7, fixed=True),
+        "lorentzian_fwhm": _parameter(width, 0.001, 1),
+    }
+    result = fit_psd(
+        frequency,
+        mean,
+        32,
+        "power_law_lorentzian_constant",
+        parameters,
+        starts=1,
+    )
+    assert result["convergence"]["success"] is True
+    assert any("not well resolved" in warning for warning in result["warnings"])
+    assert any("significance" in warning for warning in result["warnings"])
+    if width_in_bins < 1:
+        # A center-evaluated Gamma likelihood can have a numerical curvature
+        # even below one Fourier bin. It cannot validate a physical linewidth
+        # error without accounting for the window and finite-bin response.
+        assert result["uncertainty"]["status"] == "unavailable"
+        assert result["uncertainty"]["covariance"] is None
+        assert _row(result, "lorentzian_fwhm")["standard_error"] is None
+        assert any("unresolved" in warning for warning in result["warnings"])
+    else:
+        assert result["uncertainty"]["status"] == "available"
+
+
+@pytest.mark.parametrize("initial_index", [4, 9])
+def test_steep_low_frequency_start_cannot_masquerade_as_a_converged_continuum(
+    initial_index,
+):
+    frequency = np.linspace(1e-4, 0.01, 256)
+    power = 2 + 10 * frequency**-1.2
+    parameters = {
+        "noise": _parameter(2.2, 0, 1e12),
+        "continuum_amplitude": _parameter(1, 0, 1e12),
+        "continuum_index": _parameter(initial_index, -5, 10),
+    }
+    result = fit_psd(frequency, power, 8, "power_law_constant", parameters, starts=1)
+    # Every individual Gamma term is maximized when mean equals observed
+    # power. This exact curve therefore supplies a global optimum independently
+    # of optimizer coordinates, initial scales and projected gradient reports.
+    assert result["convergence"]["success"] is True
+    np.testing.assert_allclose(result["model_power"], power, rtol=1e-5)
+    assert _value(result, "continuum_amplitude") == pytest.approx(10, rel=1e-4)
+    assert _value(result, "continuum_index") == pytest.approx(1.2, abs=1e-4)
+    fitted = np.asarray(result["model_power"])
+    independent_density_gap = np.sum(
+        gamma.logpdf(power, a=8, scale=power / 8)
+        - gamma.logpdf(power, a=8, scale=fitted / 8)
+    )
+    assert independent_density_gap <= 1e-6
+    json.dumps(result, allow_nan=False)
+
+
+@pytest.mark.parametrize("power_scale", [1e-4, 1, 1e6])
+@pytest.mark.parametrize("initial_factor", [1e-6, 1e6])
+def test_six_order_start_separation_recovers_the_same_physical_noise(
+    power_scale, initial_factor
+):
+    frequency = np.linspace(0.05, 16, 512)
+    noise = 2 * power_scale
+    mean = power_scale * (2 + 3 * frequency**-1.1)
+    parameters = {
+        "noise": _parameter(noise * initial_factor, noise * 1e-12, noise * 1e12),
+        "continuum_amplitude": _parameter(
+            3 * power_scale, 0, 100 * power_scale, fixed=True
+        ),
+        "continuum_index": _parameter(1.1, 0, 4, fixed=True),
+    }
+    result = fit_psd(frequency, mean, 16, "power_law_constant", parameters, starts=1)
+    # With the continuum fixed and powers equal to the declared mean, each
+    # term has its global maximum at this noise. Six-order initial offsets
+    # exercise the optimization path without a second heuristic starting fit.
+    assert result["convergence"]["success"] is True
+    assert _value(result, "noise") == pytest.approx(noise, rel=1e-5)
+    assert result["uncertainty"]["status"] == "available"
+    expected_standard_error = 1 / np.sqrt(np.sum(16 / (mean / power_scale) ** 2))
+    assert _row(result, "noise")["standard_error"] / power_scale == pytest.approx(
+        expected_standard_error, rel=1e-4
+    )
+
+
+def test_finite_extreme_powers_use_a_representable_constant_mean():
+    power = np.array([8e307, 9e307, 1e308, 1.1e308])
+    result = fit_psd(
+        np.linspace(0.1, 0.4, power.size),
+        power,
+        4,
+        "constant",
+        _constant_parameters(1e308, 1e300, 1.5e308),
+        starts=1,
+    )
+    # The sum overflows even though the MLE itself is representable. Compute
+    # the independent average in smaller physical units before scaling back.
+    expected = np.mean(power / 1e308) * 1e308
+    assert result["convergence"]["success"] is True
+    assert _value(result, "noise") == pytest.approx(expected, rel=2e-15)
+    np.testing.assert_allclose(result["model_power"], expected, rtol=2e-15)
+    assert _row(result, "noise")["at_bound"] is False
+    # The physical covariance exceeds float64; it must not become an infinite
+    # published variance or prevent serialization of the valid fit estimate.
+    assert result["uncertainty"]["status"] == "unavailable"
+    assert result["uncertainty"]["covariance"] is None
+    json.dumps(result, allow_nan=False)
+
+
+def _independent_continuum_score_and_hessian(frequency, power, averages, result):
+    noise = _value(result, "noise")
+    amplitude = _value(result, "continuum_amplitude")
+    index = _value(result, "continuum_index")
+    logarithm = np.log(frequency)
+    continuum_shape = frequency**-index
+    mean = noise + amplitude * continuum_shape
+    first = np.column_stack(
+        (
+            np.ones(frequency.size),
+            continuum_shape,
+            -amplitude * continuum_shape * logarithm,
+        )
+    )
+    fractional_residual = (mean - power) / mean
+    first_over_mean = first / mean[:, None]
+    score = averages * first_over_mean.T @ fractional_residual
+    hessian = (
+        averages
+        * first_over_mean.T
+        @ ((1 - 2 * fractional_residual)[:, None] * first_over_mean)
+    )
+    amplitude_index_term = averages * np.sum(
+        fractional_residual * (-continuum_shape * logarithm) / mean
+    )
+    hessian[1, 2] += amplitude_index_term
+    hessian[2, 1] += amplitude_index_term
+    hessian[2, 2] += averages * np.sum(
+        fractional_residual * amplitude * continuum_shape * logarithm**2 / mean
+    )
+    return score, hessian
+
+
+@pytest.mark.parametrize("averages", [1e8, 2**53 - 1])
+def test_convergence_precision_uses_the_full_gamma_statistical_scale(averages):
+    frequency = np.linspace(0.05, 16, 256)
+    power = 2 + 10 * frequency**-1.2
+    result = fit_psd(
+        frequency,
+        power,
+        averages,
+        "power_law_constant",
+        _continuum_parameters(2.5, 3, 1),
+        starts=1,
+    )
+    # The optimizer omits m because it does not change the optimum, but a
+    # numerical residual tolerable at m=1e8 is tens of local standard errors
+    # at m=2**53-1. Independently differentiate the physical Gamma likelihood;
+    # do not use the production optimizer gradient or covariance as an oracle.
+    score, hessian = _independent_continuum_score_and_hessian(
+        frequency, power, averages, result
+    )
+    displacement = np.sqrt(score @ np.linalg.solve(hessian, score))
+    precision = result["convergence"]["precision"]
+    assert precision["method"] == "full_gamma_score_observed_hessian"
+    assert precision["maximum_displacement"] == pytest.approx(0.1)
+    assert precision["newton_displacement"] == pytest.approx(
+        displacement, rel=2e-6, abs=1e-8
+    )
+    if averages == 1e8:
+        assert displacement < 0.1
+        assert result["convergence"]["success"] is True
+        assert precision["status"] == "passed"
+        assert result["uncertainty"]["status"] == "available"
+    else:
+        assert displacement > 0.1
+        assert result["convergence"]["success"] is False
+        assert precision["status"] == "failed"
+        assert result["uncertainty"]["status"] == "unavailable"
+        assert result["uncertainty"]["covariance"] is None
+        assert all(row["standard_error"] is None for row in result["parameters"])
+        assert any("precision" in warning.lower() for warning in result["warnings"])
+    json.dumps(result, allow_nan=False)
+
+
+def test_exact_analytic_constant_remains_valid_at_maximum_averaging():
+    averages = 2**53 - 1
+    result = fit_psd(
+        np.linspace(0.1, 0.4, 4),
+        np.array([1, 2, 3, 4], dtype=float),
+        averages,
+        "constant",
+        _constant_parameters(),
+        starts=1,
+    )
+    assert result["convergence"]["success"] is True
+    assert result["convergence"]["precision"]["status"] == "passed"
+    assert result["convergence"]["precision"]["newton_displacement"] < 1e-6
+    assert _value(result, "noise") == 2.5
+    assert result["uncertainty"]["status"] == "available"
+    assert _row(result, "noise")["standard_error"] == pytest.approx(
+        2.5 / np.sqrt(4 * averages), rel=1e-10
+    )
+    json.dumps(result, allow_nan=False)

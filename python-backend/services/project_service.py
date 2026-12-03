@@ -1,6 +1,7 @@
 """Versioned, non-executable, self-contained analysis session persistence."""
 
 import base64
+import copy
 import io
 import math
 import json
@@ -188,10 +189,417 @@ def validate_workspace(workspace):
         json.dumps(workspace, allow_nan=False)
 
 
+def validate_renderer_records(renderer):
+    """Match renderer restoration checks before publishing any saved objects.
+
+    Original projects can omit wrapper metadata: the renderer supplies those
+    defaults without rewriting saved records. Explicitly malformed values are
+    different from absent legacy fields and must reject the complete import.
+    Reserved diagnostic records have an additional parent-bound schema.
+    """
+    if not isinstance(renderer, dict):
+        raise ValueError("Invalid saved analysis records")
+    _validate_renderer_fits(renderer)
+    json.dumps(renderer, allow_nan=False)
+    for key, record in renderer.items():
+        if not isinstance(record, dict) or "result" not in record:
+            raise ValueError("Invalid saved analysis records")
+        if (
+            not isinstance(record.get("resultInputs"), (dict, type(None)))
+            or not isinstance(record.get("warnings", []), list)
+            or any(
+                not isinstance(warning, str) for warning in record.get("warnings", [])
+            )
+            or not isinstance(record.get("stale", False), bool)
+        ):
+            raise ValueError("Invalid saved analysis metadata")
+        identity = record.get("resultIdentity")
+        if identity is not None:
+            if not isinstance(identity, dict):
+                raise ValueError("Invalid saved analysis identity")
+            for field in ("resultId", "backendSessionId"):
+                if identity.get(field) is not None and not isinstance(
+                    identity[field], str
+                ):
+                    raise ValueError("Invalid saved analysis identity")
+            generation = identity.get("backendGeneration")
+            if generation is not None and (
+                isinstance(generation, bool)
+                or not isinstance(generation, (int, float))
+                or not 0 <= generation <= 2**53 - 1
+                or int(generation) != generation
+            ):
+                raise ValueError("Invalid saved analysis identity")
+            if "completedAt" in identity and not isinstance(
+                identity["completedAt"], str
+            ):
+                raise ValueError("Invalid saved analysis identity")
+
+        if not key.startswith("__diagnostic__:"):
+            continue
+        result = record["result"]
+        if not isinstance(result, dict):
+            raise ValueError("Invalid saved diagnostic record")
+        kinds = {
+            "white-noise",
+            "band-rms",
+            "significance",
+            "modulation-upper-limit",
+        }
+        data = result.get("data")
+        if (
+            result.get("schema") != "stingray-explorer.diagnostic.v1"
+            or not isinstance(result.get("workspaceKey"), str)
+            or not isinstance(result.get("parentName"), str)
+            or not isinstance(result.get("parentResultId"), str)
+            or not result["parentResultId"]
+            or not isinstance(result.get("kind"), str)
+            or result["kind"] not in kinds
+            or not isinstance(result.get("inputs"), dict)
+            or not isinstance(result.get("completedAt"), str)
+            or not isinstance(data, dict)
+            or data.get("name") != result["parentName"]
+            or data.get("result_id") != result["parentResultId"]
+            or not isinstance(record.get("warnings"), list)
+        ):
+            raise ValueError("Invalid saved diagnostic record")
+        # JSON.stringify uses compact non-ASCII JSON and escapes unpaired
+        # UTF-16 surrogates. Match that exact reserved-key contract so a key
+        # the renderer would reject cannot partially import backend state.
+        expected_key = "__diagnostic__:" + json.dumps(
+            [
+                result["workspaceKey"],
+                result["kind"],
+                result["parentName"],
+                result["parentResultId"],
+            ],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8", errors="backslashreplace").decode("utf-8")
+        if key != expected_key:
+            raise ValueError("Invalid saved diagnostic record")
+
+
+def _validate_renderer_fits(renderer):
+    """Reject malformed fit projections before saving or publishing any state."""
+    from .fit_products import claims_psd_fit, validate_psd_fit
+
+    if not isinstance(renderer, dict):
+        raise ValueError("Invalid saved analysis records")
+    for wrapper in renderer.values():
+        if not isinstance(wrapper, dict):
+            continue
+        result = wrapper.get("result")
+        if not claims_psd_fit(result):
+            continue
+        validate_psd_fit(result)
+        identity = wrapper.get("resultIdentity")
+        if identity is not None:
+            if not isinstance(identity, dict) or any(
+                identity.get(outer) is not None and identity[outer] != result[inner]
+                for outer, inner in (
+                    ("resultId", "result_id"),
+                    ("backendSessionId", "backend_session_id"),
+                )
+            ):
+                raise ValueError(
+                    "Saved PSD fit wrapper identity does not match its result"
+                )
+    _validate_renderer_posteriors(renderer)
+    _validate_renderer_simulators(renderer)
+    _validate_renderer_pulsars(renderer)
+
+
+def _validate_renderer_posteriors(renderer, analyses=None, spectra=None):
+    """Bound previews and bind them to available full scientific products."""
+    from .posterior_products import (
+        POSTERIOR_SCHEMA,
+        claims_psd_posterior,
+        validate_psd_posterior_view,
+    )
+
+    available = {}
+    if analyses is not None:
+        from .posterior_products import validate_posterior_fit_input
+
+        available = {
+            value["result_id"]: value
+            for value in analyses.values()
+            if isinstance(value, dict) and value.get("schema") == POSTERIOR_SCHEMA
+        }
+        for posterior in available.values():
+            fit = analyses.get(posterior["parent_fit"]["name"])
+            if (
+                isinstance(fit, dict)
+                and fit.get("result_id") == posterior["parent_fit"]["result_id"]
+            ):
+                validate_posterior_fit_input(posterior, fit)
+    for wrapper in renderer.values():
+        if not isinstance(wrapper, dict):
+            continue
+        view = wrapper.get("result")
+        if not claims_psd_posterior(view):
+            continue
+        canonical = available.get(view.get("result_id"))
+        validate_psd_posterior_view(view, canonical=canonical)
+        identity = wrapper.get("resultIdentity")
+        if identity is not None and (
+            not isinstance(identity, dict)
+            or any(
+                identity.get(outer) is not None and identity[outer] != view[inner]
+                for outer, inner in (
+                    ("resultId", "result_id"),
+                    ("backendSessionId", "backend_session_id"),
+                )
+            )
+        ):
+            raise ValueError(
+                "Saved PSD posterior wrapper identity does not match its result"
+            )
+        if analyses is not None:
+            view["display"]["export_full_chain_available"] = canonical is not None
+            view["display"]["full_chain_diagnostics_verified"] = canonical is not None
+    _validate_renderer_assessments(renderer, analyses, spectra)
+
+
+def _validate_renderer_assessments(renderer, analyses=None, spectra=None):
+    """Keep bounded assessments distinct from complete calibrated trial products."""
+    from .assessment_products import (
+        ASSESSMENT_SCHEMA,
+        claims_psd_assessment,
+        validate_assessment_parent_inputs,
+        validate_assessment_source_input,
+        validate_psd_assessment,
+        validate_psd_assessment_view,
+    )
+
+    available = {}
+    if analyses is not None:
+        available = {
+            value["result_id"]: value
+            for value in analyses.values()
+            if isinstance(value, dict) and value.get("schema") == ASSESSMENT_SCHEMA
+        }
+        for assessment in available.values():
+            validate_psd_assessment(assessment)
+            if spectra is not None:
+                source = spectra.get(assessment["source_spectrum"]["name"])
+                identity = getattr(source, "result_identity", {})
+                if (
+                    identity.get("result_id")
+                    == assessment["source_spectrum"]["result_id"]
+                ):
+                    validate_assessment_source_input(assessment, source)
+            parents = []
+            for key in ("null_fit", "alternative_fit", "null_posterior"):
+                parent = analyses.get(assessment[key]["name"])
+                if (
+                    isinstance(parent, dict)
+                    and parent.get("result_id") == assessment[key]["result_id"]
+                ):
+                    parents.append(parent)
+                elif key != "null_posterior":
+                    parents.append(assessment["input_snapshot"][key])
+                else:
+                    parents.append(None)
+            if parents[2] is not None:
+                validate_assessment_parent_inputs(assessment, *parents)
+            else:
+                for key, parent in zip(("null_fit", "alternative_fit"), parents[:2]):
+                    from .assessment_products import _equal
+
+                    if not _equal(parent, assessment["input_snapshot"][key]):
+                        raise ValueError(
+                            "Saved PSD assessment parent fit disagrees with its captured input"
+                        )
+    for wrapper in renderer.values():
+        if not isinstance(wrapper, dict):
+            continue
+        view = wrapper.get("result")
+        if not claims_psd_assessment(view):
+            continue
+        canonical = available.get(view.get("result_id"))
+        validate_psd_assessment_view(view, canonical=canonical)
+        identity = wrapper.get("resultIdentity")
+        if identity is not None and (
+            not isinstance(identity, dict)
+            or any(
+                identity.get(outer) is not None and identity[outer] != view[inner]
+                for outer, inner in (
+                    ("resultId", "result_id"),
+                    ("backendSessionId", "backend_session_id"),
+                )
+            )
+        ):
+            raise ValueError(
+                "Saved PSD assessment wrapper identity does not match its result"
+            )
+        if analyses is not None:
+            view["display"]["export_full_trials_available"] = canonical is not None
+            view["display"]["full_calibration_verified"] = canonical is not None
+
+
+def _validate_renderer_simulators(
+    renderer, analyses=None, native_state=None, event_ids=None, lightcurve_ids=None
+):
+    """Validate preview authority and every available matching native dataset."""
+    from .simulator_products import (
+        OBSERVATION_SCHEMA,
+        RECOVERY_SCHEMA,
+        claims_simulated_observation,
+        claims_qpo_recovery,
+        validate_simulator_product,
+        validate_simulated_native_outputs,
+        validate_simulated_observation_view,
+        validate_qpo_recovery_view,
+        validate_recovery_parent_input,
+    )
+
+    available = {}
+    if analyses is not None:
+        available = {
+            value["result_id"]: value
+            for value in analyses.values()
+            if isinstance(value, dict)
+            and value.get("schema") in {OBSERVATION_SCHEMA, RECOVERY_SCHEMA}
+        }
+        for record in available.values():
+            validate_simulator_product(record)
+            if record["schema"] == RECOVERY_SCHEMA:
+                parent = analyses.get(record["parent_observation"]["name"])
+                if (
+                    isinstance(parent, dict)
+                    and parent.get("result_id")
+                    == record["parent_observation"]["result_id"]
+                ):
+                    validate_recovery_parent_input(record, parent)
+            elif native_state is not None:
+                objects = {}
+                for role, store, ids in (
+                    ("lightcurve", "lightcurve_data", lightcurve_ids),
+                    ("events", "event_data", event_ids),
+                    ("spectrum", "spectrum_data", None),
+                ):
+                    descriptor = record["native_outputs"][role]
+                    obj = (
+                        None
+                        if descriptor is None
+                        else native_state[store].get(descriptor["name"])
+                    )
+                    actual_id = (
+                        ids.get(descriptor["name"])
+                        if obj is not None and ids is not None
+                        else getattr(obj, "result_identity", {}).get("result_id")
+                    )
+                    objects[role] = (
+                        obj
+                        if descriptor is not None
+                        and actual_id == descriptor["result_id"]
+                        else None
+                    )
+                descriptor = record["native_outputs"]["events"]
+                validate_simulated_native_outputs(
+                    record,
+                    objects["lightcurve"],
+                    objects["events"],
+                    objects["spectrum"],
+                    available_only=True,
+                    event_dataset_id=event_ids.get(descriptor["name"])
+                    if descriptor is not None and objects["events"] is not None
+                    else None,
+                )
+    for wrapper in renderer.values():
+        if not isinstance(wrapper, dict):
+            continue
+        view = wrapper.get("result")
+        if not claims_simulated_observation(view) and not claims_qpo_recovery(view):
+            continue
+        canonical = available.get(view.get("result_id"))
+        if claims_simulated_observation(view):
+            validate_simulated_observation_view(view, canonical)
+        else:
+            validate_qpo_recovery_view(view, canonical)
+        identity = wrapper.get("resultIdentity")
+        if identity is not None and (
+            not isinstance(identity, dict)
+            or any(
+                identity.get(outer) is not None and identity[outer] != view[inner]
+                for outer, inner in (
+                    ("resultId", "result_id"),
+                    ("backendSessionId", "backend_session_id"),
+                )
+            )
+        ):
+            raise ValueError(
+                "Saved simulator wrapper identity disagrees with its result"
+            )
+        if analyses is not None:
+            view["display"]["export_full_product_available"] = canonical is not None
+            view["display"]["full_record_verified"] = canonical is not None
+
+
+def _validate_renderer_pulsars(renderer, analyses=None, events=None, event_ids=None):
+    """Bind bounded timing views and every matching native source to full data."""
+    from .pulsar_products import (
+        SCHEMAS,
+        claims_pulsar_product,
+        validate_pulsar_product,
+        validate_pulsar_view,
+        validate_pulsar_source_input,
+    )
+
+    available = {}
+    if analyses is not None:
+        for name, record in analyses.items():
+            if not claims_pulsar_product(record):
+                continue
+            validate_pulsar_product(record)
+            if record["name"] != name or record["schema"] not in SCHEMAS.values():
+                raise ValueError("Invalid saved pulsar product store name")
+            available[record["result_id"]] = record
+            identity = record["source_event_list"]
+            if (
+                events is not None
+                and event_ids is not None
+                and event_ids.get(identity["name"]) == identity["result_id"]
+            ):
+                source = events.get(identity["name"])
+                if source is None:
+                    raise ValueError(
+                        "Saved pulsar source identity has no native dataset"
+                    )
+                validate_pulsar_source_input(record, source, identity)
+    for wrapper in renderer.values():
+        if not isinstance(wrapper, dict):
+            continue
+        view = wrapper.get("result")
+        if not claims_pulsar_product(view):
+            continue
+        canonical = available.get(view.get("result_id"))
+        validate_pulsar_view(view, canonical)
+        identity = wrapper.get("resultIdentity")
+        if identity is not None and (
+            not isinstance(identity, dict)
+            or any(
+                identity.get(outer) is not None and identity[outer] != view[inner]
+                for outer, inner in (
+                    ("resultId", "result_id"),
+                    ("backendSessionId", "backend_session_id"),
+                )
+            )
+        ):
+            raise ValueError("Saved pulsar wrapper identity disagrees with its result")
+        if analyses is not None:
+            view["display"]["export_full_product_available"] = canonical is not None
+            view["display"]["full_record_verified"] = canonical is not None
+
+
 class ProjectService(BaseService):
     def save(self, destination_path, destination_grant, renderer, workspace=None):
         try:
             validate_workspace(workspace)
+            _validate_renderer_fits(renderer)
+            renderer = copy.deepcopy(renderer)
             checked_version(stingray.__version__)
             from .project_archive import (
                 ArrayWriter,
@@ -213,6 +621,32 @@ class ProjectService(BaseService):
                         # Serialize under the state lock: deletion must not clear
                         # source arrays during this coherent streaming snapshot.
                         with self.state._lock:
+                            _validate_renderer_posteriors(
+                                renderer,
+                                self.state._analysis_results,
+                                self.state._spectrum_data,
+                            )
+                            _validate_renderer_simulators(
+                                renderer,
+                                self.state._analysis_results,
+                                {
+                                    key: getattr(self.state, "_" + key)
+                                    for key in (
+                                        "event_data",
+                                        "lightcurve_data",
+                                        "spectrum_data",
+                                    )
+                                },
+                                self.state._event_identities,
+                                self.state._lightcurve_identities,
+                            )
+                            _validate_renderer_pulsars(
+                                renderer,
+                                self.state._analysis_results,
+                                self.state._event_data,
+                                self.state._event_identities,
+                            )
+                            snapshot_revision = self.state._state_revision
                             payload = {
                                 "schema": ARCHIVE_SCHEMA,
                                 "stingray_version": stingray.__version__,
@@ -248,7 +682,13 @@ class ProjectService(BaseService):
                 byte_size = publication.verified_size()
                 publication.publish()
             return self.create_result(
-                success=True, data={"bytes": byte_size}, message="Project saved"
+                success=True,
+                data={
+                    "bytes": byte_size,
+                    "backend_session_id": self.state.session_id,
+                    "state_revision": snapshot_revision,
+                },
+                message="Project saved",
             )
         except Exception as error:
             return self.handle_error(error, "Saving project")
@@ -304,20 +744,7 @@ class ProjectService(BaseService):
             validate_workspace(workspace)
             if set(state) != set(GROUPS) or not isinstance(renderer, dict):
                 raise ValueError("Invalid project workspace")
-            json.dumps(renderer, allow_nan=False)
-            if any(
-                not isinstance(record, dict) or "result" not in record
-                for record in renderer.values()
-            ):
-                raise ValueError("Invalid saved analysis records")
-            for record in renderer.values():
-                if (
-                    not isinstance(record.get("resultInputs"), (dict, type(None)))
-                    or not isinstance(record.get("resultIdentity"), (dict, type(None)))
-                    or not isinstance(record.get("warnings", []), list)
-                    or not isinstance(record.get("stale", False), bool)
-                ):
-                    raise ValueError("Invalid saved analysis metadata")
+            validate_renderer_records(renderer)
             for group in GROUPS:
                 if not isinstance(state[group], dict) or any(
                     not isinstance(name, str) or not name for name in state[group]
@@ -385,6 +812,50 @@ class ProjectService(BaseService):
                                 array.ndim != 0 and array.shape != frequency.shape
                             ):
                                 raise ValueError("Invalid saved spectrum column")
+            from .fit_products import claims_psd_fit, validate_psd_fit
+            from .posterior_products import claims_psd_posterior, validate_psd_posterior
+            from .assessment_products import (
+                claims_psd_assessment,
+                validate_psd_assessment,
+            )
+            from .simulator_products import (
+                claims_simulator_product,
+                validate_simulator_product,
+            )
+
+            for name, obj in state["analysis_results"].items():
+                if claims_psd_fit(obj):
+                    validate_psd_fit(obj)
+                    if obj["name"] != name:
+                        raise ValueError("Invalid saved PSD fit store name")
+                if claims_psd_posterior(obj):
+                    validate_psd_posterior(obj)
+                    if obj["name"] != name:
+                        raise ValueError("Invalid saved PSD posterior store name")
+                if claims_psd_assessment(obj):
+                    validate_psd_assessment(obj)
+                    if obj["name"] != name:
+                        raise ValueError("Invalid saved PSD assessment store name")
+                if claims_simulator_product(obj):
+                    validate_simulator_product(obj)
+                    if obj["name"] != name:
+                        raise ValueError("Invalid saved simulator product store name")
+            _validate_renderer_posteriors(
+                renderer, state["analysis_results"], state["spectrum_data"]
+            )
+            _validate_renderer_simulators(
+                renderer,
+                state["analysis_results"],
+                state,
+                payload["event_ids"],
+                payload["lightcurve_ids"],
+            )
+            _validate_renderer_pulsars(
+                renderer,
+                state["analysis_results"],
+                state["event_data"],
+                payload["event_ids"],
+            )
             for group, key in (
                 ("event_data", "event_ids"),
                 ("lightcurve_data", "lightcurve_ids"),
@@ -395,6 +866,9 @@ class ProjectService(BaseService):
                 ):
                     raise ValueError("Invalid project dataset identities")
             with self.state._lock:
+                was_empty = not any(
+                    getattr(self.state, "_" + group) for group in GROUPS
+                )
                 for group in GROUPS:
                     if set(getattr(self.state, "_" + group)) & set(state[group]):
                         raise ValueError(
@@ -409,6 +883,7 @@ class ProjectService(BaseService):
                 ]
                 self.state._event_identities.update(payload["event_ids"])
                 self.state._lightcurve_identities.update(payload["lightcurve_ids"])
+                imported_revision = self.state._workspace_changed_locked()
             return self.create_result(
                 success=True,
                 data={
@@ -416,6 +891,10 @@ class ProjectService(BaseService):
                     "renderer": renderer,
                     "workspace": workspace,
                     "counts": {key: len(value) for key, value in state.items()},
+                    "backend_session_id": self.state.session_id,
+                    "state_revision": imported_revision,
+                    "was_empty": was_empty,
+                    "merged": not was_empty,
                 },
                 message=(
                     f"Project reopened: saved with Stingray {report['source_stingray_version']}, running {report['runtime_stingray_version']}. Original results and provenance preserved."

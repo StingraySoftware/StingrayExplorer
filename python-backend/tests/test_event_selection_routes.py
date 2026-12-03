@@ -89,6 +89,18 @@ EXEMPT = {
     "/api/data/derived/join": "joins whole EventLists; filter each one first",
     "/api/data/derived/sort": "sorts a whole EventList; filter it first",
     "/api/data/derived/deadtime": "applies dead time to a whole EventList",
+    "/api/pulsar/fold": (
+        "captures one immutable EventList and its selection provenance; derive "
+        "a filtered EventList first"
+    ),
+    "/api/pulsar/phaseogram": (
+        "captures one immutable EventList and its selection provenance; derive "
+        "a filtered EventList first"
+    ),
+    "/api/pulsar/search": (
+        "captures one immutable EventList and its selection provenance; derive "
+        "a filtered EventList first"
+    ),
 }
 # Counts a selection for the renderer's live preview; publishes nothing.
 PREVIEW = "/api/data/selection-preview"
@@ -222,6 +234,69 @@ def test_every_event_list_route_is_covered_or_exempt(selection_app):
     assert readers - covered - set(EXEMPT) == set()
     assert set(EXEMPT) <= readers
     assert covered <= readers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["fold", "phaseogram", "search"])
+async def test_pulsar_routes_analyze_the_derived_selection(selection_app, operation):
+    """The declared immutable-input workflow uses actual filtered photons."""
+    state = selection_app.state.state_manager
+    parent = state.get_event_data("a")
+    parent_times = np.array(parent.time, copy=True)
+    parent_energy = np.array(parent.energy, copy=True)
+    chosen = (parent_energy >= 2.0) & (parent_energy < 5.0)
+    assert 0 < chosen.sum() < len(parent_times)
+    _payload(
+        await _post(
+            selection_app,
+            FILTER,
+            {
+                "event_list_name": "a",
+                "selection": ENERGY_CUT,
+                "output_name": "pulsar_selected",
+            },
+        )
+    )
+    filtered = state.get_event_data("pulsar_selected")
+    np.testing.assert_array_equal(filtered.time, parent_times[chosen])
+    identity = state.get_event_identity("pulsar_selected")
+    request = {
+        "event_list_name": "pulsar_selected",
+        "expected_event_list_id": identity,
+        "output_name": "selected_pulsar_result",
+        "reference_time": "0",
+        "nbin": 8,
+        "background": False,
+    }
+    if operation == "search":
+        request.update(
+            frequency_min=0.5,
+            frequency_max=1.0,
+            frequency_count=3,
+            method="z2_n",
+            nharm=1,
+        )
+    else:
+        request["frequency"] = 1.0
+    if operation == "phaseogram":
+        request["nt"] = 4
+    view = _payload(await _post(selection_app, f"/api/pulsar/{operation}", request))[
+        "data"
+    ]
+    assert view["source_event_list"]["result_id"] == identity
+    full = state.get_analysis_result("selected_pulsar_result")
+    np.testing.assert_array_equal(full["input_snapshot"]["time"], parent_times[chosen])
+    lineage = full["input_snapshot"]["metadata"]["event_lineage"]
+    assert lineage == filtered.event_lineage
+    assert lineage["operation"] == "filter"
+    assert lineage["parents"][0]["dataset_id"] == state.get_event_identity("a")
+    accepted = np.zeros(len(filtered.time), dtype=bool)
+    for start, stop in filtered.gti:
+        accepted |= (filtered.time >= start) & (filtered.time < stop)
+    counts = full["arrays"]["count_profiles" if operation == "search" else "counts"]
+    np.testing.assert_array_equal(np.sum(counts, axis=-1), accepted.sum())
+    np.testing.assert_array_equal(parent.time, parent_times)
+    np.testing.assert_array_equal(parent.energy, parent_energy)
 
 
 @pytest.mark.asyncio

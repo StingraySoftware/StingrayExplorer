@@ -12,34 +12,37 @@ PREVIEW_SEGMENTS = 16
 PREVIEW_MAX_FREQUENCIES = 512
 
 
-def _finite(values):
-    return [None if not np.isfinite(value) else float(value) for value in np.ravel(values)]
-
-
 def _preview(events, dt, segment_size, norm):
     """A dynamical power spectrum of the first segments only, for early display."""
     from stingray import DynamicalPowerspectrum
     from stingray.gti import cross_two_gtis
 
     from services.analysis_helpers import event_gtis
+    from services.display_projection import dynamical_projection
     from services.scientific_compatibility import compatible_event_lightcurve
 
     gti = event_gtis(events)
     window = np.array([[gti[0, 0], gti[0, 0] + PREVIEW_SEGMENTS * segment_size]])
     preview_gti = cross_two_gtis(gti, window)
-    lightcurve = compatible_event_lightcurve(events, dt)
-    keep = (lightcurve.time >= preview_gti[0, 0]) & (lightcurve.time < preview_gti[-1, 1])
-    lightcurve = lightcurve.apply_mask(keep)
-    lightcurve.gti = preview_gti
+    # Restrict photons and exposure before histogramming. Building the full
+    # observation's light curve and slicing it afterward makes preview latency
+    # and memory scale with the final observation instead of this small window.
+    times = np.asarray(events.time)
+    keep = np.zeros(times.size, dtype=bool)
+    for start, stop in preview_gti:
+        keep |= (times >= start) & (times < stop)
+    preview_events = events.apply_mask(keep, inplace=False)
+    preview_events.gti = preview_gti
+    lightcurve = compatible_event_lightcurve(preview_events, dt)
     preview = DynamicalPowerspectrum(lightcurve, segment_size=segment_size, norm=norm)
-    stride = max(1, int(np.ceil(len(preview.freq) / PREVIEW_MAX_FREQUENCIES)))
     return {
+        **dynamical_projection(
+            preview,
+            max_frequency_bins=PREVIEW_MAX_FREQUENCIES,
+            max_time_bins=PREVIEW_SEGMENTS,
+        ),
         "preview": True,
         "n_segments": int(len(preview.time)),
-        "freq": _finite(preview.freq[::stride]),
-        "time": _finite(preview.time),
-        "dyn_ps": [_finite(row) for row in np.asarray(preview.dyn_ps)[::stride]],
-        "frequency_stride": stride,
         "norm": norm,
     }
 
@@ -84,9 +87,53 @@ def dynamical_power_spectrum(payload, emit):
         selection=selection,
     )
     emit("progress", (0.95, "Returning the result"))
+    stored_name = (result.get("data") or {}).get("name")
     stored = (
-        state.get_spectrum_data(params["output_name"])
-        if result.get("success") and params.get("output_name")
+        state.get_spectrum_data(stored_name)
+        if result.get("success") and stored_name
         else None
     )
     return {"response": result, "stored": stored}
+
+
+def psd_fit(payload, emit):
+    """Fit detached, identity-bound PSD inputs in an admitted worker."""
+    from services.modeling_service import compute_psd_fit
+
+    emit("progress", (0.05, "Preparing the captured PSD bins"))
+    return compute_psd_fit(payload, emit)
+
+
+def psd_posterior(payload, emit):
+    """Sample detached, identity-bound PSD fit inputs in an admitted worker."""
+    from services.posterior_service import compute_psd_posterior
+
+    return compute_psd_posterior(payload, emit)
+
+
+def psd_assessment(payload, emit):
+    """Assess detached PSD fits and their verified continuum posterior."""
+    from services.assessment_service import compute_psd_assessment
+
+    return compute_psd_assessment(payload, emit)
+
+
+def simulator_observation(payload, emit):
+    """Generate one detached scientific observation and its native products."""
+    from services.simulator_service import compute_simulated_observation
+
+    return compute_simulated_observation(payload, emit)
+
+
+def simulator_recovery(payload, emit):
+    """Run independent calibration, held-out null and injection trial groups."""
+    from services.simulator_service import compute_qpo_recovery
+
+    return compute_qpo_recovery(payload, emit)
+
+
+def pulsar_timing(payload, emit):
+    """Run one captured, constant-frequency Pulsar timing analysis."""
+    from services.pulsar_service import compute_pulsar
+
+    return compute_pulsar(payload, emit)

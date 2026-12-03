@@ -1,0 +1,83 @@
+"""Authenticated, identity-bound Pulsar timing endpoints."""
+
+import asyncio
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, Query, Request
+
+from models.pulsar import (
+    PulsarFoldRequest,
+    PulsarPhaseogramRequest,
+    PulsarSearchRequest,
+)
+from services.pulsar_service import PulsarService
+
+router = APIRouter()
+
+
+def get_pulsar_service(request: Request):
+    return PulsarService(
+        request.app.state.state_manager,
+        getattr(request.app.state, "performance_monitor", None),
+    )
+
+
+@router.get("/configuration")
+async def pulsar_configuration(service: PulsarService = Depends(get_pulsar_service)):
+    return await asyncio.to_thread(service.configuration)
+
+
+@router.get("/results")
+async def list_pulsar_results(
+    kind: Literal["pulsar_fold", "pulsar_phaseogram", "pulsar_search"] | None = None,
+    service: PulsarService = Depends(get_pulsar_service),
+):
+    return await asyncio.to_thread(service.list_results, kind)
+
+
+@router.get("/results/{name}")
+async def get_pulsar_result(
+    name: str,
+    expected_result_id: Annotated[str, Query(min_length=1, max_length=256)],
+    service: PulsarService = Depends(get_pulsar_service),
+):
+    return await asyncio.to_thread(service.get_result, name, expected_result_id)
+
+
+@router.post("/fold")
+async def fold_pulsar(
+    request: PulsarFoldRequest,
+    http_request: Request,
+    service: PulsarService = Depends(get_pulsar_service),
+):
+    if request.background:
+        return await asyncio.to_thread(
+            service.submit_fold, request, http_request.app.state.job_manager
+        )
+    return await asyncio.to_thread(service.fold, request)
+
+
+@router.post("/phaseogram")
+async def pulsar_phaseogram(
+    request: PulsarPhaseogramRequest,
+    http_request: Request,
+    service: PulsarService = Depends(get_pulsar_service),
+):
+    if request.background:
+        return await asyncio.to_thread(
+            service.submit_phaseogram, request, http_request.app.state.job_manager
+        )
+    return await asyncio.to_thread(service.phaseogram, request)
+
+
+@router.post("/search")
+async def search_pulsar(
+    request: PulsarSearchRequest,
+    http_request: Request,
+    service: PulsarService = Depends(get_pulsar_service),
+):
+    if request.background:
+        return await asyncio.to_thread(
+            service.submit_search, request, http_request.app.state.job_manager
+        )
+    return await asyncio.to_thread(service.search, request)

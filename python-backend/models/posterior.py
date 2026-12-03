@@ -1,0 +1,62 @@
+"""Explicit, finite-prior requests for identity-bound PSD posterior sampling."""
+
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from services.utility_helpers import validate_derived_name
+
+FiniteNumber = Annotated[float, Field(strict=True, allow_inf_nan=False)]
+
+
+class PsdPrior(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["uniform", "log_uniform"]
+    lower: FiniteNumber
+    upper: FiniteNumber
+
+    @model_validator(mode="after")
+    def validate_support(self):
+        if not self.lower < self.upper:
+            raise ValueError("Prior lower bound must be below its upper bound")
+        if self.kind == "log_uniform" and self.lower <= 0:
+            raise ValueError("A log-uniform prior requires a positive lower bound")
+        return self
+
+
+class PsdSampleRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    fit_name: str = Field(min_length=1, max_length=256)
+    expected_fit_id: str = Field(min_length=1, max_length=256)
+    output_name: str = Field(min_length=1, max_length=64)
+    priors: dict[str, PsdPrior] = Field(min_length=1, max_length=6)
+    walkers: int = Field(default=32, ge=4, le=128, strict=True)
+    warmup_steps: int = Field(default=500, ge=20, le=10_000, strict=True)
+    sample_steps: int = Field(default=2000, ge=20, le=20_000, strict=True)
+    seed: int = Field(ge=0, le=2**32 - 1, strict=True)
+    predictive_draws: int = Field(default=256, ge=32, le=512, strict=True)
+    background: bool = Field(default=True, strict=True)
+
+    @model_validator(mode="after")
+    def validate_request(self):
+        problem = validate_derived_name(self.output_name)
+        if problem:
+            raise ValueError(problem)
+        if self.walkers % 2:
+            raise ValueError("Use an even number of MCMC walkers")
+        for name, prior in self.priors.items():
+            if name in {"noise", "lorentzian_fwhm"} and prior.lower <= 0:
+                raise ValueError(f"{name} requires a positive prior lower bound")
+            if (
+                name
+                in {
+                    "continuum_amplitude",
+                    "lorentzian_amplitude",
+                    "lorentzian_frequency",
+                }
+                and prior.lower < 0
+            ):
+                raise ValueError(f"{name} requires a nonnegative prior lower bound")
+        return self

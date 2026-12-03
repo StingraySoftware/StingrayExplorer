@@ -250,6 +250,28 @@ def test_json_spectrum_verifies_values_identity_and_column_order(
     assert list(tmp_path.glob(".stingray-export-*")) == []
 
 
+def test_json_spectrum_compares_encoded_numbers_to_original_scientific_values(
+    spectra, tmp_path, monkeypatch
+):
+    encode_payload = io_module._json_export_payload
+
+    def rounded_payload(*args, **kwargs):
+        payload = encode_payload(*args, **kwargs)
+        # The emitted JSON is internally consistent, but its encoder changed
+        # a scientific value. Comparing the file to that same payload cannot
+        # establish a lossless scientific round trip.
+        payload["columns"]["power"][0] += 1
+        return payload
+
+    monkeypatch.setattr(io_module, "_json_export_payload", rounded_payload)
+    destination = tmp_path / "changed-by-encoder.json"
+    result = _export(IOUtilityService(spectra), spectra, "power", destination, "json")
+    assert not result["success"], result
+    assert "semantic verification" in result["error"]
+    assert not destination.exists()
+    assert list(tmp_path.glob(".stingray-export-*")) == []
+
+
 def test_spectrum_snapshot_caps_run_before_deepcopy_or_projection(
     spectra, tmp_path, monkeypatch
 ):
@@ -304,7 +326,7 @@ def test_inventory_disables_invalid_projection_even_without_optional_hdf5(
     assert "aligned" in entry["reason"] or "normalization" in entry["reason"]
 
 
-def test_dynamical_spectrum_is_explicitly_nonexportable_until_2d_projection_supported(
+def test_dynamical_spectrum_catalog_advertises_full_grid_exports(
     spectra,
 ):
     result = SpectrumService(spectra).create_dynamical_power_spectrum(
@@ -313,12 +335,11 @@ def test_dynamical_spectrum_is_explicitly_nonexportable_until_2d_projection_supp
     assert result["success"], result
     catalog = IOUtilityService(spectra).list_exportable_objects()
     entry = next(row for row in catalog["data"]["objects"] if row["name"] == "dynamic")
-    assert not entry["exportable"]
-    assert entry["formats"] == []
-    assert (
-        "dynamical" in entry["reason"].lower()
-        or "two-dimensional" in entry["reason"].lower()
-    )
+    spectrum = spectra.get_spectrum_data("dynamic")
+    assert entry["exportable"], entry
+    assert entry["formats"][:4] == ["csv", "ecsv", "json", "fits"]
+    assert entry["row_count"] == spectrum.dyn_ps.size
+    assert entry["result_id"] == spectrum.result_identity["result_id"]
 
 
 def test_identified_lightcurve_catalog_export_and_stale_guard_preserve_original_inputs(

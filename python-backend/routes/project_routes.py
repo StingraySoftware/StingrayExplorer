@@ -35,3 +35,16 @@ async def save_project(request: SaveProject, projects=Depends(service)):
 @router.post("/open", response_model=UtilityResponse)
 async def open_project(request: OpenProject, projects=Depends(service)):
     return await asyncio.to_thread(projects.reopen, **request.model_dump())
+
+
+@router.get("/status", response_model=UtilityResponse)
+async def project_status(request: Request, projects=Depends(service)):
+    """Authenticated workspace publication state, without scientific payloads."""
+    manager = getattr(request.app.state, "job_manager", None)
+    # Observe jobs first: a completion that publishes data before dropping out
+    # of the active set must not yield an older state revision with zero jobs.
+    # Avoid holding the state lock while taking the job manager's lock.
+    active_jobs = len(manager.get_active_jobs()) if manager else 0
+    snapshot = projects.state.workspace_status()
+    snapshot["active_jobs"] = active_jobs
+    return projects.create_result(success=True, data=snapshot)

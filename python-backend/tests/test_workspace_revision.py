@@ -1,0 +1,423 @@
+"""Unsaved-work guards observe published state, not reads or stale save acks."""
+
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+import json
+import threading
+import zipfile
+
+import httpx
+import numpy as np
+import pytest
+from stingray import EventList, Lightcurve, Powerspectrum
+
+from main import create_app
+from models.job import Job, JobStatus
+from services.job_manager import JobManager
+from services.project_service import ProjectService, decode, encode
+from services.state_manager import StateManager
+from tests.backend_auth import TEST_BACKEND_AUTH_HEADERS, TEST_BACKEND_SESSION_SECRET
+from tests.test_io_utility_service import TEST_SECRET, make_grant
+
+
+def _events(offset=0):
+    return EventList(time=np.arange(0.1, 8, 0.1) + offset, gti=[[offset, offset + 8]])
+
+
+def _lightcurve():
+    return Lightcurve(np.arange(0.5, 8), np.full(8, 10), dt=1, gti=[[0, 8]])
+
+
+def _revision(state):
+    return state.workspace_status()["state_revision"]
+
+
+@pytest.mark.parametrize(
+    "kind,factory",
+    [
+        ("event_data", _events),
+        ("lightcurve_data", _lightcurve),
+        ("spectrum_data", lambda: Powerspectrum(_lightcurve(), norm="leahy")),
+        ("analysis_result", lambda: {"value": [1, 2]}),
+    ],
+)
+def test_only_successful_publications_and_deletions_advance_revision(kind, factory):
+    state = StateManager()
+    add = getattr(state, "add_" + kind)
+    add_if_absent = getattr(state, "add_" + kind + "_if_absent")
+    remove = getattr(state, "remove_" + kind)
+    get = getattr(state, "get_" + kind)
+    assert _revision(state) == 0
+    assert not remove("missing")
+    assert _revision(state) == 0
+    add("one", factory())
+    assert _revision(state) == 1
+    assert get("one") is not None
+    assert state.get_summary()
+    assert _revision(state) == 1
+    assert not add_if_absent("one", factory())
+    assert _revision(state) == 1
+    add("one", factory())
+    assert _revision(state) == 2
+    assert add_if_absent("two", factory())
+    assert _revision(state) == 3
+    assert remove("one")
+    assert _revision(state) == 4
+    state.clear_all()
+    assert _revision(state) == 5
+    assert not state.workspace_status()["has_data"]
+    state.clear_all()
+    assert _revision(state) == 5
+
+
+def test_event_clear_and_preserved_identity_publication_are_counted_once():
+    state = StateManager()
+    state.add_event_data_with_identity("restored", _events(), "existing-dataset-id")
+    assert _revision(state) == 1
+    assert state.get_event_identity("restored") == "existing-dataset-id"
+    assert state.clear_event_data() == 1
+    assert _revision(state) == 2
+    assert state.clear_event_data() == 0
+    assert _revision(state) == 2
+
+
+def test_invalid_publication_does_not_advance_revision():
+    state = StateManager()
+    with pytest.raises(TypeError):
+        state.add_event_data("invalid", object())
+    assert _revision(state) == 0
+    assert not state.workspace_status()["has_data"]
+
+
+def test_concurrent_publications_have_one_monotonic_revision_per_acceptance():
+    state = StateManager()
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        accepted = list(
+            executor.map(
+                lambda index: state.add_analysis_result_if_absent("same", {"v": index}),
+                range(40),
+            )
+        )
+    assert sum(accepted) == 1
+    assert _revision(state) == 1
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        accepted = list(
+            executor.map(
+                lambda index: state.add_analysis_result_if_absent(
+                    f"result-{index}", {"v": index}
+                ),
+                range(80),
+            )
+        )
+    assert all(accepted)
+    assert _revision(state) == 81
+    assert state.workspace_status()["counts"]["analysis_results"] == 81
+
+
+def test_save_receipt_names_snapshot_revision_despite_later_mutation(
+    tmp_path, monkeypatch
+):
+    """A real writer publishes after another thread changes live state.
+
+    The verification barrier changes scheduling only: the original archive
+    verifier still checks every saved array and the actual secure publisher is
+    used. A receipt must describe those saved bytes, not live state at return.
+    """
+    from services import project_archive
+
+    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+    state = StateManager()
+    state.add_event_data("before", _events())
+    snapshot_revision = _revision(state)
+    verifying = threading.Event()
+    changed = threading.Event()
+    original_verify = project_archive.verify
+
+    def verify_after_mutation(*args, **kwargs):
+        payload = original_verify(*args, **kwargs)
+        verifying.set()
+        assert changed.wait(5), "concurrent mutation did not finish after snapshot"
+        return payload
+
+    def mutate():
+        assert verifying.wait(5), "writer did not reach archive verification"
+        state.add_event_data("after", _events(10))
+        changed.set()
+
+    thread = threading.Thread(target=mutate)
+    destination = tmp_path / "snapshot.srproj"
+    with monkeypatch.context() as context:
+        context.setattr(project_archive, "verify", verify_after_mutation)
+        thread.start()
+        saved = ProjectService(state).save(
+            str(destination), make_grant(destination, "write"), {}
+        )
+        thread.join(timeout=5)
+    assert not thread.is_alive()
+    assert saved["success"], saved
+    assert saved["data"]["backend_session_id"] == state.session_id
+    assert saved["data"]["state_revision"] == snapshot_revision
+    assert _revision(state) == snapshot_revision + 1
+    restored = StateManager()
+    reopened = ProjectService(restored).reopen(
+        str(destination), make_grant(destination, "read")
+    )
+    assert reopened["success"], reopened
+    assert restored.list_event_names() == ["before"]
+    assert reopened["data"]["state_revision"] == 1
+    assert reopened["data"]["was_empty"] is True
+    assert reopened["data"]["merged"] is False
+
+
+def test_reopen_is_one_atomic_mutation_and_conflicts_and_failures_are_not(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+    source = StateManager()
+    source.add_event_data("observation", _events())
+    source.add_analysis_result("statistics", {"value": [1, 2]})
+    path = tmp_path / "saved.srproj"
+    save = ProjectService(source).save(str(path), make_grant(path, "write"), {})
+    assert save["success"], save
+    assert save["data"]["state_revision"] == 2
+    assert _revision(source) == 2
+    duplicate = ProjectService(source).save(str(path), make_grant(path, "write"), {})
+    assert not duplicate["success"]
+    assert _revision(source) == 2
+
+    target = StateManager()
+    target.add_analysis_result("prior", {"value": 3})
+    opened = ProjectService(target).reopen(str(path), make_grant(path, "read"))
+    assert opened["success"], opened
+    assert opened["data"]["state_revision"] == 2
+    assert opened["data"]["backend_session_id"] == target.session_id
+    assert opened["data"]["was_empty"] is False
+    assert opened["data"]["merged"] is True
+    assert _revision(target) == 2
+    conflict = ProjectService(target).reopen(str(path), make_grant(path, "read"))
+    assert not conflict["success"]
+    assert _revision(target) == 2
+    np.testing.assert_array_equal(
+        target.get_event_data("observation").time,
+        source.get_event_data("observation").time,
+    )
+
+    invalid = tmp_path / "invalid.srproj"
+    invalid.write_text('{"schema":"unsupported"}')
+    rejected = ProjectService(target).reopen(str(invalid), make_grant(invalid, "read"))
+    assert not rejected["success"]
+    assert _revision(target) == 2
+
+
+def _renderer_archive(tmp_path, monkeypatch, renderer):
+    """Write real scientific arrays, then alter only unchecked renderer metadata."""
+    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+    source = StateManager()
+    source.add_event_data("incoming", _events())
+    original = tmp_path / "original.srproj"
+    saved = ProjectService(source).save(
+        str(original), make_grant(original, "write"), {}
+    )
+    assert saved["success"], saved
+    changed = tmp_path / "changed.srproj"
+    with zipfile.ZipFile(original) as archive, zipfile.ZipFile(changed, "w") as output:
+        for name in archive.namelist():
+            data = archive.read(name)
+            if name == "manifest.json":
+                payload = json.loads(data)
+                payload["renderer"] = encode(renderer)
+                data = json.dumps(payload, allow_nan=False).encode()
+            output.writestr(name, data)
+    # Every array's recorded checksum remains valid: rejection must be due to
+    # the renderer metadata, before the all-or-nothing scientific publication.
+    from services.project_archive import verify
+
+    with zipfile.ZipFile(changed) as archive:
+        payload = verify(archive)
+        assert decode(payload["renderer"]) == renderer
+    return changed
+
+
+def _assert_renderer_rejected_atomically(path):
+    target = StateManager()
+    original = _events(20)
+    target.add_event_data("existing", original)
+    original_times = original.time.copy()
+    original_id = target.get_event_identity("existing")
+    original_status = target.workspace_status()
+    opened = ProjectService(target).reopen(str(path), make_grant(path, "read"))
+    assert not opened["success"], opened
+    assert "Invalid saved" in opened["message"], opened
+    assert target.workspace_status() == original_status
+    assert target.list_event_names() == ["existing"]
+    assert target.get_event_identity("existing") == original_id
+    np.testing.assert_array_equal(
+        target.get_event_data("existing").time, original_times
+    )
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"warnings": [{}]},
+        {"warnings": None},
+        {"resultInputs": []},
+        {"resultInputs": "invalid"},
+        {"resultIdentity": []},
+        {"resultIdentity": {"resultId": {}}},
+        {"resultIdentity": {"backendSessionId": []}},
+        {"resultIdentity": {"backendGeneration": -1}},
+        {"resultIdentity": {"backendGeneration": 0.5}},
+        {"resultIdentity": {"backendGeneration": True}},
+        {"resultIdentity": {"backendGeneration": 2**53}},
+        {"resultIdentity": {"completedAt": {}}},
+        {"resultIdentity": {"completedAt": None}},
+        {"stale": "no"},
+        {"stale": None},
+    ],
+)
+def test_checksum_valid_bad_analysis_metadata_cannot_publish_backend_state(
+    tmp_path, monkeypatch, metadata
+):
+    renderer = {
+        "valid-first": {"result": {"power": [2]}},
+        "invalid": {"result": {"power": [3]}, **metadata},
+    }
+    path = _renderer_archive(tmp_path, monkeypatch, renderer)
+    _assert_renderer_rejected_atomically(path)
+
+
+def _diagnostic():
+    result = {
+        "schema": "stingray-explorer.diagnostic.v1",
+        "workspaceKey": "QuickLook/PowerSpectrum/index.tsx",
+        "kind": "band-rms",
+        "parentName": "observation-é",
+        "parentResultId": "saved-parent",
+        "inputs": {"min_freq": 1, "max_freq": 2},
+        "data": {"name": "observation-é", "result_id": "saved-parent", "rms": 0.1},
+        "completedAt": "2026-11-12T12:00:00.000Z",
+    }
+    key = "__diagnostic__:" + json.dumps(
+        [
+            result[name]
+            for name in ("workspaceKey", "kind", "parentName", "parentResultId")
+        ],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    return key, {"result": result, "warnings": [], "stale": False}
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("schema", "future"),
+        ("workspaceKey", None),
+        ("kind", "unknown"),
+        ("kind", {}),
+        ("parentName", None),
+        ("parentResultId", ""),
+        ("inputs", []),
+        ("data", {}),
+        ("data", {"name": "wrong", "result_id": "saved-parent"}),
+        ("data", {"name": "observation-é", "result_id": "wrong-parent"}),
+        ("completedAt", None),
+    ],
+)
+def test_checksum_valid_bad_diagnostic_cannot_publish_backend_state(
+    tmp_path, monkeypatch, field, value
+):
+    key, record = _diagnostic()
+    record["result"][field] = value
+    path = _renderer_archive(tmp_path, monkeypatch, {key: record})
+    _assert_renderer_rejected_atomically(path)
+
+
+@pytest.mark.parametrize("change", ["key", "missing-warnings", "warning-value"])
+def test_checksum_valid_bad_diagnostic_wrapper_is_rejected(
+    tmp_path, monkeypatch, change
+):
+    key, record = _diagnostic()
+    if change == "key":
+        key += " "
+    elif change == "missing-warnings":
+        record.pop("warnings")
+    else:
+        record["warnings"] = [42]
+    path = _renderer_archive(tmp_path, monkeypatch, {key: record})
+    _assert_renderer_rejected_atomically(path)
+
+
+def test_legacy_analysis_defaults_and_unicode_diagnostic_remain_readable(
+    tmp_path, monkeypatch
+):
+    key, diagnostic = _diagnostic()
+    renderer = {
+        "Legacy": {"result": {"power": [1]}, "settings": {"dt": 0.1}},
+        "Legacy identity": {
+            "result": None,
+            "resultIdentity": {
+                "resultId": None,
+                "backendSessionId": None,
+                "backendGeneration": 1.0,
+            },
+        },
+        key: diagnostic,
+    }
+    expected = deepcopy(renderer)
+    path = _renderer_archive(tmp_path, monkeypatch, renderer)
+    target = StateManager()
+    opened = ProjectService(target).reopen(str(path), make_grant(path, "read"))
+    assert opened["success"], opened
+    assert opened["data"]["renderer"] == expected
+    assert target.list_event_names() == ["incoming"]
+    assert _revision(target) == 1
+
+
+@pytest.mark.asyncio
+async def test_authenticated_status_tracks_imported_data_and_active_jobs():
+    app = create_app(session_secret=TEST_BACKEND_SESSION_SECRET)
+    state = StateManager()
+    app.state.state_manager = state
+    app.state.performance_monitor = None
+    manager = JobManager(state_manager=state, data_service=None)
+    app.state.job_manager = manager
+    job = Job(status=JobStatus.PENDING)
+    manager._jobs[job.id] = job
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            denied = await client.get("/api/projects/status")
+            assert denied.status_code == 401
+            initial = await client.get(
+                "/api/projects/status", headers=TEST_BACKEND_AUTH_HEADERS
+            )
+            assert initial.status_code == 200
+            assert initial.json()["data"] == {
+                "backend_session_id": state.session_id,
+                "state_revision": 0,
+                "has_data": False,
+                "counts": {
+                    "event_lists": 0,
+                    "lightcurves": 0,
+                    "spectra": 0,
+                    "analysis_results": 0,
+                },
+                "active_jobs": 1,
+            }
+            # Loading alone must make the backend revision observably dirty,
+            # even before a renderer analysis record has been created.
+            state.add_event_data("private-observation-name", _events())
+            job.status = JobStatus.COMPLETED
+            response = await client.get(
+                "/api/projects/status", headers=TEST_BACKEND_AUTH_HEADERS
+            )
+            assert response.json()["data"]["state_revision"] == 1
+            assert response.json()["data"]["has_data"] is True
+            assert response.json()["data"]["active_jobs"] == 0
+            assert "private-observation-name" not in response.text
+            assert _revision(state) == 1
+    finally:
+        manager.shutdown()

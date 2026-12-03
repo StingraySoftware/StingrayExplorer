@@ -1,0 +1,966 @@
+"""Independent statistical references for posterior-predictive PSD assessment.
+
+Reference distributions below follow directly from Gamma powers, multinomial
+simplex geometry and binomial counting. They do not use Stingray calibration
+code or assert uniformity of posterior-predictive tail probabilities.
+"""
+
+from copy import deepcopy
+from decimal import Decimal, localcontext
+from math import comb, floor
+
+import numpy as np
+import pytest
+from scipy.optimize import brentq
+from scipy.stats import beta, chi2, gamma
+
+from services.psd_assessment_math import (
+    assess_psd,
+    highest_outlier,
+    likelihood_ratio_statistic,
+    summarize_tail,
+    validate_assessment_budget,
+    validate_assessment_inputs,
+    validate_refit_stationarity,
+)
+from services.psd_fit_math import FitCancelled
+from services.fit_products import build_psd_fit_record
+from services.posterior_products import build_psd_posterior_record
+from services.psd_fit_math import fit_psd
+from services.psd_posterior_math import sample_psd_posterior
+
+
+def _maximum_cdf(value, averages, bins):
+    """Known-mean maximum of 2*m*P/S, including all frequency trials."""
+    return float(np.exp(bins * chi2.logcdf(value, df=2 * averages)))
+
+
+def _simplex_maximum_cdf(value, bins):
+    """m=1 powers divided by their fitted constant Gamma MLE."""
+    if value <= 2:
+        return 0.0
+    if value >= 2 * bins:
+        return 1.0
+    coordinate = value / (2 * bins)
+    return float(
+        sum(
+            (-1) ** index
+            * comb(bins, index)
+            * max(0.0, 1 - index * coordinate) ** (bins - 1)
+            for index in range(min(bins, floor(1 / coordinate)) + 1)
+        )
+    )
+
+
+def _counting_interval(exceedances, total, failures=0, confidence=0.95):
+    """Conservative CP envelope with failed refits treated as unknown tails."""
+    alpha = 1 - confidence
+    lower = (
+        0.0
+        if exceedances == 0
+        else beta.ppf(alpha / 2, exceedances, total - exceedances + 1)
+    )
+    possible = exceedances + failures
+    upper = (
+        1.0
+        if possible == total
+        else beta.ppf(1 - alpha / 2, possible + 1, total - possible)
+    )
+    return np.array([lower, upper])
+
+
+@pytest.mark.parametrize("averages", [1, 8])
+def test_outlier_statistic_has_the_declared_averaging_scale_and_first_tie(averages):
+    frequency = np.array([1.0, 3.0, 6.0])
+    mean = np.array([0.3, 2.0, 10.0])
+    power = np.array([0.6, 8.0, 40.0])
+    record = highest_outlier(power, mean, averages, frequency)
+    assert record == {"value": 8.0 * averages, "index": 1, "frequency": 3.0}
+    # Neither the original arrays nor physical normalization may be changed.
+    np.testing.assert_array_equal(power, [0.6, 8.0, 40.0])
+    np.testing.assert_array_equal(mean, [0.3, 2.0, 10.0])
+    assert highest_outlier(power * 1e6, mean * 1e6, averages, frequency) == record
+
+
+@pytest.mark.parametrize("averages", [1, 8])
+@pytest.mark.parametrize("bins", [1, 7, 31])
+def test_known_continuum_maximum_matches_independent_gamma_trial_distribution(
+    averages, bins
+):
+    generator = np.random.default_rng(2026111506 + averages + bins)
+    means = np.geomspace(0.05, 300, bins)
+    powers = generator.gamma(averages, means / averages, size=(2048, bins))
+    frequency = np.arange(1, bins + 1, dtype=float)
+    statistics = np.array(
+        [highest_outlier(row, means, averages, frequency)["value"] for row in powers]
+    )
+    for probability in (0.1, 0.5, 0.9):
+        threshold = chi2.ppf(probability ** (1 / bins), df=2 * averages)
+        expected = _maximum_cdf(threshold, averages, bins)
+        empirical = np.mean(statistics <= threshold)
+        # Fixed in advance: a six-binomial-SD envelope plus two count units.
+        tolerance = 6 * np.sqrt(expected * (1 - expected) / len(statistics))
+        tolerance += 2 / len(statistics)
+        assert abs(empirical - expected) < tolerance
+
+
+def test_fitted_noise_maximum_has_a_simplex_law_rather_than_a_known_mean_law():
+    generator = np.random.default_rng(519709)
+    bins, trials = 6, 4096
+    powers = generator.exponential(2.5, size=(trials, bins))
+    fitted_means = powers.mean(axis=1)
+    frequency = np.arange(1, bins + 1, dtype=float)
+    statistics = np.array(
+        [
+            highest_outlier(row, np.full(bins, mean), 1, frequency)["value"]
+            for row, mean in zip(powers, fitted_means)
+        ]
+    )
+    for probability in (0.1, 0.5, 0.9):
+        threshold = brentq(
+            lambda value: _simplex_maximum_cdf(value, bins) - probability,
+            2.0,
+            2.0 * bins,
+            xtol=1e-12,
+        )
+        empirical = np.mean(statistics <= threshold)
+        tolerance = 6 * np.sqrt(probability * (1 - probability) / trials) + 2 / trials
+        assert abs(empirical - probability) < tolerance
+    # The distinction matters when a continuum is estimated from these powers.
+    assert np.max(statistics) < 2 * bins
+    assert abs(_maximum_cdf(4.0, 1, bins) - _simplex_maximum_cdf(4.0, bins)) > 0.1
+
+
+@pytest.mark.parametrize("argument", [0, 1, 3])
+def test_outlier_refuses_complex_values_instead_of_silently_casting(argument):
+    arguments = [np.array([2.0, 3.0]), np.array([2.0, 2.0]), 2, np.array([1.0, 2.0])]
+    arguments[argument] = arguments[argument].astype(complex) + 0.1j
+    with pytest.raises(ValueError):
+        highest_outlier(*arguments)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ([2.0], [2.0, 2.0], 1, [1.0]),
+        ([2.0], [0.0], 1, [1.0]),
+        ([0.0], [2.0], 1, [1.0]),
+        ([-1.0], [2.0], 1, [1.0]),
+        ([np.nan], [2.0], 1, [1.0]),
+        ([2.0], [np.inf], 1, [1.0]),
+        ([2.0], [2.0], 0, [1.0]),
+        ([2.0], [2.0], -1, [1.0]),
+        ([2.0], [2.0], True, [1.0]),
+        ([2.0], [2.0], np.nan, [1.0]),
+        ([2.0], [2.0], 1, [np.inf]),
+        ([], [], 1, []),
+    ],
+)
+def test_outlier_refuses_undefined_or_misaligned_statistical_inputs(arguments):
+    with pytest.raises(ValueError):
+        highest_outlier(*arguments)
+
+
+@pytest.mark.parametrize("averages", [1, 8, 1024])
+def test_likelihood_improvement_matches_the_complete_independent_gamma_density(
+    averages,
+):
+    powers = np.array([0.3, 1.2, 2.7, 9.0, 25.0])
+    null = np.array([0.5, 2.0, 2.0, 7.0, 22.0])
+    alternative = np.array([0.4, 1.4, 2.9, 8.0, 24.0])
+    expected = 2 * (
+        gamma.logpdf(powers, a=averages, scale=alternative / averages).sum()
+        - gamma.logpdf(powers, a=averages, scale=null / averages).sum()
+    )
+    assert likelihood_ratio_statistic(
+        powers, null, alternative, averages
+    ) == pytest.approx(expected, rel=2e-12, abs=2e-12)
+    assert likelihood_ratio_statistic(
+        powers, alternative, null, averages
+    ) == pytest.approx(-expected, rel=2e-12, abs=2e-12)
+
+
+@pytest.mark.parametrize("exponent", [27, 28, 30])
+def test_small_likelihood_improvement_survives_cancellation_of_huge_log_densities(
+    exponent,
+):
+    baseline, epsilon = 2.0**40, 2.0**-exponent
+    powers = np.array([baseline * (1 + 2 * epsilon), baseline * (1 - 2 * epsilon)])
+    null = np.ones(2)
+    alternative = np.array([1 + epsilon, 1 - epsilon])
+    with localcontext() as context:
+        context.prec = 100
+        expected = Decimal(0)
+        for observed, simple, complex_ in zip(powers, null, alternative):
+            observed, simple, complex_ = (
+                Decimal.from_float(float(value))
+                for value in (observed, simple, complex_)
+            )
+            expected += 2 * (
+                (simple / complex_).ln() + observed * (1 / simple - 1 / complex_)
+            )
+    assert expected > 0
+    assert likelihood_ratio_statistic(powers, null, alternative, 1) == pytest.approx(
+        float(expected), rel=5e-10, abs=1e-15
+    )
+
+
+@pytest.mark.parametrize("ratio", [1e-16, 1e-15, 1e15])
+@pytest.mark.parametrize("scale", [1e-100, 1.0, 1e100])
+@pytest.mark.parametrize("averages", [1, 8])
+def test_likelihood_improvement_handles_extreme_mean_ratios_without_delta_cancellation(
+    ratio, scale, averages
+):
+    null = np.full(3, scale)
+    alternative = np.full(3, ratio * scale)
+    powers = alternative.copy()
+    with localcontext() as context:
+        context.prec = 100
+        expected = Decimal(0)
+        for observed, simple, complex_ in zip(powers, null, alternative):
+            observed, simple, complex_ = (
+                Decimal.from_float(float(value))
+                for value in (observed, simple, complex_)
+            )
+            expected += (
+                2
+                * averages
+                * ((simple / complex_).ln() + observed * (1 / simple - 1 / complex_))
+            )
+    value = likelihood_ratio_statistic(powers, null, alternative, averages)
+    reverse = likelihood_ratio_statistic(powers, alternative, null, averages)
+    assert value == pytest.approx(float(expected), rel=2e-13, abs=2e-12)
+    assert reverse == pytest.approx(-float(expected), rel=2e-13, abs=2e-12)
+
+
+@pytest.mark.parametrize(
+    "total,exceedances",
+    [(1, 0), (1, 1), (32, 0), (32, 1), (32, 16), (32, 32), (2048, 0)],
+)
+def test_tail_intervals_match_independent_exact_binomial_reference(total, exceedances):
+    statistics = np.r_[np.full(exceedances, 2.0), np.zeros(total - exceedances)]
+    result = summarize_tail(1.0, statistics, np.ones(total, dtype=bool))
+    assert result["exceedances"] == exceedances
+    assert result["successful_trials"] == result["total_trials"] == total
+    assert result["failed_trials"] == 0
+    assert result["estimate"] == exceedances / total
+    assert result["status"] == "complete"
+    assert result["resolution"] == 1 / total
+    assert result["confidence"] == 0.95
+    np.testing.assert_allclose(
+        result["interval"],
+        _counting_interval(exceedances, total),
+        rtol=2e-14,
+        atol=1e-15,
+    )
+    if exceedances == 0:
+        assert 0 < result["interval"][1] < 1
+        expected_upper = -np.expm1(np.log(0.025) / total)
+        assert result["interval"][1] == pytest.approx(expected_upper, rel=3e-14)
+
+
+@pytest.mark.parametrize(
+    "failures,exceedances", [(1, 0), (1, 15), (7, 3), (31, 1), (32, 0)]
+)
+def test_failed_refits_are_unknown_outcomes_in_the_full_trial_denominator(
+    failures, exceedances
+):
+    total = 32
+    valid = np.arange(total) >= failures
+    statistics = np.zeros(total)
+    statistics[failures : failures + exceedances] = 2.0
+    result = summarize_tail(1.0, statistics, valid)
+    assert result["total_trials"] == total
+    assert result["failed_trials"] == failures
+    assert result["successful_trials"] == total - failures
+    assert result["exceedances"] == exceedances
+    assert result["estimate"] is None
+    assert result["status"] == "incomplete"
+    np.testing.assert_allclose(
+        result["interval"], _counting_interval(exceedances, total, failures), rtol=2e-14
+    )
+    if failures == total:
+        assert result["interval"] == [0.0, 1.0]
+
+
+def test_zero_likelihood_improvement_ties_are_all_exceedances():
+    result = summarize_tail(0.0, np.zeros(32), np.ones(32, dtype=bool))
+    assert result["estimate"] == 1.0
+    assert result["exceedances"] == result["total_trials"] == 32
+    assert result["interval"][1] == 1.0
+
+
+@pytest.mark.parametrize("confidence", [0.5, 0.9, 0.99])
+def test_tail_confidence_is_used_without_assuming_posterior_tail_uniformity(confidence):
+    statistics = np.r_[np.full(5, 2.0), np.zeros(27)]
+    result = summarize_tail(1.0, statistics, np.ones(32, dtype=bool), confidence)
+    np.testing.assert_allclose(
+        result["interval"], _counting_interval(5, 32, confidence=confidence), rtol=2e-14
+    )
+
+
+@pytest.mark.parametrize(
+    "observed,statistics,success,confidence",
+    [
+        (np.nan, [1.0], [True], 0.95),
+        (-1.0, [1.0], [True], 0.95),
+        (1.0, [np.inf], [True], 0.95),
+        (1.0, [np.nan], [False], 0.95),
+        (1.0, [-1.0], [False], 0.95),
+        (1.0, [1.0], [1], 0.95),
+        (1.0, [1.0], [True, False], 0.95),
+        (1.0, [[1.0]], [[True]], 0.95),
+        (1.0, [], [], 0.95),
+        (1.0, [1.0], [True], 0.0),
+        (1.0, [1.0], [True], 1.0),
+        (1.0, [1.0], [True], True),
+    ],
+)
+def test_tail_refuses_malformed_or_nonfinite_counts_and_confidence(
+    observed, statistics, success, confidence
+):
+    with pytest.raises(ValueError):
+        summarize_tail(observed, statistics, success, confidence)
+
+
+def _parameter(value, lower, upper, fixed=False):
+    return {"value": value, "lower": lower, "upper": upper, "fixed": fixed}
+
+
+def _fit_record(name, model, parameters, frequency, powers, averages, parent):
+    result = fit_psd(
+        frequency, powers, averages, model, parameters, starts=1, max_iterations=500
+    )
+    assert result["convergence"]["success"], result["convergence"]
+    return build_psd_fit_record(
+        name=name,
+        backend_session_id="assessment-scientific-session",
+        parent_name="original-spectrum",
+        parent_identity=parent,
+        request_dict={
+            "model": model,
+            "parameters": parameters,
+            "starts": 1,
+            "max_iterations": 500,
+            "min_freq": float(frequency[0]),
+            "max_freq": float(frequency[-1]),
+        },
+        math_result=result,
+        freq=frequency,
+        power=powers,
+        m=averages,
+        frequency_indices=np.arange(len(frequency)),
+        norm="leahy",
+    )
+
+
+def _alternative_record(null, *, free_search=False, centroid=5.0, width=1.0):
+    parameters = {
+        row["name"]: {key: row[key] for key in ("value", "lower", "upper", "fixed")}
+        for row in null["parameters"]
+    }
+    parameters.update(
+        lorentzian_amplitude=_parameter(0.0, 0.0, 30.0),
+        lorentzian_frequency=_parameter(centroid, 2.0, 8.0, not free_search),
+        lorentzian_fwhm=_parameter(width, 0.5, 2.0, not free_search),
+    )
+    return _fit_record(
+        "alternative-fit",
+        "power_law_lorentzian_constant",
+        parameters,
+        null["freq"],
+        null["power"],
+        null["m"],
+        null["input_snapshot"]["parent_identity"],
+    )
+
+
+def _real_parent_inputs(powers, *, parameters=None, priors=None):
+    frequency = np.linspace(1.0, 9.0, len(powers))
+    parameters = parameters or {
+        "noise": _parameter(2.0, 0.1, 20.0),
+        "continuum_amplitude": _parameter(0.0, 0.0, 0.0, True),
+        "continuum_index": _parameter(1.0, 1.0, 1.0, True),
+    }
+    parent = {
+        "schema": "stingray-explorer.spectrum-result.v1",
+        "result_id": "original-assessment-spectrum",
+        "backend_session_id": "assessment-scientific-session",
+        "warnings": ["Original sampling warning retained"],
+        "provenance": {"operation": "averaged_power_spectrum"},
+    }
+    null = _fit_record(
+        "null-fit", "power_law_constant", parameters, frequency, powers, 8, parent
+    )
+    alternative = _alternative_record(null)
+    priors = priors or {"noise": {"kind": "log_uniform", "lower": 0.1, "upper": 20.0}}
+    controls = {
+        "walkers": 8,
+        "warmup_steps": 400,
+        "sample_steps": 4000,
+        "seed": 92415,
+        "predictive_draws": 32,
+    }
+    posterior_math = sample_psd_posterior(
+        frequency,
+        powers,
+        8,
+        "power_law_constant",
+        null["parameters"],
+        priors,
+        **controls,
+    )
+    assert posterior_math["diagnostics"]["status"] == "adequate"
+    posterior = build_psd_posterior_record(
+        name="continuum-posterior",
+        backend_session_id="assessment-scientific-session",
+        parent_fit=null,
+        request_dict={
+            "fit_name": null["name"],
+            "expected_fit_id": null["result_id"],
+            "output_name": "continuum-posterior",
+            "priors": priors,
+            **controls,
+        },
+        math_result=posterior_math,
+    )
+    return null, alternative, posterior
+
+
+@pytest.fixture(scope="module")
+def real_inputs():
+    """Genuine validated fit/posterior products, not claimed synthetic diagnostics."""
+    return _real_parent_inputs(np.full(33, 2.0))
+
+
+@pytest.fixture(scope="module")
+def injected_inputs():
+    frequency = np.linspace(1.0, 9.0, 33)
+    mean = 2.0 + 12.0 / (1 + 4 * ((frequency - 5.0) / 1.0) ** 2)
+    powers = np.random.default_rng(743819).gamma(8, mean / 8)
+    return _real_parent_inputs(powers)
+
+
+@pytest.fixture(scope="module")
+def red_continuum_inputs():
+    frequency = np.linspace(1.0, 9.0, 33)
+    mean = 1.2 + 25.0 * frequency**-1.7
+    powers = np.random.default_rng(743817).gamma(8, mean / 8)
+    parameters = {
+        "noise": _parameter(1.2, 1.2, 1.2, True),
+        "continuum_amplitude": _parameter(25.0, 1.0, 100.0),
+        "continuum_index": _parameter(1.7, 0.2, 3.0),
+    }
+    priors = {
+        "continuum_amplitude": {"kind": "log_uniform", "lower": 1.0, "upper": 100.0},
+        "continuum_index": {"kind": "uniform", "lower": 0.2, "upper": 3.0},
+    }
+    return _real_parent_inputs(powers, parameters=parameters, priors=priors)
+
+
+def _same_nested(actual, expected):
+    if isinstance(expected, np.ndarray):
+        assert isinstance(actual, np.ndarray)
+        assert actual.dtype == expected.dtype
+        np.testing.assert_array_equal(actual, expected)
+    elif isinstance(expected, dict):
+        assert actual.keys() == expected.keys()
+        for key in expected:
+            _same_nested(actual[key], expected[key])
+    elif isinstance(expected, (list, tuple)):
+        assert len(actual) == len(expected)
+        for value, reference in zip(actual, expected):
+            _same_nested(value, reference)
+    else:
+        assert actual == expected
+
+
+def _explicit_mean(frequency, parameter_values):
+    values = dict(
+        zip(("noise", "continuum_amplitude", "continuum_index"), parameter_values)
+    )
+    mean = (
+        values["noise"]
+        + values["continuum_amplitude"] * frequency ** -values["continuum_index"]
+    )
+    if len(parameter_values) == 6:
+        amplitude, centroid, width = parameter_values[3:]
+        mean = mean + amplitude / (1 + 4 * ((frequency - centroid) / width) ** 2)
+    return mean
+
+
+def test_real_refits_replay_every_gamma_draw_and_full_physical_density(real_inputs):
+    before = deepcopy(real_inputs)
+    legacy_state = np.random.get_state()
+    result = assess_psd(
+        *real_inputs, simulations=32, seed=28561, starts=1, max_iterations=200
+    )
+    after_state = np.random.get_state()
+    _same_nested(after_state, legacy_state)
+    _same_nested(real_inputs, before)
+    null, _, posterior = real_inputs
+    frequency, averages = null["freq"], null["m"]
+    trials = result["trials"]
+    assert len(trials["index"]) == len(trials["success"]) == 32
+    np.testing.assert_array_equal(trials["index"], np.arange(32))
+    selection = np.random.Generator(np.random.PCG64())
+    selection.bit_generator.state = result["rng"]["selection_initial_state"]
+    flat = posterior["chain"].reshape(-1, 1)
+    indices = selection.integers(0, len(flat), size=32, dtype=np.int64)
+    np.testing.assert_array_equal(trials["posterior_draw_index"], indices)
+    assert selection.bit_generator.state == result["rng"]["selection_final_state"]
+    generator = np.random.Generator(np.random.PCG64())
+    generator.bit_generator.state = result["rng"]["power_initial_state"]
+    for index in range(32):
+        physical = np.array([flat[indices[index], 0], 0.0, 1.0])
+        np.testing.assert_array_equal(trials["simulated_parameters"][index], physical)
+        generated_mean = _explicit_mean(frequency, physical)
+        powers = generator.gamma(
+            averages, generated_mean / averages, size=frequency.shape
+        )
+        if not trials["success"][index]:
+            for key in (
+                "null_log_likelihood",
+                "alternative_log_likelihood",
+                "lrt",
+                "highest_outlier",
+            ):
+                assert trials[key][index] == 0
+            assert any(item["index"] == index for item in result["failures"])
+            continue
+        simple = _explicit_mean(frequency, trials["null_parameters"][index])
+        complex_ = _explicit_mean(frequency, trials["alternative_parameters"][index])
+        simple_ll = gamma.logpdf(powers, a=averages, scale=simple / averages).sum()
+        complex_ll = gamma.logpdf(powers, a=averages, scale=complex_ / averages).sum()
+        assert trials["null_log_likelihood"][index] == pytest.approx(
+            simple_ll, rel=2e-12, abs=2e-11
+        )
+        assert trials["alternative_log_likelihood"][index] == pytest.approx(
+            complex_ll, rel=2e-12, abs=2e-11
+        )
+        assert trials["lrt"][index] == pytest.approx(
+            2 * (complex_ll - simple_ll), abs=2e-10
+        )
+        assert trials["null_parameters"][index, 0] == pytest.approx(
+            powers.mean(), rel=3e-7
+        )
+        expected_outlier = 2 * averages * powers / simple
+        maximum = int(np.argmax(expected_outlier))
+        assert trials["highest_outlier"][index] == pytest.approx(
+            expected_outlier[maximum], rel=2e-13
+        )
+        assert trials["highest_outlier_frequency"][index] == frequency[maximum]
+    assert generator.bit_generator.state == result["rng"]["power_final_state"]
+    assert "Original sampling warning retained" in result["warnings"]
+    assert any("empirical posterior" in item for item in result["limitations"])
+    for key in ("lrt", "highest_outlier"):
+        summary = result["tail"][key]
+        expected_count = np.count_nonzero(
+            trials["success"] & (trials[key] >= result["observed"][key])
+        )
+        failed = np.count_nonzero(~trials["success"])
+        assert summary["total_trials"] == 32
+        assert summary["exceedances"] == expected_count
+        np.testing.assert_allclose(
+            summary["interval"], _counting_interval(expected_count, 32, failed)
+        )
+
+
+def test_seeded_real_assessment_is_identical_and_different_seed_changes_experiment(
+    real_inputs,
+):
+    first = assess_psd(
+        *real_inputs, simulations=32, seed=6658, starts=1, max_iterations=200
+    )
+    second = assess_psd(
+        *real_inputs, simulations=32, seed=6658, starts=1, max_iterations=200
+    )
+    third = assess_psd(
+        *real_inputs, simulations=32, seed=6659, starts=1, max_iterations=200
+    )
+    _same_nested(first, second)
+    assert not np.array_equal(
+        first["trials"]["posterior_draw_index"], third["trials"]["posterior_draw_index"]
+    )
+
+
+def test_varying_red_continuum_draws_preserve_physical_order_and_full_gamma_replay(
+    red_continuum_inputs,
+):
+    null, _, posterior = red_continuum_inputs
+    assert posterior["parameter_order"] == ["continuum_amplitude", "continuum_index"]
+    result = assess_psd(
+        *red_continuum_inputs,
+        simulations=32,
+        seed=668192,
+        starts=1,
+        max_iterations=300,
+    )
+    trials = result["trials"]
+    flat = posterior["chain"].reshape(-1, 2)
+    selected = flat[trials["posterior_draw_index"]]
+    np.testing.assert_array_equal(
+        trials["simulated_parameters"][:, 0], np.full(32, 1.2)
+    )
+    np.testing.assert_array_equal(trials["simulated_parameters"][:, 1:], selected)
+    assert np.ptp(selected[:, 0]) > 0
+    assert np.ptp(selected[:, 1]) > 0
+    generator = np.random.Generator(np.random.PCG64())
+    generator.bit_generator.state = result["rng"]["power_initial_state"]
+    frequency, averages = null["freq"], null["m"]
+    for index in range(32):
+        amplitude, continuum_index = selected[index]
+        generating_mean = 1.2 + amplitude * frequency**-continuum_index
+        assert generating_mean[0] > 4 * generating_mean[-1]
+        powers = generator.gamma(
+            averages, generating_mean / averages, size=frequency.shape
+        )
+        if not trials["success"][index]:
+            continue
+        simple = _explicit_mean(frequency, trials["null_parameters"][index])
+        complex_ = _explicit_mean(frequency, trials["alternative_parameters"][index])
+        simple_ll = gamma.logpdf(powers, a=averages, scale=simple / averages).sum()
+        complex_ll = gamma.logpdf(powers, a=averages, scale=complex_ / averages).sum()
+        assert trials["null_log_likelihood"][index] == pytest.approx(
+            simple_ll, rel=2e-12, abs=2e-10
+        )
+        assert trials["alternative_log_likelihood"][index] == pytest.approx(
+            complex_ll, rel=2e-12, abs=2e-10
+        )
+        assert trials["lrt"][index] == pytest.approx(
+            2 * (complex_ll - simple_ll), abs=2e-9
+        )
+        assert trials["highest_outlier"][index] == pytest.approx(
+            np.max(2 * averages * powers / simple), rel=2e-13
+        )
+        assert trials["null_parameters"][index, 0] == 1.2
+        assert trials["alternative_parameters"][index, 0] == 1.2
+    assert trials["success"].sum() >= 24
+    assert generator.bit_generator.state == result["rng"]["power_final_state"]
+
+
+def test_observed_fixed_template_injection_is_detectable_with_finite_mc_precision(
+    injected_inputs,
+):
+    result = assess_psd(
+        *injected_inputs, simulations=32, seed=59127, starts=1, max_iterations=200
+    )
+    observed = result["observed"]
+    null = observed["null_fit"]
+    alternative = observed["alternative_fit"]
+    assert observed["lrt"] > 25
+    assert (
+        alternative["statistics"]["log_likelihood"]
+        > null["statistics"]["log_likelihood"]
+    )
+    valid = result["trials"]["success"]
+    assert valid.sum() >= 28
+    assert np.count_nonzero(valid & (result["trials"]["lrt"] >= observed["lrt"])) <= 3
+    assert 0 < result["tail"]["lrt"]["interval"][1] < 1
+    # This experiment conditions on one fixed template; it makes no claim of
+    # a globally calibrated search over centroid or width.
+    assert result["protocol"]["search"]["scope"] == "fixed_centroid_template"
+
+
+def test_free_search_uses_bound_derived_starts_independent_of_observed_centroid_guess(
+    real_inputs,
+):
+    null, _, posterior = real_inputs
+    first_alternative = _alternative_record(
+        null, free_search=True, centroid=2.5, width=0.75
+    )
+    second_alternative = _alternative_record(
+        null, free_search=True, centroid=7.5, width=1.75
+    )
+    first = assess_psd(
+        null,
+        first_alternative,
+        posterior,
+        simulations=32,
+        seed=9138,
+        starts=2,
+        max_iterations=200,
+    )
+    second = assess_psd(
+        null,
+        second_alternative,
+        posterior,
+        simulations=32,
+        seed=9138,
+        starts=2,
+        max_iterations=200,
+    )
+    _same_nested(first, second)
+    attempts = first["observed"]["alternative_fit"]["convergence"]["attempts"]
+    assert len(attempts) == 2
+    assert attempts[0]["initial_values"]["lorentzian_frequency"] == 5.0
+    assert attempts[0]["initial_values"]["lorentzian_fwhm"] == 1.0
+    assert first["protocol"]["search"]["scope"] == "declared_centroid_band"
+
+
+def test_actual_failed_refits_remain_in_the_experiment_and_advance_gamma_rng(
+    real_inputs,
+):
+    null, _, posterior = real_inputs
+    parameters = {
+        row["name"]: {key: row[key] for key in ("value", "lower", "upper", "fixed")}
+        for row in null["parameters"]
+    }
+    parameters.update(
+        lorentzian_amplitude=_parameter(0.0, 0.0, 100.0),
+        lorentzian_frequency=_parameter(5.0, 1.0, 9.0),
+        lorentzian_fwhm=_parameter(1.0, 0.25, 10.0),
+    )
+    alternative = _fit_record(
+        "iteration-limited-alternative",
+        "power_law_lorentzian_constant",
+        parameters,
+        null["freq"],
+        null["power"],
+        null["m"],
+        null["input_snapshot"]["parent_identity"],
+    )
+    result = assess_psd(
+        null,
+        alternative,
+        posterior,
+        simulations=32,
+        seed=92463,
+        starts=2,
+        max_iterations=20,
+    )
+    trials = result["trials"]
+    failed = ~trials["success"]
+    assert np.count_nonzero(failed) > 0
+    assert len(trials["index"]) == 32
+    assert {item["index"] for item in result["failures"]} == set(np.flatnonzero(failed))
+    for key in (
+        "null_log_likelihood",
+        "alternative_log_likelihood",
+        "lrt",
+        "highest_outlier",
+        "highest_outlier_frequency",
+        "null_parameters",
+        "alternative_parameters",
+    ):
+        assert np.isfinite(trials[key]).all()
+        np.testing.assert_array_equal(
+            trials[key][failed], np.zeros_like(trials[key][failed])
+        )
+    assert np.all(trials["simulated_parameters"][:, 0] > 0)
+    generator = np.random.Generator(np.random.PCG64())
+    generator.bit_generator.state = result["rng"]["power_initial_state"]
+    frequency, averages = null["freq"], null["m"]
+    for values in trials["simulated_parameters"]:
+        mean = _explicit_mean(frequency, values)
+        generator.gamma(averages, mean / averages, size=frequency.shape)
+    assert generator.bit_generator.state == result["rng"]["power_final_state"]
+    for key in ("lrt", "highest_outlier"):
+        tail = result["tail"][key]
+        count = np.count_nonzero(
+            trials["success"] & (trials[key] >= result["observed"][key])
+        )
+        assert tail["estimate"] is None
+        assert tail["total_trials"] == 32
+        assert tail["failed_trials"] == np.count_nonzero(failed)
+        np.testing.assert_allclose(
+            tail["interval"], _counting_interval(count, 32, np.count_nonzero(failed))
+        )
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "parent",
+        "powers",
+        "frequencies",
+        "averaging",
+        "normalization",
+        "continuum_bounds",
+        "continuum_fixed",
+        "amplitude_boundary",
+        "amplitude_fixed",
+        "centroid_band",
+        "width_resolution",
+        "null_convergence",
+        "preview_only",
+        "inadequate_chain",
+        "posterior_parent",
+        "prior_truncation",
+        "nonfinite_chain",
+        "chain_support",
+        "parameter_order",
+        "nonuniform_bins",
+    ],
+)
+def test_protocol_refuses_mismatched_or_unsupported_scientific_experiments(
+    real_inputs, field
+):
+    null, alternative, posterior = deepcopy(real_inputs)
+    if field == "parent":
+        alternative["parent"]["result_id"] = "another-spectrum"
+    elif field == "powers":
+        alternative["power"][0] += 0.01
+    elif field == "frequencies":
+        alternative["freq"][0] += 0.01
+    elif field == "averaging":
+        alternative["m"] = 9
+    elif field == "normalization":
+        alternative["norm"] = "frac"
+    elif field == "continuum_bounds":
+        alternative["parameters"][0]["lower"] = 0.05
+    elif field == "continuum_fixed":
+        alternative["parameters"][1]["value"] = 0.01
+        alternative["parameters"][1]["upper"] = 0.1
+    elif field == "amplitude_boundary":
+        alternative["parameters"][3]["lower"] = 0.01
+        alternative["parameters"][3]["value"] = 0.01
+    elif field == "amplitude_fixed":
+        alternative["parameters"][3]["fixed"] = True
+    elif field == "centroid_band":
+        alternative["parameters"][4]["value"] = 0.5
+        alternative["parameters"][4]["lower"] = 0.25
+    elif field == "width_resolution":
+        alternative["parameters"][5]["value"] = 0.1
+        alternative["parameters"][5]["lower"] = 0.1
+    elif field == "null_convergence":
+        null["convergence"]["success"] = False
+    elif field == "preview_only":
+        posterior["schema"] = "stingray-explorer.psd-posterior-view.v1"
+    elif field == "inadequate_chain":
+        posterior["diagnostics"]["reliable"] = False
+    elif field == "posterior_parent":
+        posterior["parent_fit"]["result_id"] = "another-fit"
+    elif field == "prior_truncation":
+        posterior["priors"]["noise"]["upper"] = 21.0
+    elif field == "nonfinite_chain":
+        posterior["chain"][0, 0, 0] = np.nan
+    elif field == "chain_support":
+        posterior["chain"][0, 0, 0] = 21.0
+    elif field == "parameter_order":
+        posterior["parameter_order"] = ["continuum_index"]
+    elif field == "nonuniform_bins":
+        for record in (null, alternative, posterior):
+            record["freq"][3] += 0.01
+    with pytest.raises(ValueError):
+        validate_assessment_inputs(null, alternative, posterior)
+
+
+@pytest.mark.parametrize(
+    "simulations,bins,iterations,starts",
+    [
+        (31, 33, 200, 1),
+        (2049, 33, 200, 1),
+        (True, 33, 200, 1),
+        (32, 2, 200, 1),
+        (32, 8193, 20, 1),
+        (32, 100001, 200, 1),
+        (32, 33, 19, 1),
+        (32, 33, 3001, 1),
+        (32, 33, 200, 0),
+        (32, 33, 200, 6),
+        (2048, 100000, 3000, 5),
+    ],
+)
+def test_assessment_work_limits_refuse_invalid_or_excessive_work_before_allocation(
+    simulations, bins, iterations, starts
+):
+    with pytest.raises(ValueError):
+        validate_assessment_budget(simulations, bins, iterations, starts)
+
+
+def test_assessment_work_estimate_accounts_for_both_fits_and_the_observation():
+    assert validate_assessment_budget(32, 33, 200, 2) == 33 * 33 * 200 * 2 * 2
+    assert validate_assessment_budget(32, 8192, 20, 1) == 33 * 8192 * 20 * 2
+
+
+def test_free_centroid_search_requires_a_data_dependent_start(real_inputs):
+    null, _, posterior = real_inputs
+    alternative = _alternative_record(null, free_search=True)
+    with pytest.raises(ValueError):
+        assess_psd(
+            null,
+            alternative,
+            posterior,
+            simulations=32,
+            seed=92,
+            starts=1,
+            max_iterations=200,
+        )
+
+
+def test_cancellation_propagates_before_and_during_the_real_replicated_experiment(
+    real_inputs,
+):
+    with pytest.raises(FitCancelled):
+        assess_psd(
+            *real_inputs, simulations=32, seed=92, starts=1, should_cancel=lambda: True
+        )
+    cancelled = False
+    progress = []
+
+    def emit(kind, value):
+        nonlocal cancelled
+        if kind == "progress":
+            progress.append(value)
+            if "Assessed 3 of" in value[1]:
+                cancelled = True
+
+    with pytest.raises(FitCancelled):
+        assess_psd(
+            *real_inputs,
+            simulations=32,
+            seed=92,
+            starts=1,
+            max_iterations=200,
+            emit=emit,
+            should_cancel=lambda: cancelled,
+        )
+    assert any("Assessed 3 of" in value[1] for value in progress)
+    assert not any("Assessed 4 of" in value[1] for value in progress)
+
+
+@pytest.mark.parametrize(
+    "forgery", [None, "changed_noise", "shrunk_scales", "fixed_value"]
+)
+def test_stored_refit_score_is_checked_against_actual_gamma_mle_not_claimed_metadata(
+    forgery,
+):
+    frequency = np.linspace(1.0, 9.0, 17)
+    power = np.full(len(frequency), 2.0)
+    parameters = {
+        "noise": _parameter(1.5, 0.1, 20.0),
+        "continuum_amplitude": _parameter(0.0, 0.0, 0.0, True),
+        "continuum_index": _parameter(1.0, 1.0, 1.0, True),
+    }
+    fitted = fit_psd(frequency, power, 8, "power_law_constant", parameters, starts=1)
+    assert fitted["convergence"]["success"]
+    values = {row["name"]: row["value"] for row in fitted["parameters"]}
+    assert values["noise"] == pytest.approx(power.mean(), rel=1e-10)
+    convergence = deepcopy(fitted["convergence"])
+    if forgery == "changed_noise":
+        values["noise"] *= 1.05
+        convergence["gradient_norm"] = 0.0
+    elif forgery == "shrunk_scales":
+        values["noise"] *= 1.05
+        convergence["parameter_scales"]["noise"] *= 1e-20
+        convergence["gradient_norm"] = 0.0
+    elif forgery == "fixed_value":
+        values["continuum_amplitude"] = 0.01
+    if forgery is None:
+        checked = validate_refit_stationarity(
+            frequency, power, 8, "power_law_constant", parameters, values, convergence
+        )
+        assert checked["gradient_norm"] < 1e-8
+        assert checked["precision"]["status"] == "passed"
+    else:
+        with pytest.raises(ValueError):
+            validate_refit_stationarity(
+                frequency,
+                power,
+                8,
+                "power_law_constant",
+                parameters,
+                values,
+                convergence,
+            )

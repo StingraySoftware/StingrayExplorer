@@ -36,6 +36,11 @@ from routes import (
     log_routes,
     misc_routes,
     mission_io_routes,
+    modeling_routes,
+    posterior_routes,
+    assessment_routes,
+    simulator_routes,
+    pulsar_routes,
     spectrum_routes,
     statistics_routes,
     timing_routes,
@@ -479,6 +484,21 @@ def create_app(
     app.include_router(
         spectrum_routes.router, prefix="/api/spectrum", tags=["Spectrum"]
     )
+    app.include_router(
+        modeling_routes.router, prefix="/api/modeling", tags=["Modeling"]
+    )
+    app.include_router(
+        posterior_routes.router, prefix="/api/modeling", tags=["Modeling"]
+    )
+    app.include_router(
+        assessment_routes.router, prefix="/api/modeling", tags=["Modeling"]
+    )
+    app.include_router(
+        simulator_routes.router, prefix="/api/simulator", tags=["Simulator"]
+    )
+    app.include_router(
+        pulsar_routes.router, prefix="/api/pulsar", tags=["Pulsar"]
+    )
     app.include_router(timing_routes.router, prefix="/api/timing", tags=["Timing"])
     app.include_router(log_routes.router, prefix="/api/logs", tags=["Logs"])
     app.include_router(archive_routes.router, prefix="/api/archive", tags=["Archive"])
@@ -579,13 +599,8 @@ def create_app(
 app = create_app()
 
 
-if __name__ == "__main__":
-    # Packaged (frozen) builds must hand spawned analysis workers to
-    # multiprocessing before doing anything else.
-    import multiprocessing
-
-    multiprocessing.freeze_support()
-
+def run():
+    """Start the existing server from a source or frozen entry point."""
     # Suppress /api/status access logs to avoid log flooding during polling
     logging.getLogger("uvicorn.access").addFilter(StatusEndpointFilter())
 
@@ -603,3 +618,13 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, signal_handler)
 
     run_backend(requested_port)
+
+
+if __name__ == "__main__":
+    # Frozen distributions use frozen_main.py so worker diversion happens
+    # before application/scientific imports. Keep direct source launches safe
+    # on platforms that use multiprocessing's frozen command-line convention.
+    import multiprocessing
+
+    multiprocessing.freeze_support()
+    run()

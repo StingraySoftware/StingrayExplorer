@@ -22,6 +22,22 @@ from stingray import (
 )
 from stingray.bispectrum import Bispectrum
 
+from .fit_products import claims_psd_fit, validate_psd_fit
+from .posterior_products import claims_psd_posterior, validate_psd_posterior
+from .assessment_products import claims_psd_assessment, validate_psd_assessment
+from .simulator_products import (
+    claims_simulated_observation,
+    claims_qpo_recovery,
+    claims_simulator_product,
+    validate_simulator_product,
+)
+from .pulsar_products import (
+    KINDS as PULSAR_KINDS,
+    claims_pulsar_kind,
+    claims_pulsar_product,
+    validate_pulsar_product,
+)
+
 STORES = ("event_data", "lightcurve_data", "spectrum_data", "analysis_results")
 
 
@@ -170,6 +186,67 @@ REGISTRY: Tuple[ResultKind, ...] = (
     ),
     # Generic tables last: any other JSON-like or astropy table result.
     ResultKind(
+        "psd_fit",
+        "PSD fit",
+        "analysis_results",
+        "result_identity",
+        "analysis_result",
+        "psd_fit",
+        claims_psd_fit,
+    ),
+    ResultKind(
+        "psd_posterior",
+        "PSD posterior",
+        "analysis_results",
+        "result_identity",
+        "analysis_result",
+        "psd_posterior",
+        claims_psd_posterior,
+    ),
+    ResultKind(
+        "psd_assessment",
+        "PSD assessment",
+        "analysis_results",
+        "result_identity",
+        "analysis_result",
+        "psd_assessment",
+        claims_psd_assessment,
+    ),
+    ResultKind(
+        "simulated_observation",
+        "Simulated observation",
+        "analysis_results",
+        "result_identity",
+        "analysis_result",
+        "simulated_observation",
+        claims_simulated_observation,
+    ),
+    ResultKind(
+        "qpo_recovery",
+        "Injection recovery",
+        "analysis_results",
+        "result_identity",
+        "analysis_result",
+        "qpo_recovery",
+        claims_qpo_recovery,
+    ),
+    *(
+        ResultKind(
+            key,
+            {
+                "pulsar_fold": "Folded pulse profile",
+                "pulsar_search": "Pulsar period search",
+                "pulsar_phaseogram": "Pulsar phaseogram",
+            }[key],
+            "analysis_results",
+            "result_identity",
+            "analysis_result",
+            key,
+            claims_pulsar_kind(key),
+        )
+        for key in PULSAR_KINDS
+    ),
+    ResultKind(
         "table",
         "Table",
         "analysis_results",
@@ -183,6 +260,17 @@ REGISTRY: Tuple[ResultKind, ...] = (
 
 def kind_of(store: str, obj: Any) -> ResultKind:
     """The registered kind of ``obj`` in ``store``, or UnregisteredResultKind."""
+    if store == "analysis_results" and claims_psd_fit(obj):
+        # A malformed or future fit is not an arbitrary legacy table.
+        validate_psd_fit(obj)
+    if store == "analysis_results" and claims_psd_posterior(obj):
+        validate_psd_posterior(obj)
+    if store == "analysis_results" and claims_psd_assessment(obj):
+        validate_psd_assessment(obj)
+    if store == "analysis_results" and claims_simulator_product(obj):
+        validate_simulator_product(obj)
+    if store == "analysis_results" and claims_pulsar_product(obj):
+        validate_pulsar_product(obj)
     for kind in REGISTRY:
         if kind.store == store and kind.matches(obj):
             return kind
