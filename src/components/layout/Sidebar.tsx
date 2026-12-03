@@ -122,6 +122,7 @@ const Sidebar: React.FC<SidebarProps> = ({ open, onSubmenuStateChange }) => {
         { text: 'Model Builder', path: '/modeling/builder' },
         { text: 'MLE Fitting', path: '/modeling/mle' },
         { text: 'MCMC Fitting', path: '/modeling/mcmc' },
+        { text: 'Model Comparison', path: '/modeling/comparison' },
       ],
     },
     {

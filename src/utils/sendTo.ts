@@ -75,10 +75,9 @@ export function eventSpectrumTo(
   return actions;
 }
 
-/** Destinations that arrive with later phases: fitting, folding and TOAs. */
+/** Destinations that do not yet have a result handoff. */
 export const FUTURE_SEND_TARGETS: UnavailableSendAction[] = [
   { label: 'Fit a model', reason: 'Arrives with spectral modelling (Phase 5)' },
-  { label: 'Fold', reason: 'Arrives with the pulsar tools (Phase 4)' },
   { label: 'Pulse TOAs', reason: 'Arrives with the pulsar tools (Phase 4)' },
 ];
 

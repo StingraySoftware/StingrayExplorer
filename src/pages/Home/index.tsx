@@ -61,7 +61,7 @@ const HomePage: React.FC = () => {
     },
     {
       title: 'Modeling',
-      description: 'Model fitting with MLE and MCMC methods',
+      description: 'Fit stored power spectra with maximum likelihood',
       icon: <ModelTrainingIcon sx={{ fontSize: 36 }} />,
       path: '/modeling/builder',
       color: '#f59e0b',

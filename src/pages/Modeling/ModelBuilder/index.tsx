@@ -1,15 +1,5 @@
-import React from 'react';
-import PageTemplate from '@/components/common/PageTemplate';
+import PSDModelingWorkbench from '@/components/modeling/PSDModelingWorkbench';
 
-const ModelBuilderPage: React.FC = () => {
-  return (
-    <PageTemplate
-      title="Model Builder"
-      description="Build composite models from Lorentzians, power laws, and other components"
-      category="Modeling"
-      status="coming-soon"
-    />
-  );
-};
-
-export default ModelBuilderPage;
+export default function ModelBuilderPage() {
+  return <PSDModelingWorkbench title="Model Builder" description="Choose a bounded PSD model and fit it to a stored spectrum" />;
+}

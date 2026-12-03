@@ -57,6 +57,7 @@ import MiscPage from '@/pages/Utilities/Misc';
 import ModelBuilderPage from '@/pages/Modeling/ModelBuilder';
 import MLEFittingPage from '@/pages/Modeling/MLEFitting';
 import MCMCFittingPage from '@/pages/Modeling/MCMCFitting';
+import ModelComparisonPage from '@/pages/Modeling/ModelComparison';
 
 // Pulsar Pages
 import PeriodSearchPage from '@/pages/Pulsar/PeriodSearch';
@@ -675,6 +676,7 @@ const router = createHashRouter([
       { path: 'modeling/builder', element: <ModelBuilderPage /> },
       { path: 'modeling/mle', element: <MLEFittingPage /> },
       { path: 'modeling/mcmc', element: <MCMCFittingPage /> },
+      { path: 'modeling/comparison', element: <ModelComparisonPage /> },
 
       // Pulsar routes
       { path: 'pulsar/search', element: <PeriodSearchPage /> },

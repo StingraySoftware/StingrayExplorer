@@ -51,7 +51,7 @@ describe('send to', () => {
 
   it('offers nothing for other operations and keeps future hooks', () => {
     expect(spectrumSendTo({ operation: 'rebin_spectrum' }, 'power_spectrum', ['averaged'])).toBeNull();
-    expect(FUTURE_SEND_TARGETS.map((target) => target.label)).toEqual(['Fit a model', 'Fold', 'Pulse TOAs']);
+    expect(FUTURE_SEND_TARGETS.map((target) => target.label)).toEqual(['Fit a model', 'Pulse TOAs']);
   });
 
   it('turns a selection back into an equivalent draft', () => {
