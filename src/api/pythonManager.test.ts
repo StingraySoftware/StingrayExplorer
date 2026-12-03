@@ -514,6 +514,26 @@ describe('PythonManager backend announcement protocol', () => {
     expect(spawnOptions.env.STINGRAY_EXPLORER_VERSION).toBe('9.8.7');
   });
 
+  it('tells the backend which process to outlive no longer', async () => {
+    const child = new FakeChild();
+    installHttpResponses((options) => (options.path === '/health' ? 404 : 200));
+    mocks.spawn.mockImplementation(() => {
+      setTimeout(() => child.stdout.emit('data', Buffer.from('BACKEND_PORT:54321\n')), 0);
+      return child;
+    });
+
+    await new PythonManager().start();
+
+    const [, , spawnOptions] = mocks.spawn.mock.calls[0] as [
+      string,
+      string[],
+      { env: Record<string, string> },
+    ];
+    // python-backend/utils/parent_watchdog.py stops the backend when this
+    // process is gone, so a crashed or killed app leaves no orphan on the port.
+    expect(spawnOptions.env.STINGRAY_PARENT_PID).toBe(String(process.pid));
+  });
+
   it('rejects an external backend on the default port without spawning', async () => {
     installHttpResponses((options) => (options.path === '/health' ? 200 : 500));
     const manager = new PythonManager();

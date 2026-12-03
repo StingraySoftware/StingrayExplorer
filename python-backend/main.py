@@ -12,6 +12,7 @@ import secrets
 import signal
 import socket
 import sys
+import threading
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -67,6 +68,9 @@ ALLOWED_CORS_METHODS = ("GET", "POST", "DELETE", "OPTIONS")
 ALLOWED_CORS_HEADERS = ("Accept", "Content-Type", "X-Stingray-Session")
 APPLICATION_VERSION_ENV = "STINGRAY_EXPLORER_VERSION"
 PACKAGE_JSON = Path(__file__).resolve().parents[1] / "package.json"
+#: How long a graceful shutdown may take after Electron exits before the
+#: backend exits regardless.
+PARENT_EXIT_GRACE_SECONDS = 15.0
 
 
 def application_version() -> str:
@@ -359,7 +363,9 @@ def bind_backend_socket(
 def run_backend(requested_port: str | None = None) -> None:
     """Own the listener for the complete Uvicorn lifetime."""
     import uvicorn
+    from utils.parent_watchdog import parent_from_environment, watch_parent
 
+    parent_pid = parent_from_environment(os.environ)
     listener = bind_backend_socket(8765, 100, requested_port)
     actual_port = listener.getsockname()[1]
     print(f"BACKEND_PORT:{actual_port}", flush=True)
@@ -372,6 +378,18 @@ def run_backend(requested_port: str | None = None) -> None:
         workers=1,
     )
     server = uvicorn.Server(config)
+    if parent_pid is not None:
+
+        def stop_for_parent_exit() -> None:
+            print("Electron exited; shutting down the backend", flush=True)
+            # A graceful exit runs the lifespan shutdown, which stops the
+            # analysis workers. Never outlive the app if that stalls.
+            server.should_exit = True
+            backstop = threading.Timer(PARENT_EXIT_GRACE_SECONDS, os._exit, args=(0,))
+            backstop.daemon = True
+            backstop.start()
+
+        watch_parent(parent_pid, stop_for_parent_exit)
     try:
         server.run(sockets=[listener])
     finally:

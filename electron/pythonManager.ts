@@ -196,6 +196,10 @@ export class PythonManager {
         STINGRAY_FILE_GRANT_SECRET: this.fileGrantSecret,
         // package.json is the only version source; a packaged backend cannot read it.
         STINGRAY_EXPLORER_VERSION: app.getVersion(),
+        // The backend exits by itself if this process dies without stopping
+        // it (python-backend/utils/parent_watchdog.py), so a crash cannot leave
+        // an orphan holding the port that the next launch would refuse.
+        STINGRAY_PARENT_PID: String(process.pid),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
       // Keep workers spawned by Python in one owned POSIX session so a forced
