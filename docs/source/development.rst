@@ -39,9 +39,10 @@ Adding an analysis
 
 Every feature follows the same pattern:
 
-1. A service method calls Stingray directly, collects its warnings, and returns
-   a result with an identity, a record of its inputs and its effective
-   settings.
+1. A service method runs the scientific calculation, collects its warnings,
+   and returns a result with an identity, a record of its inputs and its
+   effective settings. Prefer established scientific implementations; document
+   an independent adapter's conventions and justification when required.
 2. A Pydantic request model validates the inputs and their ranges.
 3. A route runs the work in a worker thread, or in the job runner when it can
    take minutes (``services/job_manager.py``).
@@ -51,9 +52,12 @@ Every feature follows the same pattern:
 6. The result kind is registered in ``services/result_registry.py``, which
    decides how it is stored, saved to and reopened from ``.srproj`` projects,
    exported, and plotted by default.
-7. Backend tests compare the numbers with a direct Stingray call on synthetic
-   data with a known answer, such as an injected 5 Hz QPO or a 0.5 s lag.
-   Renderer tests use the existing mocked-API pattern.
+7. Backend tests use independent analytic, distributional or numerical
+   references on synthetic data with known properties. Agreement with a direct
+   library call verifies integration but does not establish the correctness
+   of a shared likelihood or uncertainty convention. Renderer tests use the
+   existing controlled-API pattern; native acceptance retains actual scientific
+   services, workers, project archives and verified export readers.
 
 Every route that reads an event list must accept the optional photon selection,
 or be listed as exempt, with a reason, in the every-route selection test.
@@ -96,11 +100,89 @@ Run all of these before committing:
    npx vitest run
    npm run typecheck
    npm run lint
-   pixi run -e dev ruff check python-backend scripts
+   npx eslint electron
+   pixi run -e dev ruff check python-backend scripts e2e
    npm run build
 
 See :doc:`compatibility` for running the backend suite under other Stingray
-releases.
+releases, and :doc:`packaging` for native packaged-beta builds and their release
+boundaries. Use :doc:`qualification` to run the same checks with source-bound
+logs, exact skip records and a qualification manifest.
+
+Large-observation measurements
+------------------------------
+
+Run the reproducible source-backend benchmark in a new output directory:
+
+.. code-block:: bash
+
+   pixi run -e dev python -X context_aware_warnings=1 scripts/benchmark_observation.py --output /tmp/stingray-observation-run
+
+The default fixture has two million photons over 4,096 seconds. The benchmark
+checks import and event preview, an actual background dynamical calculation,
+worker cancellation, exact project round trips and independently read
+full-resolution FITS export. Its report separates scientific-service timings
+from packaged renderer measurements.
+
+The source sampler includes the benchmark process and its descendants,
+including independent verification overhead. The native harness samples the
+Electron application and its descendants. Both label summed RSS explicitly:
+shared pages can be counted more than once. Overall USS is unavailable when
+any required process sample is missing; a subset maximum is not a total-memory
+peak. Sample intervals and gaps are recorded, so sampled peaks are not claimed
+as exact instantaneous maxima.
+
+These are single-observation measurements, with cache state and concurrent-load
+limitations. The full-resolution JSON reference is serialized from the same
+matrix after memory sampling; it is a payload-size comparison, not a measured
+historical version of the whole app.
+
+Workspace workflow acceptance
+-----------------------------
+
+``python-backend/tests/test_workspace_workflow.py`` exercises authenticated
+import, independent selected-photon counts, real scientific calculations,
+project save and fresh-session reopen, and independently read ECSV, JSON and
+FITS exports. It also checks overwrite refusal and failure atomicity.
+
+``e2e/workspace-workflow.mjs`` runs the renderer in the installed Electron
+binary with the real Python backend. Build first, then provide Playwright from
+a temporary directory so no project dependency changes are needed:
+
+.. code-block:: bash
+
+   npm install --prefix /tmp/stingray-workflow-tools playwright
+   npm run build
+   node e2e/workspace-workflow.mjs --tools-dir /tmp/stingray-workflow-tools --output /tmp/stingray-workflow-run
+
+The output directory must be new. The harness generates its own FITS input,
+uses isolated application data and a Vite server on port 5173, and writes a
+validation report and failure screenshot when applicable. It intercepts only
+the native file-picker selection through Electron's public dialog API; signed
+file grants, IPC, authenticated HTTP, calculations, project publication and
+exports remain real. It does not read environment files, credentials, request
+headers or HAR traces. The workflow includes a deliberately delayed diagnostic
+response, navigation continuity, native Save and Save As, cancellation before
+restart, save-and-restart, reopen, export and guarded quit with process cleanup.
+
+Result and guard lifetimes
+--------------------------
+
+``projectResults.ts`` owns successful analysis snapshots and pending request
+tokens independently of mounted pages. ``diagnosticResults.ts`` records
+completed diagnostics against their immutable parent IDs. Reopened snapshots
+are read-only; names alone never grant authority over a backend result.
+
+``workspaceChanges.ts`` tracks renderer edits separately from authoritative
+backend session/revision receipts. A save acknowledges its actual snapshot,
+not later edits or publications. ``projectCommands.ts`` coordinates all project
+entry points and checks revisions across native pickers. Electron's
+``WorkspaceActionGate`` validates trusted-main-frame approvals and blocks input
+while an approved destructive action executes. Top-frame document replacement
+invalidates the native bridge; same-document hash navigation keeps its
+registered handlers available. Explicit replacement of a
+stalled backend startup uses a fresh lifecycle owner; obsolete readiness
+callbacks cannot publish into the replacement.
 
 Version
 -------

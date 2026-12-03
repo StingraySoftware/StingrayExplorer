@@ -1,0 +1,212 @@
+Simulator and injection recovery
+================================
+
+The **Simulator** page generates reproducible photon-counting observations and
+measures how a declared PSD fitting/search procedure behaves on synthetic data.
+Its two workbenches share the same recorded observing window and generator
+conventions. The PSD fits use the likelihood described in :doc:`modeling`;
+:doc:`assessment` describes the separate posterior-predictive assessment.
+
+Generating an observation
+----------------------------------------
+
+Choose a duration, time-bin size, mean rate, red-variability settings, optional
+oscillator settings, segment size and seed. A full observing interval is used
+unless explicit good-time intervals (GTIs) are supplied. This initial protocol
+requires GTI edges, duration and segment size to align with the simulation grid.
+Unsupported geometry is refused rather than rounded into different exposure.
+
+The source rate is a positive, piecewise-constant log-Gaussian Cox process.
+It contains an independent stationary red AR(1) component and a stationary
+two-coordinate damped stochastic oscillator. Both are initialized in their
+stationary distributions; no arbitrary burn-in or per-realization rescaling
+is used. The red component's lag covariance decays exponentially. The
+oscillator's lag covariance combines exponential damping and a cosine.
+
+For component fractional-rms controls :math:`r_r` and :math:`r_q`, define
+:math:`v_r=\log(1+r_r^2)` and :math:`v_q=\log(1+r_q^2)`. If their Gaussian
+states are :math:`z_r(t)` and :math:`z_q(t)`, the rate is
+
+.. math::
+
+   \lambda_i=\mu\exp\left[z_r(t_i)+z_q(t_i)-(v_r+v_q)/2\right].
+
+Its ensemble mean is the requested rate :math:`\mu`; its combined intrinsic
+fractional rms is :math:`\sqrt{\exp(v_r+v_q)-1}`. An individual realization
+need not have exactly that sample mean or rms. Poisson counts are drawn once,
+with conditional mean :math:`\lambda_i\Delta t`. A fitted white-noise PSD
+component is not simulated and then counted again.
+
+The latent oscillator frequency and damping-width controls describe the
+generating process. Exponentiation, finite duration, sampling and counting
+change its observed PSD. Those controls are not exact recovery truth for the
+centroid, amplitude or width of a fitted Lorentzian. The red component also
+has a bending spectrum rather than an exact unbroken power law.
+
+Separate local PCG64 streams generate the red process, oscillator, counts and
+optional photon arrival times. Complete seed namespaces and initial/final
+states are retained. Requesting photon times does not change the rate or
+count realization. Conditional photon times are uniform within each exposed
+bin, with the exact generated count in that bin.
+
+The log-Gaussian Cox construction is described by `Moller, Syversveen and
+Waagepetersen (1998)
+<https://doi.org/10.1111/1467-9469.00115>`_. The application uses an independently
+tested adapter to specify stationary initialization, isolated random streams,
+positive rates and complete scientific persistence. It does not silently
+clip a Gaussian light curve into a positive source or normalize away ensemble
+fluctuations.
+
+Observing windows and spectra
+----------------------------------------
+
+The source continues evolving through gaps. The complete latent grid and its
+hypothetical Poisson counts remain recorded, while a separate mask identifies
+the bins that were observed. A gap is not measured zero flux. Native light
+curves and photon lists contain only exposed observations.
+
+An actual Stingray averaged power spectrum is constructed from complete
+segments inside the GTIs, initially in Leahy normalization. The result records
+the exact selected segments, segment totals, averaging count, frequency grid
+and discarded tails. No interpolation, gap filling or scientific rebinning is
+performed to make an experiment eligible.
+
+A complete segment with zero total counts needs special treatment: supported
+Stingray releases otherwise omit it silently. The simulator preserves that
+valid count realization and reports its PSD as unavailable. A window with no
+complete segment similarly remains a valid observation without an available
+PSD. A recovery trial
+with such a segment remains a failed analysis trial. It is never replaced,
+given artificial counts or removed from the experiment's denominator.
+
+Injection-recovery experiments
+----------------------------------------
+
+Select a stored generated observation by its immutable identity. Its captured
+recipe supplies the duration, sampling, rate, red variability, observing
+window, oscillator frequency/damping and segment settings. A recovery request
+then declares positive oscillator-rms levels, calibration and validation
+counts, a target false-positive fraction, frequency/search bounds, shared
+continuum parameter constraints, optimizer controls and a new seed.
+
+The experiment uses three disjoint sets of random namespaces:
+
+#. Null observations used only to calibrate a decision threshold.
+#. Held-out null observations used to measure false-positive behavior.
+#. Injected observations at each declared oscillator-rms level, used to
+   measure detection behavior.
+
+Null observations set the oscillator rms to zero. Injected observations change
+only that component's rms; the red process and other generating controls stay
+the same. Each observation passes through the actual GTI, light-curve,
+segmentation and PSD path, followed by the same frozen paired-fit search.
+The score is the stable twice-Gamma-log-likelihood improvement between a
+power-law-plus-constant fit and the same continuum plus a Lorentzian. This is
+a working fit/search score under the declared generative experiment, not a
+claim that the generator has exactly that parametric PSD.
+
+The experiment does not run MCMC and a complete posterior-predictive assessment
+inside every trial. Its independent calibration ensemble supplies the score
+threshold directly.
+
+Finite calibration and failures
+-------------------------------
+
+For :math:`M` calibration trials and target :math:`\alpha`, the order-statistic
+rank is
+
+.. math::
+
+   k=\left\lceil(M+1)(1-\alpha)\right\rceil.
+
+The requested fraction must be attainable, with :math:`k\le M`. Rank selection
+uses exact arithmetic for the represented input fraction. The threshold is
+the :math:`k`-th sorted calibration score. A detection requires a score
+**strictly greater** than the threshold; tied zero-improvement fits are not
+detections.
+
+The record includes :math:`(M+1-k)/(M+1)` as the finite exchangeability reference
+under the declared null and deterministic scoring procedure. It is not a
+guarantee about the false-positive probability conditional on one particular
+realized threshold. Held-out measurements and their intervals condition on
+that realized threshold.
+
+Every requested trial is retained. If any calibration analysis fails, the
+threshold is unavailable and rate estimates are withheld. Failed held-out or
+injected analyses remain unknown outcomes in their original denominators.
+Conservative 95% Clopper-Pearson bounds allow each unknown outcome to fall on
+either side; a single point estimate is shown only for complete decisions.
+Counts, failure stages, warnings and validity flags are preserved separately.
+These intervals are pointwise for each reported group, conditional on the
+frozen threshold. They do not provide simultaneous coverage across an injection
+grid or quantify variation from choosing a different calibration ensemble.
+
+For injections, detection anywhere in the declared search is reported
+separately from localized recovery. The latter additionally requires the fitted
+centroid to lie within a declared tolerance of the generating oscillator
+frequency. That tolerance defaults to the generator's damping-width control
+and remains part of the frozen decision rule. A centroid offset is descriptive
+relative to that oscillator; it is not an assertion of exact Lorentzian
+parameter truth. Null controls have a false-positive fraction and no injected
+frequency to recover.
+
+Saving, reopening and exporting
+-------------------------------
+
+Full observation products contain all bins, rates, hypothetical counts,
+exposure masks, GTIs, optional complete photon times, random-stream records,
+effective settings and scientific warnings. Native light curves, optional
+event lists and available PSDs receive their own identities and protected
+names when published with the product.
+
+Full recovery products contain all trial roles and injection levels, complete
+rate/count trajectories, selected PSD powers, fitted parameter vectors,
+likelihoods, scores, diagnostics, failures and threshold/summary records.
+Renderer views use separately identified bounded projections. A preview alone
+cannot authorize a complete scientific export.
+
+Projects preserve full products alongside separate unfinished input drafts.
+Reopening checks the saved grid, exposure, physical relationships, spectra,
+fit claims, identities and reproducibility metadata, then restores the recorded
+display without generating random observations, optimizing, sampling or
+submitting a new scientific job. Complete replay of the stochastic draws is a
+separate independent verification step, performed by the validation reader;
+project reopening does not authenticate every interior rate/count draw against
+its random stream. ECSV, JSON and FITS preserve full numerical products, including
+multidimensional recovery columns and complete scientific metadata. Exact RNG
+replay for independent verification requires the recorded compatible numerical
+environment, as described by `NumPy's random compatibility policy
+<https://numpy.org/doc/stable/reference/random/compatibility.html>`_.
+
+Resource limits are checked before worker admission and allocation. The initial
+protocol bounds trajectory bins, materialized photon times, trial counts,
+injection levels, total rate/count cells, estimated fit work, full-product
+size and metadata. Unsupported requests are refused rather than silently
+reducing their size. Cancellation preserves the previously completed result.
+
+The initial limits are 262,144 trajectory bins, 1,024 GTIs and two million
+expected or realized full-grid counts. Optional photon output requires at
+most 80,000 expected observed photons and refuses a realization above 100,000
+photons before allocating that event array. Recovery accepts 32--2,048 trials
+per role or injection level, at most eight distinct positive injection levels,
+and at most 4,096 trials in total. Its rate-plus-count trajectory allowance is
+four million scalar cells, and its fit-work allowance is 500 million estimated
+fit cells. Full products and metadata are bounded at 128 MiB and 32 MiB
+respectively. The configured target fraction must also be attainable at the
+chosen calibration count.
+
+Interpretation
+--------------
+
+Results measure operating behavior for the recorded generator, observing
+window and analysis rule. They do not establish universal QPO significance,
+automatic window-corrected parameter inference or calibrated credible-interval
+coverage. Latent generating controls and fitted PSD parameters remain distinct.
+The piecewise-constant intensity model also specifies how photons are generated
+within a bin; it does not exactly integrate an otherwise continuously varying
+log-Gaussian process or automatically correct continuous-time aliasing.
+
+Time-domain resampling is useful for investigating spectral-window effects;
+accounting for the full distribution of distorted periodograms is a separate
+inference problem. See `Vaughan (2010), section 10.1
+<https://arxiv.org/html/0910.2706#S10.SS1>`_.

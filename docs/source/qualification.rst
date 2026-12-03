@@ -1,0 +1,196 @@
+Release qualification
+=====================
+
+The qualification runner executes the existing test suites, scientific
+checkers and Electron harnesses. It records their results against a source
+snapshot and assembles a manifest for the required checks. The local release
+profile covers a macOS arm64 candidate. The source and CI profiles can run on
+their respective supported hosts.
+
+Tools and working directories
+-----------------------------
+
+Install the locked Pixi development and default environments and the npm
+dependencies for the checkout as described in :doc:`installation`. Use a
+scientific interpreter with the test dependencies for source checks and the
+locked default interpreter for freezing the backend. They can be separate
+interpreters. Check that both start and can import their required packages
+before starting qualification. Recreate an invalid prefix explicitly from the
+existing lock and verify its imports before passing it to the runner.
+
+Source checks require Node.js, npm, pytest, Ruff, Sphinx and actionlint. Local
+native qualification additionally requires a macOS arm64 graphical session,
+the native Electron binary, Apple's ``codesign`` and ``ditto`` utilities, and
+Playwright in a separate tool directory. The host scientific interpreter
+supplies fixtures, process monitoring and independent export readers. The
+application launches its embedded backend and uses its bundled runtime.
+
+The following example runs from the checkout. Put the work and evidence in a
+new directory with enough space for builds, the archive, extraction, profiles
+and exports. Set ``qual_actionlint`` to the absolute path of the installed
+`actionlint <https://github.com/rhysd/actionlint#quick-start>`_ binary.
+
+.. code-block:: bash
+
+   qual_run=$(mktemp -d "${TMPDIR:-/tmp}/stingray-qualification.XXXXXX")
+   qual_python="$PWD/.pixi/envs/dev/bin/python"
+   qual_runtime="$PWD/.pixi/envs/default/bin/python"
+   qual_node=$(command -v node)
+   qual_npm=$(command -v npm)
+   qual_ruff="$PWD/.pixi/envs/dev/bin/ruff"
+   qual_actionlint=$(command -v actionlint)
+   "$qual_python" -m venv "$qual_run/docs-tools"
+   "$qual_run/docs-tools/bin/python" -m pip install -r docs/requirements.txt
+   "$qual_npm" install --prefix "$qual_run/playwright" --save-exact \
+     --ignore-scripts --no-audit --no-fund playwright@1.65.1
+
+Use an explicit ``--root`` for a checkout other than the one containing the
+runner. The path options accept absolute paths. Relative paths depend on the
+directory from which the command is invoked. The qualification run owns its
+work and evidence directories. Keep previous release archives and validation
+records in their original locations.
+
+Preflight and source validation
+-------------------------------
+
+A preflight checks the host, interpreters, installed tools and required file
+locations for the selected profile. It saves the source and preservation
+baselines for the run. Source validation executes the full backend and renderer
+suites, TypeScript, renderer and Electron ESLint, Ruff, strict Sphinx,
+actionlint, the production build and adversarial tests of the qualification
+tooling. Run preflight and source checks with the same explicit settings:
+
+.. code-block:: bash
+
+   "$qual_python" scripts/qualify_release.py preflight --profile source \
+     --output "$qual_run/source" --workdir "$qual_run/source-work" \
+     --python "$qual_python" --node "$qual_node" --npm "$qual_npm" \
+     --docs-python "$qual_run/docs-tools/bin/python" \
+     --ruff "$qual_ruff" --actionlint "$qual_actionlint"
+
+   "$qual_python" scripts/qualify_release.py source \
+     --output "$qual_run/source" --workdir "$qual_run/source-work" \
+     --python "$qual_python" --node "$qual_node" --npm "$qual_npm" \
+     --docs-python "$qual_run/docs-tools/bin/python" \
+     --ruff "$qual_ruff" --actionlint "$qual_actionlint"
+
+   "$qual_python" scripts/qualify_release.py collect --profile source \
+     --output "$qual_run/source"
+
+``source --subset desktop`` and ``source --subset backend`` run only the
+corresponding check groups. Choose the source profile for the complete source
+suites. A production renderer build belongs to source validation. Frozen
+workers and native workflow execution require their own gates.
+
+The default full backend selection records explicit skips for repository
+hygiene cases that invoke Git. Use ``--allow-git`` where Git execution is
+authorized, as in the cross-platform workflow. The workflow lint gate uses
+actionlint's own rules and records its version. ShellCheck and Pyflakes are
+outside that gate.
+
+Supported Stingray releases
+---------------------------
+
+The full run provisions all 13 supported Stingray releases into separate,
+run-owned directories from SHA-256-pinned wheels. It uses the selected
+scientific Python for the other dependencies. To use prepared installations,
+pass ``--runtime-root`` with one directory per release. For example:
+
+.. code-block:: bash
+
+   for qual_version in 2.2 2.2.1 2.2.2 2.2.3 2.2.4 2.2.5 2.2.6 2.2.7 \
+       2.2.9 2.2.10 2.3.0 2.3.1 2.3.2; do
+     "$qual_python" -m pip install --no-deps \
+       --target "$qual_run/stingray-runtimes/$qual_version" "stingray==$qual_version" || break
+   done
+
+The focused matrix uses the repository's declared scientific and workflow
+test selection. Choose ``--coverage full`` to run the entire backend suite for
+every release. For standalone testing of one or more releases, see
+:doc:`compatibility`. A full backend run and a focused matrix exercise
+overlapping cases. Read their counts by suite and installed release.
+
+Full local candidate
+--------------------
+
+The full invocation starts with local-release preflight. To check prerequisites
+separately, use ``preflight --profile local-release`` with the same tool
+options. The default compatibility selection is focused. Keep the candidate
+output paths fresh. When custom paths are omitted the runner records where it
+builds the application and archive.
+
+.. code-block:: bash
+
+   "$qual_python" scripts/qualify_release.py full \
+     --output "$qual_run/local-release" --workdir "$qual_run/release-work" \
+     --python "$qual_python" --runtime "$qual_runtime" \
+     --node "$qual_node" --npm "$qual_npm" \
+     --tools-dir "$qual_run/playwright" \
+     --docs-python "$qual_run/docs-tools/bin/python" --ruff "$qual_ruff" \
+     --actionlint "$qual_actionlint" \
+     --app "$qual_run/candidate/Stingray Explorer.app" \
+     --archive "$qual_run/candidate/stingray-explorer-macos-arm64.zip"
+
+   "$qual_python" scripts/qualify_release.py verify --profile local-release \
+     --output "$qual_run/local-release"
+
+The runner also exposes individual ``compatibility``, ``candidate``, ``frozen``,
+``native`` and ``portable`` steps. Use the same evidence and work directories
+for steps contributing to one manifest and pass the same candidate paths.
+``collect --profile local-release`` checks that all required gates have current
+passing evidence. Use ``--help`` on a step for its options.
+
+The native harnesses use the shipped application and exercise the core
+workspace, PSD modeling, posterior sampling, PSD assessment, Simulator and
+Pulsar. The assessment, Simulator and Pulsar also run separate fresh-profile
+reopens with scientific-request counters. Independent readers verify stored
+arrays, matrices and metadata using the full exported ECSV, JSON and FITS
+products. The extracted-app startup smoke checks the production renderer,
+embedded backend, isolated runtime and normal exit. Named workflow acceptance
+additionally requires the corresponding workflow harness.
+
+Evidence and failure handling
+-----------------------------
+
+``run.json`` uses the ``stingray-explorer.qualification-run.v1`` schema and
+records the source and preservation baselines. Each numbered attempt under
+``gates/`` contains a ``receipt.json`` with schema
+``stingray-explorer.qualification-attempt.v1``, its SHA-256, the command log
+and any gate-specific evidence. The collected ``qualification-manifest.json``
+uses schema ``stingray-explorer.qualification.v1`` and lists the required gates,
+attempt history, accepted results and unresolved findings for its profile.
+
+Gate evidence has its own scope, such as source, frozen backend, named native
+workflow or portable startup. Test logs and JUnit XML keep warnings, failures
+and test outcomes. The matrix includes the declared test coverage, runtime
+versions, exact skip identities and allowances. Unexpected skips fail the
+appropriate gate.
+
+The candidate build receipt binds the backend executable and runtime tree to
+the sources and dependencies used to build them. The application and archive
+records bind those checks to bytes, modes, native signatures and symbolic links.
+Extraction is checked against the application tree before startup. Runtime
+gates require the actual process exit status and account for owned children;
+forced failure cleanup still leaves a failed gate.
+
+Retain failed attempts and diagnose their recorded errors. If a source file
+changes, start a run for the new snapshot. If a candidate changes, rebuild and
+validate that candidate's artifacts. Collection and verification use current
+source and recorded file digests. Keep the complete evidence tree, work tree,
+application and archive at the recorded paths for verification. An independent
+final audit can recheck the evidence and archive and record its own findings
+separately from the manifest.
+
+CI and public release
+---------------------
+
+The cross-platform workflow uses the same qualification records for its
+per-release backend checks and desktop source job. The packaged workflow
+collects build, archive and frozen-worker evidence on native macOS arm64 and,
+when selected, Linux x64. The local GUI workflow and extracted-app startup are
+separate evidence. A lint check covers the workflow definitions.
+
+The local arm64 candidate uses ad-hoc signing. A public macOS release still
+requires Developer ID signing, notarization, and Gatekeeper acceptance on a
+clean machine. Hosted CI execution, any other claimed platform or architecture
+acceptance, and publication each require separate observed evidence.

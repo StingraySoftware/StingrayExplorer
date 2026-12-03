@@ -56,9 +56,15 @@ Pages
      - Counts, fractional rms and lag against energy, from one set of
        parameters.
 
-The **Modeling** (Model Builder, MLE and MCMC fitting), **Pulsar** (period
-search, phase folding, phaseogram) and **Simulator** pages are placeholders for
-work that is still planned.
+The **Modeling → Model Builder** and **Maximum Likelihood Fitting** pages share
+the stored-PSD fitting workflow described in :doc:`modeling`. **MCMC Fitting**
+extends a recorded fit with explicit priors, posterior diagnostics and
+predictive checks, as described in :doc:`posterior`. **Model Comparison** adds
+the simulation-based PSD model checks described in :doc:`assessment`.
+The **Simulator** provides reproducible time-domain observations and empirical
+injection-recovery experiments, as described in :doc:`simulator`.
+**Pulsar** connects constant-frequency period search, phase folding and
+phaseograms on native event lists, as described in :doc:`pulsar`.
 
 Results
 -------
@@ -71,6 +77,27 @@ form, or a later failed run, never relabels a plot already on screen.
 Rebinning or deriving a product makes a new result that names its parent; it
 never overwrites the original, and a stored name cannot silently be reused.
 
+Dynamical spectrum display
+--------------------------
+
+Dynamical heatmaps contain at most 512 frequency groups and 512 time groups.
+Smaller matrices retain their original display cells. Larger matrices use
+nonoverlapping index groups covering the full axes, and show the arithmetic
+mean of finite cell powers in each group. Nonfinite values are omitted from
+the display mean; a group with no finite powers is shown as missing.
+
+This is a visual summary, not a scientific rebinning or an integrated-power
+estimate. The response records the original and displayed shapes, group edges,
+axis-center ranges and omitted-value counts. Time groups can span observing
+gaps; the page identifies those cases, and the ranges do not represent
+continuous exposure.
+
+The full scientific matrix remains stored and is preserved by projects and
+exports. Leaving the output name blank generates a unique stored name.
+Legacy projects keep their original full renderer snapshots. Their plot uses a
+bounded view, but reading and preserving those historical snapshots can still
+require memory proportional to the saved data.
+
 Power-spectrum tools
 --------------------
 
@@ -79,7 +106,10 @@ page offers these tools. Renormalising and subtracting white noise each store a
 new derived spectrum.
 
 - **Rebin presets** fill in a common logarithmic fraction (0.01 to 0.1) or
-  linear factor (2 to 16).
+  linear factor (2 to 16). Rebin the original spectrum when changing a
+  logarithmic binning choice; further rebinning of a logarithmically binned
+  spectrum is refused because its frequency-bin metadata cannot be preserved
+  reliably by supported Stingray releases.
 - **Renormalise** converts the spectrum to Leahy, fractional rms, absolute rms
   or no normalisation (``to_norm``).
 - **White noise** shows the ideal Poisson level (``poisson_level``: 2 in Leahy,
@@ -111,7 +141,9 @@ rely on the white-noise distribution of Poisson powers.
 - **Modulation upper limit** (``modulation_upper_limit``) takes the highest
   power in a band, or in the whole spectrum, and gives the largest sinusoidal
   amplitude and pulsed fraction it allows at the chosen confidence. For an
-  averaged spectrum it uses the photons per segment.
+  averaged spectrum it uses the photons per segment. Frequency-rebinned
+  spectra are refused; compute the limit from the original single or averaged
+  spectrum instead. Renormalizing that original spectrum remains supported.
 
 These statistics assume nothing but white noise is present. Red noise or a
 broad QPO produces many spurious detections.
@@ -130,9 +162,33 @@ started, and the job is shown as *cancelled*, not as failed. Each worker runs
 under a memory limit, so a calculation that grows too large is stopped instead
 of exhausting the machine.
 
+Spawned analysis workers also share a memory allowance. Admission reserves each
+worker's complete cap and accounts for retained input allocations, counting
+shared arrays once. Jobs wait before spawning when their allowance cannot fit;
+waiting jobs remain cancellable. Default allowances leave room for the
+renderer, backend state and other applications. This limits scientific worker
+admission and retained inputs; it is not a hard RSS limit for the whole app or
+for every imported dataset.
+
+Moving between pages
+--------------------
+
+The latest successful result, submitted settings and warnings remain available
+when moving to another page and returning. An analysis already in progress can
+finish while its page is away. Its completion is accepted only while it still
+owns that analysis request and backend session; a newer run, reset, project
+restore or backend restart invalidates the old response.
+
+Spectrum diagnostics belong to the exact parent result ID used to compute
+them. Replacing that parent or leaving its panel invalidates pending diagnostic
+responses. Completed diagnostics survive navigation and project saving,
+including the noise line and significance markers belonging to that parent.
+
 After a backend restart
 -----------------------
 
 Plots that were on screen stay visible but are marked read-only, and any action
-that needs the backend asks for a current result. To keep a workspace between
+that needs the backend asks for a current result. Completed diagnostics remain
+visible beside their matching frozen parent. Late responses from the previous
+backend cannot replace the frozen results. To keep a workspace between
 launches, save it as a project (see :doc:`projects`).

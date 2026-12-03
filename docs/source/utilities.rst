@@ -57,5 +57,9 @@ ECSV, JSON, FITS and HDF5 carry the result's identity and calculation record.
 CSV keeps the numeric columns and says explicitly that the metadata is lost.
 Complex spectra are exported with real and imaginary parts as well as
 magnitude and phase, and keep frequency bin widths and averaging information.
-Dynamical (two-dimensional) spectra are listed with an explanation when
-tabular export is not available for them.
+Dynamical spectra export the complete frequency-by-time matrix as a table with
+frequency and time indices, physical axes, and the original cell powers.
+Metadata records the full shape and row ordering, so the matrix can be
+reconstructed. Export uses the stored scientific matrix, independently of any
+averaging used to draw its heatmap. The normal row, cell and byte limits still
+apply; an oversized export is refused rather than replaced by display data.

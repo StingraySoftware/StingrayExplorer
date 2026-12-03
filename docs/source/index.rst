@@ -23,6 +23,11 @@ The application is built from three parts:
    installation
    data
    analysis
+   modeling
+   posterior
+   assessment
+   simulator
+   pulsar
    utilities
    projects
 
@@ -38,3 +43,5 @@ The application is built from three parts:
    :caption: Contributing
 
    development
+   packaging
+   qualification

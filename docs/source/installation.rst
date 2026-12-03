@@ -1,8 +1,13 @@
 Installation
 ============
 
-Stingray Explorer currently runs from a source checkout. Signed installers are
-planned but not yet published.
+Stingray Explorer supports source checkouts and a locally built, self-contained
+macOS arm64 beta. The beta includes its Python scientific runtime; running it
+does not require a separate Python, Node.js or Pixi installation. See
+:doc:`packaging` for building and checking it.
+
+Developer-signed, notarized installers are not yet published. Local packaged
+acceptance and acceptance on a fresh machine are separate release checks.
 
 Requirements
 ------------

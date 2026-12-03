@@ -9,7 +9,9 @@ Saving
 
 Save from **Utilities → I/O Functionality → Analysis projects**, or with the
 *Save analysis project* button in the header, which also records the current
-page so that reopening returns to it.
+page so that reopening returns to it. The native **File → Save** and
+**File → Save As** commands use the same snapshot operation. Both ask for a
+new filename and refuse to overwrite an existing file.
 
 A project contains:
 
@@ -17,6 +19,8 @@ A project contains:
   analysis objects;
 * the latest successful QuickLook result of each analysis, with the settings it
   was run with and its original record;
+* successful white-noise, band-rms, significance and upper-limit diagnostics,
+  including their submitted settings, warnings and matching plot annotations;
 * selected inputs, unsent form edits (including incomplete values), tabs, plot
   scales and zoom ranges, theme and layout.
 
@@ -26,6 +30,23 @@ Saving never overwrites an existing file. New projects are versioned ZIP64
 archives: scientific arrays are stored losslessly as NumPy arrays with SHA-256
 checksums, so they are not limited in size or expanded into base64 text. No
 pickle or other executable format is used.
+
+A save acknowledges only the renderer edits and scientific state included in
+that snapshot. Work that changes while saving remains unsaved. Running
+calculations also remain pending until their final results have been accepted.
+
+Protecting unsaved work
+-----------------------
+
+Restarting the backend, closing the window, quitting and reloading offer
+**Save project and continue**, **Discard changes and continue**, and **Cancel**
+when there is unsaved or pending work. Cancelling the save picker, a failed
+save, or a rejected desktop action keeps the workspace and its unsaved status.
+An approved restart or shutdown blocks further input until it completes.
+
+Opening a project also asks before replacing the current renderer presentation.
+If new work arrives while the file picker is open, opening stops so that the
+new work can be reviewed. Scientific objects are merged under the rules below.
 
 Reopening
 ---------
@@ -37,7 +58,15 @@ empty workspace, restart the backend first.
 
 Reopened results keep their original scientific IDs and records. They are
 shown read-only: new calculations use the current Stingray, and may differ from
-the saved ones.
+the saved ones. Saved diagnostics stay attached to the same immutable parent
+result and remain visible without making new diagnostic requests. An older
+project without a recorded parent ID cannot use its snapshot to request a
+backend calculation by name alone.
+
+The native **File → Open Project** command opens the same workflow. To export a
+stored scientific object after reopening, choose **File → Export**, select the
+object and format, and choose a fresh destination. The export panel reports
+whether the written file passed its semantic round-trip check.
 
 Older projects
 --------------

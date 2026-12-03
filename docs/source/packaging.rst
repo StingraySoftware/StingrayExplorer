@@ -1,0 +1,105 @@
+Packaged beta
+=============
+
+The first packaged-beta target is macOS arm64. Each package must be built on
+its native platform and architecture because its Python extensions and
+scientific libraries are native binaries. Cross-platform and cross-architecture
+build requests are refused.
+
+Build a local application
+--------------------------
+
+For a new release candidate with an evidence manifest and an independently
+rechecked archive, follow :doc:`qualification`. The direct build below is useful
+for development packaging.
+
+Install the source-checkout requirements in :doc:`installation`, then run:
+
+.. code-block:: bash
+
+   npm run package:mac -- --dir
+
+The command freezes the locked Pixi scientific runtime, builds the renderer and
+Electron processes, and packages the application. The macOS arm64 application
+is written to ``release/mac-arm64/Stingray Explorer.app``. Omitting ``--dir``
+also requests the configured distribution archives.
+
+The Python backend can be built separately:
+
+.. code-block:: bash
+
+   npm run python:build
+
+Build tools are pinned in ``python-backend/requirements-build.txt`` and installed
+in a separate tooling directory. They do not replace the scientific runtime.
+The frozen backend is an onedir bundle containing an executable and its
+``_internal`` libraries. Electron copies both into
+``Contents/Resources/python-backend`` outside its ASAR archive.
+
+A build receipt records source and bundle digests, architecture, scientific
+versions and build-tool versions. Cache reuse validates the supporting runtime
+as well as the launcher. Changes during freezing invalidate the receipt and
+require another build. A packaged application always uses the bundled renderer
+and backend, even when launched from a development shell; a missing bundled
+backend fails clearly instead of falling back to system Python.
+
+Only the documented public sample files are copied from ``files/``. Local
+downloads, added observations and configuration files are excluded from that
+resource set. Optional native plugins are probed against the source runtime;
+plugins already unavailable there are omitted and recorded in the receipt.
+Available scientific capabilities and Numba JIT remain enabled.
+
+On Linux, use ``npm run package:linux -- --dir`` on a native Linux build host.
+The same pipeline builds its scientific backend first. A Linux recipe or CI
+configuration does not establish native desktop acceptance. Windows native
+certification remains deferred.
+
+Worker startup
+--------------
+
+``python-backend/frozen_main.py`` calls ``multiprocessing.freeze_support`` before
+importing the application or parsing the service port. This lets frozen worker
+and resource-tracker invocations enter their intended process rather than
+starting another HTTP service. The background calculation uses the same
+scientific service as the foreground path.
+
+The frozen headless backend defaults to Matplotlib's bundled fonts through its
+documented ``MPL_IGNORE_SYSTEM_FONTS`` setting. It does not need to run host font
+discovery during cold startup. The renderer's own web fonts are unaffected.
+
+PyInstaller's `multiprocessing guidance
+<https://pyinstaller.org/en/stable/common-issues-and-pitfalls.html#multi-processing>`_
+explains this early diversion. Its `symlink guidance
+<https://pyinstaller.org/en/stable/common-issues-and-pitfalls.html#requirements-imposed-by-symbolic-links-in-frozen-application>`_
+also applies: preserve symlinks when copying or archiving the backend bundle.
+
+Acceptance and release status
+-----------------------------
+
+The packaged workflow harness in ``e2e/`` launches the actual application from
+an unrelated working directory, with a restricted executable search path and
+conflicting development settings. It uses production ``file://`` renderer
+assets and the bundled scientific executable. Native file-picker selections
+are automated; IPC, signed grants, HTTP, frozen workers, scientific products,
+project archives and verified exports remain real.
+
+This checks runtime isolation on a development machine. It is not a test of a
+fresh macOS installation or of every system-library version.
+
+Acceptance includes a completed frozen background calculation, cancellation,
+save/reopen/export, backend replacement and owned-process cleanup. The
+performance sampler records the Electron process tree as well as the backend.
+Reproduction commands and the precise measurement boundaries are in
+``e2e/README.md`` and the dated records in ``docs/validation/``.
+
+``.github/workflows/packaged-beta.yml`` provides a manually dispatched native
+macOS arm64 build with Linux x64 opt-in. It runs the real frozen-backend checks
+and retains the build, archive and frozen evidence. Named desktop workflow
+acceptance requires a native GUI run. A workflow lint result records only the
+configuration check.
+
+The local macOS beta uses ad-hoc signatures and is not notarized or published.
+It does not establish Gatekeeper acceptance on another Mac. Developer signing,
+notarization, fresh-machine acceptance and publication remain release steps;
+see Electron's `distribution overview
+<https://www.electronjs.org/docs/latest/tutorial/distribution-overview>`_.

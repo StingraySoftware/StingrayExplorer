@@ -23,9 +23,15 @@ Good time intervals
 * GTI selections on a light curve are intersected with its own exposure, and
   only complete bins on the original grid are kept. Gaps are excluded from the
   stored product and from the mean rate.
-* Correlation needs one continuous interval. Exactly adjacent intervals count
-  as continuous; any positive gap is refused. Use GTI Functionality to choose a
-  continuous interval before correlating a gapped observation.
+* Correlation and bispectrum need one continuous interval. Exactly adjacent
+  intervals count as continuous; any positive gap is refused. Use GTI
+  Functionality to choose a continuous interval before analyzing a gapped
+  observation. Bispectrum bins start at the GTI boundary, exclude photons
+  outside that exposure, and discard an incomplete final bin.
+* The model dead-time correction derives its detected rate from the photons
+  and exposure in the segments that actually contributed to the power
+  spectrum. Photons outside GTIs, short GTIs, and incomplete segment tails do
+  not contribute to that rate.
 
 Photon selections
 -----------------
@@ -33,6 +39,44 @@ Photon selections
 Energy and PI ranges are half-open, ``[lo, hi)``, so adjacent bands never share
 a photon. The selection and the event counts before and after it are stored in
 the result's record. See :doc:`data`.
+
+Energy-resolved analyses sort times and every aligned photon attribute on a
+detached analysis copy. Reordering the same photons cannot change a spectrum,
+and the order and values in the loaded event list remain unchanged.
+
+Power-spectrum binning and limits
+---------------------------------
+
+Integrated power uses each frequency bin's effective width. Logarithmic
+rebinning keeps the original frequency spacing in Stingray's ``df`` and the
+per-bin rebin factors in ``k``; the effective widths are ``df * k``. Bins that
+partly overlap the selected band contribute only their overlapping widths.
+The separate fractional-rms estimate follows Stingray's ``compute_rms``:
+it uses whole bins whose centers lie within the band. Its square can differ
+from clipped integrated fractional power when the band edges cut through bins.
+
+The modulation upper limit requires the original Fourier frequency bins.
+Averaging over time segments remains supported, but frequency-rebinned
+spectra are refused: averaging neighboring frequency bins dilutes a narrow
+sinusoid differently from averaging time segments. Use the original single or
+averaged power spectrum for this limit. Renormalizing it does not change its
+frequency bins.
+
+Further rebinning of a logarithmically binned spectrum is refused because the
+supported Stingray releases do not reliably preserve its bin widths and
+averaging metadata. Start again from the original spectrum. Saved numerical
+results are preserved; unsupported historical rebin chains are refused for
+new toolkit calculations rather than silently repaired.
+
+Scientific warnings
+-------------------
+
+Light curves retain warnings from construction and rebinning with their
+calculation record, including instrument-clock adjustments to the requested
+bin width. These warnings survive project saving and reopening and exports
+that retain metadata. The light-curve and power-spectrum pages show recorded
+warnings beside the result. Pending or failed reruns retain the previous
+result's warnings; a new successful calculation supplies its own warnings.
 
 Power colours
 -------------

@@ -1,0 +1,134 @@
+Bayesian PSD inference
+======================
+
+The **Modeling → MCMC Fitting** page samples the parameters of a stored PSD
+fit. It uses the same three model presets, frequency bins, normalization and
+scalar temporal averaging factor as :doc:`modeling`. Fixed parameters keep
+their recorded values. At least one parameter must be free.
+
+Select the stored fit, declare a prior for every free parameter, choose the
+sampling controls and run the sampler. Selecting a fit records its immutable
+identity and the identity of its source spectrum. Changing that selection or
+replacing the backend invalidates an older response's authority over the
+current workspace.
+
+Explicit priors
+---------------
+
+Optimizer bounds and Bayesian priors have different meanings. Prior controls
+start separately from the optimizer settings. The interface offers a deliberate
+action to copy fit bounds as uniform priors; review those bounds before
+sampling. Priors can also be wider than the original optimizer bounds. The
+stored fitted value must lie within the chosen prior support.
+
+The initial workflow provides two proper, finite priors:
+
+* A **uniform** prior has density ``1 / (upper - lower)`` on its support.
+* A **log-uniform** prior has density
+  ``1 / (parameter * log(upper / lower))`` and requires positive bounds.
+
+Physical restrictions still apply: noise and Lorentzian width remain positive,
+and amplitudes and centroid frequency remain nonnegative. Priors are declared
+data, never executable expressions. Their units follow the physical parameter
+conventions of the parent fit.
+
+Likelihood and sampling coordinates
+-----------------------------------
+
+The physical-coordinate posterior is proportional to the independently checked
+normalized Gamma likelihood multiplied by the declared priors:
+
+.. math::
+
+   p(\theta\mid P) \propto
+   \prod_i \operatorname{Gamma}\left(P_i;m,S_i(\theta)/m\right)
+   \prod_j \pi_j(\theta_j).
+
+The sampler uses inverse-prior-CDF coordinates on the unit cube. In these
+coordinates the inverse transformation's Jacobian cancels the normalized
+physical prior, leaving the full Gamma likelihood as the target density.
+The likelihood is not divided by the number of bins or the averaging factor.
+
+Stored ``log_prior`` values describe normalized physical-coordinate priors.
+Stored ``log_posterior`` values are ``log_likelihood + log_prior``: an
+unnormalized posterior density kernel. Bayesian evidence is not computed.
+
+Sampling uses a pinned ``emcee`` ensemble sampler in the existing scientific
+worker. The request records walkers, warmup steps, retained steps, seed and
+predictive-draw count. Warmup is discarded; retained chains are not silently
+thinned. Local random streams keep initialization, sampling and prediction
+reproducible within the recorded software environment.
+
+Work and storage limits are checked before sampling. A large combination of
+frequency bins, walkers and steps is refused with an explanation; the service
+does not change the fitted bins to make the request smaller. Cancellation stops
+the worker and preserves the previous recorded result.
+
+Interpreting diagnostics
+------------------------
+
+The result displays traces, marginal distributions, parameter correlation and
+quantile summaries. Autocorrelation estimates, effective sample sizes and
+Monte Carlo errors quantify aspects of sampling precision. These diagnostics
+are heuristic: a completed run does not prove that every posterior mode was
+explored.
+
+Short, stuck or poorly mixing chains remain explicitly qualified. Their
+quantiles are provisional summaries rather than an assertion of reliable
+credible intervals. Prior-boundary warnings identify samples concentrated
+against declared support. Fixed parameters are identified separately.
+
+Walkers in one ``emcee`` ensemble are correlated and are not independent chains
+for a Gelman–Rubin diagnostic. This workflow does not report an R-hat from
+those walkers. See the `official emcee autocorrelation guidance
+<https://emcee.readthedocs.io/en/stable/tutorials/autocorr/>`_.
+
+Predictive checks
+-----------------
+
+Two different bands are shown:
+
+* **Mean-model bands** describe uncertainty in the underlying mean PSD
+  ``S(frequency)`` across retained parameter draws.
+* **Observed-power bands** additionally draw Gamma-distributed powers with
+  the parent's averaging factor. They describe the larger scatter of a new
+  periodogram under the declared model.
+
+Predictions use a separate recorded random stream and bounded frequency
+tiles. Full stored bands retain the original selected frequencies. The bands
+are pointwise quantiles at each bin, not simultaneous coverage across the
+whole spectrum. They are conditional model checks, not a calibrated QPO
+detection probability.
+
+The model remains evaluated at Fourier-bin centers without observation-window
+convolution or frequency-bin integration. MCMC does not remove those model
+assumptions. Posterior Lorentzian widths below the original resolution receive
+an explicit qualification.
+
+Saving, reopening and exporting
+-------------------------------
+
+Each posterior has its own immutable ID, parent-fit identity and source-spectrum
+identity. Its full numerical record includes the retained chain, physical
+log densities, parameter order, priors, sampling settings, diagnostics,
+predictions, RNG information, warnings and software versions. Sampler objects
+and executable functions are not serialized.
+
+Renderer charts use a bounded, labeled view with recorded frequency, step,
+walker and draw indices. That view has a different schema from the full
+scientific product and does not authorize full-chain export by itself.
+Adequate-diagnostics claims in a full product are checked against its retained
+chain. A historical view without that full product keeps its recorded numbers
+but is explicitly unverified and cannot display a verified adequate result.
+
+Projects preserve the complete backend product and the separate unsent draft.
+Reopening displays the stored result read-only without sampling again.
+Utilities → I/O Functionality exports the complete retained sample table
+through the existing exclusive-publication workflow. Rows retain step/walker
+order and metadata records fixed parameters, priors, predictions, diagnostics
+and both parent identities. ECSV, JSON and FITS are verified by independently
+reopening the files before publication. Exports do not substitute the display
+preview for the full chain.
+
+An adequate full continuum posterior can also supply physical parameter draws
+for the simulation-based model checks described in :doc:`assessment`.

@@ -1,0 +1,133 @@
+Power-spectrum fitting
+======================
+
+The Model Builder and Maximum Likelihood Fitting pages fit a stored single or
+averaged power spectrum. They share the same draft and latest successful fit.
+Select a spectrum, choose a model and frequency range, set initial parameters
+and finite bounds, then run the fit. Parameters can be fixed at their starting
+values or left free.
+
+The spectrum selector records the immutable result ID as well as the name.
+Changing the selected parent invalidates an older pending response, including
+changing away and back to the same name. Backend publication also checks that
+the source identity still matches. A fit never replaces its parent spectrum.
+
+Supported inputs
+----------------
+
+The initial workflow accepts original, uniformly spaced, positive-frequency
+power spectra with positive powers, Poisson error provenance and validated
+averaging information. The frequency interval selects actual stored bins; it
+does not interpolate or rebin them.
+
+Frequency-rebinned, noise-subtracted, dead-time-corrected, complex, dynamical and
+unsupported legacy products are refused with an explanation. Transformation
+ancestry is checked as well as current attributes: renormalising an unsupported
+ancestor does not make it eligible. Invalid or uncertain sampling information
+is not replaced by an assumed averaging factor.
+
+The supported normalizations are Leahy, fractional rms, absolute rms and
+unnormalized powers. The optimizer uses float64 arithmetic. A stored frequency
+or power that cannot be represented exactly in float64 is refused rather than
+silently rounded; accepted input snapshots retain their stored dtypes. Each fit
+is limited to 100,000 selected bins.
+
+Model conventions
+-----------------
+
+Three presets are available:
+
+* **Constant noise:** a positive mean power independent of frequency.
+* **Power law plus constant:** a positive continuum amplitude multiplied by
+  ``(frequency / 1 Hz) ** (-index)``, plus the noise term. The reference
+  frequency is fixed at 1 Hz.
+* **Power law, Lorentzian and constant:** the same continuum and noise terms,
+  plus one Lorentzian. Its amplitude is the peak height above the other
+  components, its centroid is in Hz, and its width is the full width at half
+  maximum in Hz. The amplitude is not an integrated power or fractional rms.
+
+All component powers use the normalization of the selected parent spectrum.
+The model describes the mean power at each bin center. This first workflow
+does not convolve the model with the observation window or integrate it over
+the bin width. Leakage and correlations from a finite observation can therefore
+affect physical interpretation. A fitted Lorentzian narrower than the parent
+frequency resolution carries an explicit limitation; an unresolved free width
+does not receive an unqualified curvature uncertainty.
+
+The Lorentzian convention matches the peak-height convention of
+`Astropy Lorentz1D
+<https://docs.astropy.org/en/stable/api/astropy.modeling.functional_models.Lorentz1D.html>`_.
+
+Likelihood and optimization
+---------------------------
+
+For a power ``P`` with modeled mean ``S`` and known averaging factor ``m``, the
+likelihood is a Gamma density with shape ``m`` and scale ``S / m``. At ``m=1``
+it reduces to the exponential density. The normalized log likelihood per bin is:
+
+.. math::
+
+   \log p(P\mid S,m) = m\log m - \log\Gamma(m)
+      + (m-1)\log P - m\log S - mP/S.
+
+The implementation uses this expression and independently checked derivatives
+and curvature. Matching an upstream optimizer's best-fit values alone would
+not establish that its likelihood or uncertainty scale is correct. See the
+`SciPy Gamma distribution definition
+<https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.gamma.html>`_
+and `Stingray modeling documentation
+<https://docs.stingray.science/en/stable/notebooks/Modeling/ModelingExamples.html>`_.
+
+Optimization uses bounded starting values and multiple deterministic starts.
+The result records the submitted settings, actual fitted bins, optimizer
+status, iterations and selected start. Cancelling stops the worker. A failed
+or nonconverged attempt keeps the previous successful fit visible and does not
+publish a successful fit record.
+
+When an interior local covariance is available, a residual-score check also
+compares optimization accuracy with the claimed uncertainty scale. A Newton
+displacement exceeding 0.1 in that uncertainty metric, or a nonfinite check,
+prevents successful publication. This matters especially for very large
+averaging factors, where a small numerical residual can exceed the statistical
+error even though the optimizer's ordinary stopping test has passed.
+
+Interpreting the result
+-----------------------
+
+The result includes the component and total model curves, the observed/model
+ratio and a parameter table. Editing the draft does not relabel the completed
+fit: its submitted settings remain available beside it.
+
+Reported standard errors come from local likelihood curvature. They are
+asymptotic approximations, not profile-likelihood intervals or calibrated
+credible intervals. A parameter at a bound, singular curvature or failed
+optimization prevents an unqualified uncertainty estimate. Fixed parameters
+are identified separately.
+
+The raw ``-2 log L`` statistic can be negative because it uses a continuous
+probability density. It is distinct from the saturated Gamma deviance. AIC and
+BIC comparisons require the same parent data, normalization and fitted bins.
+Neither the optimizer status, a Lorentzian component nor an improvement in
+these statistics is a calibrated QPO detection probability.
+
+Saving, reopening and export
+----------------------------
+
+A fit is a registered scientific product with its own result ID and parent
+identity. It stores numerical curves, parameters, bounds, fixed/free flags,
+warnings, uncertainty and convergence details, likelihood conventions and
+software versions. It contains no executable model expression or optimizer
+object.
+
+Project saving preserves these values and the current unsent draft. Reopening
+displays the saved fit read-only without refitting. General I/O exports the
+stored fit through the verified publication workflow, preserving its identity
+and calculation record in metadata-capable formats. Selecting an export name
+cannot substitute a different result under that name.
+
+To sample a recorded fit with explicit priors, use :doc:`posterior`. Its
+posterior summaries and predictive checks retain the same PSD likelihood and
+bin-center model assumptions.
+
+To compare a compatible continuum fit against a continuum-plus-Lorentzian
+alternative using repeated simulations and refitting, use :doc:`assessment`.

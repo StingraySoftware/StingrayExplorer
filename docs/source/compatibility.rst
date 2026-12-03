@@ -55,9 +55,10 @@ silently.
 Checking several releases
 -------------------------
 
-``scripts/scientific_compatibility.py`` runs the whole backend test suite under
-separately installed Stingray releases. Install each release into its own
-folder, with the application's Python:
+``scripts/scientific_compatibility.py`` runs the full backend suite or the
+declared focused suite under separately installed Stingray releases. For the
+qualification workflow, follow :doc:`qualification`. To check selected
+releases, install each into its own folder with the scientific interpreter:
 
 .. code-block:: bash
 
@@ -68,14 +69,21 @@ means the release installed in the interpreter:
 
 .. code-block:: bash
 
-   python scripts/scientific_compatibility.py \
+   python scripts/scientific_compatibility.py --coverage full \
      --runtime 2.2.10=/path/to/sr-2.2.10 --runtime 2.3.2= \
-     --jobs 2 --output test-results/backend
+     --jobs 2 --output /path/to/new/evidence --workdir /path/to/new/work
 
-``--require-supported`` checks that all 13 releases were included. The output
-folder receives per-release logs, JUnit XML, runtime details, a checksum of the
-tested source and ``results.json``. Each release gets its own working folder,
-because older Stingray releases write probe files with fixed names.
+``--require-supported`` checks that all 13 releases were included. With
+``--install-runtimes``, the runner can populate a new ``--runtime-root`` with
+the supported Stingray packages alone. Each release gets its own working
+folder because older Stingray releases write probe files with fixed names.
+
+The output includes ``results.json`` (schema
+``stingray-explorer.compatibility.v2``), per-release logs and JUnit XML. It
+records declared coverage, source and evidence digests, actual runtime
+versions, warning summaries, process exits and exact observed skip reasons.
+Only approved skip identities and reasons for the observed runtime are
+accepted. Full and focused results can overlap.
 
 ``python-backend/tests/run_project_compatibility_matrix.py`` does the same for
 projects: every chosen release writes a project and every one reopens it, and
@@ -87,9 +95,10 @@ Continuous integration
 ``.github/workflows/cross-platform.yml`` runs on every push to ``main`` and on
 pull requests:
 
-* the full backend suite on Ubuntu for each of the 13 releases;
+* the full backend suite on Ubuntu for each of the 13 releases, with a
+  standalone qualification manifest for each matrix job;
 * the renderer and Electron unit tests, type checking, ESLint and the
-  production build;
+  production build, with a desktop source qualification manifest;
 * reopening project files written by the backend jobs;
 * a repository check that no ``AI_DOCS/`` or ``.claude/`` path is tracked.
 
