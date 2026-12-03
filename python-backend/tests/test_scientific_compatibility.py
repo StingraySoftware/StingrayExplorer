@@ -165,3 +165,81 @@ def test_bispectrum_adapter_matches_flattened_upstream_computation(monkeypatch):
     np.testing.assert_allclose(legacy.cum3, reference.cum3)
     np.testing.assert_allclose(legacy.bispec_mag, reference.bispec_mag)
     np.testing.assert_allclose(legacy.bispec_phase, reference.bispec_phase)
+
+
+_INTERFACE_NOTICE = (
+    "The stingray bispectrum interface has changed. The default estimator is now "
+    "the direct Fourier-decomposition method (Maccarone 2013)"
+)
+
+
+class _EstimatorChoiceBispectrum:
+    """Constructor shape of Stingray releases that include upstream #982."""
+
+    calls = []
+
+    def __init__(
+        self,
+        data=None,
+        dt=None,
+        gti=None,
+        method="fourier",
+        maxlag=None,
+        window=None,
+        scale="biased",
+    ):
+        import warnings
+
+        warnings.warn(_INTERFACE_NOTICE, UserWarning)
+        warnings.warn("Light curve has few counts per bin", UserWarning)
+        type(self).calls.append(
+            dict(data=data, method=method, maxlag=maxlag, window=window, scale=scale)
+        )
+        self.method = method
+
+
+class _CumulantOnlyBispectrum:
+    """Constructor shape of Stingray 2.2.3 to 2.3.2 (no estimator choice)."""
+
+    calls = []
+
+    def __init__(self, lc, maxlag=None, window=None, scale="biased"):
+        type(self).calls.append(dict(lc=lc, maxlag=maxlag, window=window, scale=scale))
+
+
+def test_bispectrum_adapter_requests_the_cumulant_estimator_by_name(monkeypatch):
+    """Releases with upstream #982 default to the Fourier estimator and ignore
+    maxlag, window and scale; the app's bispectrum is the cumulant estimator."""
+    from stingray import bispectrum
+    from services.analysis_helpers import collect_warnings
+
+    _EstimatorChoiceBispectrum.calls = []
+    monkeypatch.setattr(bispectrum, "Bispectrum", _EstimatorChoiceBispectrum)
+    sink = []
+    with collect_warnings(sink):
+        result = compatible_bispectrum(
+            "lc", maxlag=10, scale="unbiased", window="hamming"
+        )
+    assert result.method == "cumulant"
+    assert _EstimatorChoiceBispectrum.calls == [
+        dict(
+            data="lc", method="cumulant", maxlag=10, window="hamming", scale="unbiased"
+        )
+    ]
+    # The once-per-session notice describes a default the app never uses; real
+    # scientific advisories raised during construction still reach the user.
+    assert not [message for message in sink if "interface has changed" in message]
+    assert any("few counts per bin" in message for message in sink)
+
+
+def test_bispectrum_adapter_keeps_the_cumulant_only_call_on_older_releases(
+    monkeypatch,
+):
+    from stingray import bispectrum
+
+    _CumulantOnlyBispectrum.calls = []
+    monkeypatch.setattr(bispectrum, "Bispectrum", _CumulantOnlyBispectrum)
+    compatible_bispectrum("lc", maxlag=10, scale="unbiased", window="hamming")
+    assert _CumulantOnlyBispectrum.calls == [
+        dict(lc="lc", maxlag=10, window="hamming", scale="unbiased")
+    ]

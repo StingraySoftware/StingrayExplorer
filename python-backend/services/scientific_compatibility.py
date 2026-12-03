@@ -123,8 +123,28 @@ def _flattened_toeplitz(column, row=None):
     return toeplitz(np.ravel(column), None if row is None else np.ravel(row))
 
 
+#: Start of the once-per-session notice that releases with upstream #982 emit
+#: the first time any bispectrum is built. It describes the new Fourier
+#: default, which the app never uses, so it is not shown to users.
+_BISPECTRUM_INTERFACE_NOTICE = r"The stingray bispectrum interface has changed"
+
+
+def _bispectrum_offers_estimator_choice(cls):
+    import inspect
+
+    try:
+        return "method" in inspect.signature(cls.__init__).parameters
+    except (TypeError, ValueError):
+        return False
+
+
 def compatible_bispectrum(lightcurve, **options):
-    """Build an ordinary Bispectrum on releases that pass 2-D Toeplitz inputs.
+    """Build the third-order-cumulant Bispectrum on every supported release.
+
+    Releases that include upstream #982 make the direct Fourier estimator
+    (Maccarone 2013) the default and ignore ``maxlag``, ``window`` and
+    ``scale`` unless ``method="cumulant"`` is requested, so the cumulant
+    estimator is named explicitly wherever the constructor offers the choice.
 
     Stingray 2.2-2.2.2 hand column vectors to scipy.linalg.toeplitz, which
     SciPy 1.17+ treats as a batch instead of flattening (fixed upstream in
@@ -133,10 +153,17 @@ def compatible_bispectrum(lightcurve, **options):
     result is a plain Bispectrum instance.
     """
     import types
+    import warnings
     import stingray
     from packaging.version import Version
     from stingray import bispectrum as module
 
+    if _bispectrum_offers_estimator_choice(module.Bispectrum):
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore", message=_BISPECTRUM_INTERFACE_NOTICE, category=UserWarning
+            )
+            return module.Bispectrum(lightcurve, method="cumulant", **options)
     if Version(stingray.__version__) >= Version("2.2.3"):
         return module.Bispectrum(lightcurve, **options)
     namespace = dict(vars(module), toeplitz=_flattened_toeplitz)

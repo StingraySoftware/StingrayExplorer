@@ -37,7 +37,11 @@ They:
 * pass measured powers to the upper-limit functions in the convention each
   release expects (2.2.9 read them as averages, other releases before 2.2.10 as
   sums), and divide by the per-segment photon count in the modulation upper
-  limit, which releases before 2.2.10 overstated by √m for averaged spectra.
+  limit, which releases before 2.2.10 overstated by √m for averaged spectra;
+* request the third-order-cumulant bispectrum by name wherever Stingray offers
+  a choice of estimator. Newer Stingray makes the Fourier-decomposition
+  estimator the default and ignores the lag, window and scale settings unless
+  the cumulant estimator is named.
 
 Every upper limit on a signal power is checked against its definition. The
 solver in 2.2.10 searches too narrow a range and misses the limit for many
