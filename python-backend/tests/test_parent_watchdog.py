@@ -1,12 +1,14 @@
 """The backend never outlives the Electron process that launched it."""
 
 import os
+import re
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
 
+import httpx
 import pytest
 
 from tests.backend_auth import TEST_BACKEND_SESSION_SECRET
@@ -76,7 +78,7 @@ def test_cancelled_watchdog_does_not_stop_the_backend():
             parent.kill()
 
 
-def test_real_backend_exits_when_its_parent_disappears(unused_tcp_port):
+def test_real_backend_exits_when_its_parent_disappears():
     parent = _sleeper()
     environment = {
         **os.environ,
@@ -87,7 +89,8 @@ def test_real_backend_exits_when_its_parent_disappears(unused_tcp_port):
     }
     environment.pop("PORT", None)
     backend = subprocess.Popen(
-        [sys.executable, "main.py", str(unused_tcp_port)],
+        # Let the backend choose a free port, as it does under Electron.
+        [sys.executable, "main.py"],
         cwd=BACKEND,
         env=environment,
         stdout=subprocess.PIPE,
@@ -95,18 +98,32 @@ def test_real_backend_exits_when_its_parent_disappears(unused_tcp_port):
         text=True,
     )
     try:
-        deadline = time.monotonic() + 120
-        while time.monotonic() < deadline:
-            line = backend.stdout.readline()
-            if not line:
-                break
+        output = []
+        for line in backend.stdout:
+            output.append(line)
             if line.startswith("BACKEND_PORT:"):
                 break
-        else:
-            pytest.fail("the backend never announced its port")
-        assert line.strip() == f"BACKEND_PORT:{unused_tcp_port}", line
-        time.sleep(0.5)
-        assert backend.poll() is None, "the backend stopped while its parent was alive"
+        assert re.fullmatch(
+            r"BACKEND_PORT:\d+", output[-1].strip() if output else ""
+        ), "the backend never announced its port:\n" + "".join(output)
+        # The port is announced before Uvicorn finishes starting; wait until
+        # it serves, so this checks the graceful shutdown of a running backend.
+        port = int(output[-1].strip().split(":")[1])
+        deadline = time.monotonic() + 120
+        while True:
+            assert backend.poll() is None, (
+                "the backend stopped while its parent was alive"
+            )
+            try:
+                if httpx.get(f"http://127.0.0.1:{port}/health", timeout=1).is_success:
+                    break
+            except httpx.HTTPError:
+                pass
+            assert time.monotonic() < deadline, "the backend never became healthy"
+            time.sleep(0.1)
+        # A crashed Electron also takes the read end of the backend's output
+        # pipes with it, so any later write by the backend fails with EPIPE.
+        backend.stdout.close()
         parent.kill()
         parent.wait()
         assert backend.wait(timeout=30) == 0

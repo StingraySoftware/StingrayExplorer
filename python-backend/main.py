@@ -381,13 +381,19 @@ def run_backend(requested_port: str | None = None) -> None:
     if parent_pid is not None:
 
         def stop_for_parent_exit() -> None:
-            print("Electron exited; shutting down the backend", flush=True)
-            # A graceful exit runs the lifespan shutdown, which stops the
-            # analysis workers. Never outlive the app if that stalls.
-            server.should_exit = True
+            # Never outlive the app, even if the graceful shutdown stalls.
             backstop = threading.Timer(PARENT_EXIT_GRACE_SECONDS, os._exit, args=(0,))
             backstop.daemon = True
             backstop.start()
+            # A graceful exit runs the lifespan shutdown, which stops the
+            # analysis workers.
+            server.should_exit = True
+            # Electron read this process's output, so the pipe is usually gone
+            # with it; a failed write must not stop the shutdown above.
+            try:
+                print("Electron exited; shutting down the backend", flush=True)
+            except OSError:
+                pass
 
         watch_parent(parent_pid, stop_for_parent_exit)
     try:
