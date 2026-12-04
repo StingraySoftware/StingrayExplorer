@@ -401,6 +401,7 @@ const CovarianceSpectrumPage: React.FC = () => {
               </Box>
               <StoredResultNotice
                 name={resultInputs?.output_name}
+                resultId={resultIdentity?.resultId}
                 kind="covariance_spectrum"
                 stale={resultStale}
                 backendAvailable={backendAvailable}

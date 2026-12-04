@@ -167,6 +167,7 @@ const AutoCorrelationPage: React.FC = () => {
               )}
               <StoredResultNotice
                 name={resultInputs?.output_name}
+                resultId={resultIdentity?.resultId}
                 kind="auto_correlation"
                 stale={resultStale}
                 backendAvailable={backendAvailable}

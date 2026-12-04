@@ -2,7 +2,8 @@
  * API module exports
  */
 
-export { apiClient, type ApiResponse } from './client';
+export { apiClient, type ApiResponse, type StoredResultIdentity } from './client';
+export { resultsApi } from './resultsApi';
 export { dataApi, type EventListSummary, type EventListInfo, type FileSizeInfo } from './dataApi';
 export { lightcurveApi, type LightcurveData, type LightcurveSummary } from './lightcurveApi';
 export {

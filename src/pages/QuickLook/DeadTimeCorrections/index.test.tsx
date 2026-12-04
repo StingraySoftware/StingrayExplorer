@@ -18,9 +18,9 @@ vi.mock('@/api/deadtimeApi', () => ({
     fadCorrection: (...a: unknown[]) => fadCorrection(...a),
   },
 }));
-const listExportableObjects = vi.fn();
-vi.mock('@/api/ioApi', () => ({
-  ioApi: { listExportableObjects: (...a: unknown[]) => listExportableObjects(...a) },
+const listStoredResults = vi.fn();
+vi.mock('@/api/resultsApi', () => ({
+  resultsApi: { listStoredResults: (...a: unknown[]) => listStoredResults(...a) },
 }));
 vi.mock('@/components/plots/PlotlyChart', () => ({
   default: () => <div data-testid="chart" />,
@@ -288,12 +288,7 @@ describe('DeadTimeCorrectionsPage', () => {
   });
 
   it('stores the model and FAD corrections under their own output names', async () => {
-    listExportableObjects.mockResolvedValue({
-      success: true,
-      data: { objects: [] },
-      message: '',
-      error: null,
-    });
+    listStoredResults.mockResolvedValue({ success: true, data: [], message: '', error: null });
     renderWithProviders(<DeadTimeCorrectionsPage />);
     const [pdsStoreAs, fadStoreAs] = screen.getAllByLabelText('Store as (optional)');
 

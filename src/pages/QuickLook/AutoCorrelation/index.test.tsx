@@ -17,9 +17,9 @@ vi.mock('@/api/correlationApi', () => ({
   },
 }));
 
-const listExportableObjects = vi.fn();
-vi.mock('@/api/ioApi', () => ({
-  ioApi: { listExportableObjects: (...a: unknown[]) => listExportableObjects(...a) },
+const listStoredResults = vi.fn();
+vi.mock('@/api/resultsApi', () => ({
+  resultsApi: { listStoredResults: (...a: unknown[]) => listStoredResults(...a) },
 }));
 
 vi.mock('@/api/schemaApi', async () => {
@@ -134,17 +134,13 @@ describe('AutoCorrelationPage', () => {
   });
 
   it('stores the auto-correlation under an output name', async () => {
-    listExportableObjects.mockResolvedValue({
-      success: true,
-      data: {
-        objects: [{
-          object_type: 'analysis_result', kind: 'auto_correlation', name: 'acf kept',
-          row_count: 3, exportable: true, formats: ['json'], reason: null,
-        }],
-      },
-      message: '',
-      error: null,
-    });
+    const stored = {
+      name: 'acf kept', kind: 'auto_correlation', result_id: 'acf-id',
+      backend_session_id: 'session', created_at: '2026-12-04T00:00:00+00:00',
+    };
+    const response = await autoCorrelation.getMockImplementation()?.();
+    autoCorrelation.mockResolvedValue({ ...response, stored_result: stored });
+    listStoredResults.mockResolvedValue({ success: true, data: [stored], message: '', error: null });
     renderWithProviders(<AutoCorrelationPage />);
     await userEvent.click(await screen.findByLabelText('Event list'));
     await userEvent.click(await screen.findByText(/obs1/));

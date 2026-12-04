@@ -39,7 +39,7 @@ from .analysis_helpers import (
     segment_size_error,
 )
 from .scientific_compatibility import mask_legacy_low_count_rms
-from .stored_results import output_name_error, publish_record
+from .stored_results import output_name_error, publish_record, stored_result_field
 from .base_service import BaseService
 
 VALID_NORMS = ("frac", "abs")
@@ -637,7 +637,10 @@ class VarEnergyService(BaseService):
             if stored_error:
                 return self.create_result(False, None, stored_error, None)
             return self.create_result(
-                True, data, f"Computed rms spectrum in {n_bands} energy bands"
+                True,
+                data,
+                f"Computed rms spectrum in {n_bands} energy bands",
+                **stored_result_field(self.state, output_name),
             )
         except Exception as exc:
             return self.handle_error(
@@ -738,7 +741,10 @@ class VarEnergyService(BaseService):
             if stored_error:
                 return self.create_result(False, None, stored_error, None)
             return self.create_result(
-                True, data, f"Computed lag spectrum in {n_bands} energy bands"
+                True,
+                data,
+                f"Computed lag spectrum in {n_bands} energy bands",
+                **stored_result_field(self.state, output_name),
             )
         except Exception as exc:
             return self.handle_error(
@@ -845,6 +851,7 @@ class VarEnergyService(BaseService):
                 True,
                 data,
                 f"Computed excess-variance spectrum in {n_bands} energy bands",
+                **stored_result_field(self.state, output_name),
             )
         except Exception as exc:
             return self.handle_error(
@@ -981,6 +988,7 @@ class VarEnergyService(BaseService):
                 True,
                 data,
                 f"Computed counts, rms and lag spectra in {n_bands} energy bands",
+                **stored_result_field(self.state, output_name),
             )
         except Exception as exc:
             return self.handle_error(
@@ -1219,7 +1227,9 @@ class VarEnergyService(BaseService):
                     f" from {usage['n_gtis_used']} of "
                     f"{usage['n_gtis_total']} good-time intervals"
                 )
-            return self.create_result(True, data, message)
+            return self.create_result(
+                True, data, message, **stored_result_field(self.state, output_name)
+            )
         except Exception as exc:
             return self.handle_error(
                 exc, "Calculating covariance spectrum", event_list=event_list_name

@@ -4,6 +4,17 @@
 import { captureBackendEpoch, isBackendEpochCurrent } from './backendEpoch';
 import { beginWorkspaceRequest, markWorkspaceChanged } from './workspaceChanges';
 
+/** Identity of a result stored under an output name (services/stored_results.py). */
+export interface StoredResultIdentity {
+  name: string;
+  /** Registered result kind (GET /api/results/kinds). */
+  kind: string;
+  /** Written when the record is stored; null for records stored before it existed. */
+  result_id: string | null;
+  backend_session_id: string | null;
+  created_at: string | null;
+}
+
 export interface ApiResponse<T = unknown> {
   success: boolean;
   data: T | null;
@@ -11,6 +22,8 @@ export interface ApiResponse<T = unknown> {
   error: string | null;
   /** Non-fatal scientific advisories, including warnings returned with failures. */
   warnings?: string[];
+  /** The record an analysis stored under its output name, beside the unchanged data. */
+  stored_result?: StoredResultIdentity;
 }
 
 class ApiClient {

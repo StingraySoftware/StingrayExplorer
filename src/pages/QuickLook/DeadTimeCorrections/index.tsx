@@ -654,6 +654,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
                 )}
                 <StoredResultNotice
                   name={pdsResultInputs?.output_name}
+                  resultId={pdsResultIdentity?.resultId}
                   kind="deadtime_pds_correction"
                   stale={pdsResultStale}
                   backendAvailable={pdsBackendAvailable}
@@ -760,6 +761,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
                 )}
                 <StoredResultNotice
                   name={fadResultInputs?.output_name}
+                  resultId={fadResultIdentity?.resultId}
                   kind="fad_correction"
                   stale={fadResultStale}
                   backendAvailable={fadBackendAvailable}

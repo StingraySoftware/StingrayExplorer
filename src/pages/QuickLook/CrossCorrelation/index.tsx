@@ -165,6 +165,7 @@ const CrossCorrelationPage: React.FC = () => {
               )}
               <StoredResultNotice
                 name={resultInputs?.output_name}
+                resultId={resultIdentity?.resultId}
                 kind="cross_correlation"
                 stale={resultStale}
                 backendAvailable={backendAvailable}

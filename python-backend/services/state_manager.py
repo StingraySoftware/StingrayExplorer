@@ -846,6 +846,7 @@ class StateManager:
         from .assessment_products import claims_psd_assessment
         from .simulator_products import claims_simulator_product
         from .pulsar_products import claims_pulsar_product
+        from .stored_results import claims_stored_record
 
         kind_of("analysis_results", result)
         with self._lock:
@@ -860,6 +861,8 @@ class StateManager:
                 or claims_simulator_product(self._analysis_results[name])
                 or claims_pulsar_product(result)
                 or claims_pulsar_product(self._analysis_results[name])
+                or claims_stored_record(result)
+                or claims_stored_record(self._analysis_results[name])
             ):
                 raise ValueError(
                     "An existing identified scientific product cannot be replaced under the same analysis name; choose a new output name"

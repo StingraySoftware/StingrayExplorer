@@ -14,9 +14,9 @@ vi.mock('@/api/varenergyApi', () => ({
   varenergyApi: { rmsSpectrum: (...a: unknown[]) => rmsSpectrum(...a) },
 }));
 
-const listExportableObjects = vi.fn();
-vi.mock('@/api/ioApi', () => ({
-  ioApi: { listExportableObjects: (...a: unknown[]) => listExportableObjects(...a) },
+const listStoredResults = vi.fn();
+vi.mock('@/api/resultsApi', () => ({
+  resultsApi: { listStoredResults: (...a: unknown[]) => listStoredResults(...a) },
 }));
 
 vi.mock('@/components/plots/PlotlyChart', () => ({
@@ -82,17 +82,13 @@ describe('RmsEnergySpectrumPage', () => {
   });
 
   it('stores the result under a valid output name and confirms it is stored', async () => {
-    listExportableObjects.mockResolvedValue({
-      success: true,
-      data: {
-        objects: [{
-          object_type: 'analysis_result', kind: 'rms_energy_spectrum', name: 'rms run',
-          row_count: 5, exportable: true, formats: ['json'], reason: null,
-        }],
-      },
-      message: '',
-      error: null,
-    });
+    const stored = {
+      name: 'rms run', kind: 'rms_energy_spectrum', result_id: 'rms-id',
+      backend_session_id: 'session', created_at: '2026-12-04T00:00:00+00:00',
+    };
+    const response = await rmsSpectrum.getMockImplementation()?.();
+    rmsSpectrum.mockResolvedValue({ ...response, stored_result: stored });
+    listStoredResults.mockResolvedValue({ success: true, data: [stored], message: '', error: null });
     renderWithProviders(<RmsEnergySpectrumPage />);
     await userEvent.click(await screen.findByLabelText('Event list'));
     await userEvent.click(await screen.findByText(/obs1/));

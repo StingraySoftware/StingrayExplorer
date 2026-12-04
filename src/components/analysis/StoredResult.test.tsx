@@ -2,6 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
 import { renderWithProviders } from '@/test/testUtils';
 
+const listStoredResults = vi.fn();
+vi.mock('@/api/resultsApi', () => ({
+  resultsApi: { listStoredResults: (...a: unknown[]) => listStoredResults(...a) },
+}));
+// The notice must not rebuild the General I/O export catalogue to check one name.
 const listExportableObjects = vi.fn();
 vi.mock('@/api/ioApi', () => ({
   ioApi: { listExportableObjects: (...a: unknown[]) => listExportableObjects(...a) },
@@ -9,19 +14,15 @@ vi.mock('@/api/ioApi', () => ({
 
 import { StoredResultNotice, storeAsError, storeAsParam } from './StoredResult';
 
-function listing(objects: Array<{ name: string; kind: string; object_type?: string }>) {
+function listing(records: Array<{ name: string; kind: string; result_id?: string | null }>) {
   return {
     success: true,
-    data: {
-      objects: objects.map((object) => ({
-        object_type: 'analysis_result',
-        row_count: 5,
-        exportable: true,
-        formats: ['json'],
-        reason: null,
-        ...object,
-      })),
-    },
+    data: records.map((record) => ({
+      result_id: null,
+      backend_session_id: 'session',
+      created_at: '2026-12-04T00:00:00+00:00',
+      ...record,
+    })),
     message: '',
     error: null,
   };
@@ -39,26 +40,56 @@ describe('store-as helpers', () => {
 });
 
 describe('StoredResultNotice', () => {
-  beforeEach(() => listExportableObjects.mockReset());
+  beforeEach(() => {
+    listStoredResults.mockReset();
+    listExportableObjects.mockReset();
+  });
 
   it('renders nothing and lists nothing for an unstored result', () => {
     renderWithProviders(
       <StoredResultNotice name={undefined} kind="rms_energy_spectrum" stale={false} backendAvailable />
     );
     expect(screen.queryByRole('alert')).toBeNull();
+    expect(listStoredResults).not.toHaveBeenCalled();
+  });
+
+  it('confirms the same record the backend still stores, using the light listing', async () => {
+    listStoredResults.mockResolvedValue(
+      listing([{ name: 'kept', kind: 'rms_energy_spectrum', result_id: 'id-1' }])
+    );
+    renderWithProviders(
+      <StoredResultNotice
+        name="kept" kind="rms_energy_spectrum" resultId="id-1" stale={false} backendAvailable
+      />
+    );
+    expect(await screen.findByText(/Stored as 'kept'/)).toBeInTheDocument();
     expect(listExportableObjects).not.toHaveBeenCalled();
   });
 
-  it('confirms a result the backend still stores under that name and kind', async () => {
-    listExportableObjects.mockResolvedValue(listing([{ name: 'kept', kind: 'rms_energy_spectrum' }]));
+  it('warns when another record of the same kind now holds the name', async () => {
+    listStoredResults.mockResolvedValue(
+      listing([{ name: 'kept', kind: 'rms_energy_spectrum', result_id: 'id-2' }])
+    );
     renderWithProviders(
-      <StoredResultNotice name="kept" kind="rms_energy_spectrum" stale={false} backendAvailable />
+      <StoredResultNotice
+        name="kept" kind="rms_energy_spectrum" resultId="id-1" stale={false} backendAvailable
+      />
+    );
+    expect(await screen.findByText(/was deleted or replaced/)).toBeInTheDocument();
+  });
+
+  it('compares name and kind only for a record stored without an identity', async () => {
+    listStoredResults.mockResolvedValue(listing([{ name: 'kept', kind: 'rms_energy_spectrum' }]));
+    renderWithProviders(
+      <StoredResultNotice
+        name="kept" kind="rms_energy_spectrum" resultId="id-1" stale={false} backendAvailable
+      />
     );
     expect(await screen.findByText(/Stored as 'kept'/)).toBeInTheDocument();
   });
 
   it('warns when the stored result is gone or holds another kind', async () => {
-    listExportableObjects.mockResolvedValue(listing([{ name: 'kept', kind: 'lag_energy_spectrum' }]));
+    listStoredResults.mockResolvedValue(listing([{ name: 'kept', kind: 'lag_energy_spectrum' }]));
     renderWithProviders(
       <StoredResultNotice name="kept" kind="rms_energy_spectrum" stale={false} backendAvailable />
     );
@@ -66,7 +97,7 @@ describe('StoredResultNotice', () => {
   });
 
   it('says when the stored result cannot be verified', async () => {
-    listExportableObjects.mockResolvedValue({ success: false, data: null, message: 'down', error: 'down' });
+    listStoredResults.mockResolvedValue({ success: false, data: null, message: 'down', error: 'down' });
     renderWithProviders(
       <StoredResultNotice name="kept" kind="fad_correction" stale={false} backendAvailable />
     );
@@ -77,7 +108,7 @@ describe('StoredResultNotice', () => {
     renderWithProviders(
       <StoredResultNotice name="kept" kind="fad_correction" stale backendAvailable />
     );
-    await waitFor(() => expect(listExportableObjects).not.toHaveBeenCalled());
+    await waitFor(() => expect(listStoredResults).not.toHaveBeenCalled());
     expect(screen.queryByRole('alert')).toBeNull();
   });
 });

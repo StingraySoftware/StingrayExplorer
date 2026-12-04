@@ -24,7 +24,7 @@ from .analysis_helpers import (
 )
 from .base_service import BaseService
 from .scientific_compatibility import compatible_event_dt, correct_pds_deadtime
-from .stored_results import output_name_error, publish_record
+from .stored_results import output_name_error, publish_record, stored_result_field
 
 # Below this many averaged segments the FAD correction is unreliable
 # (Bachetti & Huppenkothen 2018 / stingray docstring recommendation).
@@ -335,6 +335,7 @@ class DeadtimeService(BaseService):
                     f"detected rate {rate:.1f} c/s)"
                 ),
                 warnings=warning_messages,
+                **stored_result_field(self.state, output_name),
             )
 
         except Exception as e:
@@ -578,6 +579,7 @@ class DeadtimeService(BaseService):
                 message=(
                     f"FAD correction computed ({n_segments} segments, norm={norm})"
                 ),
+                **stored_result_field(self.state, output_name),
             )
 
         except Exception as e:

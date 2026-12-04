@@ -1,7 +1,7 @@
 import React from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Alert, TextField } from '@mui/material';
-import { ioApi } from '@/api/ioApi';
+import { resultsApi } from '@/api/resultsApi';
 import { nameError } from '@/utils/derivedName';
 
 export const STORED_RESULTS_QUERY_KEY = ['stored-analysis-results'] as const;
@@ -41,17 +41,26 @@ interface StoredResultNoticeProps {
   name: unknown;
   /** Registered result kind (GET /api/results/kinds) the backend stores. */
   kind: string;
+  /**
+   * Identity of the displayed result (the stored record's result_id for a
+   * stored result), compared with the stored record like the spectrum pages
+   * compare result_id.
+   */
+  resultId?: string | null;
   stale: boolean;
   backendAvailable: boolean;
 }
 
 /**
  * Says where the displayed result is stored and checks that the backend still
- * holds it, like the stored-spectrum checks on the spectrum pages.
+ * holds that same record, like the stored-spectrum checks on the spectrum
+ * pages. It uses the light GET /api/results/stored listing, not the General
+ * I/O export catalogue.
  */
 export const StoredResultNotice: React.FC<StoredResultNoticeProps> = ({
   name,
   kind,
+  resultId,
   stale,
   backendAvailable,
 }) => {
@@ -63,11 +72,11 @@ export const StoredResultNotice: React.FC<StoredResultNoticeProps> = ({
     staleTime: 0,
     refetchInterval: 15_000,
     queryFn: async () => {
-      const response = await ioApi.listExportableObjects();
+      const response = await resultsApi.listStoredResults();
       if (!response.success || !response.data) {
         throw new Error(response.error || response.message || 'Could not list stored results');
       }
-      return response.data.objects;
+      return response.data;
     },
   });
   if (storedName === null || stale) return null;
@@ -79,8 +88,11 @@ export const StoredResultNotice: React.FC<StoredResultNoticeProps> = ({
     );
   }
   if (!listing.isSuccess) return null;
-  const present = listing.data.some((object) =>
-    object.object_type === 'analysis_result' && object.name === storedName && object.kind === kind
+  // A record stored before identities were written has no result_id, so only
+  // its name and kind can be compared.
+  const present = listing.data.some((record) =>
+    record.name === storedName && record.kind === kind &&
+    (record.result_id === null || resultId == null || record.result_id === resultId)
   );
   if (!present) {
     if (listing.isFetching) return null;

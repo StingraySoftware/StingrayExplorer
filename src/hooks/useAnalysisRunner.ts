@@ -98,11 +98,17 @@ export function useAnalysisRunner<T>(label: string) {
       const response = await call();
       if (!isAnalysisRequestCurrent(request)) return;
       if (response.success && response.data != null) {
+        // A result stored under an output name carries the stored record's
+        // identity beside its data, so pages can tell that record from a later
+        // one stored under the same name.
+        const stored = response.stored_result;
         const identity = {
-          resultId: resultField(response.data, 'result_id') ?? crypto.randomUUID(),
+          resultId: resultField(response.data, 'result_id') ?? stored?.result_id ?? crypto.randomUUID(),
           backendGeneration: source.generation,
-          backendSessionId: resultField(response.data, 'backend_session_id'),
-          completedAt: resultField(response.data, 'created_at') ?? new Date().toISOString(),
+          backendSessionId: resultField(response.data, 'backend_session_id') ??
+            stored?.backend_session_id ?? null,
+          completedAt: resultField(response.data, 'created_at') ?? stored?.created_at ??
+            new Date().toISOString(),
         };
         const accepted = acceptAnalysisResult(request, {
           result: response.data,

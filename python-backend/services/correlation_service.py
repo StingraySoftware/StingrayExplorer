@@ -57,7 +57,7 @@ from .analysis_helpers import (
     overlap_error,
 )
 from .base_service import BaseService
-from .stored_results import output_name_error, publish_record
+from .stored_results import output_name_error, publish_record, stored_result_field
 
 # 'valid' is deliberately excluded: with equal-length inputs (which the shared
 # grid always produces) it degenerates to a single point.
@@ -419,6 +419,7 @@ class CorrelationService(BaseService):
                     # with, so the sentence can never contradict the result.
                     f"({data['n']} lags, dt={data['dt']}s)"
                 ),
+                **stored_result_field(self.state, output_name),
             )
 
         except Exception as exception:  # pragma: no cover - defensive
@@ -588,6 +589,7 @@ class CorrelationService(BaseService):
                     f"Cross-correlation computed for '{event_list_1_name}' x "
                     f"'{event_list_2_name}' ({data['n']} lags, dt={data['dt']}s)"
                 ),
+                **stored_result_field(self.state, output_name),
             )
 
         except Exception as exception:  # pragma: no cover - defensive

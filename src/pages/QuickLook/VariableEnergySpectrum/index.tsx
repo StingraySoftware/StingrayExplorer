@@ -374,6 +374,7 @@ const VariableEnergySpectrumPage: React.FC = () => {
               </Box>
               <StoredResultNotice
                 name={resultInputs?.output_name}
+                resultId={resultIdentity?.resultId}
                 kind="variable_energy_spectrum"
                 stale={resultStale}
                 backendAvailable={backendAvailable}

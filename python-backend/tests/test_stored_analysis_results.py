@@ -21,7 +21,8 @@ from services.io_utility_service import IOUtilityService
 from services.project_service import ProjectService
 from services.result_registry import kind_of
 from services.state_manager import StateManager
-from services.stored_results import STORED_OPERATIONS
+from services.stored_results import STORED_OPERATIONS, list_stored_records
+from services.timing_service import TimingService
 from services.varenergy_service import VarEnergyService
 from tests.test_io_utility_service import TEST_SECRET, make_grant
 from tests.test_varenergy_service import modulated_event_list
@@ -383,6 +384,68 @@ ROUTES = {
 }
 
 
+@pytest.mark.parametrize("operation", sorted(CASES))
+def test_a_stored_response_names_the_identity_of_its_record(stored, operation):
+    state, plain, named = stored
+    record = state.get_analysis_result(f"stored {operation}")
+    result_id = record["provenance"]["result_id"]
+    assert isinstance(result_id, str) and len(result_id) == 32
+    # The identity travels beside ``data``, so the payload stays unchanged.
+    assert "stored_result" not in plain[operation]
+    assert named[operation]["stored_result"] == {
+        "name": f"stored {operation}",
+        "kind": STORED_OPERATIONS[operation][0],
+        "result_id": result_id,
+        "backend_session_id": state.session_id,
+        "created_at": record["provenance"]["created_at"],
+    }
+
+
+def test_each_stored_record_gets_its_own_identity(inputs):
+    state = _state(inputs)
+    call = CASES["correlation_auto"][0]
+    assert call(state, output_name="first")["success"]
+    assert call(state, output_name="second")["success"]
+    ids = {
+        state.get_analysis_result(name)["provenance"]["result_id"]
+        for name in ("first", "second")
+    }
+    assert len(ids) == 2
+
+
+def test_stored_records_are_listed_without_other_analysis_results(stored):
+    state, _, named = stored
+    state.add_analysis_result("unrelated table", {"value": [1.0, 2.0]})
+    try:
+        listing = {entry["name"]: entry for entry in list_stored_records(state)}
+    finally:
+        state.remove_analysis_result("unrelated table")
+    assert "unrelated table" not in listing
+    for operation in CASES:
+        assert listing[f"stored {operation}"] == named[operation]["stored_result"]
+
+
+def test_a_stored_record_cannot_be_replaced_under_its_name(inputs):
+    state = _state(inputs)
+    assert CASES["correlation_auto"][0](state, output_name="run1")["success"]
+    before = state.get_analysis_result("run1")
+    with pytest.raises(ValueError, match="cannot be replaced"):
+        state.add_analysis_result("run1", {"value": [1.0, 2.0]})
+    assert state.get_analysis_result("run1") is before
+
+
+def test_a_timing_output_name_cannot_replace_a_stored_record(inputs):
+    state = _state(inputs)
+    assert CASES["varenergy_rms_spectrum"][0](state, output_name="run1")["success"]
+    before = state.get_analysis_result("run1")
+    result = TimingService(state).calculate_time_lags(
+        "mod", "mod2", dt=0.0625, segment_size=8.0, output_name="run1"
+    )
+    assert not result["success"]
+    assert "cannot be replaced" in result["message"]
+    assert state.get_analysis_result("run1") is before
+
+
 @pytest.mark.asyncio
 async def test_every_route_accepts_an_optional_output_name(inputs):
     import httpx
@@ -412,4 +475,13 @@ async def test_every_route_accepts_an_optional_output_name(inputs):
             assert named["data"] == plain["data"]
             record = app.state.state_manager.get_analysis_result(operation)
             assert record["provenance"]["operation"] == operation
+            assert (
+                named["stored_result"]["result_id"]
+                == (record["provenance"]["result_id"])
+            )
+        listing = (await client.get("/api/results/stored")).json()
     assert len(app.state.state_manager.get_analysis_result()) == len(ROUTES)
+    assert listing["success"]
+    assert {entry["name"]: entry["kind"] for entry in listing["data"]} == {
+        operation: STORED_OPERATIONS[operation][0] for operation in ROUTES
+    }

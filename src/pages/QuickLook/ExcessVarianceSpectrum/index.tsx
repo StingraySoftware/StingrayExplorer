@@ -283,6 +283,7 @@ const ExcessVarianceSpectrumPage: React.FC = () => {
               </Box>
               <StoredResultNotice
                 name={resultInputs?.output_name}
+                resultId={resultIdentity?.resultId}
                 kind="excess_variance_spectrum"
                 stale={resultStale}
                 backendAvailable={backendAvailable}

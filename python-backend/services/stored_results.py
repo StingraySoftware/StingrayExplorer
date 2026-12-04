@@ -12,8 +12,10 @@ user gives an ``output_name`` the payload is also published to the
   definition, and ``metadata.non_column_fields`` for the short lists (a
   frequency or reference band) that are settings rather than columns;
 * ``provenance``: the operation, its inputs (event-list names and applied
-  selections), its requested and effective parameters, the Stingray version
-  and the backend session that computed it.
+  selections), its requested and effective parameters, the Stingray version,
+  the backend session that computed it and a ``result_id`` written at publish
+  time, so a page can tell its stored copy from a later record of the same
+  name.
 
 ``result_registry`` identifies each record by ``provenance.operation``, so the
 project codec saves and reopens it as plain JSON-like data (lossless: no
@@ -23,7 +25,8 @@ columns are the per-energy, per-lag or per-frequency arrays.
 
 from copy import deepcopy
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, Optional
+from typing import Any, Dict, Iterable, List, Optional
+from uuid import uuid4
 
 from .utility_helpers import operation_provenance, validate_derived_name
 
@@ -72,6 +75,55 @@ STORED_OPERATIONS: Dict[str, tuple] = {
         "fad_correction",
     ),
 }
+
+
+def claims_stored_record(value: Any) -> bool:
+    """Whether ``value`` is a record published by :func:`publish_record`.
+
+    Like the ``claims_*`` checks of the other identified products, this lets
+    ``StateManager.add_analysis_result`` refuse to replace such a record
+    under the same name.
+    """
+    return (
+        isinstance(value, dict)
+        and isinstance(value.get("provenance"), dict)
+        and value["provenance"].get("operation") in STORED_OPERATIONS
+    )
+
+
+def stored_identity(name: str, record: Any) -> Optional[Dict[str, Any]]:
+    """Name, kind and identity of a stored record, or ``None`` for others."""
+    if not claims_stored_record(record):
+        return None
+    provenance = record["provenance"]
+    return {
+        "name": name,
+        "kind": STORED_OPERATIONS[provenance["operation"]][0],
+        "result_id": provenance.get("result_id"),
+        "backend_session_id": provenance.get("backend_session_id"),
+        "created_at": provenance.get("created_at"),
+    }
+
+
+def list_stored_records(state) -> List[Dict[str, Any]]:
+    """Identity of every stored record, without building any export table."""
+    entries = []
+    for name, record in state.get_analysis_result():
+        identity = stored_identity(name, record)
+        if identity is not None:
+            entries.append(identity)
+    return entries
+
+
+def stored_result_field(state, name: Optional[str]) -> Dict[str, Any]:
+    """``{"stored_result": identity}`` for a response envelope, or ``{}``.
+
+    It goes beside ``data`` so the response payload itself stays unchanged.
+    """
+    if name is None:
+        return {}
+    identity = stored_identity(name, state.get_analysis_result(name))
+    return {} if identity is None else {"stored_result": identity}
 
 
 def output_name_error(state, name: Optional[str]) -> Optional[str]:
@@ -128,6 +180,7 @@ def publish_record(
         parameters={**deepcopy(parameters), "output_name": name},
         backend_session_id=state.session_id,
         created_at=datetime.now(timezone.utc).isoformat(),
+        result_id=uuid4().hex,
     )
     if not state.add_analysis_result_if_absent(name, record):
         return f"Analysis result '{name}' already exists; choose a new output name"

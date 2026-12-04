@@ -84,11 +84,14 @@ is also stored, with its inputs, selections, requested and effective settings
 and the Stingray version, so it appears in **Utilities → I/O Functionality**
 for export and is saved with the project. The values shown on the page are the
 same either way. The name follows the derived-name rules, and an existing name
-is refused before anything is calculated. The variable-energy result stores
+is refused before anything is calculated. Another analysis cannot store under
+the name of such a result either; it reports an error and the stored result is
+kept. The variable-energy result stores
 its counts, rms and lag spectra and their errors as separate columns, and the
 FAD result stores ``cs`` (the magnitude of the corrected cross spectrum) and
-``cs_real`` (its real part). The page says when the stored copy has been
-removed and the plot is only a snapshot.
+``cs_real`` (its real part). Each stored result gets its own identity, and
+the page says when the stored copy has been removed or another result has
+since been stored under the same name, so the plot is only a snapshot.
 
 Dynamical spectrum display
 --------------------------

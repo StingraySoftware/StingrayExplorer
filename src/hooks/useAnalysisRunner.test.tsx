@@ -31,6 +31,29 @@ describe('useAnalysisRunner', () => {
     expect(notes[0].title).toBe('Test Op');
   });
 
+  it('takes the identity of a result stored beside its data', async () => {
+    const { result } = renderHook(() => useAnalysisRunner<{ v: number }>('Stored Op'));
+    await act(async () => {
+      await result.current.run(async () => ({
+        success: true,
+        data: { v: 7 },
+        message: '',
+        error: null,
+        stored_result: {
+          name: 'kept', kind: 'auto_correlation', result_id: 'stored-id',
+          backend_session_id: 'session-1', created_at: '2026-12-04T00:00:00+00:00',
+        },
+      }));
+    });
+    expect(result.current.result).toEqual({ v: 7 });
+    expect(result.current.resultIdentity).toMatchObject({
+      resultId: 'stored-id',
+      backendSessionId: 'session-1',
+      completedAt: '2026-12-04T00:00:00+00:00',
+    });
+    act(() => result.current.reset());
+  });
+
   it('captures success:false as an error and keeps the previous result', async () => {
     const { result } = renderHook(() => useAnalysisRunner<{ v: number }>('Test Op'));
     await act(async () => {

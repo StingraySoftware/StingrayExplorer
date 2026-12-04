@@ -402,6 +402,7 @@ const AvgCovarianceSpectrumPage: React.FC = () => {
               </Box>
               <StoredResultNotice
                 name={resultInputs?.output_name}
+                resultId={resultIdentity?.resultId}
                 kind="averaged_covariance_spectrum"
                 stale={resultStale}
                 backendAvailable={backendAvailable}

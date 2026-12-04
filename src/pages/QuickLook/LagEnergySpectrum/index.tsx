@@ -386,6 +386,7 @@ const LagEnergySpectrumPage: React.FC = () => {
               </Box>
               <StoredResultNotice
                 name={resultInputs?.output_name}
+                resultId={resultIdentity?.resultId}
                 kind="lag_energy_spectrum"
                 stale={resultStale}
                 backendAvailable={backendAvailable}
