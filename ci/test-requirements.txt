@@ -6,4 +6,6 @@ beautifulsoup4>=4.15.0
 lxml>=6.1.3
 numba
 h5py
+# Reference values in the pulsar science tests; recorded by the runtime check.
+mpmath
 ruff==0.17.3
