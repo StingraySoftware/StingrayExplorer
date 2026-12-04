@@ -49,6 +49,100 @@ def averaged_raw_coherence(spectrum):
     return coherence, error
 
 
+def averaged_lag_error_method():
+    """How the installed release computes averaged phase-lag uncertainties.
+
+    Every supported release returns ``sqrt((1 - g^2) / (2 g^2 m))`` (Bendat &
+    Piersol 2011) from ``AveragedCrossspectrum.phase_lag``, with g^2 the raw
+    coherence and m the number of averaged segments; time-lag errors are the
+    same values divided by 2 pi f. Only the coherence that enters differs.
+    """
+    from packaging.version import Version
+
+    if _release() >= Version("2.2.4"):
+        return (
+            "Bendat & Piersol (2011) sqrt((1 - g^2) / (2 g^2 m)), with g^2 the "
+            "raw coherence and its m-average noise bias "
+            "(stingray.fourier.error_on_averaged_cross_spectrum)"
+        )
+    return (
+        "Bendat & Piersol (2011) sqrt((1 - g^2) / (2 g^2 m)), with g^2 this "
+        "release's AveragedCrossspectrum.coherence(), whose noise-bias term "
+        "uses the number of time bins per segment instead of m"
+    )
+
+
+#: Why intrinsic coherence is unavailable before Stingray 2.3.0.
+INTRINSIC_COHERENCE_UNAVAILABLE = (
+    "Intrinsic coherence needs Stingray 2.3.0 or newer. Older releases only "
+    "offer estimate_intrinsic_coherence, which has no uncertainty and does not "
+    "mark powers too close to the Poisson level as undefined."
+)
+
+
+def averaged_intrinsic_coherence(spectrum, adjust_bias=False):
+    """Stingray's intrinsic coherence and VN97 uncertainty, or ``None``.
+
+    The definition is Vaughan & Nowak (1997, ApJ 474, L43) as implemented by
+    ``stingray.fourier.intrinsic_coherence`` (2.3.0 and newer)::
+
+        gamma^2 = (|<C>|^2 - b^2) / ((<P1> - N1) (<P2> - N2))
+
+    with the Poisson levels N1, N2 of the unnormalised powers (the mean photon
+    counts per segment), the noise bias b^2 of Ingram (2019, MNRAS 489, 3927;
+    zero for more than 500 averages), the uncertainty of VN97 eq. 8 (valid for
+    high powers and high coherence), NaN where either power is within
+    3 sigma of its Poisson level, and 0 (with a NaN uncertainty) where the
+    bias exceeds the cross power. ``adjust_bias`` iterates the bias term on
+    the coherence itself (Ingram 2019, sec. 5), which is what the deprecated
+    ``estimate_intrinsic_coherence`` does.
+
+    Stingray 2.3.1 and newer evaluate the AveragedCrossspectrum method. In
+    2.3.0, whose Numba import regression leaves the kernels wrapped in
+    ``numpy.vectorize``, the method's array call takes each output dtype from
+    the first frequency bin: an integer 0 there (a bias-adjusted bin whose
+    bias exceeds the cross power) would truncate every coherence. The same
+    module function is therefore evaluated one frequency at a time, with the
+    inputs the method would pass. Releases before 2.3.0 return ``None``: the
+    application reports intrinsic coherence as unavailable there rather than
+    substitute a different estimator.
+    """
+    from packaging.version import Version
+
+    release = _release()
+    if release < Version("2.3.0"):
+        return None
+    if release >= Version("2.3.1"):
+        coherence, uncertainty = spectrum.intrinsic_coherence(adjust_bias=adjust_bias)
+        return (
+            np.asarray(coherence, dtype=float),
+            np.asarray(uncertainty, dtype=float),
+        )
+
+    from stingray.fourier import intrinsic_coherence
+
+    cross = np.asarray(spectrum.unnorm_power)
+    first = np.asarray(spectrum.pds1.unnorm_power, dtype=float)
+    second = np.asarray(spectrum.pds2.unnorm_power, dtype=float)
+    first_noise = float(poisson_level(norm="none", n_ph=spectrum.nphots1))
+    second_noise = float(poisson_level(norm="none", n_ph=spectrum.nphots2))
+    averages = np.broadcast_to(np.asarray(spectrum.m), cross.shape)
+    coherence = np.empty(cross.shape, dtype=float)
+    uncertainty = np.empty(cross.shape, dtype=float)
+    for index in range(cross.size):
+        coherence[index], uncertainty[index] = intrinsic_coherence(
+            complex(cross[index]),
+            float(first[index]),
+            float(second[index]),
+            first_noise,
+            second_noise,
+            int(averages[index]),
+            return_uncertainty=True,
+            adjust_bias=adjust_bias,
+        )
+    return coherence, uncertainty
+
+
 def mask_legacy_low_count_rms(spectrum, events, segment_size, warning_list):
     """Backport the 10-photon/segment safety policy absent from older releases."""
     if hasattr(spectrum, "min_phot_per_segment"):

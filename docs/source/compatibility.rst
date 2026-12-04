@@ -26,6 +26,9 @@ They:
 * propagate standard light-curve errors on both sides of Stingray's rebin-error
   fix;
 * use the number of averaged spectra in the raw-coherence bias term;
+* evaluate the intrinsic coherence one frequency at a time on 2.3.0, whose
+  fallback kernels would otherwise take every value's type from the first
+  frequency, and report it as unavailable before 2.3.0;
 * back-port the low-count rms safety guard;
 * filter by detector and time with explicit masks, because
   ``filter_detector_id`` only exists from 2.2.9 and ``filter_at_time_intervals``

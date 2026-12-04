@@ -3,7 +3,7 @@ API routes for timing analysis operations.
 """
 
 import asyncio
-from typing import Dict, Optional, Tuple
+from typing import Dict, Literal, Optional, Tuple
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
@@ -48,9 +48,12 @@ class CalculateTimeLagsRequest(BaseModel):
     selection_1: Optional[EventSelection] = None
     selection_2: Optional[EventSelection] = None
     dt: float
-    segment_size: float
+    # Required for averaged spectra; a single cross spectrum spans the one
+    # common good-time interval and ignores it.
+    segment_size: Optional[float] = None
     freq_range: Optional[Tuple[float, float]] = None
     output_name: Optional[str] = None
+    spectrum_type: Literal["averaged", "single"] = "averaged"
 
 
 class CalculateCoherenceRequest(BaseModel):
@@ -61,6 +64,7 @@ class CalculateCoherenceRequest(BaseModel):
     dt: float
     segment_size: float
     output_name: Optional[str] = None
+    intrinsic_adjust_bias: bool = False
 
 
 # Routes
@@ -115,6 +119,7 @@ async def calculate_time_lags(
         segment_size=request.segment_size,
         freq_range=request.freq_range,
         output_name=request.output_name,
+        spectrum_type=request.spectrum_type,
     )
 
 
@@ -133,4 +138,5 @@ async def calculate_coherence(
         dt=request.dt,
         segment_size=request.segment_size,
         output_name=request.output_name,
+        intrinsic_adjust_bias=request.intrinsic_adjust_bias,
     )

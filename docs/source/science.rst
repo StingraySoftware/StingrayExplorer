@@ -116,6 +116,42 @@ fractional rms on a hue-rms diagram next to the colour diagram:
 * Results saved before this addition have no hue; the page reports it as
   unavailable rather than recomputing it.
 
+Lags and coherence
+------------------
+
+The phase lag is the argument of the cross spectrum, in radians between -pi
+and pi, and the time lag is the phase lag divided by 2 pi f. Positive lags mean
+the first list lags the second.
+
+* For averaged spectra, Stingray gives the Bendat & Piersol uncertainty
+  sqrt((1 - g²)/(2 g² m)), where g² is the raw coherence and m the number of
+  segments. It holds only for many segments. Where g² is zero the uncertainty
+  is undefined: it is left null, with a warning. The result records which
+  release convention produced it.
+* A single cross spectrum over the one common good-time interval gives lags
+  without uncertainties, because Stingray returns none. Event lists whose
+  common exposure has gaps must be averaged instead.
+
+The intrinsic coherence follows
+`Vaughan & Nowak (1997) <https://doi.org/10.1086/310430>`_: the noise bias is
+removed from the squared cross amplitude, and the Poisson level from both
+powers. It is shown beside the raw coherence, which divides by the full
+powers.
+
+* Its uncertainty is VN97 eq. 8, which assumes high powers and high coherence.
+  Values are not clipped to the range 0 to 1.
+* It is null where either power is within three standard errors of its
+  Poisson level, for example with too few counts or too little variability.
+  It is 0, with no uncertainty, where the bias exceeds the cross amplitude.
+  Both cases, and fewer than 50 averaged segments, produce warnings.
+* The bias term is zero above 500 segments (Ingram 2019). It can optionally be
+  iterated on the coherence itself, as in Ingram (2019), section 5.
+* It needs Stingray 2.3.0 or newer. On older releases it is reported as
+  unavailable, and the raw coherence is unchanged.
+
+Results saved before these additions have no phase lags or intrinsic
+coherence; the pages say so rather than recompute them.
+
 Floating-point precision
 ------------------------
 

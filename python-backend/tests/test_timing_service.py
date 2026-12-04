@@ -55,7 +55,10 @@ def test_time_lags_include_errors_and_serialize(loaded_state):
         "freq": "Hz",
         "time_lags": "s",
         "time_lags_err": "s",
+        "phase_lags": "rad",
+        "phase_lags_err": "rad",
     }
+    assert len(data["phase_lags"]) == len(data["phase_lags_err"]) == len(data["freq"])
     assert data["provenance"]["operation"] == "timing_time_lags"
 
 

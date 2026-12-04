@@ -6,6 +6,7 @@ import {
   Button,
   Card,
   CardContent,
+  Checkbox,
   Chip,
   CircularProgress,
   FormControlLabel,
@@ -35,6 +36,10 @@ const CoherencePage: React.FC = () => {
   const [dt, setDt] = useWorkspaceState('QuickLook/Coherence/index.tsx:dt:3', '0.0625');
   const [segmentSize, setSegmentSize] = useWorkspaceState('QuickLook/Coherence/index.tsx:segmentSize:4', '16');
   const [logX, setLogX] = useWorkspaceState('QuickLook/Coherence/index.tsx:logX:5', true);
+  const [adjustBias, setAdjustBias] = useWorkspaceState(
+    'QuickLook/Coherence/index.tsx:intrinsicAdjustBias:6',
+    false,
+  );
   const {
     result, running, error, warnings, run,
     resultInputs, resultIdentity, resultStatus, backendAvailable,
@@ -49,6 +54,8 @@ const CoherencePage: React.FC = () => {
     ...pair.requestSelections,
     dt: dtNum,
     segment_size: segNum,
+    // Omitted at its default so results from before this option still match.
+    ...(adjustBias ? { intrinsic_adjust_bias: true } : {}),
   };
 
   const currentInputs = { operation: 'coherence', ...requestParams };
@@ -58,11 +65,14 @@ const CoherencePage: React.FC = () => {
     void run(() => timingApi.calculateCoherence(params), { operation: 'coherence', ...params });
   };
 
+  const intrinsic = result?.intrinsic_coherence ?? null;
+  const intrinsicDefined = intrinsic?.filter((value) => value !== null).length ?? 0;
   const traces: Data[] = result
     ? [
         {
           x: result.freq,
           y: result.coherence,
+          name: 'Raw (bias-corrected)',
           type: 'scattergl',
           mode: 'lines+markers',
           marker: { size: 4, color: '#00d4aa' },
@@ -71,13 +81,33 @@ const CoherencePage: React.FC = () => {
             ? { type: 'data', array: result.coherence_err, visible: true, color: 'rgba(0, 212, 170, 0.35)' }
             : undefined,
         } as Data,
+        ...(intrinsic
+          ? [
+              {
+                x: result.freq,
+                y: intrinsic,
+                name: 'Intrinsic (noise-subtracted)',
+                type: 'scattergl',
+                mode: 'markers',
+                marker: { size: 5, color: '#f59e0b' },
+                error_y: result.intrinsic_coherence_err
+                  ? {
+                      type: 'data',
+                      array: result.intrinsic_coherence_err,
+                      visible: true,
+                      color: 'rgba(245, 158, 11, 0.35)',
+                    }
+                  : undefined,
+              } as Data,
+            ]
+          : []),
       ]
     : [];
 
   return (
     <PageTemplate
       title="Coherence"
-      description="Frequency-resolved linear correlation between two event lists (Vaughan & Nowak 1997)"
+      description="Frequency-resolved linear correlation between two event lists: raw and intrinsic coherence (Vaughan & Nowak 1997)"
       category="Frequency Domain"
       status="ready"
     >
@@ -115,6 +145,16 @@ const CoherencePage: React.FC = () => {
                   error={segmentSize !== '' && segNum === null}
                   helperText={segmentSize !== '' && segNum === null ? 'Must be a positive number' : ' '}
                 />
+                <FormControlLabel
+                  control={
+                    <Checkbox
+                      size="small"
+                      checked={adjustBias}
+                      onChange={(e) => setAdjustBias(e.target.checked)}
+                    />
+                  }
+                  label="Iterate the intrinsic-coherence bias (Ingram 2019)"
+                />
                 <Button
                   variant="contained"
                   startIcon={running ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
@@ -143,6 +183,13 @@ const CoherencePage: React.FC = () => {
                 {result?.n_segments != null && (
                   <Chip size="small" label={`${result.n_segments} segments`} variant="outlined" />
                 )}
+                {intrinsic && (
+                  <Chip
+                    size="small"
+                    label={`intrinsic defined in ${intrinsicDefined}/${intrinsic.length} bins`}
+                    variant="outlined"
+                  />
+                )}
                 <FormControlLabel
                   control={<Switch size="small" checked={logX} onChange={(e) => setLogX(e.target.checked)} />}
                   label="log f"
@@ -151,6 +198,11 @@ const CoherencePage: React.FC = () => {
               {error && (
                 <Alert severity="error" sx={{ mb: 1 }}>
                   {error}
+                </Alert>
+              )}
+              {result?.intrinsic_coherence_unavailable && (
+                <Alert severity="info" sx={{ mb: 1 }}>
+                  {result.intrinsic_coherence_unavailable}
                 </Alert>
               )}
               <UtilityWarnings warnings={warnings} />
@@ -165,6 +217,8 @@ const CoherencePage: React.FC = () => {
                   layout={{
                     xaxis: { title: { text: 'Frequency (Hz)' }, type: logX ? 'log' : 'linear' },
                     yaxis: { title: { text: 'Coherence γ²' }, range: [0, 1.2] },
+                    showlegend: Boolean(intrinsic),
+                    legend: { orientation: 'h', y: 1.12 },
                     shapes: [
                       {
                         type: 'line',

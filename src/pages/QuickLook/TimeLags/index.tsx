@@ -10,9 +10,12 @@ import {
   CircularProgress,
   FormControlLabel,
   Grid,
+  MenuItem,
   Stack,
   Switch,
   TextField,
+  ToggleButton,
+  ToggleButtonGroup,
   Typography,
 } from '@mui/material';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
@@ -24,7 +27,7 @@ import { usePairedSelection } from '@/hooks/usePairedSelection';
 import AnalysisResultIdentity from '@/components/analysis/AnalysisResultIdentity';
 import { UtilityWarnings } from '@/components/utilities/UtilityResult';
 import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
-import { timingApi, TimeLagsData } from '@/api/timingApi';
+import { timingApi, TimeLagsData, CrossSpectrumType } from '@/api/timingApi';
 import { parsePositiveNumber } from '@/utils/numbers';
 
 const TimeLagsPage: React.FC = () => {
@@ -37,6 +40,14 @@ const TimeLagsPage: React.FC = () => {
   const [freqMin, setFreqMin] = useWorkspaceState('QuickLook/TimeLags/index.tsx:freqMin:5', '');
   const [freqMax, setFreqMax] = useWorkspaceState('QuickLook/TimeLags/index.tsx:freqMax:6', '');
   const [logX, setLogX] = useWorkspaceState('QuickLook/TimeLags/index.tsx:logX:7', true);
+  const [spectrumType, setSpectrumType] = useWorkspaceState<CrossSpectrumType>(
+    'QuickLook/TimeLags/index.tsx:spectrumType:8',
+    'averaged',
+  );
+  const [lagView, setLagView] = useWorkspaceState<'time' | 'phase'>(
+    'QuickLook/TimeLags/index.tsx:lagView:9',
+    'time',
+  );
   const {
     result, running, error, warnings, run,
     resultInputs, resultIdentity, resultStatus, backendAvailable,
@@ -52,21 +63,25 @@ const TimeLagsPage: React.FC = () => {
   const freqRangeInverted = fMin !== null && fMax !== null && fMax <= fMin;
   const freqRangeValid =
     !freqMinInvalid && !freqMaxInvalid && !freqRangePartial && !freqRangeInverted;
+  const single = spectrumType === 'single';
   const canRun = pair.error === null &&
     eventList1 !== '' &&
     effectiveEventList2 !== '' &&
     dtNum !== null &&
-    segNum !== null &&
+    (single || segNum !== null) &&
     freqRangeValid &&
     !running &&
     backendAvailable;
+  // The averaged default is left out so results computed before the single
+  // spectrum option existed still match their inputs.
   const requestParams = {
     event_list_1_name: eventList1,
     event_list_2_name: effectiveEventList2,
     ...pair.requestSelections,
     dt: dtNum,
-    segment_size: segNum,
+    segment_size: single ? undefined : segNum,
     freq_range: freqMin === '' && freqMax === '' ? undefined : [fMin, fMax],
+    ...(single ? { spectrum_type: 'single' as const } : {}),
   };
 
   const currentInputs = { operation: 'time_lags', ...requestParams };
@@ -78,33 +93,55 @@ const TimeLagsPage: React.FC = () => {
   };
 
   const handleRun = (): void => {
-    if (!canRun || dtNum === null || segNum === null) return;
+    if (!canRun || dtNum === null || (!single && segNum === null)) return;
     const freq_range: [number, number] | undefined =
       fMin !== null && fMax !== null && fMax > fMin ? [fMin, fMax] : undefined;
-    const params = { ...requestParams, dt: dtNum, segment_size: segNum, freq_range };
+    const params = {
+      ...requestParams,
+      dt: dtNum,
+      segment_size: single ? undefined : segNum ?? undefined,
+      freq_range,
+    };
     void run(() => timingApi.calculateTimeLags(params), { operation: 'time_lags', ...params });
   };
 
+  // Results stored before phase lags existed carry time lags only.
+  const hasPhase = Array.isArray(result?.phase_lags);
+  const showPhase = lagView === 'phase' && hasPhase;
+  const lagValues = result ? (showPhase ? result.phase_lags ?? [] : result.time_lags) : [];
+  const lagErrors = result ? (showPhase ? result.phase_lags_err : result.time_lags_err) : null;
+  const resultSingle = result?.spectrum_type === 'single';
   const traces: Data[] = result
     ? [
         {
           x: result.freq,
-          y: result.time_lags,
+          y: lagValues,
+          name: showPhase ? 'Phase lag' : 'Time lag',
           type: 'scattergl',
           mode: 'lines+markers',
           marker: { size: 4, color: '#00d4aa' },
           line: { color: '#00d4aa', width: 1 },
-          error_y: result.time_lags_err
-            ? { type: 'data', array: result.time_lags_err, visible: true, color: 'rgba(0, 212, 170, 0.35)' }
+          error_y: lagErrors
+            ? { type: 'data', array: lagErrors, visible: true, color: 'rgba(0, 212, 170, 0.35)' }
             : undefined,
         } as Data,
       ]
     : [];
+  const horizontalLine = (y: number, dash: 'dash' | 'dot') => ({
+    type: 'line' as const,
+    xref: 'paper' as const,
+    x0: 0,
+    x1: 1,
+    yref: 'y' as const,
+    y0: y,
+    y1: y,
+    line: { color: 'rgba(148, 163, 184, 0.5)', width: 1, dash },
+  });
 
   return (
     <PageTemplate
       title="Time Lags"
-      description="Frequency-dependent time lags between two energy bands (positive = band 1 lags band 2)"
+      description="Frequency-dependent time and phase lags between two energy bands (positive = band 1 lags band 2)"
       category="Frequency Domain"
       status="ready"
     >
@@ -135,12 +172,34 @@ const TimeLagsPage: React.FC = () => {
                   helperText={dt !== '' && dtNum === null ? 'Must be a positive number' : ' '}
                 />
                 <TextField
+                  select
+                  label="Cross spectrum"
+                  size="small"
+                  value={spectrumType}
+                  onChange={(e) => setSpectrumType(e.target.value as CrossSpectrumType)}
+                  helperText={
+                    single
+                      ? 'One spectrum over the single common GTI; no lag errors'
+                      : 'Averaged over segments, with lag errors'
+                  }
+                >
+                  <MenuItem value="averaged">Averaged segments</MenuItem>
+                  <MenuItem value="single">Single (non-averaged)</MenuItem>
+                </TextField>
+                <TextField
                   label="Segment size (s)"
                   size="small"
                   value={segmentSize}
+                  disabled={single}
                   onChange={(e) => setSegmentSize(e.target.value)}
-                  error={segmentSize !== '' && segNum === null}
-                  helperText={segmentSize !== '' && segNum === null ? 'Must be a positive number' : ' '}
+                  error={!single && segmentSize !== '' && segNum === null}
+                  helperText={
+                    single
+                      ? 'Not used for a single spectrum'
+                      : segmentSize !== '' && segNum === null
+                        ? 'Must be a positive number'
+                        : ' '
+                  }
                 />
                 <Box sx={{ display: 'flex', gap: 1 }}>
                   <TextField
@@ -185,6 +244,12 @@ const TimeLagsPage: React.FC = () => {
                 <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
                   Result
                 </Typography>
+                {result?.spectrum_type === 'averaged' && result.n_segments != null && (
+                  <Chip size="small" label={`${result.n_segments} segments`} variant="outlined" />
+                )}
+                {resultSingle && (
+                  <Chip size="small" label="single spectrum: no errors" variant="outlined" />
+                )}
                 {result?.freq_range && (
                   <Chip
                     size="small"
@@ -192,11 +257,29 @@ const TimeLagsPage: React.FC = () => {
                     variant="outlined"
                   />
                 )}
+                <ToggleButtonGroup
+                  size="small"
+                  exclusive
+                  value={lagView}
+                  onChange={(_, value: 'time' | 'phase' | null) => {
+                    if (value) setLagView(value);
+                  }}
+                  aria-label="Lag shown"
+                >
+                  <ToggleButton value="time">Time lag</ToggleButton>
+                  <ToggleButton value="phase">Phase lag</ToggleButton>
+                </ToggleButtonGroup>
                 <FormControlLabel
                   control={<Switch size="small" checked={logX} onChange={(e) => setLogX(e.target.checked)} />}
                   label="log f"
                 />
               </Box>
+              {result && lagView === 'phase' && !hasPhase && (
+                <Alert severity="info" sx={{ mb: 1 }}>
+                  This result was computed before phase lags were recorded. Compute it again to see
+                  phase lags; time lags are shown.
+                </Alert>
+              )}
               {error && (
                 <Alert severity="error" sx={{ mb: 1 }}>
                   {error}
@@ -213,19 +296,16 @@ const TimeLagsPage: React.FC = () => {
                 <PlotlyChart workspaceKey='QuickLook/TimeLags/index.tsx:chart:1'                   data={traces}
                   layout={{
                     xaxis: { title: { text: 'Frequency (Hz)' }, type: logX ? 'log' : 'linear' },
-                    yaxis: { title: { text: 'Time lag (s)' } },
-                    shapes: [
-                      {
-                        type: 'line',
-                        xref: 'paper',
-                        x0: 0,
-                        x1: 1,
-                        yref: 'y',
-                        y0: 0,
-                        y1: 0,
-                        line: { color: 'rgba(148, 163, 184, 0.5)', width: 1, dash: 'dash' },
-                      },
-                    ],
+                    yaxis: {
+                      title: { text: showPhase ? 'Phase lag (rad)' : 'Time lag (s)' },
+                    },
+                    shapes: showPhase
+                      ? [
+                          horizontalLine(0, 'dash'),
+                          horizontalLine(Math.PI, 'dot'),
+                          horizontalLine(-Math.PI, 'dot'),
+                        ]
+                      : [horizontalLine(0, 'dash')],
                   }}
                 />
               ) : (

@@ -33,10 +33,13 @@ Pages
        calculations can run as a cancellable background job.
    * - Coherence
      - Raw coherence of an averaged cross spectrum, bias-corrected with the
-       number of averaged spectra.
+       number of averaged spectra, and the intrinsic coherence
+       (``AveragedCrossspectrum.intrinsic_coherence``) with its uncertainty;
+       see :doc:`science`.
    * - Time Lags
-     - Time lag against frequency (``AveragedCrossspectrum.time_lag``), with
-       uncertainties.
+     - Time or phase lag against frequency (``AveragedCrossspectrum.time_lag``
+       and ``phase_lag``), with uncertainties, or from a single cross spectrum
+       (``Crossspectrum``) without them.
    * - Cross Correlation, Auto Correlation
      - ``CrossCorrelation`` and ``AutoCorrelation`` of light curves.
    * - Dead Time Corrections
