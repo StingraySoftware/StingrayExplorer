@@ -113,3 +113,46 @@ export function spectrumSendTo(
     unavailable: [],
   };
 }
+
+const LC = 'QuickLook/LightCurve/index.tsx';
+const PC = 'QuickLook/PowerColors/index.tsx';
+
+/**
+ * "Send to" actions for a colour-diagram result, built from the inputs it was
+ * computed with: the intensity band's light curve (binned at the colour
+ * segment length) and the Fourier power colours of the same photons.
+ */
+export function colorDiagramsSendTo(
+  inputs: Readonly<Record<string, unknown>> | null
+): { actions: SendAction[]; unavailable: UnavailableSendAction[] } | null {
+  if (!inputs || inputs.operation !== 'color_evolution') return null;
+  if (typeof inputs.event_list_name !== 'string') return null;
+  const selection = inputs.selection as EventSelection | undefined;
+  const band = inputs.intensity_band as [number, number] | undefined;
+  const segment = typeof inputs.segment_size === 'number' ? String(inputs.segment_size) : null;
+  const actions: SendAction[] = [];
+  if (Array.isArray(band) && band.length === 2) {
+    actions.push({
+      label: 'Light curve of the intensity band',
+      route: '/quicklook/light-curve',
+      fields: {
+        [`${LC}:eventList:1`]: inputs.event_list_name,
+        [`${LC}:selection`]: selectionToDraft({
+          ...(selection ?? {}),
+          ...(inputs.use_pi === true ? { pi_range: band } : { energy_range: band }),
+        }),
+        ...(segment !== null ? { [`${LC}:dt:2`]: segment } : {}),
+      },
+    });
+  }
+  actions.push({
+    label: 'Power colours',
+    route: '/quicklook/power-colors',
+    fields: {
+      [`${PC}:eventList:1`]: inputs.event_list_name,
+      [`${PC}:selection`]: selectionToDraft(selection),
+      ...(segment !== null ? { [`${PC}:segmentSize:3`]: segment } : {}),
+    },
+  });
+  return { actions, unavailable: [] };
+}

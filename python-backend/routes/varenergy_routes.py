@@ -5,12 +5,13 @@ Implemented per docs/superpowers/plans/2026-07-29-quicklook-remaining-pages.md.
 """
 
 import asyncio
-from typing import Optional
+from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from models.event_selection import NonSpectralEventSelection
 
+from services.color_service import ColorService
 from services.varenergy_service import VarEnergyService
 
 router = APIRouter()
@@ -22,6 +23,58 @@ def get_varenergy_service(request: Request) -> VarEnergyService:
         state_manager=request.app.state.state_manager,
         performance_monitor=request.app.state.performance_monitor,
     )
+
+
+def get_color_service(request: Request) -> ColorService:
+    """Get ColorService instance from app state."""
+    return ColorService(
+        state_manager=request.app.state.state_manager,
+        performance_monitor=request.app.state.performance_monitor,
+    )
+
+
+BandEdge = Annotated[float, Field(ge=0)]
+Band = tuple[BandEdge, BandEdge]
+
+
+class ColorEvolutionRequest(BaseModel):
+    """Colours and intensity per segment (EventList.get_color_evolution and
+    get_intensity_evolution). Bands are half-open [low, high) in keV, or PI
+    channels with use_pi; a colour is hard-band over soft-band counts."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    event_list_name: str
+    selection: Optional[NonSpectralEventSelection] = None
+    # Optional: also store the result under this name (General I/O, projects).
+    output_name: Optional[str] = None
+    color1_soft: Band
+    color1_hard: Band
+    color2_soft: Optional[Band] = None
+    color2_hard: Optional[Band] = None
+    intensity_band: Band
+    # None: every good-time interval is one segment (Stingray's default).
+    segment_size: Optional[float] = Field(default=None, gt=0)
+    hid_color: Literal["color1", "color2"] = "color1"
+    use_pi: bool = False
+
+    @model_validator(mode="after")
+    def _ordered_bands(self):
+        for field in (
+            "color1_soft",
+            "color1_hard",
+            "color2_soft",
+            "color2_hard",
+            "intensity_band",
+        ):
+            band = getattr(self, field)
+            if band is not None and not band[0] < band[1]:
+                raise ValueError(f"{field}: lower edge must be below the upper edge")
+        if (self.color2_soft is None) != (self.color2_hard is None):
+            raise ValueError("color2_soft and color2_hard must be given together")
+        if self.hid_color == "color2" and self.color2_soft is None:
+            raise ValueError("hid_color 'color2' needs the colour 2 bands")
+        return self
 
 
 class RmsSpectrumRequest(BaseModel):
@@ -266,4 +319,26 @@ async def avg_covariance_spectrum(
         ref_min=request.ref_min,
         ref_max=request.ref_max,
         norm=request.norm,
+    )
+
+
+@router.post("/color-evolution")
+async def color_evolution(
+    request: ColorEvolutionRequest,
+    service: ColorService = Depends(get_color_service),
+):
+    """Colour-colour and hardness-intensity diagram values per segment."""
+    return await asyncio.to_thread(
+        service.color_evolution,
+        event_list_name=request.event_list_name,
+        selection=request.selection,
+        output_name=request.output_name,
+        color1_soft=request.color1_soft,
+        color1_hard=request.color1_hard,
+        color2_soft=request.color2_soft,
+        color2_hard=request.color2_hard,
+        intensity_band=request.intensity_band,
+        segment_size=request.segment_size,
+        hid_color=request.hid_color,
+        use_pi=request.use_pi,
     )

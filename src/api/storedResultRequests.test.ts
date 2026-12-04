@@ -33,6 +33,9 @@ const CALLS: Array<[string, string, (output?: { output_name?: string }) => Promi
   ['pds', '/api/deadtime/pds-correction', (o) => deadtimeApi.pdsCorrection({
     event_list_name: 'obs', dt: 0.001, segment_size: 20, dead_time: 0.0025, ...o,
   })],
+  ['colours', '/api/varenergy/color-evolution', (o) => varenergyApi.colorEvolution({
+    event_list_name: 'obs', color1_soft: [0.5, 2], color1_hard: [2, 4], intensity_band: [0.5, 10], ...o,
+  })],
   ['fad', '/api/deadtime/fad-correction', (o) => deadtimeApi.fadCorrection({
     event_list_1_name: 'a', event_list_2_name: 'b', dt: 0.001, segment_size: 8, ...o,
   })],

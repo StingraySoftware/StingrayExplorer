@@ -79,6 +79,43 @@ export interface CovarianceSpectrumData {
   warnings: string[];
 }
 
+/** Energy (keV) or PI-channel band, half-open [low, high). */
+export type ColorBand = [number, number];
+
+/**
+ * Colours and intensity per segment from EventList.get_color_evolution and
+ * get_intensity_evolution. A colour is hard-band over soft-band counts; null
+ * marks a segment where a colour is undefined (no photons in one band).
+ */
+export interface ColorEvolutionData {
+  time: number[];
+  start: number[];
+  stop: number[];
+  color1: Array<number | null>;
+  color1_error: Array<number | null>;
+  color2: Array<number | null> | null;
+  color2_error: Array<number | null> | null;
+  intensity: Array<number | null>;
+  intensity_error: Array<number | null>;
+  color1_soft_band: ColorBand;
+  color1_hard_band: ColorBand;
+  color2_soft_band: ColorBand | null;
+  color2_hard_band: ColorBand | null;
+  intensity_band: ColorBand;
+  band_unit: 'keV' | 'PI';
+  use_pi: boolean;
+  hid_color: 'color1' | 'color2';
+  /** null: every good-time interval is one segment. */
+  segment_size: number | null;
+  n_segments: number;
+  n_skipped_segments: number;
+  exposure_total: number;
+  exposure_used: number;
+  color_error_method: string;
+  intensity_error_method: string;
+  warnings: string[];
+}
+
 // API functions
 export const varenergyApi = {
   /**
@@ -294,6 +331,39 @@ export const varenergyApi = {
       ref_min: params.ref_min ?? null,
       ref_max: params.ref_max ?? null,
       norm: params.norm ?? 'abs',
+    });
+  },
+
+  /**
+   * Colour-colour and hardness-intensity diagram values per segment. Colour 2
+   * bands are optional (both or neither); segment_size null uses whole GTIs.
+   */
+  async colorEvolution(params: {
+    event_list_name: string;
+    selection?: EventSelection | null;
+    /** Also store the result under this name (General I/O, projects). */
+    output_name?: string | null;
+    color1_soft: ColorBand;
+    color1_hard: ColorBand;
+    color2_soft?: ColorBand | null;
+    color2_hard?: ColorBand | null;
+    intensity_band: ColorBand;
+    segment_size?: number | null;
+    hid_color?: 'color1' | 'color2';
+    use_pi?: boolean;
+  }): Promise<ApiResponse<ColorEvolutionData>> {
+    return apiClient.post('/api/varenergy/color-evolution', {
+      event_list_name: params.event_list_name,
+      selection: params.selection ?? undefined,
+      ...(params.output_name ? { output_name: params.output_name } : {}),
+      color1_soft: params.color1_soft,
+      color1_hard: params.color1_hard,
+      color2_soft: params.color2_soft ?? null,
+      color2_hard: params.color2_hard ?? null,
+      intensity_band: params.intensity_band,
+      segment_size: params.segment_size ?? null,
+      hid_color: params.hid_color ?? 'color1',
+      use_pi: params.use_pi ?? false,
     });
   },
 };

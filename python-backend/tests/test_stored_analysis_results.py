@@ -15,6 +15,7 @@ from astropy.io import fits
 from astropy.table import Table
 from stingray import EventList
 
+from services.color_service import ColorService
 from services.correlation_service import CorrelationService
 from services.deadtime_service import DeadtimeService
 from services.io_utility_service import IOUtilityService
@@ -28,6 +29,15 @@ from tests.test_io_utility_service import TEST_SECRET, make_grant
 from tests.test_varenergy_service import modulated_event_list
 
 ESPEC = dict(energy_min=0.5, energy_max=10.0, n_bands=4)
+COLORS = dict(
+    color1_soft=(0.5, 2.0),
+    color1_hard=(2.0, 4.0),
+    color2_soft=(4.0, 6.0),
+    color2_hard=(6.0, 10.0),
+    intensity_band=(0.5, 10.0),
+    segment_size=8.0,
+    hid_color="color2",
+)
 FREQ = dict(freq_min=0.1, freq_max=1.0)
 VARENERGY = dict(bin_time=0.0625, **ESPEC)
 
@@ -127,6 +137,20 @@ CASES = {
         ),
         ("freq", "pds1", "pds2", "ptot", "cs", "cs_real"),
     ),
+    "color_evolution": (
+        lambda s, **kw: ColorService(s).color_evolution("mod", **COLORS, **kw),
+        (
+            "time",
+            "start",
+            "stop",
+            "color1",
+            "color1_error",
+            "color2",
+            "color2_error",
+            "intensity",
+            "intensity_error",
+        ),
+    ),
 }
 
 
@@ -210,6 +234,20 @@ def test_provenance_records_inputs_and_effective_settings(stored):
     assert pds["parameters"]["requested_dt"] == 0.001
     cov = state.get_analysis_result("stored varenergy_covariance_spectrum")
     assert cov["provenance"]["parameters"]["segment_derived_from_longest_gti"] is True
+    colors = state.get_analysis_result("stored color_evolution")
+    assert colors["provenance"]["parameters"]["color2_bands"] == [
+        [4.0, 6.0],
+        [6.0, 10.0],
+    ]
+    assert colors["provenance"]["parameters"]["hid_color"] == "color2"
+    assert colors["metadata"]["units"]["intensity"] == "ct / s"
+    assert colors["metadata"]["non_column_fields"] == [
+        "color1_soft_band",
+        "color1_hard_band",
+        "color2_soft_band",
+        "color2_hard_band",
+        "intensity_band",
+    ]
 
 
 def test_results_without_an_output_name_are_not_stored(inputs):
@@ -380,6 +418,10 @@ ROUTES = {
             "dt": 1.0 / 512,
             "segment_size": 2.0,
         },
+    ),
+    "color_evolution": (
+        "/api/varenergy/color-evolution",
+        {"event_list_name": "mod", **COLORS},
     ),
 }
 

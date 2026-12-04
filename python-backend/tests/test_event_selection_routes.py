@@ -67,6 +67,12 @@ ENERGY_RESOLVED = {
         "segment_size": 8.0,
         **_BANDS,
     },
+    "/api/varenergy/color-evolution": {
+        "color1_soft": [0.5, 2.0],
+        "color1_hard": [2.0, 4.0],
+        "intensity_band": [0.5, 10.0],
+        "segment_size": 8.0,
+    },
 }
 # Routes that read an EventList but deliberately take no selection.
 EXEMPT = {

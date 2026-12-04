@@ -98,6 +98,7 @@ const Sidebar: React.FC<SidebarProps> = ({ open, onSubmenuStateChange }) => {
         { text: 'RMS Energy Spectrum', path: '/quicklook/rms-energy-spectrum' },
         { text: 'Lag Energy Spectrum', path: '/quicklook/lag-energy-spectrum' },
         { text: 'Excess Variance Spectrum', path: '/quicklook/excess-variance-spectrum' },
+        { text: 'Colour Diagrams', path: '/quicklook/color-diagrams' },
       ],
     },
     {

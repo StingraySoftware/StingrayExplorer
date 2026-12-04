@@ -16,6 +16,7 @@ export const DEFAULT_PLOT_COMPONENTS = {
   correlation: 'Correlation page correlation against time lag',
   deadtime_pds: 'DeadTimeCorrections page uncorrected and corrected PDS',
   fad_correction: 'DeadTimeCorrections page FAD-corrected periodograms',
+  color_diagrams: 'ColorDiagrams page colour-colour, hardness-intensity and time-series plots',
   table: 'NumericResultTable',
   psd_fit: 'PSDModelingWorkbench model and ratio plots',
   psd_posterior: 'PSDMCMCWorkbench predictive, trace and marginal plots',

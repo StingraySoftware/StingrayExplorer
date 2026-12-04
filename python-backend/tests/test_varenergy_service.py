@@ -881,7 +881,7 @@ def test_empty_reference_band_is_rejected_by_covariance_spectrum(modulated_state
 # --------------------------------------------------------------------------
 
 
-def test_all_six_routes_are_registered():
+def test_all_routes_are_registered():
     from routes import varenergy_routes
 
     paths = {route.path for route in varenergy_routes.router.routes}
@@ -892,6 +892,8 @@ def test_all_six_routes_are_registered():
         "/variable-energy-spectrum",
         "/covariance-spectrum",
         "/avg-covariance-spectrum",
+        # Colour-colour and hardness-intensity diagrams (services/color_service).
+        "/color-evolution",
     }
 
 

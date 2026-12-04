@@ -1,0 +1,407 @@
+"""
+Colour-colour and hardness-intensity diagrams from an event list.
+
+Every value comes from Stingray's own estimators,
+``EventList.get_color_evolution`` and ``EventList.get_intensity_evolution``
+(unchanged in every supported release, 2.2.0 to 2.3.2):
+
+* a colour is the ratio of the photon counts in a second (hard) band to the
+  counts in a first (soft) band in each segment,
+  ``C = N_hard / N_soft``, with Stingray's uncertainty
+  ``C * (sqrt(N_soft) / N_soft + sqrt(N_hard) / N_hard)``: the relative
+  Poisson errors added linearly, which is larger than the quadrature sum and
+  so a conservative bound for independent bands. A segment with no photons in
+  either band has no colour (Stingray returns NaN and warns);
+* an intensity is the count rate in one band, ``N / T`` with ``T`` the
+  segment length, and the Poisson uncertainty ``sqrt(N) / T``.
+
+Bands are half-open, ``[low, high)``, in keV, or in PI channels with
+``use_pi`` (``EventList.get_energy_mask``). Segments of ``segment_size``
+seconds are laid out inside each good-time interval
+(``stingray.gti.time_intervals_from_gtis``); without a segment size each GTI
+is one segment. The colour-colour diagram plots colour 2 against colour 1,
+the hardness-intensity diagram the intensity against the chosen colour.
+
+Two release-independent behaviours of ``analyze_segments`` are handled here:
+the evenly-sampled branch that mis-segments photon lists is avoided with
+``scientific_compatibility.time_segmented_events``, and segments holding at
+most one photon, which Stingray drops from the values but not from the
+returned segment edges, are removed from the edges too so that every value
+keeps the time of its own segment.
+"""
+
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+from models.event_selection import NonSpectralEventSelection
+
+from .analysis_helpers import analysis_event_copy, collect_warnings, finite_list
+from .base_service import BaseService
+from .event_selection import selection_record
+from .scientific_compatibility import time_segmented_events
+from .stored_results import output_name_error, publish_record, stored_result_field
+
+OPERATION = "color_evolution"
+
+HID_COLORS = ("color1", "color2")
+
+COLOR_ERROR_METHOD = (
+    "Stingray EventList.get_color_evolution: C * (sqrt(N_soft)/N_soft + "
+    "sqrt(N_hard)/N_hard), relative Poisson errors added linearly"
+)
+INTENSITY_ERROR_METHOD = (
+    "Stingray EventList.get_intensity_evolution: sqrt(N) / T, Poisson counts "
+    "over the segment length T"
+)
+
+# Stingray warns once per affected segment; these are summarised instead.
+_SKIPPED_SEGMENT_TEXT = "has one data point or less"
+_EMPTY_BAND_TEXT = "No counts in one of the energy ranges"
+
+Band = Tuple[float, float]
+
+# stingray's own tolerance in gti.time_intervals_from_gtis.
+_GTI_EPSILON = 1e-5
+
+
+def _band_list(band: Sequence[float]) -> List[float]:
+    return [float(band[0]), float(band[1])]
+
+
+def _overlap(first: Band, second: Band) -> bool:
+    return max(first[0], second[0]) < min(first[1], second[1])
+
+
+def _kept_segments(times: np.ndarray, starts, stops) -> np.ndarray:
+    """Which segments ``analyze_segments`` evaluated, in its own terms.
+
+    In the time-interval branch Stingray slices the photons with
+    ``searchsorted`` on the segment edges and skips a segment when
+    ``stop - start <= 1``, without removing its edges from the result.
+    """
+    first = np.searchsorted(times, np.asarray(starts, dtype=float))
+    last = np.searchsorted(times, np.asarray(stops, dtype=float))
+    return (last - first) > 1
+
+
+class ColorService(BaseService):
+    """Service for colour and intensity evolution of an event list."""
+
+    def _resolve_event_list(self, event_list_name: str, selection, use_pi: bool):
+        """Return (event_list, error_message). Exactly one is not None."""
+        if not self.state.has_event_data(event_list_name):
+            return None, f"EventList '{event_list_name}' not found"
+        event_list = self.state.event_data_for_analysis(event_list_name, selection)
+        if event_list.time is None or len(event_list.time) == 0:
+            return None, f"EventList '{event_list_name}' contains no events"
+        column = "pi" if use_pi else "energy"
+        if getattr(event_list, column, None) is None:
+            what = "PI channel" if use_pi else "energy"
+            return None, (
+                f"EventList '{event_list_name}' has no {what} column; colours "
+                f"and intensities in {'PI channels' if use_pi else 'keV'} need "
+                f"a per-event {what}"
+            )
+        # Sorted photons inside the GTIs on a detached wrapper: analyze_segments
+        # slices with searchsorted, which assumes sorted times.
+        working = analysis_event_copy(event_list, filter_gtis=True)
+        if len(working.time) == 0:
+            return (
+                None,
+                f"EventList '{event_list_name}' contains no photons within its GTIs",
+            )
+        return working, None
+
+    @staticmethod
+    def _band_errors(bands: Dict[str, Optional[Band]], use_pi: bool) -> Optional[str]:
+        unit = "PI channel" if use_pi else "keV"
+        for label, band in bands.items():
+            if band is None:
+                continue
+            low, high = float(band[0]), float(band[1])
+            if not (np.isfinite(low) and np.isfinite(high)):
+                return f"{label}: band edges must be finite"
+            if low < 0:
+                return f"{label}: the lower edge ({low:g} {unit}) must not be negative"
+            if low >= high:
+                return (
+                    f"{label}: the lower edge ({low:g} {unit}) must be below the "
+                    f"upper edge ({high:g} {unit})"
+                )
+        return None
+
+    def color_evolution(
+        self,
+        event_list_name: str,
+        color1_soft: Band,
+        color1_hard: Band,
+        intensity_band: Band,
+        segment_size: Optional[float] = None,
+        color2_soft: Optional[Band] = None,
+        color2_hard: Optional[Band] = None,
+        hid_color: str = "color1",
+        use_pi: bool = False,
+        selection: Optional[NonSpectralEventSelection] = None,
+        output_name: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Colours and intensity per segment for CCD and HID diagrams.
+
+        ``color1`` and the optional ``color2`` are each
+        ``get_color_evolution([soft, hard], segment_size, use_pi)``, so a
+        colour is hard-band counts over soft-band counts; ``intensity`` is
+        ``get_intensity_evolution(intensity_band, segment_size, use_pi)`` in
+        counts per second. ``hid_color`` names the colour the
+        hardness-intensity diagram uses.
+        """
+        try:
+            event_list, error = self._resolve_event_list(
+                event_list_name, selection, use_pi
+            )
+            error = error or output_name_error(self.state, output_name)
+            if error:
+                return self.create_result(False, None, error, None)
+
+            if (color2_soft is None) != (color2_hard is None):
+                return self.create_result(
+                    False,
+                    None,
+                    "Colour 2 needs both a soft and a hard band, or neither",
+                    None,
+                )
+            has_color2 = color2_soft is not None
+            if hid_color not in HID_COLORS:
+                return self.create_result(
+                    False,
+                    None,
+                    f"hid_color '{hid_color}' is not supported; use one of "
+                    f"{', '.join(HID_COLORS)}",
+                    None,
+                )
+            if hid_color == "color2" and not has_color2:
+                return self.create_result(
+                    False,
+                    None,
+                    "The hardness-intensity diagram uses colour 2, but no colour 2 "
+                    "bands were given",
+                    None,
+                )
+            band_error = self._band_errors(
+                {
+                    "Colour 1 soft band": color1_soft,
+                    "Colour 1 hard band": color1_hard,
+                    "Colour 2 soft band": color2_soft,
+                    "Colour 2 hard band": color2_hard,
+                    "Intensity band": intensity_band,
+                },
+                use_pi,
+            )
+            if band_error:
+                return self.create_result(False, None, band_error, None)
+            if segment_size is not None and not (
+                np.isfinite(segment_size) and segment_size > 0
+            ):
+                return self.create_result(
+                    False,
+                    None,
+                    f"segment_size ({segment_size}s) must be a positive number of "
+                    "seconds",
+                    None,
+                )
+
+            gti = np.asarray(event_list.gti, dtype=float)
+            durations = gti[:, 1] - gti[:, 0]
+            if segment_size is not None and not np.any(
+                durations + _GTI_EPSILON >= segment_size
+            ):
+                return self.create_result(
+                    False,
+                    None,
+                    f"segment_size ({segment_size:g}s) is longer than every "
+                    f"good-time interval (the longest is {np.max(durations):g}s); "
+                    "choose a shorter segment or use whole GTIs",
+                    None,
+                )
+
+            warnings: List[str] = []
+            for label, soft, hard in (
+                ("Colour 1", color1_soft, color1_hard),
+                ("Colour 2", color2_soft, color2_hard),
+            ):
+                if soft is not None and _overlap(soft, hard):
+                    warnings.append(
+                        f"{label}: the soft and hard bands overlap, so they share "
+                        "photons; Stingray's colour uncertainty assumes "
+                        "independent bands"
+                    )
+
+            segmented = time_segmented_events(event_list)
+            size = None if segment_size is None else float(segment_size)
+            stingray_messages: List[str] = []
+            with collect_warnings(stingray_messages):
+                starts, stops, color1, color1_err = segmented.get_color_evolution(
+                    [_band_list(color1_soft), _band_list(color1_hard)],
+                    segment_size=size,
+                    use_pi=use_pi,
+                )
+                if has_color2:
+                    _, _, color2, color2_err = segmented.get_color_evolution(
+                        [_band_list(color2_soft), _band_list(color2_hard)],
+                        segment_size=size,
+                        use_pi=use_pi,
+                    )
+                _, _, rate, rate_err = segmented.get_intensity_evolution(
+                    _band_list(intensity_band), segment_size=size, use_pi=use_pi
+                )
+
+            kept = _kept_segments(np.asarray(segmented.time), starts, stops)
+            n_kept = int(np.count_nonzero(kept))
+            arrays = [color1, color1_err, rate, rate_err]
+            if has_color2:
+                arrays += [color2, color2_err]
+            if any(np.size(values) != n_kept for values in arrays):
+                return self.create_result(
+                    False,
+                    None,
+                    "Stingray returned colours that cannot be matched to their "
+                    "segments; no diagram is shown rather than misplaced points",
+                    None,
+                )
+            if n_kept == 0:
+                return self.create_result(
+                    False,
+                    None,
+                    "No segment holds more than one photon; use longer segments "
+                    "or a longer observation",
+                    None,
+                )
+            starts = np.asarray(starts, dtype=float)[kept]
+            stops = np.asarray(stops, dtype=float)[kept]
+
+            n_skipped = int(kept.size - n_kept)
+            if n_skipped:
+                warnings.append(
+                    f"{n_skipped} segment{'s' if n_skipped != 1 else ''} with at "
+                    "most one photon were skipped by Stingray and have no values"
+                )
+            for message in stingray_messages:
+                if _SKIPPED_SEGMENT_TEXT in message:
+                    continue
+                if _EMPTY_BAND_TEXT in message:
+                    message = (
+                        "Some segments have no photons in a colour's soft or "
+                        "hard band; their colour is undefined and shown as a gap"
+                    )
+                if message not in warnings:
+                    warnings.append(message)
+
+            exposure_total = float(np.sum(durations))
+            exposure_used = float(np.sum(stops - starts))
+            if segment_size is not None:
+                dropped = int(np.count_nonzero(durations + _GTI_EPSILON < segment_size))
+                if dropped:
+                    warnings.append(
+                        f"{dropped} good-time interval{'s are' if dropped != 1 else ' is'} "
+                        f"shorter than segment_size ({segment_size:g}s) and "
+                        f"{'were' if dropped != 1 else 'was'} skipped: "
+                        f"{exposure_used:g}s of the {exposure_total:g}s of "
+                        "exposure is in the diagrams"
+                    )
+
+            color_values = [np.asarray(color1, dtype=float)]
+            if has_color2:
+                color_values.append(np.asarray(color2, dtype=float))
+            for label, values in zip(("Colour 1", "Colour 2"), color_values):
+                if values.size and not np.isfinite(values).any():
+                    warnings.append(
+                        f"{label} is undefined in every segment: one of its bands "
+                        "holds no photons. Check the bands against the event "
+                        "list's energy range"
+                    )
+
+            band_unit = "PI" if use_pi else "keV"
+            data: Dict[str, Any] = {
+                "time": finite_list(0.5 * (starts + stops)),
+                "start": finite_list(starts),
+                "stop": finite_list(stops),
+                "color1": finite_list(color1),
+                "color1_error": finite_list(color1_err),
+                "color2": finite_list(color2) if has_color2 else None,
+                "color2_error": finite_list(color2_err) if has_color2 else None,
+                "intensity": finite_list(rate),
+                "intensity_error": finite_list(rate_err),
+                "color1_soft_band": _band_list(color1_soft),
+                "color1_hard_band": _band_list(color1_hard),
+                "color2_soft_band": _band_list(color2_soft) if has_color2 else None,
+                "color2_hard_band": _band_list(color2_hard) if has_color2 else None,
+                "intensity_band": _band_list(intensity_band),
+                "band_unit": band_unit,
+                "use_pi": bool(use_pi),
+                "hid_color": hid_color,
+                "segment_size": size,
+                "n_segments": n_kept,
+                "n_skipped_segments": n_skipped,
+                "exposure_total": exposure_total,
+                "exposure_used": exposure_used,
+                "color_error_method": COLOR_ERROR_METHOD,
+                "intensity_error_method": INTENSITY_ERROR_METHOD,
+                "warnings": warnings,
+                "selection": selection_record(event_list),
+            }
+            stored_error = publish_record(
+                self.state,
+                output_name,
+                data,
+                operation=OPERATION,
+                input_source={
+                    "kind": "event_list",
+                    "name": event_list_name,
+                    "selection": selection_record(event_list),
+                },
+                parameters={
+                    "color1_bands": [
+                        _band_list(color1_soft),
+                        _band_list(color1_hard),
+                    ],
+                    "color2_bands": (
+                        [_band_list(color2_soft), _band_list(color2_hard)]
+                        if has_color2
+                        else None
+                    ),
+                    "intensity_band": _band_list(intensity_band),
+                    "segment_size": size,
+                    "use_pi": bool(use_pi),
+                    "hid_color": hid_color,
+                    "segmentation": (
+                        "whole GTIs"
+                        if size is None
+                        else "time_intervals_from_gtis segments inside each GTI"
+                    ),
+                },
+                units={
+                    "time": "s",
+                    "start": "s",
+                    "stop": "s",
+                    "intensity": "ct / s",
+                    "intensity_error": "ct / s",
+                },
+                non_column_fields=(
+                    "color1_soft_band",
+                    "color1_hard_band",
+                    "color2_soft_band",
+                    "color2_hard_band",
+                    "intensity_band",
+                ),
+            )
+            if stored_error:
+                return self.create_result(False, None, stored_error, None)
+            return self.create_result(
+                True,
+                data,
+                f"Computed colours and intensity in {n_kept} segments",
+                **stored_result_field(self.state, output_name),
+            )
+        except Exception as exc:
+            return self.handle_error(
+                exc, "Calculating colour evolution", event_list=event_list_name
+            )

@@ -185,8 +185,9 @@ REGISTRY: Tuple[ResultKind, ...] = (
         "coherence",
         _operation("timing_coherence"),
     ),
-    # Var-energy spectra, correlations and dead-time corrections, stored as
-    # JSON-like records identified by their operation (services/stored_results).
+    # Var-energy spectra, correlations, dead-time corrections and colour
+    # evolution, stored as JSON-like records identified by their operation
+    # (services/stored_results).
     *(
         ResultKind(
             key,

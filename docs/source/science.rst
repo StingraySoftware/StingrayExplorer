@@ -116,6 +116,34 @@ fractional rms on a hue-rms diagram next to the colour diagram:
 * Results saved before this addition have no hue; the page reports it as
   unavailable rather than recomputing it.
 
+Colour-colour and hardness-intensity diagrams
+---------------------------------------------
+
+The **Colour Diagrams** page counts photons in half-open bands, [low, high),
+in keV or PI channels, in each segment, with Stingray's
+``EventList.get_color_evolution`` and ``get_intensity_evolution``:
+
+* A colour is the counts in its hard band divided by the counts in its soft
+  band. The colour-colour diagram plots colour 2 against colour 1, and the
+  hardness-intensity diagram the intensity against the colour you choose.
+* The colour error is Stingray's: the colour times the sum of the two bands'
+  relative Poisson errors, sqrt(N)/N. Adding them linearly rather than in
+  quadrature gives a conservative error for independent bands. Overlapping
+  soft and hard bands share photons, so the page warns about them.
+* The intensity is the band's count rate, N/T for a segment of length T, with
+  error sqrt(N)/T. It is not corrected for dead time or background.
+* Segments of the chosen length are laid out inside each good-time interval;
+  GTIs shorter than a segment are skipped, with a warning that gives the
+  exposure used. Without a segment length each GTI is one segment.
+* A segment with no photons in one of a colour's bands has no colour and is
+  left as a gap. Stingray skips segments with at most one photon; the page
+  reports how many.
+* In every supported release, Stingray splits a photon list as if it were an
+  evenly sampled light curve when the list has a clock resolution ``dt``
+  (2.2.x), or when ``dt`` is close to the median photon spacing (2.3.x). The
+  segments are then not of the requested length. The application passes a
+  copy with ``dt`` set to 0, so every release splits the photons by time.
+
 Lags and coherence
 ------------------
 

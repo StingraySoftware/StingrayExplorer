@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FUTURE_SEND_TARGETS, lightcurveToSpectra, spectrumSendTo } from './sendTo';
+import { FUTURE_SEND_TARGETS, colorDiagramsSendTo, lightcurveToSpectra, spectrumSendTo } from './sendTo';
 import { parseSelectionDraft, selectionToDraft } from './eventSelection';
 
 describe('send to', () => {
@@ -62,5 +62,54 @@ describe('send to', () => {
     };
     expect(parseSelectionDraft(selectionToDraft(selection)).selection).toEqual(selection);
     expect(selectionToDraft(null).mode).toBe('none');
+  });
+});
+
+describe('colour-diagram send to', () => {
+  it('opens the intensity-band light curve and the power colours of the same photons', () => {
+    const send = colorDiagramsSendTo({
+      operation: 'color_evolution',
+      event_list_name: 'obs',
+      selection: { time_intervals: [[0, 100]] },
+      intensity_band: [0.5, 10],
+      segment_size: 16,
+      use_pi: false,
+    });
+    expect(send?.actions.map((action) => action.label)).toEqual([
+      'Light curve of the intensity band',
+      'Power colours',
+    ]);
+    expect(send?.actions[0].route).toBe('/quicklook/light-curve');
+    expect(send?.actions[0].fields).toEqual({
+      'QuickLook/LightCurve/index.tsx:eventList:1': 'obs',
+      'QuickLook/LightCurve/index.tsx:selection': {
+        mode: 'energy', low: '0.5', high: '10', detectors: '', timeIntervals: '0, 100', gti: '',
+      },
+      'QuickLook/LightCurve/index.tsx:dt:2': '16',
+    });
+    expect(send?.actions[1].fields).toEqual({
+      'QuickLook/PowerColors/index.tsx:eventList:1': 'obs',
+      'QuickLook/PowerColors/index.tsx:selection': {
+        mode: 'none', low: '', high: '', detectors: '', timeIntervals: '0, 100', gti: '',
+      },
+      'QuickLook/PowerColors/index.tsx:segmentSize:3': '16',
+    });
+  });
+
+  it('keeps PI bands as PI and leaves the binning alone for whole-GTI segments', () => {
+    const send = colorDiagramsSendTo({
+      operation: 'color_evolution',
+      event_list_name: 'obs',
+      intensity_band: [30, 1000],
+      segment_size: null,
+      use_pi: true,
+    });
+    expect(send?.actions[0].fields).toEqual({
+      'QuickLook/LightCurve/index.tsx:eventList:1': 'obs',
+      'QuickLook/LightCurve/index.tsx:selection': {
+        mode: 'pi', low: '30', high: '1000', detectors: '', timeIntervals: '', gti: '',
+      },
+    });
+    expect(colorDiagramsSendTo({ operation: 'rms_spectrum', event_list_name: 'obs' })).toBeNull();
   });
 });

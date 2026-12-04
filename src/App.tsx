@@ -46,6 +46,7 @@ import VariableEnergySpectrumPage from '@/pages/QuickLook/VariableEnergySpectrum
 import RmsEnergySpectrumPage from '@/pages/QuickLook/RmsEnergySpectrum';
 import LagEnergySpectrumPage from '@/pages/QuickLook/LagEnergySpectrum';
 import ExcessVarianceSpectrumPage from '@/pages/QuickLook/ExcessVarianceSpectrum';
+import ColorDiagramsPage from '@/pages/QuickLook/ColorDiagrams';
 
 // Utilities Pages
 import StatisticalFunctionsPage from '@/pages/Utilities/StatisticalFunctions';
@@ -666,6 +667,7 @@ const router = createHashRouter([
       { path: 'quicklook/rms-energy-spectrum', element: <RmsEnergySpectrumPage /> },
       { path: 'quicklook/lag-energy-spectrum', element: <LagEnergySpectrumPage /> },
       { path: 'quicklook/excess-variance-spectrum', element: <ExcessVarianceSpectrumPage /> },
+      { path: 'quicklook/color-diagrams', element: <ColorDiagramsPage /> },
 
       // Utilities routes
       { path: 'utilities/statistical-functions', element: withBackendWorkspace(<StatisticalFunctionsPage />) },

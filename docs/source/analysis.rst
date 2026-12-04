@@ -58,6 +58,11 @@ Pages
    * - Variable Energy Spectrum
      - Counts, fractional rms and lag against energy, from one set of
        parameters.
+   * - Colour Diagrams
+     - Colour-colour and hardness-intensity diagrams, and the colours and
+       intensity against time, from photon counts in energy (or PI) bands per
+       segment (``EventList.get_color_evolution`` and
+       ``get_intensity_evolution``); see :doc:`science`.
 
 The **Modeling → Model Builder** and **Maximum Likelihood Fitting** pages share
 the stored-PSD fitting workflow described in :doc:`modeling`. **MCMC Fitting**
@@ -81,8 +86,8 @@ Rebinning or deriving a product makes a new result that names its parent; it
 never overwrites the original, and a stored name cannot silently be reused.
 
 The covariance, rms, lag, excess-variance and variable-energy spectra, the
-auto- and cross-correlations, and both dead-time corrections are kept only on
-their page unless you fill in **Store as (optional)**. With a name, the result
+auto- and cross-correlations, both dead-time corrections and the colour
+diagrams are kept only on their page unless you fill in **Store as (optional)**. With a name, the result
 is also stored, with its inputs, selections, requested and effective settings
 and the Stingray version, so it appears in **Utilities → I/O Functionality**
 for export and is saved with the project. The values shown on the page are the
@@ -92,7 +97,9 @@ the name of such a result either; it reports an error and the stored result is
 kept. The variable-energy result stores
 its counts, rms and lag spectra and their errors as separate columns, and the
 FAD result stores ``cs`` (the magnitude of the corrected cross spectrum) and
-``cs_real`` (its real part). Each stored result gets its own identity, and
+``cs_real`` (its real part). The colour-diagram result stores each segment's
+start, stop and centre time, both colours, the intensity and their errors as
+columns, and its bands as metadata. Each stored result gets its own identity, and
 the page says when the stored copy has been removed or another result has
 since been stored under the same name, so the plot is only a snapshot.
 

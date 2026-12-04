@@ -1,10 +1,12 @@
-"""Stored records for var-energy, correlation and dead-time results.
+"""Stored records for var-energy, correlation, dead-time and colour results.
 
 The var-energy spectra (``stingray.varenergyspectrum``), the auto/cross
-correlations (``stingray.crosscorrelation``) and the dead-time corrections
-(``stingray.deadtime``) return JSON-like payloads to the renderer. When the
-user gives an ``output_name`` the payload is also published to the
-``analysis_results`` store as a record with:
+correlations (``stingray.crosscorrelation``), the dead-time corrections
+(``stingray.deadtime``) and the colour/intensity evolution
+(``EventList.get_color_evolution``/``get_intensity_evolution``) return
+JSON-like payloads to the renderer. When the user gives an ``output_name``
+the payload is also published to the ``analysis_results`` store as a record
+with:
 
 * the response values, unchanged (the response itself is never modified);
 * ``name``, the store name;
@@ -73,6 +75,11 @@ STORED_OPERATIONS: Dict[str, tuple] = {
         "fad_correction",
         "FAD dead-time correction",
         "fad_correction",
+    ),
+    "color_evolution": (
+        "color_evolution",
+        "Colour-colour and hardness-intensity diagrams",
+        "color_diagrams",
     ),
 }
 

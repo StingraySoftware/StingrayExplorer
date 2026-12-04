@@ -28,6 +28,8 @@ export {
   type VarEnergyBand,
   type VariableEnergySpectrumData,
   type CovarianceSpectrumData,
+  type ColorBand,
+  type ColorEvolutionData,
 } from './varenergyApi';
 export { deadtimeApi, type PdsCorrectionData, type FadCorrectionData } from './deadtimeApi';
 export { statisticsApi } from './statisticsApi';

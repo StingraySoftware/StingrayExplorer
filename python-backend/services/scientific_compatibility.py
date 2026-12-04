@@ -533,3 +533,35 @@ def compatible_modulation_upper_limit(leahy_spectrum, fmin, fmax, c=0.95):
         "amplitude_upper_limit": amplitude,
         "warning": warning,
     }
+
+
+def time_segmented_events(events):
+    """A detached EventList that Stingray segments by time on every release.
+
+    ``EventList.get_color_evolution`` and ``get_intensity_evolution`` (every
+    supported release, unchanged since 2.2.0) cut the photons with
+    ``StingrayTimeseries.analyze_segments``. That method has a branch for
+    evenly sampled light curves which treats each sample as a bin of width
+    ``dt``: ``bin_intervals_from_gtis`` then counts segments in samples and
+    sets their edges to ``time[start] - dt / 2`` and ``time[stop - 1] +
+    1.5 dt``. For photon arrival times this is wrong; the segments are then
+    neither ``segment_size`` long nor aligned with the good-time intervals,
+    and ``get_intensity_evolution`` divides the counts by those edges.
+
+    * 2.2.0-2.2.10 take that branch for any ``dt > 0``, which mission event
+      lists normally have (the instrument frame time).
+    * 2.3.0 and later take it when the median photon separation is within 1%
+      of ``dt``, which happens for bright sources observed with a fine clock.
+
+    Both checks read ``dt``; a value of 0 sends every release through
+    ``time_intervals_from_gtis``, the branch documented for event lists, with
+    segments of exactly ``segment_size`` inside each GTI (or whole GTIs when
+    ``segment_size`` is None). The copy is shallow: no photon is changed and
+    the caller's EventList keeps its ``dt``. Segment edges and photon counts
+    do not depend on ``dt`` in that branch.
+    """
+    import copy
+
+    working = copy.copy(events)
+    working.dt = 0
+    return working
