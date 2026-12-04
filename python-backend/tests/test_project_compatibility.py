@@ -235,3 +235,98 @@ def test_dependency_ranges_cannot_install_a_release_projects_refuse(source):
         "matrix and the documentation together, or narrow the range"
     )
     assert max(SUPPORTED) in allowed
+
+
+def _ci_install_lines(workflow_text):
+    """Every pip install command in a workflow, with the Stingray it pins."""
+    import re
+
+    return [
+        (line, match[1])
+        for line in workflow_text.splitlines()
+        if "pip install" in line
+        and (match := re.search(r'"stingray==([^"]+)"', line))
+    ]
+
+
+def _requirement_lines(path, root, *, without_stingray_pin_of=None):
+    """The requirement lines pip reads from ``path``, following ``-r`` includes."""
+    import re
+
+    lines = []
+    text = path.read_text(encoding="utf-8")
+    if without_stingray_pin_of is not None and path == without_stingray_pin_of:
+        # The workflow removes this line with the same pattern before installing.
+        text = "\n".join(
+            line
+            for line in text.splitlines()
+            if not re.match(r"^stingray([^A-Za-z0-9_.-]|$)", line)
+        )
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if line.startswith("-r "):
+            lines += _requirement_lines(
+                (path.parent / line[3:].strip()).resolve(),
+                root,
+                without_stingray_pin_of=without_stingray_pin_of,
+            )
+        elif line:
+            lines.append(line)
+    return lines
+
+
+def test_ci_requirements_admit_every_release_in_the_matrix():
+    """Each backend job installs its own release next to the shared requirements.
+
+    The installation range in python-backend/requirements.txt admits only the
+    newest release, so the jobs strip it. If they stopped doing so, pip would
+    refuse every older release before a single test ran.
+    """
+    import re
+    from pathlib import Path
+
+    from packaging.requirements import Requirement
+    from packaging.version import Version
+
+    root = Path(__file__).resolve().parents[2]
+    workflow = (root / ".github/workflows/cross-platform.yml").read_text(
+        encoding="utf-8"
+    )
+    matrix = re.search(r"^\s*stingray:\s*\[([^\]]+)\]", workflow, re.M)
+    assert matrix, "the cross-platform workflow must list its Stingray matrix"
+    releases = {Version(v.strip().strip("'\"")) for v in matrix[1].split(",")}
+    assert releases, "the Stingray matrix is empty"
+
+    installs = _ci_install_lines(workflow)
+    assert installs, "no CI step installs a selected Stingray release"
+    backend = (root / "python-backend/requirements.txt").resolve()
+    for line, pinned in installs:
+        strips_pin = "backend-requirements.txt" in line
+        files = [
+            name.strip('"') for name in re.findall(r'-r\s+("[^"]+"|\S+)', line)
+        ]
+        requirements = []
+        for name in files:
+            if "backend-requirements.txt" in name:
+                requirements += _requirement_lines(
+                    backend, root, without_stingray_pin_of=backend
+                )
+            else:
+                requirements += _requirement_lines(
+                    (root / name).resolve(),
+                    root,
+                    without_stingray_pin_of=backend if strips_pin else None,
+                )
+        stingray = [
+            Requirement(r) for r in requirements if Requirement(r).name == "stingray"
+        ]
+        wanted = releases if "matrix.stingray" in pinned else {Version(pinned)}
+        refused = sorted(
+            str(v)
+            for v in wanted
+            for requirement in stingray
+            if not requirement.specifier.contains(v, prereleases=True)
+        )
+        assert not refused, (
+            f"CI installs a Stingray range that refuses {refused}: {line.strip()}"
+        )

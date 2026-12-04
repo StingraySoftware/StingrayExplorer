@@ -117,7 +117,10 @@ pull requests:
 * a repository check that no ``AI_DOCS/`` or ``.claude/`` path is tracked.
 
 The scientific stack is pinned in ``ci/scientific-constraints.txt`` and the
-test dependencies in ``ci/test-requirements.txt``.
+test dependencies in ``ci/test-requirements.txt``. The backend jobs install
+``python-backend/requirements.txt`` without its Stingray line, because that
+line admits only the newest release and each job installs its own; a test
+fails if the requirements CI installs would refuse a release in the matrix.
 
 Windows
 -------

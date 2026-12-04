@@ -58,8 +58,13 @@ jobs:
           cache-dependency-path: |
             python-backend/requirements.txt
             ci/*.txt
+      - name: List backend requirements without the release pin
+        # python-backend/requirements.txt pins the newest supported Stingray for
+        # installations; these jobs install an older supported release instead.
+        shell: bash
+        run: sed -E '/^stingray([^A-Za-z0-9_.-]|$)/d' python-backend/requirements.txt > "$RUNNER_TEMP/backend-requirements.txt"
       - name: Install scientific and test dependencies
-        run: python -m pip install -r ci/test-requirements.txt -c ci/scientific-constraints.txt "stingray==${{ matrix.stingray }}"
+        run: python -m pip install -r "${{ runner.temp }}/backend-requirements.txt" -r ci/test-requirements.txt -c ci/scientific-constraints.txt "stingray==${{ matrix.stingray }}"
       - name: Require native runner and optional scientific I/O
         run: python scripts/check_platform.py --expected "${{ runner.os }}"
       - name: Lint portability adapters and regression tests
@@ -159,7 +164,12 @@ jobs:
           cache-dependency-path: |
             python-backend/requirements.txt
             ci/*.txt
-      - run: python -m pip install -r ci/test-requirements.txt -c ci/scientific-constraints.txt "stingray==2.2.10"
+      - name: List backend requirements without the release pin
+        # python-backend/requirements.txt pins the newest supported Stingray for
+        # installations; these jobs install an older supported release instead.
+        shell: bash
+        run: sed -E '/^stingray([^A-Za-z0-9_.-]|$)/d' python-backend/requirements.txt > "$RUNNER_TEMP/backend-requirements.txt"
+      - run: python -m pip install -r "${{ runner.temp }}/backend-requirements.txt" -r ci/test-requirements.txt -c ci/scientific-constraints.txt "stingray==2.2.10"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: project-fixture-*

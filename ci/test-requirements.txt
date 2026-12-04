@@ -1,4 +1,5 @@
--r ../python-backend/requirements.txt
+# Test tools only. CI installs python-backend/requirements.txt beside these,
+# without its Stingray pin, and selects the release from its matrix.
 pytest==9.2.0
 pytest-asyncio==1.4.1.post1
 beautifulsoup4>=4.15.0
