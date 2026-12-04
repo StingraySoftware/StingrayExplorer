@@ -28,6 +28,39 @@ import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
 import { timingApi, CoherenceData } from '@/api/timingApi';
 import { parsePositiveNumber } from '@/utils/numbers';
 
+/**
+ * Y-axis range for the coherence plot. The default [0, 1.2] suits the raw
+ * coherence, but the intrinsic coherence is deliberately not clipped to [0, 1]
+ * (Vaughan & Nowak 1997 can exceed 1 or fall below 0 through noise), so the
+ * range widens to include every finite intrinsic value and its error bar. The
+ * raw trace keeps the fixed range it had before intrinsic coherence existed.
+ */
+function coherenceAxisRange(
+  series: Array<{ y: ReadonlyArray<number | null>; err?: ReadonlyArray<number | null> | null }>,
+): [number, number] {
+  let low = 0;
+  let high = 1.2;
+  let widened = false;
+  for (const { y, err } of series) {
+    y.forEach((value, i) => {
+      if (value === null || !Number.isFinite(value)) return;
+      const e = err?.[i];
+      const spread = e !== null && e !== undefined && Number.isFinite(e) ? Math.abs(e) : 0;
+      if (value + spread > high) {
+        high = value + spread;
+        widened = true;
+      }
+      if (value - spread < low) {
+        low = value - spread;
+        widened = true;
+      }
+    });
+  }
+  if (!widened) return [0, 1.2];
+  const pad = 0.05 * (high - low);
+  return [low < 0 ? low - pad : 0, high > 1.2 ? high + pad : 1.2];
+}
+
 const CoherencePage: React.FC = () => {
   const [eventList1, setEventList1] = useWorkspaceState('QuickLook/Coherence/index.tsx:eventList1:1', '');
   const [eventList2, setEventList2] = useWorkspaceState('QuickLook/Coherence/index.tsx:eventList2:2', '');
@@ -67,6 +100,12 @@ const CoherencePage: React.FC = () => {
 
   const intrinsic = result?.intrinsic_coherence ?? null;
   const intrinsicDefined = intrinsic?.filter((value) => value !== null).length ?? 0;
+  // New runs always carry the field (null when unavailable); only results
+  // stored before intrinsic coherence existed lack it.
+  const predatesIntrinsic = result != null && result.intrinsic_coherence === undefined;
+  const yRange = result
+    ? coherenceAxisRange(intrinsic ? [{ y: intrinsic, err: result.intrinsic_coherence_err }] : [])
+    : ([0, 1.2] as [number, number]);
   const traces: Data[] = result
     ? [
         {
@@ -205,6 +244,12 @@ const CoherencePage: React.FC = () => {
                   {result.intrinsic_coherence_unavailable}
                 </Alert>
               )}
+              {predatesIntrinsic && (
+                <Alert severity="info" sx={{ mb: 1 }}>
+                  This result was computed before intrinsic coherence was recorded. Compute it again
+                  to see intrinsic coherence; the raw coherence is shown.
+                </Alert>
+              )}
               <UtilityWarnings warnings={warnings} />
               <AnalysisResultIdentity
                 inputs={resultInputs}
@@ -216,7 +261,7 @@ const CoherencePage: React.FC = () => {
                 <PlotlyChart workspaceKey='QuickLook/Coherence/index.tsx:chart:1'                   data={traces}
                   layout={{
                     xaxis: { title: { text: 'Frequency (Hz)' }, type: logX ? 'log' : 'linear' },
-                    yaxis: { title: { text: 'Coherence γ²' }, range: [0, 1.2] },
+                    yaxis: { title: { text: 'Coherence γ²' }, range: yRange },
                     showlegend: Boolean(intrinsic),
                     legend: { orientation: 'h', y: 1.12 },
                     shapes: [

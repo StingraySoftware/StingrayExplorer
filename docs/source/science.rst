@@ -139,7 +139,8 @@ powers. It is shown beside the raw coherence, which divides by the full
 powers.
 
 * Its uncertainty is VN97 eq. 8, which assumes high powers and high coherence.
-  Values are not clipped to the range 0 to 1.
+  Values are not clipped to the range 0 to 1; the Coherence plot widens its
+  axis so values and error bars outside 0 to 1.2 stay visible.
 * It is null where either power is within three standard errors of its
   Poisson level, for example with too few counts or too little variability.
   It is 0, with no uncertainty, where the bias exceeds the cross amplitude.
