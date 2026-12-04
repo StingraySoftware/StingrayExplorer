@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from tests.extended_precision import rebuild_metadata
 from tests.file_grants import sign_grant
 
 import io
@@ -243,18 +244,13 @@ def test_repository_representative_scientific_file_round_trip(
     assert np.all(np.diff(source.time) >= 0)
     if object_class is Lightcurve:
         assert source.time.shape == source.counts.shape
-    table = io_module._table_for_object(
+    # Linux extended-precision times are written as exact float64 parts.
+    table = io_module._export_table_for_object(
         source,
         object_type,
         preserve_timing_precision=True,
     )
-    try:
-        table, manifest = io_module._prepare_hdf5_table(table)
-    except ValueError as exception:
-        if np.dtype(np.longdouble).itemsize > 8:
-            assert "width is unsupported" in str(exception)
-            return
-        raise
+    table, manifest = io_module._prepare_hdf5_table(table)
     stream = io.BytesIO()
 
     io_module._write_hdf5_table(
@@ -306,7 +302,7 @@ def test_hdf5_event_list_round_trip_preserves_all_fields_and_provenance(
         assert HDF5_TABLE_PATH in handle
         assert HDF5_MANIFEST_PATH in handle
     table = read_export(path, "event_list", "events complete")
-    expected = io_module._table_for_object(
+    expected = io_module._export_table_for_object(
         representative_state.copy_event_data("events complete"),
         "event_list",
         preserve_timing_precision=True,
@@ -756,7 +752,7 @@ def test_hdf5_bool_and_unicode_width_fill_matrix(
     assert io_module._verify_hdf5_table(canonical, reopened) == HDF5_VERIFICATION_CHECKS
 
 
-def test_longdouble_timing_is_preserved_or_honestly_unsupported(
+def test_longdouble_timing_is_preserved_exactly_on_every_platform(
     tmp_path: Path,
 ) -> None:
     installed_h5py()
@@ -775,19 +771,6 @@ def test_longdouble_timing_is_preserved_or_honestly_unsupported(
 
     assert listed["success"], listed
     entry = listed["data"]["objects"][0]
-    if np.dtype(np.longdouble).itemsize > 8:
-        assert entry["formats"] == CORE_FORMATS
-        assert "width is unsupported" in entry["format_reasons"]["hdf5"]
-        result = service.export_object(
-            "event_list",
-            "high precision timing",
-            "hdf5",
-            str(path),
-            make_write_grant(path),
-        )
-        assert_private_failure(path, result)
-        return
-
     assert "hdf5" in entry["formats"]
     result = service.export_object(
         "event_list",
@@ -798,9 +781,12 @@ def test_longdouble_timing_is_preserved_or_honestly_unsupported(
     )
     assert result["success"], result
     table = read_export(path, "event_list", "high precision timing")
-    assert table.meta["mjdref"] == events.mjdref
-    assert table.meta["gti"].dtype.itemsize == np.dtype(np.longdouble).itemsize
-    np.testing.assert_array_equal(table.meta["gti"], events._gti)
+    # Wider-than-float64 values are stored as exact float64 parts.
+    assert table.meta["gti"].dtype.itemsize == 8
+    assert rebuild_metadata(table.meta, "mjdref") == events.mjdref
+    np.testing.assert_array_equal(rebuild_metadata(table.meta, "gti"), events._gti)
+    wide = np.dtype(np.longdouble).itemsize > 8
+    assert ("extended_precision" in table.meta) == wide
 
 
 def test_table_backed_nullable_and_premasked_objects_keep_mask_and_fill(

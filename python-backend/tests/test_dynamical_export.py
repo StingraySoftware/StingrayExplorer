@@ -14,6 +14,7 @@ from services.io_utility_service import IOUtilityService
 from services.project_service import ProjectService
 from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
+from tests.extended_precision import rebuild_column
 from tests.test_io_utility_service import TEST_SECRET, make_grant
 
 
@@ -157,8 +158,10 @@ def test_every_original_dynamical_cell_and_coordinate_survives_export(
     reconstructed = np.empty_like(matrix)
     reconstructed[frequency_indices, time_indices] = table["power"]
     np.testing.assert_array_equal(reconstructed, matrix)
-    np.testing.assert_array_equal(table["freq"], frequencies[frequency_indices])
-    np.testing.assert_array_equal(table["time"], times[time_indices])
+    np.testing.assert_array_equal(
+        rebuild_column(table, "freq"), frequencies[frequency_indices]
+    )
+    np.testing.assert_array_equal(rebuild_column(table, "time"), times[time_indices])
     np.testing.assert_array_equal(spectrum.dyn_ps, matrix)
     assert spectrum.result_identity == identity
     if format_name == "csv":

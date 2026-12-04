@@ -63,3 +63,23 @@ Metadata records the full shape and row ordering, so the matrix can be
 reconstructed. Export uses the stored scientific matrix, independently of any
 averaging used to draw its heatmap. The normal row, cell and byte limits still
 apply; an oversized export is refused rather than replaced by display data.
+
+On Linux and Intel Macs, Stingray keeps times and values derived from them in
+extended precision (80-bit on x86-64, 128-bit on ARM Linux), which no export
+format stores portably. Every format writes such a column as ordinary 64-bit floats:
+
+* the column itself holds the value rounded to 64 bits, so any reader gets the
+  usual double-precision value;
+* ``<name>_residual1`` (and ``<name>_residual2`` for 128-bit sources) follow
+  it and hold the exact remainder. Adding the parts in order at extended
+  precision gives back the original value bit for bit;
+* metadata values such as GTIs and ``mjdref`` keep the 64-bit value in place,
+  and their remainders are listed by path under
+  ``metadata.extended_precision``, which also records every split column. The
+  FITS GTI extension adds ``START_residual1`` and ``STOP_residual1`` columns.
+
+Values that 64 bits already hold exactly are written as plain 64-bit columns
+with no residuals. A value that cannot be split exactly, such as one beyond
+the 64-bit range, stops the export with an explanation instead of being
+rounded. On Apple Silicon Macs and Windows, extended precision is only 64 bits,
+so exports there are unchanged.

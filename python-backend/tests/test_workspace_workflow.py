@@ -20,6 +20,7 @@ from stingray import EventList
 from main import create_app
 from services.state_manager import StateManager
 from tests.backend_auth import TEST_BACKEND_SESSION_SECRET
+from tests.extended_precision import rebuild_column
 from tests.test_io_utility_service import TEST_SECRET, make_grant
 from tests.test_spectrum_identity_routes import client_for
 
@@ -342,8 +343,8 @@ async def test_authenticated_import_save_reopen_and_verified_exports(
                 table = Table(payload["columns"])
                 metadata = payload["metadata"]
             stored = restored.get_spectrum_data("rebinned")
-            np.testing.assert_array_equal(table["freq"], stored.freq)
-            np.testing.assert_array_equal(table["power"], stored.power)
+            np.testing.assert_array_equal(rebuild_column(table, "freq"), stored.freq)
+            np.testing.assert_array_equal(rebuild_column(table, "power"), stored.power)
             assert metadata["result_identity"] == stored.result_identity
             assert metadata["result_identity"]["warnings"] == product["warnings"]
         assert (await client.get("/api/projects/status")).json()[

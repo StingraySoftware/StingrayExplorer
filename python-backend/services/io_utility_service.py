@@ -195,6 +195,20 @@ ANALYSIS_RESERVED_FIELDS = {
 }
 ANALYSIS_HDF5_FILL_REASON_ATTRIBUTE = "_stingray_hdf5_fill_reason"
 
+# Stingray keeps times (and quantities derived from them) in np.longdouble.
+# That is float64 on macOS arm64 and Windows but wider on Linux, and none of
+# the export formats can portably store the wider type.  Every export writes
+# such a value as float64 parts whose exact sum is the source value.
+EXTENDED_PRECISION_SCHEMA = "stingray-explorer.extended-precision.v1"
+EXTENDED_PRECISION_META_KEY = "extended_precision"
+EXTENDED_PRECISION_RESIDUAL_SUFFIX = "_residual"
+# x87 80-bit values need two parts; IEEE binary128 (113-bit) values need three.
+MAX_EXTENDED_PRECISION_PARTS = 3
+EXTENDED_PRECISION_RECONSTRUCTION = (
+    "value = part[0] + part[1] + ..., added in order at the source precision; "
+    "part[0] alone is the source value correctly rounded to float64"
+)
+
 
 def _display_fits_value(value: Any) -> Any:
     """Return one FITS scalar without introducing non-JSON numeric values."""
@@ -963,7 +977,7 @@ def _analysis_column_array(value: Any, key: str) -> np.ndarray:
             )
         return array
 
-    normalized: list[float] = []
+    normalized: list[Any] = []
     mask = np.ma.getmaskarray(masked_value).copy()
     added_missing_mask = False
     for index, item in enumerate(array):
@@ -988,8 +1002,15 @@ def _analysis_column_array(value: Any, key: str) -> np.ndarray:
                 f"Analysis result column '{key}' contains an integer that cannot be "
                 "represented exactly by the nullable numeric export encoding"
             )
-        normalized.append(float(item))
-    normalized_array = np.asarray(normalized, dtype=float)
+        if isinstance(item, np.floating) and item.dtype.itemsize > 8:
+            # Keep extended precision for the exact float64-parts export.
+            normalized.append(item)
+        else:
+            normalized.append(float(item))
+    wide = any(
+        isinstance(item, np.floating) and item.dtype.itemsize > 8 for item in normalized
+    )
+    normalized_array = np.asarray(normalized, dtype=np.longdouble if wide else float)
     if source_is_masked or added_missing_mask:
         return np.ma.array(normalized_array, mask=mask, copy=False)
     return normalized_array
@@ -1456,7 +1477,9 @@ def _gti_array_for_export(
 def _normalize_gti_array(gti: Any, *, preserve_dtype: bool = False) -> np.ndarray:
     """Validate and copy one explicit seconds-based GTI value."""
     array = np.asarray(gti)
-    if not preserve_dtype:
+    if not preserve_dtype and not _is_extended_float(array.dtype):
+        # Extended-precision GTIs stay as they are: the export splits them
+        # into exact float64 parts instead of rounding them here.
         array = np.asarray(array, dtype=float)
     elif array.dtype.kind not in {"f", "i", "u"}:
         try:
@@ -1536,6 +1559,263 @@ def _apply_known_units(
         if not isinstance(rmf_provenance, dict):
             raise ValueError("RMF conversion provenance must be a mapping for export")
         table.meta["rmf_conversion_provenance"] = rmf_provenance
+
+
+def _is_extended_float(dtype: np.dtype[Any]) -> bool:
+    return dtype.kind == "f" and dtype.itemsize > 8
+
+
+def _exact_float64_parts(values: Any, location: str) -> list[np.ndarray]:
+    """Split extended-precision floats into float64 parts whose sum is exact.
+
+    Each part is the remaining residual rounded to float64, so ``part[0]`` is
+    the correctly rounded value, and the error of each round-to-nearest step
+    is itself representable at the source precision.  Non-finite values stay
+    in ``part[0]`` with zero residuals.  The split is checked by adding the
+    parts back at the source precision; a value beyond float64's range, or a
+    residual below its subnormal range, is refused rather than rounded.
+    """
+    source = np.asarray(values)
+    finite = np.isfinite(source)
+    zero = np.zeros((), dtype=source.dtype)
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        first = source.astype(np.float64)
+        if np.any(finite & ~np.isfinite(first)):
+            raise ValueError(
+                f"{location} has values outside the float64 range and cannot be "
+                "exported exactly"
+            )
+        parts = [first]
+        remainder = np.where(finite, source - first.astype(source.dtype), zero)
+        while np.any(remainder != 0):
+            if len(parts) == MAX_EXTENDED_PRECISION_PARTS:
+                raise ValueError(
+                    f"{location} has {source.dtype} values that cannot be written "
+                    f"exactly as {MAX_EXTENDED_PRECISION_PARTS} float64 parts"
+                )
+            part = remainder.astype(np.float64)
+            parts.append(part)
+            remainder = remainder - part.astype(source.dtype)
+        rebuilt = parts[0].astype(source.dtype)
+        for part in parts[1:]:
+            rebuilt = rebuilt + part.astype(source.dtype)
+    if not np.array_equal(rebuilt, source, equal_nan=True):
+        raise ValueError(
+            f"{location} could not be split into float64 parts that reproduce its "
+            f"{source.dtype} values exactly"
+        )
+    return parts
+
+
+def _extended_precision_record(dtype: np.dtype[Any]) -> dict[str, Any]:
+    return {
+        "source_dtype": str(dtype),
+        "source_mantissa_bits": int(np.finfo(dtype).nmant) + 1,
+    }
+
+
+def _metadata_location(path: tuple[str | int, ...]) -> str:
+    location = "Metadata"
+    for key in path:
+        location += f"[{key}]" if isinstance(key, int) else f".{key}"
+    return location
+
+
+def _split_extended_precision_metadata(
+    value: Any,
+    path: tuple[str | int, ...],
+    records: list[dict[str, Any]],
+) -> Any:
+    """Return ``value`` with extended floats as float64, recording residuals.
+
+    Containers are copied only where something changed, so ordinary metadata
+    keeps its identity and type.
+    """
+    if isinstance(value, Masked) or np.ma.isMaskedArray(value):
+        if _is_extended_float(np.asarray(value).dtype):
+            raise ValueError(
+                f"{_metadata_location(path)} is masked extended-precision data, "
+                "which cannot be exported exactly"
+            )
+        return value
+    if isinstance(value, u.Quantity):
+        if not _is_extended_float(value.dtype):
+            return value
+        parts = _exact_float64_parts(value.value, _metadata_location(path))
+        if len(parts) > 1:
+            record = _extended_precision_record(value.dtype)
+            record.update(
+                {
+                    "path": list(path),
+                    "unit": value.unit.to_string(),
+                    "residuals": [
+                        float(part) if part.ndim == 0 else part for part in parts[1:]
+                    ],
+                }
+            )
+            records.append(record)
+        return u.Quantity(parts[0], value.unit, copy=False)
+    if isinstance(value, (np.ndarray, np.generic)):
+        dtype = np.asarray(value).dtype
+        if not _is_extended_float(dtype):
+            return value
+        parts = _exact_float64_parts(value, _metadata_location(path))
+        if len(parts) > 1:
+            record = _extended_precision_record(dtype)
+            record.update(
+                {
+                    "path": list(path),
+                    "residuals": [
+                        float(part) if part.ndim == 0 else part for part in parts[1:]
+                    ],
+                }
+            )
+            records.append(record)
+        if isinstance(value, np.generic):
+            return np.float64(parts[0])
+        return parts[0]
+    if isinstance(value, dict):
+        result = value
+        for key, item in value.items():
+            converted = _split_extended_precision_metadata(item, (*path, key), records)
+            if converted is not item:
+                if result is value:
+                    result = copy.copy(value)
+                result[key] = converted
+        return result
+    if isinstance(value, (list, tuple)):
+        items = [
+            _split_extended_precision_metadata(item, (*path, index), records)
+            for index, item in enumerate(value)
+        ]
+        if all(new is old for new, old in zip(items, value, strict=True)):
+            return value
+        if isinstance(value, list):
+            result_list = copy.copy(value)
+            result_list[:] = items
+            return result_list
+        if type(value) is tuple:
+            return tuple(items)
+        return type(value)(*items)
+    return value
+
+
+def _split_extended_precision(table: Table) -> Table:
+    """Write every extended-precision value as exact float64 parts.
+
+    A column that float64 holds exactly is simply cast.  Otherwise the column
+    keeps its name and unit with the correctly rounded float64 value, and
+    ``<name>_residual1`` (and ``_residual2`` for 113-bit sources) follow it.
+    Metadata values keep float64 in place, with residuals listed by path.
+    ``metadata.extended_precision`` documents every split, so readers can
+    rebuild the source values and ordinary float64 readers stay correct to
+    float64 precision.
+    """
+    if EXTENDED_PRECISION_META_KEY in table.meta:
+        raise ValueError(
+            f"Export reserves the top-level metadata key "
+            f"'{EXTENDED_PRECISION_META_KEY}'"
+        )
+    taken = {str(name).lower() for name in table.colnames}
+    column_records: dict[str, dict[str, Any]] = {}
+    for name in list(table.colnames):
+        column = table[name]
+        values = np.ma.asarray(column)
+        data = np.asarray(values.data)
+        if not _is_extended_float(data.dtype):
+            continue
+        masked = _is_masked_column(column)
+        mask = np.ma.getmaskarray(values) if masked else None
+        # Hidden payloads under a mask are not scientific values; never let
+        # one refuse the export or leak into a residual.
+        source = np.where(mask, np.zeros((), data.dtype), data) if masked else data
+        parts = _exact_float64_parts(source, f"Column '{name}'")
+        fill_value = None
+        if masked:
+            fill_parts = _exact_float64_parts(
+                np.asarray(column.fill_value, dtype=data.dtype).reshape(()),
+                f"Column '{name}' fill value",
+            )
+            if len(fill_parts) > 1:
+                raise ValueError(
+                    f"Column '{name}' has a {data.dtype} fill value that float64 "
+                    "cannot hold exactly, so it cannot be exported without "
+                    "changing it"
+                )
+            fill_value = np.float64(fill_parts[0])
+        unit = getattr(column, "unit", None)
+        _replace_table_column(
+            table, name, parts[0], masked=masked, mask=mask, fill_value=fill_value
+        )
+        record = _extended_precision_record(data.dtype)
+        record["parts"] = [name]
+        position = table.colnames.index(name)
+        for index, part in enumerate(parts[1:], start=1):
+            residual_name = f"{name}{EXTENDED_PRECISION_RESIDUAL_SUFFIX}{index}"
+            if residual_name.lower() in taken:
+                raise ValueError(
+                    f"Column '{name}' needs the residual column '{residual_name}' "
+                    "to be exported exactly, but that name is already in use"
+                )
+            taken.add(residual_name.lower())
+            common = {
+                "name": residual_name,
+                "unit": unit,
+                "description": (
+                    f"Exact float64 residual {index} of '{name}'; see "
+                    f"metadata.{EXTENDED_PRECISION_META_KEY}"
+                ),
+            }
+            residual = (
+                MaskedColumn(part, mask=mask, fill_value=0.0, **common)
+                if masked
+                else Column(part, **common)
+            )
+            table.add_column(residual, index=position + index)
+            record["parts"].append(residual_name)
+        if len(parts) > 1:
+            column_records[name] = record
+    if len(table.colnames) > MAX_EXPORT_COLUMNS:
+        raise ValueError(
+            f"Export needs {len(table.colnames):,} columns to keep extended "
+            f"precision exactly; the export column cap is {MAX_EXPORT_COLUMNS:,}"
+        )
+    if len(table) * len(table.colnames) > MAX_EXPORT_CELLS:
+        raise ValueError(
+            f"Export needs {len(table) * len(table.colnames):,} cells to keep "
+            f"extended precision exactly; the export cell cap is "
+            f"{MAX_EXPORT_CELLS:,}"
+        )
+
+    metadata_records: list[dict[str, Any]] = []
+    converted_meta = _split_extended_precision_metadata(
+        table.meta, (), metadata_records
+    )
+    if converted_meta is not table.meta:
+        table.meta = converted_meta
+    if column_records or metadata_records:
+        table.meta[EXTENDED_PRECISION_META_KEY] = {
+            "schema": EXTENDED_PRECISION_SCHEMA,
+            "reconstruction": EXTENDED_PRECISION_RECONSTRUCTION,
+            "columns": column_records,
+            "metadata": metadata_records,
+        }
+    return table
+
+
+def _export_table_for_object(
+    obj: Any,
+    object_type: str,
+    *,
+    preserve_timing_precision: bool = False,
+) -> Table:
+    return _split_extended_precision(
+        _table_for_object(
+            obj,
+            object_type,
+            preserve_timing_precision=preserve_timing_precision,
+        )
+    )
 
 
 def _object_row_count(obj: Any, object_type: str) -> int:
@@ -1806,12 +2086,31 @@ def _fits_hdul_for_table(
     if object_type in {"event_list", "lightcurve"}:
         if table.meta.get("gti_status") == "present":
             gti_array = _normalize_gti_array(table.meta["gti"])
-            gti_table = Table(
-                {
-                    "START": u.Quantity(gti_array[:, 0], u.s),
-                    "STOP": u.Quantity(gti_array[:, 1], u.s),
-                }
+            gti_columns = {
+                "START": u.Quantity(gti_array[:, 0], u.s),
+                "STOP": u.Quantity(gti_array[:, 1], u.s),
+            }
+            # Mirror the data columns: exact residuals of extended-precision
+            # GTIs follow START and STOP as START_residual1, STOP_residual1...
+            gti_record = next(
+                (
+                    record
+                    for record in table.meta.get(EXTENDED_PRECISION_META_KEY, {}).get(
+                        "metadata", []
+                    )
+                    if record.get("path") == ["gti"]
+                ),
+                None,
             )
+            if gti_record is not None:
+                for index, residual in enumerate(gti_record["residuals"], start=1):
+                    residual_array = np.asarray(residual, dtype=np.float64)
+                    suffix = f"{EXTENDED_PRECISION_RESIDUAL_SUFFIX}{index}"
+                    gti_columns[f"START{suffix}"] = u.Quantity(
+                        residual_array[:, 0], u.s
+                    )
+                    gti_columns[f"STOP{suffix}"] = u.Quantity(residual_array[:, 1], u.s)
+            gti_table = Table(gti_columns)
             gti_hdu = fits.table_to_hdu(gti_table)
             gti_hdu.name = "GTI"
             gti_hdu.header["HDUCLASS"] = "STINGRAY"
@@ -2376,9 +2675,11 @@ def _hdf5_object_support_reason(
         # A shallow object copy keeps array allocation bounded while isolating
         # Stingray's lazy GTI/property caches from the catalog operation.
         if object_type == "spectrum" and getattr(obj, "dyn_ps", None) is not None:
-            table = dynamical_spectrum_table(copy.copy(obj), schema_only=True)
+            table = _split_extended_precision(
+                dynamical_spectrum_table(copy.copy(obj), schema_only=True)
+            )
         else:
-            table = _table_for_object(
+            table = _export_table_for_object(
                 copy.copy(obj), object_type, preserve_timing_precision=True
             )
         _prepare_hdf5_table(table)
@@ -3375,11 +3676,15 @@ class IOUtilityService(BaseService):
                             # without optional HDF5. Shape, identity, and norm
                             # failures apply to every advertised format.
                             if getattr(obj, "dyn_ps", None) is not None:
-                                dynamical_spectrum_table(
-                                    copy.copy(obj), schema_only=True
+                                _split_extended_precision(
+                                    dynamical_spectrum_table(
+                                        copy.copy(obj), schema_only=True
+                                    )
                                 )
                             else:
-                                spectrum_table(copy.copy(obj))
+                                _split_extended_precision(
+                                    spectrum_table(copy.copy(obj))
+                                )
                     except Exception as exception:
                         row_count = None
                         reason = str(exception)
@@ -3622,7 +3927,7 @@ class IOUtilityService(BaseService):
                 raise ValueError(
                     f"Object has {row_count:,} rows; the export cap is {MAX_EXPORT_ROWS:,}"
                 )
-            table = _table_for_object(
+            table = _export_table_for_object(
                 obj,
                 object_type,
                 preserve_timing_precision=requested_format == "hdf5",
@@ -3645,6 +3950,20 @@ class IOUtilityService(BaseService):
             ):
                 warning_messages.append(
                     "The source has no explicit GTI; no GTI was synthesized for export."
+                )
+            split_columns = list(
+                table.meta.get(EXTENDED_PRECISION_META_KEY, {}).get("columns", {})
+            )
+            if split_columns:
+                # CSV drops the metadata record, so say it in the result too.
+                warning_messages.append(
+                    "Extended-precision column(s) "
+                    + ", ".join(f"'{name}'" for name in split_columns)
+                    + " are written as float64 values plus exact "
+                    f"'<name>{EXTENDED_PRECISION_RESIDUAL_SUFFIX}1' (and "
+                    f"'<name>{EXTENDED_PRECISION_RESIDUAL_SUFFIX}2') columns; add "
+                    "them in order at extended precision to rebuild the source "
+                    "values exactly."
                 )
             if requested_format == "csv":
                 warning_messages.append(

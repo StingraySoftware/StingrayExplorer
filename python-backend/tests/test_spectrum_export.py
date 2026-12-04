@@ -15,6 +15,7 @@ from services import io_utility_service as io_module
 from services.io_utility_service import IOUtilityService
 from services.lightcurve_service import LightcurveService
 from services.spectrum_service import SpectrumService
+from tests.extended_precision import rebuild_column
 from tests.test_io_utility_service import TEST_SECRET, make_grant
 
 
@@ -127,7 +128,7 @@ def test_real_spectrum_exports_preserve_numeric_products_and_original_inputs(
         table = Table(payload["columns"])
         metadata = payload["metadata"]
         assert payload["object_type"] == "spectrum"
-    np.testing.assert_array_equal(table["freq"], spectrum.freq)
+    np.testing.assert_array_equal(rebuild_column(table, "freq"), spectrum.freq)
     if "cross" in name:
         restored = np.asarray(table["power_real"]) + 1j * np.asarray(
             table["power_imag"]

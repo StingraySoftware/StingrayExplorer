@@ -42,6 +42,21 @@ def _plain(value):
     raise ValueError("Spectrum metadata contains an unsupported non-JSON value")
 
 
+def _export_scalar(value):
+    """Like ``_plain``, but keep finite extended-precision floats unrounded.
+
+    Export tables split values wider than float64 into exact float64 parts;
+    rounding them here first would hide the precision from that split.
+    """
+    if (
+        isinstance(value, np.floating)
+        and value.dtype.itemsize > 8
+        and np.isfinite(value)
+    ):
+        return value
+    return _plain(value)
+
+
 def _public_lineage(value):
     """Retain known scientific lineage without native paths or capabilities."""
     if isinstance(value, dict):
@@ -283,7 +298,7 @@ def dynamical_spectrum_table(spectrum, *, schema_only=False):
         "row_semantics": "one row per original frequency-time power cell",
     }
     table.meta["dynamical_parameters"] = {
-        name: _plain(getattr(spectrum, name))
+        name: _export_scalar(getattr(spectrum, name))
         for name in (
             "df",
             "dt",
