@@ -166,6 +166,25 @@ def test_segments_without_photons_keep_every_value_at_its_own_time():
     assert not any("one data point or less" in text for text in data["warnings"])
 
 
+@pytest.mark.parametrize(
+    ("gti", "segment_size"),
+    [([[0.0, 64.0]], 8.0), ([[0.0, 16.0], [18.0, 30.0], [32.0, 64.0]], None)],
+    ids=["segments", "whole-gtis"],
+)
+def test_no_segment_with_more_than_one_photon_explains_why(gti, segment_size):
+    """Stingray's analyze_segments returns no results at all when every
+    segment holds at most one photon; the service must say so instead of
+    surfacing the failed unpacking inside get_color_evolution."""
+    events = EventList(time=[1.0, 20.0, 40.0], energy=[1.0, 3.0, 5.0], gti=gti)
+    state = StateManager()
+    state.add_event_data("obs", events)
+    result = _run(state, segment_size=segment_size, output_name="sparse")
+    assert not result["success"]
+    assert "No segment holds more than one photon" in result["message"]
+    assert "unpack" not in result["message"]
+    assert state.get_analysis_result() == []
+
+
 def test_an_empty_band_gives_gaps_and_says_why(state):
     data = _run(state, color1_hard=(20.0, 30.0))["data"]
     assert data["color1"] == [None] * 8

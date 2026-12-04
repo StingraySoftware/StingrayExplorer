@@ -61,6 +61,10 @@ _EMPTY_BAND_TEXT = "No counts in one of the energy ranges"
 
 Band = Tuple[float, float]
 
+_NO_SEGMENT_MESSAGE = (
+    "No segment holds more than one photon; use longer segments or a longer observation"
+)
+
 # stingray's own tolerance in gti.time_intervals_from_gtis.
 _GTI_EPSILON = 1e-5
 
@@ -83,6 +87,21 @@ def _kept_segments(times: np.ndarray, starts, stops) -> np.ndarray:
     first = np.searchsorted(times, np.asarray(starts, dtype=float))
     last = np.searchsorted(times, np.asarray(stops, dtype=float))
     return (last - first) > 1
+
+
+def _segment_edges(gti: np.ndarray, segment_size: Optional[float]):
+    """The segment edges ``analyze_segments`` lays out for an event list.
+
+    The time-interval branch of ``StingrayTimeseries.analyze_segments`` (every
+    supported release) uses ``gti[:, 0]`` and ``gti[:, 1]`` without a segment
+    size and ``stingray.gti.time_intervals_from_gtis(gti, segment_size)``
+    otherwise.
+    """
+    if segment_size is None:
+        return gti[:, 0], gti[:, 1]
+    from stingray.gti import time_intervals_from_gtis
+
+    return time_intervals_from_gtis(gti, segment_size)
 
 
 class ColorService(BaseService):
@@ -237,6 +256,21 @@ class ColorService(BaseService):
 
             segmented = time_segmented_events(event_list)
             size = None if segment_size is None else float(segment_size)
+            # When every segment holds at most one photon, analyze_segments
+            # returns no results at all and the colour estimators fail while
+            # unpacking them; say why before calling Stingray.
+            planned_starts, planned_stops = _segment_edges(gti, size)
+            if not np.any(
+                _kept_segments(
+                    np.asarray(segmented.time), planned_starts, planned_stops
+                )
+            ):
+                return self.create_result(
+                    False,
+                    None,
+                    _NO_SEGMENT_MESSAGE,
+                    None,
+                )
             stingray_messages: List[str] = []
             with collect_warnings(stingray_messages):
                 starts, stops, color1, color1_err = segmented.get_color_evolution(
@@ -268,13 +302,7 @@ class ColorService(BaseService):
                     None,
                 )
             if n_kept == 0:
-                return self.create_result(
-                    False,
-                    None,
-                    "No segment holds more than one photon; use longer segments "
-                    "or a longer observation",
-                    None,
-                )
+                return self.create_result(False, None, _NO_SEGMENT_MESSAGE, None)
             starts = np.asarray(starts, dtype=float)[kept]
             stops = np.asarray(stops, dtype=float)[kept]
 
