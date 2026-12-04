@@ -20,6 +20,7 @@ import PairedEventInputs from '@/components/analysis/PairedEventInputs';
 import { usePairedSelection } from '@/hooks/usePairedSelection';
 import AnalysisResultIdentity from '@/components/analysis/AnalysisResultIdentity';
 import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
+import { StoreAsField, StoredResultNotice, storeAsError, storeAsParam } from '@/components/analysis/StoredResult';
 import { correlationApi, CorrelationData } from '@/api/correlationApi';
 import SchemaForm from '@/components/forms/SchemaForm';
 import { parseSchemaValue, useFormSchema } from '@/components/forms/schemaValues';
@@ -33,8 +34,9 @@ const CrossCorrelationPage: React.FC = () => {
   const [dt, setDt] = useWorkspaceState('QuickLook/CrossCorrelation/index.tsx:dt:3', '0.1');
   const [mode, setMode] = useWorkspaceState('QuickLook/CrossCorrelation/index.tsx:mode:4', 'same');
   const [norm, setNorm] = useWorkspaceState('QuickLook/CrossCorrelation/index.tsx:norm:5', 'none');
+  const [outputName, setOutputName] = useWorkspaceState('QuickLook/CrossCorrelation/index.tsx:outputName:6', '');
   const {
-    result, running, error, run, resultInputs, resultIdentity, resultStatus, backendAvailable,
+    result, running, error, run, resultInputs, resultIdentity, resultStatus, backendAvailable, resultStale,
   } = useAnalysisRunner<CorrelationData>('Cross Correlation');
 
   const formSchema = useFormSchema('cross_correlation');
@@ -42,8 +44,9 @@ const CrossCorrelationPage: React.FC = () => {
   const dtNum = formSchema.data
     ? (parseSchemaValue(formSchema.data.properties.dt, dt).value as number | null)
     : null;
-  const canRun = pair.error === null && eventList1 !== '' && effectiveEventList2 !== '' && dtNum !== null && !running && backendAvailable;
+  const canRun = pair.error === null && storeAsError(outputName) === null && eventList1 !== '' && effectiveEventList2 !== '' && dtNum !== null && !running && backendAvailable;
   const requestParams = {
+    ...storeAsParam(outputName),
     event_list_1_name: eventList1,
     event_list_2_name: effectiveEventList2,
     ...pair.requestSelections,
@@ -118,6 +121,7 @@ const CrossCorrelationPage: React.FC = () => {
                 ) : (
                   <CircularProgress size={20} />
                 )}
+                <StoreAsField value={outputName} onChange={setOutputName} />
                 <Button
                   variant="contained"
                   startIcon={running ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
@@ -159,6 +163,12 @@ const CrossCorrelationPage: React.FC = () => {
                   {error}
                 </Alert>
               )}
+              <StoredResultNotice
+                name={resultInputs?.output_name}
+                kind="cross_correlation"
+                stale={resultStale}
+                backendAvailable={backendAvailable}
+              />
               <AnalysisResultIdentity
                 inputs={resultInputs}
                 identity={resultIdentity}

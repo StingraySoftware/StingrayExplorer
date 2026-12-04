@@ -113,6 +113,9 @@ export type UtilityExportFormat = 'fits' | 'csv' | 'ecsv' | 'json' | 'hdf5';
 
 export interface ExportableObject {
   object_type: ExportableObjectType;
+  /** Registered result kind and default plot (services/result_registry.py). */
+  kind?: string;
+  default_plot?: string;
   name: string;
   row_count: number | null;
   exportable: boolean;

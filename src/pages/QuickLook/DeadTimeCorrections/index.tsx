@@ -33,6 +33,7 @@ import EventSelectionField from '@/components/analysis/EventSelectionField';
 import { useEventSelection } from '@/hooks/useEventSelection';
 import AnalysisResultIdentity from '@/components/analysis/AnalysisResultIdentity';
 import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
+import { StoreAsField, StoredResultNotice, storeAsError, storeAsParam } from '@/components/analysis/StoredResult';
 import { deadtimeApi, PdsCorrectionData, FadCorrectionData } from '@/api/deadtimeApi';
 import { parsePositiveNumber } from '@/utils/numbers';
 import {
@@ -91,6 +92,8 @@ const DeadTimeCorrectionsPage: React.FC = () => {
   const [fadNorm, setFadNorm] = useWorkspaceState('QuickLook/DeadTimeCorrections/index.tsx:fadNorm:15', 'frac');
   const [fadSmoothingLength, setFadSmoothingLength] = useWorkspaceState('QuickLook/DeadTimeCorrections/index.tsx:fadSmoothingLength:16', '');
   const [showCospectrum, setShowCospectrum] = useWorkspaceState('QuickLook/DeadTimeCorrections/index.tsx:showCospectrum:17', false);
+  const [pdsOutputName, setPdsOutputName] = useWorkspaceState('QuickLook/DeadTimeCorrections/index.tsx:pdsOutputName:18', '');
+  const [fadOutputName, setFadOutputName] = useWorkspaceState('QuickLook/DeadTimeCorrections/index.tsx:fadOutputName:19', '');
   const fadNormLabelId = React.useId();
 
   const {
@@ -101,6 +104,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
     resultIdentity: pdsResultIdentity,
     resultStatus: pdsResultStatus,
     backendAvailable: pdsBackendAvailable,
+    resultStale: pdsResultStale,
     run: runPds,
   } = useAnalysisRunner<PdsCorrectionData>('Dead-time PDS Correction');
   const {
@@ -111,6 +115,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
     resultIdentity: fadResultIdentity,
     resultStatus: fadResultStatus,
     backendAvailable: fadBackendAvailable,
+    resultStale: fadResultStale,
     run: runFad,
   } = useAnalysisRunner<FadCorrectionData>('FAD Correction');
 
@@ -145,6 +150,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
   const pdsLimitKNum = parsePositiveNumber(pdsLimitK);
   const pdsLimitKValid = pdsLimitKNum !== null && Number.isInteger(pdsLimitKNum);
   const canRunPds =
+    storeAsError(pdsOutputName) === null &&
     pdsSelection.error === null &&
     pdsEventList !== '' &&
     pdsDtNum !== null &&
@@ -156,6 +162,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
     !pdsRunning;
 
   const pdsCurrentInputs = {
+    ...storeAsParam(pdsOutputName),
     operation: 'pds_correction',
     event_list_name: pdsEventList,
     ...(pdsSelection.selection ? { selection: pdsSelection.selection } : {}),
@@ -178,6 +185,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
       return;
     }
     const params = {
+      ...storeAsParam(pdsOutputName),
       event_list_name: pdsEventList,
       ...(pdsSelection.selection ? { selection: pdsSelection.selection } : {}),
       dt: pdsDtNum,
@@ -224,6 +232,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
   const fadSmoothingInvalid = fadSmoothingLength !== '' && fadSmoothingNum === null;
   const fadListsIdentical = fadEventList1 !== '' && fadEventList1 === fadEventList2;
   const canRunFad =
+    storeAsError(fadOutputName) === null &&
     fadSelection1.error === null &&
     fadSelection2.error === null &&
     fadEventList1 !== '' &&
@@ -236,6 +245,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
     !fadRunning;
 
   const fadCurrentInputs = {
+    ...storeAsParam(fadOutputName),
     operation: 'fad_correction',
     event_list_1_name: fadEventList1,
     event_list_2_name: fadEventList2,
@@ -251,6 +261,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
     if (fadDtNum === null || fadSegmentNum === null || !canRunFad)
       return;
     const params = {
+      ...storeAsParam(fadOutputName),
       event_list_1_name: fadEventList1,
       event_list_2_name: fadEventList2,
       ...(fadSelection1.selection ? { selection_1: fadSelection1.selection } : {}),
@@ -393,6 +404,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
                       pdsLimitK !== '' && !pdsLimitKValid ? 'Must be a positive integer' : ' '
                     }
                   />
+                  <StoreAsField value={pdsOutputName} onChange={setPdsOutputName} />
                   <Button
                     variant="contained"
                     startIcon={
@@ -488,6 +500,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
                         : 'Gaussian sigma in frequency bins; blank uses 3 × segment size'
                     }
                   />
+                  <StoreAsField value={fadOutputName} onChange={setFadOutputName} />
                   <Button
                     variant="contained"
                     startIcon={
@@ -639,6 +652,12 @@ const DeadTimeCorrectionsPage: React.FC = () => {
                     {pdsError}
                   </Alert>
                 )}
+                <StoredResultNotice
+                  name={pdsResultInputs?.output_name}
+                  kind="deadtime_pds_correction"
+                  stale={pdsResultStale}
+                  backendAvailable={pdsBackendAvailable}
+                />
                 <AnalysisResultIdentity
                   inputs={pdsResultInputs}
                   identity={pdsResultIdentity}
@@ -739,6 +758,12 @@ const DeadTimeCorrectionsPage: React.FC = () => {
                     {fadError}
                   </Alert>
                 )}
+                <StoredResultNotice
+                  name={fadResultInputs?.output_name}
+                  kind="fad_correction"
+                  stale={fadResultStale}
+                  backendAvailable={fadBackendAvailable}
+                />
                 <AnalysisResultIdentity
                   inputs={fadResultInputs}
                   identity={fadResultIdentity}

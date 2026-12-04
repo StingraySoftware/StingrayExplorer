@@ -29,6 +29,8 @@ class RmsSpectrumRequest(BaseModel):
     # event list, so exposing one would be a control that does nothing.
     event_list_name: str
     selection: Optional[NonSpectralEventSelection] = None
+    # Optional: also store the result under this name (General I/O, projects).
+    output_name: Optional[str] = None
     bin_time: float
     segment_size: float
     freq_min: float
@@ -43,6 +45,8 @@ class RmsSpectrumRequest(BaseModel):
 class LagSpectrumRequest(BaseModel):
     event_list_name: str
     selection: Optional[NonSpectralEventSelection] = None
+    # Optional: also store the result under this name (General I/O, projects).
+    output_name: Optional[str] = None
     bin_time: float
     segment_size: float
     freq_min: float
@@ -61,6 +65,8 @@ class ExcessVarianceRequest(BaseModel):
     # segment_size entirely.
     event_list_name: str
     selection: Optional[NonSpectralEventSelection] = None
+    # Optional: also store the result under this name (General I/O, projects).
+    output_name: Optional[str] = None
     bin_time: float
     energy_min: float
     energy_max: float
@@ -72,6 +78,8 @@ class ExcessVarianceRequest(BaseModel):
 class VariableEnergySpectrumRequest(BaseModel):
     event_list_name: str
     selection: Optional[NonSpectralEventSelection] = None
+    # Optional: also store the result under this name (General I/O, projects).
+    output_name: Optional[str] = None
     bin_time: float
     segment_size: float
     freq_min: float
@@ -89,6 +97,8 @@ class CovarianceSpectrumRequest(BaseModel):
     # interval, so there is no segment_size field here.
     event_list_name: str
     selection: Optional[NonSpectralEventSelection] = None
+    # Optional: also store the result under this name (General I/O, projects).
+    output_name: Optional[str] = None
     bin_time: float
     freq_min: float
     freq_max: float
@@ -104,6 +114,8 @@ class CovarianceSpectrumRequest(BaseModel):
 class AvgCovarianceSpectrumRequest(BaseModel):
     event_list_name: str
     selection: Optional[NonSpectralEventSelection] = None
+    # Optional: also store the result under this name (General I/O, projects).
+    output_name: Optional[str] = None
     bin_time: float
     segment_size: float
     freq_min: float
@@ -127,6 +139,7 @@ async def rms_spectrum(
         service.rms_spectrum,
         event_list_name=request.event_list_name,
         selection=request.selection,
+        output_name=request.output_name,
         bin_time=request.bin_time,
         segment_size=request.segment_size,
         freq_min=request.freq_min,
@@ -149,6 +162,7 @@ async def lag_spectrum(
         service.lag_spectrum,
         event_list_name=request.event_list_name,
         selection=request.selection,
+        output_name=request.output_name,
         bin_time=request.bin_time,
         segment_size=request.segment_size,
         freq_min=request.freq_min,
@@ -172,6 +186,7 @@ async def excess_variance(
         service.excess_variance_spectrum,
         event_list_name=request.event_list_name,
         selection=request.selection,
+        output_name=request.output_name,
         bin_time=request.bin_time,
         energy_min=request.energy_min,
         energy_max=request.energy_max,
@@ -191,6 +206,7 @@ async def variable_energy_spectrum(
         service.variable_energy_spectrum,
         event_list_name=request.event_list_name,
         selection=request.selection,
+        output_name=request.output_name,
         bin_time=request.bin_time,
         segment_size=request.segment_size,
         freq_min=request.freq_min,
@@ -214,6 +230,7 @@ async def covariance_spectrum(
         service.covariance_spectrum,
         event_list_name=request.event_list_name,
         selection=request.selection,
+        output_name=request.output_name,
         bin_time=request.bin_time,
         freq_min=request.freq_min,
         freq_max=request.freq_max,
@@ -237,6 +254,7 @@ async def avg_covariance_spectrum(
         service.avg_covariance_spectrum,
         event_list_name=request.event_list_name,
         selection=request.selection,
+        output_name=request.output_name,
         bin_time=request.bin_time,
         segment_size=request.segment_size,
         freq_min=request.freq_min,

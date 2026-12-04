@@ -14,6 +14,11 @@ vi.mock('@/api/varenergyApi', () => ({
   varenergyApi: { rmsSpectrum: (...a: unknown[]) => rmsSpectrum(...a) },
 }));
 
+const listExportableObjects = vi.fn();
+vi.mock('@/api/ioApi', () => ({
+  ioApi: { listExportableObjects: (...a: unknown[]) => listExportableObjects(...a) },
+}));
+
 vi.mock('@/components/plots/PlotlyChart', () => ({
   default: () => <div data-testid="chart" />,
 }));
@@ -74,5 +79,41 @@ describe('RmsEnergySpectrumPage', () => {
     renderWithProviders(<RmsEnergySpectrumPage />);
     const button = await screen.findByRole('button', { name: /Compute/ });
     expect(button).toBeDisabled();
+  });
+
+  it('stores the result under a valid output name and confirms it is stored', async () => {
+    listExportableObjects.mockResolvedValue({
+      success: true,
+      data: {
+        objects: [{
+          object_type: 'analysis_result', kind: 'rms_energy_spectrum', name: 'rms run',
+          row_count: 5, exportable: true, formats: ['json'], reason: null,
+        }],
+      },
+      message: '',
+      error: null,
+    });
+    renderWithProviders(<RmsEnergySpectrumPage />);
+    await userEvent.click(await screen.findByLabelText('Event list'));
+    await userEvent.click(await screen.findByText(/obs1/));
+    const storeAs = screen.getByLabelText('Store as (optional)');
+    const button = screen.getByRole('button', { name: /Compute/ });
+
+    await userEvent.type(storeAs, ' bad');
+    expect(button).toBeDisabled();
+    expect(rmsSpectrum).not.toHaveBeenCalledWith(expect.objectContaining({ output_name: ' bad' }));
+
+    await userEvent.clear(storeAs);
+    await userEvent.type(storeAs, 'rms run');
+    expect(button).toBeEnabled();
+    await userEvent.click(button);
+
+    await waitFor(() =>
+      expect(rmsSpectrum).toHaveBeenLastCalledWith(
+        expect.objectContaining({ event_list_name: 'obs1', output_name: 'rms run' })
+      )
+    );
+    expect(await screen.findByText(/Stored as 'rms run'/)).toBeInTheDocument();
+    await userEvent.clear(storeAs);
   });
 });

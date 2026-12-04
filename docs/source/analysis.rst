@@ -77,6 +77,19 @@ form, or a later failed run, never relabels a plot already on screen.
 Rebinning or deriving a product makes a new result that names its parent; it
 never overwrites the original, and a stored name cannot silently be reused.
 
+The covariance, rms, lag, excess-variance and variable-energy spectra, the
+auto- and cross-correlations, and both dead-time corrections are kept only on
+their page unless you fill in **Store as (optional)**. With a name, the result
+is also stored, with its inputs, selections, requested and effective settings
+and the Stingray version, so it appears in **Utilities → I/O Functionality**
+for export and is saved with the project. The values shown on the page are the
+same either way. The name follows the derived-name rules, and an existing name
+is refused before anything is calculated. The variable-energy result stores
+its counts, rms and lag spectra and their errors as separate columns, and the
+FAD result stores ``cs`` (the magnitude of the corrected cross spectrum) and
+``cs_real`` (its real part). The page says when the stored copy has been
+removed and the plot is only a snapshot.
+
 Dynamical spectrum display
 --------------------------
 

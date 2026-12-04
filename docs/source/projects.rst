@@ -16,7 +16,9 @@ new filename and refuse to overwrite an existing file.
 A project contains:
 
 * the loaded event lists and light curves, the spectra, and other stored
-  analysis objects;
+  analysis objects, including var-energy spectra, correlations and dead-time
+  corrections stored under an output name (saved as plain values, so they
+  reopen unchanged with their provenance);
 * the latest successful QuickLook result of each analysis, with the settings it
   was run with and its original record;
 * successful white-noise, band-rms, significance and upper-limit diagnostics,

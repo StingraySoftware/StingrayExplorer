@@ -24,6 +24,7 @@ from .analysis_helpers import (
 )
 from .base_service import BaseService
 from .scientific_compatibility import compatible_event_dt, correct_pds_deadtime
+from .stored_results import output_name_error, publish_record
 
 # Below this many averaged segments the FAD correction is unreliable
 # (Bachetti & Huppenkothen 2018 / stingray docstring recommendation).
@@ -83,6 +84,7 @@ class DeadtimeService(BaseService):
         background_rate: float = 0.0,
         limit_k: int = 200,
         selection: Optional[EventSelection] = None,
+        output_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Model-based (Zhang+95, non-paralyzable) dead-time correction of a PDS.
@@ -108,6 +110,11 @@ class DeadtimeService(BaseService):
                     error=None,
                 )
 
+            name_error = output_name_error(self.state, output_name)
+            if name_error:
+                return self.create_result(
+                    success=False, data=None, message=name_error, error=None
+                )
             if dead_time <= 0:
                 return self.create_result(
                     success=False,
@@ -288,6 +295,37 @@ class DeadtimeService(BaseService):
                 "warnings": warning_messages,
                 "selection": selection_record(event_list),
             }
+            stored_error = publish_record(
+                self.state,
+                output_name,
+                result_data,
+                operation="deadtime_pds_correction",
+                input_source={
+                    "kind": "event_list",
+                    "name": event_list_name,
+                    "selection": selection_record(event_list),
+                },
+                parameters={
+                    "dt": actual_dt,
+                    "segment_size": actual_segment_size,
+                    "requested_dt": float(dt),
+                    "requested_segment_size": float(segment_size),
+                    "dead_time": float(dead_time),
+                    "background_rate": float(background_rate),
+                    "limit_k": int(limit_k),
+                    "norm": "leahy",
+                    "model": "Zhang et al. (1995) non-paralyzable",
+                },
+                units={"freq": "Hz"},
+            )
+            if stored_error:
+                return self.create_result(
+                    success=False,
+                    data=None,
+                    message=stored_error,
+                    error=None,
+                    warnings=warning_messages,
+                )
 
             return self.create_result(
                 success=True,
@@ -321,6 +359,7 @@ class DeadtimeService(BaseService):
         smoothing_length: Optional[float] = None,
         selection_1: Optional[EventSelection] = None,
         selection_2: Optional[EventSelection] = None,
+        output_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Frequency Amplitude Difference correction from two independent detectors.
@@ -359,7 +398,9 @@ class DeadtimeService(BaseService):
                         error=None,
                     )
 
-            seg_error = segment_size_error(segment_size, dt)
+            seg_error = segment_size_error(segment_size, dt) or output_name_error(
+                self.state, output_name
+            )
             if seg_error:
                 return self.create_result(
                     success=False, data=None, message=seg_error, error=None
@@ -498,6 +539,38 @@ class DeadtimeService(BaseService):
                     selection_record(events2),
                 ],
             }
+            stored_error = publish_record(
+                self.state,
+                output_name,
+                result_data,
+                operation="deadtime_fad_correction",
+                input_source={
+                    "kind": "event_list_pair",
+                    "names": [event_list_1_name, event_list_2_name],
+                    "selections": [
+                        selection_record(events1),
+                        selection_record(events2),
+                    ],
+                },
+                parameters={
+                    "dt": result_data["dt"],
+                    "requested_dt": float(dt),
+                    "segment_size": float(segment_size),
+                    "norm": norm,
+                    "requested_smoothing_length": (
+                        None if smoothing_length is None else float(smoothing_length)
+                    ),
+                    "smoothing_length": result_data["smoothing_length"],
+                    # cs holds |cs| of the corrected cross spectrum; cs_real
+                    # its real part (the signed cospectrum).
+                    "cs_columns": {"cs": "magnitude", "cs_real": "real part"},
+                },
+                units={"freq": "Hz"},
+            )
+            if stored_error:
+                return self.create_result(
+                    success=False, data=None, message=stored_error, error=None
+                )
 
             return self.create_result(
                 success=True,

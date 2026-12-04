@@ -17,6 +17,11 @@ vi.mock('@/api/correlationApi', () => ({
   },
 }));
 
+const listExportableObjects = vi.fn();
+vi.mock('@/api/ioApi', () => ({
+  ioApi: { listExportableObjects: (...a: unknown[]) => listExportableObjects(...a) },
+}));
+
 vi.mock('@/api/schemaApi', async () => {
   const schemas = (await import('@/test/fixtures/form-schemas.json')).default;
   return {
@@ -126,5 +131,32 @@ describe('AutoCorrelationPage', () => {
     await userEvent.type(dtField, '0.05');
     await userEvent.click(screen.getByRole('button', { name: /Compute/ }));
     expect(await screen.findByText(/The correlation contains NaN values\./)).toBeInTheDocument();
+  });
+
+  it('stores the auto-correlation under an output name', async () => {
+    listExportableObjects.mockResolvedValue({
+      success: true,
+      data: {
+        objects: [{
+          object_type: 'analysis_result', kind: 'auto_correlation', name: 'acf kept',
+          row_count: 3, exportable: true, formats: ['json'], reason: null,
+        }],
+      },
+      message: '',
+      error: null,
+    });
+    renderWithProviders(<AutoCorrelationPage />);
+    await userEvent.click(await screen.findByLabelText('Event list'));
+    await userEvent.click(await screen.findByText(/obs1/));
+    const storeAs = screen.getByLabelText('Store as (optional)');
+    await userEvent.type(storeAs, 'acf kept');
+    await userEvent.click(screen.getByRole('button', { name: /Compute/ }));
+    await waitFor(() =>
+      expect(autoCorrelation).toHaveBeenLastCalledWith({
+        output_name: 'acf kept', event_list_name: 'obs1', dt: 0.1, mode: 'same', norm: 'none',
+      })
+    );
+    expect(await screen.findByText(/Stored as 'acf kept'/)).toBeInTheDocument();
+    await userEvent.clear(storeAs);
   });
 });

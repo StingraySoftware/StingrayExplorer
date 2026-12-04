@@ -39,6 +39,7 @@ Three properties of that binning are load-bearing and easy to break:
   instead of silently changing the user's ``dt``.
 """
 
+from copy import deepcopy
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -56,6 +57,7 @@ from .analysis_helpers import (
     overlap_error,
 )
 from .base_service import BaseService
+from .stored_results import output_name_error, publish_record
 
 # 'valid' is deliberately excluded: with equal-length inputs (which the shared
 # grid always produces) it degenerates to a single point.
@@ -306,6 +308,7 @@ class CorrelationService(BaseService):
         mode: str = "same",
         norm: str = "none",
         selection: Optional[EventSelection] = None,
+        output_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Auto-correlate one event list's light curve with itself.
 
@@ -322,7 +325,12 @@ class CorrelationService(BaseService):
         for identical input.
         """
         try:
-            for message in (_mode_error(mode), _norm_error(norm), _dt_error(dt)):
+            for message in (
+                _mode_error(mode),
+                _norm_error(norm),
+                _dt_error(dt),
+                output_name_error(self.state, output_name),
+            ):
                 if message:
                     return self.create_result(
                         success=False, data=None, message=message, error=None
@@ -379,6 +387,29 @@ class CorrelationService(BaseService):
 
             data = self._build_payload(correlation, mode, norm, warnings_out)
             data["selection"] = selection_record(event_list)
+            stored_error = publish_record(
+                self.state,
+                output_name,
+                data,
+                operation="correlation_auto",
+                input_source={
+                    "kind": "event_list",
+                    "name": event_list_name,
+                    "selection": selection_record(event_list),
+                },
+                parameters={
+                    "requested_dt": float(dt),
+                    "dt": data["dt"],
+                    "mode": mode,
+                    "norm": norm,
+                    "interval": [float(start), float(stop)],
+                },
+                units={"time_lags": "s"},
+            )
+            if stored_error:
+                return self.create_result(
+                    success=False, data=None, message=stored_error, error=None
+                )
             return self.create_result(
                 success=True,
                 data=data,
@@ -409,13 +440,19 @@ class CorrelationService(BaseService):
         norm: str = "none",
         selection_1: Optional[EventSelection] = None,
         selection_2: Optional[EventSelection] = None,
+        output_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Cross-correlate two event lists binned onto one shared grid.
 
         A positive ``time_shift`` means the FIRST list lags behind the second.
         """
         try:
-            for message in (_mode_error(mode), _norm_error(norm), _dt_error(dt)):
+            for message in (
+                _mode_error(mode),
+                _norm_error(norm),
+                _dt_error(dt),
+                output_name_error(self.state, output_name),
+            ):
                 if message:
                     return self.create_result(
                         success=False, data=None, message=message, error=None
@@ -519,6 +556,31 @@ class CorrelationService(BaseService):
                 selection_record(events1),
                 selection_record(events2),
             ]
+            stored_error = publish_record(
+                self.state,
+                output_name,
+                data,
+                operation="correlation_cross",
+                input_source={
+                    "kind": "event_list_pair",
+                    "names": [event_list_1_name, event_list_2_name],
+                    "selections": deepcopy(data["selections"]),
+                },
+                parameters={
+                    "requested_dt": float(dt),
+                    "dt": data["dt"],
+                    "mode": mode,
+                    "norm": norm,
+                    "interval": [float(grid_start), float(grid_stop)],
+                    # Positive time_shift: the first event list lags the second.
+                    "time_shift_convention": "positive: first list lags second",
+                },
+                units={"time_lags": "s"},
+            )
+            if stored_error:
+                return self.create_result(
+                    success=False, data=None, message=stored_error, error=None
+                )
             return self.create_result(
                 success=True,
                 data=data,

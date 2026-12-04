@@ -21,6 +21,7 @@ import EventSelectionField from '@/components/analysis/EventSelectionField';
 import { useEventSelection } from '@/hooks/useEventSelection';
 import AnalysisResultIdentity from '@/components/analysis/AnalysisResultIdentity';
 import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
+import { StoreAsField, StoredResultNotice, storeAsError, storeAsParam } from '@/components/analysis/StoredResult';
 import { correlationApi, CorrelationData } from '@/api/correlationApi';
 import SchemaForm from '@/components/forms/SchemaForm';
 import { parseSchemaValue, useFormSchema } from '@/components/forms/schemaValues';
@@ -32,9 +33,10 @@ const AutoCorrelationPage: React.FC = () => {
   const [dt, setDt] = useWorkspaceState('QuickLook/AutoCorrelation/index.tsx:dt:2', '0.1');
   const [mode, setMode] = useWorkspaceState<'same' | 'full'>('QuickLook/AutoCorrelation/index.tsx:mode:3', 'same');
   const [norm, setNorm] = useWorkspaceState<'none' | 'variance'>('QuickLook/AutoCorrelation/index.tsx:norm:4', 'none');
+  const [outputName, setOutputName] = useWorkspaceState('QuickLook/AutoCorrelation/index.tsx:outputName:5', '');
 
   const {
-    result, running, error, run, resultInputs, resultIdentity, resultStatus, backendAvailable,
+    result, running, error, run, resultInputs, resultIdentity, resultStatus, backendAvailable, resultStale,
   } = useAnalysisRunner<CorrelationData>('Auto Correlation');
 
   const formSchema = useFormSchema('auto_correlation');
@@ -42,8 +44,9 @@ const AutoCorrelationPage: React.FC = () => {
   const dtNum = formSchema.data
     ? (parseSchemaValue(formSchema.data.properties.dt, dt).value as number | null)
     : null;
-  const canRun = selectionError === null && eventList !== '' && dtNum !== null && !running && backendAvailable;
+  const canRun = selectionError === null && storeAsError(outputName) === null && eventList !== '' && dtNum !== null && !running && backendAvailable;
   const requestParams = {
+    ...storeAsParam(outputName),
     event_list_name: eventList,
     ...(selection ? { selection } : {}),
     dt: dtNum,
@@ -123,6 +126,7 @@ const AutoCorrelationPage: React.FC = () => {
                   {' '}The time shift is always 0 for an auto-correlation by construction &mdash; it
                   is not shown as a measurement here.
                 </Typography>
+                <StoreAsField value={outputName} onChange={setOutputName} />
                 <Button
                   variant="contained"
                   startIcon={running ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
@@ -161,6 +165,12 @@ const AutoCorrelationPage: React.FC = () => {
                   {error}
                 </Alert>
               )}
+              <StoredResultNotice
+                name={resultInputs?.output_name}
+                kind="auto_correlation"
+                stale={resultStale}
+                backendAvailable={backendAvailable}
+              />
               <AnalysisResultIdentity
                 inputs={resultInputs}
                 identity={resultIdentity}

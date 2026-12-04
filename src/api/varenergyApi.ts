@@ -88,6 +88,8 @@ export const varenergyApi = {
   async rmsSpectrum(params: {
     event_list_name: string;
     selection?: EventSelection | null;
+    /** Also store the result under this name (General I/O, projects). */
+    output_name?: string | null;
     bin_time: number;
     segment_size: number;
     freq_min: number;
@@ -101,6 +103,7 @@ export const varenergyApi = {
     return apiClient.post('/api/varenergy/rms-spectrum', {
       event_list_name: params.event_list_name,
       selection: params.selection ?? undefined,
+      ...(params.output_name ? { output_name: params.output_name } : {}),
       bin_time: params.bin_time,
       segment_size: params.segment_size,
       freq_min: params.freq_min,
@@ -120,6 +123,8 @@ export const varenergyApi = {
   async lagSpectrum(params: {
     event_list_name: string;
     selection?: EventSelection | null;
+    /** Also store the result under this name (General I/O, projects). */
+    output_name?: string | null;
     bin_time: number;
     segment_size: number;
     freq_min: number;
@@ -134,6 +139,7 @@ export const varenergyApi = {
     return apiClient.post('/api/varenergy/lag-spectrum', {
       event_list_name: params.event_list_name,
       selection: params.selection ?? undefined,
+      ...(params.output_name ? { output_name: params.output_name } : {}),
       bin_time: params.bin_time,
       segment_size: params.segment_size,
       freq_min: params.freq_min,
@@ -154,6 +160,8 @@ export const varenergyApi = {
   async excessVariance(params: {
     event_list_name: string;
     selection?: EventSelection | null;
+    /** Also store the result under this name (General I/O, projects). */
+    output_name?: string | null;
     bin_time: number;
     energy_min: number;
     energy_max: number;
@@ -164,6 +172,7 @@ export const varenergyApi = {
     return apiClient.post('/api/varenergy/excess-variance', {
       event_list_name: params.event_list_name,
       selection: params.selection ?? undefined,
+      ...(params.output_name ? { output_name: params.output_name } : {}),
       bin_time: params.bin_time,
       energy_min: params.energy_min,
       energy_max: params.energy_max,
@@ -181,6 +190,8 @@ export const varenergyApi = {
   async variableEnergySpectrum(params: {
     event_list_name: string;
     selection?: EventSelection | null;
+    /** Also store the result under this name (General I/O, projects). */
+    output_name?: string | null;
     bin_time: number;
     segment_size: number;
     freq_min: number;
@@ -195,6 +206,7 @@ export const varenergyApi = {
     return apiClient.post('/api/varenergy/variable-energy-spectrum', {
       event_list_name: params.event_list_name,
       selection: params.selection ?? undefined,
+      ...(params.output_name ? { output_name: params.output_name } : {}),
       bin_time: params.bin_time,
       segment_size: params.segment_size,
       freq_min: params.freq_min,
@@ -216,6 +228,8 @@ export const varenergyApi = {
   async covarianceSpectrum(params: {
     event_list_name: string;
     selection?: EventSelection | null;
+    /** Also store the result under this name (General I/O, projects). */
+    output_name?: string | null;
     bin_time: number;
     freq_min: number;
     freq_max: number;
@@ -230,6 +244,7 @@ export const varenergyApi = {
     return apiClient.post('/api/varenergy/covariance-spectrum', {
       event_list_name: params.event_list_name,
       selection: params.selection ?? undefined,
+      ...(params.output_name ? { output_name: params.output_name } : {}),
       bin_time: params.bin_time,
       freq_min: params.freq_min,
       freq_max: params.freq_max,
@@ -250,6 +265,8 @@ export const varenergyApi = {
   async avgCovarianceSpectrum(params: {
     event_list_name: string;
     selection?: EventSelection | null;
+    /** Also store the result under this name (General I/O, projects). */
+    output_name?: string | null;
     bin_time: number;
     segment_size: number;
     freq_min: number;
@@ -265,6 +282,7 @@ export const varenergyApi = {
     return apiClient.post('/api/varenergy/avg-covariance-spectrum', {
       event_list_name: params.event_list_name,
       selection: params.selection ?? undefined,
+      ...(params.output_name ? { output_name: params.output_name } : {}),
       bin_time: params.bin_time,
       segment_size: params.segment_size,
       freq_min: params.freq_min,

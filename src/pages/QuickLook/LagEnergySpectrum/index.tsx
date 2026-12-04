@@ -24,6 +24,7 @@ import EventSelectionField from '@/components/analysis/EventSelectionField';
 import { useEventSelection } from '@/hooks/useEventSelection';
 import AnalysisResultIdentity from '@/components/analysis/AnalysisResultIdentity';
 import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
+import { StoreAsField, StoredResultNotice, storeAsError, storeAsParam } from '@/components/analysis/StoredResult';
 import { varenergyApi, LagSpectrumData } from '@/api/varenergyApi';
 import { parsePositiveNumber } from '@/utils/numbers';
 
@@ -41,6 +42,7 @@ const LagEnergySpectrumPage: React.FC = () => {
   const [logBands, setLogBands] = useWorkspaceState('QuickLook/LagEnergySpectrum/index.tsx:logBands:9', false);
   const [refMin, setRefMin] = useWorkspaceState('QuickLook/LagEnergySpectrum/index.tsx:refMin:10', '');
   const [refMax, setRefMax] = useWorkspaceState('QuickLook/LagEnergySpectrum/index.tsx:refMax:11', '');
+  const [outputName, setOutputName] = useWorkspaceState('QuickLook/LagEnergySpectrum/index.tsx:outputName:12', '');
 
   const {
     result,
@@ -51,6 +53,7 @@ const LagEnergySpectrumPage: React.FC = () => {
     resultIdentity,
     resultStatus,
     backendAvailable,
+    resultStale,
   } = useAnalysisRunner<LagSpectrumData>('Lag-Energy Spectrum');
 
   const binTimeNum = parsePositiveNumber(binTime);
@@ -86,6 +89,7 @@ const LagEnergySpectrumPage: React.FC = () => {
     refMinFilled && refMaxFilled && refMinNum !== null && refMaxNum !== null;
 
   const currentInputs = {
+    ...storeAsParam(outputName),
     operation: 'lag_energy_spectrum',
     event_list_name: eventList,
     ...(selection ? { selection } : {}),
@@ -102,6 +106,7 @@ const LagEnergySpectrumPage: React.FC = () => {
   };
 
   const canRun = selectionError === null &&
+    storeAsError(outputName) === null &&
     backendAvailable &&
     eventList !== '' &&
     binTimeNum !== null &&
@@ -130,6 +135,7 @@ const LagEnergySpectrumPage: React.FC = () => {
       return;
     }
     const parameters = {
+      ...storeAsParam(outputName),
       event_list_name: eventList,
       ...(selection ? { selection } : {}),
       bin_time: binTimeNum,
@@ -330,6 +336,7 @@ const LagEnergySpectrumPage: React.FC = () => {
                   Leave both blank to use the full band as the reference; fill both to compare against a
                   specific band. stingray requires both edges or neither.
                 </Typography>
+                <StoreAsField value={outputName} onChange={setOutputName} />
                 <Button
                   variant="contained"
                   startIcon={running ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
@@ -377,6 +384,12 @@ const LagEnergySpectrumPage: React.FC = () => {
                   </>
                 )}
               </Box>
+              <StoredResultNotice
+                name={resultInputs?.output_name}
+                kind="lag_energy_spectrum"
+                stale={resultStale}
+                backendAvailable={backendAvailable}
+              />
               <AnalysisResultIdentity
                 inputs={resultInputs}
                 identity={resultIdentity}

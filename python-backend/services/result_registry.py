@@ -31,6 +31,7 @@ from .simulator_products import (
     claims_simulator_product,
     validate_simulator_product,
 )
+from .stored_results import STORED_OPERATIONS
 from .pulsar_products import (
     KINDS as PULSAR_KINDS,
     claims_pulsar_kind,
@@ -183,6 +184,20 @@ REGISTRY: Tuple[ResultKind, ...] = (
         "analysis_result",
         "coherence",
         _operation("timing_coherence"),
+    ),
+    # Var-energy spectra, correlations and dead-time corrections, stored as
+    # JSON-like records identified by their operation (services/stored_results).
+    *(
+        ResultKind(
+            key,
+            label,
+            "analysis_results",
+            "provenance",
+            "analysis_result",
+            plot,
+            _operation(operation),
+        )
+        for operation, (key, label, plot) in STORED_OPERATIONS.items()
     ),
     # Generic tables last: any other JSON-like or astropy table result.
     ResultKind(

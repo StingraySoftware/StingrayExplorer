@@ -18,6 +18,10 @@ vi.mock('@/api/deadtimeApi', () => ({
     fadCorrection: (...a: unknown[]) => fadCorrection(...a),
   },
 }));
+const listExportableObjects = vi.fn();
+vi.mock('@/api/ioApi', () => ({
+  ioApi: { listExportableObjects: (...a: unknown[]) => listExportableObjects(...a) },
+}));
 vi.mock('@/components/plots/PlotlyChart', () => ({
   default: () => <div data-testid="chart" />,
 }));
@@ -281,5 +285,43 @@ describe('DeadTimeCorrectionsPage', () => {
 
     await userEvent.click(fadButton);
     await waitFor(() => expect(fadCorrection).toHaveBeenCalled());
+  });
+
+  it('stores the model and FAD corrections under their own output names', async () => {
+    listExportableObjects.mockResolvedValue({
+      success: true,
+      data: { objects: [] },
+      message: '',
+      error: null,
+    });
+    renderWithProviders(<DeadTimeCorrectionsPage />);
+    const [pdsStoreAs, fadStoreAs] = screen.getAllByLabelText('Store as (optional)');
+
+    await selectEventList('Event list', /obs1/);
+    await userEvent.type(pdsStoreAs, 'pds kept');
+    await userEvent.click(screen.getByRole('button', { name: /Compute correction/ }));
+    await waitFor(() =>
+      expect(pdsCorrection).toHaveBeenLastCalledWith(
+        expect.objectContaining({ event_list_name: 'obs1', output_name: 'pds kept' })
+      )
+    );
+    // The listing no longer holds it: the plot is flagged as a snapshot.
+    expect(await screen.findByText(/'pds kept' was deleted or replaced/)).toBeInTheDocument();
+
+    await selectEventList('Detector 1 event list', /obs1/);
+    await selectEventList('Detector 2 event list', /obs2/);
+    await userEvent.click(screen.getByRole('button', { name: /Compute FAD/ }));
+    await waitFor(() => expect(fadCorrection).toHaveBeenCalled());
+    expect(fadCorrection.mock.lastCall?.[0]).not.toHaveProperty('output_name');
+
+    await userEvent.type(fadStoreAs, 'fad kept');
+    await userEvent.click(screen.getByRole('button', { name: /Compute FAD/ }));
+    await waitFor(() =>
+      expect(fadCorrection).toHaveBeenLastCalledWith(
+        expect.objectContaining({ output_name: 'fad kept' })
+      )
+    );
+    await userEvent.clear(pdsStoreAs);
+    await userEvent.clear(fadStoreAs);
   });
 });

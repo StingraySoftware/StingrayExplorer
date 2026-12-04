@@ -159,6 +159,19 @@
         "title": "Normalization",
         "type": "string"
       },
+      "output_name": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Also store the result under this name for General I/O and projects",
+        "title": "Store as (optional)"
+      },
       "selection": {
         "anyOf": [
           {
@@ -341,6 +354,19 @@
         ],
         "title": "Normalization",
         "type": "string"
+      },
+      "output_name": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Also store the result under this name for General I/O and projects",
+        "title": "Store as (optional)"
       },
       "selection_1": {
         "anyOf": [

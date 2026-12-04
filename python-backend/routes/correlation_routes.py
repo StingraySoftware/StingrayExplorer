@@ -44,11 +44,18 @@ NORM_FIELD = Field(
     json_schema_extra={"enum": ["none", "variance"]},
 )
 
+OUTPUT_NAME_FIELD = Field(
+    None,
+    title="Store as (optional)",
+    description="Also store the result under this name for General I/O and projects",
+)
+
 
 # Request Models
 class AutoCorrelationRequest(BaseModel):
     event_list_name: str
     selection: Optional[EventSelection] = None
+    output_name: Optional[str] = OUTPUT_NAME_FIELD
     dt: float = DT_FIELD
     mode: str = MODE_FIELD
     norm: str = NORM_FIELD
@@ -59,6 +66,7 @@ class CrossCorrelationRequest(BaseModel):
     event_list_2_name: str
     selection_1: Optional[EventSelection] = None
     selection_2: Optional[EventSelection] = None
+    output_name: Optional[str] = OUTPUT_NAME_FIELD
     dt: float = DT_FIELD
     mode: str = MODE_FIELD
     norm: str = NORM_FIELD
@@ -75,6 +83,7 @@ async def auto_correlation(
         service.auto_correlation,
         event_list_name=request.event_list_name,
         selection=request.selection,
+        output_name=request.output_name,
         dt=request.dt,
         mode=request.mode,
         norm=request.norm,
@@ -93,6 +102,7 @@ async def cross_correlation(
         event_list_2_name=request.event_list_2_name,
         selection_1=request.selection_1,
         selection_2=request.selection_2,
+        output_name=request.output_name,
         dt=request.dt,
         mode=request.mode,
         norm=request.norm,

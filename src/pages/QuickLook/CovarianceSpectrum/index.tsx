@@ -28,6 +28,7 @@ import EventSelectionField from '@/components/analysis/EventSelectionField';
 import { useEventSelection } from '@/hooks/useEventSelection';
 import AnalysisResultIdentity from '@/components/analysis/AnalysisResultIdentity';
 import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
+import { StoreAsField, StoredResultNotice, storeAsError, storeAsParam } from '@/components/analysis/StoredResult';
 import { varenergyApi, CovarianceSpectrumData } from '@/api/varenergyApi';
 import { parsePositiveNumber } from '@/utils/numbers';
 
@@ -48,6 +49,7 @@ const CovarianceSpectrumPage: React.FC = () => {
   const [refMax, setRefMax] = useWorkspaceState('QuickLook/CovarianceSpectrum/index.tsx:refMax:10', '');
   const [norm, setNorm] = useWorkspaceState<CovarianceNorm>('QuickLook/CovarianceSpectrum/index.tsx:norm:11', 'abs');
   const [logEnergy, setLogEnergy] = useWorkspaceState('QuickLook/CovarianceSpectrum/index.tsx:logEnergy:12', false);
+  const [outputName, setOutputName] = useWorkspaceState('QuickLook/CovarianceSpectrum/index.tsx:outputName:13', '');
 
   const {
     result,
@@ -58,6 +60,7 @@ const CovarianceSpectrumPage: React.FC = () => {
     resultIdentity,
     resultStatus,
     backendAvailable,
+    resultStale,
   } = useAnalysisRunner<CovarianceSpectrumData>(
     'Covariance Spectrum'
   );
@@ -97,6 +100,7 @@ const CovarianceSpectrumPage: React.FC = () => {
   const refValid = !refMinInvalid && !refMaxInvalid && !refPartial && !refInverted;
 
   const currentInputs = {
+    ...storeAsParam(outputName),
     operation: 'covariance_spectrum',
     event_list_name: eventList,
     ...(selection ? { selection } : {}),
@@ -113,6 +117,7 @@ const CovarianceSpectrumPage: React.FC = () => {
   };
 
   const canRun = selectionError === null &&
+    storeAsError(outputName) === null &&
     backendAvailable &&
     eventList !== '' &&
     binTimeNum !== null &&
@@ -154,6 +159,7 @@ const CovarianceSpectrumPage: React.FC = () => {
       return;
     }
     const parameters = {
+      ...storeAsParam(outputName),
       event_list_name: eventList,
       ...(selection ? { selection } : {}),
       bin_time: binTimeNum,
@@ -327,6 +333,7 @@ const CovarianceSpectrumPage: React.FC = () => {
                   longest good-time interval. Use Avg Covariance Spectrum to average over multiple
                   segments.
                 </Typography>
+                <StoreAsField value={outputName} onChange={setOutputName} />
                 <Button
                   variant="contained"
                   startIcon={running ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
@@ -392,6 +399,12 @@ const CovarianceSpectrumPage: React.FC = () => {
                   label="log energy"
                 />
               </Box>
+              <StoredResultNotice
+                name={resultInputs?.output_name}
+                kind="covariance_spectrum"
+                stale={resultStale}
+                backendAvailable={backendAvailable}
+              />
               <AnalysisResultIdentity
                 inputs={resultInputs}
                 identity={resultIdentity}

@@ -28,6 +28,7 @@ import EventSelectionField from '@/components/analysis/EventSelectionField';
 import { useEventSelection } from '@/hooks/useEventSelection';
 import AnalysisResultIdentity from '@/components/analysis/AnalysisResultIdentity';
 import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
+import { StoreAsField, StoredResultNotice, storeAsError, storeAsParam } from '@/components/analysis/StoredResult';
 import { varenergyApi, RmsSpectrumData } from '@/api/varenergyApi';
 import { parsePositiveNumber } from '@/utils/numbers';
 
@@ -46,6 +47,7 @@ const RmsEnergySpectrumPage: React.FC = () => {
   const [nBands, setNBands] = useWorkspaceState('QuickLook/RmsEnergySpectrum/index.tsx:nBands:8', '5');
   const [logBands, setLogBands] = useWorkspaceState('QuickLook/RmsEnergySpectrum/index.tsx:logBands:9', false);
   const [norm, setNorm] = useWorkspaceState<RmsNorm>('QuickLook/RmsEnergySpectrum/index.tsx:norm:10', 'frac');
+  const [outputName, setOutputName] = useWorkspaceState('QuickLook/RmsEnergySpectrum/index.tsx:outputName:11', '');
 
   const {
     result,
@@ -56,6 +58,7 @@ const RmsEnergySpectrumPage: React.FC = () => {
     resultIdentity,
     resultStatus,
     backendAvailable,
+    resultStale,
   } = useAnalysisRunner<RmsSpectrumData>('RMS Energy Spectrum');
 
   const binTimeNum = parsePositiveNumber(binTime);
@@ -73,6 +76,7 @@ const RmsEnergySpectrumPage: React.FC = () => {
     energyMinNum !== null && energyMaxNum !== null && energyMaxNum <= energyMinNum;
 
   const currentInputs = {
+    ...storeAsParam(outputName),
     operation: 'rms_energy_spectrum',
     event_list_name: eventList,
     ...(selection ? { selection } : {}),
@@ -88,6 +92,7 @@ const RmsEnergySpectrumPage: React.FC = () => {
   };
 
   const canRun = selectionError === null &&
+    storeAsError(outputName) === null &&
     backendAvailable &&
     eventList !== '' &&
     binTimeNum !== null &&
@@ -115,6 +120,7 @@ const RmsEnergySpectrumPage: React.FC = () => {
       return;
     }
     const parameters = {
+      ...storeAsParam(outputName),
       event_list_name: eventList,
       ...(selection ? { selection } : {}),
       bin_time: binTimeNum,
@@ -287,6 +293,7 @@ const RmsEnergySpectrumPage: React.FC = () => {
                     <MenuItem value="abs">Absolute</MenuItem>
                   </Select>
                 </FormControl>
+                <StoreAsField value={outputName} onChange={setOutputName} />
                 <Button
                   variant="contained"
                   startIcon={running ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
@@ -328,6 +335,12 @@ const RmsEnergySpectrumPage: React.FC = () => {
                   </>
                 )}
               </Box>
+              <StoredResultNotice
+                name={resultInputs?.output_name}
+                kind="rms_energy_spectrum"
+                stale={resultStale}
+                backendAvailable={backendAvailable}
+              />
               <AnalysisResultIdentity
                 inputs={resultInputs}
                 identity={resultIdentity}

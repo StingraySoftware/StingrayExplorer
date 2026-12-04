@@ -39,6 +39,7 @@ from .analysis_helpers import (
     segment_size_error,
 )
 from .scientific_compatibility import mask_legacy_low_count_rms
+from .stored_results import output_name_error, publish_record
 from .base_service import BaseService
 
 VALID_NORMS = ("frac", "abs")
@@ -281,7 +282,10 @@ class VarEnergyService(BaseService):
         # A permutation of the same photons must not change a spectrum.
         working = analysis_event_copy(event_list, filter_gtis=True)
         if len(working.time) == 0:
-            return None, f"EventList '{event_list_name}' contains no photons within its GTIs"
+            return (
+                None,
+                f"EventList '{event_list_name}' contains no photons within its GTIs",
+            )
         return working, None
 
     def _energy_spec_error(
@@ -506,6 +510,35 @@ class VarEnergyService(BaseService):
             if advice not in warnings:
                 warnings.append(advice)
 
+    def _publish(
+        self,
+        output_name: Optional[str],
+        data: Dict[str, Any],
+        operation: str,
+        event_list_name: str,
+        event_list,
+        parameters: Dict[str, Any],
+        units: Dict[str, str],
+        non_column_fields: Tuple[str, ...] = (),
+        columns: Optional[Dict[str, Any]] = None,
+    ) -> Optional[str]:
+        """Store the result under ``output_name`` (see ``stored_results``)."""
+        return publish_record(
+            self.state,
+            output_name,
+            data,
+            operation=operation,
+            input_source={
+                "kind": "event_list",
+                "name": event_list_name,
+                "selection": selection_record(event_list),
+            },
+            parameters=parameters,
+            units=units,
+            non_column_fields=non_column_fields,
+            columns=columns,
+        )
+
     # ------------------------------------------------------------------
     # rms-spectrum
     # ------------------------------------------------------------------
@@ -523,6 +556,7 @@ class VarEnergyService(BaseService):
         log_bands: bool = False,
         norm: str = "frac",
         selection: Optional[NonSpectralEventSelection] = None,
+        output_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Fractional (or absolute) rms as a function of energy.
 
@@ -532,9 +566,11 @@ class VarEnergyService(BaseService):
         """
         try:
             event_list, error = self._resolve_event_list(event_list_name, selection)
+            error = error or output_name_error(self.state, output_name)
             if error:
                 return self.create_result(False, None, error, None)
 
+            requested_segment_size = float(segment_size)
             segment_size, notes, timing_error = self._validate_timing(
                 event_list, bin_time, segment_size, freq_min, freq_max
             )
@@ -577,6 +613,29 @@ class VarEnergyService(BaseService):
                 "warnings": _humanize_warnings(warnings),
                 "selection": selection_record(event_list),
             }
+            stored_error = self._publish(
+                output_name,
+                data,
+                "varenergy_rms_spectrum",
+                event_list_name,
+                event_list,
+                {
+                    "bin_time": float(bin_time),
+                    "segment_size": float(segment_size),
+                    "requested_segment_size": requested_segment_size,
+                    "freq_min": float(freq_min),
+                    "freq_max": float(freq_max),
+                    "energy_min": float(energy_min),
+                    "energy_max": float(energy_max),
+                    "n_bands": int(n_bands),
+                    "log_bands": bool(log_bands),
+                    "norm": norm,
+                },
+                {"energy": "keV"},
+                ("freq_range",),
+            )
+            if stored_error:
+                return self.create_result(False, None, stored_error, None)
             return self.create_result(
                 True, data, f"Computed rms spectrum in {n_bands} energy bands"
             )
@@ -603,14 +662,17 @@ class VarEnergyService(BaseService):
         ref_min: Optional[float] = None,
         ref_max: Optional[float] = None,
         selection: Optional[NonSpectralEventSelection] = None,
+        output_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Time lag (seconds) as a function of energy."""
         try:
             event_list, error = self._resolve_event_list(event_list_name, selection)
+            error = error or output_name_error(self.state, output_name)
             if error:
                 return self.create_result(False, None, error, None)
 
             ref_band, ref_error = self._ref_band(ref_min, ref_max)
+            requested_segment_size = float(segment_size)
             segment_size, notes, timing_error = self._validate_timing(
                 event_list, bin_time, segment_size, freq_min, freq_max
             )
@@ -651,6 +713,30 @@ class VarEnergyService(BaseService):
                 "warnings": _humanize_warnings(warnings),
                 "selection": selection_record(event_list),
             }
+            stored_error = self._publish(
+                output_name,
+                data,
+                "varenergy_lag_spectrum",
+                event_list_name,
+                event_list,
+                {
+                    "bin_time": float(bin_time),
+                    "segment_size": float(segment_size),
+                    "requested_segment_size": requested_segment_size,
+                    "freq_min": float(freq_min),
+                    "freq_max": float(freq_max),
+                    "energy_min": float(energy_min),
+                    "energy_max": float(energy_max),
+                    "n_bands": int(n_bands),
+                    "log_bands": bool(log_bands),
+                    "ref_band": ref_band,
+                },
+                # LagSpectrum reports the time lag in seconds.
+                {"energy": "keV", "spectrum": "s", "spectrum_error": "s"},
+                ("freq_range", "ref_band"),
+            )
+            if stored_error:
+                return self.create_result(False, None, stored_error, None)
             return self.create_result(
                 True, data, f"Computed lag spectrum in {n_bands} energy bands"
             )
@@ -673,6 +759,7 @@ class VarEnergyService(BaseService):
         log_bands: bool = False,
         normalization: str = "fvar",
         selection: Optional[NonSpectralEventSelection] = None,
+        output_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Excess variance (F_var or unnormalized) as a function of energy.
 
@@ -685,6 +772,7 @@ class VarEnergyService(BaseService):
         """
         try:
             event_list, error = self._resolve_event_list(event_list_name, selection)
+            error = error or output_name_error(self.state, output_name)
             if error:
                 return self.create_result(False, None, error, None)
 
@@ -735,6 +823,24 @@ class VarEnergyService(BaseService):
                 "warnings": _humanize_warnings(warnings),
                 "selection": selection_record(event_list),
             }
+            stored_error = self._publish(
+                output_name,
+                data,
+                "varenergy_excess_variance_spectrum",
+                event_list_name,
+                event_list,
+                {
+                    "bin_time": float(bin_time),
+                    "energy_min": float(energy_min),
+                    "energy_max": float(energy_max),
+                    "n_bands": int(n_bands),
+                    "log_bands": bool(log_bands),
+                    "normalization": normalization,
+                },
+                {"energy": "keV"},
+            )
+            if stored_error:
+                return self.create_result(False, None, stored_error, None)
             return self.create_result(
                 True,
                 data,
@@ -763,14 +869,17 @@ class VarEnergyService(BaseService):
         ref_min: Optional[float] = None,
         ref_max: Optional[float] = None,
         selection: Optional[NonSpectralEventSelection] = None,
+        output_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Counts, fractional rms and lag versus energy from one set of params."""
         try:
             event_list, error = self._resolve_event_list(event_list_name, selection)
+            error = error or output_name_error(self.state, output_name)
             if error:
                 return self.create_result(False, None, error, None)
 
             ref_band, ref_error = self._ref_band(ref_min, ref_max)
+            requested_segment_size = float(segment_size)
             segment_size, notes, timing_error = self._validate_timing(
                 event_list, bin_time, segment_size, freq_min, freq_max
             )
@@ -835,6 +944,39 @@ class VarEnergyService(BaseService):
                 "warnings": _humanize_warnings(warnings),
                 "selection": selection_record(event_list),
             }
+            # The response nests each spectrum with its error; the stored
+            # record holds them as flat, equally long per-energy columns.
+            stored_error = self._publish(
+                output_name,
+                data,
+                "varenergy_variable_energy_spectrum",
+                event_list_name,
+                event_list,
+                {
+                    "bin_time": float(bin_time),
+                    "segment_size": float(segment_size),
+                    "requested_segment_size": requested_segment_size,
+                    "freq_min": float(freq_min),
+                    "freq_max": float(freq_max),
+                    "energy_min": float(energy_min),
+                    "energy_max": float(energy_max),
+                    "n_bands": int(n_bands),
+                    "log_bands": bool(log_bands),
+                    "ref_band": ref_band,
+                },
+                {"energy": "keV", "lag": "s", "lag_error": "s"},
+                ("freq_range", "ref_band"),
+                columns={
+                    key: values
+                    for part in ("counts", "rms", "lag")
+                    for key, values in (
+                        (part, data[part]["spectrum"]),
+                        (f"{part}_error", data[part]["error"]),
+                    )
+                },
+            )
+            if stored_error:
+                return self.create_result(False, None, stored_error, None)
             return self.create_result(
                 True,
                 data,
@@ -863,6 +1005,7 @@ class VarEnergyService(BaseService):
         ref_max: Optional[float] = None,
         norm: str = "abs",
         selection: Optional[NonSpectralEventSelection] = None,
+        output_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Covariance spectrum over the whole observation (a single segment).
 
@@ -892,6 +1035,7 @@ class VarEnergyService(BaseService):
         """
         try:
             event_list, error = self._resolve_event_list(event_list_name, selection)
+            error = error or output_name_error(self.state, output_name)
             if error:
                 return self.create_result(False, None, error, None)
             segment_size = _longest_gti(event_list)
@@ -921,6 +1065,8 @@ class VarEnergyService(BaseService):
             ref_max=ref_max,
             norm=norm,
             segment_derived_from_longest_gti=True,
+            output_name=output_name,
+            operation="varenergy_covariance_spectrum",
         )
 
     def avg_covariance_spectrum(
@@ -938,10 +1084,12 @@ class VarEnergyService(BaseService):
         ref_max: Optional[float] = None,
         norm: str = "abs",
         selection: Optional[NonSpectralEventSelection] = None,
+        output_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Covariance spectrum averaged over segments of ``segment_size``."""
         try:
             event_list, error = self._resolve_event_list(event_list_name, selection)
+            error = error or output_name_error(self.state, output_name)
             if error:
                 return self.create_result(False, None, error, None)
         except Exception as exc:
@@ -962,6 +1110,8 @@ class VarEnergyService(BaseService):
             ref_min=ref_min,
             ref_max=ref_max,
             norm=norm,
+            output_name=output_name,
+            operation="varenergy_averaged_covariance_spectrum",
         )
 
     def _covariance(
@@ -980,9 +1130,12 @@ class VarEnergyService(BaseService):
         ref_max: Optional[float],
         norm: str,
         segment_derived_from_longest_gti: bool = False,
+        output_name: Optional[str] = None,
+        operation: str = "varenergy_averaged_covariance_spectrum",
     ) -> Dict[str, Any]:
         try:
             ref_band, ref_error = self._ref_band(ref_min, ref_max)
+            requested_segment_size = float(segment_size)
             segment_size, notes, timing_error = self._validate_timing(
                 event_list, bin_time, segment_size, freq_min, freq_max
             )
@@ -1032,6 +1185,33 @@ class VarEnergyService(BaseService):
                 "warnings": _humanize_warnings(warnings),
                 "selection": selection_record(event_list),
             }
+            stored_error = self._publish(
+                output_name,
+                data,
+                operation,
+                event_list_name,
+                event_list,
+                {
+                    "bin_time": float(bin_time),
+                    "segment_size": float(segment_size),
+                    "requested_segment_size": requested_segment_size,
+                    "segment_derived_from_longest_gti": bool(
+                        segment_derived_from_longest_gti
+                    ),
+                    "freq_min": float(freq_min),
+                    "freq_max": float(freq_max),
+                    "energy_min": float(energy_min),
+                    "energy_max": float(energy_max),
+                    "n_bands": int(n_bands),
+                    "log_bands": bool(log_bands),
+                    "ref_band": ref_band,
+                    "norm": norm,
+                },
+                {"energy": "keV"},
+                ("freq_range", "ref_band"),
+            )
+            if stored_error:
+                return self.create_result(False, None, stored_error, None)
             dropped = usage["n_gtis_total"] - usage["n_gtis_used"]
             message = f"Computed covariance spectrum in {n_bands} energy bands"
             if dropped > 0:

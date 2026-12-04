@@ -28,6 +28,7 @@ import EventSelectionField from '@/components/analysis/EventSelectionField';
 import { useEventSelection } from '@/hooks/useEventSelection';
 import AnalysisResultIdentity from '@/components/analysis/AnalysisResultIdentity';
 import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
+import { StoreAsField, StoredResultNotice, storeAsError, storeAsParam } from '@/components/analysis/StoredResult';
 import { varenergyApi, ExcessVarianceData } from '@/api/varenergyApi';
 import { parsePositiveNumber } from '@/utils/numbers';
 
@@ -56,6 +57,7 @@ const ExcessVarianceSpectrumPage: React.FC = () => {
   const [nBands, setNBands] = useWorkspaceState('QuickLook/ExcessVarianceSpectrum/index.tsx:nBands:5', '5');
   const [logBands, setLogBands] = useWorkspaceState('QuickLook/ExcessVarianceSpectrum/index.tsx:logBands:6', false);
   const [normalization, setNormalization] = useWorkspaceState<'fvar' | 'none'>('QuickLook/ExcessVarianceSpectrum/index.tsx:normalization:7', 'fvar');
+  const [outputName, setOutputName] = useWorkspaceState('QuickLook/ExcessVarianceSpectrum/index.tsx:outputName:8', '');
 
   const {
     result,
@@ -66,6 +68,7 @@ const ExcessVarianceSpectrumPage: React.FC = () => {
     resultIdentity,
     resultStatus,
     backendAvailable,
+    resultStale,
   } = useAnalysisRunner<ExcessVarianceData>(
     'Excess Variance Spectrum'
   );
@@ -85,6 +88,7 @@ const ExcessVarianceSpectrumPage: React.FC = () => {
   const nBandsInvalid = nBands !== '' && (nBandsNum === null || nBandsNum < 2);
 
   const currentInputs = {
+    ...storeAsParam(outputName),
     operation: 'excess_variance_spectrum',
     event_list_name: eventList,
     ...(selection ? { selection } : {}),
@@ -97,6 +101,7 @@ const ExcessVarianceSpectrumPage: React.FC = () => {
   };
 
   const canRun = selectionError === null &&
+    storeAsError(outputName) === null &&
     backendAvailable &&
     eventList !== '' &&
     binTimeNum !== null &&
@@ -115,6 +120,7 @@ const ExcessVarianceSpectrumPage: React.FC = () => {
     if (!canRun) return;
     if (binTimeNum === null || !energyRangeValid || nBandsNum === null || nBandsNum < 2) return;
     const parameters = {
+      ...storeAsParam(outputName),
       event_list_name: eventList,
       ...(selection ? { selection } : {}),
       bin_time: binTimeNum,
@@ -238,6 +244,7 @@ const ExcessVarianceSpectrumPage: React.FC = () => {
                     ))}
                   </Select>
                 </FormControl>
+                <StoreAsField value={outputName} onChange={setOutputName} />
                 <Button
                   variant="contained"
                   startIcon={running ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
@@ -274,6 +281,12 @@ const ExcessVarianceSpectrumPage: React.FC = () => {
                   </>
                 )}
               </Box>
+              <StoredResultNotice
+                name={resultInputs?.output_name}
+                kind="excess_variance_spectrum"
+                stale={resultStale}
+                backendAvailable={backendAvailable}
+              />
               <AnalysisResultIdentity
                 inputs={resultInputs}
                 identity={resultIdentity}

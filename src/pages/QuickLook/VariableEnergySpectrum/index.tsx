@@ -25,6 +25,7 @@ import EventSelectionField from '@/components/analysis/EventSelectionField';
 import { useEventSelection } from '@/hooks/useEventSelection';
 import AnalysisResultIdentity from '@/components/analysis/AnalysisResultIdentity';
 import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
+import { StoreAsField, StoredResultNotice, storeAsError, storeAsParam } from '@/components/analysis/StoredResult';
 import { varenergyApi, VariableEnergySpectrumData } from '@/api/varenergyApi';
 import { parsePositiveNumber } from '@/utils/numbers';
 
@@ -52,6 +53,7 @@ const VariableEnergySpectrumPage: React.FC = () => {
   const [refMin, setRefMin] = useWorkspaceState('QuickLook/VariableEnergySpectrum/index.tsx:refMin:10', '');
   const [refMax, setRefMax] = useWorkspaceState('QuickLook/VariableEnergySpectrum/index.tsx:refMax:11', '');
   const [logX, setLogX] = useWorkspaceState('QuickLook/VariableEnergySpectrum/index.tsx:logX:12', false);
+  const [outputName, setOutputName] = useWorkspaceState('QuickLook/VariableEnergySpectrum/index.tsx:outputName:13', '');
 
   const {
     result,
@@ -62,6 +64,7 @@ const VariableEnergySpectrumPage: React.FC = () => {
     resultIdentity,
     resultStatus,
     backendAvailable,
+    resultStale,
   } = useAnalysisRunner<VariableEnergySpectrumData>(
     'Variable Energy Spectrum'
   );
@@ -103,6 +106,7 @@ const VariableEnergySpectrumPage: React.FC = () => {
   };
 
   const currentInputs = {
+    ...storeAsParam(outputName),
     operation: 'variable_energy_spectrum',
     event_list_name: eventList,
     ...(selection ? { selection } : {}),
@@ -119,6 +123,7 @@ const VariableEnergySpectrumPage: React.FC = () => {
   };
 
   const canRun = selectionError === null &&
+    storeAsError(outputName) === null &&
     backendAvailable &&
     eventList !== '' &&
     binTimeNum !== null &&
@@ -147,6 +152,7 @@ const VariableEnergySpectrumPage: React.FC = () => {
       return;
     }
     const parameters = {
+      ...storeAsParam(outputName),
       event_list_name: eventList,
       ...(selection ? { selection } : {}),
       bin_time: binTimeNum,
@@ -318,6 +324,7 @@ const VariableEnergySpectrumPage: React.FC = () => {
                     helperText={refHelperText(refMax, refMaxNum)}
                   />
                 </Box>
+                <StoreAsField value={outputName} onChange={setOutputName} />
                 <Button
                   variant="contained"
                   startIcon={running ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
@@ -365,6 +372,12 @@ const VariableEnergySpectrumPage: React.FC = () => {
                   label="log E"
                 />
               </Box>
+              <StoredResultNotice
+                name={resultInputs?.output_name}
+                kind="variable_energy_spectrum"
+                stale={resultStale}
+                backendAvailable={backendAvailable}
+              />
               <AnalysisResultIdentity
                 inputs={resultInputs}
                 identity={resultIdentity}

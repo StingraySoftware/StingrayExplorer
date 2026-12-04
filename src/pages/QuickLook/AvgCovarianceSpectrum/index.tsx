@@ -28,6 +28,7 @@ import EventSelectionField from '@/components/analysis/EventSelectionField';
 import { useEventSelection } from '@/hooks/useEventSelection';
 import AnalysisResultIdentity from '@/components/analysis/AnalysisResultIdentity';
 import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
+import { StoreAsField, StoredResultNotice, storeAsError, storeAsParam } from '@/components/analysis/StoredResult';
 import { varenergyApi, CovarianceSpectrumData } from '@/api/varenergyApi';
 import { parsePositiveNumber } from '@/utils/numbers';
 
@@ -47,6 +48,7 @@ const AvgCovarianceSpectrumPage: React.FC = () => {
   const [refMax, setRefMax] = useWorkspaceState('QuickLook/AvgCovarianceSpectrum/index.tsx:refMax:11', '');
   const [norm, setNorm] = useWorkspaceState<'abs' | 'frac'>('QuickLook/AvgCovarianceSpectrum/index.tsx:norm:12', 'abs');
   const [logEnergy, setLogEnergy] = useWorkspaceState('QuickLook/AvgCovarianceSpectrum/index.tsx:logEnergy:13', false);
+  const [outputName, setOutputName] = useWorkspaceState('QuickLook/AvgCovarianceSpectrum/index.tsx:outputName:14', '');
 
   const {
     result,
@@ -57,6 +59,7 @@ const AvgCovarianceSpectrumPage: React.FC = () => {
     resultIdentity,
     resultStatus,
     backendAvailable,
+    resultStale,
   } = useAnalysisRunner<CovarianceSpectrumData>(
     'Averaged Covariance Spectrum'
   );
@@ -92,6 +95,7 @@ const AvgCovarianceSpectrumPage: React.FC = () => {
   const refValid = !refMinInvalid && !refMaxInvalid && !refPartial && !refInverted;
 
   const currentInputs = {
+    ...storeAsParam(outputName),
     operation: 'averaged_covariance_spectrum',
     event_list_name: eventList,
     ...(selection ? { selection } : {}),
@@ -109,6 +113,7 @@ const AvgCovarianceSpectrumPage: React.FC = () => {
   };
 
   const canRun = selectionError === null &&
+    storeAsError(outputName) === null &&
     backendAvailable &&
     eventList !== '' &&
     binTimeNum !== null &&
@@ -152,6 +157,7 @@ const AvgCovarianceSpectrumPage: React.FC = () => {
       return;
     }
     const parameters = {
+      ...storeAsParam(outputName),
       event_list_name: eventList,
       ...(selection ? { selection } : {}),
       bin_time: binTimeNum,
@@ -330,6 +336,7 @@ const AvgCovarianceSpectrumPage: React.FC = () => {
                     ? 'Fractional normalization is unitless (divided by the mean count rate).'
                     : 'Absolute normalization retains the source count-rate scale.'}
                 </Typography>
+                <StoreAsField value={outputName} onChange={setOutputName} />
                 <Button
                   variant="contained"
                   startIcon={running ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
@@ -393,6 +400,12 @@ const AvgCovarianceSpectrumPage: React.FC = () => {
                   label="log energy"
                 />
               </Box>
+              <StoredResultNotice
+                name={resultInputs?.output_name}
+                kind="averaged_covariance_spectrum"
+                stale={resultStale}
+                backendAvailable={backendAvailable}
+              />
               <AnalysisResultIdentity
                 inputs={resultInputs}
                 identity={resultIdentity}
