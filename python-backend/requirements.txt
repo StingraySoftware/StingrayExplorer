@@ -2,6 +2,10 @@
 # Core
 fastapi>=0.162.0
 starlette>=1.10.0
+# FastAPI's request telemetry calls opentelemetry._logs.get_logger positionally,
+# which opentelemetry-api 1.46.0 made keyword-only; every request then fails.
+# Lift the bound once a FastAPI release handles 1.46.
+opentelemetry-api>=1.44.0,<1.46
 uvicorn[standard]>=0.54.0
 pydantic>=2.14.2
 
