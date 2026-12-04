@@ -247,3 +247,62 @@ def test_bispectrum_adapter_keeps_the_cumulant_only_call_on_older_releases(
     assert _CumulantOnlyBispectrum.calls == [
         dict(lc="lc", maxlag=10, window="hamming", scale="unbiased")
     ]
+
+
+def _legacy_sort_check(array):
+    """Stingray 2.2.9's is_sorted under numba 0.68 on a wide long double."""
+    from numba.core.errors import TypingError
+
+    array = np.asanyarray(array)
+    if array.dtype == np.longdouble:
+        raise TypingError("Unsupported array dtype: float128")
+    return bool(np.all(np.diff(array) >= 0))
+
+
+def test_sort_check_replacement_reaches_modules_that_imported_it(monkeypatch):
+    import sys
+    import types
+
+    import stingray.utils
+    from services import scientific_compatibility as compatibility
+
+    holder = types.ModuleType("legacy_sort_check_holder")
+    holder.is_sorted = _legacy_sort_check
+    monkeypatch.setitem(sys.modules, holder.__name__, holder)
+    monkeypatch.setattr(stingray.utils, "is_sorted", _legacy_sort_check)
+
+    assert compatibility.install_extended_precision_sort_check() is True
+    assert stingray.utils.is_sorted is compatibility._sorted_with_float64_fallback
+    assert holder.is_sorted is compatibility._sorted_with_float64_fallback
+    # A second installation finds the replacement already in place.
+    assert compatibility.install_extended_precision_sort_check() is True
+
+
+def test_sort_check_is_left_alone_where_long_double_already_works(monkeypatch):
+    import stingray.utils
+    from services import scientific_compatibility as compatibility
+
+    def working(array):
+        return bool(np.all(np.diff(np.asarray(array, dtype=float)) >= 0))
+
+    monkeypatch.setattr(stingray.utils, "is_sorted", working)
+    assert compatibility.install_extended_precision_sort_check() is False
+    assert stingray.utils.is_sorted is working
+
+
+@pytest.mark.parametrize("dtype", [np.longdouble, np.float64, np.int64])
+def test_replacement_sort_check_orders_values(dtype):
+    from services.scientific_compatibility import _sorted_with_float64_fallback
+
+    assert _sorted_with_float64_fallback(np.array([], dtype=dtype))
+    assert _sorted_with_float64_fallback(np.array([3], dtype=dtype))
+    assert _sorted_with_float64_fallback(np.array([1, 2, 2, 5], dtype=dtype))
+    assert not _sorted_with_float64_fallback(np.array([1, 5, 2], dtype=dtype))
+
+
+def test_event_list_keeps_long_double_times_on_every_release():
+    base = np.longdouble(5.0e8)
+    offsets = np.array([0, 1, 2], dtype=np.longdouble) * np.longdouble(1e-9)
+    events = EventList(time=base + offsets, gti=[[base - 1, base + 1]])
+    assert events.time.dtype == np.longdouble
+    np.testing.assert_array_equal(np.diff(events.time), np.diff(base + offsets))

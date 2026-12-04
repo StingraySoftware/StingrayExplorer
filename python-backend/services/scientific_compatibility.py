@@ -2,10 +2,73 @@
 
 import inspect
 from functools import lru_cache
+import sys
 import warnings
 import numpy as np
+import stingray.utils as stingray_utils
 from stingray.fourier import poisson_level
 from stingray.io import FITSTimeseriesReader
+
+
+def _numba_typing_error():
+    try:
+        from numba.core.errors import TypingError
+    except ImportError:
+        return None
+    return TypingError
+
+
+def _sorted_with_float64_fallback(array):
+    """``stingray.utils.is_sorted`` as Stingray 2.2.10 and later define it.
+
+    Numba cannot compile for a long double wider than float64, and numba 0.68
+    reports that as ``TypingError``. Stingray 2.2.10 catches it and checks the
+    order of the float64 values. Earlier releases catch only
+    ``NumbaValueError``, so constructing an ``EventList`` or ``Lightcurve``
+    from long double times fails on Linux and Intel macOS. The check reads a
+    float64 copy, and the stored times keep their precision.
+    """
+    array = np.asanyarray(array)
+    if array.size <= 1:
+        return True
+    if not stingray_utils.HAS_NUMBA:
+        return np.all(np.diff(array) >= 0)
+    try:
+        stingray_utils._is_sorted_numba(array[:2])
+    except (stingray_utils.NumbaValueError, _numba_typing_error()):
+        array = array.astype(float)
+    return stingray_utils._is_sorted_numba(array)
+
+
+def _sort_check_rejects_long_double(check):
+    typing_error = _numba_typing_error()
+    if typing_error is None:
+        return False
+    try:
+        check(np.array([0, 1], dtype=np.longdouble))
+    except typing_error:
+        return True
+    return False
+
+
+def install_extended_precision_sort_check():
+    """Give releases before 2.2.10 the long double fallback of ``is_sorted``.
+
+    Applies only when the installed ``is_sorted`` fails on a long double
+    array, and rebinds every module that imported the function by name
+    (``stingray.lightcurve``, ``stingray.io``, ``stingray.gti``). Modules
+    imported later take the replacement from ``stingray.utils``. Returns
+    whether the replacement was installed.
+    """
+    original = stingray_utils.is_sorted
+    if original is _sorted_with_float64_fallback:
+        return True
+    if not _sort_check_rejects_long_double(original):
+        return False
+    for module in list(sys.modules.values()):
+        if getattr(module, "__dict__", {}).get("is_sorted") is original:
+            module.is_sorted = _sorted_with_float64_fallback
+    return True
 
 
 def event_read_options(fmt, **options):
