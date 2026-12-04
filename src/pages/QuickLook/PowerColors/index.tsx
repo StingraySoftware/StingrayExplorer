@@ -99,6 +99,32 @@ const PowerColorsPage: React.FC = () => {
         type: 'scattergl',
         mode: 'markers',
         marker: { size: 6, color: '#00d4aa' },
+        name: 'Segments',
+      } as Data,
+      ...(result.hue_center
+        ? [{
+            x: [result.hue_center[0]],
+            y: [result.hue_center[1]],
+            type: 'scatter',
+            mode: 'markers',
+            marker: { symbol: 'cross-thin-open', size: 12, color: '#94a3b8' },
+            name: 'Hue centre',
+          } as Data]
+        : [])]
+    : [];
+  // Older stored results have no hue; show that rather than recomputing it.
+  const hueAvailable = Boolean(result?.hue && result.total_rms);
+  const hasHuePoints = Boolean(result?.hue?.some((value, index) =>
+    value !== null && result.total_rms?.[index] != null));
+  const hueRmsTrace: Data[] = result && hueAvailable
+    ? [{
+        x: result.hue,
+        y: result.total_rms,
+        error_x: { type: 'data', array: result.hue_err, visible: true },
+        error_y: { type: 'data', array: result.total_rms_err, visible: true },
+        type: 'scattergl',
+        mode: 'markers',
+        marker: { size: 6, color: '#3b82f6' },
       } as Data]
     : [];
 
@@ -243,22 +269,63 @@ const PowerColorsPage: React.FC = () => {
                         white-noise level; detector dead time and background require separate
                         treatment.
                       </Typography>
-                      {result.valid_segments.some(Boolean) ? (
-                        <PlotlyChart workspaceKey='QuickLook/PowerColors/index.tsx:chart:2'                           data={scatterTrace}
-                          layout={{
-                            xaxis: { title: { text: 'PC1 = C/A' }, type: 'log' },
-                            yaxis: { title: { text: 'PC2 = B/D' }, type: 'log' },
-                          }}
-                          height={380}
-                        />
-                      ) : (
-                        <Alert severity="info" sx={{ mt: 1 }}>
-                          No segment has a positive ≥{result.detection_sigma}σ variance
-                          detection in all four bands. Increase segment length or use data
-                          with stronger broadband variability. Band estimates, including
-                          negative values, remain visible above.
-                        </Alert>
-                      )}
+                      <Grid container spacing={2}>
+                        <Grid size={{ xs: 12, lg: 6 }}>
+                          {result.valid_segments.some(Boolean) ? (
+                            <PlotlyChart workspaceKey='QuickLook/PowerColors/index.tsx:chart:2'
+                              data={scatterTrace}
+                              layout={{
+                                showlegend: false,
+                                xaxis: { title: { text: 'PC1 = C/A' }, type: 'log' },
+                                yaxis: { title: { text: 'PC2 = B/D' }, type: 'log' },
+                              }}
+                              height={380}
+                            />
+                          ) : (
+                            <Alert severity="info" sx={{ mt: 1 }}>
+                              No segment has a positive ≥{result.detection_sigma}σ variance
+                              detection in all four bands. Increase segment length or use data
+                              with stronger broadband variability. Band estimates, including
+                              negative values, remain visible above.
+                            </Alert>
+                          )}
+                        </Grid>
+                        <Grid size={{ xs: 12, lg: 6 }}>
+                          <Typography variant="subtitle2" gutterBottom>
+                            Hue–rms diagram
+                          </Typography>
+                          {!hueAvailable ? (
+                            <Alert severity="info">
+                              Hue and total rms are unavailable for this result, which was
+                              computed before they were added. Compute again to obtain them.
+                            </Alert>
+                          ) : hasHuePoints ? (
+                            <>
+                              <Typography variant="body2">
+                                Hue: Stingray’s hue_from_power_color, the clockwise angle of
+                                (log PC1, log PC2) from the upper-left diagonal about the Heil
+                                centre ({result.hue_center?.join(', ')}). Total rms covers
+                                {result.total_rms_bands_contiguous === false
+                                  ? ' only the four bands, which leave gaps'
+                                  : ' bands A–D'}. Hue errors are propagated from the same
+                                periodogram errors and are unreliable near the centre.
+                              </Typography>
+                              <PlotlyChart workspaceKey='QuickLook/PowerColors/index.tsx:chart:3'
+                                data={hueRmsTrace}
+                                layout={{
+                                  xaxis: { title: { text: 'Hue (degrees)' }, range: [0, 360], dtick: 60 },
+                                  yaxis: { title: { text: 'Total fractional rms' }, rangemode: 'tozero' },
+                                }}
+                                height={380}
+                              />
+                            </>
+                          ) : (
+                            <Alert severity="info">
+                              No segment has valid power colours, so no hue is defined.
+                            </Alert>
+                          )}
+                        </Grid>
+                      </Grid>
                     </Box>
                     <ProvenancePanel provenance={result.provenance} />
                   </>

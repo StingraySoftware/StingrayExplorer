@@ -97,6 +97,25 @@ errors propagated in quadrature.
 Stingray's own ``power_color`` returns the inverse ratio A/C and adds relative
 errors linearly, so the application performs this small calculation itself.
 
+Each segment with valid colours also gets a hue, plotted against the total
+fractional rms on a hue-rms diagram next to the colour diagram:
+
+* The hue is Stingray's ``hue_from_power_color``: the clockwise angle of
+  (log PC1, log PC2) about the paper's centre (4.51920, 0.453724), measured
+  from the upper-left diagonal and reported in degrees from 0 to 360. That
+  centre is defined for PC1 = C/A and PC2 = B/D, the colours used here. The
+  function is the same in every supported Stingray release.
+* Stingray gives no hue error. The application propagates the same
+  periodogram errors through the logarithms and the angle, including bins that
+  two bands share. Near the centre this linear error is unreliable, and hue
+  errors above 30 degrees produce a warning.
+* The total rms is the square root of the summed band variances. With the
+  default contiguous bands this is the paper's 0.0039-16 Hz rms; bands that
+  leave gaps produce a warning. It is null unless the summed variance is
+  positive.
+* Results saved before this addition have no hue; the page reports it as
+  unavailable rather than recomputing it.
+
 Floating-point precision
 ------------------------
 

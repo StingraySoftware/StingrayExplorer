@@ -32,6 +32,19 @@ export interface PowerColorsData {
   pc1_err: Array<number | null>;
   pc2: Array<number | null>;
   pc2_err: Array<number | null>;
+  /**
+   * Heil et al. (2015) hue in degrees on [0, 360): Stingray's
+   * hue_from_power_color(PC1, PC2) about `hue_center`. Absent from results
+   * computed before hue support; null where the colours are null.
+   */
+  hue?: Array<number | null>;
+  hue_err?: Array<number | null>;
+  /** Fractional rms over the union of the four bands (0.0039–16 Hz when canonical). */
+  total_rms?: Array<number | null>;
+  total_rms_err?: Array<number | null>;
+  /** Linear (PC1, PC2) reference point of the hue. */
+  hue_center?: [number, number];
+  total_rms_bands_contiguous?: boolean;
   valid_segments: boolean[];
   band_bin_counts: Record<string, number>;
   normalization: 'frac';

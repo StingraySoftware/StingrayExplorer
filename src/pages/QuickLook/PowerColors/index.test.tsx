@@ -41,6 +41,12 @@ const result = {
   pc1_err: [.4],
   pc2: [2],
   pc2_err: [.2],
+  hue: [123.5],
+  hue_err: [4.5],
+  total_rms: [.4],
+  total_rms_err: [.02],
+  hue_center: [4.5192, .453724],
+  total_rms_bands_contiguous: true,
   valid_segments: [true],
   normalization: 'frac',
   variance_unit: 'fractional rms squared',
@@ -121,7 +127,8 @@ describe('PowerColorsPage', () => {
     expect(screen.getByText(/Inputs have changed since this result/)).toBeInTheDocument();
     const diagrams = chartProps.mock.calls
       .map(([props]) => props)
-      .filter((props) => props.data?.[0]?.error_x);
+      .filter((props) => props.data?.[0]?.error_x &&
+        props.workspaceKey === 'QuickLook/PowerColors/index.tsx:chart:2');
     expect(diagrams.at(-1).data[0].x).toEqual([4]);
     expect(diagrams.at(-1).data[0].y).toEqual([2]);
     expect(screen.getByText(/A: 0.00390625–0.03125 Hz/)).toBeInTheDocument();
@@ -148,5 +155,39 @@ describe('PowerColorsPage', () => {
       .map(([props]) => props)
       .find((props) => props.data?.[0]?.y?.[0] === -.01);
     expect(varianceChart.layout.yaxis.type).toBe('linear');
+  });
+
+  it('plots backend hue against total rms beside the colour diagram', async () => {
+    renderWithProviders(<PowerColorsPage />);
+    await chooseEventList();
+    await userEvent.click(screen.getByRole('button', { name: 'Compute' }));
+    expect(await screen.findByText('Hue–rms diagram')).toBeInTheDocument();
+    const charts = chartProps.mock.calls.map(([props]) => props);
+    const hueRms = charts.filter((props) =>
+      props.workspaceKey === 'QuickLook/PowerColors/index.tsx:chart:3').at(-1);
+    expect(hueRms.data[0].x).toEqual([123.5]);
+    expect(hueRms.data[0].y).toEqual([.4]);
+    expect(hueRms.data[0].error_x.array).toEqual([4.5]);
+    expect(hueRms.data[0].error_y.array).toEqual([.02]);
+    expect(hueRms.layout.xaxis.range).toEqual([0, 360]);
+    const colourDiagram = charts.filter((props) =>
+      props.workspaceKey === 'QuickLook/PowerColors/index.tsx:chart:2').at(-1);
+    expect(colourDiagram.data[1].x).toEqual([4.5192]);
+    expect(colourDiagram.data[1].y).toEqual([.453724]);
+  });
+
+  it('shows hue as unavailable for results stored before hue support', async () => {
+    const legacy: Record<string, unknown> = { ...result };
+    for (const key of [
+      'hue', 'hue_err', 'total_rms', 'total_rms_err', 'hue_center',
+      'total_rms_bands_contiguous',
+    ]) delete legacy[key];
+    calculatePowerColors.mockResolvedValue({ success: true, data: legacy });
+    renderWithProviders(<PowerColorsPage />);
+    await chooseEventList();
+    await userEvent.click(screen.getByRole('button', { name: 'Compute' }));
+    expect(await screen.findByText(/Hue and total rms are unavailable/)).toBeInTheDocument();
+    expect(chartProps.mock.calls.some(([props]) =>
+      props.workspaceKey === 'QuickLook/PowerColors/index.tsx:chart:3')).toBe(false);
   });
 });

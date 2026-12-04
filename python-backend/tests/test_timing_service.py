@@ -242,6 +242,30 @@ def test_power_colors_matches_direct_fourier_integration_and_recovers_high_snr_c
     assert data["provenance"]["parameters"]["dt"] == dt
     assert data["normalization"] == "frac"
     assert data["detection_sigma"] == 3
+    # Hue is Stingray's own angle about the Heil centre, in degrees on [0, 360).
+    from stingray.power_colors import hue_from_power_color
+
+    assert data["hue_center"] == [4.51920, 0.453724]
+    assert data["hue"][0] == pytest.approx(
+        np.degrees(
+            np.mod(
+                hue_from_power_color(
+                    data["pc1"][0], data["pc2"][0], center=[4.51920, 0.453724]
+                ),
+                2 * np.pi,
+            )
+        ),
+        rel=1e-12,
+    )
+    assert data["hue_err"][0] > 0
+    assert data["total_rms"][0] == pytest.approx(
+        np.sqrt(sum(data["power_colors"][band][0] for band in CANONICAL_BANDS)),
+        rel=1e-12,
+    )
+    assert data["total_rms_err"][0] > 0
+    assert data["total_rms_bands_contiguous"] is True
+    assert data["metadata"]["units"]["hue"] == "deg"
+    assert not any("frequency gaps" in warning for warning in data["warnings"])
 
 
 def test_aligned_event_timing_ignores_fractional_gti_origin_offsets(loaded_state):
@@ -468,3 +492,75 @@ def test_power_colors_keeps_singleton_segments_aligned_and_out_of_common_mean(
     assert data["poisson_power"] == pytest.approx(2 / 93.75)
     assert data["poisson_power_by_segment"][0] == pytest.approx(2 * 62.5 / 93.75**2)
     assert len(data["valid_segments"]) == 3
+
+
+def test_power_colour_hue_fields_align_and_warn_about_gapped_bands(loaded_state):
+    result = TimingService(loaded_state).calculate_power_colors(
+        "ev1",
+        dt=0.0625,
+        segment_size=8.0,
+        freq_ranges={
+            "A": (0.125, 0.5),
+            "B": (0.5, 1.0),
+            "C": (1.25, 2.0),
+            "D": (2.0, 4.0),
+        },
+    )
+    assert result["success"], result
+    data = result["data"]
+    for key in ("hue", "hue_err", "total_rms", "total_rms_err"):
+        assert len(data[key]) == len(data["time"])
+    for index, valid in enumerate(data["valid_segments"]):
+        if not valid:
+            assert data["hue"][index] is None
+    assert data["total_rms_bands_contiguous"] is False
+    assert any("frequency gaps" in warning for warning in data["warnings"])
+
+
+def test_power_colour_hue_and_rms_survive_project_save_and_reopen(
+    state_manager, tmp_path, monkeypatch
+):
+    from stingray import EventList
+
+    from services.project_service import ProjectService
+    from services.result_registry import kind_of
+    from services.state_manager import StateManager
+    from tests.test_io_utility_service import TEST_SECRET, make_grant
+
+    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+    rng = np.random.default_rng(3)
+    dt, length, segment = 1 / 16, 1024.0, 256.0
+    centres = (np.arange(int(length / dt)) + 0.5) * dt
+    # Broadband variability: a sinusoid on every Fourier frequency to 7 Hz.
+    harmonics = np.arange(1, 7 * 256)
+    phases = rng.uniform(0, 2 * np.pi, harmonics.size)
+    rate = 1 + 0.012 * np.sin(
+        2 * np.pi * np.outer(centres, harmonics / segment) + phases
+    ).sum(axis=1)
+    counts = rng.poisson(40 * np.clip(rate, 0, None))
+    state_manager.add_event_data(
+        "obs", EventList(time=np.repeat(centres, counts), gti=[[0, length]])
+    )
+    bands = {"A": (1 / 64, 0.125), "B": (0.125, 0.5), "C": (0.5, 2.0), "D": (2.0, 7.0)}
+    result = TimingService(state_manager).calculate_power_colors(
+        "obs", dt, segment, bands, output_name="colours"
+    )
+    assert result["success"], result
+    original = state_manager.get_analysis_result("colours")
+    assert all(original["valid_segments"]), original["warnings"]
+    assert all(0 < error < 20 for error in original["hue_err"])
+    path = tmp_path / "colours.srproj"
+    saved = ProjectService(state_manager=state_manager).save(
+        str(path), make_grant(path, "write"), {}, None
+    )
+    assert saved["success"], saved
+    reopened = StateManager()
+    opened = ProjectService(state_manager=reopened).reopen(
+        str(path), make_grant(path, "read")
+    )
+    assert opened["success"], opened
+    restored = reopened.get_analysis_result("colours")
+    assert json.dumps(restored, sort_keys=True) == json.dumps(original, sort_keys=True)
+    for key in ("pc1", "pc2", "hue", "hue_err", "total_rms", "total_rms_err"):
+        assert restored[key] == original[key]
+    assert kind_of("analysis_results", restored).key == "power_colors"

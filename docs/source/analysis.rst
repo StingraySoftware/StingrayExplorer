@@ -45,8 +45,8 @@ Pages
    * - Bispectrum
      - ``Bispectrum`` of a light curve.
    * - Power Colors
-     - Per-segment power colours following Heil, Uttley & Klein-Wolt (2015);
-       see :doc:`science`.
+     - Per-segment power colours, hue and the hue-rms diagram following
+       Heil, Uttley & Klein-Wolt (2015); see :doc:`science`.
    * - Covariance Spectrum, Avg Covariance Spectrum
      - ``CovarianceSpectrum`` against a reference band.
    * - RMS, Lag and Excess Variance Spectra

@@ -5,9 +5,17 @@ B/D and propagates variance errors in quadrature. The installed Stingray
 power_color wrapper instead returns A/C and adds relative errors linearly.
 Its Fourier integrator also overwrites the lower-edge correction when both
 edges lie within one Fourier bin. Keep these small numerical operations explicit.
+
+The hue is Stingray's ``stingray.power_colors.hue_from_power_color``, identical
+in every supported release (2.2 to 2.3.2): the clockwise angle, measured from
+the -45 degree (upper-left) direction, of (log10 PC1, log10 PC2) about the
+Heil et al. (2015) centre (PC1, PC2) = (4.51920, 0.453724). That centre is
+defined for PC1 = C/A and PC2 = B/D, the colours computed here. Stingray gives
+no hue uncertainty; it is propagated here from the same periodogram errors.
 """
 
 import numpy as np
+from stingray.power_colors import hue_from_power_color
 
 BAND_ORDER = ("A", "B", "C", "D")
 CANONICAL_BANDS = {
@@ -16,6 +24,8 @@ CANONICAL_BANDS = {
     "C": (0.25, 2.0),
     "D": (2.0, 16.0),
 }
+# Heil et al. (2015) hue centre, also Stingray's hue_from_power_color default.
+HEIL_HUE_CENTER = (4.51920, 0.453724)
 
 
 def validate_power_color_inputs(dt, segment_size, freq_ranges):
@@ -163,12 +173,91 @@ def integrate_power_colors(frequency, power, df, bands, poisson_power, m=1):
         ratios[f"{key}_err"] = ratio_error
     for values in ratios.values():
         values[~valid] = np.nan
+    hue, hue_error = _hue_with_errors(
+        ratios["pc1"], ratios["pc2"], variances, weights, power, valid, m
+    )
+    total_rms, total_rms_error = _total_rms_with_errors(variances, weights, power, m)
     return {
         "power_colors": {name: _finite(variances[name]) for name in BAND_ORDER},
         "band_variance_errors": {name: _finite(errors[name]) for name in BAND_ORDER},
         **{name: _finite(values) for name, values in ratios.items()},
+        "hue": _finite(hue),
+        "hue_err": _finite(hue_error),
+        "total_rms": _finite(total_rms),
+        "total_rms_err": _finite(total_rms_error),
         "valid_segments": valid.tolist(),
         "band_bin_counts": {
             name: int(np.count_nonzero(weights[name] > 0)) for name in BAND_ORDER
         },
     }
+
+
+def _hue_with_errors(pc1, pc2, variances, weights, power, valid, m):
+    """Hue in degrees on [0, 360) with linearly propagated 1-sigma errors.
+
+    The value is Stingray's hue_from_power_color(PC1, PC2) about the Heil
+    centre, wrapped to [0, 360) as Stingray's plot_hues does. Stingray gives
+    no uncertainty. With x = log10(PC1/PC1_0), y = log10(PC2/PC2_0) and
+    hue = 3*pi/4 - atan2(y, x), dhue/dx = y/r**2 and dhue/dy = -x/r**2. Each
+    log colour is differentiated with respect to every Fourier power P_i
+    (bandwidth weights over the band variances), so a bin split between two
+    bands contributes covariance; sigma(P_i) = P_i/sqrt(m) as for the colours.
+    Linearisation fails near the centre (small r), where errors grow large.
+    A point exactly at the centre has no defined hue and stays null.
+    """
+    count = power.shape[1]
+    hue = np.full(count, np.nan)
+    hue_error = np.full(count, np.nan)
+    if not valid.any():
+        return hue, hue_error
+    with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+        radians = np.asarray(
+            hue_from_power_color(pc1[valid], pc2[valid], center=list(HEIL_HUE_CENTER)),
+            dtype=float,
+        )
+        x = np.log10(pc1[valid] / HEIL_HUE_CENTER[0])
+        y = np.log10(pc2[valid] / HEIL_HUE_CENTER[1])
+        radius_squared = x**2 + y**2
+        ln10 = np.log(10)
+        dx = (
+            weights["C"][:, None] / variances["C"][None, valid]
+            - weights["A"][:, None] / variances["A"][None, valid]
+        ) / ln10
+        dy = (
+            weights["B"][:, None] / variances["B"][None, valid]
+            - weights["D"][:, None] / variances["D"][None, valid]
+        ) / ln10
+        derivative = (y * dx - x * dy) / radius_squared
+        error = np.sqrt(np.sum((derivative * power[:, valid]) ** 2 / m, axis=0))
+    defined = (radius_squared > 0) & np.isfinite(radians) & np.isfinite(error)
+    values = np.full(radians.shape, np.nan)
+    errors = np.full(radians.shape, np.nan)
+    values[defined] = np.degrees(np.mod(radians[defined], 2 * np.pi))
+    errors[defined] = np.degrees(error[defined])
+    hue[valid] = values
+    hue_error[valid] = errors
+    return hue, hue_error
+
+
+def _total_rms_with_errors(variances, weights, power, m):
+    """Fractional rms over the union of the four bands, with 1-sigma errors.
+
+    Heil et al. (2015) plot the total fractional rms in 0.0039-16 Hz against
+    hue; with contiguous bands A to D the summed band variances cover exactly
+    that range. rms = sqrt(sum of band variances), null unless that sum is
+    positive. The variance error uses the summed bandwidth weights of each
+    Fourier bin and sigma(P_i) = P_i/sqrt(m); sigma(rms) = sigma(var)/(2 rms).
+    """
+    total_weights = sum(weights[name] for name in BAND_ORDER)
+    selected = total_weights > 0
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        total_variance = sum(variances[name] for name in BAND_ORDER)
+        variance_error = np.sqrt(
+            np.sum((power[selected] * total_weights[selected, None]) ** 2 / m, axis=0)
+        )
+        defined = np.isfinite(total_variance) & (total_variance > 0)
+        rms = np.where(defined, np.sqrt(np.where(defined, total_variance, 1.0)), np.nan)
+        rms_error = np.where(defined, variance_error / (2 * rms), np.nan)
+    rms_error[~np.isfinite(rms_error)] = np.nan
+    rms[~np.isfinite(rms_error)] = np.nan
+    return rms, rms_error

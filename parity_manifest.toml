@@ -390,8 +390,8 @@ target_stingray = "2.3.2"
 "stingray.multitaper.Multitaper.rebin" = "planned:phase-7"
 
 # stingray.power_colors
-"stingray.power_colors.hue_from_logpower_color" = "planned:phase-3"
-"stingray.power_colors.hue_from_power_color" = "planned:phase-3"
+"stingray.power_colors.hue_from_logpower_color" = "not-exposed:called by hue_from_power_color, which the power-colors page calls on its linear PC1, PC2 about the same Heil centre"
+"stingray.power_colors.hue_from_power_color" = "panel:quicklook/power-colors"
 "stingray.power_colors.plot_hues" = "not-exposed:Matplotlib plotting helper; the app plots with Plotly"
 "stingray.power_colors.plot_power_colors" = "not-exposed:Matplotlib plotting helper; the app plots with Plotly"
 "stingray.power_colors.power_color" = "planned:phase-3"

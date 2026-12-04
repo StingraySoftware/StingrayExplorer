@@ -31,6 +31,7 @@ from .analysis_helpers import (
 )
 from .power_color_helpers import (
     BAND_ORDER,
+    HEIL_HUE_CENTER,
     integrate_power_colors,
     validate_power_color_inputs,
 )
@@ -251,6 +252,21 @@ class TimingService(BaseService):
                 scientific_warnings.append(
                     f"{invalid_count} of {len(segment_times)} segments lack a positive >=3 sigma variance detection in all four bands; their power colours are null."
                 )
+            contiguous = all(
+                np.isclose(bands[low][1], bands[high][0], rtol=1e-12, atol=0)
+                for low, high in zip(BAND_ORDER, BAND_ORDER[1:])
+            )
+            if not contiguous:
+                scientific_warnings.append(
+                    "The four bands leave frequency gaps, so the total rms on the hue-rms diagram sums only the band variances, not the full range from A's minimum to D's maximum as in Heil et al. (2015)."
+                )
+            uncertain_hues = sum(
+                1 for error in integrated["hue_err"] if error is not None and error > 30
+            )
+            if uncertain_hues:
+                scientific_warnings.append(
+                    f"{uncertain_hues} hue values have propagated errors above 30 degrees; points near the diagram centre make the linearised hue error unreliable."
+                )
             if any(count < 30 for count in integrated["band_bin_counts"].values()):
                 scientific_warnings.append(
                     "At least one band has fewer than 30 Fourier bins. Propagated Gaussian errors and the 3 sigma detection screen are approximate; use longer segments or averaged spectra for inference."
@@ -275,6 +291,8 @@ class TimingService(BaseService):
                 "segment_size": actual_segment_size,
                 "df": float(dps.df),
                 "detection_sigma": 3,
+                "hue_center": list(HEIL_HUE_CENTER),
+                "total_rms_bands_contiguous": bool(contiguous),
                 "warnings": scientific_warnings,
                 "selection": selection_record(event_list),
                 "metadata": {
@@ -286,8 +304,15 @@ class TimingService(BaseService):
                         "pc1_err": "1",
                         "pc2": "1",
                         "pc2_err": "1",
+                        "hue": "deg",
+                        "hue_err": "deg",
+                        "total_rms": "rms/mean",
+                        "total_rms_err": "rms/mean",
                     },
                     "power_color_definition": {"pc1": "C/A", "pc2": "B/D"},
+                    "hue_definition": "stingray.power_colors.hue_from_power_color(PC1, PC2, center=hue_center), wrapped to [0, 360) degrees: clockwise angle of (log10 PC1, log10 PC2) about the Heil et al. (2015) centre, measured from the -45 degree (upper-left) direction",
+                    "hue_uncertainty": "linear propagation of the same periodogram errors through log10 colours and the hue angle, including covariance of bins shared by bands; unreliable near the centre",
+                    "total_rms_definition": "sqrt(A + B + C + D variances), null unless the sum is positive; equals the 0.0039-16 Hz rms of Heil et al. (2015) for the canonical contiguous bands",
                     "uncertainty": "observed periodogram P/sqrt(m), m=1; integrated errors and covariance-aware ratio derivatives in quadrature",
                     "validity_policy": "all four band variances positive and >=3 sigma; null ratios preserve time alignment",
                     "measurement": "per-segment exploratory",
@@ -307,7 +332,7 @@ class TimingService(BaseService):
                         "freq_ranges": bands,
                         "output_name": output_name,
                     },
-                    method="Fourier-bin overlap integration of common-mean fractional-rms density minus per-segment theoretical Poisson noise",
+                    method="Fourier-bin overlap integration of common-mean fractional-rms density minus per-segment theoretical Poisson noise; hue from stingray.power_colors.hue_from_power_color",
                     poisson_model="2 * segment_count_rate / common_mean_count_rate**2",
                     reference="https://arxiv.org/html/1405.2024v2",
                 ),
