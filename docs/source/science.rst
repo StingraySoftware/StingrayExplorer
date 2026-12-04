@@ -154,8 +154,15 @@ the first list lags the second.
 * For averaged spectra, Stingray gives the Bendat & Piersol uncertainty
   sqrt((1 - g²)/(2 g² m)), where g² is the raw coherence and m the number of
   segments. It holds only for many segments. Where g² is zero the uncertainty
-  is undefined: it is left null, with a warning. The result records which
-  release convention produced it.
+  is undefined: it is left null, with a warning. g² is set to zero where the
+  noise bias exceeds the cross power, as in Stingray 2.3. Older releases
+  compute the uncertainty differently (2.2 to 2.2.3 use the wrong averaging
+  count in the bias, and up to 2.2.10 the bias is dropped instead of setting
+  g² to zero), so on those releases the application computes the Stingray 2.3
+  values from the same inputs; every release gives the same error bars.
+  The lag-energy spectrum uses the same rule for each energy band, so its error
+  bars also agree across releases; a band where the noise bias exceeds the
+  cross power has a null error bar and a warning.
 * A single cross spectrum over the one common good-time interval gives lags
   without uncertainties, because Stingray returns none. Event lists whose
   common exposure has gaps must be averaged instead.

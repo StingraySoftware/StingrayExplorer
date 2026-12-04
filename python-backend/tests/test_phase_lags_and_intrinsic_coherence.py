@@ -308,12 +308,59 @@ def test_stingray_2_3_0_per_frequency_path_matches_the_method(coherent_state, ad
     np.testing.assert_allclose(looped[1], method[1], rtol=1e-12, equal_nan=True)
 
 
-def test_lag_error_method_names_the_release_convention(monkeypatch):
-    monkeypatch.setattr(scientific_compatibility, "_release", lambda: Version("2.2.3"))
-    assert "number of time bins" in scientific_compatibility.averaged_lag_error_method()
-    monkeypatch.setattr(scientific_compatibility, "_release", lambda: Version("2.2.4"))
-    assert "error_on_averaged_cross_spectrum" in (
-        scientific_compatibility.averaged_lag_error_method()
+def test_lag_error_method_is_the_same_on_every_release(monkeypatch):
+    methods = set()
+    for release in ("2.2", "2.2.3", "2.2.4", "2.3.2"):
+        monkeypatch.setattr(
+            scientific_compatibility, "_release", lambda r=release: Version(r)
+        )
+        methods.add(scientific_compatibility.averaged_lag_error_method())
+    assert methods == {scientific_compatibility.AVERAGED_LAG_ERROR_METHOD}
+    assert "error_on_averaged_cross_spectrum" in methods.pop()
+
+
+def test_lag_errors_before_2_3_use_the_stingray_2_3_estimator(
+    coherent_state, monkeypatch
+):
+    """Releases 2.2-2.2.10 get the uncertainties Stingray 2.3 computes."""
+    events = [coherent_state.get_event_data(n) for n in ("subject", "reference")]
+    cross = AveragedCrossspectrum.from_events(
+        *events, dt=DT, segment_size=SEGMENT, norm="leahy", silent=True
+    )
+    monkeypatch.setattr(scientific_compatibility, "_release", lambda: Version("2.3.0"))
+    assert scientific_compatibility.averaged_phase_lag_errors(cross) is None
+
+    p1, p2 = cross.pds1.unnorm_power, cross.pds2.unnorm_power
+    bias = (p1 * p2 - (p1 - cross.nphots1) * (p2 - cross.nphots2)) / cross.m
+    numerator = np.abs(cross.unnorm_power) ** 2 - bias
+    gsq = np.where(numerator < 0, 0, numerator) / (p1 * p2)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        expected = np.sqrt((1 - gsq) / (2 * gsq * cross.m))
+    for release in ("2.2", "2.2.3", "2.2.4", "2.2.10"):
+        monkeypatch.setattr(
+            scientific_compatibility, "_release", lambda r=release: Version(r)
+        )
+        np.testing.assert_allclose(
+            scientific_compatibility.averaged_phase_lag_errors(cross),
+            expected,
+            rtol=1e-12,
+        )
+
+    result = TimingService(coherent_state).calculate_time_lags(
+        "subject", "reference", dt=DT, segment_size=SEGMENT
+    )["data"]
+    freq = np.asarray(result["freq"], dtype=float)
+    finite = np.isfinite(expected)
+    np.testing.assert_allclose(
+        _values(result["phase_lags_err"])[finite], expected[finite], rtol=1e-12
+    )
+    np.testing.assert_allclose(
+        _values(result["time_lags_err"]),
+        _values(result["phase_lags_err"]) / (2 * np.pi * freq),
+        rtol=1e-12,
+    )
+    assert result["lag_error_method"] == (
+        scientific_compatibility.AVERAGED_LAG_ERROR_METHOD
     )
 
 
@@ -390,7 +437,15 @@ def test_stored_lag_and_coherence_records_export_as_tables(coherent_state):
     lags = build_analysis_result_table(coherent_state.get_analysis_result("lags"))
     assert str(lags["phase_lags"].unit) == "rad"
     assert str(lags["phase_lags_err"].unit) == "rad"
-    coherence = build_analysis_result_table(coherent_state.get_analysis_result("coh"))
+    record = coherent_state.get_analysis_result("coh")
+    coherence = build_analysis_result_table(record)
+    if scientific_compatibility._release() < Version("2.3.0"):
+        # Older releases have no intrinsic coherence; the record says so.
+        assert "intrinsic_coherence" not in coherence.colnames
+        assert record["intrinsic_coherence_unavailable"] == (
+            scientific_compatibility.INTRINSIC_COHERENCE_UNAVAILABLE
+        )
+        return
     assert "intrinsic_coherence" in coherence.colnames
     assert "intrinsic_coherence_err" in coherence.colnames
 

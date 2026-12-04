@@ -249,13 +249,54 @@ def _warning_mode_skips(identity):
     return []
 
 
+INTRINSIC_COHERENCE_CASES = (
+    "test_intrinsic_coherence_matches_vaughan_nowak_and_is_unity_for_a_coherent_signal[False]",
+    "test_intrinsic_coherence_matches_vaughan_nowak_and_is_unity_for_a_coherent_signal[True]",
+    "test_intrinsic_coherence_warns_about_few_averages",
+)
+INTRINSIC_METHOD_CASES = (
+    "test_stingray_2_3_0_per_frequency_path_matches_the_method[False]",
+    "test_stingray_2_3_0_per_frequency_path_matches_the_method[True]",
+)
+
+
+def _release_skips(identity):
+    """Cases that compare with behaviour newer than the installed release."""
+    from packaging.version import Version
+
+    release = Version(identity["version"])
+    expected = []
+    if release < Version("2.3.0"):
+        expected += _cases(
+            "test_phase_lags_and_intrinsic_coherence",
+            "Intrinsic coherence needs Stingray 2.3.0 or newer",
+            INTRINSIC_COHERENCE_CASES,
+        )
+        expected += _cases(
+            "test_varenergy_service",
+            "Compares with the 2.3 LagSpectrum",
+            ("test_rebound_lag_spectrum_matches_stingray_where_it_already_agrees",),
+        )
+    if release < Version("2.3.1"):
+        expected += _cases(
+            "test_phase_lags_and_intrinsic_coherence",
+            "Compares with the 2.3.1+ AveragedCrossspectrum method",
+            INTRINSIC_METHOD_CASES,
+        )
+    return expected
+
+
 def expected_skips(identity, *, coverage="full", allow_git=False):
     """Compute the exact multiset, including case identity and reported reason."""
     if coverage not in {"full", "focused", "pulsar"}:
         raise ValueError(f"Unsupported compatibility coverage: {coverage}")
     expected = _precision_skips(identity, coverage)
     if coverage == "full":
-        expected += _platform_skips(identity) + _warning_mode_skips(identity)
+        expected += (
+            _platform_skips(identity)
+            + _warning_mode_skips(identity)
+            + _release_skips(identity)
+        )
         if not allow_git:
             expected += _cases("test_repository_hygiene", NO_GIT_REASON, GIT_CASES)
         elif not identity["git_available"]:

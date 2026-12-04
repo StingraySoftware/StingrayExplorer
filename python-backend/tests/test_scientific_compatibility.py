@@ -237,8 +237,12 @@ def test_bispectrum_adapter_keeps_the_cumulant_only_call_on_older_releases(
 ):
     from stingray import bispectrum
 
+    import stingray
+
     _CumulantOnlyBispectrum.calls = []
     monkeypatch.setattr(bispectrum, "Bispectrum", _CumulantOnlyBispectrum)
+    # 2.2-2.2.2 take the separate toeplitz path; this stub models 2.2.3-2.3.2.
+    monkeypatch.setattr(stingray, "__version__", "2.2.10")
     compatible_bispectrum("lc", maxlag=10, scale="unbiased", window="hamming")
     assert _CumulantOnlyBispectrum.calls == [
         dict(lc="lc", maxlag=10, window="hamming", scale="unbiased")

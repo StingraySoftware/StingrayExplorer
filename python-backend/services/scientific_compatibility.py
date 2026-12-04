@@ -49,27 +49,161 @@ def averaged_raw_coherence(spectrum):
     return coherence, error
 
 
-def averaged_lag_error_method():
-    """How the installed release computes averaged phase-lag uncertainties.
+#: The phase-lag uncertainty every supported release reports through the app.
+AVERAGED_LAG_ERROR_METHOD = (
+    "Bendat & Piersol (2011) sqrt((1 - g^2) / (2 g^2 m)), with g^2 the raw "
+    "coherence after removing its m-average noise bias, set to 0 (undefined "
+    "uncertainty) where the bias exceeds the cross power, as in Stingray 2.3 "
+    "(stingray.fourier.error_on_averaged_cross_spectrum)"
+)
 
-    Every supported release returns ``sqrt((1 - g^2) / (2 g^2 m))`` (Bendat &
-    Piersol 2011) from ``AveragedCrossspectrum.phase_lag``, with g^2 the raw
-    coherence and m the number of averaged segments; time-lag errors are the
-    same values divided by 2 pi f. Only the coherence that enters differs.
+
+def averaged_lag_error_method():
+    """How averaged phase-lag uncertainties are computed on every release.
+
+    Time-lag errors are the same values divided by 2 pi f. Releases before
+    2.3.0 compute them differently inside Stingray;
+    :func:`averaged_phase_lag_errors` replaces those values, so the method is
+    the same everywhere.
+    """
+    return AVERAGED_LAG_ERROR_METHOD
+
+
+def averaged_phase_lag_errors(spectrum):
+    """Phase-lag uncertainties as Stingray 2.3 computes them, or ``None``.
+
+    Stingray 2.3 takes them from ``error_on_averaged_cross_spectrum``:
+    sigma = sqrt((1 - g^2) / (2 g^2 m)) (Bendat & Piersol 2011), with
+    g^2 = max(|C|^2 - b^2, 0) / (P1 P2) and b^2 the noise bias of Ingram
+    (2019, MNRAS 489, 3927) for m averages (zero above 500). Where the bias
+    exceeds the cross power, g^2 is 0 and the uncertainty is undefined.
+
+    Older releases differ. 2.2 to 2.2.3 use their own ``coherence()``, whose
+    bias term takes the number of time bins per segment in place of m.
+    2.2.4 to 2.2.10 use the right m but, where the bias exceeds the cross
+    power, drop the bias instead of setting g^2 to 0, which gives a finite
+    and too small uncertainty. Both are replaced by the 2.3 values here, from
+    the same inputs Stingray uses; 2.3.0 and newer return ``None`` and their
+    own ``phase_lag`` is used unchanged.
     """
     from packaging.version import Version
 
-    if _release() >= Version("2.2.4"):
-        return (
-            "Bendat & Piersol (2011) sqrt((1 - g^2) / (2 g^2 m)), with g^2 the "
-            "raw coherence and its m-average noise bias "
-            "(stingray.fourier.error_on_averaged_cross_spectrum)"
-        )
-    return (
-        "Bendat & Piersol (2011) sqrt((1 - g^2) / (2 g^2 m)), with g^2 this "
-        "release's AveragedCrossspectrum.coherence(), whose noise-bias term "
-        "uses the number of time bins per segment instead of m"
+    if _release() >= Version("2.3.0"):
+        return None
+    if getattr(spectrum, "channels_overlap", False):
+        # The overlapping-band formula (Ingram 2019 eq. 19) is the same on
+        # every release; the application never builds such spectra here.
+        return None
+    return _stingray_2_3_phase_error(
+        np.asarray(spectrum.unnorm_power),
+        np.asarray(spectrum.pds1.unnorm_power, dtype=float),
+        np.asarray(spectrum.pds2.unnorm_power, dtype=float),
+        poisson_level(norm="none", n_ph=spectrum.nphots1),
+        poisson_level(norm="none", n_ph=spectrum.nphots2),
+        spectrum.m,
     )
+
+
+def _stingray_2_3_phase_error(cross, first, second, first_noise, second_noise, m):
+    """Bendat & Piersol phase error with g^2 clipped at 0, as in Stingray 2.3.
+
+    The ``common_ref=False`` branch of 2.3's ``error_on_averaged_cross_spectrum``:
+    g^2 = max(|C|^2 - b^2, 0) / (P1 P2) with the noise bias b^2 of Ingram
+    (2019) for m averages (zero above 500), and sqrt((1 - g^2) / (2 g^2 m)),
+    which is infinite where g^2 is 0.
+    """
+    cross = np.asarray(cross)
+    averages = np.broadcast_to(np.asarray(m, dtype=float), cross.shape)
+    bias = np.where(
+        averages > 500,
+        0.0,
+        (first * second - (first - first_noise) * (second - second_noise)) / averages,
+    )
+    numerator = np.maximum((cross * np.conj(cross)).real - bias, 0.0)
+    coherence = numerator / (first * second)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.sqrt((1 - coherence) / (2 * coherence * averages))
+
+
+def _error_on_averaged_cross_spectrum_2_3(
+    cross_power,
+    seg_power,
+    ref_power,
+    n_ave,
+    seg_power_noise,
+    ref_power_noise,
+    common_ref=False,
+):
+    """The installed ``error_on_averaged_cross_spectrum`` with 2.3 phase errors.
+
+    Up to 2.2.10 the function body is the same as in 2.3 except for its
+    ``raw_coherence`` call, which keeps |C|^2 where the noise bias exceeds it
+    instead of setting g^2 to 0. Only that phase error is replaced; the
+    ``common_ref`` branch and the other errors come from the installed release.
+    """
+    from stingray.fourier import error_on_averaged_cross_spectrum
+
+    real_error, imaginary_error, phase_error, amplitude_error = (
+        error_on_averaged_cross_spectrum(
+            cross_power,
+            seg_power,
+            ref_power,
+            n_ave,
+            seg_power_noise,
+            ref_power_noise,
+            common_ref=common_ref,
+        )
+    )
+    if not common_ref:
+        phase_error = _stingray_2_3_phase_error(
+            cross_power,
+            np.asarray(seg_power, dtype=float),
+            np.asarray(ref_power, dtype=float),
+            seg_power_noise,
+            ref_power_noise,
+            n_ave,
+        )
+        if np.ndim(phase_error) == 0:
+            phase_error = float(phase_error)
+    return real_error, imaginary_error, phase_error, amplitude_error
+
+
+def compatible_lag_spectrum(*args, **kwargs):
+    """Stingray's LagSpectrum with the lag errors of 2.3 on every release.
+
+    ``LagSpectrum._spectrum_function`` is the same on every supported release;
+    only the ``error_on_averaged_cross_spectrum`` it calls differs before
+    2.3.0 (see :func:`_error_on_averaged_cross_spectrum_2_3`). Before 2.3.0
+    the unchanged upstream method is rebound to a namespace where that name
+    resolves to the 2.3 behaviour, for this one construction, as
+    :func:`compatible_bispectrum` does. No installed module or class is
+    modified and the result is a plain LagSpectrum instance.
+    """
+    import types
+    from packaging.version import Version
+    from stingray import varenergyspectrum as module
+
+    if _release() >= Version("2.3.0"):
+        return module.LagSpectrum(*args, **kwargs)
+    function = module.LagSpectrum._spectrum_function
+    namespace = dict(
+        function.__globals__,
+        error_on_averaged_cross_spectrum=_error_on_averaged_cross_spectrum_2_3,
+    )
+    rebound = types.FunctionType(
+        function.__code__,
+        namespace,
+        function.__name__,
+        function.__defaults__,
+        function.__closure__,
+    )
+    result = module.LagSpectrum.__new__(module.LagSpectrum)
+    result._spectrum_function = types.MethodType(rebound, result)
+    try:
+        result.__init__(*args, **kwargs)
+    finally:
+        result.__dict__.pop("_spectrum_function", None)
+    return result
 
 
 #: Why intrinsic coherence is unavailable before Stingray 2.3.0.

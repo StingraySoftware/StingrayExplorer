@@ -23,6 +23,7 @@ from .scientific_compatibility import (
     INTRINSIC_COHERENCE_UNAVAILABLE,
     averaged_intrinsic_coherence,
     averaged_lag_error_method,
+    averaged_phase_lag_errors,
     averaged_raw_coherence,
 )
 from .analysis_helpers import (
@@ -534,6 +535,15 @@ class TimingService(BaseService):
                 phase_lags, phase_lags_err = phase_result
             else:
                 phase_lags, phase_lags_err = phase_result, None
+            if phase_lags_err is not None:
+                # Releases before 2.3.0 compute these differently; use the
+                # Stingray 2.3 values so every release gives the same errors.
+                backported = averaged_phase_lag_errors(cs)
+                if backported is not None:
+                    phase_lags_err = backported
+                    time_lags_err = backported / (
+                        2 * np.pi * np.asarray(cs.freq, dtype=float)
+                    )
 
             freq = np.asarray(cs.freq, dtype=float)
             time_lags = np.real(np.asarray(time_lags))

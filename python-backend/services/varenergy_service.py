@@ -25,7 +25,6 @@ from stingray.varenergyspectrum import (
     CountSpectrum,
     CovarianceSpectrum,
     ExcessVarianceSpectrum,
-    LagSpectrum,
     RmsSpectrum,
 )
 
@@ -38,7 +37,10 @@ from .analysis_helpers import (
     finite_list,
     segment_size_error,
 )
-from .scientific_compatibility import mask_legacy_low_count_rms
+from .scientific_compatibility import (
+    compatible_lag_spectrum,
+    mask_legacy_low_count_rms,
+)
 from .stored_results import output_name_error, publish_record, stored_result_field
 from .base_service import BaseService
 
@@ -510,6 +512,19 @@ class VarEnergyService(BaseService):
             if advice not in warnings:
                 warnings.append(advice)
 
+    def _add_undefined_lag_error_note(
+        self, values, errors, warnings: List[str]
+    ) -> None:
+        """Explain null lag error bars next to finite lags."""
+        values = np.asarray(values, dtype=float)
+        undefined = np.isfinite(values) & ~np.isfinite(np.asarray(errors, dtype=float))
+        if undefined.any():
+            warnings.append(
+                f"{int(undefined.sum())} of {values.size} lag uncertainties are "
+                "undefined (the noise bias exceeds the cross power in that band, "
+                "so the coherence is zero); those error bars are null."
+            )
+
     def _publish(
         self,
         output_name: Optional[str],
@@ -694,7 +709,7 @@ class VarEnergyService(BaseService):
             if gti_note:
                 warnings.append(gti_note)
             with collect_warnings(warnings):
-                spectrum = LagSpectrum(
+                spectrum = compatible_lag_spectrum(
                     event_list,
                     freq_interval=[float(freq_min), float(freq_max)],
                     energy_spec=self._energy_spec(
@@ -705,6 +720,9 @@ class VarEnergyService(BaseService):
                     segment_size=float(segment_size),
                 )
             self._add_nan_advice(spectrum.spectrum, warnings, "lag")
+            self._add_undefined_lag_error_note(
+                spectrum.spectrum, spectrum.spectrum_error, warnings
+            )
 
             data = {
                 "energy": finite_list(spectrum.energy),
@@ -918,7 +936,7 @@ class VarEnergyService(BaseService):
                     segment_size=float(segment_size),
                     norm="frac",
                 )
-                lag = LagSpectrum(
+                lag = compatible_lag_spectrum(
                     event_list,
                     freq_interval=freq_interval,
                     energy_spec=energy_spec,
@@ -929,6 +947,9 @@ class VarEnergyService(BaseService):
             mask_legacy_low_count_rms(rms, event_list, float(segment_size), warnings)
             self._add_nan_advice(rms.spectrum, warnings, "rms")
             self._add_nan_advice(lag.spectrum, warnings, "lag")
+            self._add_undefined_lag_error_note(
+                lag.spectrum, lag.spectrum_error, warnings
+            )
 
             data = {
                 "energy": finite_list(counts.energy),
