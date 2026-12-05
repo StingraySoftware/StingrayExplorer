@@ -790,14 +790,14 @@ class TimingService(BaseService):
                     f"Unexpected coherence() result shape {coherence_vals.shape}"
                 )
 
-            # Keep the estimator unclipped, but invalid/negative uncertainty
-            # estimates are not meaningful error-bar magnitudes.
+            # g^2 is 0 where the noise bias exceeds the cross power, as in
+            # Stingray 2.3; any other invalid uncertainty becomes a null bar.
             if coherence_err is not None:
                 coherence_err = np.asarray(coherence_err, dtype=float)
                 bad_error = ~np.isfinite(coherence_err) | (coherence_err < 0)
                 if bad_error.any():
                     scientific_warnings.append(
-                        "Some coherence uncertainties are undefined; affected error bars are null. Coherence estimates are not clipped."
+                        "Some coherence uncertainties are undefined; affected error bars are null."
                     )
                     coherence_err = np.where(bad_error, np.nan, coherence_err)
             # Intrinsic coherence (VN97): undefined bins stay null, never
@@ -876,6 +876,7 @@ class TimingService(BaseService):
                 "intrinsic_adjust_bias": bool(intrinsic_adjust_bias),
                 "metadata": {
                     "units": coherence_units,
+                    "coherence_definition": "Ingram (2019) raw coherence max(|<C>|^2 - b^2, 0) / (<P1><P2>), b^2 the m-average noise bias, 0 above 500 averages, as Stingray 2.3 AveragedCrossspectrum.raw_coherence; 0 where the bias exceeds the cross power; uncertainty VN97 sqrt(2) g^2 (1 - g^2) / sqrt(g^2 m), at least 1/m",
                     "intrinsic_coherence_definition": "Vaughan & Nowak (1997) (|<C>|^2 - b^2) / ((<P1> - N1)(<P2> - N2)) from stingray.fourier.intrinsic_coherence; b^2 from Ingram (2019), 0 above 500 averages; uncertainty VN97 eq. 8 (high powers, high coherence); null where a power is within 3 sigma of its Poisson level; not clipped to [0, 1]",
                 },
                 "provenance": operation_provenance(

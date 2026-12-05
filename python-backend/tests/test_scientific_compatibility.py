@@ -38,6 +38,74 @@ def test_coherence_bias_uses_averages_not_time_bin_count():
     )
 
 
+def test_raw_coherence_is_zero_where_the_noise_bias_exceeds_the_cross_power():
+    p1, p2 = np.array([100.0, 100.0]), np.array([100.0, 100.0])
+    # Bias (100 * 100 - 80 * 80) / 60 = 60 exceeds |C|^2 = 25 in the second bin.
+    c = np.array([90 + 0j, 3 + 4j])
+    spectrum = SimpleNamespace(
+        m=60,
+        nphots1=20,
+        nphots2=20,
+        unnorm_power=c,
+        pds1=SimpleNamespace(unnorm_power=p1),
+        pds2=SimpleNamespace(unnorm_power=p2),
+    )
+    values, errors = averaged_raw_coherence(spectrum)
+    assert values[1] == 0
+    assert errors[1] == pytest.approx(1 / 60)
+    expected = (8100 - 60) / 10000
+    assert values[0] == pytest.approx(expected)
+    assert errors[0] == pytest.approx(
+        np.sqrt(2) * expected * (1 - expected) / np.sqrt(expected * 60)
+    )
+
+
+def test_raw_coherence_uncertainty_is_never_below_one_over_m():
+    p1, p2 = np.array([100.0]), np.array([100.0])
+    spectrum = SimpleNamespace(
+        m=600,
+        nphots1=1,
+        nphots2=1,
+        unnorm_power=np.array([99.99 + 0j]),
+        pds1=SimpleNamespace(unnorm_power=p1),
+        pds2=SimpleNamespace(unnorm_power=p2),
+    )
+    values, errors = averaged_raw_coherence(spectrum)
+    # Above 500 averages there is no bias; g^2 is so close to 1 that the VN97
+    # value falls below the 1/m floor.
+    assert values[0] == pytest.approx(0.99980001)
+    assert errors[0] == pytest.approx(1 / 600)
+
+
+def test_raw_coherence_matches_stingray_2_3():
+    from packaging.version import Version
+    import stingray
+    from stingray import AveragedCrossspectrum
+
+    if Version(stingray.__version__) < Version("2.3.0"):
+        pytest.skip("Stingray before 2.3 computes raw coherence differently")
+    rng = np.random.default_rng(7)
+    # Independent Poisson noise: the bias exceeds the cross power in about
+    # two thirds of the bins.
+    first = np.sort(rng.uniform(0, 512, 8000))
+    second = np.sort(rng.uniform(0, 512, 6000))
+    with __import__("warnings").catch_warnings():
+        __import__("warnings").simplefilter("ignore")
+        spectrum = AveragedCrossspectrum.from_events(
+            EventList(time=first, gti=[[0, 512]]),
+            EventList(time=second, gti=[[0, 512]]),
+            dt=1 / 64,
+            segment_size=8,
+            norm="leahy",
+            silent=True,
+        )
+        reference, reference_error = spectrum.raw_coherence()
+        values, errors = averaged_raw_coherence(spectrum)
+    assert np.any(reference == 0) and np.any(reference > 0)
+    np.testing.assert_allclose(values, reference, rtol=1e-12, atol=0)
+    np.testing.assert_allclose(errors, reference_error, rtol=1e-12, atol=0)
+
+
 @pytest.mark.parametrize("requested,expected", [(0.05, 0.1), (0.18, 0.2), (0.2, 0.2)])
 def test_instrument_clock_rounding_preserves_input_and_counts(requested, expected):
     events = EventList(time=np.arange(0.01, 2, 0.02), gti=[[0, 2]], dt=0.1)

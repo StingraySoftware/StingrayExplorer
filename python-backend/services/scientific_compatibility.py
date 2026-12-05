@@ -83,32 +83,43 @@ def event_read_options(fmt, **options):
 
 
 def averaged_raw_coherence(spectrum):
-    """Use the number of averaged spectra, never the number of time bins.
+    """Raw coherence and its uncertainty as Stingray 2.3 computes them.
 
-    Older AveragedCrossspectrum.coherence passed n instead of m into the
-    finite-average bias correction. Evaluate the documented finite-average expression directly.
-    Preserve the application's VN97 uncertainty convention and null invalid
-    uncertainties in the calling service, rather than silently clipping them.
+    Stingray 2.3's ``AveragedCrossspectrum.raw_coherence``:
+    g^2 = max(|C|^2 - b^2, 0) / (P1 P2), with the noise bias b^2 of Ingram
+    (2019, MNRAS 489, 3927) for m averages (zero above 500), and the VN97
+    uncertainty sqrt(2) g^2 (1 - g^2) / sqrt(g^2 m), floored at 1/m. Where the
+    bias exceeds the cross power, g^2 is 0 and the uncertainty is 1/m; the
+    phase-lag errors use the same g^2 (:func:`averaged_phase_lag_errors`).
+
+    Older releases differ: 2.2 to 2.2.3 put the number of time bins in place
+    of m in the bias, and up to 2.2.10 the bias is dropped where it exceeds
+    the cross power, which leaves a finite, too high g^2. The values are
+    computed here from the same inputs so that every release agrees.
     """
     if np.any(np.asarray(spectrum.m) < 50):
         warnings.warn(
             "Number of segments used in averaging is significantly low; Gaussian coherence uncertainty estimates may be unreliable."
         )
     cross = np.asarray(spectrum.unnorm_power)
-    first, second = spectrum.pds1.unnorm_power, spectrum.pds2.unnorm_power
+    first = np.asarray(spectrum.pds1.unnorm_power, dtype=float)
+    second = np.asarray(spectrum.pds2.unnorm_power, dtype=float)
     first_noise = poisson_level(norm="none", n_ph=spectrum.nphots1)
     second_noise = poisson_level(norm="none", n_ph=spectrum.nphots2)
-    averages = np.asarray(spectrum.m)
-    bias = (first * second - (first - first_noise) * (second - second_noise)) / averages
-    bias = np.where(averages > 500, 0.0, bias)
-    raw = np.abs(cross) ** 2
-    numerator = np.where(raw - bias < 0, raw, raw - bias)
+    averages = np.broadcast_to(np.asarray(spectrum.m, dtype=float), cross.shape)
+    bias = np.where(
+        averages > 500,
+        0.0,
+        (first * second - (first - first_noise) * (second - second_noise)) / averages,
+    )
+    numerator = np.maximum((cross * np.conj(cross)).real - bias, 0.0)
     coherence = numerator / (first * second)
     with np.errstate(invalid="ignore", divide="ignore"):
-        error = (
-            np.sqrt(2.0) * coherence * (1 - coherence) / np.sqrt(coherence * spectrum.m)
-        )
-    error = np.where(coherence == 0, 0.0, error)
+        error = np.sqrt(2.0) * coherence * (1 - coherence) / np.sqrt(coherence * averages)
+    floor = 1.0 / averages
+    # Stingray's _apply_low_lim_to_coherence_uncertainty; NaN fails the
+    # comparison, so a 0/0 at g^2 = 0 is caught by the first test.
+    error = np.where((coherence == 0) | (error < floor), floor, error)
     return coherence, error
 
 

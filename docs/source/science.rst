@@ -167,6 +167,20 @@ the first list lags the second.
   without uncertainties, because Stingray returns none. Event lists whose
   common exposure has gaps must be averaged instead.
 
+The raw coherence is that of Stingray 2.3, ``AveragedCrossspectrum.raw_coherence``
+(`Ingram 2019 <https://doi.org/10.1093/mnras/stz2409>`_): the noise bias of
+the m averaged segments is removed from the squared cross amplitude and the
+result divided by the full powers.
+
+* Where the noise bias exceeds the cross amplitude the raw coherence is 0, the
+  same g² that the lag uncertainties use. The bias term is zero above 500
+  segments.
+* Its uncertainty is that of Vaughan & Nowak (1997), never smaller than 1/m.
+* Older releases differ (2.2 to 2.2.3 use the wrong averaging count in the
+  bias, and up to 2.2.10 the bias is dropped instead of setting the coherence
+  to 0), so the application computes the Stingray 2.3 values from the same
+  inputs on every release.
+
 The intrinsic coherence follows
 `Vaughan & Nowak (1997) <https://doi.org/10.1086/310430>`_: the noise bias is
 removed from the squared cross amplitude, and the Poisson level from both
