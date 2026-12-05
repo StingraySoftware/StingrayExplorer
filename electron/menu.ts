@@ -9,7 +9,8 @@ const isMac = process.platform === 'darwin';
 export function createAppMenu(
   mainWindow: BrowserWindow,
   onCommand: (command: MenuCommand) => void,
-  reloadWindow: (ignoreCache?: boolean) => void
+  reloadWindow: (ignoreCache?: boolean) => void,
+  allowDevTools: boolean
 ): void {
   const dispatch = (command: MenuCommand): void => {
     if (!mainWindow.isDestroyed()) onCommand(command);
@@ -124,7 +125,7 @@ export function createAppMenu(
       submenu: [
         { label: 'Reload', accelerator: 'CmdOrCtrl+R', click: (): void => reloadWindow() },
         { label: 'Force Reload', accelerator: 'CmdOrCtrl+Shift+R', click: (): void => reloadWindow(true) },
-        { role: 'toggleDevTools' },
+        ...(allowDevTools ? [{ role: 'toggleDevTools' as const }] : []),
         { type: 'separator' },
         { role: 'resetZoom' },
         { role: 'zoomIn' },

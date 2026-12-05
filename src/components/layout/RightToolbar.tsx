@@ -74,6 +74,8 @@ const RightToolbar: React.FC<RightToolbarProps> = ({ visible = true }) => {
 
   // App version
   const [version, setVersion] = useState<string>('');
+  // Packaged builds disable DevTools, so the shortcut is offered only in development.
+  const [devToolsAvailable, setDevToolsAvailable] = useState(false);
 
   // Menu/popover states
   const [notificationsAnchor, setNotificationsAnchor] = useState<null | HTMLElement>(null);
@@ -94,6 +96,7 @@ const RightToolbar: React.FC<RightToolbarProps> = ({ visible = true }) => {
       if (window.electronAPI) {
         const appVersion = await window.electronAPI.getAppVersion();
         setVersion(appVersion);
+        setDevToolsAvailable(await window.electronAPI.isDev());
       }
     };
     getVersion();
@@ -701,12 +704,14 @@ const RightToolbar: React.FC<RightToolbarProps> = ({ visible = true }) => {
         anchorOrigin={{ vertical: 'center', horizontal: 'left' }}
         transformOrigin={{ vertical: 'center', horizontal: 'right' }}
       >
-        <MenuItem onClick={() => { handleOpenDevTools(); setDebugAnchor(null); }}>
-          <ListItemIcon>
-            <DeveloperModeIcon fontSize="small" />
-          </ListItemIcon>
-          <ListItemText>Open DevTools</ListItemText>
-        </MenuItem>
+        {devToolsAvailable && (
+          <MenuItem onClick={() => { handleOpenDevTools(); setDebugAnchor(null); }}>
+            <ListItemIcon>
+              <DeveloperModeIcon fontSize="small" />
+            </ListItemIcon>
+            <ListItemText>Open DevTools</ListItemText>
+          </MenuItem>
+        )}
         <MenuItem onClick={() => {
           addNotification({ type: 'success', title: 'Test', message: 'Test notification sent!' });
           setDebugAnchor(null);

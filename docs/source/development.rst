@@ -27,6 +27,14 @@ per-launch secrets: a session secret that every request must carry, and a key
 for signing file grants. The renderer never sees a file path chosen in a native
 dialog; it receives a short-lived signed grant and sends that instead.
 
+The renderer runs with ``sandbox: true`` and context isolation, and it reaches
+Electron only through the preload bridge. Main-process handlers for dialogs,
+the clipboard, window controls, DevTools and external links answer only the
+application's own top-level document. A new privileged IPC channel should check
+its sender in the same way. External links open only for ``https`` and
+``mailto`` URLs. Packaged builds disable DevTools unless the application is
+started with ``STINGRAY_EXPLORER_DEVTOOLS=1``.
+
 Service errors follow three conventions:
 
 * errors caused by the data, such as a selection that keeps no photons, return

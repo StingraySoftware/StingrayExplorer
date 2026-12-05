@@ -35,7 +35,7 @@ describe('native menu commands', () => {
   beforeEach(() => {
     commands.length = 0;
     reload.mockReset();
-    createAppMenu({ isDestroyed: () => false } as Parameters<typeof createAppMenu>[0], (command) => commands.push(command), reload);
+    createAppMenu({ isDestroyed: () => false } as Parameters<typeof createAppMenu>[0], (command) => commands.push(command), reload, true);
   });
 
   it('connects file, workspace, and preference actions through typed commands', () => {
@@ -72,5 +72,12 @@ describe('native menu commands', () => {
       { type: 'navigate', path: '/modeling/builder' },
       { type: 'navigate', path: '/modeling/comparison' },
     ]);
+  });
+
+  it('offers DevTools only when they are allowed', () => {
+    const hasDevTools = (): boolean => JSON.stringify(mocks.template).includes('toggleDevTools');
+    expect(hasDevTools()).toBe(true);
+    createAppMenu({ isDestroyed: () => false } as Parameters<typeof createAppMenu>[0], () => undefined, reload, false);
+    expect(hasDevTools()).toBe(false);
   });
 });

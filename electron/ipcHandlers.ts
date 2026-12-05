@@ -6,14 +6,17 @@ import {
   clipboard,
   BrowserWindow,
   type OpenDialogOptions,
+  type IpcMainEvent,
   type IpcMainInvokeEvent,
 } from 'electron';
 import { PythonManager, type NativeFileGrant } from './pythonManager';
+import { isAllowedExternalUrl } from './securityPolicy';
 import type { BackendStatus } from '../src/types/backendStatus';
 
 type PythonManagerGetter = () => PythonManager | null;
 type PythonRestarter = () => Promise<void>;
 type BackendStatusGetter = () => BackendStatus;
+type SenderCheck = (event: IpcMainEvent | IpcMainInvokeEvent) => boolean;
 
 function requirePythonManager(pythonManager: PythonManager | null): PythonManager {
   if (!pythonManager) {
@@ -31,8 +34,17 @@ export function setupIpcHandlers(
   getPythonManager: PythonManagerGetter,
   restartPython: PythonRestarter,
   getBackendStatus: BackendStatusGetter,
-  isTrustedSender: (event: IpcMainInvokeEvent) => boolean
+  isTrustedSender: SenderCheck,
+  allowDevTools: boolean
 ): void {
+  // Privileged channels answer only the application's own top-level document.
+  // A child frame or a page the window was navigated to cannot open dialogs,
+  // reach the clipboard, drive the window or launch external applications.
+  const requireTrustedSender = (event: IpcMainEvent | IpcMainInvokeEvent, channel: string): void => {
+    if (!isTrustedSender(event)) throw new Error(`${channel} is not from the trusted application frame`);
+  };
+  const fromTrustedSender = (event: IpcMainEvent): boolean => isTrustedSender(event);
+
   // ============================================
   // File Dialog Handlers
   // ============================================
@@ -50,6 +62,7 @@ export function setupIpcHandlers(
         multiple?: boolean;
       }
     ): Promise<NativeFileGrant[] | null> => {
+      requireTrustedSender(event, 'dialog:openGrantedFile');
       const parentWindow = BrowserWindow.fromWebContents(event.sender);
       const dialogOptions: OpenDialogOptions = {
         title: options?.title || 'Open Scientific File',
@@ -82,6 +95,7 @@ export function setupIpcHandlers(
         filters?: { name: string; extensions: string[] }[];
       }
     ): Promise<NativeFileGrant | null> => {
+      requireTrustedSender(event, 'dialog:saveGrantedFile');
       const parentWindow = BrowserWindow.fromWebContents(event.sender);
       const dialogOptions = {
         title: options?.title || 'Export Scientific Data',
@@ -122,7 +136,7 @@ export function setupIpcHandlers(
   // calling pythonManager.restart() directly would leave the renderer's
   // backend status stale until a window reload.
   ipcMain.handle('python:restart', (event) => {
-    if (!isTrustedSender(event)) throw new Error('Backend restart is not from the trusted application frame');
+    requireTrustedSender(event, 'Backend restart');
     return restartPython();
   });
 
@@ -151,11 +165,13 @@ export function setupIpcHandlers(
   // ============================================
 
   ipcMain.on('window:minimize', (event) => {
+    if (!fromTrustedSender(event)) return;
     const window = BrowserWindow.fromWebContents(event.sender);
     window?.minimize();
   });
 
   ipcMain.on('window:maximize', (event) => {
+    if (!fromTrustedSender(event)) return;
     const window = BrowserWindow.fromWebContents(event.sender);
     if (window?.isMaximized()) {
       window.unmaximize();
@@ -165,11 +181,13 @@ export function setupIpcHandlers(
   });
 
   ipcMain.on('window:close', (event) => {
+    if (!fromTrustedSender(event)) return;
     const window = BrowserWindow.fromWebContents(event.sender);
     window?.close();
   });
 
   ipcMain.on('window:toggleFullscreen', (event) => {
+    if (!fromTrustedSender(event)) return;
     const window = BrowserWindow.fromWebContents(event.sender);
     if (window) {
       window.setFullScreen(!window.isFullScreen());
@@ -177,6 +195,7 @@ export function setupIpcHandlers(
   });
 
   ipcMain.on('window:openDevTools', (event) => {
+    if (!allowDevTools || !fromTrustedSender(event)) return;
     const window = BrowserWindow.fromWebContents(event.sender);
     if (window) {
       window.webContents.openDevTools();
@@ -187,7 +206,9 @@ export function setupIpcHandlers(
   // Shell Handlers
   // ============================================
 
-  ipcMain.handle('shell:openExternal', async (_event, url: string) => {
+  ipcMain.handle('shell:openExternal', async (event, url: unknown) => {
+    requireTrustedSender(event, 'shell:openExternal');
+    if (!isAllowedExternalUrl(url)) throw new Error('Only https and mailto links can be opened outside the application');
     await shell.openExternal(url);
   });
 
@@ -195,11 +216,13 @@ export function setupIpcHandlers(
   // Clipboard Handlers
   // ============================================
 
-  ipcMain.on('clipboard:copy', (_event, text: string) => {
+  ipcMain.on('clipboard:copy', (event, text: unknown) => {
+    if (!fromTrustedSender(event) || typeof text !== 'string') return;
     clipboard.writeText(text);
   });
 
-  ipcMain.handle('clipboard:read', () => {
+  ipcMain.handle('clipboard:read', (event) => {
+    requireTrustedSender(event, 'clipboard:read');
     return clipboard.readText();
   });
 

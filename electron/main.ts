@@ -16,6 +16,7 @@ import { BackendLifecycle } from './backendLifecycle';
 import { WorkspaceActionGate, validatedWorkspaceState } from './workspaceActionGate';
 import { watchWorkspaceDocument } from './workspaceDocument';
 import { rendererEntry } from './rendererEntry';
+import { devToolsAllowed, isAllowedExternalUrl } from './securityPolicy';
 import type { MenuCommand, WorkspaceAction, WorkspaceActionResponse, WorkspaceState } from '../src/types/workspaceCommands';
 
 let mainWindow: BrowserWindow | null = null;
@@ -203,6 +204,7 @@ function getUnexpectedExitReason(code: number | null, signal: NodeJS.Signals | n
 }
 
 const isDev = !app.isPackaged;
+const allowDevTools = devToolsAllowed(app.isPackaged);
 
 /**
  * Send a log message to the renderer process
@@ -245,7 +247,12 @@ async function createWindow(): Promise<void> {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      // The bundled preload needs only contextBridge and ipcRenderer, both of
+      // which a sandboxed preload may use, so the renderer runs in the OS
+      // sandbox with no Node.js access at all.
+      sandbox: true,
+      devTools: allowDevTools,
+      webviewTag: false,
     },
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     // Pin the traffic lights (y:24 centers them in the 64px app header) and
@@ -261,7 +268,7 @@ async function createWindow(): Promise<void> {
   });
 
   // Set up the application menu
-  createAppMenu(mainWindow, dispatchMenuCommand, reloadWindow);
+  createAppMenu(mainWindow, dispatchMenuCommand, reloadWindow, allowDevTools);
 
   const ownedWindow = mainWindow;
   ownedWindow.webContents.on('before-input-event', (event) => {
@@ -318,12 +325,14 @@ async function createWindow(): Promise<void> {
   // Show window when ready
   mainWindow.once('ready-to-show', () => {
     mainWindow?.show();
-    // DevTools can be opened manually with Ctrl+Shift+I or View menu
+    // In development DevTools open from the View menu (Ctrl+Shift+I).
   });
 
-  // Handle external links
+  // Handle external links: the application never opens a second window, and
+  // only https and mailto links are passed on to the operating system.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    if (isAllowedExternalUrl(url)) void shell.openExternal(url);
+    else sendLog('warn', 'Refused to open a link that is not https or mailto');
     return { action: 'deny' };
   });
   mainWindow.webContents.on('will-navigate', (event, url) => {
@@ -500,7 +509,8 @@ app.whenReady().then(async () => {
     () => backendLifecycle.getManager(),
     restartBackend,
     () => backendStatusStore.getSnapshot(),
-    isTrustedWorkspaceSender
+    isTrustedWorkspaceSender,
+    allowDevTools
   );
 
   await createWindow();
