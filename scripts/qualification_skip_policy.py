@@ -277,6 +277,11 @@ def _release_skips(identity):
             "Compares with the 2.3 LagSpectrum",
             ("test_rebound_lag_spectrum_matches_stingray_where_it_already_agrees",),
         )
+        expected += _cases(
+            "test_scientific_compatibility",
+            "Stingray before 2.3 computes raw coherence differently",
+            ("test_raw_coherence_matches_stingray_2_3",),
+        )
     if release < Version("2.3.1"):
         expected += _cases(
             "test_phase_lags_and_intrinsic_coherence",

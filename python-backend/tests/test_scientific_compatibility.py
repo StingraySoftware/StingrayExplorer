@@ -217,20 +217,20 @@ def test_cached_deadtime_series_matches_upstream_without_reducing_model_order(
 
 
 def test_deadtime_coefficients_come_from_the_public_function():
+    import stingray
+    from packaging.version import Version
     from services.scientific_compatibility import _zhang_coefficient
     from stingray.deadtime import model
 
-    if model.__dict__.get("B") is None:
-        pytest.skip("this release has no public B")
-    import stingray
-    from packaging.version import Version
-
+    coefficient = _zhang_coefficient()
     if (
         Version(stingray.__version__) == Version("2.3.0")
         and not stingray.utils.HAS_NUMBA
     ):
-        pytest.skip("2.3.0 without Numba compiles the upstream kernels")
-    assert _zhang_coefficient() is model.B
+        # Only 2.3.0 with a broken Numba import compiles the upstream kernel.
+        assert coefficient.py_func is model._safe_B_single_k
+    else:
+        assert coefficient is model.B
 
 
 def test_sort_check_errors_other_than_numba_typing_propagate(monkeypatch):
