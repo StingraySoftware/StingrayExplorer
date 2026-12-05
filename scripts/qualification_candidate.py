@@ -268,6 +268,18 @@ def build_application(args):
         "Raw backend receipt disagrees with bundle",
     )
     receipt_sha = sha256(receipt_path)
+    notices = work / "notices"
+    log_command(
+        [
+            runtime,
+            ROOT / "scripts/stage_notices.py",
+            "--output",
+            notices,
+            "--node-modules",
+            ROOT / "node_modules",
+        ],
+        cwd=work,
+    )
 
     env = {"STINGRAY_EXPLORER_BUILD_DIRECTORY": str(project)}
     log_command(
@@ -293,10 +305,9 @@ def build_application(args):
     ]
     # The configured app files are compiled assets and exclude node_modules.
     config["npmRebuild"] = False
+    staged = {"python-backend": raw, "licenses": notices}
     for item in config["extraResources"]:
-        item["from"] = str(
-            raw if item["to"] == "python-backend" else ROOT / item["from"]
-        )
+        item["from"] = str(staged.get(item["to"], ROOT / item["from"]))
     for name in ("icon", "entitlements", "entitlementsInherit"):
         config["mac"][name] = str(ROOT / config["mac"][name])
     config["mac"]["identity"] = "-"

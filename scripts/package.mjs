@@ -45,6 +45,9 @@ export function main(arguments_ = process.argv.slice(2)) {
   if (backendOnly) return;
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
   run(npm, ['run', 'build']);
+  // Every build carries the Electron, Chromium, Python, native-library and
+  // renderer notices, staged from the same runtime that was frozen.
+  run(python, [join(root, 'scripts/stage_notices.py'), '--output', join(root, 'build', 'notices')]);
   const builder = join(root, 'node_modules', 'electron-builder', 'cli.js');
   run(process.execPath, [builder, `--${target.target}`, `--${target.architecture}`,
     ...(flags.includes('--dir') ? ['--dir'] : []), '--publish', 'never',

@@ -73,6 +73,7 @@ AI_DOCS/
 # Local test and packaging output
 test-results/
 release/
+/build/
 python-backend/dist/
 python-backend/build/
 

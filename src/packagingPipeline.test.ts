@@ -58,4 +58,13 @@ describe('native packaged beta pipeline', () => {
     });
     expect(package_.build.files).toContain('!node_modules/**/*');
   });
+
+  it('stages third-party notices into every build', () => {
+    const package_ = JSON.parse(readFileSync('package.json', 'utf8'));
+    expect(package_.build.extraResources).toContainEqual({ from: 'build/notices/', to: 'licenses', filter: ['**/*'] });
+    const script = readFileSync('scripts/package.mjs', 'utf8');
+    const staging = script.indexOf('stage_notices.py');
+    expect(staging).toBeGreaterThan(script.indexOf("run(npm, ['run', 'build'])"));
+    expect(staging).toBeLessThan(script.indexOf('electron-builder'));
+  });
 });

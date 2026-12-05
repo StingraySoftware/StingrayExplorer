@@ -112,17 +112,28 @@ the installed lock-matching desktop dependency directory.
      --runtime-prefix "$runtime_prefix" --node "$node" \
      --node-modules "$node_modules"
 
-Treat the generated inventory and copied notices as review evidence. For the
-Package 9 payload, the packaged app and renderer archive lack dedicated
-Electron and Chromium distribution notices. The corresponding notices are
-available in the matching installed Electron distribution. Stage and review
-those notices, the bundled Python and native-library notices, and the renderer
-dependency and font notices for inclusion with the distribution. The nine
-bundled samples match the installed Stingray 2.3.2 test fixtures by SHA-256.
-Stingray carries a project license, and the sample documentation identifies
-the data and its uses. Confirm per-file permission and attribution before
-distributing those examples, or use documented redistributable fixtures and
-requalify the resulting payload.
+Treat the generated inventory and copied notices as review evidence.
+``scripts/stage_notices.py`` runs in every packaged and qualification build.
+It runs with the same locked runtime that the backend is frozen from, and it
+copies these notices into ``Contents/Resources/licenses``:
+
+* the Electron license and Chromium's ``LICENSES.chromium.html``;
+* the CPython license and the license files of every conda package in the
+  runtime, including the native libraries;
+* the notices of each production renderer dependency in the lockfile;
+* the Stingray license that covers the sample data.
+
+``THIRD_PARTY_NOTICES.md`` indexes each component with its version and
+declared license. It also marks the few packages that ship no license file
+of their own. The build fails if the Electron notices or a package's cached
+license files are missing. Review that index for each release candidate.
+
+The nine bundled samples match the installed Stingray 2.3.2 test fixtures by
+SHA-256. They are redistributed under the Stingray license, staged next to
+the other notices, and ``files/data/DATA_README.txt`` identifies each file
+and its origin. Confirm per-file permission and attribution before the first
+public release, or use documented redistributable fixtures and requalify the
+resulting payload.
 
 The summary generator verifies the local gate evidence and emits only
 selected hashes, counts and status fields. A rehearsal summary records an
