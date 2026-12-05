@@ -19,6 +19,7 @@ from astropy.table import Column
 from astropy.utils.masked import Masked
 
 from .result_registry import kind_of
+from .scientific_compatibility import copy_stored_gti, stored_gti
 
 logger = logging.getLogger(__name__)
 
@@ -427,7 +428,7 @@ class StateManager:
             # the memory cost of a large observation. Never change shared array
             # writeability flags. GTIs and selected metadata belong to the copy.
             detached = copy.copy(event_list)
-            detached._gti = copy.deepcopy(getattr(event_list, "_gti", None))
+            copy_stored_gti(event_list, detached)
             for field in (
                 "mjdref",
                 "timesys",
@@ -630,7 +631,7 @@ class StateManager:
                     "The selected light curve result is no longer available; refresh the object list"
                 )
             detached = copy.copy(lightcurve)
-            detached._gti = copy.deepcopy(getattr(lightcurve, "_gti", None))
+            copy_stored_gti(lightcurve, detached)
             for field in (
                 "result_identity",
                 "gti_selection",
@@ -1435,7 +1436,7 @@ class StateManager:
                 )
 
                 times = getattr(source, "time", None)
-                gtis = getattr(source, "_gti", None)
+                gtis = stored_gti(source)
                 validate_pulsar_settings(
                     kind,
                     settings,
@@ -1455,7 +1456,7 @@ class StateManager:
                 if source.time is None
                 else np.array(source.time, copy=True)
             )
-            detached._gti = copy.deepcopy(getattr(source, "_gti", None))
+            copy_stored_gti(source, detached)
             for field in SOURCE_METADATA_FIELDS:
                 if hasattr(source, field):
                     setattr(detached, field, copy.deepcopy(getattr(source, field)))

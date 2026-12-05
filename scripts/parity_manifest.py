@@ -86,10 +86,15 @@ def public_symbols(package=None):
 
 
 def load_manifest(path=MANIFEST):
-    """Return (settings, symbols, older_releases) from the manifest file."""
+    """Return (settings, symbols, older_releases, newer_releases) from the file."""
     with open(path, "rb") as handle:
         manifest = tomllib.load(handle)
-    return manifest["manifest"], manifest["symbols"], manifest.get("older_releases", {})
+    return (
+        manifest["manifest"],
+        manifest["symbols"],
+        manifest.get("older_releases", {}),
+        manifest.get("newer_releases", {}),
+    )
 
 
 def renderer_routes(router_source):
@@ -193,13 +198,16 @@ def check(
     backend_references=frozenset(),
 ):
     """Return a list of human-readable problems; empty means the manifest holds."""
-    settings, symbols, older = manifest
-    mapped = {**older, **symbols}
+    settings, symbols, older, newer = manifest
+    mapped = {**older, **newer, **symbols}
     problems = []
-    for symbol in sorted(set(symbols) & set(older)):
-        problems.append(
-            f"duplicate: {symbol} is in both [symbols] and [older_releases]"
-        )
+    for first, second, names in (
+        ("symbols", "older_releases", set(symbols) & set(older)),
+        ("symbols", "newer_releases", set(symbols) & set(newer)),
+        ("older_releases", "newer_releases", set(older) & set(newer)),
+    ):
+        for symbol in sorted(names):
+            problems.append(f"duplicate: {symbol} is in both [{first}] and [{second}]")
     for symbol in sorted(set(installed) - set(mapped)):
         problems.append(f"unmapped: {symbol} ({installed[symbol]})")
     if installed_version == settings["target_stingray"]:
@@ -207,6 +215,11 @@ def check(
             problems.append(
                 f"stale: {symbol} is not defined by Stingray {installed_version}; "
                 "remove it or move it to [older_releases]"
+            )
+        for symbol in sorted(set(newer) & set(installed)):
+            problems.append(
+                f"released: {symbol} is defined by Stingray {installed_version}; "
+                "move it from [newer_releases] to [symbols]"
             )
     for symbol, status in sorted(mapped.items()):
         kind, detail = parse_status(status)
@@ -251,7 +264,12 @@ def run_check():
         stingray.__version__,
         backend_references(installed),
     )
-    return stingray.__version__, installed, {**manifest[2], **manifest[1]}, problems
+    return (
+        stingray.__version__,
+        installed,
+        {**manifest[2], **manifest[3], **manifest[1]},
+        problems,
+    )
 
 
 def main():

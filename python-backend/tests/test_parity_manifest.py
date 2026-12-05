@@ -19,8 +19,10 @@ BACKEND = "from stingray import Powerspectrum\nps.rebin(f=0.1)\n"
 SETTINGS = {"target_stingray": "2.3.2"}
 
 
-def _check(installed, symbols, older=None, version="2.3.2", backend=BACKEND):
-    manifest = (SETTINGS, symbols, older or {})
+def _check(
+    installed, symbols, older=None, version="2.3.2", backend=BACKEND, newer=None
+):
+    manifest = (SETTINGS, symbols, older or {}, newer or {})
     return parity.check(installed, manifest, ROUTES, backend, version)
 
 
@@ -114,6 +116,43 @@ def test_entries_missing_from_the_target_release_are_stale():
     assert _check({}, symbols, version="2.2") == []
 
 
+def test_newer_release_symbols_count_as_mapped_without_being_stale():
+    newer = {"stingray.stats.htest_probability": "planned:phase-5"}
+    # Installed only by a release newer than the target, such as Stingray main.
+    assert (
+        _check(
+            {"stingray.stats.htest_probability": "function"},
+            {},
+            version="2.4.0.dev",
+            newer=newer,
+        )
+        == []
+    )
+    # Absent from the target release, but not stale.
+    assert _check({}, {}, newer=newer) == []
+
+
+def test_a_newer_release_symbol_the_target_defines_is_reported():
+    newer = {"stingray.stats.htest_probability": "planned:phase-5"}
+    assert _check(
+        {"stingray.stats.htest_probability": "function"}, {}, newer=newer
+    ) == [
+        "released: stingray.stats.htest_probability is defined by Stingray 2.3.2; "
+        "move it from [newer_releases] to [symbols]"
+    ]
+
+
+def test_a_symbol_in_two_release_tables_is_reported():
+    entry = {"stingray.utils.njit": "not-exposed:Numba stand-in"}
+    assert _check({}, {}, entry, newer=entry) == [
+        "duplicate: stingray.utils.njit is in both [older_releases] and [newer_releases]"
+    ]
+    # A release other than the target, so only the duplicate is reported.
+    assert _check(
+        {"stingray.utils.njit": "function"}, entry, version="2.4.0", newer=entry
+    ) == ["duplicate: stingray.utils.njit is in both [symbols] and [newer_releases]"]
+
+
 def test_older_release_symbols_count_as_mapped_without_being_stale():
     older = {"stingray.utils.njit": "not-exposed:Numba stand-in"}
     assert _check({"stingray.utils.njit": "function"}, {}, older, version="2.3.0") == []
@@ -172,7 +211,7 @@ def test_a_planned_function_the_backend_imports_fails():
     installed = {"stingray.gti.create_gti_from_condition": "function"}
     problems = parity.check(
         installed,
-        (SETTINGS, symbols, {}),
+        (SETTINGS, symbols, {}, {}),
         ROUTES,
         BACKEND,
         "2.3.2",
@@ -194,7 +233,7 @@ def test_internal_use_recorded_as_not_exposed_passes():
     assert (
         parity.check(
             installed,
-            (SETTINGS, symbols, {}),
+            (SETTINGS, symbols, {}, {}),
             ROUTES,
             BACKEND,
             "2.3.2",
@@ -212,7 +251,7 @@ def test_methods_are_never_flagged_from_a_name_alone():
     assert (
         parity.check(
             installed,
-            (SETTINGS, symbols, {}),
+            (SETTINGS, symbols, {}, {}),
             ROUTES,
             "lc.rebin(dt=2)\n",
             "2.3.2",

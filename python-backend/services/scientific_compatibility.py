@@ -18,6 +18,10 @@ def _numba_typing_error():
     return TypingError
 
 
+#: The installed ``is_sorted``, kept when the fallback replaces it.
+_original_is_sorted = stingray_utils.is_sorted
+
+
 def _sorted_with_float64_fallback(array):
     """``stingray.utils.is_sorted`` as Stingray 2.2.10 and later define it.
 
@@ -26,18 +30,16 @@ def _sorted_with_float64_fallback(array):
     order of the float64 values. Earlier releases catch only
     ``NumbaValueError``, so constructing an ``EventList`` or ``Lightcurve``
     from long double times fails on Linux and Intel macOS. The check reads a
-    float64 copy, and the stored times keep their precision.
+    float64 copy, and the stored times keep their precision. Only the public
+    ``is_sorted`` of the installed release is called.
     """
-    array = np.asanyarray(array)
-    if array.size <= 1:
-        return True
-    if not stingray_utils.HAS_NUMBA:
-        return np.all(np.diff(array) >= 0)
+    typing_error = _numba_typing_error()
     try:
-        stingray_utils._is_sorted_numba(array[:2])
-    except (stingray_utils.NumbaValueError, _numba_typing_error()):
-        array = array.astype(float)
-    return stingray_utils._is_sorted_numba(array)
+        return _original_is_sorted(array)
+    except Exception as error:
+        if typing_error is None or not isinstance(error, typing_error):
+            raise
+    return _original_is_sorted(np.asanyarray(array).astype(float))
 
 
 def _sort_check_rejects_long_double(check):
@@ -60,15 +62,47 @@ def install_extended_precision_sort_check():
     imported later take the replacement from ``stingray.utils``. Returns
     whether the replacement was installed.
     """
+    global _original_is_sorted
     original = stingray_utils.is_sorted
     if original is _sorted_with_float64_fallback:
         return True
     if not _sort_check_rejects_long_double(original):
         return False
+    _original_is_sorted = original
     for module in list(sys.modules.values()):
         if getattr(module, "__dict__", {}).get("is_sorted") is original:
             module.is_sorted = _sorted_with_float64_fallback
     return True
+
+
+def stored_gti(stingray_object, fall_back_to_public=False):
+    """The GTI a Stingray object stores, without synthesising one.
+
+    Reading the public ``gti`` property of an object with no stored GTI
+    computes ``[[time[0] - dt/2, time[-1] + dt/2]]`` and caches it on the
+    object, on every supported release and on Stingray main. Inspection,
+    export and copies must not invent or store that interval, so they read the
+    backing ``_gti`` attribute, which has no public reader. Every such read
+    in the application goes through here. Objects without ``_gti`` give
+    ``None``, or their public ``gti`` with ``fall_back_to_public``.
+    """
+    try:
+        return stingray_object._gti
+    except AttributeError:
+        if fall_back_to_public:
+            return getattr(stingray_object, "gti", None)
+        return None
+
+
+def copy_stored_gti(source, target):
+    """Give ``target`` a deep copy of the GTI ``source`` stores, or ``None``.
+
+    Writes the backing attribute, as :func:`stored_gti` reads it, so a copy
+    with no stored GTI keeps none and its cached mask is left as it is.
+    """
+    import copy
+
+    target._gti = copy.deepcopy(stored_gti(source))
 
 
 def event_read_options(fmt, **options):
@@ -115,7 +149,9 @@ def averaged_raw_coherence(spectrum):
     numerator = np.maximum((cross * np.conj(cross)).real - bias, 0.0)
     coherence = numerator / (first * second)
     with np.errstate(invalid="ignore", divide="ignore"):
-        error = np.sqrt(2.0) * coherence * (1 - coherence) / np.sqrt(coherence * averages)
+        error = (
+            np.sqrt(2.0) * coherence * (1 - coherence) / np.sqrt(coherence * averages)
+        )
     floor = 1.0 / averages
     # Stingray's _apply_low_lim_to_coherence_uncertainty; NaN fails the
     # comparison, so a 0/0 at g^2 = 0 is caught by the first test.
@@ -259,7 +295,18 @@ def compatible_lag_spectrum(*args, **kwargs):
 
     if _release() >= Version("2.3.0"):
         return module.LagSpectrum(*args, **kwargs)
-    function = module.LagSpectrum._spectrum_function
+    # Private API, reached only on the frozen releases 2.2 to 2.2.10.
+    function = getattr(module.LagSpectrum, "_spectrum_function", None)
+    if not (
+        isinstance(function, types.FunctionType)
+        and "error_on_averaged_cross_spectrum" in function.__code__.co_names
+        and "error_on_averaged_cross_spectrum" in function.__globals__
+    ):
+        raise RuntimeError(
+            f"Stingray {_release()}: LagSpectrum._spectrum_function no longer "
+            "takes error_on_averaged_cross_spectrum from its module, so the "
+            "Stingray 2.3 lag errors cannot be applied"
+        )
     namespace = dict(
         function.__globals__,
         error_on_averaged_cross_spectrum=_error_on_averaged_cross_spectrum_2_3,
@@ -468,11 +515,17 @@ def compatible_bispectrum(lightcurve, **options):
             return module.Bispectrum(lightcurve, method="cumulant", **options)
     if Version(stingray.__version__) >= Version("2.2.3"):
         return module.Bispectrum(lightcurve, **options)
-    namespace = dict(vars(module), toeplitz=_flattened_toeplitz)
+    # Private API, reached only on the frozen releases 2.2 to 2.2.2.
     names = ("_get_window", "_cumulant3", "_normalize_cumulant3")
+    functions = [getattr(module.Bispectrum, name, None) for name in names]
+    if not all(isinstance(function, types.FunctionType) for function in functions):
+        raise RuntimeError(
+            f"Stingray {stingray.__version__}: the Bispectrum methods that the "
+            "toeplitz workaround rebinds are missing"
+        )
+    namespace = dict(vars(module), toeplitz=_flattened_toeplitz)
     result = module.Bispectrum.__new__(module.Bispectrum)
-    for name in names:
-        function = getattr(module.Bispectrum, name)
+    for name, function in zip(names, functions):
         rebound = types.FunctionType(
             function.__code__,
             namespace,
@@ -491,22 +544,27 @@ def compatible_bispectrum(lightcurve, **options):
 
 @lru_cache(maxsize=1)
 def _zhang_coefficient():
-    """Selectively accelerate unchanged upstream kernels when its import broke.
+    """The Zhang B_k coefficient function: public ``model.B`` where possible.
 
-    Registering existing pure numerical functions with Numba's public API does
-    not replace their implementations or modify the upstream module namespace.
-    It avoids enabling the separate broken 2.3.0 Fourier vectorize decorator.
+    ``model.B(k, ...)`` gives the same values as the kernel it wraps, and runs
+    compiled whenever Stingray's Numba import worked. Only Stingray 2.3.0 with
+    a broken Numba import uses the private kernels: registering the unchanged
+    upstream functions with Numba's public API compiles them without enabling
+    the separate broken 2.3.0 Fourier vectorize decorator, and without
+    modifying the upstream module namespace.
     """
+    import stingray
+    from packaging.version import Version
     from stingray.deadtime import model
     from stingray.utils import HAS_NUMBA
 
-    if HAS_NUMBA:
-        return model._safe_B_single_k
+    if HAS_NUMBA or Version(stingray.__version__) != Version("2.3.0"):
+        return model.B
     try:
         from numba import njit
         from numba.extending import register_jitable
     except ImportError:
-        return model._safe_B_single_k
+        return model.B
     for name in (
         "_stirling_factor",
         "e_m_x_x_over_factorial",

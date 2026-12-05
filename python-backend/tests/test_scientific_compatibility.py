@@ -216,6 +216,34 @@ def test_cached_deadtime_series_matches_upstream_without_reducing_model_order(
     np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
 
 
+def test_deadtime_coefficients_come_from_the_public_function():
+    from services.scientific_compatibility import _zhang_coefficient
+    from stingray.deadtime import model
+
+    if model.__dict__.get("B") is None:
+        pytest.skip("this release has no public B")
+    import stingray
+    from packaging.version import Version
+
+    if (
+        Version(stingray.__version__) == Version("2.3.0")
+        and not stingray.utils.HAS_NUMBA
+    ):
+        pytest.skip("2.3.0 without Numba compiles the upstream kernels")
+    assert _zhang_coefficient() is model.B
+
+
+def test_sort_check_errors_other_than_numba_typing_propagate(monkeypatch):
+    from services import scientific_compatibility as compatibility
+
+    def broken(array):
+        raise ValueError("not a sort problem")
+
+    monkeypatch.setattr(compatibility, "_original_is_sorted", broken)
+    with pytest.raises(ValueError, match="not a sort problem"):
+        compatibility._sorted_with_float64_fallback(np.array([1.0, 2.0]))
+
+
 def test_bispectrum_adapter_matches_flattened_upstream_computation(monkeypatch):
     import stingray
     from stingray import Lightcurve
@@ -322,7 +350,8 @@ def _legacy_sort_check(array):
     from numba.core.errors import TypingError
 
     array = np.asanyarray(array)
-    if array.dtype == np.longdouble:
+    # "g" is the long double type code even where it is 64 bits wide.
+    if array.dtype.char == "g":
         raise TypingError("Unsupported array dtype: float128")
     return bool(np.all(np.diff(array) >= 0))
 
@@ -338,10 +367,18 @@ def test_sort_check_replacement_reaches_modules_that_imported_it(monkeypatch):
     holder.is_sorted = _legacy_sort_check
     monkeypatch.setitem(sys.modules, holder.__name__, holder)
     monkeypatch.setattr(stingray.utils, "is_sorted", _legacy_sort_check)
+    monkeypatch.setattr(
+        compatibility, "_original_is_sorted", compatibility._original_is_sorted
+    )
 
     assert compatibility.install_extended_precision_sort_check() is True
     assert stingray.utils.is_sorted is compatibility._sorted_with_float64_fallback
     assert holder.is_sorted is compatibility._sorted_with_float64_fallback
+    # The replacement calls the release's own check, on float64 for long double.
+    assert compatibility._original_is_sorted is _legacy_sort_check
+    times = np.array([1, 2, 2, 5], dtype=np.longdouble)
+    assert compatibility._sorted_with_float64_fallback(times)
+    assert not compatibility._sorted_with_float64_fallback(times[::-1])
     # A second installation finds the replacement already in place.
     assert compatibility.install_extended_precision_sort_check() is True
 
@@ -374,3 +411,97 @@ def test_event_list_keeps_long_double_times_on_every_release():
     events = EventList(time=base + offsets, gti=[[base - 1, base + 1]])
     assert events.time.dtype == np.longdouble
     np.testing.assert_array_equal(np.diff(events.time), np.diff(base + offsets))
+
+
+@pytest.fixture
+def fresh_zhang_coefficient():
+    from services.scientific_compatibility import _zhang_coefficient
+
+    _zhang_coefficient.cache_clear()
+    yield _zhang_coefficient
+    _zhang_coefficient.cache_clear()
+
+
+def test_deadtime_kernels_are_compiled_only_on_2_3_0_without_numba(
+    monkeypatch, fresh_zhang_coefficient
+):
+    pytest.importorskip("numba")
+    import stingray
+    import stingray.utils
+    from stingray.deadtime import model
+
+    monkeypatch.setattr(stingray.utils, "HAS_NUMBA", False)
+    monkeypatch.setattr(stingray, "__version__", "2.2.10")
+    assert fresh_zhang_coefficient() is model.B
+
+    # With a broken Numba import, 2.3.0's kernels are plain Python functions.
+    for name in (
+        "_stirling_factor",
+        "e_m_x_x_over_factorial",
+        "_Gn",
+        "_h",
+        "A0",
+        "A_single_k",
+        "_B_raw",
+        "_safe_B_single_k",
+    ):
+        kernel = getattr(model, name)
+        monkeypatch.setattr(model, name, getattr(kernel, "py_func", kernel))
+    fresh_zhang_coefficient.cache_clear()
+    monkeypatch.setattr(stingray, "__version__", "2.3.0")
+    compiled = fresh_zhang_coefficient()
+    assert compiled is not model.B
+    assert compiled.py_func is model._safe_B_single_k
+    for k in (0, 1, 4):
+        assert compiled(k, 90.0, 0.0025, 0.001, 0.01, limit_k=10) == pytest.approx(
+            float(model.B(k, 90.0, 0.0025, 0.001, 0.01, limit_k=10)), rel=1e-12
+        )
+
+
+def test_lag_rebind_refuses_a_method_that_no_longer_reads_the_error_function(
+    monkeypatch,
+):
+    from packaging.version import Version
+    from stingray import varenergyspectrum
+    from services import scientific_compatibility as compatibility
+
+    def unrelated(self):
+        return None
+
+    monkeypatch.setattr(compatibility, "_release", lambda: Version("2.2.9"))
+    monkeypatch.setattr(varenergyspectrum.LagSpectrum, "_spectrum_function", unrelated)
+    with pytest.raises(RuntimeError, match="no longer takes"):
+        compatibility.compatible_lag_spectrum("events")
+
+
+def test_bispectrum_rebind_refuses_missing_methods(monkeypatch):
+    import stingray
+    from stingray import bispectrum
+    from services import scientific_compatibility as compatibility
+
+    monkeypatch.setattr(stingray, "__version__", "2.2")
+    monkeypatch.setattr(
+        compatibility, "_bispectrum_offers_estimator_choice", lambda cls: False
+    )
+    monkeypatch.setattr(bispectrum.Bispectrum, "_cumulant3", None, raising=False)
+    with pytest.raises(RuntimeError, match="toeplitz workaround"):
+        compatibility.compatible_bispectrum("lc", maxlag=10)
+
+
+def test_stored_gti_never_synthesises_an_interval():
+    from services.scientific_compatibility import copy_stored_gti, stored_gti
+
+    events = EventList(time=[1.0, 2.0, 3.0])
+    assert stored_gti(events) is None
+    assert events._gti is None, "reading must not cache a synthesised GTI"
+    explicit = SimpleNamespace(gti=[[0, 4]])
+    assert stored_gti(explicit) is None
+    assert stored_gti(explicit, fall_back_to_public=True) == [[0, 4]]
+
+    source = EventList(time=[1.0, 2.0], gti=[[0, 3]])
+    target = SimpleNamespace()
+    copy_stored_gti(source, target)
+    np.testing.assert_array_equal(target._gti, [[0, 3]])
+    assert target._gti is not source._gti
+    copy_stored_gti(events, target)
+    assert target._gti is None

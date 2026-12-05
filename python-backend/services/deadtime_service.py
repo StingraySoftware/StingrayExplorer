@@ -23,7 +23,11 @@ from .analysis_helpers import (
     segment_size_error,
 )
 from .base_service import BaseService
-from .scientific_compatibility import compatible_event_dt, correct_pds_deadtime
+from .scientific_compatibility import (
+    compatible_event_dt,
+    correct_pds_deadtime,
+    stored_gti,
+)
 from .stored_results import output_name_error, publish_record, stored_result_field
 
 # Below this many averaged segments the FAD correction is unreliable
@@ -146,7 +150,7 @@ class DeadtimeService(BaseService):
                     error=None,
                 )
 
-            stored_gtis = getattr(selected_events, "_gti", None)
+            stored_gtis = stored_gti(selected_events)
             if stored_gtis is not None and np.asarray(stored_gtis).size == 0:
                 return self.create_result(
                     success=False,

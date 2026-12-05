@@ -186,10 +186,9 @@ def event_gtis(events) -> np.ndarray:
         raise ValueError("event times must be a one-dimensional finite numeric array")
     # Reading .gti on a Stingray object with no explicit GTIs writes to _gti.
     # Read the backing attribute directly so preflight stays non-mutating.
-    if hasattr(events, "_gti"):
-        intervals = events._gti
-    else:
-        intervals = getattr(events, "gti", None)
+    from .scientific_compatibility import stored_gti
+
+    intervals = stored_gti(events, fall_back_to_public=True)
     if intervals is None:
         intervals = [[np.min(times), np.max(times)]]
     try:

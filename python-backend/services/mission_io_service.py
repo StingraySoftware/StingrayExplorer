@@ -30,6 +30,7 @@ from stingray.mission_support import (
 )
 
 from services.base_service import BaseService
+from services.scientific_compatibility import stored_gti
 from services.utility_helpers import (
     MAX_ARRAY_INPUT,
     MAX_EXPORT_ROWS,
@@ -1413,7 +1414,7 @@ class MissionIOService(BaseService):
                 )
         else:
             explicit_t_start = _safe_float(getattr(event_list, "t_start", None))
-            explicit_gti = getattr(event_list, "_gti", None)
+            explicit_gti = stored_gti(event_list)
             gti_start: Optional[float] = None
             if explicit_gti is not None:
                 with np.errstate(over="ignore", invalid="ignore"):

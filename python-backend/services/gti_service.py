@@ -37,6 +37,7 @@ from stingray.gti import (
 
 from .analysis_helpers import collect_warnings
 from .base_service import BaseService
+from .scientific_compatibility import stored_gti
 from .utility_helpers import (
     MAX_EXACT_OUTPUT,
     MAX_EXPORT_ROWS,
@@ -313,7 +314,7 @@ def _stored_event_list_gti(event_list: Any) -> Any:
     metadata from an explicit interval, so this boundary deliberately reads
     the backing value without invoking the synthesizing property.
     """
-    return getattr(event_list, "_gti", None)
+    return stored_gti(event_list)
 
 
 def _float64_ulp_tolerance(*values: Any, factor: float = 4.0) -> np.float64:

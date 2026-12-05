@@ -59,6 +59,7 @@ from .pulsar_products import (
 from .derived_events import make_lineage, parent_record
 from .analysis_helpers import collect_warnings
 from .base_service import BaseService
+from .scientific_compatibility import stored_gti
 from .secure_publication import open_secure_publication
 from .spectrum_products import (
     _public_lineage,
@@ -1465,10 +1466,7 @@ def _gti_array_for_export(
     time[-1]]`` when ``_gti`` is ``None``.  Export must not turn that implicit
     convenience interval into source data, so inspect the backing value first.
     """
-    try:
-        gti = obj._gti
-    except AttributeError:
-        gti = getattr(obj, "gti", None)
+    gti = stored_gti(obj, fall_back_to_public=True)
     if gti is None:
         return None
     return _normalize_gti_array(gti, preserve_dtype=preserve_dtype)

@@ -25,6 +25,7 @@ import stingray
 
 from .assessment_products import _equal
 from .fit_products import _text
+from .scientific_compatibility import stored_gti
 from .simulator_products import _preflight, _json_plain
 
 KINDS = ("pulsar_fold", "pulsar_search", "pulsar_phaseogram")
@@ -142,7 +143,7 @@ def capture_pulsar_source_snapshot(events, identity):
     if time is None:
         # Stingray represents an observed, valid empty EventList as time=None.
         # Its explicit GTIs still describe a real zero-photon observation.
-        if getattr(events, "_gti", None) is None:
+        if stored_gti(events) is None:
             _fail("source photon times")
         time = np.empty(0, dtype=float)
     raw = np.asarray(time)
@@ -152,7 +153,7 @@ def capture_pulsar_source_snapshot(events, identity):
     # stricter event-by-frequency admission calculation.
     if raw.size > 1_000_000:
         _fail("source photon allocation")
-    gti = getattr(events, "_gti", None)
+    gti = stored_gti(events)
     if np.ma.isMaskedArray(gti):
         _fail("masked source GTIs")
     if gti is not None:
