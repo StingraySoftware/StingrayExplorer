@@ -312,6 +312,11 @@ def _notarize(args):
         profile and not profile.startswith("-") and profile.isprintable(),
         "A valid named notarytool Keychain profile is required",
     )
+    keychain = None
+    if args.keychain is not None:
+        # CI keeps its notary profile in a temporary keychain outside the
+        # user's search list; name it so notarytool reads only that keychain.
+        keychain = _existing_path(args.keychain, ".keychain-db")
     app = _existing_path(args.app, ".app", directory=True)
     archive = _existing_path(args.archive, ".zip")
     receipt = _fresh_path(args.receipt, ".json")
@@ -339,6 +344,8 @@ def _notarize(args):
         }
         with _record_attempt(receipt, initial) as record:
             options = ("--keychain-profile", profile)
+            if keychain is not None:
+                options += ("--keychain", keychain)
             submission = _execute(
                 (
                     *NOTARYTOOL,
@@ -525,6 +532,11 @@ def add_notary_commands(subparsers):
     notarize.add_argument("--archive", required=True, type=Path)
     notarize.add_argument("--team-id", required=True)
     notarize.add_argument("--keychain-profile", required=True)
+    notarize.add_argument(
+        "--keychain",
+        type=Path,
+        help="Keychain file holding the profile, instead of the search list",
+    )
     notarize.add_argument("--receipt", required=True, type=Path)
     notarize.add_argument("--authorize-credential-use", action="store_true")
     notarize.add_argument("--authorize-upload", action="store_true")

@@ -120,6 +120,39 @@ of the draft. The publishing job runs in the ``release`` environment, where
 required reviewers can be added to approve each upload. A version with a
 pre-release part, such as ``2.1.0-alpha.1``, is marked as a pre-release.
 
+Signing in the release workflow
+-------------------------------
+
+The release workflow asks the macOS build to be signed, notarized and stapled.
+It does so only when all six repository secrets below are set. Without them it
+attaches the ad-hoc candidate, warns in the run, and says so in the draft
+notes. Manually dispatched beta builds are never signed.
+
+``MACOS_CERTIFICATE_P12``
+   The Developer ID Application certificate and its private key, exported
+   from Keychain Access as a ``.p12`` file and encoded with
+   ``base64 -i certificate.p12``.
+``MACOS_CERTIFICATE_PASSWORD``
+   The password chosen for that export.
+``APPLE_API_KEY_P8``, ``APPLE_API_KEY_ID``, ``APPLE_API_ISSUER_ID``
+   An App Store Connect API key with the Developer role: the contents of its
+   ``.p8`` file, its key ID and the issuer ID shown with it.
+``APPLE_TEAM_ID``
+   The ten-character Apple Team ID.
+
+``scripts/ci_sign_macos.sh`` signs only after the frozen checks pass. It
+imports the certificate and the notary credentials into a temporary keychain
+that is deleted when the step ends, then runs the same signing, notarization
+and stapling commands as a local distribution (:doc:`macos_distribution`).
+Those commands refuse a signed copy whose payload differs from the qualified
+candidate, an Apple result for another archive, and any change other than the
+ticket when stapling. The step then extracts the final ZIP and checks the
+signature, the stapled ticket and Gatekeeper's assessment of that copy. Its
+reports are uploaded as ``signing-evidence-mac-arm64``.
+
+This automates signing and notarization. It does not replace acceptance on a
+clean Mac before the draft is published.
+
 The local macOS beta uses ad-hoc signatures and is not notarized or published.
 It does not establish Gatekeeper acceptance on another Mac. Developer signing,
 notarization, fresh-machine acceptance and publication remain release steps;

@@ -618,3 +618,84 @@ def test_stapling_validation_accepts_only_added_ticket_in_ordinary_app(modules, 
         ticket["kind"] = "symlink"
     with pytest.raises(ValueError, match="beyond adding the expected ticket"):
         modules.notary._verify_staple_change(before, after)
+
+
+@pytest.mark.parametrize("with_keychain", [False, True])
+def test_notarization_reads_the_profile_only_from_a_named_keychain(
+    modules, tmp_path, monkeypatch, with_keychain
+):
+    notary = modules.notary
+    app = tmp_path / "Stingray Explorer.app"
+    app.mkdir()
+    archive = tmp_path / "submission.zip"
+    archive.write_bytes(b"zip")
+    keychain = tmp_path / "signing.keychain-db"
+    keychain.write_bytes(b"keychain")
+    manifest = {"sha256": "a" * 64, "entries": []}
+    signature = {"cdhash": CDHASH}
+    identity = {"sha256": "b" * 64, "bytes": 3}
+    commands = []
+
+    def execute(command, *, cwd, timeout, record=None, phase=None):
+        commands.append(command)
+        output = {
+            "submit": json.dumps({"id": SUBMISSION}),
+            "wait": json.dumps({"id": SUBMISSION, "status": "Accepted"}),
+            "log": "{}",
+        }[phase]
+        return SimpleNamespace(returncode=0, stdout=output.encode())
+
+    monkeypatch.setattr(notary, "native_platform", lambda: ("darwin", "arm64"))
+    monkeypatch.setattr(notary, "_verified_app", lambda path, team: (signature, manifest))
+    monkeypatch.setattr(
+        notary,
+        "_verified_submission_zip",
+        lambda *arguments: (archive, identity),
+    )
+    monkeypatch.setattr(notary, "_execute", execute)
+    monkeypatch.setattr(notary, "_read_apple_log", lambda raw, record, name: None)
+    monkeypatch.setattr(notary, "file_identity", lambda path: identity)
+    monkeypatch.setattr(notary, "application_manifest", lambda path: manifest)
+    receipt = tmp_path / "notary.json"
+    args = SimpleNamespace(
+        authorize_credential_use=True,
+        authorize_upload=True,
+        team_id=TEAM,
+        keychain_profile="stingray-explorer-ci",
+        keychain=keychain if with_keychain else None,
+        app=app,
+        archive=archive,
+        receipt=receipt,
+    )
+
+    notary._notarize(args)
+
+    assert json.loads(receipt.read_text())["status"] == "accepted"
+    assert [command[2] for command in commands] == ["submit", "wait", "log"]
+    for command in commands:
+        assert command[command.index("--keychain-profile") + 1] == "stingray-explorer-ci"
+        if with_keychain:
+            assert command[command.index("--keychain") + 1] == keychain.resolve()
+        else:
+            assert "--keychain" not in command
+
+
+def test_notarization_refuses_a_keychain_option_that_is_not_a_keychain(
+    modules, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(modules.notary, "native_platform", lambda: ("darwin", "arm64"))
+    looks_like_key = tmp_path / "notary-api.p8"
+    looks_like_key.write_text("not a keychain")
+    args = SimpleNamespace(
+        authorize_credential_use=True,
+        authorize_upload=True,
+        team_id=TEAM,
+        keychain_profile="stingray-explorer-ci",
+        keychain=looks_like_key,
+        app=tmp_path / "missing.app",
+        archive=tmp_path / "missing.zip",
+        receipt=tmp_path / "notary.json",
+    )
+    with pytest.raises(ValueError, match="keychain-db"):
+        modules.notary._notarize(args)
+    assert not (tmp_path / "notary.json").exists()

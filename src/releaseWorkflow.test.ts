@@ -86,6 +86,48 @@ describe('tag-triggered release workflow', () => {
     expect(publish).not.toMatch(/--draft=false|--latest|gh release edit/);
   });
 
+  it('asks for a signed build and describes the signature it actually got', () => {
+    const build = job(workflow, 'build');
+    expect(build).toContain('sign: true');
+    expect(build).toContain('secrets: inherit');
+    const publish = job(workflow, 'publish');
+    expect(publish).toContain('SIGNED: ${{ needs.build.outputs.signed }}');
+    expect(publish).toContain('signed with a Developer ID and notarized by Apple');
+    expect(publish).toContain('ad-hoc signed and not notarized');
+  });
+
+  it('signs only on request, only on macOS, and gives the secrets to the signing step alone', () => {
+    expect(beta).toMatch(/\n {6}sign:\n {8}description:[^\n]*\n {8}type: boolean\n {8}default: false\n/);
+    expect(beta).toContain('value: ${{ jobs.native-beta.outputs.signed }}');
+    const signStep = beta.slice(beta.indexOf('- name: Sign, notarize and staple'), beta.indexOf('- name: Report an unsigned build'));
+    expect(signStep).toContain("if: inputs.sign && matrix.platform == 'mac' && env.SIGNING_CONFIGURED == 'true'");
+    expect(signStep).toContain('scripts/ci_sign_macos.sh');
+    const secretValues = [...beta.matchAll(/: \$\{\{ secrets\.([A-Z0-9_]+) \}\}/g)].map((match) => match[1]);
+    expect(secretValues.sort()).toEqual([
+      'APPLE_API_ISSUER_ID', 'APPLE_API_KEY_ID', 'APPLE_API_KEY_P8', 'APPLE_TEAM_ID',
+      'MACOS_CERTIFICATE_P12', 'MACOS_CERTIFICATE_PASSWORD',
+    ]);
+    for (const name of secretValues) expect(signStep).toContain(`${name}: \${{ secrets.${name} }}`);
+    // The frozen checks run on the qualified candidate before signing.
+    expect(beta.indexOf('scripts/qualify_release.py frozen')).toBeLessThan(beta.indexOf('scripts/ci_sign_macos.sh'));
+  });
+
+  it('keeps signing credentials in a temporary keychain that is always removed', () => {
+    const script = readFileSync('scripts/ci_sign_macos.sh', 'utf8');
+    expect(script).toContain('trap cleanup EXIT');
+    const cleanup = script.slice(script.indexOf('cleanup() {'), script.indexOf('\n}\n', script.indexOf('cleanup() {')));
+    expect(cleanup).toContain('security delete-keychain "$keychain"');
+    expect(cleanup).toContain('rm -rf "$work/keychain"');
+    expect(script).toContain('umask 077');
+    expect(script).toContain('--keychain "$keychain"');
+    expect(script).not.toMatch(/set -x|echo "\$MACOS|echo "\$APPLE/);
+    for (const step of ['plan', 'sign', 'notarize-submit', 'staple', 'verify-signature']) {
+      expect(script).toContain(`"\${signing[@]}" ${step} `);
+    }
+    expect(script).toContain('xcrun stapler validate');
+    expect(script).toContain('spctl --assess');
+  });
+
   it('pins every action to a full commit', () => {
     for (const text of [workflow, beta]) {
       for (const [, reference] of text.matchAll(/uses: ([^\s#]+)/g)) {

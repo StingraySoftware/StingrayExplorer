@@ -46,6 +46,9 @@ jobs:
     with:
       include_linux: false
       retention_days: 14
+      sign: true
+    # Only the signing step of the macOS build reads these secrets.
+    secrets: inherit
 
   publish:
     name: Draft the release
@@ -88,6 +91,7 @@ jobs:
           TAG: ${{ github.ref_name }}
           VERSION: ${{ needs.version.outputs.version }}
           PRERELEASE: ${{ needs.version.outputs.prerelease }}
+          SIGNED: ${{ needs.build.outputs.signed }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
@@ -100,12 +104,17 @@ jobs:
             gh release upload "$TAG" "${assets[@]}" --clobber
             exit 0
           fi
+          if [ "$SIGNED" = "true" ]; then
+            signature="The app is signed with a Developer ID and notarized by Apple."
+          else
+            signature="This build is ad-hoc signed and not notarized. macOS Gatekeeper
+          will not open it on another Mac until it is signed with a
+          Developer ID and notarized."
+          fi
           cat > notes.md <<EOF
           Stingray Explorer $VERSION for Apple Silicon Macs (arm64).
 
-          This build is ad-hoc signed and not notarized. macOS Gatekeeper
-          will not open it on another Mac until it is signed with a
-          Developer ID and notarized.
+          $signature
 
           Check the download against the published checksums:
 

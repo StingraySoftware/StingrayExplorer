@@ -62,6 +62,10 @@ Distribution sequence
    evidence before staging or publishing. Git operations, CI dispatch, staging
    uploads and publication require their own authorization.
 
+The tag-triggered release workflow can run steps 2 to 4 on a hosted runner
+with repository secrets (see :doc:`packaging`). The local sequence below
+remains the reference and covers the steps a runner cannot.
+
 Use a Keychain signing identity and a separately configured named
 ``notarytool`` Keychain profile. Keep private keys and account secrets in
 Keychain or their approved credential store. Local rehearsal requires no

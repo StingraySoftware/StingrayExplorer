@@ -19,6 +19,27 @@ on:
         description: Days to keep the uploaded archives and evidence
         type: number
         default: 7
+      sign:
+        description: Sign, notarize and staple the macOS app when the signing secrets are configured
+        type: boolean
+        default: false
+    secrets:
+      MACOS_CERTIFICATE_P12:
+        required: false
+      MACOS_CERTIFICATE_PASSWORD:
+        required: false
+      APPLE_API_KEY_P8:
+        required: false
+      APPLE_API_KEY_ID:
+        required: false
+      APPLE_API_ISSUER_ID:
+        required: false
+      APPLE_TEAM_ID:
+        required: false
+    outputs:
+      signed:
+        description: Whether the macOS archive is Developer ID signed, notarized and stapled
+        value: ${{ jobs.native-beta.outputs.signed }}
 
 permissions:
   contents: read
@@ -36,9 +57,12 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(inputs.include_linux && '[{"runner":"macos-15","platform":"mac","architecture":"arm64","app":"Stingray Explorer.app","archive":"stingray-explorer-mac-arm64-beta.zip"},{"runner":"ubuntu-24.04","platform":"linux","architecture":"x64","app":"linux-unpacked","archive":"stingray-explorer-linux-x64-beta.tar.gz"}]' || '[{"runner":"macos-15","platform":"mac","architecture":"arm64","app":"Stingray Explorer.app","archive":"stingray-explorer-mac-arm64-beta.zip"}]') }}
+    outputs:
+      signed: ${{ steps.sign.outputs.signed || 'false' }}
     env:
       MPLBACKEND: Agg
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      SIGNING_CONFIGURED: ${{ secrets.MACOS_CERTIFICATE_P12 != '' && secrets.MACOS_CERTIFICATE_PASSWORD != '' && secrets.APPLE_API_KEY_P8 != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER_ID != '' && secrets.APPLE_TEAM_ID != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,6 +99,28 @@ jobs:
           --output "${{ runner.temp }}/stingray-packaged-qualification"
           --workdir "${{ runner.temp }}/stingray-packaged-work"
           --app "${{ runner.temp }}/stingray-packaged-candidate/${{ matrix.app }}"
+      # Signing copies the qualified candidate and refuses any change to its
+      # payload, so the frozen checks above also cover the signed app.
+      - name: Sign, notarize and staple the macOS app
+        id: sign
+        if: inputs.sign && matrix.platform == 'mac' && env.SIGNING_CONFIGURED == 'true'
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          CANDIDATE_APP: ${{ runner.temp }}/stingray-packaged-candidate/${{ matrix.app }}
+          SIGNED_ARCHIVE: ${{ runner.temp }}/stingray-signed/${{ matrix.archive }}
+        run: |
+          mkdir -p "$(dirname "$SIGNED_ARCHIVE")"
+          scripts/ci_sign_macos.sh "$PWD/.pixi/envs/default/bin/python" "$CANDIDATE_APP" \
+            "$RUNNER_TEMP/stingray-signing" "$SIGNED_ARCHIVE"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+      - name: Report an unsigned build
+        if: inputs.sign && matrix.platform == 'mac' && env.SIGNING_CONFIGURED != 'true'
+        run: echo "::warning::The signing secrets are not configured, so this macOS build is ad-hoc signed and not notarized."
       - name: Collect packaged qualification evidence
         if: always()
         run: >-
@@ -84,7 +130,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: stingray-explorer-${{ matrix.platform }}-${{ matrix.architecture }}-beta
-          path: ${{ runner.temp }}/stingray-packaged-candidate/${{ matrix.archive }}
+          path: ${{ steps.sign.outputs.signed == 'true' && format('{0}/stingray-signed/{1}', runner.temp, matrix.archive) || format('{0}/stingray-packaged-candidate/{1}', runner.temp, matrix.archive) }}
           if-no-files-found: error
           retention-days: ${{ inputs.retention_days || 7 }}
           compression-level: 0
@@ -94,5 +140,13 @@ jobs:
         with:
           name: packaged-evidence-${{ matrix.platform }}-${{ matrix.architecture }}
           path: ${{ runner.temp }}/stingray-packaged-qualification/
+          if-no-files-found: warn
+          retention-days: ${{ inputs.retention_days || 7 }}
+      - name: Upload signing and notarization reports
+        if: always() && steps.sign.conclusion != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: signing-evidence-${{ matrix.platform }}-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/stingray-signing/reports/
           if-no-files-found: warn
           retention-days: ${{ inputs.retention_days || 7 }}
