@@ -97,7 +97,28 @@ outside the repository.
 macOS arm64 build with Linux x64 opt-in. It runs the real frozen-backend checks
 and retains the build, archive and frozen evidence. Named desktop workflow
 acceptance requires a native GUI run. A workflow lint result records only the
-configuration check.
+configuration check. Its artifacts are kept for seven days.
+
+Tagged releases
+---------------
+
+Pushing a tag made of ``v`` and the ``package.json`` version, for example
+``v2.0.0``, starts ``.github/workflows/release.yml``. It refuses a tag that
+differs from ``package.json`` (``scripts/release_tag.mjs``) or that points to a
+commit outside ``main``. It then builds and checks the packages with the
+packaged-beta workflow and attaches them to a draft GitHub release with a
+``SHA256SUMS.txt`` file. Release assets do not expire.
+
+.. code-block:: bash
+
+   git tag -a v2.0.0 -m "Stingray Explorer 2.0.0"
+   git push origin v2.0.0
+
+The workflow never publishes. It also refuses to change a release that has
+already been published. Running it again for the same tag replaces the assets
+of the draft. The publishing job runs in the ``release`` environment, where
+required reviewers can be added to approve each upload. A version with a
+pre-release part, such as ``2.1.0-alpha.1``, is marked as a pre-release.
 
 The local macOS beta uses ad-hoc signatures and is not notarized or published.
 It does not establish Gatekeeper acceptance on another Mac. Developer signing,

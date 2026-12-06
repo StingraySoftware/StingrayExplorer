@@ -1,0 +1,118 @@
+name: Release
+
+# A tag such as v2.0.0 builds the native packages with the packaged-beta
+# workflow and attaches them, with their checksums, to a draft GitHub release.
+# Release assets do not expire. Publishing the draft stays a manual decision.
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Check the tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+      archive_prefix: ${{ steps.tag.outputs.archive_prefix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require a tag that matches package.json
+        id: tag
+        run: node scripts/release_tag.mjs "$GITHUB_REF_NAME"
+      - name: Require a tagged commit on main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Release tags must point to a commit on main."
+            exit 1
+          fi
+
+  build:
+    name: Build
+    needs: version
+    uses: ./.github/workflows/packaged-beta.yml
+    with:
+      include_linux: false
+      retention_days: 14
+
+  publish:
+    name: Draft the release
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Add required reviewers to this environment to approve each upload.
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: stingray-explorer-*-beta
+          path: ${{ runner.temp }}/release-assets
+          merge-multiple: true
+      - name: Name the archives and record their checksums
+        working-directory: ${{ runner.temp }}/release-assets
+        env:
+          ARCHIVE_PREFIX: ${{ needs.version.outputs.archive_prefix }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          archives=(stingray-explorer-*-beta.*)
+          if [ "${#archives[@]}" -eq 0 ]; then
+            echo "::error::The build produced no archives."
+            exit 1
+          fi
+          for archive in "${archives[@]}"; do
+            platform="${archive#stingray-explorer-}"
+            mv -- "$archive" "$ARCHIVE_PREFIX-${platform/-beta/}"
+          done
+          sha256sum -- "$ARCHIVE_PREFIX"-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create or update the draft release
+        working-directory: ${{ runner.temp }}/release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.version.outputs.version }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          assets=(stingray-explorer-* SHA256SUMS.txt)
+          if state="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            if [ "$state" != "true" ]; then
+              echo "::error::The release $TAG is already published. Tag a new version instead."
+              exit 1
+            fi
+            gh release upload "$TAG" "${assets[@]}" --clobber
+            exit 0
+          fi
+          cat > notes.md <<EOF
+          Stingray Explorer $VERSION for Apple Silicon Macs (arm64).
+
+          This build is ad-hoc signed and not notarized. macOS Gatekeeper
+          will not open it on another Mac until it is signed with a
+          Developer ID and notarized.
+
+          Check the download against the published checksums:
+
+              shasum -a 256 -c SHA256SUMS.txt
+
+          Built by $RUN_URL from commit $GITHUB_SHA.
+          EOF
+          flags=(--draft --verify-tag --title "Stingray Explorer $VERSION" --notes-file notes.md)
+          if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); fi
+          gh release create "$TAG" "${flags[@]}" "${assets[@]}"

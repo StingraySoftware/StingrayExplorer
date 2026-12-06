@@ -1,6 +1,7 @@
 name: Packaged beta
 
 # Local beta artifacts only. Signing, notarization and publication are separate.
+# release.yml calls this workflow so a tagged release is built the same way.
 on:
   workflow_dispatch:
     inputs:
@@ -8,6 +9,16 @@ on:
         description: Also build and check the frozen backend of the native Linux x64 package
         type: boolean
         default: false
+  workflow_call:
+    inputs:
+      include_linux:
+        description: Also build and check the frozen backend of the native Linux x64 package
+        type: boolean
+        default: false
+      retention_days:
+        description: Days to keep the uploaded archives and evidence
+        type: number
+        default: 7
 
 permissions:
   contents: read
@@ -75,7 +86,7 @@ jobs:
           name: stingray-explorer-${{ matrix.platform }}-${{ matrix.architecture }}-beta
           path: ${{ runner.temp }}/stingray-packaged-candidate/${{ matrix.archive }}
           if-no-files-found: error
-          retention-days: 7
+          retention-days: ${{ inputs.retention_days || 7 }}
           compression-level: 0
       - name: Upload build and frozen-worker evidence
         if: always()
@@ -84,4 +95,4 @@ jobs:
           name: packaged-evidence-${{ matrix.platform }}-${{ matrix.architecture }}
           path: ${{ runner.temp }}/stingray-packaged-qualification/
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: ${{ inputs.retention_days || 7 }}
