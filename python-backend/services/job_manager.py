@@ -187,10 +187,10 @@ class JobManager:
 
     def cancel_job(self, job_id: str) -> bool:
         """
-        Cancel a pending job.
+        Cancel a pending or running job.
 
-        Only pending jobs can be cancelled. Running jobs cannot be
-        interrupted (thread pool limitation).
+        Process workers observe cancellation and terminate. Running thread
+        operations may finish their work before they observe cancellation.
 
         Args:
             job_id: ID of the job to cancel
@@ -881,10 +881,11 @@ class JobManager:
                     return
                 summary, response = private["publish"](outcome.result)
                 output["response"] = response
+                # Cancellation must not win after the product is already in state.
+                self._complete_running_job(job, summary)
         except ValueError as error:
             self._fail_active_job(job, str(error))
             return
-        self._complete_running_job(job, summary)
 
     def _execute_load_job(self, job: Job) -> None:
         """Execute a single file job using only private pinned resources."""

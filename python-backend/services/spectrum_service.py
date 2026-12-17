@@ -114,14 +114,16 @@ class SpectrumService(BaseService):
         snapshot = input_snapshot(name, event_list, dataset_id)
         return event_list, snapshot
 
-    def _lightcurve_source(self, name, dt, selection):
+    def _lightcurve_source(self, name, dt, selection, expected_lightcurve_id=None):
         """A stored light curve as a spectral source, with its own lineage."""
         if selection is not None and not selection.is_empty():
             raise EventSelectionError(
                 "Photon selections apply to event lists; a light curve has no "
                 "photons to select. Remove the selection or choose an event list."
             )
-        captured = self.state.copy_lightcurve_data_with_identity(name)
+        captured = self.state.copy_lightcurve_data_with_identity(
+            name, expected_result_id=expected_lightcurve_id
+        )
         if captured is None:
             raise ValueError(f"Light curve '{name}' not found")
         lightcurve, result_id = captured
@@ -244,6 +246,7 @@ class SpectrumService(BaseService):
         output_name: Optional[str] = None,
         selection: Optional[EventSelection] = None,
         lightcurve_name: Optional[str] = None,
+        expected_lightcurve_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Create a power spectrum from an EventList.
@@ -263,7 +266,9 @@ class SpectrumService(BaseService):
                     "Choose exactly one source: an event list or a light curve"
                 )
             if lightcurve_name is not None:
-                lc, source = self._lightcurve_source(lightcurve_name, dt, selection)
+                lc, source = self._lightcurve_source(
+                    lightcurve_name, dt, selection, expected_lightcurve_id
+                )
             else:
                 if not self.state.has_event_data(event_list_name):
                     return self.create_result(
@@ -316,6 +321,7 @@ class SpectrumService(BaseService):
         output_name: Optional[str] = None,
         selection: Optional[EventSelection] = None,
         lightcurve_name: Optional[str] = None,
+        expected_lightcurve_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Create an averaged power spectrum from an EventList.
@@ -336,7 +342,9 @@ class SpectrumService(BaseService):
                     "Choose exactly one source: an event list or a light curve"
                 )
             if lightcurve_name is not None:
-                lc, source = self._lightcurve_source(lightcurve_name, dt, selection)
+                lc, source = self._lightcurve_source(
+                    lightcurve_name, dt, selection, expected_lightcurve_id
+                )
                 effective_dt = float(lc.dt)
             else:
                 if not self.state.has_event_data(event_list_name):

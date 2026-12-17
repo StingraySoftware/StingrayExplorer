@@ -881,6 +881,23 @@ class StateManager:
             self._workspace_changed_locked()
             return True
 
+    def publish_timing_job(self, name, record, session_id, sources):
+        """Check source leases and reserve a timing result under one lock."""
+        with self._lock:
+            if self.session_id != session_id or any(
+                self._event_identities.get(source) != identity
+                for source, identity in sources.items()
+            ):
+                raise ValueError(
+                    "A source event list was deleted or replaced during the analysis"
+                )
+            if name is not None and not self.add_analysis_result_if_absent(
+                name, record
+            ):
+                raise ValueError(
+                    f"Analysis result '{name}' already exists and cannot be replaced"
+                )
+
     def get_analysis_result(self, name: Optional[str] = None) -> Any:
         """Get analysis result(s) from state."""
         with self._lock:
@@ -924,6 +941,8 @@ class StateManager:
                     _snapshot_digest as pulsar_digest,
                 )
 
+                from .stored_results import stored_identity
+
                 is_fit = claims_psd_fit(result)
                 is_posterior = claims_psd_posterior(result)
                 is_assessment = claims_psd_assessment(result)
@@ -932,11 +951,17 @@ class StateManager:
                 identified_product = (
                     is_fit or is_posterior or is_assessment or is_simulator or is_pulsar
                 )
+                # Name-only calls remain valid for legacy analysis APIs. Verify
+                # any supplied catalogue ID inside the same lock as the copy.
+                identity = (
+                    result if identified_product else stored_identity(name, result)
+                )
                 if (identified_product and not expected_result_id) or (
                     expected_result_id is not None
                     and (
-                        not identified_product
-                        or result.get("result_id") != expected_result_id
+                        not expected_result_id
+                        or not identity
+                        or identity.get("result_id") != expected_result_id
                     )
                 ):
                     raise ValueError(

@@ -567,3 +567,53 @@ def test_power_colour_hue_and_rms_survive_project_save_and_reopen(
     for key in ("pc1", "pc2", "hue", "hue_err", "total_rms", "total_rms_err"):
         assert restored[key] == original[key]
     assert kind_of("analysis_results", restored).key == "power_colors"
+
+
+@pytest.mark.parametrize("operation", ["calculate_time_lags", "calculate_coherence"])
+def test_cross_spectrum_handoff_rejects_replaced_photons(loaded_state, operation):
+    calculate = getattr(TimingService(loaded_state), operation)
+    ids = tuple(loaded_state.get_event_identity(name) for name in ("ev1", "ev2"))
+    request = dict(dt=0.0625, segment_size=8.0, expected_dataset_ids=ids)
+    first = calculate("ev1", "ev2", **request)
+    assert first["success"], first
+    assert first["data"]["provenance"]["input_source"]["dataset_ids"] == list(ids)
+    loaded_state.add_event_data("ev2", loaded_state.get_event_data("ev1"))
+    conflict = calculate("ev1", "ev2", **request, output_name="stale")
+    assert not conflict["success"]
+    assert "replaced" in conflict["message"]
+    assert not loaded_state.has_analysis_result("stale")
+    assert calculate("ev1", "ev2", dt=0.0625, segment_size=8.0)["success"]
+
+
+def test_timing_request_validation_preserves_supported_window_spelling():
+    from pydantic import ValidationError
+    from routes.timing_routes import CreateBispectrumRequest
+    from routes.spectrum_routes import CreatePowerSpectrumRequest
+
+    inputs = {"event_list_name": "obs", "dt": 0.125}
+    assert CreateBispectrumRequest(**inputs, maxlag=-5).maxlag == -5
+    assert CreateBispectrumRequest(**inputs, window="Hamming").window == "hamming"
+    assert CreatePowerSpectrumRequest(**inputs, norm="LEAHY").norm == "leahy"
+    for field in ({"window": "typo"}, {"scale": "typo"}, {"maxlag": 0}):
+        with pytest.raises(ValidationError):
+            CreateBispectrumRequest(**inputs, **field)
+    with pytest.raises(ValidationError):
+        CreatePowerSpectrumRequest(**inputs, norm="typo")
+
+
+def test_bispectrum_refuses_an_impossible_grid_before_allocating(loaded_state):
+    from services.timing_service import check_bispectrum_allocation
+
+    check_bispectrum_allocation(1024, 5)
+    with pytest.raises(ValueError, match="memory"):
+        check_bispectrum_allocation(2**50, 500)
+
+
+def test_completed_timing_job_cannot_publish_after_source_reuse(loaded_state):
+    identity = loaded_state.get_event_identity("ev1")
+    loaded_state.add_event_data("ev1", loaded_state.get_event_data("ev2"))
+    with pytest.raises(ValueError, match="replaced"):
+        loaded_state.publish_timing_job(
+            "old", {"frequency": [1.0]}, loaded_state.session_id, {"ev1": identity}
+        )
+    assert not loaded_state.has_analysis_result("old")

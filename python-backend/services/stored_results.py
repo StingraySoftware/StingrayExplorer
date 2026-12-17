@@ -30,6 +30,8 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional
 from uuid import uuid4
 
+from stingray.bispectrum import Bispectrum
+
 from .utility_helpers import operation_provenance, validate_derived_name
 
 #: operation -> (registry key, label, default plot)
@@ -84,28 +86,47 @@ STORED_OPERATIONS: Dict[str, tuple] = {
 }
 
 
-def claims_stored_record(value: Any) -> bool:
-    """Whether ``value`` is a record published by :func:`publish_record`.
+# These operations already have a project representation, including a native
+# Bispectrum. Keep those shapes intact and use their existing provenance.
+TIMING_KINDS = {
+    "timing_power_colors": "power_colors",
+    "timing_time_lags": "time_lags",
+    "timing_coherence": "coherence",
+}
 
-    Like the ``claims_*`` checks of the other identified products, this lets
-    ``StateManager.add_analysis_result`` refuse to replace such a record
-    under the same name.
-    """
-    return (
-        isinstance(value, dict)
-        and isinstance(value.get("provenance"), dict)
-        and value["provenance"].get("operation") in STORED_OPERATIONS
-    )
+
+def _stored_kind(record: Any) -> Optional[str]:
+    if isinstance(record, Bispectrum):
+        return "bispectrum"
+    if isinstance(record, dict) and isinstance(record.get("provenance"), dict):
+        operation = record["provenance"].get("operation")
+        if isinstance(operation, str):
+            if operation in STORED_OPERATIONS:
+                return STORED_OPERATIONS[operation][0]
+            return TIMING_KINDS.get(operation)
+    return None
+
+
+def claims_stored_record(value: Any) -> bool:
+    """Protect both JSON records and native timing products against replacement."""
+    return _stored_kind(value) is not None
 
 
 def stored_identity(name: str, record: Any) -> Optional[Dict[str, Any]]:
-    """Name, kind and identity of a stored record, or ``None`` for others."""
-    if not claims_stored_record(record):
+    """Name, kind and identity, including legacy products without IDs."""
+    kind = _stored_kind(record)
+    if kind is None:
         return None
-    provenance = record["provenance"]
+    provenance = (
+        record["provenance"]
+        if isinstance(record, dict)
+        else getattr(record, "provenance", None)
+    )
+    if not isinstance(provenance, dict):
+        provenance = {}
     return {
         "name": name,
-        "kind": STORED_OPERATIONS[provenance["operation"]][0],
+        "kind": kind,
         "result_id": provenance.get("result_id"),
         "backend_session_id": provenance.get("backend_session_id"),
         "created_at": provenance.get("created_at"),
@@ -141,7 +162,7 @@ def output_name_error(state, name: Optional[str]) -> Optional[str]:
     if problem:
         return problem
     if state.has_analysis_result(name):
-        return f"Analysis result '{name}' already exists; choose a new output name"
+        return f"Analysis result '{name}' already exists and cannot be replaced; choose a new output name"
     return None
 
 
@@ -190,5 +211,5 @@ def publish_record(
         result_id=uuid4().hex,
     )
     if not state.add_analysis_result_if_absent(name, record):
-        return f"Analysis result '{name}' already exists; choose a new output name"
+        return f"Analysis result '{name}' already exists and cannot be replaced; choose a new output name"
     return None

@@ -3,10 +3,10 @@ API routes for spectrum operations.
 """
 
 import asyncio
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, Field, model_validator
 from models.event_selection import EventSelection
 
 from services.spectrum_service import SpectrumService
@@ -23,11 +23,19 @@ def get_spectrum_service(request: Request) -> SpectrumService:
 
 
 # Request Models
+PowerNorm = Literal["leahy", "frac", "abs", "none"]
+CreationNorm = Annotated[
+    PowerNorm,
+    BeforeValidator(lambda value: value.lower() if isinstance(value, str) else value),
+]
+
+
 class _SingleSourceRequest(BaseModel):
     """An event list (binned at dt, optionally selected) or a stored light curve."""
 
     event_list_name: Optional[str] = None
     lightcurve_name: Optional[str] = None
+    expected_lightcurve_id: Optional[str] = None
     selection: Optional[EventSelection] = None
     dt: Optional[float] = None
 
@@ -37,6 +45,10 @@ class _SingleSourceRequest(BaseModel):
             raise ValueError("Give exactly one of event_list_name or lightcurve_name")
         if self.event_list_name is not None and self.dt is None:
             raise ValueError("dt is required to bin an event list")
+        if self.expected_lightcurve_id is not None and self.lightcurve_name is None:
+            raise ValueError(
+                "An expected light curve identity requires a light curve source"
+            )
         if self.lightcurve_name is not None and self.selection is not None:
             raise ValueError(
                 "Photon selections apply to event lists; a light curve has no "
@@ -46,13 +58,13 @@ class _SingleSourceRequest(BaseModel):
 
 
 class CreatePowerSpectrumRequest(_SingleSourceRequest):
-    norm: str = "leahy"
+    norm: CreationNorm = "leahy"
     output_name: Optional[str] = None
 
 
 class CreateAveragedPowerSpectrumRequest(_SingleSourceRequest):
     segment_size: float
-    norm: str = "leahy"
+    norm: CreationNorm = "leahy"
     output_name: Optional[str] = None
 
 
@@ -62,7 +74,7 @@ class CreateCrossSpectrumRequest(BaseModel):
     selection_1: Optional[EventSelection] = None
     selection_2: Optional[EventSelection] = None
     dt: float
-    norm: str = "leahy"
+    norm: CreationNorm = "leahy"
     output_name: Optional[str] = None
 
 
@@ -73,7 +85,7 @@ class CreateAveragedCrossSpectrumRequest(BaseModel):
     selection_2: Optional[EventSelection] = None
     dt: float
     segment_size: float
-    norm: str = "leahy"
+    norm: CreationNorm = "leahy"
     output_name: Optional[str] = None
 
 
@@ -82,7 +94,7 @@ class CreateDynamicalPowerSpectrumRequest(BaseModel):
     selection: Optional[EventSelection] = None
     dt: float
     segment_size: float
-    norm: str = "leahy"
+    norm: CreationNorm = "leahy"
     output_name: Optional[str] = None
     #: Run in a worker process as a cancellable background job.
     background: bool = False
@@ -94,9 +106,6 @@ class RebinSpectrumRequest(BaseModel):
     log: bool = False
     output_name: Optional[str] = None
     expected_result_id: Optional[str] = None
-
-
-PowerNorm = Literal["leahy", "frac", "abs", "none"]
 
 
 class RenormalizeSpectrumRequest(BaseModel):
@@ -155,6 +164,7 @@ async def create_power_spectrum(
         service.create_power_spectrum,
         event_list_name=request.event_list_name,
         lightcurve_name=request.lightcurve_name,
+        expected_lightcurve_id=request.expected_lightcurve_id,
         selection=request.selection,
         dt=request.dt,
         norm=request.norm,
@@ -172,6 +182,7 @@ async def create_averaged_power_spectrum(
         service.create_averaged_power_spectrum,
         event_list_name=request.event_list_name,
         lightcurve_name=request.lightcurve_name,
+        expected_lightcurve_id=request.expected_lightcurve_id,
         selection=request.selection,
         dt=request.dt,
         segment_size=request.segment_size,

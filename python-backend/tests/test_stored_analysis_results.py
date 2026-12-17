@@ -282,6 +282,17 @@ def test_stored_results_are_listed_with_their_kind_and_formats(stored):
         entry = by_name[f"stored {operation}"]
         assert entry["object_type"] == "analysis_result"
         assert entry["kind"] == key
+        provenance = state.get_analysis_result(entry["name"])["provenance"]
+        assert entry["result_id"] == provenance["result_id"]
+        assert entry["backend_session_id"] == provenance["backend_session_id"]
+        assert (
+            state.copy_analysis_result(
+                entry["name"], expected_result_id=entry["result_id"]
+            )["provenance"]
+            == provenance
+        )
+        with pytest.raises(ValueError, match="identity"):
+            state.copy_analysis_result(entry["name"], expected_result_id="stale")
         assert entry["default_plot"] == plot
         assert entry["exportable"] is True, entry
         assert {"csv", "ecsv", "json", "fits"} <= set(entry["formats"])
@@ -527,3 +538,185 @@ async def test_every_route_accepts_an_optional_output_name(inputs):
     assert {entry["name"]: entry["kind"] for entry in listing["data"]} == {
         operation: STORED_OPERATIONS[operation][0] for operation in ROUTES
     }
+
+
+def _timing(state, kind, name=None, maxlag=5):
+    timing = TimingService(state)
+    options = dict(dt=0.0625, output_name=name)
+    if kind == "bispectrum":
+        return timing.create_bispectrum("ev1", maxlag=maxlag, **options)
+    if kind == "power_colors":
+        return timing.calculate_power_colors(
+            "ev1",
+            segment_size=8.0,
+            **options,
+            freq_ranges=dict(A=(0.125, 0.5), B=(0.5, 1.0), C=(1.0, 2.0), D=(2.0, 4.0)),
+        )
+    return getattr(timing, f"calculate_{kind}")(
+        "ev1", "ev2", segment_size=8.0, **options
+    )
+
+
+@pytest.mark.parametrize(
+    "kind", ["bispectrum", "time_lags", "coherence", "power_colors"]
+)
+def test_timing_names_are_exclusive_and_persist(loaded_state, kind, tmp_path):
+    state = loaded_state
+    plain = _timing(state, kind)
+    assert plain["success"] and "stored_result" not in plain
+    assert not state.get_analysis_result()
+    first = _timing(state, kind, "first")
+    assert first["success"], first
+    original = state.get_analysis_result("first")
+    for other in (kind, "coherence", "bispectrum"):
+        conflict = _timing(state, other, "first", maxlag=7)
+        assert not conflict["success"] and "already exists" in conflict["message"]
+        assert state.get_analysis_result("first") is original
+    with pytest.raises(ValueError, match="cannot be replaced"):
+        state.add_analysis_result("first", {"value": [1.0]})
+    assert not _timing(state, kind, "   ")["success"]
+    identity = first["stored_result"]
+    assert identity["kind"] == kind and identity["result_id"]
+    assert list_stored_records(state) == [identity]
+    path = tmp_path / "timing.srproj"
+    assert ProjectService(state_manager=state).save(
+        str(path), make_grant(path, "write"), {}, None
+    )["success"]
+    reopened = StateManager()
+    assert ProjectService(state_manager=reopened).reopen(
+        str(path), make_grant(path, "read")
+    )["success"]
+    assert list_stored_records(reopened) == [identity]
+    restored = reopened.get_analysis_result("first")
+    if kind == "bispectrum":
+        assert restored.maxlag == 5
+        np.testing.assert_array_equal(restored.bispec, original.bispec)
+    else:
+        assert restored == original
+    for key, value in plain["data"].items():
+        if key not in ("name", "provenance"):
+            assert first["data"][key] == value, key
+
+
+def test_stored_export_cannot_follow_a_reused_name(loaded_state, tmp_path):
+    state = loaded_state
+    service = CorrelationService(state)
+    original = service.auto_correlation("ev1", 0.0625, output_name="ac")[
+        "stored_result"
+    ]
+    old_id = original["result_id"]
+    io = IOUtilityService(state)
+    catalog = io.list_exportable_objects()["data"]["objects"]
+    assert next(item for item in catalog if item["name"] == "ac")["result_id"] == old_id
+    path = tmp_path / "old.json"
+
+    def export(identity):
+        return io.export_object(
+            "analysis_result",
+            "ac",
+            "json",
+            str(path),
+            make_grant(path, "write"),
+            expected_result_id=identity,
+        )
+
+    state.remove_analysis_result("ac")
+    assert not export(old_id)["success"] and not path.exists()
+    current = service.auto_correlation("ev2", 0.0625, output_name="ac")["stored_result"]
+    assert not export(old_id)["success"] and not path.exists()
+    assert export(current["result_id"])["success"]
+    assert (
+        json.loads(path.read_text())["metadata"]["provenance"]["result_id"]
+        == current["result_id"]
+    )
+    del state.get_analysis_result("ac")["provenance"]["result_id"]
+    with pytest.raises(ValueError, match="identity"):
+        state.copy_analysis_result("ac", expected_result_id=old_id)
+    assert state.copy_analysis_result("ac") is not None
+
+
+@pytest.mark.parametrize("kind", ["bispectrum", "power_colors"])
+@pytest.mark.parametrize("fmt", ["json", "ecsv", "fits"])
+def test_timing_product_export_readback(loaded_state, kind, fmt, tmp_path):
+    state = loaded_state
+    result = _timing(state, kind, "measurement")
+    product = state.get_analysis_result("measurement")
+    io = IOUtilityService(state)
+    catalog = io.list_exportable_objects()["data"]["objects"]
+    item = next(item for item in catalog if item["name"] == "measurement")
+    assert fmt in item["formats"], item
+    path = tmp_path / f"measurement.{fmt}"
+    out = io.export_object(
+        "analysis_result",
+        "measurement",
+        fmt,
+        str(path),
+        make_grant(path, "write"),
+        expected_result_id=item["result_id"],
+    )
+    assert out["success"], out
+    assert out["data"]["verified"]
+    assert out["data"]["result_id"] == item["result_id"]
+    assert out["data"]["provenance"]["input_source"]["result_id"] == item["result_id"]
+    if fmt == "json":
+        payload = json.loads(path.read_text())
+        data = payload["columns"]
+        assert (
+            payload["metadata"]["provenance"]["result_id"]
+            == result["stored_result"]["result_id"]
+        )
+        if kind == "power_colors":
+            assert payload["metadata"]["freq_ranges"]["A"] == [0.125, 0.5]
+            assert payload["column_units"]["time"] == "s"
+            assert data["pc1"] == product["pc1"]
+        else:
+            assert payload["column_units"]["freq_i"] == "Hz"
+            assert payload["column_units"]["lag_j"] == "s"
+    elif fmt == "fits":
+        with fits.open(path, checksum=True) as hdul:
+            data = hdul["DATA"].data.copy()
+    else:
+        data = Table.read(path, format="ascii.ecsv")
+    if kind == "bispectrum":
+        n = len(product.freq)
+        for key, axis in (("freq", product.freq), ("lag", product.lags)):
+            np.testing.assert_array_equal(data[key + "_i"], np.repeat(axis, n))
+            np.testing.assert_array_equal(data[key + "_j"], np.tile(axis, n))
+        for key in ("bispec_mag", "bispec_phase", "cum3"):
+            np.testing.assert_array_equal(data[key], getattr(product, key).ravel())
+        np.testing.assert_array_equal(data["bispec_real"], product.bispec.real.ravel())
+        np.testing.assert_array_equal(data["bispec_imag"], product.bispec.imag.ravel())
+    else:
+        for band in product["band_order"]:
+            for key in ("power_colors", "band_variance_errors"):
+                np.testing.assert_array_equal(data[f"{key}_{band}"], product[key][band])
+        for key in ("time", "pc1_err", "hue", "total_rms", "total_rms_err"):
+            _same(
+                np.ma.filled(np.ma.asarray(data[key], dtype=float), np.nan).tolist(),
+                product[key],
+            )
+
+
+def test_concurrent_timing_publication_has_one_winner(loaded_state):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    # Both computations have finished and the name was free when each began.
+    timing = TimingService(loaded_state)
+    records = [
+        _timing(loaded_state, kind)["data"] for kind in ("time_lags", "coherence")
+    ]
+    barrier = Barrier(2)
+
+    def publish(data):
+        data["name"] = "shared"
+        data["provenance"]["parameters"]["output_name"] = "shared"
+        barrier.wait(timeout=10)
+        return timing._timing_result("shared", data, "done", [])
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(publish, records))
+    assert sorted(result["success"] for result in results) == [False, True]
+    winner = next(result for result in results if result["success"])
+    assert loaded_state.get_analysis_result("shared") == winner["data"]
+    assert list_stored_records(loaded_state) == [winner["stored_result"]]

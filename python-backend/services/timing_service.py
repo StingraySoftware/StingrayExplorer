@@ -4,6 +4,8 @@ Timing service for timing analysis operations.
 Handles bispectrum, power colors, and other timing analysis.
 """
 
+from datetime import datetime, timezone
+from uuid import uuid4
 from typing import Any, Dict, Optional
 
 import numpy as np
@@ -41,6 +43,8 @@ from .power_color_helpers import (
     integrate_power_colors,
     validate_power_color_inputs,
 )
+from .job_memory import JobMemoryBudget
+from .stored_results import output_name_error, stored_identity
 from .utility_helpers import operation_provenance
 
 
@@ -52,12 +56,115 @@ def _finite_list(arr) -> list:
     return [float(v) if np.isfinite(v) else None for v in values]
 
 
+def check_bispectrum_allocation(bins: int, maxlag: int) -> None:
+    """Budget the long lag-by-time matrices before constructing a bin grid."""
+    width = 2 * abs(maxlag) + 1
+    # Toeplitz, repeated signal and their product, plus light curve binning,
+    # square cumulant, window, complex FFT and real projections.
+    estimated = 8 * (3 * width * bins + 8 * bins + 12 * width * width)
+    budget = JobMemoryBudget(1).worker_budget_bytes
+    if estimated > budget:
+        raise ValueError(
+            f"Bispectrum needs an estimated {estimated // 1024**2:,} MiB of working memory "
+            f"(budget {budget // 1024**2:,} MiB). Increase dt, reduce maxlag or select a shorter interval."
+        )
+
+
 class TimingService(BaseService):
     """
     Service for timing analysis operations.
 
     Handles bispectrum, power colors, and higher-order timing analysis.
     """
+
+    def _timing_result(self, name, data, message, warnings, *, native=None):
+        """Publish once, returning the identity of this calculation even on a later delete."""
+        fields = {}
+        if name is not None:
+            data["provenance"].update(
+                result_id=uuid4().hex,
+                backend_session_id=self.state.session_id,
+                created_at=datetime.now(timezone.utc).isoformat(),
+            )
+            record = data if native is None else native
+            if not self.state.add_analysis_result_if_absent(name, record):
+                return self.create_result(
+                    False,
+                    message=f"Analysis result '{name}' already exists and cannot be replaced; choose a new output name",
+                    warnings=warnings,
+                )
+            fields["stored_result"] = stored_identity(name, record)
+        return self.create_result(
+            True, data=data, message=message, warnings=warnings, **fields
+        )
+
+    def submit_timing_job(self, job_manager, method, params):
+        """Capture immutable event inputs and admit the job to the shared budget."""
+        labels = {
+            "create_bispectrum": "Bispectrum",
+            "calculate_power_colors": "Power colors",
+            "calculate_time_lags": "Time lags",
+            "calculate_coherence": "Coherence",
+        }
+        try:
+            label = labels[method]
+            name = params.get("output_name")
+            problem = output_name_error(self.state, name)
+            if problem:
+                return self.create_result(False, message=problem)
+            session = self.state.session_id
+            captured = {}
+            for key in ("event_list_name", "event_list_1_name", "event_list_2_name"):
+                source = params.get(key)
+                if source is None or source in captured:
+                    continue
+                snapshot = self.state.copy_event_data_with_identity(source)
+                if snapshot is None:
+                    return self.create_result(
+                        False, message=f"EventList '{source}' not found"
+                    )
+                captured[source] = snapshot
+            sources = {key: value[1] for key, value in captured.items()}
+
+            def publish(worker_result):
+                response = worker_result["response"]
+                if not response["success"]:
+                    raise ValueError(response["message"] or "Timing analysis failed")
+                record = worker_result["stored"]
+                identity = response.get("stored_result", {})
+                if name is not None and (
+                    record is None
+                    or not identity.get("result_id")
+                    or identity != stored_identity(name, record)
+                    or identity.get("backend_session_id") != session
+                    or response["data"].get("name") != name
+                ):
+                    raise ValueError(
+                        "The timing result did not match the submitted request"
+                    )
+                self.state.publish_timing_job(name, record, session, sources)
+                return {
+                    "name": name or "",
+                    "kind": identity.get("kind", method),
+                    "result_id": identity.get("result_id", ""),
+                }, response
+
+            job = job_manager.submit_analysis_job(
+                target="services.analysis_jobs:timing_analysis",
+                payload={
+                    "method": method,
+                    "params": params,
+                    "session_id": session,
+                    "sources": captured,
+                },
+                display_name=label,
+                publish=publish,
+            )
+            return self.create_result(
+                True, {"job_id": job.id}, f"{label} started in the background"
+            )
+        except Exception as error:
+            return self.handle_error(error, "Starting timing analysis")
 
     def create_bispectrum(
         self,
@@ -87,6 +194,9 @@ class TimingService(BaseService):
             Result dictionary with bispectrum data
         """
         scientific_warnings = []
+        problem = output_name_error(self.state, output_name)
+        if problem:
+            return self.create_result(False, message=problem)
         try:
             if not self.state.has_event_data(event_list_name):
                 return self.create_result(
@@ -98,7 +208,12 @@ class TimingService(BaseService):
 
             event_list = self.state.event_data_for_analysis(event_list_name, selection)
             with collect_warnings(scientific_warnings):
-                lc = continuous_event_lightcurve(event_list, dt, analysis="Bispectrum")
+                lc = continuous_event_lightcurve(
+                    event_list,
+                    dt,
+                    analysis="Bispectrum",
+                    check_bins=lambda bins: check_bispectrum_allocation(bins, maxlag),
+                )
                 bs = compatible_bispectrum(
                     lc, maxlag=maxlag, scale=scale, window=window
                 )
@@ -144,14 +259,12 @@ class TimingService(BaseService):
                 "provenance": provenance,
             }
 
-            if output_name:
-                self.state.add_analysis_result(output_name, bs)
-
-            return self.create_result(
-                success=True,
-                data=bs_data,
-                message=f"Bispectrum created (maxlag={maxlag})",
-                warnings=scientific_warnings,
+            return self._timing_result(
+                output_name,
+                bs_data,
+                f"Bispectrum created (maxlag={maxlag})",
+                scientific_warnings,
+                native=bs,
             )
 
         except Exception as e:
@@ -182,6 +295,9 @@ class TimingService(BaseService):
         observation spectra, these are exploratory per-segment measurements.
         """
         scientific_warnings = []
+        problem = output_name_error(self.state, output_name)
+        if problem:
+            return self.create_result(False, message=problem)
         try:
             if not self.state.has_event_data(event_list_name):
                 return self.create_result(
@@ -345,13 +461,11 @@ class TimingService(BaseService):
                     reference="https://arxiv.org/html/1405.2024v2",
                 ),
             }
-            if output_name:
-                self.state.add_analysis_result(output_name, result_data)
-            return self.create_result(
-                True,
-                data=result_data,
-                message=f"Integrated power colours calculated for {len(segment_times)} segments",
-                warnings=scientific_warnings,
+            return self._timing_result(
+                output_name,
+                result_data,
+                f"Integrated power colours calculated for {len(segment_times)} segments",
+                scientific_warnings,
             )
         except EventSelectionError:
             raise
@@ -370,6 +484,19 @@ class TimingService(BaseService):
             result["warnings"] = scientific_warnings
             return result
 
+    def _event_pair(self, first, second, selection_1, selection_2, expected_ids):
+        """Check the identities of the exact snapshots supplied to a timing handoff."""
+        if expected_ids is None:
+            return (
+                self.state.event_data_for_analysis(first, selection_1),
+                self.state.event_data_for_analysis(second, selection_2),
+            )
+        a = self.state.copy_event_data_with_identity(first, selection_1)
+        b = self.state.copy_event_data_with_identity(second, selection_2)
+        if a is None or b is None or (a[1], b[1]) != tuple(expected_ids):
+            return None
+        return a[0], b[0]
+
     def calculate_time_lags(
         self,
         event_list_1_name: str,
@@ -381,6 +508,7 @@ class TimingService(BaseService):
         selection_1: Optional[EventSelection] = None,
         selection_2: Optional[EventSelection] = None,
         spectrum_type: str = "averaged",
+        expected_dataset_ids: Optional[tuple[str, str]] = None,
     ) -> Dict[str, Any]:
         """
         Calculate time and phase lags between two event lists.
@@ -409,6 +537,9 @@ class TimingService(BaseService):
             Result dictionary with time and phase lags
         """
         scientific_warnings = []
+        problem = output_name_error(self.state, output_name)
+        if problem:
+            return self.create_result(False, message=problem)
         try:
             if not self.state.has_event_data(event_list_1_name):
                 return self.create_result(
@@ -450,12 +581,19 @@ class TimingService(BaseService):
 
             from stingray import AveragedCrossspectrum, Crossspectrum
 
-            event_list_1 = self.state.event_data_for_analysis(
-                event_list_1_name, selection_1
+            pair = self._event_pair(
+                event_list_1_name,
+                event_list_2_name,
+                selection_1,
+                selection_2,
+                expected_dataset_ids,
             )
-            event_list_2 = self.state.event_data_for_analysis(
-                event_list_2_name, selection_2
-            )
+            if pair is None:
+                return self.create_result(
+                    False,
+                    message="A source event list was deleted or replaced. Select the current inputs again.",
+                )
+            event_list_1, event_list_2 = pair
             band_warning = band_overlap_warning(
                 self.state.get_event_data(event_list_1_name),
                 event_list_1_name,
@@ -633,6 +771,11 @@ class TimingService(BaseService):
                     input_source={
                         "kind": "event_list_pair",
                         "names": [event_list_1_name, event_list_2_name],
+                        **(
+                            {"dataset_ids": list(expected_dataset_ids)}
+                            if expected_dataset_ids is not None
+                            else {}
+                        ),
                         "selections": [
                             selection_record(event_list_1),
                             selection_record(event_list_2),
@@ -650,14 +793,11 @@ class TimingService(BaseService):
                 ),
             }
 
-            if output_name:
-                self.state.add_analysis_result(output_name, result_data)
-
-            return self.create_result(
-                success=True,
-                data=result_data,
-                message="Time and phase lags calculated",
-                warnings=scientific_warnings,
+            return self._timing_result(
+                output_name,
+                result_data,
+                "Time and phase lags calculated",
+                scientific_warnings,
             )
 
         except Exception as e:
@@ -682,6 +822,7 @@ class TimingService(BaseService):
         selection_1: Optional[EventSelection] = None,
         selection_2: Optional[EventSelection] = None,
         intrinsic_adjust_bias: bool = False,
+        expected_dataset_ids: Optional[tuple[str, str]] = None,
     ) -> Dict[str, Any]:
         """
         Calculate raw and intrinsic coherence between two event lists.
@@ -710,6 +851,9 @@ class TimingService(BaseService):
             Result dictionary with coherence data
         """
         scientific_warnings = []
+        problem = output_name_error(self.state, output_name)
+        if problem:
+            return self.create_result(False, message=problem)
         try:
             if not self.state.has_event_data(event_list_1_name):
                 return self.create_result(
@@ -735,12 +879,19 @@ class TimingService(BaseService):
 
             from stingray import AveragedCrossspectrum
 
-            event_list_1 = self.state.event_data_for_analysis(
-                event_list_1_name, selection_1
+            pair = self._event_pair(
+                event_list_1_name,
+                event_list_2_name,
+                selection_1,
+                selection_2,
+                expected_dataset_ids,
             )
-            event_list_2 = self.state.event_data_for_analysis(
-                event_list_2_name, selection_2
-            )
+            if pair is None:
+                return self.create_result(
+                    False,
+                    message="A source event list was deleted or replaced. Select the current inputs again.",
+                )
+            event_list_1, event_list_2 = pair
             band_warning = band_overlap_warning(
                 self.state.get_event_data(event_list_1_name),
                 event_list_1_name,
@@ -884,6 +1035,11 @@ class TimingService(BaseService):
                     input_source={
                         "kind": "event_list_pair",
                         "names": [event_list_1_name, event_list_2_name],
+                        **(
+                            {"dataset_ids": list(expected_dataset_ids)}
+                            if expected_dataset_ids is not None
+                            else {}
+                        ),
                         "selections": [
                             selection_record(event_list_1),
                             selection_record(event_list_2),
@@ -907,14 +1063,11 @@ class TimingService(BaseService):
                 ),
             }
 
-            if output_name:
-                self.state.add_analysis_result(output_name, result_data)
-
-            return self.create_result(
-                success=True,
-                data=result_data,
-                message="Coherence calculated",
-                warnings=scientific_warnings,
+            return self._timing_result(
+                output_name,
+                result_data,
+                "Coherence calculated",
+                scientific_warnings,
             )
 
         except Exception as e:

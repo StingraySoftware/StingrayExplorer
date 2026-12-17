@@ -753,3 +753,23 @@ async def test_toolkit_routes_validate_requests(path, body):
     async with client_for(scientific_app()) as client:
         response = await client.post(path, json=body)
     assert response.status_code == 422, response.text
+
+
+@pytest.mark.parametrize("averaged", [False, True])
+def test_lightcurve_handoff_requires_original_result(service, state_manager, averaged):
+    time = np.arange(0, 64, 0.0625) + 0.03125
+    counts = np.random.default_rng(77).poisson(20.0, time.size)
+    state_manager.add_lightcurve_data("lc", Lightcurve(time, counts, dt=0.0625))
+    _, original = state_manager.copy_lightcurve_data_with_identity("lc")
+    run = (
+        service.create_averaged_power_spectrum
+        if averaged
+        else service.create_power_spectrum
+    )
+    params = {"lightcurve_name": "lc", **({"segment_size": 8.0} if averaged else {})}
+    assert run(**params, expected_lightcurve_id=original)["success"]
+    state_manager.remove_lightcurve_data("lc")
+    state_manager.add_lightcurve_data("lc", Lightcurve(time, counts + 1, dt=0.0625))
+    stale = run(**params, expected_lightcurve_id=original)
+    assert not stale["success"] and "no longer available" in stale["message"]
+    assert run(**params)["success"]

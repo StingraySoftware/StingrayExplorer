@@ -28,6 +28,7 @@ from astropy.table import meta as astropy_table_meta
 from astropy.table import serialize as astropy_table_serialize
 from astropy.utils.data_info import serialize_context_as
 from astropy.utils.masked import Masked
+from stingray.bispectrum import Bispectrum
 from stingray.io import high_precision_keyword_read, pi_to_energy, read_rmf
 
 from .result_registry import REGISTRY, kind_of
@@ -67,6 +68,7 @@ from .spectrum_products import (
     dynamical_spectrum_table,
     spectrum_table,
 )
+from .stored_results import stored_identity
 from .state_manager import _enforce_precopy_caps
 from .utility_helpers import (
     MAX_ARRAY_INPUT,
@@ -1111,8 +1113,113 @@ def _validate_analysis_allocation(
         )
 
 
+def _power_color_columns(product: Any) -> Any:
+    """Expose one row per segment without altering the stored nested record."""
+    if not isinstance(product, dict):
+        return product
+    provenance = product.get("provenance")
+    if (
+        not isinstance(provenance, dict)
+        or provenance.get("operation") != "timing_power_colors"
+    ):
+        return product
+    record = dict(product)
+    metadata = dict(record.get("metadata", {}))
+    units = dict(metadata.get("units", {}))
+    # Keep the original scientific labels. Fractional variances, ratios and
+    # fractional rms are dimensionless rather than physical units named rms.
+    metadata["scientific_units"] = units.copy()
+    for field in ("power_colors", "band_variance_errors"):
+        values = record.pop(field)
+        units.pop(field, None)
+        if set(values) != {"A", "B", "C", "D"}:
+            raise ValueError(f"Expected bands A through D in {field}")
+        for band, column in values.items():
+            name = f"{field}_{band}"
+            if name in record:
+                raise ValueError(f"Duplicate power colour column {name}")
+            record[name] = column
+            units[name] = "1"
+    for name in ("total_rms", "total_rms_err"):
+        if name in record:
+            units[name] = "1"
+    if "segment_count_rates" in record:
+        units["segment_count_rates"] = "ct / s"
+    if "poisson_power_by_segment" in record:
+        units["poisson_power_by_segment"] = "1 / Hz"
+    metadata["units"] = units
+    metadata["frequency_unit"] = "Hz"
+    metadata["non_column_fields"] = [
+        key
+        for key in ("freq_ranges", "band_order", "band_bin_counts", "hue_center")
+        if key in record
+    ]
+    record["metadata"] = metadata
+    return record
+
+
+def _bispectrum_rows(product: Bispectrum) -> int:
+    """Check all grids and budget the expanded axes before flattening."""
+    n = len(product.freq)
+    if n == 0 or np.shape(product.lags) != (n,) or np.shape(product.freq) != (n,):
+        raise ValueError("Bispectrum frequency and lag axes must have the same length")
+    matrices = [product.bispec, product.bispec_mag, product.bispec_phase, product.cum3]
+    if product.window is not None:
+        matrices.append(product.window)
+    if any(np.shape(matrix) != (n, n) for matrix in matrices):
+        raise ValueError("Bispectrum grid does not match its axes")
+    rows = n * n
+    columns = 9 + int(product.window is not None)
+    estimated = sum(matrix.nbytes for matrix in matrices) + 2 * n * (
+        product.freq.nbytes + product.lags.nbytes
+    )
+    _validate_analysis_allocation(rows, columns, estimated)
+    return rows
+
+
+def _bispectrum_table(product: Bispectrum) -> Table:
+    """Write frequency-domain and lag-domain grids in row-major order."""
+    n = len(product.freq)
+    table = Table(
+        {
+            "freq_i": np.repeat(product.freq, n),
+            "freq_j": np.tile(product.freq, n),
+            "lag_i": np.repeat(product.lags, n),
+            "lag_j": np.tile(product.lags, n),
+            "bispec_real": product.bispec.real.ravel(),
+            "bispec_imag": product.bispec.imag.ravel(),
+            "bispec_mag": product.bispec_mag.ravel(),
+            "bispec_phase": product.bispec_phase.ravel(),
+            "cum3": product.cum3.ravel(),
+        }
+    )
+    if product.window is not None:
+        table["window"] = product.window.ravel()
+    for axis in ("i", "j"):
+        table[f"freq_{axis}"].unit = u.Hz
+        table[f"lag_{axis}"].unit = u.s
+    for name in ("bispec_real", "bispec_imag", "bispec_mag", "cum3"):
+        table[name].unit = u.ct**3
+    table["bispec_phase"].unit = u.rad
+    table.meta.update(
+        shape=[n, n],
+        order="C",
+        maxlag=int(product.maxlag),
+        scale=product.scale,
+        window_name=product.window_name,
+        sampling_frequency_hz=float(product.fs),
+        sample_count=int(product.n),
+        warnings=getattr(product, "warnings", []),
+        provenance=getattr(product, "provenance", {}),
+    )
+    return table
+
+
 def _analysis_result_row_count(result: Any) -> int:
     """Validate tabular shape and return rows before copying/building a Table."""
+    if isinstance(result, Bispectrum):
+        return _bispectrum_rows(result)
+    result = _power_color_columns(result)
     if claims_pulsar_product(result):
         validate_pulsar_product(result)
         arrays = result["arrays"]
@@ -1307,6 +1414,9 @@ def _analysis_table(result: Any) -> Table:
             f"Analysis result has {row_count:,} rows; the export cap is "
             f"{MAX_EXPORT_ROWS:,}"
         )
+    if isinstance(result, Bispectrum):
+        return _bispectrum_table(result)
+    result = _power_color_columns(result)
     if claims_psd_fit(result):
         return fit_table(result)
     if claims_psd_posterior(result):
@@ -3757,6 +3867,11 @@ class IOUtilityService(BaseService):
                             entry["reason"] = (
                                 "This spectrum has no saved result identity; recreate it before export"
                             )
+                    if object_type == "analysis_result":
+                        stored = stored_identity(name, obj)
+                        if stored and stored["result_id"]:
+                            entry["result_id"] = stored["result_id"]
+                            entry["backend_session_id"] = stored["backend_session_id"]
                     objects.append(entry)
 
             matrix = {
@@ -3814,6 +3929,12 @@ class IOUtilityService(BaseService):
                 **identity_guard,
             )
         elif object_type == "analysis_result":
+            candidate = self.state.get_analysis_result(object_name)
+            if (
+                isinstance(candidate, Bispectrum)
+                and _bispectrum_rows(candidate) > MAX_EXPORT_ROWS
+            ):
+                raise ValueError("Bispectrum exceeds the export row cap")
             result = self.state.copy_analysis_result(
                 object_name,
                 max_rows=MAX_EXPORT_ROWS,
@@ -4194,6 +4315,8 @@ class IOUtilityService(BaseService):
                 if claims_pulsar_product(obj)
                 else simulation_identity(obj)
                 if claims_simulator_product(obj)
+                else stored_identity(object_name, obj)
+                if object_type == "analysis_result"
                 else getattr(obj, "result_identity", None)
             )
             if isinstance(source_identity, dict) and source_identity.get("result_id"):

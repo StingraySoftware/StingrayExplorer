@@ -305,7 +305,9 @@ def analysis_event_copy(events, *, filter_gtis=False):
     return detached
 
 
-def continuous_event_lightcurve(events, dt, *, analysis="This analysis"):
+def continuous_event_lightcurve(
+    events, dt, *, analysis="This analysis", check_bins=None
+):
     """Bin only complete observed samples for an unweighted time estimator.
 
     Gaps cannot be filled with zeros or removed by concatenating intervals:
@@ -340,6 +342,8 @@ def continuous_event_lightcurve(events, dt, *, analysis="This analysis"):
             f"{analysis} requires at least three complete observed time bins; "
             "use a smaller dt or select a longer continuous GTI."
         )
+    if check_bins is not None:
+        check_bins(n_bins)
     edges = np.arange(n_bins + 1, dtype=np.longdouble) * np.longdouble(actual_dt)
     times = np.asarray(working.time, dtype=np.longdouble)
     relative = times - start

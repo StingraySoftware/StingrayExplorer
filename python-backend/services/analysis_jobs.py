@@ -96,6 +96,36 @@ def dynamical_power_spectrum(payload, emit):
     return {"response": result, "stored": stored}
 
 
+def timing_analysis(payload, emit):
+    """Run the same timing service against detached observations in a worker."""
+    from models.event_selection import EventSelection
+    from services.state_manager import StateManager
+    from services.timing_service import TimingService
+
+    emit("progress", (0.05, "Preparing event lists"))
+    state = StateManager()
+    state.session_id = payload["session_id"]
+    for source, (events, dataset_id) in payload["sources"].items():
+        state.add_event_data_with_identity(source, events, dataset_id)
+    params = dict(payload["params"])
+    for key in ("selection", "selection_1", "selection_2"):
+        if params.get(key) is not None:
+            params[key] = EventSelection(**params[key])
+    service = TimingService(state)
+    methods = {
+        "create_bispectrum": service.create_bispectrum,
+        "calculate_power_colors": service.calculate_power_colors,
+        "calculate_time_lags": service.calculate_time_lags,
+        "calculate_coherence": service.calculate_coherence,
+    }
+    emit("progress", (0.25, "Computing timing products"))
+    response = methods[payload["method"]](**params)
+    emit("progress", (0.95, "Returning timing products"))
+    name = params.get("output_name")
+    stored = state.get_analysis_result(name) if name and response["success"] else None
+    return {"response": response, "stored": stored}
+
+
 def psd_fit(payload, emit):
     """Fit detached, identity-bound PSD inputs in an admitted worker."""
     from services.modeling_service import compute_psd_fit

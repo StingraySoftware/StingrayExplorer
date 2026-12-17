@@ -152,7 +152,7 @@ REGISTRY: Tuple[ResultKind, ...] = (
         "bispectrum",
         "Bispectrum",
         "analysis_results",
-        "none",
+        "provenance",
         "analysis_result",
         "image_2d",
         _exactly(Bispectrum),

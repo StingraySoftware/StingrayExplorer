@@ -272,3 +272,86 @@ async def test_background_jobs_report_scientific_errors(app):
         job = await _wait(client, submitted["data"]["job_id"])
         assert job["status"] == "failed"
         assert "segment" in job["error"].lower()
+
+
+TIMING_REQUESTS = {
+    "bispectrum": {"event_list_name": "ev", "maxlag": 5},
+    "power-colors": {
+        "event_list_name": "ev",
+        "segment_size": 8,
+        "freq_ranges": {"A": [0.125, 0.5], "B": [0.5, 1], "C": [1, 2], "D": [2, 4]},
+    },
+    "time-lags": {
+        "event_list_1_name": "ev",
+        "event_list_2_name": "ev",
+        "segment_size": 8,
+    },
+    "coherence": {
+        "event_list_1_name": "ev",
+        "event_list_2_name": "ev",
+        "segment_size": 8,
+    },
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", TIMING_REQUESTS)
+async def test_timing_process_preserves_science_and_identity(app, operation):
+    url = f"/api/timing/{operation}"
+    body = {**TIMING_REQUESTS[operation], "dt": 0.0625}
+    async with await _client(app) as client:
+        direct = (await client.post(url, json=body)).json()
+        assert direct["success"], direct
+        submitted = (
+            await client.post(
+                url, json={**body, "background": True, "output_name": "first"}
+            )
+        ).json()
+        assert submitted["success"] and "job_id" in submitted["data"]
+        job = await _wait(client, submitted["data"]["job_id"])
+        assert job["status"] == "completed", job
+        result = (await client.get(f"/api/jobs/{job['id']}/result")).json()
+        assert result["success"], result
+        assert result["stored_result"]["result_id"] == job["result"]["result_id"]
+        assert (
+            result["stored_result"]["backend_session_id"]
+            == app.state.state_manager.session_id
+        )
+        for key, value in direct["data"].items():
+            if key not in {"name", "provenance"}:
+                assert value == result["data"][key], key
+        assert (
+            app.state.state_manager.copy_analysis_result(
+                "first", expected_result_id=job["result"]["result_id"]
+            )
+            is not None
+        )
+        duplicate = (
+            await client.post(
+                url, json={**body, "background": True, "output_name": "first"}
+            )
+        ).json()
+        assert not duplicate["success"]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_bispectrum_is_never_published(app):
+    async with await _client(app) as client:
+        submitted = (
+            await client.post(
+                "/api/timing/bispectrum",
+                json={
+                    "event_list_name": "ev",
+                    "dt": 0.0625,
+                    "maxlag": 25,
+                    "output_name": "cancelled",
+                    "background": True,
+                },
+            )
+        ).json()
+        job_id = submitted["data"]["job_id"]
+        assert (await client.post(f"/api/jobs/{job_id}/cancel")).json()["success"]
+        job = await _wait(client, job_id)
+        assert job["status"] == "cancelled"
+        assert not app.state.state_manager.has_analysis_result("cancelled")
+        assert not (await client.get(f"/api/jobs/{job_id}/result")).json()["success"]
