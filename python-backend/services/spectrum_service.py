@@ -656,6 +656,8 @@ class SpectrumService(BaseService):
                     raise ValueError(
                         f"Spectrum '{output_name}' already exists; choose a new name"
                     )
+            state = self.state
+            session = state.session_id
             captured = (
                 self.state.copy_event_data_with_identity(event_list_name)
                 if expected_dataset_id is None
@@ -671,7 +673,6 @@ class SpectrumService(BaseService):
                     error=None,
                 )
             events, dataset_id = captured
-            state = self.state
 
             def publish(worker_result):
                 response = worker_result["response"]
@@ -680,12 +681,25 @@ class SpectrumService(BaseService):
                 stored = worker_result["stored"]
                 data = response["data"]
                 result_name = data.get("name")
-                if stored is not None and not state.add_spectrum_data_if_absent(
-                    result_name, stored
+                identity = getattr(stored, "result_identity", None) or {}
+                sources = identity.get("inputs") or []
+                if (
+                    not result_name
+                    or (output_name is not None and result_name != output_name)
+                    or not data.get("result_id")
+                    or identity.get("result_id") != data["result_id"]
+                    or identity.get("backend_session_id") != session
+                    or data.get("backend_session_id") != session
+                    or len(sources) != 1
+                    or sources[0].get("name") != event_list_name
+                    or sources[0].get("dataset_id") != dataset_id
                 ):
                     raise ValueError(
-                        f"Spectrum '{result_name}' already exists; choose a new name"
+                        "The dynamical spectrum did not match the submitted request"
                     )
+                state.publish_spectrum_job(
+                    result_name, stored, session, {event_list_name: dataset_id}
+                )
                 summary = {
                     "name": result_name or "",
                     "kind": "dynamical_power_spectrum",
@@ -699,7 +713,7 @@ class SpectrumService(BaseService):
                     "events": events,
                     "event_list_name": event_list_name,
                     "dataset_id": dataset_id,
-                    "session_id": self.state.session_id,
+                    "session_id": session,
                     "selection": selection.model_dump(exclude_none=True)
                     if selection is not None
                     else None,

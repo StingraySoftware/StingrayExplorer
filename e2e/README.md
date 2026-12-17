@@ -44,7 +44,8 @@ scientific calculations and 40,000-row posterior exports.
 Use `--spectrum-handoffs` to follow **Send to** from a single power spectrum
 to an averaged spectrum and then a dynamical spectrum. This checks that the
 original event ID, PI selection, normalization and submitted time bins and
-segments survive edits to the source forms.
+segments survive edits to the source forms. It compares the dynamical
+worker's output with the direct result from those same photons.
 
 After a run with either option, run
 `python e2e/check_workspace_products.py /path/to/output` in the scientific

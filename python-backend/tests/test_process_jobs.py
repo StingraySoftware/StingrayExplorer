@@ -13,6 +13,7 @@ from services import process_jobs
 from services.data_service import DataService
 from services.job_manager import JobManager
 from services.process_jobs import run_process_job
+from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
 from tests.backend_auth import TEST_BACKEND_AUTH_HEADERS, TEST_BACKEND_SESSION_SECRET
 from tests.conftest import make_event_list
@@ -266,6 +267,32 @@ async def test_unnamed_direct_and_background_display_results_retain_full_matrice
             matrices.append(stored.dyn_ps)
         assert job["result"]["name"] == background["data"]["name"]
         np.testing.assert_array_equal(matrices[0], matrices[1])
+
+
+@pytest.mark.asyncio
+async def test_dynamical_worker_rechecks_source_before_publication(app):
+    state = app.state.state_manager
+    replacement = make_event_list(8, n_events=20000, length=256.0)
+    original_id = state.get_event_identity("ev")
+    # Hold the state lock through capture and replacement. The real worker
+    # cannot publish until the original name has acquired its new identity.
+    with state._lock:
+        submitted = SpectrumService(state).submit_dynamical_power_spectrum_job(
+            app.state.job_manager,
+            **BODY,
+            expected_dataset_id=original_id,
+            output_name="late_result",
+        )
+        assert submitted["success"], submitted
+        state.add_event_data("ev", replacement)
+    assert state.get_event_identity("ev") != original_id
+    async with await _client(app) as client:
+        job_id = submitted["data"]["job_id"]
+        job = await _wait(client, job_id)
+        assert job["status"] == "failed"
+        assert "replaced" in job["error"].lower()
+        assert state.get_spectrum_data("late_result") is None
+        assert not (await client.get(f"/api/jobs/{job_id}/result")).json()["success"]
 
 
 @pytest.mark.asyncio

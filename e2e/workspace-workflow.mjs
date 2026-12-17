@@ -259,7 +259,29 @@ try {
       assert.equal(params.segment_size, 32);
       assert.equal(params.norm, single.data.norm);
       assert.deepEqual(product.data.inputs, single.data.inputs);
-      if (operation === 'averaged-power-spectrum') await segment.fill('8');
+      if (operation === 'averaged-power-spectrum') {
+        await segment.fill('8');
+      } else {
+        await page.getByLabel('Store as (optional)', { exact: true }).fill('workflow_dynamic_worker');
+        await page.getByLabel('Run in background (cancellable)').click();
+        const [response, submission] = await Promise.all([
+          page.waitForResponse((item) => /^\/api\/jobs\/[^/]+\/result$/.test(
+            new URL(item.url()).pathname), { timeout: 180_000 }),
+          compute(operation),
+        ]);
+        assert.ok(submission.data.job_id);
+        const resultPath = '/api/jobs/' + submission.data.job_id + '/result';
+        assert.equal(new URL(response.url()).pathname, resultPath);
+        const worker = await response.json();
+        assert.equal(worker.success, true);
+        assert.equal(worker.data.name, 'workflow_dynamic_worker');
+        assert.notEqual(worker.data.result_id, product.data.result_id);
+        for (const field of ['inputs', 'freq', 'time', 'dyn_ps', 'warnings', 'backend_session_id']) {
+          assert.deepEqual(worker.data[field], product.data[field], 'Worker mismatch for ' + field);
+        }
+        await page.getByText('Result ID: ' + worker.data.result_id, { exact: true }).waitFor();
+        record('dynamical worker matches the direct spectrum and retains a distinct result ID');
+      }
     }
     record('spectrum handoffs retain the original photons, bin width and segment size', { datasetId });
   }

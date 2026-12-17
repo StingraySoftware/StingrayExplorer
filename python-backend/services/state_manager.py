@@ -749,6 +749,22 @@ class StateManager:
             self._workspace_changed_locked()
             return True
 
+    def publish_spectrum_job(self, name, spectrum, session_id, event_ids):
+        """Check the worker's sources and claim its output name under one lock."""
+        with self._lock:
+            if self.session_id != session_id or any(
+                self._event_identities.get(source) != identity
+                for source, identity in event_ids.items()
+            ):
+                raise ValueError(
+                    "The backend changed or a source event list was deleted or replaced. "
+                    "No spectrum was published."
+                )
+            if not self.add_spectrum_data_if_absent(name, spectrum):
+                raise ValueError(
+                    f"Spectrum '{name}' already exists; choose a new name"
+                )
+
     def get_spectrum_data(self, name: Optional[str] = None) -> Any:
         """Get spectrum(s) from state."""
         with self._lock:
