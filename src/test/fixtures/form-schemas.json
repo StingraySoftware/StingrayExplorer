@@ -126,6 +126,11 @@
       }
     },
     "properties": {
+      "background": {
+        "default": false,
+        "title": "Background",
+        "type": "boolean"
+      },
       "dt": {
         "description": "Light-curve bin width; the lag axis is sampled at this step",
         "examples": [
@@ -318,6 +323,11 @@
       }
     },
     "properties": {
+      "background": {
+        "default": false,
+        "title": "Background",
+        "type": "boolean"
+      },
       "dt": {
         "description": "Light-curve bin width; the lag axis is sampled at this step",
         "examples": [
