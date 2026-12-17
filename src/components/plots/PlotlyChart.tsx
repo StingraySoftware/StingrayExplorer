@@ -1,4 +1,5 @@
 import { useWorkspaceState } from '@/api/workspaceSession';
+import { useUIStore } from '@/store/uiStore';
 import React, { Suspense, useMemo } from 'react';
 import { Box, CircularProgress, useTheme } from '@mui/material';
 import type { Config, Data, Layout } from 'plotly.js';
@@ -16,6 +17,22 @@ export interface PlotlyChartProps {
 const PLOT_CONFIG: Partial<Config> = {
   responsive: true,
   displaylogo: false,
+  modeBarButtonsToAdd: [{
+    name: 'downloadSvg',
+    title: 'Download plot as SVG',
+    icon: { width: 24, height: 24, path: 'M11 3h2v10l4-4 1.4 1.4L12 17l-6.4-6.6L7 9l4 4zM4 16h2v3h12v-3h2v5H4z' },
+    click: (graph) => {
+      // Load the same bundle as react-plotly.js so both exports use the live plot.
+      void import('plotly.js/dist/plotly').then(({ default: Plotly }) =>
+        Plotly.downloadImage(graph, { format: 'svg', filename: 'stingray-plot' })
+      ).catch((error: unknown) => {
+        useUIStore.getState().addNotification({
+          type: 'error', title: 'SVG export failed',
+          message: error instanceof Error ? error.message : 'Could not download the current plot.',
+        });
+      });
+    },
+  }],
   modeBarButtonsToRemove: ['lasso2d', 'select2d', 'autoScale2d'],
 };
 
@@ -81,6 +98,8 @@ const PlotlyChart: React.FC<PlotlyChartProps> = ({ data, layout = {}, height = 4
     showlegend: false,
     ...layout,
     xaxis: { gridcolor: gridColor, zeroline: false, ...layout.xaxis, ...view.xaxis },
+    ...(layout.xaxis2 && view.xaxis2 && { xaxis2: { ...layout.xaxis2, ...view.xaxis2 } }),
+    ...(layout.yaxis2 && view.yaxis2 && { yaxis2: { ...layout.yaxis2, ...view.yaxis2 } }),
     yaxis: { gridcolor: gridColor, zeroline: false, ...layout.yaxis, ...view.yaxis },
   };
 
