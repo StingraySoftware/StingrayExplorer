@@ -99,6 +99,9 @@ export const modelingApi = {
   listSpectra(): Promise<ApiResponse<PSDSource[]>> {
     return apiClient.get('/api/modeling/spectra');
   },
+  getFit(name: string, expectedResultId: string): Promise<ApiResponse<PSDFitResult>> {
+    return apiClient.get(`/api/modeling/fits/${encodeURIComponent(name)}?expected_result_id=${encodeURIComponent(expectedResultId)}`);
+  },
   startFit(params: Omit<PSDFitRequest, 'background'>): Promise<ApiResponse<{ job_id: string }>> {
     return apiClient.post('/api/modeling/fit', { ...params, background: true });
   },

@@ -76,7 +76,9 @@ export default function RecoveryResults({ result, inputs, currentInputs, identit
 
   return <Card variant="outlined" component="section" role="region" aria-label="Injection recovery result"><CardContent><Stack spacing={2}>
     <Typography variant="h6">Recorded recovery: {result.name}</Typography>
-    <AnalysisResultIdentity inputs={inputs} currentInputs={currentInputs} identity={identity} status={status}
+    <AnalysisResultIdentity
+      exportType={result.display.export_full_product_available ? 'analysis_result' : undefined}
+      inputs={inputs} currentInputs={currentInputs} identity={identity} status={status}
       result={result} latestRequestCancelled={latestRequestCancelled} />
     {status === 'stale' ? <Alert severity="info">Read-only injection-recovery snapshot. Recorded trials, threshold and summaries are preserved without generating or fitting new realizations.</Alert> : null}
     {!verified ? <Alert severity="warning">Historical recovery preview: the full experiment is unavailable or unverified. Recorded threshold and interval values are provisional, and verified recovery estimates are withheld.</Alert> : null}

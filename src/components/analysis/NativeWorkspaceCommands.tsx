@@ -8,7 +8,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ThemeContext } from '@/App';
 import { useUIStore } from '@/store/uiStore';
 import { clearRecentProjects, recentProjects } from '@/api/recentProjects';
-import { setWorkspaceFields } from '@/api/workspaceSession';
+import { setExportView } from '@/api/workspaceSession';
 import {
   openAnalysisProject, registerProjectOpenConfirmation, saveAnalysisProject,
   useProjectCommandState, type ProjectCommandResult, type ProjectOpenApproval,
@@ -139,7 +139,7 @@ export default function NativeWorkspaceCommands({
         void saveAnalysisProject().then(notifyProjectResult);
         break;
       case 'export':
-        setWorkspaceFields({ 'Utilities/IO/index.tsx:tab:6': 2 });
+        setExportView({ tab: 2 });
         navigate('/utilities/io');
         break;
       case 'toggle-sidebar': onToggleSidebar(); break;

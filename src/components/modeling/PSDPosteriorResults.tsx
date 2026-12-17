@@ -78,7 +78,9 @@ export default function PSDPosteriorResults({ result, inputs, currentInputs, ide
 
   return <Card variant="outlined" component="section" role="region" aria-label="PSD posterior result"><CardContent><Stack spacing={2}>
     <Typography variant="h6">Recorded posterior: {result.name}</Typography>
-    <AnalysisResultIdentity inputs={inputs} currentInputs={currentInputs} identity={identity} status={status}
+    <AnalysisResultIdentity
+      exportType={result.display.export_full_chain_available ? 'analysis_result' : undefined}
+      inputs={inputs} currentInputs={currentInputs} identity={identity} status={status}
       result={result} latestRequestCancelled={latestRequestCancelled} />
     {status === 'stale' ? <Alert severity="info">Read-only posterior snapshot. Recorded summaries and display previews are preserved without sampling again.</Alert> : null}
     {!result.display.export_full_chain_available ? <Alert severity="warning">Only a display snapshot is available. Full-chain export requires the matching stored posterior product. Open a project containing that full product to export its samples.</Alert> : null}

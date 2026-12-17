@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { getWorkspaceChanges, resetWorkspaceChanges } from '@/api/workspaceChanges';
+import { restoreWorkspaceSession } from '@/api/workspaceSession';
 import { checkedView } from './StoredResults';
 import { renderWithProviders } from '@/test/testUtils';
 import { useUIStore } from '@/store/uiStore';
@@ -602,6 +604,8 @@ describe('General I/O Utilities page', () => {
 
     await userEvent.click(screen.getByLabelText('Format'));
     await userEvent.click(screen.getByRole('option', { name: 'FITS' }));
+    expect(screen.getByText('Previous successful export to /exports/events.csv')).toBeInTheDocument();
+    expect(screen.queryByText(/^Exported to/)).toBeNull();
     expect(screen.getByLabelText('Destination')).toHaveValue('');
     expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled();
   });
@@ -705,6 +709,27 @@ describe('General I/O Utilities page', () => {
     for (const change of [{ name: 'other' }, { backend_session_id: 'new' }, { result_id: 'fit-two' }]) {
       expect(() => checkedView(item, success({ ...view, ...change }))).toThrow(/changed/);
     }
+  });
+
+  it('browses and prefills exports without dirtying the workspace but protects manual edits', async () => {
+    restoreWorkspaceSession();
+    resetWorkspaceChanges();
+    const first = spectrumObject('id-one', 'first');
+    const second = spectrumObject('id-two', 'second');
+    listExportableObjects.mockResolvedValue(success(catalog([first, second])));
+    renderWithProviders(<IOPage />);
+    await userEvent.click(screen.getByRole('tab', { name: 'Export / conversion' }));
+    await screen.findByText('Spectrum result: id-one');
+    expect(getWorkspaceChanges().dirty).toBe(false);
+    await userEvent.click(screen.getByRole('tab', { name: 'Stored results' }));
+    await userEvent.click(await screen.findByLabelText('Stored result'));
+    await userEvent.click(await screen.findByRole('option', { name: /second.*id-two/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Export selected result' }));
+    await screen.findByText('Spectrum result: id-two');
+    expect(getWorkspaceChanges().dirty).toBe(false);
+    await userEvent.click(screen.getByLabelText('Loaded object'));
+    await userEvent.click(screen.getByRole('option', { name: /first/ }));
+    expect(getWorkspaceChanges().dirty).toBe(true);
   });
 
   it('opens the earlier result by ID and exports that exact object', async () => {
@@ -1081,6 +1106,7 @@ describe('General I/O Utilities page', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Export' }));
     expect(await screen.findByText('Reopened units did not match')).toBeInTheDocument();
+    expect(screen.getByText('Previous successful export to /exports/periodogram.hdf5')).toBeInTheDocument();
     expect(screen.getByText('Failed artifact was removed before publication.')).toBeInTheDocument();
     expect(screen.getByText('Successful export advisory.')).toBeInTheDocument();
     expect(screen.getByText('Analysis metadata matches.')).toBeInTheDocument();

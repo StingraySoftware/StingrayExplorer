@@ -67,7 +67,9 @@ export default function PSDAssessmentResults({ result, inputs, currentInputs, id
 
   return <Card variant="outlined" component="section" role="region" aria-label="PSD assessment result"><CardContent><Stack spacing={2}>
     <Typography variant="h6">Recorded assessment: {result.name}</Typography>
-    <AnalysisResultIdentity inputs={inputs} currentInputs={currentInputs} identity={identity} status={status}
+    <AnalysisResultIdentity
+      exportType={result.display.export_full_trials_available ? 'analysis_result' : undefined}
+      inputs={inputs} currentInputs={currentInputs} identity={identity} status={status}
       result={result} latestRequestCancelled={latestRequestCancelled} />
     {status === 'stale' ? <Alert severity="info">Read-only assessment snapshot. Recorded comparisons and calibration results are preserved without fitting or simulating again.</Alert> : null}
     {!result.display.export_full_trials_available ? <Alert severity="warning">Only a display snapshot is available. Full-trial export requires the matching stored assessment product.</Alert> : null}

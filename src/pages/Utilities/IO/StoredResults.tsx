@@ -3,6 +3,8 @@ import { useQuery } from '@tanstack/react-query';
 import { Alert, Button, FormControl, InputLabel, MenuItem, Select, Stack, Typography } from '@mui/material';
 import type { ApiResponse } from '@/api/client';
 import type { ExportableObject } from '@/api/ioApi';
+import { modelingApi } from '@/api/modelingApi';
+import { PSDFitResults } from '@/components/modeling/PSDModelingWorkbench';
 import { posteriorApi } from '@/api/posteriorApi';
 import { assessmentApi } from '@/api/assessmentApi';
 import { simulatorApi } from '@/api/simulatorApi';
@@ -38,6 +40,8 @@ async function loadView(item: ExportableObject) {
   const { name, kind, result_id: id } = item;
   if (!id) return null;
   switch (kind) {
+    case 'psd_fit':
+      return { kind, result: checkedView(item, await modelingApi.getFit(name, id)) } as const;
     case 'psd_posterior':
       return { kind, result: checkedView(item, await posteriorApi.getPosterior(name, id)) } as const;
     case 'psd_assessment':
@@ -75,7 +79,7 @@ function StoredView({ item }: { item: ExportableObject }) {
   const view = query.data;
   if (!view) return <Typography>Use export to inspect the full numerical data for this result.</Typography>;
   const result = view.result;
-  const inputs = 'provenance' in result ? result.provenance : { ...result.settings.requested };
+  const inputs = { ...result.settings.requested };
   const shared = {
     inputs, currentInputs: inputs, status: 'current' as const, warnings: result.warnings,
     latestRequestCancelled: false,
@@ -85,6 +89,7 @@ function StoredView({ item }: { item: ExportableObject }) {
     },
   };
   switch (view.kind) {
+    case 'psd_fit': return <PSDFitResults {...shared} result={view.result} />;
     case 'psd_posterior': return <PSDPosteriorResults {...shared} result={view.result} />;
     case 'psd_assessment': return <PSDAssessmentResults {...shared} result={view.result} />;
     case 'simulated_observation': return <ObservationResults {...shared} result={view.result} />;

@@ -19,10 +19,12 @@ import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { makeStoredPairs, checkStoredPairs } from './stored-results.mjs';
 import { replaceSpectrumWithPendingDiagnostic } from './workspace_observations.mjs';
 
 const { values } = parseArgs({ options: {
   'tools-dir': { type: 'string' },
+  'stored-results': { type: 'boolean' },
   output: { type: 'string' },
   root: { type: 'string' },
 } });
@@ -107,9 +109,9 @@ async function navigate(path, heading) {
   await page.getByRole('heading', { name: heading, exact: true }).waitFor();
 }
 
-async function responseAfter(endpoint, action) {
+async function responseAfter(endpoint, action, timeout = 30_000) {
   const pending = page.waitForResponse((response) =>
-    new URL(response.url()).pathname === endpoint && response.request().method() === 'POST');
+    new URL(response.url()).pathname === endpoint && response.request().method() === 'POST', { timeout });
   await action();
   const response = await pending;
   const payload = await response.json();
@@ -252,6 +254,17 @@ try {
   await page.getByText(`Result ID: ${current.data.result_id}`, { exact: true }).waitFor();
   record('results and diagnostics survive route navigation', { parent_result_id: current.data.result_id, rms: rms.data.rms });
 
+  const historyTools = { page, navigate, choose, responseAfter, selectDialog, output,
+    currentId: current.data.result_id, workspaceSettled };
+  const pairs = values['stored-results'] ? await makeStoredPairs(page, original.data) : null;
+  if (pairs) {
+    await checkStoredPairs(historyTools, pairs, 'original');
+    await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
+    await page.getByText(`Result ID: ${current.data.result_id}`, { exact: true }).waitFor();
+    assert.equal(await page.getByLabel('Significant powers result').innerText(), significanceText);
+    record('eight stored product pairs reopen and export the earlier record without recomputation', { pairs });
+  }
+
   await selectDialog('save', project);
   await responseAfter('/api/projects/save', () => clickMenu(['File', 'Save']));
   await workspaceSettled(true);
@@ -304,6 +317,13 @@ try {
   assert.equal(await page.getByLabel('Significant powers result').innerText(), significanceText);
   assert.ok(reopened.data);
   record('native Open restores original result identities, diagnostic outputs and unsent drafts');
+
+  if (pairs) {
+    await checkStoredPairs(historyTools, pairs, 'reopened');
+    await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
+    assert.equal(await page.getByLabel('Segment size (s)', { exact: true }).inputValue(), '24');
+    record('reopened workspace preserves stored product pairs and unsent edits');
+  }
 
   await selectDialog('save', exported);
   await clickMenu(['File', 'Export...']);

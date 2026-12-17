@@ -43,7 +43,9 @@ export default function ObservationResults({ result, inputs, currentInputs, iden
 
   return <Card variant="outlined" component="section" role="region" aria-label="Simulated observation result"><CardContent><Stack spacing={2}>
     <Typography variant="h6">Recorded observation: {result.name}</Typography>
-    <AnalysisResultIdentity inputs={inputs} currentInputs={currentInputs} identity={identity} status={status}
+    <AnalysisResultIdentity
+      exportType={result.display.export_full_product_available ? 'analysis_result' : undefined}
+      inputs={inputs} currentInputs={currentInputs} identity={identity} status={status}
       result={result} latestRequestCancelled={latestRequestCancelled} />
     {status === 'stale' ? <Alert severity="info">Read-only simulated observation snapshot. Recorded counts, rate and spectrum previews are preserved without generating another observation.</Alert> : null}
     {!verified ? <Alert severity="warning">Historical observation preview: the complete numerical product is unavailable or unverified. Recorded values remain visible for reference.</Alert> : null}

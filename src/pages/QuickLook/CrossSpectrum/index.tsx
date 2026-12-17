@@ -298,6 +298,7 @@ const CrossSpectrumPage: React.FC = () => {
                 </Alert>
               )}
               <AnalysisResultIdentity
+                exportType={storedResultAvailable ? 'spectrum' : undefined}
                 inputs={resultInputs}
                 identity={resultIdentity}
                 status={resultStatus}

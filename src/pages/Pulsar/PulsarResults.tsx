@@ -71,7 +71,9 @@ export default function PulsarResults({ operation, result, inputs, currentInputs
   const localLogProbability = recordedNumber(Array.isArray(result.inference.local_log_p_values) ? result.inference.local_log_p_values[0] : null);
   return <Card variant="outlined" component="section" role="region" aria-label={REGIONS[operation]}><CardContent><Stack spacing={2}>
     <Typography variant="h6">Recorded {operation === 'search' ? 'period search' : operation === 'fold' ? 'pulse profile' : 'phaseogram'}: {result.name}</Typography>
-    <AnalysisResultIdentity inputs={inputs} currentInputs={currentInputs} identity={identity} status={status} result={result} latestRequestCancelled={cancelled} />
+    <AnalysisResultIdentity
+      exportType={result.display.export_full_product_available ? 'analysis_result' : undefined}
+      inputs={inputs} currentInputs={currentInputs} identity={identity} status={status} result={result} latestRequestCancelled={cancelled} />
     {status === 'stale' ? <Alert severity="info">Read-only Pulsar snapshot. Recorded results and drafts are restored without searching or folding again.</Alert> : null}
     {!verified ? <Alert severity="warning">Historical display snapshot: its complete numerical product is unavailable or unverified.</Alert> : null}
     {!result.display.export_full_product_available ? <Alert severity="warning">Full numerical export requires the matching stored product. This display snapshot cannot substitute for it.</Alert> : null}

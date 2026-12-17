@@ -104,13 +104,21 @@ columns, and its bands as metadata. Each stored result gets its own identity, an
 the page says when the stored copy has been removed or another result has
 since been stored under the same name, so the plot is only a snapshot.
 
-Use **Stored results** in General I/O to choose a result by name and ID.
-You can reopen the plots for posterior, assessment, simulated observation,
-recovery and pulsar results without rerunning the calculation. Other records
-show their identity and export availability. **Export selected result**
-selects the same record for export. Choose a fresh destination when you
-change the result or format. If the record disappears, refresh and select
-the intended result explicitly.
+When a plot offers **Export result**, it opens General I/O with the
+displayed result selected. Editing a calculation form does not change
+which result the button exports. Check the result ID before saving.
+
+To find an earlier calculation, open **Stored results** in General I/O
+and choose the record by name and ID. You can reopen plots and inspect
+the original inputs for PSD fits, posteriors, assessments, simulated
+observations, QPO recoveries and pulsar results without rerunning them.
+Other records show their identity and export availability.
+**Export selected result** selects that specific record for export.
+If the record disappears, refresh and select the intended result explicitly.
+
+Choose a fresh destination when you change the result or format.
+**Previous successful export** refers to an earlier file. Check for
+**Exported to** and the intended path to confirm the new export.
 
 Power-colour exports include each segment's band variances and errors
 in separate A through D columns, with the frequency ranges in Hz in the

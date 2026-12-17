@@ -22,7 +22,7 @@ import {
 } from '@/api/modelingSession';
 import { BACKGROUND_CANCELLED_MESSAGE, runBackgroundAnalysis } from '@/api/backgroundJobs';
 import { jobApi } from '@/api/jobApi';
-import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
+import { useAnalysisRunner, type AnalysisResultIdentity as ResultIdentity, type AnalysisResultStatus } from '@/hooks/useAnalysisRunner';
 
 interface ParameterDraft { value: string; lower: string; upper: string; fixed: boolean }
 type ParameterDrafts = Record<string, ParameterDraft>;
@@ -57,6 +57,67 @@ function parameterDraft(value: unknown): ParameterDraft {
 }
 
 export interface PSDModelingWorkbenchProps { title?: string; description?: string }
+
+interface FitResultsProps {
+  result: PSDFitResult;
+  inputs: Readonly<Record<string, unknown>> | null;
+  currentInputs: Record<string, unknown>;
+  identity: ResultIdentity | null;
+  status: AnalysisResultStatus;
+  warnings: string[];
+  latestRequestCancelled: boolean;
+}
+
+/** Share the complete fit presentation with history without mounting the fitting controls. */
+export function PSDFitResults({
+  result, inputs, currentInputs, identity, status, warnings: recordedWarnings, latestRequestCancelled,
+}: FitResultsProps) {
+  const modelTraces = useMemo<Data[]>(() => result ? [
+    { x: result.freq, y: result.power, type: 'scattergl', mode: 'lines', name: 'Observed powers', line: { width: 1, color: '#94a3b8' } },
+    { x: result.freq, y: result.model_power, type: 'scattergl', mode: 'lines', name: 'Fitted total', line: { width: 2.5 } },
+    ...Object.entries(result.components).map(([name, values]) => ({ x: result.freq, y: values, type: 'scattergl', mode: 'lines', name: `${name} component`, line: { dash: 'dash', width: 1.5 } } as Data)),
+  ] : [], [result]);
+  const ratioTraces = useMemo<Data[]>(() => result ? [
+    { x: result.freq, y: result.ratio, type: 'scattergl', mode: 'markers', name: 'Observed / model', marker: { size: 3 } },
+    { x: [result.freq[0], result.freq[result.freq.length - 1]], y: [1, 1], type: 'scatter', mode: 'lines', name: 'Unity', line: { dash: 'dash' } },
+  ] : [], [result]);
+  const warnings = [...new Set([...(result?.warnings ?? []), ...recordedWarnings])];
+  return <Card variant="outlined" component="section" role="region" aria-label="PSD fit result"><CardContent><Stack spacing={2}>
+    <Typography variant="h6">Recorded fit: {result.name}</Typography>
+    <AnalysisResultIdentity exportType="analysis_result" inputs={inputs} identity={identity} status={status}
+      currentInputs={currentInputs} result={result} latestRequestCancelled={latestRequestCancelled} />
+    {status === 'stale' ? <Alert severity="info">Read-only fit snapshot. Recorded values are preserved; a new fit creates a new result.</Alert> : null}
+    <Typography>Parent spectrum: {result.parent.name}</Typography>
+    <Typography sx={{ overflowWrap: 'anywhere' }}>Parent spectrum ID: {result.parent.result_id}</Typography>
+    <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap' }}>
+      <Chip label={MODELS.find((item) => item.value === result.model)?.label ?? result.model} />
+      <Chip color={result.convergence.success ? 'success' : 'warning'} label={result.convergence.success ? 'Optimizer converged' : 'Optimizer did not converge'} />
+      <Chip label={`${result.statistics.n_bins} fitted bins`} />
+    </Stack>
+    <Typography variant="body2">{result.convergence.message} · {result.convergence.starts_converged}/{result.convergence.starts_attempted} starts converged · {result.convergence.iterations} iterations</Typography>
+    {warnings.map((warning) => <Alert key={warning} severity="warning">{warning}</Alert>)}
+    <Box role="img" aria-label="PSD fit model and components"><PlotlyChart workspaceKey={`${PSD_FIT_WORKSPACE_KEY}:modelPlot`} data={modelTraces} height={400}
+      layout={{ showlegend: true, xaxis: { title: { text: 'Frequency (Hz)' }, type: 'log' }, yaxis: { title: { text: `Power (${result.norm ?? 'source normalization'})` }, type: 'log' } }} /></Box>
+    <Box role="img" aria-label="Observed to fitted model ratio"><PlotlyChart workspaceKey={`${PSD_FIT_WORKSPACE_KEY}:ratioPlot`} data={ratioTraces} height={230}
+      layout={{ showlegend: false, xaxis: { title: { text: 'Frequency (Hz)' }, type: 'log' }, yaxis: { title: { text: 'Observed / model' } } }} /></Box>
+    <Box sx={{ overflowX: 'auto' }}><Table size="small" aria-label="Fitted parameters"><TableHead><TableRow>
+      <TableCell>Parameter</TableCell><TableCell>Value</TableCell><TableCell>Local standard error</TableCell><TableCell>State</TableCell><TableCell>Bounds</TableCell>
+    </TableRow></TableHead><TableBody>{result.parameters.map((parameter) => <TableRow key={parameter.name}>
+      <TableCell>{PARAMETERS.find((item) => item.name === parameter.name)?.label ?? parameter.name}</TableCell>
+      <TableCell>{format(parameter.value)}</TableCell><TableCell>{parameter.fixed ? 'Fixed' : format(parameter.standard_error)}</TableCell>
+      <TableCell>{parameter.fixed ? 'Fixed' : parameter.at_bound ? 'At bound' : 'Free'}</TableCell>
+      <TableCell>{format(parameter.lower)} … {format(parameter.upper)}</TableCell>
+    </TableRow>)}</TableBody></Table></Box>
+    <Alert severity={result.uncertainty.status === 'unavailable' ? 'warning' : 'info'}>
+      {result.uncertainty.status === 'available' ? 'Local Hessian errors describe curvature near an interior optimum; they are not simulation-calibrated confidence intervals.'
+        : result.uncertainty.status === 'fixed' ? 'All parameters were fixed; no parameter uncertainty was estimated.' : 'Local parameter uncertainties are unavailable.'}
+      {result.uncertainty.limitations.map((limitation) => <Typography key={limitation} variant="body2">{limitation}</Typography>)}
+    </Alert>
+    <Typography variant="body2">Normalized log likelihood: {format(result.statistics.log_likelihood)} · −2 log likelihood: {format(result.statistics.deviance)} · Saturated Gamma deviance: {format(result.statistics.saturated_deviance)}</Typography>
+    <Typography variant="body2">AIC: {format(result.statistics.aic)} · BIC: {format(result.statistics.bic)}. Compare these only for the same parent, fitted frequency bins and normalization. A continuous-density −2 log likelihood can be negative. No detection probability is inferred from these statistics.</Typography>
+    <Typography variant="body2">Export this stored fit through Utilities → I/O Functionality → Export / conversion. Project snapshots preserve its curves, settings, warnings and parent identity.</Typography>
+  </Stack></CardContent></Card>;
+}
 
 /** One fitting workspace shared by the builder and maximum-likelihood routes. */
 export default function PSDModelingWorkbench({
@@ -183,16 +244,6 @@ export default function PSDModelingWorkbench({
     }, { operation: 'psd_fit', ...submitted });
   };
   const result = runner.result;
-  const modelTraces = useMemo<Data[]>(() => result ? [
-    { x: result.freq, y: result.power, type: 'scattergl', mode: 'lines', name: 'Observed powers', line: { width: 1, color: '#94a3b8' } },
-    { x: result.freq, y: result.model_power, type: 'scattergl', mode: 'lines', name: 'Fitted total', line: { width: 2.5 } },
-    ...Object.entries(result.components).map(([name, values]) => ({ x: result.freq, y: values, type: 'scattergl', mode: 'lines', name: `${name} component`, line: { dash: 'dash', width: 1.5 } } as Data)),
-  ] : [], [result]);
-  const ratioTraces = useMemo<Data[]>(() => result ? [
-    { x: result.freq, y: result.ratio, type: 'scattergl', mode: 'markers', name: 'Observed / model', marker: { size: 3 } },
-    { x: [result.freq[0], result.freq[result.freq.length - 1]], y: [1, 1], type: 'scatter', mode: 'lines', name: 'Unity', line: { dash: 'dash' } },
-  ] : [], [result]);
-  const warnings = [...new Set([...(result?.warnings ?? []), ...runner.warnings])];
   const cancel = useCallback(() => { if (job) void jobApi.cancelJob(job.id); }, [job]);
   const jobActive = runner.running && job && ['pending', 'running'].includes(job.status);
 
@@ -263,41 +314,9 @@ export default function PSDModelingWorkbench({
           <LinearProgress variant="determinate" value={Math.max(0, Math.min(100, job.progress * 100))} />
           <Button color="warning" onClick={cancel}>Cancel fit</Button>
         </Stack></CardContent></Card> : runner.running ? <Alert severity="info">Submitting the fit to a scientific worker…</Alert> : null}
-        {result ? <Card variant="outlined" component="section" role="region" aria-label="PSD fit result"><CardContent><Stack spacing={2}>
-          <Typography variant="h6">Recorded fit: {result.name}</Typography>
-          <AnalysisResultIdentity inputs={runner.resultInputs} identity={runner.resultIdentity} status={runner.resultStatus}
-            currentInputs={currentInputs} result={result} latestRequestCancelled={runner.error === BACKGROUND_CANCELLED_MESSAGE} />
-          {runner.resultStatus === 'stale' ? <Alert severity="info">Read-only fit snapshot. Recorded values are preserved; a new fit creates a new result.</Alert> : null}
-          <Typography>Parent spectrum: {result.parent.name}</Typography>
-          <Typography sx={{ overflowWrap: 'anywhere' }}>Parent spectrum ID: {result.parent.result_id}</Typography>
-          <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap' }}>
-            <Chip label={MODELS.find((item) => item.value === result.model)?.label ?? result.model} />
-            <Chip color={result.convergence.success ? 'success' : 'warning'} label={result.convergence.success ? 'Optimizer converged' : 'Optimizer did not converge'} />
-            <Chip label={`${result.statistics.n_bins} fitted bins`} />
-          </Stack>
-          <Typography variant="body2">{result.convergence.message} · {result.convergence.starts_converged}/{result.convergence.starts_attempted} starts converged · {result.convergence.iterations} iterations</Typography>
-          {warnings.map((warning) => <Alert key={warning} severity="warning">{warning}</Alert>)}
-          <Box role="img" aria-label="PSD fit model and components"><PlotlyChart workspaceKey={`${PSD_FIT_WORKSPACE_KEY}:modelPlot`} data={modelTraces} height={400}
-            layout={{ showlegend: true, xaxis: { title: { text: 'Frequency (Hz)' }, type: 'log' }, yaxis: { title: { text: `Power (${result.norm ?? 'source normalization'})` }, type: 'log' } }} /></Box>
-          <Box role="img" aria-label="Observed to fitted model ratio"><PlotlyChart workspaceKey={`${PSD_FIT_WORKSPACE_KEY}:ratioPlot`} data={ratioTraces} height={230}
-            layout={{ showlegend: false, xaxis: { title: { text: 'Frequency (Hz)' }, type: 'log' }, yaxis: { title: { text: 'Observed / model' } } }} /></Box>
-          <Box sx={{ overflowX: 'auto' }}><Table size="small" aria-label="Fitted parameters"><TableHead><TableRow>
-            <TableCell>Parameter</TableCell><TableCell>Value</TableCell><TableCell>Local standard error</TableCell><TableCell>State</TableCell><TableCell>Bounds</TableCell>
-          </TableRow></TableHead><TableBody>{result.parameters.map((parameter) => <TableRow key={parameter.name}>
-            <TableCell>{PARAMETERS.find((item) => item.name === parameter.name)?.label ?? parameter.name}</TableCell>
-            <TableCell>{format(parameter.value)}</TableCell><TableCell>{parameter.fixed ? 'Fixed' : format(parameter.standard_error)}</TableCell>
-            <TableCell>{parameter.fixed ? 'Fixed' : parameter.at_bound ? 'At bound' : 'Free'}</TableCell>
-            <TableCell>{format(parameter.lower)} … {format(parameter.upper)}</TableCell>
-          </TableRow>)}</TableBody></Table></Box>
-          <Alert severity={result.uncertainty.status === 'unavailable' ? 'warning' : 'info'}>
-            {result.uncertainty.status === 'available' ? 'Local Hessian errors describe curvature near an interior optimum; they are not simulation-calibrated confidence intervals.'
-              : result.uncertainty.status === 'fixed' ? 'All parameters were fixed; no parameter uncertainty was estimated.' : 'Local parameter uncertainties are unavailable.'}
-            {result.uncertainty.limitations.map((limitation) => <Typography key={limitation} variant="body2">{limitation}</Typography>)}
-          </Alert>
-          <Typography variant="body2">Normalized log likelihood: {format(result.statistics.log_likelihood)} · −2 log likelihood: {format(result.statistics.deviance)} · Saturated Gamma deviance: {format(result.statistics.saturated_deviance)}</Typography>
-          <Typography variant="body2">AIC: {format(result.statistics.aic)} · BIC: {format(result.statistics.bic)}. Compare these only for the same parent, fitted frequency bins and normalization. A continuous-density −2 log likelihood can be negative. No detection probability is inferred from these statistics.</Typography>
-          <Typography variant="body2">Export this stored fit through Utilities → I/O Functionality → Export / conversion. Project snapshots preserve its curves, settings, warnings and parent identity.</Typography>
-        </Stack></CardContent></Card> : <Alert severity="info">Choose a stored original PSD, review its model parameters, and run a fit. Recorded results will appear here.</Alert>}
+        {result ? <PSDFitResults result={result} inputs={runner.resultInputs}
+          currentInputs={currentInputs} identity={runner.resultIdentity} status={runner.resultStatus}
+          warnings={runner.warnings} latestRequestCancelled={runner.error === BACKGROUND_CANCELLED_MESSAGE} /> : <Alert severity="info">Choose a stored original PSD, review its model parameters, and run a fit. Recorded results will appear here.</Alert>}
       </Stack></Grid>
     </Grid>
   </PageTemplate>;

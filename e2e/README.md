@@ -30,6 +30,17 @@ npm run build
 node e2e/workspace-workflow.mjs --tools-dir /tmp/stingray-workspace-acceptance-tools
 ```
 
+Add `--stored-results` to exercise the history browser. The renderer client
+computes two PSD fits, two simulated observations with native event lists
+and two each of QPO recovery, period search, fold, phaseogram, posterior
+and assessment. The test follows the spectrum's export button, visits the
+newer then the earlier result of each kind, checks identities and submitted
+inputs, and exports each earlier result to ECSV. After saving, restarting
+and reopening, it repeats these checks, compares the data rows, and verifies
+that the unsent segment duration survived. It fails if browsing triggers
+another modeling, simulator or pulsar calculation. Allow extra time for the
+scientific calculations and 40,000-row posterior exports.
+
 The default output is a fresh temporary directory. An explicit `--output` directory
 must be new; the fixture and project snapshots refuse accidental overwrite. Port
 5173 must be available. The harness uses an empty Vite environment-file directory

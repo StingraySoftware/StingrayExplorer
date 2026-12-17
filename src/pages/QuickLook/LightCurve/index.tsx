@@ -341,6 +341,7 @@ const LightCurvePage: React.FC = () => {
                 </Alert>
               )}
               <AnalysisResultIdentity
+                exportType={storedResultAvailable ? 'lightcurve' : undefined}
                 inputs={resultInputs}
                 identity={resultIdentity}
                 status={resultStatus}

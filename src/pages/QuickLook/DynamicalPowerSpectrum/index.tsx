@@ -294,6 +294,7 @@ const DynamicalPowerSpectrumPage: React.FC = () => {
                 </Box>
               )}
               <AnalysisResultIdentity
+                exportType="spectrum"
                 inputs={resultInputs}
                 identity={resultIdentity}
                 status={resultStatus}

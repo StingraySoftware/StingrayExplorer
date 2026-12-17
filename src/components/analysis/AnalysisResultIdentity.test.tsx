@@ -1,3 +1,6 @@
+import { useLocation } from 'react-router';
+import { renderWithProviders } from '@/test/testUtils';
+import { workspaceSession, restoreWorkspaceSession, WorkspaceViewScope } from '@/api/workspaceSession';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import AnalysisResultIdentity from './AnalysisResultIdentity';
@@ -57,5 +60,43 @@ describe('AnalysisResultIdentity', () => {
       <AnalysisResultIdentity inputs={inputs} identity={identity} status="previous" latestRequestCancelled={false} />
     );
     expect(screen.getByText(/The latest request failed/)).toBeInTheDocument();
+  });
+});
+
+function CurrentPath() {
+  return <output data-testid="path">{useLocation().pathname}</output>;
+}
+
+describe('direct export from the displayed calculation', () => {
+  const product = { name: 'first', backend_session_id: 'session-one', result_id: 'spectrum-1' };
+  const display = { inputs, identity: { ...identity, backendSessionId: 'session-one' },
+    result: product, status: 'current' as const, exportType: 'spectrum' as const };
+
+  it('selects the exact stored identity even after editing the input draft', () => {
+    restoreWorkspaceSession();
+    renderWithProviders(<>
+      <AnalysisResultIdentity {...display} currentInputs={{ ...inputs, output_name: 'second' }} />
+      <CurrentPath />
+    </>);
+    fireEvent.click(screen.getByRole('button', { name: 'Export result' }));
+    expect(screen.getByTestId('path')).toHaveTextContent('/utilities/io');
+    expect(workspaceSession().fields).toMatchObject({
+      'Utilities/IO/index.tsx:objectKey:4': 'spectrum:first:session-one:spectrum-1',
+      'Utilities/IO/index.tsx:tab:6': 2,
+    });
+    restoreWorkspaceSession();
+  });
+
+  it('withholds direct export from stale, mismatched, anonymous and embedded views', () => {
+    renderWithProviders(<>
+      <AnalysisResultIdentity {...display} status="stale" />
+      <AnalysisResultIdentity {...display} result={{ ...product, result_id: 'replacement' }} />
+      <AnalysisResultIdentity {...display} result={{ ...product, backend_session_id: 'different' }} />
+      <AnalysisResultIdentity {...display} result={{ ...product, name: null }} />
+      <WorkspaceViewScope.Provider value="ephemeral:history:first:">
+        <AnalysisResultIdentity {...display} />
+      </WorkspaceViewScope.Provider>
+    </>);
+    expect(screen.queryByRole('button', { name: 'Export result' })).toBeNull();
   });
 });

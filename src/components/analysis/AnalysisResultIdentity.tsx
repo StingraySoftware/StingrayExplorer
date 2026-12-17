@@ -1,3 +1,7 @@
+import { useNavigate } from 'react-router';
+import { WorkspaceViewScope } from '@/api/workspaceSession';
+import type { ExportableObjectType } from '@/api/ioApi';
+import { selectForExport } from '@/utils/exportSelection';
 import React from 'react';
 import {
   Accordion,
@@ -5,6 +9,7 @@ import {
   AccordionSummary,
   Alert,
   Box,
+  Button,
   Stack,
   Typography,
 } from '@mui/material';
@@ -12,12 +17,15 @@ import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 
 interface ResultIdentity {
   resultId: string | null;
+  backendSessionId?: string | null;
   backendGeneration: number | null;
   completedAt: string;
 }
 
 interface AnalysisResultIdentityProps {
   inputs: Readonly<Record<string, unknown>> | null;
+  /** Only supplied by panels backed by a complete numerical product. */
+  exportType?: ExportableObjectType;
   identity?: ResultIdentity | null;
   status: 'empty' | 'current' | 'previous' | 'stale';
   /** The latest request was cancelled by the user rather than failing. */
@@ -29,6 +37,7 @@ interface AnalysisResultIdentityProps {
     backend_session_id?: string;
     inputs?: unknown;
     parameters?: unknown;
+    provenance?: unknown;
   } | null;
 }
 
@@ -52,6 +61,14 @@ function displayValue(value: unknown): string {
   return JSON.stringify(value, null, 2);
 }
 
+function ExportResult({ selection }: { selection: Parameters<typeof selectForExport>[0] }) {
+  const navigate = useNavigate();
+  return <Button size="small" sx={{ alignSelf: 'flex-start' }} onClick={() => {
+    selectForExport(selection);
+    navigate('/utilities/io');
+  }}>Export result</Button>;
+}
+
 /** Display the submitted snapshot, independent of the currently edited controls. */
 const AnalysisResultIdentity: React.FC<AnalysisResultIdentityProps> = ({
   inputs,
@@ -59,8 +76,10 @@ const AnalysisResultIdentity: React.FC<AnalysisResultIdentityProps> = ({
   status,
   currentInputs,
   result,
+  exportType,
   latestRequestCancelled = false,
 }) => {
+  const viewScope = React.useContext(WorkspaceViewScope);
   if (inputs === null || status === 'empty') return null;
   const inputsChanged = currentInputs !== null && currentInputs !== undefined &&
     JSON.stringify(canonicalValue(inputs)) !== JSON.stringify(canonicalValue(currentInputs));
@@ -100,6 +119,14 @@ const AnalysisResultIdentity: React.FC<AnalysisResultIdentityProps> = ({
           Backend session: {result.backend_session_id}
         </Typography>
       ) : null}
+      {exportType && !viewScope && status !== 'stale' && result?.name && result.result_id &&
+        result.backend_session_id && result.result_id === identity?.resultId &&
+        result.backend_session_id === identity.backendSessionId && (
+          <ExportResult selection={{
+            object_type: exportType, name: result.name, result_id: result.result_id,
+            backend_session_id: result.backend_session_id,
+          }} />
+        )}
       <Accordion disableGutters elevation={0} variant="outlined">
         <AccordionSummary
           expandIcon={<ExpandMoreIcon />}
@@ -125,6 +152,16 @@ const AnalysisResultIdentity: React.FC<AnalysisResultIdentityProps> = ({
                 </Typography>
               </Box>
             ))}
+            {viewScope && result?.provenance !== undefined ? (
+              <Box>
+                <Typography component="dt" variant="caption" color="text.secondary">
+                  Recorded provenance
+                </Typography>
+                <Typography component="dd" variant="body2" sx={{ m: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 160, overflow: 'auto' }}>
+                  {displayValue(result.provenance)}
+                </Typography>
+              </Box>
+            ) : null}
             {result?.inputs !== undefined ? (
               <Box>
                 <Typography component="dt" variant="caption" sx={{

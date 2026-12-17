@@ -3,6 +3,12 @@ import { createContext, useContext, Dispatch, SetStateAction, useCallback, useSt
 import { captureBackendEpoch } from './backendEpoch';
 import { markWorkspaceChanged } from './workspaceChanges';
 
+export const ioViewKeys = {
+  tab: 'Utilities/IO/index.tsx:tab:6',
+  object: 'Utilities/IO/index.tsx:objectKey:4',
+  format: 'Utilities/IO/index.tsx:format:5',
+} as const;
+
 export interface WorkspaceSession {
   version: 1;
   fields: Record<string, unknown>;
@@ -44,7 +50,7 @@ function tracksWorkspaceEdit(key: string): boolean {
   // The panel layout is saved from the UI store in workspaceSession() and
   // likewise never marks the workspace changed.
   return !key.startsWith('ephemeral:') && key !== '$submenuOpen' && key !== '$activeSubmenu' &&
-    key !== '$showSubmenu' && key !== 'Simulator:activeTab' &&
+    key !== '$showSubmenu' && key !== 'Simulator:activeTab' && key !== ioViewKeys.tab &&
     key !== '$darkMode' && !key.endsWith(':view');
 }
 function sameFieldValue(first: unknown, second: unknown): boolean {
@@ -60,6 +66,20 @@ export function workspaceSession(): WorkspaceSession {
 }
 /** Prefill other pages' inputs, e.g. before "Send to" navigates to them. */
 export function setWorkspaceFields(values: Record<string, unknown>): void {
+  writeWorkspaceFields(values, true);
+}
+
+/** Catalogue defaults and navigation are presentation changes. The export
+ * form's explicit user edits continue through the tracked state setters. */
+export function setExportView(view: { object?: string; format?: string; tab?: number }): void {
+  writeWorkspaceFields({
+    ...(view.object !== undefined && { [ioViewKeys.object]: view.object }),
+    ...(view.format !== undefined && { [ioViewKeys.format]: view.format }),
+    ...(view.tab !== undefined && { [ioViewKeys.tab]: view.tab }),
+  }, false);
+}
+
+function writeWorkspaceFields(values: Record<string, unknown>, trackEdit: boolean): void {
   current();
   let changed = false;
   let persistentChange = false;
@@ -69,7 +89,7 @@ export function setWorkspaceFields(values: Record<string, unknown>): void {
     changed = true;
     if (tracksWorkspaceEdit(key)) persistentChange = true;
   }
-  if (persistentChange) markWorkspaceChanged('Analysis inputs');
+  if (trackEdit && persistentChange) markWorkspaceChanged('Analysis inputs');
   if (changed) notify();
 }
 export function restoreWorkspaceSession(value?: WorkspaceSession): void {

@@ -1,6 +1,6 @@
 import StoredResults from './StoredResults';
 import { getObjectKey } from '@/utils/exportSelection';
-import { useWorkspaceState } from '@/api/workspaceSession';
+import { ioViewKeys, setExportView, useWorkspaceState } from '@/api/workspaceSession';
 import ProjectPanel from '@/components/analysis/ProjectPanel';
 import React, { useEffect, useInsertionEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -833,8 +833,8 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
   const backendKey = `${generation ?? 'unmanaged'}:${backendAvailable}`;
   const objects = catalog?.objects ?? EMPTY_EXPORTABLE_OBJECTS;
   const exportRunner = useAnalysisRunner<ExportResult>('Scientific data export');
-  const [objectKey, setObjectKey] = useWorkspaceState('Utilities/IO/index.tsx:objectKey:4', '');
-  const [format, setFormat] = useWorkspaceState<UtilityExportFormat | ''>('Utilities/IO/index.tsx:format:5', '');
+  const [objectKey, setObjectKey] = useWorkspaceState(ioViewKeys.object, '');
+  const [format, setFormat] = useWorkspaceState<UtilityExportFormat | ''>(ioViewKeys.format, '');
   const [destination, setDestination] = useState<GrantedFileSelection | null>(null);
   const [destinationError, setDestinationError] = useState<string | null>(null);
   const dialogRevision = useRef(0);
@@ -856,7 +856,7 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
       const formats = getObjectFormats(current, catalog);
       if (format && formats.includes(format)) return;
       dialogRevision.current += 1;
-      setFormat(formats[0] ?? '');
+      setExportView({ format: formats[0] ?? '' });
       // eslint-disable-next-line react-hooks/set-state-in-effect -- When the catalog drops the selection, the destination reset must happen with the dialogRevision bump above, for the same reason as the backend-restart reset.
       setDestination(null);
       setDestinationError(null);
@@ -864,11 +864,13 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
     }
     const first = !objectKey ? objects.find((object) => object.exportable) : undefined;
     dialogRevision.current += 1;
-    if (first) setObjectKey(getObjectKey(first));
-    setFormat(first ? getObjectFormats(first, catalog)[0] ?? '' : '');
+    setExportView({
+      ...(first && { object: getObjectKey(first) }),
+      format: first ? getObjectFormats(first, catalog)[0] ?? '' : '',
+    });
     setDestination(null);
     setDestinationError(null);
-  }, [objects, objectKey, format, catalog, setFormat, setObjectKey]);
+  }, [objects, objectKey, format, catalog]);
 
   const selectedObject = useMemo(
     () => objects.find((object) => object.exportable && getObjectKey(object) === objectKey),
@@ -956,6 +958,15 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
       inputs
     );
   };
+
+  // The runner intentionally keeps the previous receipt on failures. Never
+  // present that receipt as confirmation of a new selection or pending write.
+  const receipt = exportRunner.result;
+  const currentReceipt = receipt && selectedObject && destination &&
+    !exportRunner.running && !exportRunner.error && !exportRunner.resultStale &&
+    receipt.path === destination.path && receipt.format === format &&
+    receipt.object_type === selectedObject.object_type && receipt.object_name === selectedObject.name &&
+    (receipt.result_id ?? null) === (selectedObject.result_id ?? null);
 
   return (
     <Stack spacing={2.5}>
@@ -1098,8 +1109,8 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
           <UtilityWarnings warnings={exportRunner.warnings} />
           {exportRunner.result ? (
             <Stack spacing={2} aria-label="Export result">
-              <Alert severity="success">
-                Exported to {exportRunner.result.path}
+              <Alert severity={currentReceipt ? 'success' : 'info'}>
+                {currentReceipt ? 'Exported to' : 'Previous successful export to'} {exportRunner.result.path}
               </Alert>
               <SummaryGrid
                 values={[
@@ -1168,7 +1179,7 @@ const IOPage: React.FC = () => {
     latestBackendKey.current = backendKey;
   });
   const renderedEpoch = captureBackendEpoch();
-  const [tab, setTab] = useWorkspaceState('Utilities/IO/index.tsx:tab:6', 0);
+  const [tab, setTab] = useWorkspaceState(ioViewKeys.tab, 0);
   const [fileResource, setFileResource] = useState<{
     backendKey: string;
     selection: GrantedFileSelection | null;

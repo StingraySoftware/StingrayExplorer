@@ -1,4 +1,4 @@
-import { setWorkspaceFields } from '@/api/workspaceSession';
+import { setExportView } from '@/api/workspaceSession';
 
 interface ExportSelection {
   object_type: string;
@@ -16,8 +16,5 @@ export function getObjectKey(object: ExportSelection): string {
 
 /** Select the exact catalogue entry. The destination still needs a fresh grant. */
 export function selectForExport(object: ExportSelection): void {
-  setWorkspaceFields({
-    'Utilities/IO/index.tsx:tab:6': 2,
-    'Utilities/IO/index.tsx:objectKey:4': getObjectKey(object),
-  });
+  setExportView({ tab: 2, object: getObjectKey(object) });
 }
