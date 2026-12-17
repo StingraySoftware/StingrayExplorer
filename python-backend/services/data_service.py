@@ -477,6 +477,46 @@ def _fits_event_gtis(reader, interval=None):
     return np.asarray(intervals) + reader.timezero
 
 
+def _exact_fits_time_slice(reader, interval, cancellation_check, *, absolute=False):
+    """Locate a half-open range on the reader's actual, sorted event clock.
+
+    Stingray's time grid probes extension 1 and treats sub-millisecond
+    changes to both outer GTI edges as a whole-file request. For these
+    cases search the selected TIME column and keep the mission reader's
+    transformation of every event column. Probe one record at a time so
+    a scaled TIME column need not be materialized for the whole file.
+    """
+    # Subtracting TIMEZERO from a requested absolute bound can round it
+    # past a coincident photon. Compare on the same clock as the request.
+    gtis = np.asarray(reader.gti) + reader.timezero if absolute else reader.gti
+    intervals = cross_two_gtis(gtis, [interval])
+    if len(intervals) == 0:
+        return None
+
+    def first_at_or_after(bound):
+        low, high = 0, _event_row_count(reader)
+        while low < high:
+            _raise_if_cancelled(cancellation_check)
+            mid = (low + high) // 2
+            values = reader.data_hdu.data[mid : mid + 1][reader.time_column]
+            if absolute:
+                values = values + reader.timezero
+            if values[0] < bound:
+                low = mid + 1
+            else:
+                high = mid
+        return low
+
+    start = first_at_or_after(intervals[0, 0])
+    stop = first_at_or_after(intervals[-1, 1])
+    if start >= stop:
+        return None
+    _raise_if_cancelled(cancellation_check)
+    selected = reader[start:stop]
+    selected.gti = intervals if absolute else np.asarray(intervals) + reader.timezero
+    return selected
+
+
 def _fits_time_chunks(
     reader, total_events, cancellation_check, *, chunk_size=65536, window_bytes=32 << 20
 ):
@@ -1011,7 +1051,7 @@ class DataService(BaseService):
             if not isinstance(file_stream, str):
                 _rewind(file_stream)
             with fits.open(file_stream, memmap=False) as hdulist:
-                for hdu in hdulist:
+                for hdu_index, hdu in enumerate(hdulist):
                     if hdu.name in ["PRIMARY", ""]:
                         continue
 
@@ -1023,6 +1063,7 @@ class DataService(BaseService):
                         "extname": extname,
                         "hduclas1": hduclas1,
                         "extension_name": hdu.name,
+                        "extension_index": hdu_index,
                     }
 
                     # Check for Light Curve
@@ -2348,14 +2389,30 @@ class DataService(BaseService):
                         error="Invalid time range",
                     )
 
-                # Use filter_at_time_intervals to get events in the time range
-                # This returns a generator - we get the first (and only) result
                 time_intervals = [[abs_start, abs_end]]
-                event_list = None
-
-                for filtered_events in reader.filter_at_time_intervals(time_intervals):
-                    event_list = filtered_events
-                    break  # Only one interval
+                hdus = getattr(reader, "data_hdus", None)
+                # Early 2.2 readers keep the selected HDU only.
+                later_extension = (
+                    hdus[1] is not reader.data_hdu if hdus is not None
+                    else file_type_info["details"].get("extension_index", 1) != 1
+                )
+                absolute_clock = bool(offset) and not (start_time < 1000 and end_time < 1000)
+                exact_slice = original_gti is not None and len(original_gti) > 0 and (
+                    absolute_clock or later_extension or reader.time_column.upper() != "TIME"
+                    or (abs_start - gti_start < 1e-3 and gti_end - abs_end < 1e-3)
+                )
+                if exact_slice:
+                    event_list = _exact_fits_time_slice(
+                        reader,
+                        [start_time, end_time] if absolute_clock else time_intervals[0],
+                        cancellation_check,
+                        absolute=absolute_clock,
+                    )
+                else:
+                    event_list = None
+                    for filtered_events in reader.filter_at_time_intervals(time_intervals):
+                        event_list = filtered_events
+                        break  # Only one interval
 
                 if event_list is None or len(event_list.time) == 0:
                     return self.create_result(
@@ -2365,7 +2422,7 @@ class DataService(BaseService):
                         error="Empty time range",
                     )
 
-                if offset and original_gti is not None:
+                if not exact_slice and offset and original_gti is not None:
                     # A partial filter writes raw GTIs back onto shifted
                     # photons. A whole-file filter already shifted both.
                     # Re-derive from the original to avoid a double shift.

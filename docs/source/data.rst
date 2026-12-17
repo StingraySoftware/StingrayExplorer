@@ -24,7 +24,10 @@ Local File
    the loader treats them as offsets from the first GTI start. Otherwise
    enter times on the event clock, including ``TIMEZERO``. For example,
    if the first GTI starts at 12,345.25 seconds on that clock, 16 to 32
-   selects the same interval as 12,361.25 to 12,377.25.
+   selects the same interval as 12,361.25 to 12,377.25. For time-ordered
+   events the start is inclusive and the end is exclusive. A range spanning
+   a gap retains the GTIs, so check those intervals before using the counts.
+   These instructions assume the photons and GTIs share a clock in seconds.
 
 From URL
    A file downloaded from a URL you enter. Downloads go through a checked

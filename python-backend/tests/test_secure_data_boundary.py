@@ -1877,3 +1877,73 @@ def test_offset_time_selection_clips_gtis_without_double_shift(tmp_path, start, 
         result["data"]["lazy_loading_info"]["actual_range"],
         np.array([start, min(end, 512)]) + offset,
     )
+
+
+@pytest.mark.parametrize("offset", [0.0, 12345.25])
+@pytest.mark.parametrize("case", ["first", "last", "later_hdu", "coincident"])
+def test_time_slice_exact_fits_edges_and_selected_extension(tmp_path, case, offset):
+    path = tmp_path / "boundaries.evt"
+    times = _write_slice_observation(path)
+    start, stop = 128.0, 160.0
+    with fits.open(path, mode="update") as hdus:
+        for hdu in hdus[1:]:
+            hdu.header.update(TIMEZERO=offset, TIMEUNIT="s")
+        # A sub-millisecond cut can exclude real photons even when both
+        # requested GTI edges are close to the observation endpoints.
+        if case in {"first", "last"}:
+            times[:3] = [0.0, 0.00025, 0.0005]
+            times[-3:] = [511.99925, 511.9995, 511.99975]
+            start, stop = (0.0005, 512.0) if case == "first" else (0, 511.9995)
+        if case == "coincident":
+            start, stop = 255.9995, 256.0005
+            times[65530:65542] = [start] * 4 + [256.0] * 4 + [stop] * 4
+        hdus[1].data["TIME"] = times
+        if case == "later_hdu":
+            hdus[0].header.update(TELESCOP="NICER", INSTRUME="XTI")
+            hdus.insert(1, fits.BinTableHDU.from_columns([
+                fits.Column(name="TIME", format="D", array=[0.0, 512.0]),
+            ], name="HOUSEKEEPING"))
+
+    state = StateManager()
+    result = DataService(state).load_event_list_by_time_range(
+        file_path=str(path), file_grant=_grant(path), name="selected",
+        start_time=start, end_time=stop,
+    )
+    assert result["success"], result
+    events = state.get_event_data("selected")
+    indices = np.flatnonzero((times >= start) & (times < stop))
+    np.testing.assert_array_equal(events.time, times[indices] + offset)
+    np.testing.assert_array_equal(events.pi, 100 + indices % 200)
+    intervals = np.array([
+        [max(start, lo), min(stop, hi)]
+        for lo, hi in [(0, 192), (224, 512)] if lo < stop and start < hi
+    ])
+    np.testing.assert_array_equal(events.gti, intervals + offset)
+    assert result["data"]["lazy_loading_info"]["total_file_events"] == len(times)
+
+
+@pytest.mark.parametrize("start,stop", [(0.0005, 512.0), (255.9995, 256.0005)])
+def test_absolute_fits_slice_compares_to_the_returned_photon_clock(tmp_path, start, stop):
+    path = tmp_path / "absolute.evt"
+    times = _write_slice_observation(path)
+    offset = 12345.25
+    with fits.open(path, mode="update") as hdus:
+        for hdu in hdus[1:]:
+            hdu.header.update(TIMEZERO=offset, TIMEUNIT="s")
+        times[:3] = [0.0, 0.00025, 0.0005]
+        times[65530:65542] = [255.9995] * 4 + [256.0] * 4 + [256.0005] * 4
+        hdus[1].data["TIME"] = times
+    state = StateManager()
+    service = DataService(state)
+    assert _load_observation_slice(service, path, "full")["success"]
+    reference = state.get_event_data("selected")
+    start_time, end_time = start + offset, stop + offset
+    result = service.load_event_list_by_time_range(
+        file_path=str(path), file_grant=_grant(path), name="window",
+        start_time=start_time, end_time=end_time,
+    )
+    assert result["success"], result
+    events = state.get_event_data("window")
+    selected = (reference.time >= start_time) & (reference.time < end_time)
+    np.testing.assert_array_equal(events.time, reference.time[selected])
+    np.testing.assert_array_equal(events.pi, reference.pi[selected])
