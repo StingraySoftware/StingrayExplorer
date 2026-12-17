@@ -96,6 +96,38 @@ def dynamical_power_spectrum(payload, emit):
     return {"response": result, "stored": stored}
 
 
+def spectrum_analysis(payload, emit):
+    """Run a single or averaged power/cross spectrum on the captured sources."""
+    from models.event_selection import EventSelection
+    from services.spectrum_service import SpectrumService
+    from services.state_manager import StateManager
+
+    emit("progress", (0.05, "Preparing spectrum inputs"))
+    state = StateManager()
+    state.session_id = payload["session_id"]
+    for name, (events, dataset_id) in payload["events"].items():
+        state.add_event_data_with_identity(name, events, dataset_id)
+    for name, (curve, result_id) in payload["curves"].items():
+        state.add_lightcurve_data_with_identity(name, curve, result_id)
+    params = dict(payload["params"])
+    for key in ("selection", "selection_1", "selection_2"):
+        if params.get(key) is not None:
+            params[key] = EventSelection(**params[key])
+    service = SpectrumService(state)
+    methods = {
+        "power_spectrum": service.create_power_spectrum,
+        "averaged_power_spectrum": service.create_averaged_power_spectrum,
+        "cross_spectrum": service.create_cross_spectrum,
+        "averaged_cross_spectrum": service.create_averaged_cross_spectrum,
+    }
+    emit("progress", (0.25, "Computing spectrum"))
+    response = methods[payload["operation"]](**params)
+    emit("progress", (0.95, "Returning spectrum"))
+    name = params.get("output_name")
+    stored = state.get_spectrum_data(name) if name and response["success"] else None
+    return {"response": response, "stored": stored}
+
+
 def timing_analysis(payload, emit):
     """Run the same timing service against detached observations in a worker."""
     from models.event_selection import EventSelection

@@ -609,6 +609,14 @@ class StateManager:
             ).get("result_id") or str(uuid4())
             self._workspace_changed_locked()
 
+    def add_lightcurve_data_with_identity(self, name, lightcurve, result_id):
+        """Rehydrate a worker input, including legacy curves with no embedded ID."""
+        kind_of("lightcurve_data", lightcurve)
+        with self._lock:
+            self._lightcurve_data[name] = lightcurve
+            self._lightcurve_identities[name] = result_id
+            self._workspace_changed_locked()
+
     def add_lightcurve_data_if_absent(self, name: str, lightcurve: Any) -> bool:
         """Atomically add a Lightcurve without replacing an existing name."""
         kind_of("lightcurve_data", lightcurve)
@@ -749,7 +757,9 @@ class StateManager:
             self._workspace_changed_locked()
             return True
 
-    def publish_spectrum_job(self, name, spectrum, session_id, event_ids):
+    def publish_spectrum_job(
+        self, name, spectrum, session_id, event_ids, lightcurve_ids=None
+    ):
         """Check the worker's sources and claim its output name under one lock."""
         with self._lock:
             if self.session_id != session_id or any(
@@ -760,6 +770,17 @@ class StateManager:
                     "The backend changed or a source event list was deleted or replaced. "
                     "No spectrum was published."
                 )
+            if any(
+                self._lightcurve_identities.get(source) != identity
+                for source, identity in (lightcurve_ids or {}).items()
+            ):
+                raise ValueError(
+                    "A source light curve was deleted or replaced. No spectrum was published."
+                )
+            # Unnamed 1D calculations return the complete numerical projection
+            # without a catalogue entry. They still require the same source checks.
+            if name is None:
+                return
             if not self.add_spectrum_data_if_absent(name, spectrum):
                 raise ValueError(
                     f"Spectrum '{name}' already exists; choose a new name"

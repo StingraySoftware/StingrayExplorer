@@ -635,6 +635,102 @@ class SpectrumService(BaseService):
                 norm=norm,
             )
 
+    def submit_spectrum_job(self, job_manager, operation, params):
+        """Bind the submitted sources before entering the shared worker queue."""
+        labels = {
+            "power_spectrum": "Power spectrum",
+            "averaged_power_spectrum": "Averaged power spectrum",
+            "cross_spectrum": "Cross spectrum",
+            "averaged_cross_spectrum": "Averaged cross spectrum",
+        }
+        try:
+            label = labels[operation]
+            name = params.get("output_name")
+            state = self.state
+            session = state.session_id
+            if name is not None:
+                problem = validate_derived_name(name)
+                if problem:
+                    raise ValueError(problem)
+                if state.get_spectrum_data(name) is not None:
+                    raise ValueError(f"Spectrum '{name}' already exists; choose a new name")
+
+            events, curves = {}, {}
+            # Two bands of the same observation need two ordered inputs but
+            # only one captured event list. Apply selections in the worker.
+            expected = []
+            for key in ("event_list_name", "event_list_1_name", "event_list_2_name"):
+                source = params.get(key)
+                if source is None:
+                    continue
+                if source not in events:
+                    captured = state.copy_event_data_with_identity(
+                        source, expected_dataset_id=params.get("expected_dataset_id")
+                    )
+                    if captured is None:
+                        raise ValueError(f"EventList '{source}' not found")
+                    events[source] = captured
+                expected.append((source, "dataset_id", events[source][1]))
+            curve = params.get("lightcurve_name")
+            if curve is not None:
+                captured = state.copy_lightcurve_data_with_identity(
+                    curve, expected_result_id=params.get("expected_lightcurve_id")
+                )
+                if captured is None:
+                    raise ValueError(f"Light curve '{curve}' not found")
+                curves[curve] = captured
+                expected.append((curve, "result_id", captured[1]))
+            event_ids = {key: value[1] for key, value in events.items()}
+            curve_ids = {key: value[1] for key, value in curves.items()}
+
+            def publish(worker_result):
+                response = worker_result["response"]
+                if not response["success"]:
+                    raise ValueError(response.get("message") or "Spectrum analysis failed")
+                data = response["data"]
+                stored = worker_result["stored"]
+                inputs = data.get("inputs") or []
+                if (
+                    data.get("operation") != operation
+                    or data.get("backend_session_id") != session
+                    or data.get("name") != name
+                    or not data.get("result_id")
+                    or len(inputs) != len(expected)
+                    or any(
+                        item.get("name") != source or item.get(key) != identity
+                        for item, (source, key, identity) in zip(inputs, expected)
+                    )
+                ):
+                    raise ValueError("Spectrum does not match the submitted request")
+                if name is not None:
+                    identity = spectrum_identity(stored)
+                    if any(data.get(key) != value for key, value in identity.items()):
+                        raise ValueError("Stored spectrum does not match its projection")
+                state.publish_spectrum_job(name, stored, session, event_ids, curve_ids)
+                return {
+                    "name": name or "",
+                    "kind": operation,
+                    "result_id": data["result_id"],
+                }, response
+
+            job = job_manager.submit_analysis_job(
+                target="services.analysis_jobs:spectrum_analysis",
+                payload={
+                    "session_id": session,
+                    "operation": operation,
+                    "params": params,
+                    "events": events,
+                    "curves": curves,
+                },
+                display_name=label,
+                publish=publish,
+            )
+            return self.create_result(
+                True, {"job_id": job.id}, f"{label} started in the background"
+            )
+        except Exception as error:
+            return self.handle_error(error, "Starting spectrum analysis")
+
     def submit_dynamical_power_spectrum_job(
         self,
         job_manager,

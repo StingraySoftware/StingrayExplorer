@@ -12,6 +12,7 @@ from main import create_app
 from services import process_jobs
 from services.data_service import DataService
 from services.job_manager import JobManager
+from services.job_memory import JobMemoryBudget
 from services.process_jobs import run_process_job
 from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
@@ -155,7 +156,9 @@ BODY = {"event_list_name": "ev", "dt": 0.0625, "segment_size": 4.0, "norm": "fra
     "path,background",
     [
         ("power-spectrum", False),
+        ("power-spectrum", True),
         ("averaged-power-spectrum", False),
+        ("averaged-power-spectrum", True),
         ("dynamical-power-spectrum", False),
         ("dynamical-power-spectrum", True),
     ],
@@ -420,3 +423,204 @@ async def test_cancelled_bispectrum_is_never_published(app):
         assert job["status"] == "cancelled"
         assert not app.state.state_manager.has_analysis_result("cancelled")
         assert not (await client.get(f"/api/jobs/{job_id}/result")).json()["success"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path,source,named",
+    [
+        ("averaged-power-spectrum", "events", True),
+        ("averaged-power-spectrum", "curve", True),
+        ("power-spectrum", "curve", False),
+        ("power-spectrum", "events", True),
+        ("cross-spectrum", "pair", False),
+        ("averaged-cross-spectrum", "bands", True),
+    ],
+)
+async def test_spectrum_worker_matches_direct(app, path, source, named):
+    state = app.state.state_manager
+    body = {"dt": 0.0625, "norm": "leahy"}
+    if path.startswith("averaged"):
+        body["segment_size"] = 4.0
+    if source == "events":
+        body.update(
+            event_list_name="ev",
+            expected_dataset_id=state.get_event_identity("ev"),
+            selection={"energy_range": [1.0, 7.0]},
+        )
+    elif source == "curve":
+        # A legacy light curve without a result_identity has a state-owned ID.
+        curve = state.get_event_data("ev").to_lc(dt=body.pop("dt"))
+        state.add_lightcurve_data("lc", curve)
+        body.update(
+            lightcurve_name="lc", expected_lightcurve_id=state.get_lightcurve_identity("lc")
+        )
+    else:
+        if source == "pair":
+            state.add_event_data("ref", make_event_list(9, length=256))
+        body.update(
+            event_list_1_name="ev",
+            event_list_2_name="ref" if source == "pair" else "ev",
+            selection_1={"energy_range": [1.0, 5.0]},
+            selection_2={"energy_range": [4.0, 8.0]},
+        )
+    url = "/api/spectrum/" + path
+    async with await _client(app) as client:
+        direct = (await client.post(url, json=body)).json()
+        assert direct["success"], direct["message"]
+        if named:
+            body["output_name"] = "worker"
+        request = {**body, "background": True}
+        submitted = (await client.post(url, json=request)).json()
+        assert submitted["success"], submitted["message"]
+        assert "job_id" in submitted["data"], "Background request ran synchronously"
+        job = await _wait(client, submitted["data"]["job_id"])
+        assert job["status"] == "completed", job
+        result = (await client.get(f"/api/jobs/{job['id']}/result")).json()
+        assert result["success"]
+        actual, expected = result["data"], direct["data"]
+        assert actual["result_id"] != expected["result_id"]
+        assert job["result"]["result_id"] == actual["result_id"]
+        for key in ("freq", "power", "inputs", "backend_session_id", "warnings", "operation", "norm"):
+            assert actual[key] == expected[key], key
+        if source in ("bands", "pair"):
+            assert actual["power_phase"] == expected["power_phase"]
+        if source == "bands":
+            assert actual["warnings"]  # overlapping energy channels
+        if source == "curve":
+            assert actual["inputs"][0]["result_id"] == body["expected_lightcurve_id"]
+        if named:
+            stored = state.get_spectrum_data("worker")
+            assert stored.result_identity["result_id"] == actual["result_id"]
+            assert stored.result_identity["provenance"] == actual["provenance"]
+            duplicate = (await client.post(url, json=request)).json()
+            assert not duplicate["success"]
+            assert state.get_spectrum_data("worker") is stored
+        else:
+            assert actual["name"] is None
+            assert not state.list_spectrum_names()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["curve", "second", "session", "claimed"])
+async def test_spectrum_worker_revalidates_inputs_and_output(app, change):
+    state = app.state.state_manager
+    service = SpectrumService(state)
+    curve = state.get_event_data("ev").to_lc(dt=BODY["dt"])
+    state.add_lightcurve_data("lc", curve)
+    state.add_event_data("other", make_event_list(2, length=256))
+    operation = "averaged_power_spectrum"
+    params = {"lightcurve_name": "lc", "segment_size": 4.0, "output_name": "target"}
+    if change == "second":
+        operation = "cross_spectrum"
+        params = {
+            "event_list_1_name": "ev",
+            "event_list_2_name": "other",
+            "dt": BODY["dt"],
+            "output_name": None,
+        }
+    with state._lock:
+        submitted = service.submit_spectrum_job(app.state.job_manager, operation, params)
+        assert submitted["success"], submitted
+        if change == "curve":
+            state.add_lightcurve_data("lc", curve)
+        elif change == "second":
+            state.add_event_data("other", make_event_list(3, length=256))
+        elif change == "session":
+            state.session_id = StateManager().session_id
+        else:
+            winner = service.create_averaged_power_spectrum(**BODY, output_name="target")
+            assert winner["success"]
+    async with await _client(app) as client:
+        job_id = submitted["data"]["job_id"]
+        job = await _wait(client, job_id)
+        assert job["status"] == "failed", job
+        assert not (await client.get(f"/api/jobs/{job_id}/result")).json()["success"]
+        if change == "claimed":
+            assert "already exists" in job["error"]
+            stored = state.get_spectrum_data("target")
+            assert stored.result_identity["result_id"] == winner["data"]["result_id"]
+        else:
+            assert "replaced" in job["error"]
+            assert not state.list_spectrum_names()
+
+
+def _wait_for_condition(condition, timeout=30):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() >= deadline:
+            raise AssertionError("Expected worker state did not arrive")
+        time.sleep(0.01)
+
+
+@pytest.mark.parametrize("phase", ["queued", "running", "oversized"])
+def test_spectrum_cancellation_and_memory_cleanup(phase):
+    state = StateManager()
+    state.add_event_data("ev", make_event_list(5, n_events=40000, length=256))
+    budget = JobMemoryBudget(
+        1, budget_bytes=4096 if phase == "oversized" else 1024**3
+    )
+    manager = JobManager(state, DataService(state), max_workers=1, memory_budget=budget)
+    release = None
+    try:
+        if phase == "queued":
+            deadline = time.monotonic() + 30
+            release = budget.acquire_worker(
+                "held", budget.worker_budget_bytes, lambda: time.monotonic() >= deadline
+            )
+            assert release is not None
+        service = SpectrumService(state)
+        previous = service.create_averaged_power_spectrum(**BODY, output_name="previous")
+        assert previous["success"]
+        submitted = service.submit_spectrum_job(
+            manager, "averaged_power_spectrum", {**BODY, "output_name": "later"}
+        )
+        if phase == "oversized":
+            assert not submitted["success"]
+            assert "queued analysis inputs" in str(submitted)
+            assert not manager.list_jobs()
+        else:
+            assert submitted["success"], submitted
+            job_id = submitted["data"]["job_id"]
+            job = manager.get_job(job_id)
+            if phase == "queued":
+                _wait_for_condition(lambda: budget.snapshot()["waiting_jobs"] == 1)
+                assert job.started_at is None
+            else:
+                _wait_for_condition(lambda: job.started_at is not None)
+            assert manager.cancel_job(job_id)
+            assert manager.get_analysis_output(job_id)["response"] is None
+            if release:
+                release()
+                release = None
+            assert job.status.value == "cancelled"
+        _wait_for_condition(lambda: manager.memory_status()["reserved_bytes"] == 0)
+        assert manager.memory_status()["retained_payload_jobs"] == 0
+        assert state.list_spectrum_names() == ["previous"]
+        stored = state.get_spectrum_data("previous")
+        assert stored.result_identity["result_id"] == previous["data"]["result_id"]
+    finally:
+        if release:
+            release()
+        manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_bad_segment_in_spectrum_job_does_not_replace_previous_result(app):
+    state = app.state.state_manager
+    endpoint = "/api/spectrum/averaged-power-spectrum"
+    async with await _client(app) as client:
+        previous = (await client.post(endpoint, json={**BODY, "output_name": "ok"})).json()
+        assert previous["success"]
+        started = (await client.post(endpoint, json={
+            **BODY, "output_name": "too_long", "segment_size": 1024, "background": True,
+        })).json()
+        assert started["success"]
+        job_id = started["data"]["job_id"]
+        job = await _wait(client, job_id)
+        assert job["status"] == "failed"
+        assert job["error"]
+        assert not (await client.get(f"/api/jobs/{job_id}/result")).json()["success"]
+        assert state.list_spectrum_names() == ["ok"]
+        original = state.get_spectrum_data("ok")
+        assert original.result_identity["result_id"] == previous["data"]["result_id"]

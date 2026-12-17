@@ -63,12 +63,14 @@ class _SingleSourceRequest(BaseModel):
 class CreatePowerSpectrumRequest(_SingleSourceRequest):
     norm: CreationNorm = "leahy"
     output_name: Optional[str] = None
+    background: bool = False
 
 
 class CreateAveragedPowerSpectrumRequest(_SingleSourceRequest):
     segment_size: float
     norm: CreationNorm = "leahy"
     output_name: Optional[str] = None
+    background: bool = False
 
 
 class CreateCrossSpectrumRequest(BaseModel):
@@ -79,6 +81,7 @@ class CreateCrossSpectrumRequest(BaseModel):
     dt: float
     norm: CreationNorm = "leahy"
     output_name: Optional[str] = None
+    background: bool = False
 
 
 class CreateAveragedCrossSpectrumRequest(BaseModel):
@@ -90,6 +93,7 @@ class CreateAveragedCrossSpectrumRequest(BaseModel):
     segment_size: float
     norm: CreationNorm = "leahy"
     output_name: Optional[str] = None
+    background: bool = False
 
 
 class CreateDynamicalPowerSpectrumRequest(BaseModel):
@@ -161,9 +165,17 @@ class ModulationUpperLimitRequest(BaseModel):
 @router.post("/power-spectrum")
 async def create_power_spectrum(
     request: CreatePowerSpectrumRequest,
+    http_request: Request,
     service: SpectrumService = Depends(get_spectrum_service),
 ):
     """Create a power spectrum from an EventList."""
+    if request.background:
+        return await asyncio.to_thread(
+            service.submit_spectrum_job,
+            http_request.app.state.job_manager,
+            "power_spectrum",
+            request.model_dump(exclude={"background"}),
+        )
     return await asyncio.to_thread(
         service.create_power_spectrum,
         event_list_name=request.event_list_name,
@@ -180,9 +192,17 @@ async def create_power_spectrum(
 @router.post("/averaged-power-spectrum")
 async def create_averaged_power_spectrum(
     request: CreateAveragedPowerSpectrumRequest,
+    http_request: Request,
     service: SpectrumService = Depends(get_spectrum_service),
 ):
     """Create an averaged power spectrum from an EventList."""
+    if request.background:
+        return await asyncio.to_thread(
+            service.submit_spectrum_job,
+            http_request.app.state.job_manager,
+            "averaged_power_spectrum",
+            request.model_dump(exclude={"background"}),
+        )
     return await asyncio.to_thread(
         service.create_averaged_power_spectrum,
         event_list_name=request.event_list_name,
@@ -200,9 +220,17 @@ async def create_averaged_power_spectrum(
 @router.post("/cross-spectrum")
 async def create_cross_spectrum(
     request: CreateCrossSpectrumRequest,
+    http_request: Request,
     service: SpectrumService = Depends(get_spectrum_service),
 ):
     """Create a cross spectrum from two EventLists."""
+    if request.background:
+        return await asyncio.to_thread(
+            service.submit_spectrum_job,
+            http_request.app.state.job_manager,
+            "cross_spectrum",
+            request.model_dump(exclude={"background"}),
+        )
     return await asyncio.to_thread(
         service.create_cross_spectrum,
         event_list_1_name=request.event_list_1_name,
@@ -218,9 +246,17 @@ async def create_cross_spectrum(
 @router.post("/averaged-cross-spectrum")
 async def create_averaged_cross_spectrum(
     request: CreateAveragedCrossSpectrumRequest,
+    http_request: Request,
     service: SpectrumService = Depends(get_spectrum_service),
 ):
     """Create an averaged cross spectrum from two EventLists."""
+    if request.background:
+        return await asyncio.to_thread(
+            service.submit_spectrum_job,
+            http_request.app.state.job_manager,
+            "averaged_cross_spectrum",
+            request.model_dump(exclude={"background"}),
+        )
     return await asyncio.to_thread(
         service.create_averaged_cross_spectrum,
         event_list_1_name=request.event_list_1_name,
