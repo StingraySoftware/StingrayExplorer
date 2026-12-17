@@ -1,4 +1,4 @@
-import { useWorkspaceState } from '@/api/workspaceSession';
+import { onWorkspaceRestored, useWorkspaceState } from '@/api/workspaceSession';
 import React, { useState, useEffect, useEffectEvent, useCallback, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import {
@@ -85,14 +85,14 @@ import { jobApi } from '@/api/jobApi';
 import type { BatchFileConfig } from '@/types/job';
 import DerivedEventListsPanel, { describeLineage } from '@/components/analysis/DerivedEventListsPanel';
 import type { GrantedFileSelection } from '@/components/utilities/GrantedFileField';
-import { batchFileOverLimit, exceedsEventLimit, recommendPartialLoading } from './sizeLimits';
+import { batchFileOverLimit, exceedsEventLimit, exportRowWarning, recommendPartialLoading } from './sizeLimits';
 import HeasarcBrowserPanel from './HeasarcBrowserPanel';
 import LightcurveFilePanel from './LightcurveFilePanel';
 import ShowChartIcon from '@mui/icons-material/ShowChart';
 import { apiClient } from '@/api/client';
 import { useUIStore } from '@/store/uiStore';
 import { useJobStore } from '@/store/jobStore';
-import { captureBackendEpoch, isBackendEpochCurrent } from '@/api/backendEpoch';
+import { captureBackendEpoch, isBackendEpochCurrent, subscribeBackendEpoch } from '@/api/backendEpoch';
 
 type AlertSeverity = 'success' | 'error' | 'warning' | 'info';
 
@@ -221,6 +221,8 @@ const DataIngestionPage: React.FC = () => {
   const perFileRmfRequests = useRef(new Map<string, number>());
   const eventListsRequest = useRef(0);
   const loadRequest = useRef(0);
+  const urlRequest = useRef(0);
+  const urlDraft = useRef(0);
   const consumedNativeImports = useRef(new Set<string>());
   const selectionEpoch = useRef(captureBackendEpoch());
   // Global notification store
@@ -322,6 +324,7 @@ const DataIngestionPage: React.FC = () => {
   const [hdf5UnavailableReason, setHdf5UnavailableReason] = useState<string | null>(null);
   const [saveFormatsLoadingName, setSaveFormatsLoadingName] = useState<string | null>(null);
   const saveFormatsRequestIdRef = useRef(0);
+  const [saveDatasetId, setSaveDatasetId] = useState<string>();
 
   // Last loaded files state (for restore functionality)
   // Read the last loaded files once on mount
@@ -335,8 +338,22 @@ const DataIngestionPage: React.FC = () => {
 
   useEffect(() => {
     mounted.current = true;
+    const invalidateTransfers = () => {
+      urlRequest.current += 1;
+      setIsLoadingUrl(false);
+      saveFormatsRequestIdRef.current += 1;
+      setSaveFormatsLoadingName(null);
+      setSaveFormatDialogOpen(false);
+      setSaveDatasetId(undefined);
+    };
+    const unsubscribe = subscribeBackendEpoch(invalidateTransfers);
+    const stopRestore = onWorkspaceRestored(invalidateTransfers);
     return () => {
+      unsubscribe();
+      stopRestore();
       mounted.current = false;
+      urlRequest.current += 1;
+      saveFormatsRequestIdRef.current += 1;
       nativeDialogRequest.current += 1;
       selectionRevision.current += 1;
       sizeRequest.current += 1;
@@ -1107,7 +1124,7 @@ const DataIngestionPage: React.FC = () => {
   };
 
   // Discover verified export capabilities before opening the format dialog.
-  const handleSaveEventList = async (name: string): Promise<void> => {
+  const handleSaveEventList = async (name: string, datasetId?: string): Promise<void> => {
     const requestId = ++saveFormatsRequestIdRef.current;
     setSaveFormatsLoadingName(name);
     try {
@@ -1117,6 +1134,10 @@ const DataIngestionPage: React.FC = () => {
       const eventList = response.data?.objects.find(
         (object) => object.object_type === 'event_list' && object.name === name
       );
+      if (datasetId && eventList?.result_id && datasetId !== eventList.result_id) {
+        showAlert('The event list was replaced. Refresh and choose the intended observation.', 'error', 'Export Unavailable');
+        return;
+      }
       const formats = (eventList?.formats ?? []).filter(
         (format): format is LegacySaveFormat =>
           (format === 'hdf5' || format === 'ecsv') &&
@@ -1133,11 +1154,13 @@ const DataIngestionPage: React.FC = () => {
       }
 
       setSaveEventListName(name);
+      setSaveDatasetId(datasetId ?? eventList.result_id);
       setAvailableSaveFormats(formats);
       setHdf5UnavailableReason(
         formats.includes('hdf5')
           ? null
-          : response.data?.capability_matrix?.event_list?.hdf5?.notes ||
+          : eventList.format_reasons?.hdf5 ||
+              response.data?.capability_matrix?.event_list?.hdf5?.notes ||
               response.data?.excluded_formats.hdf5 ||
               'HDF5 is unavailable in this runtime.'
       );
@@ -1156,6 +1179,9 @@ const DataIngestionPage: React.FC = () => {
 
   // Export through a native write grant after a verified format is selected.
   const handleConfirmSave = async (): Promise<void> => {
+    const requestId = ++saveFormatsRequestIdRef.current;
+    const epoch = captureBackendEpoch();
+    const current = () => requestId === saveFormatsRequestIdRef.current && isBackendEpochCurrent(epoch);
     setSaveFormatDialogOpen(false);
 
     if (!window.electronAPI?.saveGrantedFile) {
@@ -1175,16 +1201,18 @@ const DataIngestionPage: React.FC = () => {
         defaultPath: `${saveEventListName}.${selectedSaveFormat}`,
         filters: [filter],
       });
-      if (!destination) return;
+      if (!destination || !current()) return;
 
       const response = await ioApi.exportObject({
         object_type: 'event_list',
         object_name: saveEventListName,
+        ...(saveDatasetId ? { expected_result_id: saveDatasetId } : {}),
         format: selectedSaveFormat,
         destination_path: destination.path,
         destination_grant: destination.grant,
       });
 
+      if (!current()) return;
       if (response.success) {
         showAlert(
           `Event List '${saveEventListName}' exported to ${destination.path}`,
@@ -1195,6 +1223,7 @@ const DataIngestionPage: React.FC = () => {
         showAlert(response.message || 'Failed to export Event List', 'error', 'Export Failed');
       }
     } catch (error) {
+      if (!current()) return;
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
       showAlert(`Error: ${errorMessage}`, 'error', 'Export Error');
     }
@@ -1241,11 +1270,17 @@ const DataIngestionPage: React.FC = () => {
       return;
     }
 
+    const request = ++urlRequest.current;
+    const draft = urlDraft.current;
+    const epoch = captureBackendEpoch();
+    const current = () => mounted.current && request === urlRequest.current &&
+      isBackendEpochCurrent(epoch);
     setIsLoadingUrl(true);
     setAlert({ open: false, message: '', severity: 'info' });
 
     try {
       await apiClient.getPort();
+      if (!current()) return;
 
       // Submit URL download job
       const response = await jobApi.submitUrlJob({
@@ -1256,23 +1291,27 @@ const DataIngestionPage: React.FC = () => {
         skip_checks: skipChecks,
       });
 
+      if (!current()) return;
       if (response.success && response.data) {
         showAlert(
           `URL download job submitted: ${response.data.display_name}. Check sidebar for progress.`,
           'info',
           'Job Submitted'
         );
-        // Reset form
-        setUrlInput('');
-        setUrlEventListName('');
+        // A newer draft may already describe a different observation.
+        if (urlDraft.current === draft) {
+          setUrlInput('');
+          setUrlEventListName('');
+        }
       } else {
         showAlert(response.message || 'Failed to submit URL job', 'error', 'Job Submit Failed');
       }
     } catch (error) {
+      if (!current()) return;
       const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
       showAlert(`Error: ${errorMessage}`, 'error', 'URL Job Submit Error');
     } finally {
-      setIsLoadingUrl(false);
+      if (mounted.current && request === urlRequest.current) setIsLoadingUrl(false);
     }
   };
 
@@ -1426,6 +1465,8 @@ const DataIngestionPage: React.FC = () => {
                 Load FITS/OGIP, HDF5, or ECSV event lists through the native file picker.
                 The input and decoded data each have an 8 GiB limit. Partial loading can
                 reduce the events kept in memory, but the file must still fit these limits.
+                To export events, select at most 2 million rows. The export must also fit
+                within 1,024 columns, 20 million cells and an estimated 512 MiB.
               </Typography>
 
               {/* File Selection */}
@@ -2359,7 +2400,10 @@ const DataIngestionPage: React.FC = () => {
                           mt: 1
                         }}>
                         {trueLazyMode === 'time_range'
-                          ? `Will load events from ${timeRangeStart}s to ${timeRangeEnd}s (${timeRangeEnd - timeRangeStart}s duration)`
+                          ? `Will load events from ${timeRangeStart}s to ${timeRangeEnd}s (${timeRangeEnd - timeRangeStart}s duration). ` +
+                            (timeRangeStart < 1000 && timeRangeEnd < 1000
+                              ? 'With GTIs, both values below 1,000 s are offsets from the first GTI start.'
+                              : 'These are absolute times on the event clock, including TIMEZERO.')
                           : `Will load ${eventCount.toLocaleString()} events starting from index ${eventCountStart.toLocaleString()}`}
                       </Typography>
                     </Box>
@@ -2423,7 +2467,7 @@ const DataIngestionPage: React.FC = () => {
               <TextField
                 label="URL"
                 value={urlInput}
-                onChange={(e) => setUrlInput(e.target.value)}
+                onChange={(e) => { urlDraft.current += 1; setUrlInput(e.target.value); }}
                 fullWidth
                 size="small"
                 sx={{ mb: 2 }}
@@ -2440,7 +2484,7 @@ const DataIngestionPage: React.FC = () => {
               <TextField
                 label="Event List Name"
                 value={urlEventListName}
-                onChange={(e) => setUrlEventListName(e.target.value)}
+                onChange={(e) => { urlDraft.current += 1; setUrlEventListName(e.target.value); }}
                 fullWidth
                 size="small"
                 sx={{ mb: 2 }}
@@ -2454,7 +2498,7 @@ const DataIngestionPage: React.FC = () => {
                 <Select
                   value={urlFormat}
                   label="File Format"
-                  onChange={(e) => setUrlFormat(e.target.value as EventInputFormat)}
+                  onChange={(e) => { urlDraft.current += 1; setUrlFormat(e.target.value as EventInputFormat); }}
                 >
                   <MenuItem value="ogip">OGIP/FITS (recommended)</MenuItem>
                   <MenuItem value="hdf5">HDF5</MenuItem>
@@ -2629,6 +2673,11 @@ const DataIngestionPage: React.FC = () => {
                             </Typography>
                           </>
                         )}
+                        {exportRowWarning(eventList.n_events, 'event') && (
+                          <Typography variant="caption" component="span" sx={{ display: 'block', color: 'warning.main' }}>
+                            {exportRowWarning(eventList.n_events, 'event')}
+                          </Typography>
+                        )}
                       </Box>
                     }
                   />
@@ -2656,7 +2705,7 @@ const DataIngestionPage: React.FC = () => {
                       <IconButton
                         edge="end"
                         sx={{ mr: 0.5 }}
-                        onClick={() => void handleSaveEventList(eventList.name)}
+                        onClick={() => void handleSaveEventList(eventList.name, eventList.dataset_id)}
                         disabled={saveFormatsLoadingName === eventList.name}
                         color="primary"
                       >

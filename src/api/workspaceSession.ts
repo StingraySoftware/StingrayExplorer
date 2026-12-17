@@ -95,6 +95,10 @@ function writeWorkspaceFields(values: Record<string, unknown>, trackEdit: boolea
 export function restoreWorkspaceSession(value?: WorkspaceSession): void {
   if (value && (value.version !== 1 || !value.fields || typeof value.fields !== 'object' || Array.isArray(value.fields))) throw new Error('Unsupported workspace session');
   fields = structuredClone(value?.fields ?? {});
+  // Older projects saved an in-flight HEASARC flag and result count without
+  // the request or rows. Restore the query, never a permanently busy button.
+  delete fields['DataIngestion/HeasarcBrowserPanel.tsx:isSearching:12'];
+  delete fields['DataIngestion/HeasarcBrowserPanel.tsx:searchMessage:13'];
   epoch = captureBackendEpoch().version;
   if (value?.preferences) useUIStore.setState(value.preferences);
   if (value?.path) path = value.path;

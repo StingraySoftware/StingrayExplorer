@@ -20,24 +20,39 @@ Local File
    When there are no GTIs, an index selection scans times in bounded chunks
    to determine the observation duration.
 
+   For a time range with GTIs, if both values are below 1,000 seconds,
+   the loader treats them as offsets from the first GTI start. Otherwise
+   enter times on the event clock, including ``TIMEZERO``. For example,
+   if the first GTI starts at 12,345.25 seconds on that clock, 16 to 32
+   selects the same interval as 12,361.25 to 12,377.25.
+
 From URL
    A file downloaded from a URL you enter. Downloads go through a checked
-   network boundary with redirect, time and size limits; local and private
-   network addresses are refused.
+   network boundary with redirect, time and size limits. Local and private
+   network addresses are refused. Submission starts a background job. Check
+   the sidebar for the outcome. You can type the next URL and name while
+   waiting for submission to finish.
 
 Browse HEASARC
    Search the HEASARC archive and browse an observation. Select one event
    file and click **Download** to save it. After the download completes, use
    **Local File** to open the saved file. Downloads can be up to 20 GiB.
    The event reader limits both input and decoded data to 8 GiB, including
-   for partial loads.
+   for partial loads. Changing missions clears the previous observation
+   list. If the file listing fails, use **Retry** to request it again.
 
 Light Curve
-   A binned light curve from a FITS table: NICER, Swift-XRT, RXTE and generic
-   OGIP files. The loader respects ``TIMEZERO``, ``MJDREF``, ``TIMEUNIT``, GTI
+   Choose a binned light curve from a NICER, Swift-XRT, RXTE or generic
+   OGIP FITS file. The chooser reads table and band information from the
+   headers. Select a table, then a rate column. If it contains multiple
+   bands, select **Energy band**. Bands start at zero and the available
+   range depends on the selected column.
+
+   The loader respects ``TIMEZERO``, ``MJDREF``, ``TIMEUNIT``, GTI
    extensions, fractional exposure and error columns. A file in days without
    ``MJDREF`` loads with relative times. A file in seconds without ``MJDREF``
-   asks you for the reference epoch.
+   asks you for the reference epoch. Each table keeps its own entry until
+   you choose a different file.
 
 Files are always chosen through the operating system's file dialog. The
 renderer never sends a typed path to the scientific service; it sends a
@@ -45,6 +60,10 @@ short-lived grant that names the file you chose.
 
 After loading, the preview tabs show the event list's overview, time data,
 energy and PI columns, GTIs, metadata, the FITS header and validation results.
+
+To export events, select at most 2 million rows. The export must also fit
+within 1,024 columns, 20 million cells and an estimated 512 MiB. For a larger
+FITS observation, load a smaller event or time range before exporting.
 
 Try the bundled event list
 --------------------------

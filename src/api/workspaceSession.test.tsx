@@ -200,3 +200,21 @@ it('keeps stable QuickLook identifiers compatible with version 1 projects and un
   hook.unmount();
   restoreWorkspaceSession();
 });
+
+it('restores HEASARC query edits without reviving an obsolete request or its status', () => {
+  const panel = 'DataIngestion/HeasarcBrowserPanel.tsx:';
+  const query = {
+    [panel + 'selectedMission:2']: 'NuSTAR',
+    [panel + 'sourceName:3']: 'Crab',
+    [panel + 'obsidInput:7']: '001234',
+    [panel + 'dateSortOrder:14']: 'asc',
+    other: 'keep',
+  };
+  const old = {
+    ...query, [panel + 'isSearching:12']: true, [panel + 'searchMessage:13']: 'Found 12 observations',
+  };
+  restoreWorkspaceSession({ version: 1, fields: old });
+  expect(workspaceSession().fields).toEqual(query);
+  expect(old[panel + 'isSearching:12']).toBe(true);
+  restoreWorkspaceSession();
+});

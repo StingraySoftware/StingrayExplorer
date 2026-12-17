@@ -1,4 +1,4 @@
-import { useWorkspaceState } from '@/api/workspaceSession';
+import { onWorkspaceRestored, useWorkspaceState } from '@/api/workspaceSession';
 /**
  * HEASARC Browser Panel
  *
@@ -6,8 +6,10 @@ import { useWorkspaceState } from '@/api/workspaceSession';
  * from NASA's HEASARC archive.
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { captureBackendEpoch, isBackendEpochCurrent, subscribeBackendEpoch } from '@/api/backendEpoch';
 import {
+  Alert,
   Box,
   Typography,
   Button,
@@ -78,6 +80,7 @@ const HeasarcBrowserPanel: React.FC<HeasarcBrowserPanelProps> = ({ onDataLoaded 
   // Catalogs state
   const [catalogs, setCatalogs] = useState<HeasarcCatalog[]>([]);
   const [loadingCatalogs, setLoadingCatalogs] = useState<boolean>(true);
+  const [catalogAttempt, setCatalogAttempt] = useState(0);
 
   // Search form state
   const [searchMode, setSearchMode] = useWorkspaceState<SearchMode>('DataIngestion/HeasarcBrowserPanel.tsx:searchMode:1', 'name');
@@ -96,9 +99,10 @@ const HeasarcBrowserPanel: React.FC<HeasarcBrowserPanelProps> = ({ onDataLoaded 
   const [endDate, setEndDate] = useWorkspaceState<string>('DataIngestion/HeasarcBrowserPanel.tsx:endDate:11', '');
 
   // Search results state
-  const [isSearching, setIsSearching] = useWorkspaceState<boolean>('DataIngestion/HeasarcBrowserPanel.tsx:isSearching:12', false);
+  const searchRequest = useRef(0);
+  const [isSearching, setIsSearching] = useState(false);
   const [searchResults, setSearchResults] = useState<HeasarcObservation[]>([]);
-  const [searchMessage, setSearchMessage] = useWorkspaceState<string>('DataIngestion/HeasarcBrowserPanel.tsx:searchMessage:13', '');
+  const [searchMessage, setSearchMessage] = useState('');
 
   // File browser dialog state
   const [fileBrowser, setFileBrowser] = useState<FileBrowserState>({
@@ -125,15 +129,47 @@ const HeasarcBrowserPanel: React.FC<HeasarcBrowserPanelProps> = ({ onDataLoaded 
   // Chandra: show Detector column only when at least one result has detector info
   const hasDetectorData = isChandra && searchResults.some((obs) => obs.detector);
 
-  // Fetch supported catalogs on mount
+  // Archive rows and their links belong to the mission that was queried.
+  // Switching away and back also invalidates the first response.
+  const invalidateSearch = React.useCallback(() => {
+    searchRequest.current += 1;
+    setIsSearching(false);
+    setSearchResults([]);
+    setSearchMessage('');
+    setFileBrowser((previous) => previous.open ? { ...previous, open: false } : previous);
+  }, []);
+
   useEffect(() => {
+    const unsubscribe = subscribeBackendEpoch(() => {
+      invalidateSearch();
+      setLoadingCatalogs(true);
+      if (captureBackendEpoch().isReady) setCatalogAttempt(previous => previous + 1);
+    });
+    const stopRestore = onWorkspaceRestored(invalidateSearch);
+    return () => {
+      searchRequest.current += 1;
+      unsubscribe();
+      stopRestore();
+    };
+  }, [invalidateSearch]);
+
+  // Catalogs come from the managed backend. Retry when it becomes ready.
+  useEffect(() => {
+    let active = true;
+    const epoch = captureBackendEpoch();
+    const current = () => active && isBackendEpochCurrent(epoch);
     const fetchCatalogs = async (): Promise<void> => {
       try {
         const response = await archiveApi.getCatalogs();
+        if (!current()) return;
         if (response.success && response.data) {
           setCatalogs(response.data.catalogs);
+        } else {
+          setCatalogs([]);
         }
       } catch (error) {
+        if (!current()) return;
+        setCatalogs([]);
         console.error('Failed to fetch catalogs:', error);
         addNotification({
           type: 'error',
@@ -141,11 +177,12 @@ const HeasarcBrowserPanel: React.FC<HeasarcBrowserPanelProps> = ({ onDataLoaded 
           message: 'Failed to fetch HEASARC catalogs',
         });
       } finally {
-        setLoadingCatalogs(false);
+        if (current()) setLoadingCatalogs(false);
       }
     };
-    fetchCatalogs();
-  }, [addNotification]);
+    if (epoch.isReady) void fetchCatalogs();
+    return () => { active = false; };
+  }, [addNotification, catalogAttempt]);
 
   /** Build filter params for name/coordinate searches */
   const getFilterParams = (): {
@@ -169,6 +206,10 @@ const HeasarcBrowserPanel: React.FC<HeasarcBrowserPanelProps> = ({ onDataLoaded 
 
   // Handle search
   const handleSearch = async (): Promise<void> => {
+    if (isSearching) return;
+    const request = ++searchRequest.current;
+    const epoch = captureBackendEpoch();
+    const current = () => searchRequest.current === request && isBackendEpochCurrent(epoch);
     setIsSearching(true);
     setSearchResults([]);
     setSearchMessage('');
@@ -192,6 +233,7 @@ const HeasarcBrowserPanel: React.FC<HeasarcBrowserPanelProps> = ({ onDataLoaded 
           mission: selectedMission,
         });
 
+        if (!current()) return;
         if (response.success && response.data) {
           setSearchResults(response.data.observations);
           setSearchMessage(response.message);
@@ -221,6 +263,7 @@ const HeasarcBrowserPanel: React.FC<HeasarcBrowserPanelProps> = ({ onDataLoaded 
           ...getFilterParams(),
         });
 
+        if (!current()) return;
         if (response.success && response.data) {
           setSearchResults(response.data.observations);
           setSearchMessage(response.message);
@@ -262,6 +305,7 @@ const HeasarcBrowserPanel: React.FC<HeasarcBrowserPanelProps> = ({ onDataLoaded 
           ...getFilterParams(),
         });
 
+        if (!current()) return;
         if (response.success && response.data) {
           setSearchResults(response.data.observations);
           setSearchMessage(response.message);
@@ -274,6 +318,7 @@ const HeasarcBrowserPanel: React.FC<HeasarcBrowserPanelProps> = ({ onDataLoaded 
         }
       }
     } catch (error) {
+      if (!current()) return;
       console.error('Search error:', error);
       addNotification({
         type: 'error',
@@ -281,7 +326,7 @@ const HeasarcBrowserPanel: React.FC<HeasarcBrowserPanelProps> = ({ onDataLoaded 
         message: `Search failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
       });
     } finally {
-      setIsSearching(false);
+      if (searchRequest.current === request) setIsSearching(false);
     }
   };
 
@@ -313,7 +358,10 @@ const HeasarcBrowserPanel: React.FC<HeasarcBrowserPanelProps> = ({ onDataLoaded 
 
   // Handle fallback to browse page
   const handleBrowseFallback = async (obs: HeasarcObservation): Promise<void> => {
+    const request = searchRequest.current;
+    const epoch = captureBackendEpoch();
     const response = await archiveApi.getObservationUrls(selectedMission, obs.obsid);
+    if (searchRequest.current !== request || !isBackendEpochCurrent(epoch)) return;
     if (response.success && response.data?.urls?.browse) {
       window.open(response.data.urls.browse, '_blank');
       addNotification({
@@ -583,14 +631,33 @@ const HeasarcBrowserPanel: React.FC<HeasarcBrowserPanelProps> = ({ onDataLoaded 
         Search NASA&apos;s HEASARC archive for X-ray observations by source name, coordinates, or ObsID
       </Typography>
 
+      {catalogs.length === 0 && (
+        <Alert severity="warning" sx={{ mb: 2 }} action={
+          <Button color="inherit" onClick={() => {
+            setLoadingCatalogs(true);
+            setCatalogAttempt(previous => previous + 1);
+          }}>Retry</Button>
+        }>
+          Could not load the mission list. Retry to refresh the available catalogs.
+        </Alert>
+      )}
       {/* Mission Selector */}
       <FormControl fullWidth size="small" sx={{ mb: 2 }}>
-        <InputLabel>Mission</InputLabel>
+        <InputLabel id="heasarc-mission-label">Mission</InputLabel>
         <Select
+          labelId="heasarc-mission-label"
           value={selectedMission}
           label="Mission"
-          onChange={(e) => setSelectedMission(e.target.value)}
+          onChange={(e) => {
+            if (e.target.value !== selectedMission) {
+              invalidateSearch();
+              setSelectedMission(e.target.value);
+            }
+          }}
         >
+          {!catalogs.some(cat => cat.id === selectedMission) && (
+            <MenuItem value={selectedMission} disabled>{selectedMission}</MenuItem>
+          )}
           {catalogs.map((cat) => (
             <MenuItem key={cat.id} value={cat.id}>
               {cat.display_name} - {cat.description}
