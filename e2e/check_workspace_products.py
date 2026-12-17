@@ -60,12 +60,86 @@ def check_spectra(directory, manifests):
             result = snapshot["result"]["$dict"]
             source = result["inputs"][0]["$dict"]
             assert source["n_events"] == selected.sum()
-            assert source["dataset_id"] == manifest["event_ids"]["workspace_observation"]
+            assert (
+                source["dataset_id"] == manifest["event_ids"]["workspace_observation"]
+            )
             assert result["norm"] == "leahy"
             np.testing.assert_array_equal(result["freq"], freq)
             np.testing.assert_allclose(result[key], expected, rtol=1e-12, atol=1e-12)
             errors.append(np.max(np.abs(result[key] - expected)))
-        print(f"{kind}: {expected.size} powers, maximum absolute error {max(errors):.3g}")
+        print(
+            f"{kind}: {expected.size} powers, maximum absolute error {max(errors):.3g}"
+        )
+
+
+def check_cross_spectra(directory, manifests):
+    """Reconstruct complex cross powers from the two recorded PI selections."""
+    events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
+    bands = []
+    for low, high in ((200, 400), (400, 600)):
+        selected = (events["PI"] >= low) & (events["PI"] < high)
+        counts, _ = np.histogram(events["TIME"][selected], np.arange(1025) / 8)
+        bands.append(counts)
+    for kind, bins in (("Cross Spectrum", 1024), ("Averaged Cross Spectrum", 32)):
+        subject, reference = (counts.reshape(-1, bins) for counts in bands)
+        first, second = (
+            np.fft.rfft(values, axis=1)[:, 1:-1] for values in (subject, reference)
+        )
+        photons = np.sqrt(subject.sum(axis=1).mean() * reference.sum(axis=1).mean())
+        expected = 2 * np.mean(np.conj(first) * second, axis=0) / photons
+        freq = np.fft.rfftfreq(bins, 0.125)[1:-1]
+        errors = []
+        for manifest in manifests:
+            snapshot = manifest["renderer"]["$dict"][kind]["$dict"]
+            result = snapshot["result"]["$dict"]
+            assert result["norm"] == "leahy"
+            for source, counts in zip(result["inputs"], bands, strict=True):
+                assert source["$dict"]["n_events"] == counts.sum()
+                assert (
+                    source["$dict"]["dataset_id"]
+                    == manifest["event_ids"]["workspace_observation"]
+                )
+            np.testing.assert_array_equal(result["freq"], freq)
+            actual = result["power"] * np.exp(1j * np.asarray(result["power_phase"]))
+            np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
+            if kind == "Averaged Cross Spectrum":
+                # The last lag calculation in the workflow uses 32 segments.
+                lag = manifest["renderer"]["$dict"]["Time Lags"]["$dict"]["result"][
+                    "$dict"
+                ]
+                assert lag["n_segments"] == len(subject)
+                np.testing.assert_array_equal(lag["freq"], freq)
+                phase = np.angle(np.mean(np.conj(first) * second, axis=0))
+                np.testing.assert_allclose(
+                    lag["phase_lags"], phase, rtol=1e-12, atol=1e-12
+                )
+                np.testing.assert_allclose(
+                    lag["time_lags"], phase / (2 * np.pi * freq), rtol=1e-12, atol=1e-12
+                )
+                # In Leahy units the Poisson level is 2 for both bands.
+                # This observation has 32 averages, below the 500-average
+                # cutoff for the noise correction.
+                coherence = manifest["renderer"]["$dict"]["Coherence"]["$dict"][
+                    "result"
+                ]["$dict"]
+                m = len(subject)
+                assert coherence["n_segments"] == m
+                np.testing.assert_array_equal(coherence["freq"], freq)
+                p1 = 2 * np.mean(abs(first) ** 2, axis=0) / subject.sum(axis=1).mean()
+                p2 = 2 * np.mean(abs(second) ** 2, axis=0) / reference.sum(axis=1).mean()
+                bias = (2 * p1 + 2 * p2 - 4) / m
+                raw = np.maximum(abs(expected) ** 2 - bias, 0) / (p1 * p2)
+                error = np.maximum(np.sqrt(2 * raw / m) * (1 - raw), 1 / m)
+                np.testing.assert_allclose(
+                    coherence["coherence"], raw, rtol=1e-12, atol=1e-12
+                )
+                np.testing.assert_allclose(
+                    coherence["coherence_err"], error, rtol=1e-12, atol=1e-12
+                )
+            errors.append(np.max(np.abs(actual - expected)))
+        print(
+            f"{kind}: {freq.size} complex powers, maximum absolute error {max(errors):.3g}"
+        )
 
 
 def main(directory: Path):
@@ -78,12 +152,15 @@ def main(directory: Path):
             manifests.append(json.loads(archive.read("manifest.json")))
     pairs = next((row["pairs"] for row in report["checks"] if "pairs" in row), None)
     handoffs = any("datasetId" in row for row in report["checks"])
-    if pairs is None and not handoffs:
-        raise ValueError("Run the workflow with --stored-results or --spectrum-handoffs")
+    cross = any("transfers" in row for row in report["checks"])
+    if pairs is None and not handoffs and not cross:
+        raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)
     if handoffs:
         check_spectra(directory, manifests)
+    if cross:
+        check_cross_spectra(directory, manifests)
 
 
 if __name__ == "__main__":

@@ -19,6 +19,8 @@ import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { checkCrossHandoffs } from './cross-handoffs.mjs';
+import { checkPlotDownloads } from './plot-downloads.mjs';
 import { makeStoredPairs, checkStoredPairs } from './stored-results.mjs';
 import { replaceSpectrumWithPendingDiagnostic } from './workspace_observations.mjs';
 
@@ -26,6 +28,8 @@ const { values } = parseArgs({ options: {
   'tools-dir': { type: 'string' },
   'stored-results': { type: 'boolean' },
   'spectrum-handoffs': { type: 'boolean' },
+  'cross-handoffs': { type: 'boolean' },
+  'plot-downloads': { type: 'boolean' },
   output: { type: 'string' },
   root: { type: 'string' },
 } });
@@ -225,6 +229,11 @@ try {
   assert.ok(lightcurve.data.warnings.length > 0);
   record('selected photons create a warning-preserving light curve', { result_id: lightcurve.data.result_id });
 
+  if (values['cross-handoffs']) {
+    const transfers = await checkCrossHandoffs({ page, navigate, choose, responseAfter });
+    record('cross-spectrum handoffs retain both bands, source IDs, frequency grid and phase', { transfers });
+  }
+
   if (values['spectrum-handoffs']) {
     const compute = (name) => responseAfter('/api/spectrum/' + name,
       () => page.getByRole('button', { name: 'Compute', exact: true }).click());
@@ -315,6 +324,11 @@ try {
   assert.equal(await page.getByLabel('Significant powers result').innerText(), significanceText);
   await page.getByText(`Result ID: ${current.data.result_id}`, { exact: true }).waitFor();
   record('results and diagnostics survive route navigation', { parent_result_id: current.data.result_id, rms: rms.data.rms });
+
+  if (values['plot-downloads']) {
+    const figures = await checkPlotDownloads({ electronApp, page, output, poll }, current.data.result_id);
+    record('PNG and SVG downloads preserve the selected spectrum and displayed axes', { figures });
+  }
 
   const historyTools = { page, navigate, choose, responseAfter, selectDialog, output,
     currentId: current.data.result_id, workspaceSettled };
@@ -415,6 +429,7 @@ try {
   await poll(() => liveChildren(initialChildren), (remaining) => remaining.length === 0, 'child process shutdown', 20_000);
   successfulQuit = true;
   record('protected quit waits for backend and child process shutdown');
+  assert.deepEqual(rendererErrors, [], 'Uncaught renderer errors during the desktop workflow');
   await writeFile(join(output, 'result.json'), JSON.stringify({ status: 'passed', checks, artifacts: { project, projectCopy, protectedProject, exported } }, null, 2));
   console.log(`Acceptance report: ${join(output, 'result.json')}`);
 } catch (error) {

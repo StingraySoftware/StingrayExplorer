@@ -47,12 +47,26 @@ original event ID, PI selection, normalization and submitted time bins and
 segments survive edits to the source forms. It compares the dynamical
 worker's output with the direct result from those same photons.
 
-After a run with either option, run
+Use `--cross-handoffs` to select two disjoint PI bands, calculate both
+cross spectra and send them to Time Lags. Only the averaged cross spectrum
+also offers Coherence. The checks cover source identities, frequency bins,
+phase in radians and the conversion to time lags in seconds.
+
+After a run with any of these options, run
 `python e2e/check_workspace_products.py /path/to/output` in the scientific
 environment. This independently checks all three project archives. For
 stored results it compares the ECSV columns, masks, units and provenance
 before and after reopening. For spectrum handoffs it reads the original FITS
-events with Astropy and checks saved powers against a NumPy FFT.
+events with Astropy and checks saved powers against a NumPy FFT. For cross
+spectra it reconstructs the complex powers from the recorded magnitudes
+and phases and compares them with the FFTs of the two bands. It also
+checks phase and time lags, raw coherence and its uncertainty.
+
+Add `--plot-downloads` to save a PNG and an SVG from the averaged spectrum
+toolbar. The test sets the Electron download destination inside the output
+directory. It checks the PNG signature and dimensions, parses the SVG for
+plotted data and compares the axis titles and ticks with the on-screen plot.
+The selected result ID must survive both downloads.
 
 The default output is a fresh temporary directory. An explicit `--output` directory
 must be new; the fixture and project snapshots refuse accidental overwrite. Port
