@@ -86,6 +86,17 @@ describe('tag-triggered release workflow', () => {
     expect(publish).not.toMatch(/--draft=false|--latest|gh release edit/);
   });
 
+  it('checks draft provenance before replacing any archives and writes checksums last', () => {
+    const publish = job(workflow, 'publish');
+    const notes = publish.indexOf('cat > notes.md');
+    const guard = publish.indexOf('cmp -s notes.md');
+    const upload = publish.indexOf('gh release upload');
+    expect(notes).toBeGreaterThan(0);
+    expect(guard).toBeGreaterThan(notes);
+    expect(upload).toBeGreaterThan(guard);
+    expect(publish.indexOf('gh release upload "$TAG" SHA256SUMS.txt')).toBeGreaterThan(upload);
+  });
+
   it('asks for a signed build and describes the signature it actually got', () => {
     const build = job(workflow, 'build');
     expect(build).toContain('sign: true');
@@ -101,7 +112,7 @@ describe('tag-triggered release workflow', () => {
     expect(beta).toContain('value: ${{ jobs.native-beta.outputs.signed }}');
     const signStep = beta.slice(beta.indexOf('- name: Sign, notarize and staple'), beta.indexOf('- name: Report an unsigned build'));
     expect(signStep).toContain("if: inputs.sign && matrix.platform == 'mac' && env.SIGNING_CONFIGURED == 'true'");
-    expect(signStep).toContain('scripts/ci_sign_macos.sh');
+    expect(signStep).toContain('bash scripts/ci_sign_macos.sh');
     const secretValues = [...beta.matchAll(/: \$\{\{ secrets\.([A-Z0-9_]+) \}\}/g)].map((match) => match[1]);
     expect(secretValues.sort()).toEqual([
       'APPLE_API_ISSUER_ID', 'APPLE_API_KEY_ID', 'APPLE_API_KEY_P8', 'APPLE_TEAM_ID',

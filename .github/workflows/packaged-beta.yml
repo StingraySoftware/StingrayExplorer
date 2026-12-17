@@ -115,7 +115,7 @@ jobs:
           SIGNED_ARCHIVE: ${{ runner.temp }}/stingray-signed/${{ matrix.archive }}
         run: |
           mkdir -p "$(dirname "$SIGNED_ARCHIVE")"
-          scripts/ci_sign_macos.sh "$PWD/.pixi/envs/default/bin/python" "$CANDIDATE_APP" \
+          bash scripts/ci_sign_macos.sh "$PWD/.pixi/envs/default/bin/python" "$CANDIDATE_APP" \
             "$RUNNER_TEMP/stingray-signing" "$SIGNED_ARCHIVE"
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - name: Report an unsigned build

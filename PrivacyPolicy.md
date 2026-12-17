@@ -1,15 +1,28 @@
-# Privacy Policy
+# Privacy policy
 
-## Introduction
-Your privacy is paramount to our operations. This Privacy Policy delineates our commitment to safeguarding user privacy and clarifies that we do not collect, store, or process any user data.
+## Data on your computer
 
-## Information Collection
-We do not collect any personal information, analytical data, or usage metrics from users of our software.
+Stingray Explorer processes observations and scientific results locally in the
+desktop app and its Python backend. The app keeps preferences and recent file
+information, including file names, paths and load times, in local application
+storage. Closing the app can leave these records on your computer.
 
-## Data Sharing
-Since no user data is collected, there is no information to share with third parties under any circumstances.
+Projects and exports are written to destinations you choose. They can contain
+observation data, source names, file paths, selections, analysis parameters
+and results. Review files, screenshots and diagnostic logs for sensitive
+information before sharing them. A destination on shared or synced storage
+may make the file available to others.
 
-## Changes to Policy
-This policy is subject to periodic reviews and updates to ensure clarity and transparency. We recommend reviewing it at regular intervals to remain informed of updates.
+## Network requests
 
-For inquiries, reach out via: kartik4321mandar@gmail.com
+Searching HEASARC or browsing its archive sends your query or observation
+identifier to the archive service. Downloading a file contacts the server
+hosting it and may follow redirects. Those servers can receive your IP
+address and request details. Opening help and support links in your browser
+also connects to external sites. Each service applies its own privacy policy.
+
+Stingray Explorer does not send usage analytics to its maintainers. To report
+a problem, use the [project issue tracker](https://github.com/StingraySoftware/StingrayExplorer/issues).
+Issues are public. Keep personal information and unpublished data out of them.
+
+For private inquiries, contact kartik4321mandar@gmail.com.

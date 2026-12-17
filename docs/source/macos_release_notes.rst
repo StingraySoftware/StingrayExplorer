@@ -39,7 +39,7 @@ Install the ZIP
 
    .. code-block:: bash
 
-      shasum -a 256 ~/Downloads/Stingray-Explorer-2.0.0-macos-arm64.zip
+      shasum -a 256 ~/Downloads/stingray-explorer-2.0.0-mac-arm64.zip
 
 3. Open the ZIP in Finder. Move **Stingray Explorer.app** to **Applications**
    and open it from Finder. Leave Gatekeeper enabled. If macOS blocks the

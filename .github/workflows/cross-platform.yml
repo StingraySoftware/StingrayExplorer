@@ -43,6 +43,9 @@ jobs:
       matrix:
         os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.include_windows && '["ubuntu-24.04", "windows-2025"]' || '["ubuntu-24.04"]') }}
         stingray: ['2.2', '2.2.1', '2.2.2', '2.2.3', '2.2.4', '2.2.5', '2.2.6', '2.2.7', '2.2.9', '2.2.10', '2.3.0', '2.3.1', '2.3.2']
+        include:
+          - os: macos-15
+            stingray: '2.3.2'
     env:
       MPLBACKEND: Agg
       STINGRAY_REQUIRE_WINDOWS_SECURE_EXPORT: ${{ matrix.os == 'windows-2025' && '1' || '0' }}
@@ -110,7 +113,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.include_windows && '["ubuntu-24.04", "windows-2025"]' || '["ubuntu-24.04"]') }}
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.include_windows && '["ubuntu-24.04", "macos-15", "windows-2025"]' || '["ubuntu-24.04", "macos-15"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

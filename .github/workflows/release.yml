@@ -96,14 +96,6 @@ jobs:
         run: |
           set -euo pipefail
           assets=(stingray-explorer-* SHA256SUMS.txt)
-          if state="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)"; then
-            if [ "$state" != "true" ]; then
-              echo "::error::The release $TAG is already published. Tag a new version instead."
-              exit 1
-            fi
-            gh release upload "$TAG" "${assets[@]}" --clobber
-            exit 0
-          fi
           if [ "$SIGNED" = "true" ]; then
             signature="The app is signed with a Developer ID and notarized by Apple."
           else
@@ -122,6 +114,26 @@ jobs:
 
           Built by $RUN_URL from commit $GITHUB_SHA.
           EOF
+          if gh release view "$TAG" --json isDraft,body,assets > draft.json; then
+            if ! jq -e '.isDraft == true' draft.json >/dev/null; then
+              echo "::error::The release $TAG is already published. Tag a new version instead."
+              exit 1
+            fi
+            # Keep reviewer edits intact. A different run, commit or signing
+            # status requires a fresh draft before any assets can be replaced.
+            jq -r '.body | gsub("\r\n"; "\n") | sub("\n+$"; "")' draft.json > existing.md
+            if ! cmp -s notes.md existing.md; then
+              echo "::error::Draft notes differ from this build. Review the existing draft before retrying."
+              exit 1
+            fi
+            # A failed upload must never leave the old checksums next to new bytes.
+            if jq -e '.assets[] | select(.name == "SHA256SUMS.txt")' draft.json >/dev/null; then
+              gh release delete-asset "$TAG" SHA256SUMS.txt --yes
+            fi
+            gh release upload "$TAG" stingray-explorer-* --clobber
+            gh release upload "$TAG" SHA256SUMS.txt
+            exit 0
+          fi
           flags=(--draft --verify-tag --title "Stingray Explorer $VERSION" --notes-file notes.md)
           if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); fi
           gh release create "$TAG" "${flags[@]}" "${assets[@]}"
