@@ -4,6 +4,7 @@ import { expect, it } from 'vitest';
 import { useWorkspaceState, workspaceSession, restoreWorkspaceSession, onWorkspaceRestored, recordWorkspacePath, setWorkspaceFields } from './workspaceSession';
 import { publishBackendEpoch } from './backendEpoch';
 import { useUIStore } from '@/store/uiStore';
+import { useLogStore } from '@/store/logStore';
 import { captureWorkspaceRevision, getWorkspaceChanges, markWorkspaceSaved, resetWorkspaceChanges } from './workspaceChanges';
 
 it('round trips selected inputs, invalid unsent text and display choices independently', () => {
@@ -168,14 +169,19 @@ it('saves and restores the panel layout without counting layout changes as unsav
     version: 1, fields: {}, preferences: { logPanelOpen: false, rightToolbarCollapsed: false },
   });
   resetWorkspaceChanges();
+  const sidebar = renderHook(() => useWorkspaceState('$sidebarOpen', true));
+  act(() => sidebar.result.current[1](false));
+  expect(workspaceSession().fields.$sidebarOpen).toBe(false);
   useUIStore.getState().toggleLogPanel();
   useUIStore.getState().toggleRightToolbar();
   expect(getWorkspaceChanges().dirty).toBe(false);
   expect(workspaceSession().preferences).toEqual({ logPanelOpen: true, rightToolbarCollapsed: true });
+  expect(useLogStore.getState().isOpen).toBe(true);
   restoreWorkspaceSession({
     version: 1, fields: {}, preferences: { logPanelOpen: false, rightToolbarCollapsed: false },
   });
   expect(useUIStore.getState().logPanelOpen).toBe(false);
+  expect(useLogStore.getState().isOpen).toBe(false);
   expect(getWorkspaceChanges().dirty).toBe(false);
 });
 

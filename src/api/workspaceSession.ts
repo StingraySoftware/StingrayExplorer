@@ -49,7 +49,7 @@ function tracksWorkspaceEdit(key: string): boolean {
   // unsaved edit. They are saved with the project but never prompt a save.
   // The panel layout is saved from the UI store in workspaceSession() and
   // likewise never marks the workspace changed.
-  return !key.startsWith('ephemeral:') && key !== '$submenuOpen' && key !== '$activeSubmenu' &&
+  return !key.startsWith('ephemeral:') && key !== '$sidebarOpen' && key !== '$submenuOpen' && key !== '$activeSubmenu' &&
     key !== '$showSubmenu' && key !== 'Simulator:activeTab' && key !== ioViewKeys.tab &&
     key !== '$darkMode' && !key.endsWith(':view');
 }

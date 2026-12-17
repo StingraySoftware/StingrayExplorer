@@ -57,7 +57,9 @@ const Header: React.FC<HeaderProps> = ({
 }) => {
   const { darkMode, toggleDarkMode } = useContext(ThemeContext);
   const { isReady, error } = useBackendContext();
-  const { searchOpen, searchQuery, setSearchOpen, setSearchQuery } = useUIStore();
+  const searchOpen = useUIStore((state) => state.searchOpen);
+  const searchQuery = useUIStore((state) => state.searchQuery);
+  const { setSearchOpen, setSearchQuery } = useUIStore.getState();
 
   const [localSearchQuery, setLocalSearchQuery] = useState('');
   const [activePage, setActivePage] = useState(0);
@@ -65,8 +67,18 @@ const Header: React.FC<HeaderProps> = ({
   const activeJobs = useJobStore((state) => state.getActiveJobCount());
   const navigate = useNavigate();
   const searchInput = React.useRef<HTMLInputElement>(null);
+  const searchButton = React.useRef<HTMLButtonElement>(null);
+  const restoreFocus = React.useRef(false);
   const matches = searchPages(localSearchQuery);
   const selected = matches[activePage];
+  useEffect(() => {
+    if (searchOpen) {
+      document.getElementById(`page-option-${activePage}`)?.scrollIntoView?.({ block: 'nearest' });
+    } else if (restoreFocus.current) {
+      restoreFocus.current = false;
+      searchButton.current?.focus();
+    }
+  }, [searchOpen, activePage, localSearchQuery]);
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.key.toLowerCase() !== 'k') return;
@@ -114,6 +126,11 @@ const Header: React.FC<HeaderProps> = ({
     setLocalSearchQuery('');
   };
 
+  const dismissSearch = (): void => {
+    restoreFocus.current = true;
+    handleSearchClose();
+  };
+
   const openPage = (page: typeof selected): void => {
     if (!page) return;
     setSearchQuery(localSearchQuery);
@@ -131,7 +148,7 @@ const Header: React.FC<HeaderProps> = ({
     if (event.nativeEvent.isComposing) return;
     if (event.key === 'Escape') {
       event.preventDefault();
-      handleSearchClose();
+      dismissSearch();
     } else if (event.key === 'Enter') {
       handleSearchSubmit(event);
     } else if (matches.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
@@ -139,7 +156,6 @@ const Header: React.FC<HeaderProps> = ({
       const delta = event.key === 'ArrowDown' ? 1 : -1;
       const next = (activePage + delta + matches.length) % matches.length;
       setActivePage(next);
-      document.getElementById(`page-option-${next}`)?.scrollIntoView?.({ block: 'nearest' });
     }
   };
 
@@ -272,6 +288,12 @@ const Header: React.FC<HeaderProps> = ({
               <Paper
                 component="form"
                 onSubmit={handleSearchSubmit}
+                onBlur={(event) => {
+                  if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) handleSearchClose();
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing) dismissSearch();
+                }}
                 className="titlebar-no-drag"
                 sx={{
                   display: 'flex',
@@ -336,7 +358,7 @@ const Header: React.FC<HeaderProps> = ({
                     </ListItemButton>
                   ))}
                 </Paper>
-                <IconButton aria-label="Close search" size="small" onClick={handleSearchClose} sx={{ p: 0.5 }}>
+                <IconButton aria-label="Close search" size="small" onClick={dismissSearch} sx={{ p: 0.5 }}>
                   <CloseIcon sx={{ fontSize: 16 }} />
                 </IconButton>
               </Paper>
@@ -346,6 +368,7 @@ const Header: React.FC<HeaderProps> = ({
           <Tooltip title={isMac ? 'Search pages (⌘K)' : 'Search pages (Ctrl+K)'}>
             <IconButton
               color="inherit"
+              ref={searchButton}
               aria-label="Search pages"
               onClick={handleSearchOpen}
               className="titlebar-no-drag"

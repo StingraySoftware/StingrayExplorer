@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import LogPanel from './LogPanel';
 import { useLogStore } from '@/store/logStore';
+import { useUIStore } from '@/store/uiStore';
 import { captureWorkspaceRevision, getWorkspaceChanges, markWorkspaceSaved } from '@/api/workspaceChanges';
 import { useWorkspaceState, workspaceSession } from '@/api/workspaceSession';
 
@@ -83,7 +84,7 @@ describe('LogPanel', () => {
     expect(getWorkspaceChanges()).toMatchObject({ dirty: false, pending: false });
   });
 
-  it('does not invalidate a captured save when logs arrive and scroll while the panel is collapsed', () => {
+  it('buffers new logs while collapsed and keeps the captured save valid through reopening and scrolling', () => {
     act(() => {
       useLogStore.getState().setOpen(false);
       useLogStore.getState().addLog({ level: 'info', source: 'python', message: 'Backend ready' });
@@ -95,9 +96,16 @@ describe('LogPanel', () => {
     act(() => useLogStore.getState().addLog({
       level: 'info', source: 'python', message: 'Project snapshot written',
     }));
-    expect(screen.getByText('Project snapshot written')).toBeInTheDocument();
+    expect(screen.queryByText('Project snapshot written')).toBeNull();
+    expect(screen.getByText('2')).toBeInTheDocument();
     expect(vi.mocked(Element.prototype.scrollIntoView).mock.calls.length).toBe(previousScrollCalls);
+    expect(useLogStore.getState().logs.at(-1)?.message).toBe('Project snapshot written');
+    act(() => useUIStore.getState().setLogPanelOpen(true));
+    expect(screen.getByText('Project snapshot written')).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Console entries' })).toHaveAttribute('tabindex', '0');
     passiveSmoothScroll(container);
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle console' }));
+    expect(useUIStore.getState().logPanelOpen).toBe(false);
     expect(markWorkspaceSaved(capturedSave)).toBe(true);
     expect(getWorkspaceChanges()).toMatchObject({ dirty: false, pending: false });
   });

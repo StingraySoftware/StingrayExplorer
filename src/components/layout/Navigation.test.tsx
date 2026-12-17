@@ -60,7 +60,25 @@ it('closes search with Escape and keeps jobs available while the sidebar is hidd
   await userEvent.click(screen.getByRole('button', { name: /Search pages/ }));
   fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Escape' });
   expect(screen.queryByRole('combobox')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Search pages' })).toHaveFocus();
   await userEvent.click(screen.getByRole('button', { name: 'Background jobs' }));
   expect(await screen.findByText('Jobs')).toBeInTheDocument();
   expect(screen.getByText(/100 completed jobs/)).toBeInTheDocument();
+});
+
+it('keeps focus within search until Tab leaves it and returns focus on keyboard dismissal', async () => {
+  renderHeader();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole('button', { name: 'Search pages' }));
+  await user.tab();
+  expect(screen.getByRole('button', { name: 'Close search' })).toHaveFocus();
+  await user.keyboard('{Escape}');
+  expect(screen.getByRole('button', { name: 'Search pages' })).toHaveFocus();
+  await user.keyboard('{Enter}');
+  expect(screen.getByRole('combobox')).toHaveFocus();
+  await user.tab();
+  await user.tab();
+  expect(screen.queryByRole('combobox')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Search pages' })).not.toHaveFocus();
+  expect(getWorkspaceChanges().dirty).toBe(false);
 });

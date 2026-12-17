@@ -3,6 +3,7 @@
  */
 
 import { create } from 'zustand';
+import { useLogStore } from './logStore';
 
 export interface ProcessResources {
   memoryMb: number;
@@ -89,7 +90,7 @@ export interface Notification {
 
 export const useUIStore = create<UIState>((set) => ({
   // Initial state
-  logPanelOpen: false,
+  logPanelOpen: useLogStore.getState().isOpen,
   rightToolbarCollapsed: false,
   isProcessing: false,
   processingMessage: '',
@@ -119,9 +120,10 @@ export const useUIStore = create<UIState>((set) => ({
       timestamp: new Date(),
       read: false,
     };
+    const notifications = [newNotification, ...state.notifications].slice(0, 50);
     return {
-      notifications: [newNotification, ...state.notifications].slice(0, 50), // Keep last 50
-      unreadNotificationCount: state.unreadNotificationCount + 1,
+      notifications,
+      unreadNotificationCount: notifications.filter((item) => !item.read).length,
     };
   }),
 
@@ -138,3 +140,17 @@ export const useUIStore = create<UIState>((set) => ({
   setSearchOpen: (open) => set({ searchOpen: open }),
   setSearchQuery: (query) => set({ searchQuery: query }),
 }));
+
+// The console and toolbar use the log store, while Preferences and project
+// restoration use the UI store. Mirror visibility only, never the log data.
+const stopPreferenceSync = useUIStore.subscribe((state, previous) => {
+  if (state.logPanelOpen !== previous.logPanelOpen && state.logPanelOpen !== useLogStore.getState().isOpen) {
+    useLogStore.getState().setOpen(state.logPanelOpen);
+  }
+});
+const stopConsoleSync = useLogStore.subscribe((state, previous) => {
+  if (state.isOpen !== previous.isOpen && state.isOpen !== useUIStore.getState().logPanelOpen) {
+    useUIStore.getState().setLogPanelOpen(state.isOpen);
+  }
+});
+if (import.meta.hot) import.meta.hot.dispose(() => { stopPreferenceSync(); stopConsoleSync(); });

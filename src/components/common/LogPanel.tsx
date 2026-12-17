@@ -106,7 +106,7 @@ const getSourceColor = (source: LogEntry['source']): 'primary' | 'secondary' | '
 /**
  * Log entry row component (formatted view)
  */
-const LogRow: React.FC<{ log: LogEntry }> = ({ log }) => {
+const LogRow = React.memo(function LogRow({ log }: { log: LogEntry }) {
   return (
     <Box
       sx={{
@@ -160,7 +160,7 @@ const LogRow: React.FC<{ log: LogEntry }> = ({ log }) => {
       </Typography>
     </Box>
   );
-};
+});
 
 /**
  * Format log entry as raw terminal output
@@ -226,6 +226,8 @@ const LogPanel: React.FC<LogPanelProps> = ({ leftOffset = 0, rightOffset = 0 }) 
   // The filter builds a new array; compare entries so unchanged logs keep a stable snapshot.
   const logs = useLogStore(useShallow(selectFilteredLogs));
   const logsEndRef = useRef<HTMLDivElement>(null);
+  const viewport = useRef<HTMLDivElement>(null);
+  const pausedScrollTop = useRef(0);
   const userScrollIntent = useRef(false);
   const scrollIntentTimer = useRef<number | null>(null);
   const [autoScroll, setAutoScroll] = useWorkspaceState('$logAutoScroll', true);
@@ -366,13 +368,22 @@ const LogPanel: React.FC<LogPanelProps> = ({ leftOffset = 0, rightOffset = 0 }) 
             sx={{ height: 20, fontSize: '0.7rem' }}
           />
         </Stack>
-        <IconButton size="small" onClick={(e) => { e.stopPropagation(); togglePanel(); }}>
+        <IconButton size="small" aria-label="Toggle console" aria-expanded={isOpen}
+          onClick={(e) => { e.stopPropagation(); togglePanel(); }}>
           {isOpen ? <ExpandMore /> : <ExpandLess />}
         </IconButton>
       </Box>
 
       {/* Content */}
-      <Collapse in={isOpen}>
+      <Collapse
+        in={isOpen}
+        mountOnEnter
+        unmountOnExit
+        onExit={() => { pausedScrollTop.current = viewport.current?.scrollTop ?? 0; }}
+        onEnter={() => {
+          if (!autoScroll && viewport.current) viewport.current.scrollTop = pausedScrollTop.current;
+        }}
+      >
         <Box sx={{ height: 300, display: 'flex', flexDirection: 'column' }}>
           {/* Toolbar */}
           <Box
@@ -396,6 +407,7 @@ const LogPanel: React.FC<LogPanelProps> = ({ leftOffset = 0, rightOffset = 0 }) 
               onChange={(e) => setSearchFilter(e.target.value)}
               sx={{ width: 200 }}
               slotProps={{
+                htmlInput: { 'aria-label': 'Filter logs' },
                 input: {
                   startAdornment: (
                     <InputAdornment position="start">
@@ -470,6 +482,10 @@ const LogPanel: React.FC<LogPanelProps> = ({ leftOffset = 0, rightOffset = 0 }) 
 
           {/* Log entries */}
           <Box
+            ref={viewport}
+            role="region"
+            aria-label="Console entries"
+            tabIndex={0}
             onScroll={handleScroll}
             onScrollEnd={clearScrollIntent}
             onWheel={noteUserScrollIntent}
@@ -529,4 +545,4 @@ const LogPanel: React.FC<LogPanelProps> = ({ leftOffset = 0, rightOffset = 0 }) 
   );
 };
 
-export default LogPanel;
+export default React.memo(LogPanel);

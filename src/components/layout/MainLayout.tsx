@@ -31,7 +31,8 @@ const MainLayout: React.FC = () => {
   const navigate = useNavigate();
   useEffect(() => { recordWorkspacePath(location.pathname); }, [location.pathname]);
   useEffect(() => onWorkspaceRestored((path) => { if (path) navigate(path); }), [navigate]);
-  const { rightToolbarCollapsed, toggleRightToolbar } = useUIStore();
+  const rightToolbarCollapsed = useUIStore((state) => state.rightToolbarCollapsed);
+  const toggleRightToolbar = useUIStore((state) => state.toggleRightToolbar);
 
   const handleToggleSidebar = useCallback((): void => {
     setSidebarOpen((prev) => !prev);
