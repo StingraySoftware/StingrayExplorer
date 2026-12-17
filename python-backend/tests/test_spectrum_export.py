@@ -425,3 +425,45 @@ async def test_export_route_forwards_exact_selected_spectrum_identity(
     assert (
         json.loads(destination.read_text())["metadata"]["result_identity"] == identity
     )
+
+
+def test_catalog_projects_each_spectrum_once_and_revalidates_on_next_request(spectra):
+    import sys
+
+    result = SpectrumService(spectra).create_dynamical_power_spectrum(
+        "ev1", 0.0625, 8, output_name="dynamic"
+    )
+    assert result["success"], result
+    service = IOUtilityService(spectra)
+    projections = []
+
+    def observe(frame, event, arg):
+        if event != "call":
+            return
+        if frame.f_code is io_module.spectrum_table.__code__:
+            projections.append("spectrum")
+        if frame.f_code is io_module.dynamical_spectrum_table.__code__:
+            assert frame.f_locals["schema_only"]
+            projections.append("grid")
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        catalog = service.list_exportable_objects()
+    finally:
+        sys.setprofile(previous)
+    assert catalog["success"], catalog
+    assert projections.count("spectrum") == 4
+    assert projections.count("grid") == 1
+    entries = [
+        item for item in catalog["data"]["objects"] if item["object_type"] == "spectrum"
+    ]
+    assert len(entries) == 5
+    assert all(item["exportable"] for item in entries)
+    if io_module._hdf5_capability()["supported"]:
+        assert all("hdf5" in item["formats"] for item in entries), entries
+    spectra.get_spectrum_data("cross").norm = "invalid"
+    updated = service.list_exportable_objects()
+    entry = next(item for item in updated["data"]["objects"] if item["name"] == "cross")
+    assert not entry["exportable"]
+    assert entry["formats"] == []

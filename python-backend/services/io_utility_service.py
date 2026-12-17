@@ -2773,6 +2773,8 @@ def _hdf5_object_support_reason(
     obj: Any,
     object_type: str,
     object_name: str | None = None,
+    *,
+    projection: Table | None = None,
 ) -> str | None:
     """Check one bounded object without mutating application state."""
     if object_name is not None:
@@ -2782,7 +2784,10 @@ def _hdf5_object_support_reason(
     try:
         # A shallow object copy keeps array allocation bounded while isolating
         # Stingray's lazy GTI/property caches from the catalog operation.
-        if object_type == "spectrum" and getattr(obj, "dyn_ps", None) is not None:
+        if projection is not None:
+            # The catalogue has already validated this spectrum in this pass.
+            table = projection
+        elif object_type == "spectrum" and getattr(obj, "dyn_ps", None) is not None:
             table = _split_extended_precision(
                 dynamical_spectrum_table(copy.copy(obj), schema_only=True)
             )
@@ -3772,6 +3777,7 @@ class IOUtilityService(BaseService):
             for object_type, entries in sources:
                 for name, obj in entries:
                     reason: str | None = None
+                    projection = None
                     try:
                         row_count = _object_row_count(obj, object_type)
                         if row_count > MAX_EXPORT_ROWS:
@@ -3784,13 +3790,13 @@ class IOUtilityService(BaseService):
                             # without optional HDF5. Shape, identity, and norm
                             # failures apply to every advertised format.
                             if getattr(obj, "dyn_ps", None) is not None:
-                                _split_extended_precision(
+                                projection = _split_extended_precision(
                                     dynamical_spectrum_table(
                                         copy.copy(obj), schema_only=True
                                     )
                                 )
                             else:
-                                _split_extended_precision(
+                                projection = _split_extended_precision(
                                     spectrum_table(copy.copy(obj))
                                 )
                     except Exception as exception:
@@ -3798,10 +3804,15 @@ class IOUtilityService(BaseService):
                         reason = str(exception)
                     formats = list(enabled_formats) if reason is None else []
                     format_reasons: dict[str, str] = {}
-                    if reason is None:
+                    # Identified simulations and pulsar products always exclude
+                    # HDF5. Avoid materializing tables we cannot advertise.
+                    restricted = claims_simulator_product(obj) or claims_pulsar_product(
+                        obj
+                    )
+                    if reason is None and not restricted:
                         if hdf5_capability["supported"]:
                             hdf5_reason = _hdf5_object_support_reason(
-                                obj, object_type, name
+                                obj, object_type, name, projection=projection
                             )
                         else:
                             hdf5_reason = hdf5_capability["reason"]
@@ -3810,7 +3821,7 @@ class IOUtilityService(BaseService):
                             if "hdf5" in formats:
                                 formats.remove("hdf5")
                     kind = kind_of(STORE_FOR_OBJECT_TYPE[object_type], obj)
-                    if claims_simulator_product(obj) or claims_pulsar_product(obj):
+                    if restricted:
                         # Full simulator products require shared axes, role
                         # conventions and provenance as well as every row.
                         # These are the three verified v1 representations.
