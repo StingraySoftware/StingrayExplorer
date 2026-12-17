@@ -44,10 +44,28 @@ export async function cancelCurveWorker({ page, navigate, responseAfter }, previ
   await background.check();
   const started = await responseAfter('/api/spectrum/averaged-power-spectrum', () => compute.click());
   assert.ok(started.data.job_id);
+  const submittedAt = Date.now();
   await cancel.waitFor();
   await navigate('/quicklook/light-curve', 'Light Curve');
   await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
-  await responseAfter('/api/jobs/' + started.data.job_id + '/cancel', () => cancel.click());
+  const returnedAfter = Date.now() - submittedAt;
+  let clickedAfter;
+  try {
+    await responseAfter('/api/jobs/' + started.data.job_id + '/cancel', async () => {
+      await cancel.click();
+      clickedAfter = Date.now() - submittedAt;
+    });
+  } catch (error) {
+    // Distinguish a worker finishing during navigation from a missing POST.
+    // Preserve the original failure and never report a completed job as cancelled.
+    const status = await page.evaluate(async (id) => {
+      const { jobApi } = await import('/src/api/jobApi.ts');
+      return (await jobApi.getJob(id)).data?.status;
+    }, started.data.job_id).catch(() => 'unavailable');
+    console.error('Cancellation failed', { returnedAfter, clickedAfter, status });
+    throw error;
+  }
+  console.log('Cancellation submitted', { returnedAfter, clickedAfter });
   await cancel.waitFor({ state: 'hidden' });
   await page.getByText('The background analysis was cancelled', { exact: true }).first().waitFor();
   await page.getByText('Result ID: ' + previous.result_id, { exact: true }).waitFor();

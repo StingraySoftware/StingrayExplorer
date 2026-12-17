@@ -19,7 +19,7 @@ import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { checkIngestion } from './ingestion.mjs';
+import { checkBundledExample, checkIngestion, checkRemoteIngestion } from './ingestion.mjs';
 import { checkEventWorkers, checkDeadtimeWorkers } from './event-workers.mjs';
 import { checkSpectrumWorker, cancelCurveWorker } from './spectrum-workers.mjs';
 import { checkCandidateHandoffs } from './candidate-handoffs.mjs';
@@ -31,6 +31,8 @@ import { replaceSpectrumWithPendingDiagnostic } from './workspace_observations.m
 const { values } = parseArgs({ options: {
   'tools-dir': { type: 'string' },
   ingestion: { type: 'boolean' },
+  'bundled-example': { type: 'boolean' },
+  'remote-ingestion': { type: 'boolean' },
   'deadtime-workers': { type: 'boolean' },
   'event-workers': { type: 'boolean' },
   'spectrum-workers': { type: 'boolean' },
@@ -216,6 +218,11 @@ try {
   await page.getByRole('button', { name: 'toggle sidebar', exact: true }).getByTestId('MenuOpenIcon').waitFor();
   record('native Preferences and sidebar commands reach renderer controls');
 
+  const example = values['bundled-example'] && await checkBundledExample({
+    page, selectDialog, clickMenu, choose, navigate, responseAfter, output, poll,
+  });
+  if (example) record('bundled example produces 1,025 bins and 512 Leahy powers', { example });
+
   await selectDialog('open', fixture);
   await clickMenu(['File', 'Open Data File...']);
   await page.getByRole('heading', { name: 'Data Ingestion', exact: true }).waitFor();
@@ -225,6 +232,10 @@ try {
     return dataApi.listEventLists();
   }), (payload) => payload.success && payload.data?.some((item) => item.name === 'workspace_observation'), 'native-granted event ingestion');
   record('native import menu loads synthetic FITS through signed grants');
+  if (values['remote-ingestion']) {
+    await checkRemoteIngestion({ page, responseAfter, poll, selectDialog, output });
+    record('URL job refusal preserves newer edits and HEASARC rejects stale searches');
+  }
   if (values.ingestion) {
     execFileSync(python, [join(root, 'e2e/create_workspace_fixture.py'), output, '--rates']);
     const ingestion = await checkIngestion({ page, selectDialog, responseAfter, fixture, output, poll });
@@ -243,6 +254,26 @@ try {
   assert.equal(lightcurve.data.dt, 0.0625);
   assert.ok(lightcurve.data.warnings.length > 0);
   record('selected photons create a warning-preserving light curve', { result_id: lightcurve.data.result_id });
+
+  const workers = values['spectrum-workers'];
+  const computeCurveSpectrum = async (name) => {
+    await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
+    await page.getByRole('button', { name: 'Light curve', exact: true }).click();
+    await choose('Light curve', /workflow_lc/);
+    await page.getByLabel('Segment size (s)', { exact: true }).fill('16');
+    await page.getByLabel('Store as (optional)', { exact: true }).fill(name);
+    return responseAfter('/api/spectrum/averaged-power-spectrum', () =>
+      page.getByRole('button', { name: 'Compute', exact: true }).click());
+  };
+  if (workers) {
+    // Exercise cancellation before the many large result views are mounted.
+    // With all suites enabled, navigation later can outlast this small job.
+    const control = await computeCurveSpectrum('workflow_cancel_control');
+    await cancelCurveWorker({ page, navigate, responseAfter }, control.data);
+    record('light curve worker remains cancellable after navigation and keeps the previous spectrum');
+    await page.getByLabel('Store as (optional)', { exact: true }).fill('');
+    await page.getByRole('button', { name: 'Event list', exact: true }).click();
+  }
 
   if (values['candidate-handoffs']) {
     const candidate = await checkCandidateHandoffs({ page, navigate, choose, responseAfter });
@@ -273,7 +304,6 @@ try {
     record('correlation, energy and colour workers match the direct analyses', { eventJobs });
   }
 
-  const workers = values['spectrum-workers'];
   if (values['cross-handoffs'] || workers) {
     const transfers = await checkCrossHandoffs({ page, navigate, choose, responseAfter }, workers);
     record('cross-spectrum handoffs retain both bands, source IDs, frequency grid and phase', { transfers });
@@ -360,17 +390,10 @@ try {
     record('spectrum handoffs retain the original photons, bin width and segment size', { datasetId });
   }
 
-  await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
-  await page.getByRole('button', { name: 'Light curve', exact: true }).click();
-  await choose('Light curve', /workflow_lc/);
-  await page.getByLabel('Segment size (s)', { exact: true }).fill('16');
-  await page.getByLabel('Store as (optional)', { exact: true }).fill('workflow_original');
-  const original = await responseAfter('/api/spectrum/averaged-power-spectrum', () => page.getByRole('button', { name: 'Compute', exact: true }).click());
+  const original = await computeCurveSpectrum('workflow_original');
 
   if (workers) {
     record('all four 1D spectrum workers preserve values, warnings and source identities');
-    await cancelCurveWorker({ page, navigate, responseAfter }, original.data);
-    record('light curve worker remains cancellable after navigation and keeps the previous spectrum');
   }
   const current = await replaceSpectrumWithPendingDiagnostic(page, original.data.result_id, async () => {
     await choose('Normalization', 'frac');
@@ -484,6 +507,36 @@ try {
   assert.ok(exportedText.includes(current.data.result_id));
   record('native Export reaches verified scientific export with original result identity');
   await workspaceSettled();
+
+  if (example) {
+    await choose('Loaded object', /demo_power \(spectrum\)/);
+    await choose('Format', 'ECSV');
+    await selectDialog('save', join(output, 'demo_power.ecsv'));
+    await page.getByRole('button', { name: 'Choose destination', exact: true }).click();
+    const receipt = await responseAfter('/api/utilities/io/export', () =>
+      page.getByRole('button', { name: 'Export', exact: true }).click());
+    assert.equal(receipt.data.result_id, example.powerId);
+    assert.equal(receipt.data.row_count, 512);
+    assert.equal(receipt.data.verified, true);
+    record('bundled spectrum exports by its original ID after reopening');
+    await workspaceSettled();
+  }
+
+  if (values.ingestion) {
+    const { eventId, count } = checks.find(item => item.ingestion).ingestion;
+    await choose('Loaded object', /by_index \(event list\)/);
+    await choose('Format', 'ECSV');
+    const exportButton = page.getByRole('button', { name: 'Export', exact: true });
+    assert.equal(await exportButton.isDisabled(), true, 'An event list retained the spectrum grant');
+    await selectDialog('save', join(output, 'reopened-events.ecsv'));
+    await page.getByRole('button', { name: 'Choose destination', exact: true }).click();
+    const receipt = await responseAfter('/api/utilities/io/export', () => exportButton.click());
+    assert.equal(receipt.data.result_id, eventId);
+    assert.equal(receipt.data.row_count, count);
+    assert.equal(receipt.data.verified, true);
+    record('reopened event export requires a fresh grant and preserves the dataset ID', { reopenedEventId: eventId });
+    await workspaceSettled();
+  }
 
   if (pairs) {
     const simulatedPSD = await checkSimulationHandoff(historyTools, pairs);

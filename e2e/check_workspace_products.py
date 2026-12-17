@@ -309,8 +309,32 @@ def check_ingestion(directory, archive, manifest, summary):
         np.testing.assert_array_equal(_array(archive, stored["_time"]), manual["TIME"])
         np.testing.assert_array_equal(_array(archive, stored["_counts"]), manual["RATE"])
     expected = {"whole": len(events), "inRange": int(within.sum()), "count": 1234}
+    if "offsetCount" in summary:
+        expected["offsetCount"] = int(within.sum())
+        adjusted = state["event_data"]["$dict"]["by_offset"]["attributes"]["$dict"]
+        np.testing.assert_array_equal(_array(archive, adjusted["_time"]), events["TIME"][within] + 12345.25)
+        np.testing.assert_array_equal(_array(archive, adjusted["pi"]), events["PI"][within])
+        np.testing.assert_array_equal(_array(archive, adjusted["_gti"]), [[12361.25, 12377.25]])
+    if "eventId" in summary:
+        expected["eventId"] = manifest["event_ids"]["by_index"]
+        exported = Table.read(directory / "by_index.ecsv", format="ascii.ecsv")
+        for field in ("time", "pi"):
+            np.testing.assert_array_equal(exported[field], events[field.upper()][37:1271])
     if manual_id is not None:
         expected["manualId"] = manual_id
+        if "bandId" in summary:
+            bands = fits.getdata(manual_path, extname="RATE_ALT")
+            stored = state["lightcurve_data"]["$dict"]["band_rate"]["attributes"]["$dict"]
+            identity = stored["result_identity"]["$dict"]
+            expected["bandId"] = identity["result_id"]
+            source = identity["inputs"][0]["$dict"]
+            assert source["sha256"] == provenance["sha256"]
+            assert source["hdu"]["$dict"] == {"index": 2, "name": "RATE_ALT"}
+            assert stored["mjdref"] == source["mjdref"] == 59123
+            assert source["rate_column"] == "RATE1" and source["band"] == 2
+            np.testing.assert_array_equal(_array(archive, stored["_time"]), bands["TIME"])
+            np.testing.assert_array_equal(_array(archive, stored["_counts"]), bands["RATE1"][:, 2])
+            np.testing.assert_array_equal(_array(archive, stored["_counts_err"]), bands["ERROR1"][:, 2])
     assert summary == expected
     inputs = {
         "batch_a": events, "batch_b": events, "by_time": events[within],
@@ -332,11 +356,41 @@ def check_ingestion(directory, archive, manifest, summary):
     np.testing.assert_array_equal(_array(archive, curve["_counts"]), rates["RATE"])
 
 
+def check_bundled_example(directory, archive, manifest, example):
+    """Derive bin edges, photon counts, frequencies and Leahy powers from FITS."""
+    path = directory / "monol_testA.evt"
+    events = fits.getdata(path, extname="EVENTS")
+    gti = fits.getdata(path, extname="GTI")
+    assert len(gti) == 1
+    edges = np.arange(gti["START"][0], gti["STOP"][0] + 1)
+    counts = np.histogram(events["TIME"], edges)[0]
+    assert len(counts) == 1025 and counts.sum() == len(events) == 1000
+    frequencies = np.fft.rfftfreq(len(counts))[1:]
+    powers = 2 * abs(np.fft.rfft(counts)[1:]) ** 2 / counts.sum()
+    assert manifest["event_ids"]["example"] == example["eventId"]
+    state = manifest["state"]["$dict"]
+    curve = state["lightcurve_data"]["$dict"]["demo"]["attributes"]["$dict"]
+    spectrum = state["spectrum_data"]["$dict"]["demo_power"]["attributes"]["$dict"]
+    assert curve["result_identity"]["$dict"]["result_id"] == example["curveId"]
+    assert spectrum["result_identity"]["$dict"]["result_id"] == example["powerId"]
+    np.testing.assert_array_equal(_array(archive, curve["_time"]), edges[:-1] + 0.5)
+    np.testing.assert_array_equal(_array(archive, curve["_counts"]), counts)
+    exported = Table.read(directory / "demo_power.ecsv", format="ascii.ecsv")
+    assert exported.meta["result_id"] == example["powerId"]
+    assert exported.meta["inputs"][0]["dataset_id"] == example["eventId"]
+    assert exported.meta["norm"] == spectrum["norm"] == "leahy"
+    for key, expected in (("freq", frequencies), ("power", powers)):
+        stored = _array(archive, spectrum[key])
+        np.testing.assert_allclose(stored, expected, rtol=1e-12, atol=1e-12)
+        np.testing.assert_array_equal(exported[key], stored)
+
+
 def main(directory: Path):
     report = json.loads((directory / "result.json").read_text())
     assert report["status"] == "passed"
     streamed = next((row["streamedId"] for row in report["checks"] if "streamedId" in row), None)
     ingestion = next((row["ingestion"] for row in report["checks"] if "ingestion" in row), None)
+    example = next((row["example"] for row in report["checks"] if "example" in row), None)
     manifests = []
     for key in ("project", "projectCopy", "protectedProject"):
         with ZipFile(directory / Path(report["artifacts"][key]).name) as archive:
@@ -346,10 +400,23 @@ def main(directory: Path):
                 check_streamed(directory, archive, manifests[-1], streamed)
             if ingestion:
                 check_ingestion(directory, archive, manifests[-1], ingestion)
+            if example:
+                check_bundled_example(directory, archive, manifests[-1], example)
+    if example:
+        print("Bundled example matches the FITS histogram and independent FFT in all projects and ECSV")
     if streamed:
         print("Streamed spectrum: 127 Leahy powers and errors verified across three archives")
     if ingestion:
         print("Both batch files, time and index slices and the OGIP rate table match the FITS inputs")
+        for check in report["checks"]:
+            if "reopenedEventId" in check:
+                assert check["reopenedEventId"] == ingestion["eventId"]
+                original = Table.read(directory / "by_index.ecsv", format="ascii.ecsv")
+                reopened = Table.read(directory / "reopened-events.ecsv", format="ascii.ecsv")
+                assert original.colnames == reopened.colnames
+                for field in original.colnames:
+                    np.testing.assert_array_equal(original[field], reopened[field])
+                print("All exported event columns match after reopening the project")
     pairs = next((row["pairs"] for row in report["checks"] if "pairs" in row), None)
     handoffs = any("datasetId" in row for row in report["checks"])
     cross = any("transfers" in row for row in report["checks"])
@@ -366,7 +433,7 @@ def main(directory: Path):
     )
     if candidate:
         check_candidate(directory, manifests, candidate)
-    if not any((pairs, handoffs, cross, events, deadtime, candidate, ingestion)):
+    if not any((pairs, handoffs, cross, events, deadtime, candidate, ingestion, example)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)

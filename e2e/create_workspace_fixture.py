@@ -67,9 +67,14 @@ def create_fixture(
 
 def create_rate_fixtures(directory: Path) -> None:
     """Distinct OGIP inputs for grant-backed inspections and manual epochs."""
+    create_fixture(directory / "by_offset.evt")
+    with fits.open(directory / "by_offset.evt", mode="update", checksum=True) as hdus:
+        for hdu in hdus[1:]:
+            hdu.header.update(TIMEZERO=12345.25, TIMEUNIT="s")
     for name, length in (
         ("early_rate", 64), ("selected_rate", 128),
         ("epoch_first", 96), ("epoch_second", 112),
+        ("large_rate", 2_000_001),
     ):
         times = np.arange(length, dtype=float) + 0.5
         rate = 20 + np.arange(length) % 7
@@ -90,7 +95,14 @@ def create_rate_fixtures(directory: Path) -> None:
             del table.header["MJDREFF"]
         hdus = [fits.PrimaryHDU(), table]
         if name == "epoch_second":
-            other = table.copy()
+            bands = np.column_stack([rate + 1, rate + 2, rate + 3])
+            other = fits.BinTableHDU.from_columns(
+                table.columns + fits.ColDefs([
+                    fits.Column(name="RATE1", format="3E", array=bands),
+                    fits.Column(name="ERROR1", format="3E", array=bands / 4),
+                    fits.Column(name="COUNTS", format="257J", array=np.tile(rate[:, None], (1, 257))),
+                ]), header=table.header,
+            )
             other.name = "RATE_ALT"
             other.data["RATE"] += 10
             hdus.append(other)

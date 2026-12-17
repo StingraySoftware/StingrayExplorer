@@ -1,8 +1,46 @@
 /** Native grants, actual FITS inspection and ingestion, including out-of-order replies. */
 import assert from 'node:assert/strict';
-import { copyFile, stat } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { holdFirstResponse } from './workspace_observations.mjs';
+
+/** Follow the documented first-run example before any generated data is imported. */
+export async function checkBundledExample({ page, selectDialog, clickMenu, choose, navigate, responseAfter, output, poll }) {
+  const sample = 'monol_testA.evt';
+  const path = join(output, sample);
+  await copyFile(new URL('../files/data/' + sample, import.meta.url), path);
+  await selectDialog('open', path);
+  await clickMenu(['File', 'Open Data File...']);
+  const button = name => page.getByRole('button', { name, exact: true });
+  const field = name => page.getByLabel(name, { exact: true });
+  await field('Event list name for ' + sample).fill('example');
+  await button('Load Event List').click();
+  const observation = await poll(() => page.evaluate(async () => {
+    const { dataApi } = await import('/src/api/dataApi.ts');
+    return (await dataApi.listEventLists()).data?.find(row => row.name === 'example');
+  }), row => !!row, 'bundled example');
+  assert.equal(observation.n_events, 1000);
+  await navigate('/quicklook/light-curve', 'Light Curve');
+  await choose('Event list', /example/);
+  await field('Time bin dt (s)').fill('1');
+  await field('Store as').fill('demo');
+  const curve = await responseAfter('/api/lightcurve/from-event-list', () => button('Generate').click());
+  assert.equal(curve.data.n_bins, 1025);
+  assert.equal(curve.data.counts.reduce((sum, value) => sum + value, 0), 1000);
+  await navigate('/quicklook/power-spectrum', 'Power Spectrum');
+  await choose('Event list', /example/);
+  await field('Time bin dt (s)').fill('1');
+  await choose('Normalization', 'leahy');
+  await field('Store as (optional)').fill('demo_power');
+  const ps = await responseAfter('/api/spectrum/power-spectrum', () => button('Compute').click());
+  assert.equal(ps.data.freq.length, 512);
+  assert.equal(ps.data.norm, 'leahy');
+  assert.equal(ps.data.inputs[0].dataset_id, observation.dataset_id);
+  assert.ok(ps.data.result_id && curve.data.result_id);
+  await page.getByText('Result ID: ' + ps.data.result_id, { exact: true }).waitFor();
+  await field('Store as (optional)').fill('');
+  return { eventId: observation.dataset_id, curveId: curve.data.result_id, powerId: ps.data.result_id };
+}
 
 export async function checkIngestion({ page, selectDialog, responseAfter, fixture, output, poll }) {
   const button = (name) => page.getByRole('button', { name, exact: true });
@@ -33,11 +71,18 @@ export async function checkIngestion({ page, selectDialog, responseAfter, fixtur
   assert.equal(curve.data.dt, 1);
   console.log('Verified out-of-order inspections and the selected light curve');
 
+  const large = await responseAfter(endpoint, () => choose('large_rate'));
+  assert.equal(large.data.tables[0].n_rows, 2_000_001);
+  const exportWarning = page.getByText(/exceeds the 2 million row export limit/);
+  await exportWarning.waitFor();
+  assert.equal(await button('Load light curve').isEnabled(), true);
+
   // A manually supplied epoch describes the selected observation. A
   // custom output name remains an edit when a different file is chosen.
   await responseAfter(endpoint, () => choose('epoch_first'));
   const epoch = field('Reference epoch MJDREF');
   await epoch.fill('58001');
+  assert.equal(await exportWarning.count(), 0);
   await field('Store as').fill('custom_rate');
   assert.equal(await button('Load light curve').isEnabled(), true);
   await responseAfter(endpoint, () => choose('epoch_second'));
@@ -63,6 +108,37 @@ export async function checkIngestion({ page, selectDialog, responseAfter, fixtur
   assert.equal(manual.data.inputs[0].mjdref, 59002.5);
   assert.equal(manual.data.inputs[0].mjdref_source, 'request');
   console.log('Verified manual epoch and custom name on a different observation');
+
+  await chooseTable(/HDU 2 · RATE_ALT/);
+  const select = async (label, name) => {
+    await page.getByRole('combobox', { name: label, exact: true }).click();
+    await page.getByRole('option', { name, exact: true }).click();
+  };
+  const band = page.getByRole('combobox', { name: 'Energy band', exact: true });
+  assert.equal(await band.count(), 0);
+  await select('Rate column', 'RATE1');
+  assert.equal(await band.count(), 1);
+  await select('Energy band', 'Band 2');
+  await select('Rate column', 'RATE');
+  assert.equal(await band.count(), 0);
+  await select('Rate column', 'COUNTS');
+  const bandIndex = page.getByRole('spinbutton', { name: 'Energy band', exact: true });
+  for (const invalid of ['', '-1', '1.5', '257']) {
+    await bandIndex.fill(invalid);
+    assert.equal(await button('Load light curve').isDisabled(), true);
+  }
+  await bandIndex.fill('256');
+  assert.equal(await button('Load light curve').isEnabled(), true);
+  await select('Rate column', 'RATE1');
+  assert.equal(await band.innerText(), 'Band 0');
+  await select('Energy band', 'Band 2');
+  await field('Store as').fill('band_rate');
+  const multi = await responseAfter('/api/lightcurve/from-file', () => button('Load light curve').click());
+  assert.equal(multi.data.inputs[0].rate_column, 'RATE1');
+  assert.equal(multi.data.inputs[0].band, 2);
+  assert.equal(multi.data.inputs[0].mjdref, 59123);
+  assert.ok(multi.data.result_id);
+  console.log('Verified scalar to three-band rate column selection');
 
   await tab('Local File');
   const bytes = (await stat(fixture)).size;
@@ -101,6 +177,15 @@ export async function checkIngestion({ page, selectDialog, responseAfter, fixtur
   await button('Load Event List').click();
   const [inRange] = await waitForNames('by_time');
   assert.ok(inRange > 0 && inRange < whole);
+  await selectDialog('open', join(output, 'by_offset.evt'));
+  await responseAfter('/api/data/check-size', () => button('Browse Files').click());
+  await field('Partial loading').check();
+  await field('Start Time (s)').fill('12361.25');
+  await field('End Time (s)').fill('12377.25');
+  await page.getByText(/absolute times on the event clock/).waitFor();
+  await button('Load Event List').click();
+  const [offsetCount] = await waitForNames('by_offset');
+  assert.equal(offsetCount, inRange);
   await browse('by_index');
   await field('Partial loading').check();
   await page.getByText('Load by Time Range', { exact: true }).click();
@@ -110,5 +195,170 @@ export async function checkIngestion({ page, selectDialog, responseAfter, fixtur
   await button('Load Event List').click();
   const [count] = await waitForNames('by_index');
   assert.equal(count, 1234);
-  return { whole, inRange, count, manualId: manual.data.result_id };
+  const row = page.getByRole('listitem').filter({ has: page.getByText('by_index', { exact: true }) });
+  await row.getByRole('button', { name: 'Export to a native-selected destination' }).click();
+  await page.getByRole('radio', { name: /ASCII ECSV/ }).check();
+  await selectDialog('save', join(output, 'by_index.ecsv'));
+  const receipt = await responseAfter('/api/utilities/io/export', () => button('Choose Location').click());
+  assert.equal(receipt.data.object_name, 'by_index');
+  assert.equal(receipt.data.row_count, count);
+  assert.ok(receipt.data.result_id);
+  assert.equal(receipt.data.provenance.input_source.result_id, receipt.data.result_id);
+  return {
+    whole, inRange, count, manualId: manual.data.result_id, bandId: multi.data.result_id,
+    eventId: receipt.data.result_id, offsetCount,
+  };
+}
+
+/** Exercise real validation and job failures without contacting a remote service. */
+export async function checkRemoteIngestion({ page, responseAfter, poll, selectDialog, output }) {
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  const tab = (name) => page.getByRole('tab', { name, exact: true }).click();
+  const field = (name) => page.getByLabel(name, { exact: true });
+  await tab('From URL');
+  const submit = '/api/jobs/submit-url';
+  const refused = 'https://example.invalid:444/first.evt';
+  const next = 'https://example.invalid:444/next.evt';
+  const checkJob = async (job) => {
+    const status = await poll(() => page.evaluate(async (id) => {
+      const { jobApi } = await import('/src/api/jobApi.ts');
+      return jobApi.getJob(id);
+    }, job.id), (response) => response.success && response.data.status === 'failed', 'URL policy refusal');
+    assert.ok(!JSON.stringify(status).includes('example.invalid'));
+    assert.equal(status.data.type, 'load_from_url');
+  };
+  await field('URL').fill(refused);
+  await field('Event List Name').fill('refused_remote');
+  let first;
+  await holdFirstResponse(page, submit, async () => {
+    first = await responseAfter(submit, () => button('Fetch from URL').click());
+  }, async () => {
+    await field('URL').fill(next);
+    await field('Event List Name').fill('next_remote');
+  });
+  const after = [await field('URL').inputValue(), await field('Event List Name').inputValue()];
+  await checkJob(first.data);
+  console.log('Verified local URL job refusal and public job redaction');
+  await tab('Browse HEASARC');
+  await button('ObsID').click();
+  // A slash is forbidden by the request schema. No catalogue lookup runs.
+  await field('Observation ID').fill('invalid/id');
+  const endpoint = '/api/archive/search/obsid';
+  const search = button('Search HEASARC');
+  const reject = async () => {
+    const [response] = await Promise.all([
+      page.waitForResponse(item => new URL(item.url()).pathname === endpoint && item.request().method() === 'POST'),
+      search.click(),
+    ]);
+    assert.equal(response.status(), 422);
+  };
+  let missionChanged;
+  await holdFirstResponse(page, endpoint, reject, async () => {
+    await page.getByRole('combobox', { name: 'Mission', exact: true }).click();
+    await page.getByRole('option', { name: /NuSTAR/ }).first().click();
+    await page.getByRole('listbox').waitFor({ state: 'hidden' });
+    missionChanged = await search.isVisible() && await search.isEnabled();
+  });
+  assert.deepEqual({ after, missionChanged }, { after: [next, 'next_remote'], missionChanged: true });
+  await reject();
+  await search.waitFor();
+  await checkListingRetry(page);
+  await checkArchiveRefusal(page, selectDialog, output);
+  await tab('From URL');
+  const second = await responseAfter(submit, () => button('Fetch from URL').click());
+  assert.notEqual(first.data.id, second.data.id);
+  await checkJob(second.data);
+  assert.equal(await field('URL').inputValue(), '');
+  assert.equal(await field('Event List Name').inputValue(), '');
+  const loaded = await page.evaluate(async () => {
+    const { dataApi } = await import('/src/api/dataApi.ts');
+    return (await dataApi.listEventLists()).data.map(item => item.name);
+  });
+  assert.ok(!loaded.includes('refused_remote') && !loaded.includes('next_remote'));
+  await tab('Local File');
+}
+
+/** Drive the real SSE endpoint with a native destination and a locally refused URL. */
+async function checkArchiveRefusal(page, selectDialog, output) {
+  const directory = join(output, 'archive-refusal');
+  await mkdir(directory);
+  const path = join(directory, 'protected.evt');
+  await selectDialog('save', path);
+  const attempt = async (mode) => {
+    const operation = await page.evaluateHandle(async () => {
+      const { archiveApi } = await import('/src/api/archiveApi.ts');
+      const destination = await window.electronAPI.saveGrantedFile({ defaultPath: 'protected.evt' });
+      if (!destination) throw new Error('Missing native selection');
+      return async (cancel) => {
+        const controller = new AbortController();
+        if (cancel) controller.abort();
+        const messages = [];
+        try {
+          for await (const event of archiveApi.downloadToDiskSSE({
+            url: 'https://example.invalid:444/invalid.evt',
+            destination_path: destination.path,
+            destination_grant: destination.grant,
+            signal: controller.signal,
+          })) {
+            if (event.type !== 'error') throw new Error('Unexpected archive publication');
+            messages.push(event.error);
+          }
+        } catch (error) {
+          if (!cancel || error.name !== 'AbortError') throw error;
+          return ['cancelled'];
+        }
+        return messages;
+      };
+    });
+    try {
+      if (mode === 'occupied') await writeFile(path, 'existing file', { flag: 'wx' });
+      return await operation.evaluate((run, cancel) => run(cancel), mode === 'cancel');
+    } finally {
+      await operation.dispose();
+    }
+  };
+  assert.deepEqual(await attempt('cancel'), ['cancelled']);
+  assert.deepEqual(await attempt('refuse'), ['The selected URL is not an approved HEASARC archive download']);
+  assert.deepEqual(await readdir(directory), []);
+  assert.deepEqual(await attempt('occupied'), ['A file already exists at the selected destination']);
+  assert.equal(await readFile(path, 'utf8'), 'existing file');
+  assert.deepEqual(await readdir(directory), ['protected.evt']);
+}
+
+/** Both IDs fail local validation. Only the current observation may show an error. */
+async function checkListingRetry(page) {
+  const path = '/api/archive/list-files';
+  const refused = async (action) => {
+    const [response] = await Promise.all([
+      page.waitForResponse(item => new URL(item.url()).pathname === path && item.request().method() === 'POST'),
+      action(),
+    ]);
+    assert.equal(response.status(), 422);
+    return (await response.json()).detail[0].msg;
+  };
+  const dialog = page.getByRole('dialog').filter({ hasText: 'Browse Files:' });
+  const alert = dialog.getByRole('alert');
+  const controller = await page.evaluateHandle(async () => {
+    const { mountObservationDialog } = await import('/e2e/observation_dialog.tsx');
+    return mountObservationDialog();
+  });
+  const show = id => refused(() => controller.evaluate((mounted, value) => mounted.show(value), id));
+  try {
+    let first, second;
+    await holdFirstResponse(page, path, async () => {
+      first = await show('invalid/id');
+    }, async () => {
+      second = await show('');
+      assert.notEqual(first, second);
+      await alert.getByText('obsid: ' + second, { exact: true }).waitFor();
+    });
+    assert.ok((await alert.innerText()).includes(second), 'Older listing replaced the current error');
+    const retry = dialog.getByRole('button', { name: 'Retry' });
+    assert.equal(await refused(() => retry.click()), second);
+    await retry.waitFor();
+    assert.equal(await dialog.getByRole('button', { name: 'Download' }).isDisabled(), true);
+  } finally {
+    await controller.evaluate(mounted => mounted.close());
+    await controller.dispose();
+  }
 }
