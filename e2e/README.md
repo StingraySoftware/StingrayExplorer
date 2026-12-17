@@ -41,6 +41,11 @@ that the unsent segment duration survived. It fails if browsing triggers
 another modeling, simulator or pulsar calculation. Allow extra time for the
 scientific calculations and 40,000-row posterior exports.
 
+Use `--spectrum-handoffs` to follow **Send to** from a single power spectrum
+to an averaged spectrum and then a dynamical spectrum. This checks that the
+original event ID, PI selection, normalization and submitted time bins and
+segments survive edits to the source forms.
+
 The default output is a fresh temporary directory. An explicit `--output` directory
 must be new; the fixture and project snapshots refuse accidental overwrite. Port
 5173 must be available. The harness uses an empty Vite environment-file directory

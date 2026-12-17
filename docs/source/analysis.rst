@@ -219,7 +219,13 @@ broad QPO produces many spurious detections.
 
 *Send to* passes a result to the next step. A light curve can go to the power
 spectrum or averaged power spectrum pages, and a power spectrum to the averaged
-or dynamical pages.
+or dynamical pages. For event-based spectra the destination receives the
+submitted photon selection, time bin and normalization. Sending an averaged
+spectrum to the dynamical page also copies the submitted segment length.
+Changes you made to the form after running the calculation stay on the
+source page. When the result includes a source ID, replacing an observation
+under the same name requires a new selection. Check the source yourself
+for older records that only contain a name.
 
 Background jobs
 ---------------

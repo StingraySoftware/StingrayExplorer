@@ -150,6 +150,39 @@ BODY = {"event_list_name": "ev", "dt": 0.0625, "segment_size": 4.0, "norm": "fra
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path,background",
+    [
+        ("power-spectrum", False),
+        ("averaged-power-spectrum", False),
+        ("dynamical-power-spectrum", False),
+        ("dynamical-power-spectrum", True),
+    ],
+)
+async def test_spectrum_handoff_rejects_replaced_events(app, path, background):
+    state = app.state.state_manager
+    expected = state.get_event_identity("ev")
+    state.remove_event_data("ev")
+    state.add_event_data("ev", make_event_list(7, n_events=20000, length=256.0))
+    assert state.get_event_identity("ev") != expected
+    request = {
+        **BODY,
+        "expected_dataset_id": expected,
+        "output_name": "handoff",
+    }
+    if path == "power-spectrum":
+        del request["segment_size"]
+    if background:
+        request["background"] = True
+    async with await _client(app) as client:
+        response = (await client.post(f"/api/spectrum/{path}", json=request)).json()
+        assert not response["success"]
+        assert "event list" in str(response).lower()
+        assert not response.get("data")
+        assert state.get_spectrum_data("handoff") is None
+
+
+@pytest.mark.asyncio
 async def test_background_dynamical_power_spectrum_matches_the_direct_result(app):
     async with await _client(app) as client:
         direct = (
@@ -162,7 +195,12 @@ async def test_background_dynamical_power_spectrum_matches_the_direct_result(app
         submitted = (
             await client.post(
                 "/api/spectrum/dynamical-power-spectrum",
-                json={**BODY, "output_name": "background", "background": True},
+                json={
+                    **BODY,
+                    "output_name": "background",
+                    "background": True,
+                    "expected_dataset_id": app.state.state_manager.get_event_identity("ev"),
+                },
             )
         ).json()
         assert submitted["success"], submitted

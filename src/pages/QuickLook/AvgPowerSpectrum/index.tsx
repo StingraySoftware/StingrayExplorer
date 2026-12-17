@@ -54,6 +54,12 @@ const NORM_OPTIONS = ['leahy', 'frac', 'abs', 'none'];
 
 const AvgPowerSpectrumPage: React.FC = () => {
   const [eventList, setEventList] = useWorkspaceState(form.eventList, '');
+  const [datasetId, setDatasetId] = useWorkspaceState('QuickLook/AvgPowerSpectrum:datasetId', '');
+  const eventIdentity = datasetId ? { expected_dataset_id: datasetId } : {};
+  const selectEvents = React.useCallback((name: string) => {
+    setDatasetId('');
+    setEventList(name);
+  }, [setDatasetId, setEventList]);
   const { draft: selectionDraft, setDraft: setSelectionDraft, selection, error: selectionError } =
     useEventSelection(form.selection);
   const [source, setSource] = useWorkspaceState<'event_list' | 'lightcurve'>(form.source, 'event_list');
@@ -123,7 +129,7 @@ const AvgPowerSpectrumPage: React.FC = () => {
       output_name: outputName.trim() || undefined,
     }
     : {
-      event_list_name: eventList,
+      event_list_name: eventList, ...eventIdentity,
       ...(selection ? { selection } : {}),
       dt: dtNum,
       segment_size: segNum,
@@ -137,7 +143,7 @@ const AvgPowerSpectrumPage: React.FC = () => {
       ? { ...resultInputs, creation_inputs: creationInputs }
       : creationInputs;
 
-  const sendTo = result && !resultStale && backendAvailable ? spectrumSendTo(resultInputs, 'averaged_power_spectrum', ['dynamical']) : null;
+  const sendTo = result && !resultStale && backendAvailable ? spectrumSendTo(resultInputs, 'averaged_power_spectrum', ['dynamical'], result.inputs) : null;
 
   const handleRun = (): void => {
     if (!canRun || !segNum) return;
@@ -145,7 +151,7 @@ const AvgPowerSpectrumPage: React.FC = () => {
     const params = fromLightcurve
       ? { lightcurve_name: lightcurveName, ...lightcurveIdentity, segment_size: segNum, norm, output_name }
       : {
-        event_list_name: eventList,
+        event_list_name: eventList, ...eventIdentity,
         ...(selection ? { selection } : {}),
         dt: dtNum ?? undefined,
         segment_size: segNum,
@@ -274,7 +280,7 @@ const AvgPowerSpectrumPage: React.FC = () => {
                   </>
                 ) : (
                   <>
-                    <EventListSelector label="Event list" value={eventList} onChange={setEventList} />
+                    <EventListSelector label="Event list" value={eventList} expectedDatasetId={datasetId} onChange={selectEvents} />
                     <EventSelectionField
                       eventListName={eventList}
                       value={selectionDraft}

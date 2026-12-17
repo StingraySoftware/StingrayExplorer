@@ -411,7 +411,9 @@ class StateManager:
         with self._lock:
             return self._event_identities.get(name)
 
-    def copy_event_data_with_identity(self, name: str, selection: Any = None) -> Any:
+    def copy_event_data_with_identity(
+        self, name: str, selection: Any = None, *, expected_dataset_id: Optional[str] = None
+    ) -> Any:
         """Atomically snapshot the exact photons and identity used by an analysis.
 
         A name may be replaced or deleted while a worker runs. Capturing both
@@ -422,6 +424,13 @@ class StateManager:
             event_list = self._event_data.get(name)
             if event_list is None:
                 return None
+            if (
+                expected_dataset_id is not None
+                and self._event_identities[name] != expected_dataset_id
+            ):
+                raise ValueError(
+                    "The original event list was replaced. Refresh and select the intended observation."
+                )
             # Scientific transformations publish new arrays; stored photon
             # arrays are read-only inputs. A wrapper retains them even when a
             # delete clears the original object's attributes, without doubling

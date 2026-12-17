@@ -36,11 +36,35 @@ describe('send to', () => {
     ]);
     expect(send?.actions[1].fields).toEqual({
       'QuickLook/DynamicalPowerSpectrum/index.tsx:eventList:1': 'obs',
+      'QuickLook/DynamicalPowerSpectrum:datasetId': '',
       'QuickLook/DynamicalPowerSpectrum/index.tsx:selection': {
         mode: 'energy', low: '3', high: '10', detectors: '0, 1', timeIntervals: '', gti: '',
       },
       'QuickLook/DynamicalPowerSpectrum/index.tsx:dt:2': '0.0625',
       'QuickLook/DynamicalPowerSpectrum/index.tsx:norm:4': 'frac',
+    });
+  });
+
+  it('uses the captured source and segment length for a follow-up spectrum', () => {
+    const request = { operation: 'averaged_power_spectrum', event_list_name: 'obs',
+      dt: 0.125, segment_size: 32, norm: 'abs' };
+    const next = spectrumSendTo(request, request.operation, ['dynamical'], [
+      { name: 'obs', dataset_id: 'original' },
+    ]);
+    expect(next?.actions[0].fields).toMatchObject({
+      'QuickLook/DynamicalPowerSpectrum:datasetId': 'original',
+      'QuickLook/DynamicalPowerSpectrum/index.tsx:segmentSize:3': '32',
+    });
+    expect(spectrumSendTo(request, request.operation, ['dynamical'], [
+      { name: 'other', dataset_id: 'replacement' },
+    ])?.actions).toHaveLength(0);
+    const fromLightcurve = spectrumSendTo(
+      { operation: 'power_spectrum', lightcurve_name: 'lc', norm: 'abs' },
+      'power_spectrum', ['averaged'], [{ name: 'lc', kind: 'lightcurve', result_id: 'first' }]
+    );
+    expect(fromLightcurve?.actions[0].fields).toMatchObject({
+      'QuickLook/AvgPowerSpectrum/index.tsx:selected:lightcurveId': 'first',
+      'QuickLook/AvgPowerSpectrum/index.tsx:norm:4': 'abs',
     });
   });
 

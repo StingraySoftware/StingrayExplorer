@@ -25,6 +25,7 @@ import { replaceSpectrumWithPendingDiagnostic } from './workspace_observations.m
 const { values } = parseArgs({ options: {
   'tools-dir': { type: 'string' },
   'stored-results': { type: 'boolean' },
+  'spectrum-handoffs': { type: 'boolean' },
   output: { type: 'string' },
   root: { type: 'string' },
 } });
@@ -223,6 +224,45 @@ try {
   assert.equal(lightcurve.data.dt, 0.0625);
   assert.ok(lightcurve.data.warnings.length > 0);
   record('selected photons create a warning-preserving light curve', { result_id: lightcurve.data.result_id });
+
+  if (values['spectrum-handoffs']) {
+    const compute = (name) => responseAfter('/api/spectrum/' + name,
+      () => page.getByRole('button', { name: 'Compute', exact: true }).click());
+    await navigate('/quicklook/power-spectrum', 'Power Spectrum');
+    await choose('Event list', /workspace_observation/);
+    await page.getByRole('button', { name: 'PI', exact: true }).click();
+    await page.getByLabel('From (PI channel)', { exact: true }).fill('200');
+    await page.getByLabel('To (PI channel)', { exact: true }).fill('600');
+    await page.getByLabel('Time bin dt (s)', { exact: true }).fill('0.125');
+    const single = await compute('power-spectrum');
+    const datasetId = single.data.inputs[0].dataset_id;
+    assert.ok(datasetId);
+    // Send the submitted input, including its identity, even after editing.
+    await page.getByLabel('Time bin dt (s)', { exact: true }).fill('0.25');
+    for (const [label, operation] of [
+      ['Averaged power spectrum', 'averaged-power-spectrum'],
+      ['Dynamical power spectrum', 'dynamical-power-spectrum'],
+    ]) {
+      await page.getByRole('button', { name: 'Send to', exact: true }).click();
+      await page.getByRole('menuitem', { name: label, exact: true }).click();
+      await page.getByRole('heading', { name: new RegExp('^' + label + '$', 'i') }).waitFor();
+      const segment = page.getByLabel('Segment size (s)', { exact: true });
+      if (operation === 'averaged-power-spectrum') await segment.fill('32');
+      assert.equal(await segment.inputValue(), '32');
+      const submitted = page.waitForRequest((request) =>
+        request.method() === 'POST' && new URL(request.url()).pathname === '/api/spectrum/' + operation);
+      const product = await compute(operation);
+      const params = (await submitted).postDataJSON();
+      assert.equal(params.expected_dataset_id, datasetId);
+      assert.deepEqual(params.selection.pi_range, [200, 600]);
+      assert.equal(params.dt, 0.125);
+      assert.equal(params.segment_size, 32);
+      assert.equal(params.norm, single.data.norm);
+      assert.deepEqual(product.data.inputs, single.data.inputs);
+      if (operation === 'averaged-power-spectrum') await segment.fill('8');
+    }
+    record('spectrum handoffs retain the original photons, bin width and segment size', { datasetId });
+  }
 
   await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
   await page.getByRole('button', { name: 'Light curve', exact: true }).click();

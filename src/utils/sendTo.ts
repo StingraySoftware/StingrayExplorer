@@ -23,6 +23,8 @@ const DPS = quickLookFields.DynamicalPowerSpectrum;
 /** Inputs that describe an event-list analysis, as the source page holds them. */
 export interface EventListInputs {
   eventList: string;
+  datasetId?: string;
+  segmentSize?: number;
   selection: SelectionDraft;
   dt: string;
   norm: string;
@@ -63,6 +65,7 @@ export function eventSpectrumTo(
       fields: {
         [APS.source]: 'event_list',
         [APS.eventList]: inputs.eventList,
+        'QuickLook/AvgPowerSpectrum:datasetId': inputs.datasetId ?? '',
         [APS.selection]: inputs.selection,
         [APS.dt]: inputs.dt,
         [APS.norm]: inputs.norm,
@@ -75,6 +78,8 @@ export function eventSpectrumTo(
       route: '/quicklook/dynamical-power-spectrum',
       fields: {
         [DPS.eventList]: inputs.eventList,
+        'QuickLook/DynamicalPowerSpectrum:datasetId': inputs.datasetId ?? '',
+        ...(inputs.segmentSize !== undefined ? { [DPS.segmentSize]: String(inputs.segmentSize) } : {}),
         [DPS.selection]: inputs.selection,
         [DPS.dt]: inputs.dt,
         [DPS.norm]: inputs.norm,
@@ -97,15 +102,32 @@ export const FUTURE_SEND_TARGETS: UnavailableSendAction[] = [
 export function spectrumSendTo(
   inputs: Readonly<Record<string, unknown>> | null,
   operation: string,
-  include: Array<'averaged' | 'dynamical'>
+  include: Array<'averaged' | 'dynamical'>,
+  sources?: unknown[],
 ): { actions: SendAction[]; unavailable: UnavailableSendAction[] } | null {
   if (!inputs || inputs.operation !== operation) return null;
+  const source = sources?.[0] as {
+    name?: unknown; dataset_id?: unknown; result_id?: unknown; kind?: unknown;
+  } | undefined;
+  const lightcurve = typeof inputs.lightcurve_name === 'string';
+  const expected = lightcurve ? inputs.expected_lightcurve_id : inputs.expected_dataset_id;
+  const captured = lightcurve ? source?.result_id : source?.dataset_id;
+  // Old projects may only have a submitted name. Never infer a missing ID
+  // from today's catalogue, or transfer a conflicting recorded snapshot.
+  if ((sources && sources.length > 1) ||
+      (source?.name !== undefined && source.name !== (lightcurve ? inputs.lightcurve_name : inputs.event_list_name)) ||
+      (source?.kind === 'lightcurve' && !lightcurve) ||
+      (expected && captured && expected !== captured)) {
+    return { actions: [], unavailable: [{
+      label: 'Follow-up spectrum', reason: 'The recorded source does not match the submitted inputs. Check the original observation.',
+    }] };
+  }
+  const id = typeof captured === 'string' && captured ? captured : typeof expected === 'string' ? expected : undefined;
   if (typeof inputs.lightcurve_name === 'string') {
+    const averaged = lightcurveToSpectra(inputs.lightcurve_name, id)[1];
+    if (typeof inputs.norm === 'string') averaged.fields[APS.norm] = inputs.norm;
     return {
-      actions: include.includes('averaged') ? lightcurveToSpectra(
-        inputs.lightcurve_name,
-        typeof inputs.expected_lightcurve_id === 'string' ? inputs.expected_lightcurve_id : undefined,
-      ).slice(1) : [],
+      actions: include.includes('averaged') ? [averaged] : [],
       unavailable: include.includes('dynamical')
         ? [{ label: 'Dynamical power spectrum', reason: 'Dynamical spectra are computed from event lists' }]
         : [],
@@ -116,6 +138,9 @@ export function spectrumSendTo(
     actions: eventSpectrumTo(
       {
         eventList: inputs.event_list_name,
+        datasetId: id,
+        segmentSize: typeof inputs.segment_size === 'number' && Number.isFinite(inputs.segment_size)
+          ? inputs.segment_size : undefined,
         selection: selectionToDraft(inputs.selection as EventSelection | undefined),
         dt: String(inputs.dt),
         norm: String(inputs.norm),

@@ -34,6 +34,7 @@ class _SingleSourceRequest(BaseModel):
     """An event list (binned at dt, optionally selected) or a stored light curve."""
 
     event_list_name: Optional[str] = None
+    expected_dataset_id: Optional[str] = None
     lightcurve_name: Optional[str] = None
     expected_lightcurve_id: Optional[str] = None
     selection: Optional[EventSelection] = None
@@ -45,6 +46,8 @@ class _SingleSourceRequest(BaseModel):
             raise ValueError("Give exactly one of event_list_name or lightcurve_name")
         if self.event_list_name is not None and self.dt is None:
             raise ValueError("dt is required to bin an event list")
+        if self.expected_dataset_id is not None and self.event_list_name is None:
+            raise ValueError("An expected dataset identity requires an event list")
         if self.expected_lightcurve_id is not None and self.lightcurve_name is None:
             raise ValueError(
                 "An expected light curve identity requires a light curve source"
@@ -91,6 +94,7 @@ class CreateAveragedCrossSpectrumRequest(BaseModel):
 
 class CreateDynamicalPowerSpectrumRequest(BaseModel):
     event_list_name: str
+    expected_dataset_id: Optional[str] = None
     selection: Optional[EventSelection] = None
     dt: float
     segment_size: float
@@ -163,6 +167,7 @@ async def create_power_spectrum(
     return await asyncio.to_thread(
         service.create_power_spectrum,
         event_list_name=request.event_list_name,
+        expected_dataset_id=request.expected_dataset_id,
         lightcurve_name=request.lightcurve_name,
         expected_lightcurve_id=request.expected_lightcurve_id,
         selection=request.selection,
@@ -181,6 +186,7 @@ async def create_averaged_power_spectrum(
     return await asyncio.to_thread(
         service.create_averaged_power_spectrum,
         event_list_name=request.event_list_name,
+        expected_dataset_id=request.expected_dataset_id,
         lightcurve_name=request.lightcurve_name,
         expected_lightcurve_id=request.expected_lightcurve_id,
         selection=request.selection,
@@ -244,6 +250,7 @@ async def create_dynamical_power_spectrum(
             service.submit_dynamical_power_spectrum_job,
             http_request.app.state.job_manager,
             event_list_name=request.event_list_name,
+            expected_dataset_id=request.expected_dataset_id,
             selection=request.selection,
             dt=request.dt,
             segment_size=request.segment_size,
@@ -253,6 +260,7 @@ async def create_dynamical_power_spectrum(
     return await asyncio.to_thread(
         service.create_dynamical_power_spectrum,
         event_list_name=request.event_list_name,
+        expected_dataset_id=request.expected_dataset_id,
         selection=request.selection,
         dt=request.dt,
         segment_size=request.segment_size,

@@ -133,7 +133,7 @@ const PowerSpectrumPage: React.FC = () => {
       ? { ...resultInputs, creation_inputs: creationInputs }
       : creationInputs;
 
-  const sendTo = result && !resultStale && backendAvailable ? spectrumSendTo(resultInputs, 'power_spectrum', ['averaged', 'dynamical']) : null;
+  const sendTo = result && !resultStale && backendAvailable ? spectrumSendTo(resultInputs, 'power_spectrum', ['averaged', 'dynamical'], result.inputs) : null;
 
   const handleRun = (): void => {
     if (!canRun) return;

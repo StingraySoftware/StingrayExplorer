@@ -22,6 +22,8 @@ import { captureBackendEpoch } from '@/api/backendEpoch';
 interface EventListSelectorProps {
   label: string;
   value: string;
+  /** Source captured by a previous calculation, even before this selector mounted. */
+  expectedDatasetId?: string;
   onChange: (name: string) => void;
   requiredCapability?: 'pi' | 'energy';
   disabled?: boolean;
@@ -40,6 +42,7 @@ function supportsRequiredCapability(
 const EventListSelector: React.FC<EventListSelectorProps> = ({
   label,
   value,
+  expectedDatasetId,
   onChange,
   requiredCapability,
   disabled = false,
@@ -76,6 +79,10 @@ const EventListSelector: React.FC<EventListSelectorProps> = ({
     const selected = data.find((eventList) => eventList.name === value);
     if (!selected) return; // The missing-name/capability effect clears this.
     const id = typeof selected.dataset_id === 'string' ? selected.dataset_id : null;
+    if (expectedDatasetId && id !== expectedDatasetId) {
+      onChange('');
+      return;
+    }
     const previous = selectedDataset.current;
     if (previous === null || previous.name !== value || previous.id === null) {
       selectedDataset.current = { name: value, id };
@@ -84,7 +91,7 @@ const EventListSelector: React.FC<EventListSelectorProps> = ({
     if (previous.id !== id) {
       onChange('');
     }
-  }, [value, data, backendAvailable, isLoading, isFetching, onChange]);
+  }, [value, data, backendAvailable, isLoading, isFetching, onChange, expectedDatasetId]);
 
   // Auto-clear a selection that no longer exists in the list (deleted
   // elsewhere or backend restart) so consumers never submit stale names.

@@ -52,6 +52,12 @@ interface DynamicalPreview {
 
 const DynamicalPowerSpectrumPage: React.FC = () => {
   const [eventList, setEventList] = useWorkspaceState(form.eventList, '');
+  const [datasetId, setDatasetId] = useWorkspaceState('QuickLook/DynamicalPowerSpectrum:datasetId', '');
+  const eventIdentity = datasetId ? { expected_dataset_id: datasetId } : {};
+  const selectEvents = React.useCallback((name: string) => {
+    setDatasetId('');
+    setEventList(name);
+  }, [setDatasetId, setEventList]);
   const { draft: selectionDraft, setDraft: setSelectionDraft, selection, error: selectionError } =
     useEventSelection(form.selection);
   const [dt, setDt] = useWorkspaceState(form.dt, '0.0625');
@@ -72,7 +78,7 @@ const DynamicalPowerSpectrumPage: React.FC = () => {
 
   const currentInputs = {
     operation: 'dynamical_power_spectrum',
-    event_list_name: eventList,
+    event_list_name: eventList, ...eventIdentity,
     ...(selection ? { selection } : {}),
     dt: dtNum,
     segment_size: segNum,
@@ -82,7 +88,7 @@ const DynamicalPowerSpectrumPage: React.FC = () => {
   const handleRun = (): void => {
     if (!dtNum || !segNum || !backendAvailable) return;
     const params = {
-      event_list_name: eventList,
+      event_list_name: eventList, ...eventIdentity,
       ...(selection ? { selection } : {}),
       dt: dtNum,
       segment_size: segNum,
@@ -155,7 +161,7 @@ const DynamicalPowerSpectrumPage: React.FC = () => {
             <CardContent>
               <Stack spacing={2}>
                 <Typography variant="subtitle2">Parameters</Typography>
-                <EventListSelector label="Event list" value={eventList} onChange={setEventList} />
+                <EventListSelector label="Event list" value={eventList} expectedDatasetId={datasetId} onChange={selectEvents} />
                 <EventSelectionField
                   eventListName={eventList}
                   value={selectionDraft}

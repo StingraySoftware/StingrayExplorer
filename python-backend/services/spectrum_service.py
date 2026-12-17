@@ -106,8 +106,14 @@ class SpectrumService(BaseService):
     Handles power spectrum, cross spectrum, and dynamical power spectrum.
     """
 
-    def _source(self, name, selection=None):
-        captured = self.state.copy_event_data_with_identity(name, selection)
+    def _source(self, name, selection=None, expected_dataset_id=None):
+        captured = (
+            self.state.copy_event_data_with_identity(name, selection)
+            if expected_dataset_id is None
+            else self.state.copy_event_data_with_identity(
+                name, selection, expected_dataset_id=expected_dataset_id
+            )
+        )
         if captured is None:
             raise ValueError(f"EventList '{name}' not found")
         event_list, dataset_id = captured
@@ -247,6 +253,7 @@ class SpectrumService(BaseService):
         selection: Optional[EventSelection] = None,
         lightcurve_name: Optional[str] = None,
         expected_lightcurve_id: Optional[str] = None,
+        expected_dataset_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Create a power spectrum from an EventList.
@@ -266,6 +273,8 @@ class SpectrumService(BaseService):
                     "Choose exactly one source: an event list or a light curve"
                 )
             if lightcurve_name is not None:
+                if expected_dataset_id is not None:
+                    raise ValueError("An expected dataset identity requires an event list")
                 lc, source = self._lightcurve_source(
                     lightcurve_name, dt, selection, expected_lightcurve_id
                 )
@@ -277,7 +286,9 @@ class SpectrumService(BaseService):
                         message=f"EventList '{event_list_name}' not found",
                         error=None,
                     )
-                event_list, source = self._source(event_list_name, selection)
+                event_list, source = self._source(
+                    event_list_name, selection, expected_dataset_id
+                )
                 lc = None
             warnings = (
                 list(source["lineage"].get("warnings") or []) if lc is not None else []
@@ -322,6 +333,7 @@ class SpectrumService(BaseService):
         selection: Optional[EventSelection] = None,
         lightcurve_name: Optional[str] = None,
         expected_lightcurve_id: Optional[str] = None,
+        expected_dataset_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Create an averaged power spectrum from an EventList.
@@ -342,6 +354,8 @@ class SpectrumService(BaseService):
                     "Choose exactly one source: an event list or a light curve"
                 )
             if lightcurve_name is not None:
+                if expected_dataset_id is not None:
+                    raise ValueError("An expected dataset identity requires an event list")
                 lc, source = self._lightcurve_source(
                     lightcurve_name, dt, selection, expected_lightcurve_id
                 )
@@ -364,7 +378,9 @@ class SpectrumService(BaseService):
                 )
 
             if lc is None:
-                event_list, source = self._source(event_list_name, selection)
+                event_list, source = self._source(
+                    event_list_name, selection, expected_dataset_id
+                )
             warnings = (
                 list(source["lineage"].get("warnings") or []) if lc is not None else []
             )
@@ -628,6 +644,7 @@ class SpectrumService(BaseService):
         norm: str = "leahy",
         output_name: Optional[str] = None,
         selection: Optional[EventSelection] = None,
+        expected_dataset_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Run create_dynamical_power_spectrum in a cancellable worker process."""
         try:
@@ -639,7 +656,13 @@ class SpectrumService(BaseService):
                     raise ValueError(
                         f"Spectrum '{output_name}' already exists; choose a new name"
                     )
-            captured = self.state.copy_event_data_with_identity(event_list_name)
+            captured = (
+                self.state.copy_event_data_with_identity(event_list_name)
+                if expected_dataset_id is None
+                else self.state.copy_event_data_with_identity(
+                    event_list_name, expected_dataset_id=expected_dataset_id
+                )
+            )
             if captured is None:
                 return self.create_result(
                     success=False,
@@ -708,6 +731,7 @@ class SpectrumService(BaseService):
         norm: str = "leahy",
         output_name: Optional[str] = None,
         selection: Optional[EventSelection] = None,
+        expected_dataset_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Create a dynamical power spectrum from an EventList.
@@ -737,7 +761,9 @@ class SpectrumService(BaseService):
                     success=False, data=None, message=seg_error, error=None
                 )
 
-            event_list, source = self._source(event_list_name, selection)
+            event_list, source = self._source(
+                event_list_name, selection, expected_dataset_id
+            )
             warnings = []
             with collect_warnings(warnings):
                 lc = compatible_event_lightcurve(event_list, dt)
