@@ -853,6 +853,21 @@ class DataService(BaseService):
 
         return result
 
+    def _publish_loaded_events(
+        self, name, event_list, summary, message, cancellation_check
+    ) -> Dict[str, Any]:
+        """Only publish a completed, validated import if its name is still free."""
+        if not self.state.add_event_data_if_absent(
+            name, event_list, cancellation_check=cancellation_check
+        ):
+            return self.create_result(
+                success=False,
+                data=None,
+                message=f"An event list with the name '{name}' already exists.",
+                error=None,
+            )
+        return self.create_result(success=True, data=summary, message=message)
+
     def load_event_list(
         self,
         file_path: str,
@@ -1037,9 +1052,7 @@ class DataService(BaseService):
             if notes:
                 event_list.notes = notes
 
-            # Add to state manager
             _raise_if_cancelled(cancellation_check)
-            self.state.add_event_data(name, event_list)
 
             # Validate GTI and collect warnings
             gti_warnings = self._validate_gti(event_list)
@@ -1082,10 +1095,8 @@ class DataService(BaseService):
                 if warn_count > 0:
                     message += f" [Data warnings: {warn_count}]"
 
-            return self.create_result(
-                success=True,
-                data=summary,
-                message=message,
+            return self._publish_loaded_events(
+                name, event_list, summary, message, cancellation_check
             )
 
         except Exception:
@@ -2201,9 +2212,7 @@ class DataService(BaseService):
             # Fix inverted GTI intervals (common with unsorted data)
             gti_was_fixed = self._fix_inverted_gti(event_list)
 
-            # Add to state manager
             _raise_if_cancelled(cancellation_check)
-            self.state.add_event_data(name, event_list)
 
             # Validate GTI and collect warnings
             gti_warnings = self._validate_gti(event_list)
@@ -2263,10 +2272,8 @@ class DataService(BaseService):
                 if warn_count > 0:
                     message += f" [Data warnings: {warn_count}]"
 
-            return self.create_result(
-                success=True,
-                data=summary,
-                message=message,
+            return self._publish_loaded_events(
+                name, event_list, summary, message, cancellation_check
             )
 
         except Exception:
@@ -2485,9 +2492,7 @@ class DataService(BaseService):
             # Fix inverted GTI intervals (common with unsorted data)
             gti_was_fixed = self._fix_inverted_gti(event_list)
 
-            # Add to state manager
             _raise_if_cancelled(cancellation_check)
-            self.state.add_event_data(name, event_list)
 
             # Validate GTI and collect warnings
             gti_warnings = self._validate_gti(event_list)
@@ -2545,10 +2550,8 @@ class DataService(BaseService):
                 if warn_count > 0:
                     message += f" [Data warnings: {warn_count}]"
 
-            return self.create_result(
-                success=True,
-                data=summary,
-                message=message,
+            return self._publish_loaded_events(
+                name, event_list, summary, message, cancellation_check
             )
 
         except Exception:

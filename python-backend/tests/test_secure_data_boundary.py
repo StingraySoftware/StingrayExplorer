@@ -1373,3 +1373,119 @@ def test_batch_size_reports_exact_bytes_in_selection_order(tmp_path: Path) -> No
         round(size / 1024**2, 1) for size in sizes
     ]
     assert [row["size_bytes"] for row in entries] == sizes
+
+
+def _write_slice_observation(path: Path, *, with_gti=True) -> np.ndarray:
+    rows = np.arange(131072)
+    times = (rows + 0.5) / 256
+    events = fits.BinTableHDU.from_columns(
+        [
+            fits.Column(name="TIME", format="D", unit="s", array=times),
+            fits.Column(name="PI", format="J", array=100 + rows % 200),
+        ],
+        name="EVENTS",
+    )
+    events.header.update(
+        TELESCOP="NICER",
+        INSTRUME="XTI",
+        MJDREFI=58000,
+        MJDREFF=0.0,
+        TIMESYS="TT",
+        TIMEUNIT="s",
+        TIMEDEL=1 / 256,
+        TSTART=0.0,
+        TSTOP=512.0,
+    )
+    hdus = [fits.PrimaryHDU(), events]
+    if with_gti:
+        hdus.append(
+            fits.BinTableHDU.from_columns(
+                [
+                    fits.Column(name="START", format="D", array=[0.0, 224.0]),
+                    fits.Column(name="STOP", format="D", array=[192.0, 512.0]),
+                ],
+                name="GTI",
+            )
+        )
+    fits.HDUList(hdus).writeto(path, checksum=True)
+    return times
+
+
+def _load_observation_slice(service, path, mode, **kwargs):
+    params = dict(
+        file_path=str(path),
+        file_grant=_grant(path),
+        name="selected",
+        notes="slice test",
+        **kwargs,
+    )
+    if mode == "time":
+        return service.load_event_list_by_time_range(
+            start_time=128, end_time=160, **params
+        )
+    if mode == "index":
+        return service.load_event_list_by_event_count(
+            start_index=65534, count=103, **params
+        )
+    return service.load_event_list(**params)
+
+
+@pytest.mark.parametrize("mode", ["full", "time", "index"])
+def test_ingestion_cannot_overwrite_a_late_name_claim(tmp_path: Path, mode: str):
+    import sys
+
+    path = tmp_path / "events.evt"
+    _write_slice_observation(path)
+    state = StateManager()
+    winner = EventList(time=np.array([9.0, 9.5]), gti=[[9.0, 10.0]])
+    claimed = []
+
+    # Insert another real observation after the reader has obtained the new
+    # photons, before validation and publication. Leave every method intact.
+    def claim_during_read(frame, event, arg):
+        if event == "call" and frame.f_code is DataService._fix_inverted_gti.__code__:
+            if not claimed:
+                assert state.add_event_data_if_absent("selected", winner)
+                claimed.append(state.get_event_identity("selected"))
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(claim_during_read)
+        result = _load_observation_slice(DataService(state), path, mode)
+    finally:
+        sys.setprofile(previous)
+    assert claimed and not result["success"]
+    assert "already exists" in result["message"]
+    assert state.get_event_data("selected") is winner
+    assert state.get_event_identity("selected") == claimed[0]
+
+
+@pytest.mark.parametrize("mode", ["full", "time", "index"])
+def test_ingestion_cancelled_during_validation_does_not_publish(
+    tmp_path: Path, mode: str
+):
+    import sys
+
+    path = tmp_path / "events.evt"
+    _write_slice_observation(path)
+    state = StateManager()
+    cancelled = threading.Event()
+
+    def cancel_during_validation(frame, event, arg):
+        if (
+            event == "call"
+            and frame.f_code is DataService._validate_data_quality.__code__
+        ):
+            cancelled.set()
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(cancel_during_validation)
+        result = _load_observation_slice(
+            DataService(state), path, mode, _cancellation_check=cancelled.is_set
+        )
+    finally:
+        sys.setprofile(previous)
+    assert cancelled.is_set()
+    assert not state.has_event_data("selected")
+    assert not result["success"]

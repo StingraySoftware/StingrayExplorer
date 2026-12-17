@@ -10,7 +10,7 @@ import logging
 import sys
 import threading
 from itertools import chain
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 from uuid import uuid4
 
 import numpy as np
@@ -395,10 +395,19 @@ class StateManager:
             self._event_identities[name] = dataset_id
             self._workspace_changed_locked()
 
-    def add_event_data_if_absent(self, name: str, event_list: Any) -> bool:
+    def add_event_data_if_absent(
+        self,
+        name: str,
+        event_list: Any,
+        *,
+        cancellation_check: Callable[[], bool] | None = None,
+    ) -> bool:
         """Atomically add an EventList without replacing an existing name."""
         kind_of("event_data", event_list)
         with self._lock:
+            # The loader may have waited for a workspace snapshot to finish.
+            if cancellation_check is not None and cancellation_check():
+                raise InterruptedError("The data operation was cancelled")
             if name in self._event_data:
                 return False
             self._event_data[name] = event_list
