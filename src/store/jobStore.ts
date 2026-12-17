@@ -46,7 +46,7 @@ interface JobStore {
   handleEvent: (event: JobStreamEvent) => void;
 
   /** Clear all completed/failed/cancelled jobs */
-  clearCompletedJobs: () => void;
+  clearCompletedJobs: (ids?: string[]) => void;
 
   /** Set multiple jobs at once (for initial state) */
   setJobs: (jobs: Job[]) => void;
@@ -91,7 +91,8 @@ export const useJobStore = create<JobStore>((set, get) => ({
 
   // Actions
   setConnected: (connected: boolean, error: string | null = null): void => {
-    set({ isConnected: connected, connectionError: error });
+    set((state) => state.isConnected === connected && state.connectionError === error
+      ? state : { isConnected: connected, connectionError: error });
   },
 
   incrementReconnectAttempts: (): void => {
@@ -99,7 +100,7 @@ export const useJobStore = create<JobStore>((set, get) => ({
   },
 
   resetReconnectAttempts: (): void => {
-    set({ reconnectAttempts: 0 });
+    set((state) => state.reconnectAttempts === 0 ? state : { reconnectAttempts: 0 });
   },
 
   upsertJob: (job: Job): void => {
@@ -143,12 +144,17 @@ export const useJobStore = create<JobStore>((set, get) => ({
       case 'job_created':
       case 'job_started':
       case 'job_progress':
+      case 'job_partial':
       case 'job_completed':
       case 'job_failed':
       case 'job_cancelled': {
         get().upsertJob(event.job);
         break;
       }
+
+      case 'jobs_removed':
+        get().clearCompletedJobs(event.job_ids);
+        break;
 
       case 'heartbeat':
         // Heartbeat doesn't change state, just confirms connection is alive
@@ -159,15 +165,19 @@ export const useJobStore = create<JobStore>((set, get) => ({
     }
   },
 
-  clearCompletedJobs: (): void => {
+  clearCompletedJobs: (ids?: string[]): void => {
+    const selection = ids && new Set(ids);
     set((state) => {
       const filtered: Record<string, Job> = {};
+      let changed = false;
       for (const [id, job] of Object.entries(state.jobs)) {
-        if (!isCompletedStatus(job.status)) {
+        if (isCompletedStatus(job.status) && (!selection || selection.has(id))) {
+          changed = true;
+        } else {
           filtered[id] = job;
         }
       }
-      return { jobs: filtered };
+      return changed ? { jobs: filtered } : state;
     });
   },
 

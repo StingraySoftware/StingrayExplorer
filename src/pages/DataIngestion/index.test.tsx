@@ -359,6 +359,17 @@ describe('Data Ingestion granted selections', () => {
       }
     });
     await waitFor(() => expect(mocks.listEventLists).toHaveBeenCalledTimes(2));
+    const completed = { status: 'completed', type: 'load_event_list' };
+    const history = { jobs: { a: completed } };
+    act(() => {
+      for (const listener of mocks.jobStoreListeners) {
+        listener({ jobs: { a: completed, b: { status: 'running', type: 'analysis' } } }, history);
+        listener({ jobs: { a: { ...completed } } }, history);
+        listener({ jobs: {} }, history);
+      }
+    });
+    await act(async () => {});
+    expect(mocks.listEventLists).toHaveBeenCalledTimes(2);
   });
 
   it('persists historical path hints without persisting grants', () => {

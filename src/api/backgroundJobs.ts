@@ -1,5 +1,6 @@
 import { apiClient, ApiResponse } from './client';
 import { jobApi } from './jobApi';
+import { captureBackendEpoch, isBackendEpochCurrent } from './backendEpoch';
 import type { Job } from '@/types/job';
 
 export type EventAnalysisPath =
@@ -23,6 +24,14 @@ export interface BackgroundRunHandlers<P> {
 /** The message of the response a cancelled background analysis resolves with. */
 export const BACKGROUND_CANCELLED_MESSAGE = 'The background analysis was cancelled';
 
+// An SSE completion can precede both the start response and the poll that
+// reads the full result. History cleanup must not discard that response.
+const pendingResults = new Set<string>();
+let starting = 0;
+export function isAwaitingAnalysisResult(id: string): boolean {
+  return starting > 0 || pendingResults.has(id);
+}
+
 const POLL_MS = 400;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -35,26 +44,53 @@ export async function runBackgroundAnalysis<T, P = unknown>(
   start: () => Promise<ApiResponse<{ job_id: string }>>,
   handlers: BackgroundRunHandlers<P> = {}
 ): Promise<ApiResponse<T>> {
-  const started = await start();
+  const epoch = captureBackendEpoch();
+  starting++;
+  let started;
+  try {
+    started = await start();
+  } finally {
+    starting--;
+  }
   if (!started.success || !started.data) {
     return { ...started, data: null } as ApiResponse<T>;
   }
   const jobId = started.data.job_id;
+  pendingResults.add(jobId);
+  try {
+    return await pollAnalysis<T, P>(jobId, handlers, epoch);
+  } finally {
+    pendingResults.delete(jobId);
+  }
+}
+
+async function pollAnalysis<T, P>(
+  jobId: string, handlers: BackgroundRunHandlers<P>, epoch: ReturnType<typeof captureBackendEpoch>,
+): Promise<ApiResponse<T>> {
+  const obsolete = (): ApiResponse<T> => ({
+    success: false, data: null, error: 'backend_session_changed',
+    message: 'The backend changed during this analysis. Refresh the inputs and try again.',
+  });
   let seenPartials = 0;
   for (;;) {
+    if (!isBackendEpochCurrent(epoch)) return obsolete();
     const polled = await jobApi.getJob(jobId);
+    if (!isBackendEpochCurrent(epoch)) return obsolete();
     if (!polled.success || !polled.data) {
       return { success: false, data: null, message: polled.message, error: polled.error } as ApiResponse<T>;
     }
     const job = polled.data;
     handlers.onJob?.(job);
+    if (!isBackendEpochCurrent(epoch)) return obsolete();
     if ((job.partial_count ?? 0) > seenPartials && handlers.onPartial) {
       const partials = await jobApi.getJobPartials<P>(jobId);
+      if (!isBackendEpochCurrent(epoch)) return obsolete();
       if (partials.success && partials.data && partials.data.length > 0) {
         seenPartials = partials.data.length;
         handlers.onPartial(partials.data[partials.data.length - 1]);
       }
     }
+    if (!isBackendEpochCurrent(epoch)) return obsolete();
     if (job.status === 'completed') return jobApi.getJobResult<T>(jobId);
     if (job.status === 'failed') {
       const message = job.error ?? 'The background analysis failed';

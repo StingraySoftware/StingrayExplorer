@@ -114,11 +114,6 @@ export const jobApi = {
     return apiClient.get(`/api/jobs/${jobId}`);
   },
 
-  /**
-   * Cancel a pending job.
-   *
-   * Only pending jobs can be cancelled. Running jobs cannot be interrupted.
-   */
   /** Full response of a completed analysis job (the same as a direct request). */
   async getJobResult<T>(jobId: string): Promise<ApiResponse<T>> {
     return apiClient.get(`/api/jobs/${jobId}/result`);
@@ -129,6 +124,7 @@ export const jobApi = {
     return apiClient.get(`/api/jobs/${jobId}/partials`);
   },
 
+  /** Request cancellation of a pending or running job. */
   async cancelJob(jobId: string): Promise<ApiResponse<void>> {
     return apiClient.post(`/api/jobs/${jobId}/cancel`);
   },
@@ -141,10 +137,14 @@ export const jobApi = {
   },
 
   /**
-   * Clear all completed/failed/cancelled jobs.
+   * Clear finished jobs, optionally restricted to the displayed selection.
    */
-  async clearCompletedJobs(): Promise<ApiResponse<{ cleared_count: number }>> {
-    return apiClient.delete('/api/jobs/completed');
+  async clearCompletedJobs(ids?: string[]): Promise<ApiResponse<{ cleared_count: number; cleared_ids: string[] }>> {
+    if (ids?.length === 0) {
+      return { success: true, data: { cleared_count: 0, cleared_ids: [] }, message: 'No jobs selected', error: null };
+    }
+    const query = ids ? '?' + new URLSearchParams(ids.map(id => ['job_id', id])).toString() : '';
+    return apiClient.delete('/api/jobs/completed' + query);
   },
 
   /**

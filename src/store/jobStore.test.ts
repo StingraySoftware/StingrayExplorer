@@ -19,8 +19,8 @@ function job(status: JobStatus, id = 'assessment-job', label = 'original'): Job 
   };
 }
 
-type ActiveIngress = 'upsertJob' | 'updateJob' | 'job_created' | 'job_started' | 'job_progress' | 'initial_state' | 'setJobs';
-const activeIngresses: ActiveIngress[] = ['upsertJob', 'updateJob', 'job_created', 'job_started', 'job_progress', 'initial_state', 'setJobs'];
+type ActiveIngress = 'upsertJob' | 'updateJob' | 'job_created' | 'job_started' | 'job_progress' | 'job_partial' | 'initial_state' | 'setJobs';
+const activeIngresses: ActiveIngress[] = ['upsertJob', 'updateJob', 'job_created', 'job_started', 'job_progress', 'job_partial', 'initial_state', 'setJobs'];
 type TerminalIngress = 'upsertJob' | 'updateJob' | 'terminal_event' | 'initial_state' | 'setJobs';
 const terminalIngresses: TerminalIngress[] = ['upsertJob', 'updateJob', 'terminal_event', 'initial_state', 'setJobs'];
 
@@ -50,7 +50,7 @@ describe('terminal job records cannot regress when delayed transport updates arr
         const expected = structuredClone(first);
         useJobStore.getState().upsertJob(first);
         const lateStatuses: Array<'pending' | 'running'> = path === 'job_created' ? ['pending']
-          : path === 'job_started' || path === 'job_progress' ? ['running'] : ['pending', 'running'];
+          : path === 'job_started' || path === 'job_progress' || path === 'job_partial' ? ['running'] : ['pending', 'running'];
         for (const lateStatus of lateStatuses) {
           deliver(path, job(lateStatus, first.id, 'delayed'));
           expect(useJobStore.getState().getJob(first.id)).toEqual(expected);
@@ -163,4 +163,35 @@ it('never publishes a revived terminal job to either of two independent subscrib
 it('does not manufacture an unknown partial job during updateJob', () => {
   useJobStore.getState().updateJob('missing-job', { status: 'completed', progress: 1 });
   expect(useJobStore.getState().jobs).toEqual({});
+});
+
+it('does not republish connection state for every heartbeat', () => {
+  const { setConnected, resetReconnectAttempts, incrementReconnectAttempts } = useJobStore.getState();
+  incrementReconnectAttempts();
+  setConnected(false, 'reconnecting');
+  resetReconnectAttempts();
+  setConnected(true);
+  const connected = useJobStore.getState();
+  expect(connected).toMatchObject({ isConnected: true, connectionError: null, reconnectAttempts: 0 });
+  setConnected(true);
+  resetReconnectAttempts();
+  expect(useJobStore.getState()).toBe(connected);
+});
+
+it('applies partials and removes only confirmed terminal jobs even after newer completions', () => {
+  const { setJobs, handleEvent, clearCompletedJobs, getJob } = useJobStore.getState();
+  const older = job('failed', 'old');
+  const newer = job('completed', 'new');
+  const active = job('running', 'active');
+  setJobs([older, active]);
+  handleEvent({ type: 'job_partial', job: { ...active, partial_count: 7 }, timestamp });
+  expect(getJob(active.id)?.partial_count).toBe(7);
+  handleEvent({ type: 'job_completed', job: newer, timestamp });
+  handleEvent({ type: 'jobs_removed', job_ids: [older.id], timestamp });
+  const retained = useJobStore.getState();
+  clearCompletedJobs([older.id, active.id]);
+  expect(useJobStore.getState()).toBe(retained);
+  expect(getJob(older.id)).toBeUndefined();
+  expect(getJob(active.id)?.status).toBe('running');
+  expect(getJob(newer.id)).toEqual(newer);
 });

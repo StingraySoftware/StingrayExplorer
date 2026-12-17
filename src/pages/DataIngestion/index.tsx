@@ -400,14 +400,15 @@ const DataIngestionPage: React.FC = () => {
   // Refresh event list when jobs complete
   useEffect(() => useJobStore.subscribe((state, previous) => {
     if (state.jobs === previous.jobs) return;
-    // Count completed load jobs
-    const completedLoadJobs = Object.values(state.jobs).filter(
-      (job) =>
-        job.status === 'completed' &&
+    // A previous successful load remains in history during every subsequent
+    // analysis update. Refresh once when a new load reaches completion.
+    const loadCompleted = Object.entries(state.jobs).some(
+      ([id, job]) =>
+        job.status === 'completed' && previous.jobs[id]?.status !== 'completed' &&
         (job.type === 'load_event_list' || job.type === 'load_batch' || job.type === 'load_from_url')
     );
 
-    if (completedLoadJobs.length > 0) {
+    if (loadCompleted) {
       // Refresh the event list to show newly loaded data
       void fetchEventLists();
     }

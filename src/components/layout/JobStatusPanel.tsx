@@ -33,6 +33,8 @@ import WifiIcon from '@mui/icons-material/Wifi';
 import WifiOffIcon from '@mui/icons-material/WifiOff';
 import { useJobStore } from '@/store/jobStore';
 import { jobApi } from '@/api/jobApi';
+import { captureBackendEpoch, isBackendEpochCurrent } from '@/api/backendEpoch';
+import { isAwaitingAnalysisResult } from '@/api/backgroundJobs';
 import { ThemeContext } from '@/App';
 import type { Job, JobStatus } from '@/types/job';
 
@@ -155,36 +157,62 @@ const JobStatusPanel: React.FC<JobStatusPanelProps> = ({ sidebarOpen }) => {
   const [expanded, setExpanded] = useState(true);
   const [showCompleted, setShowCompleted] = useState(false);
 
-  const {
-    isConnected,
-    getActiveJobs,
-    getCompletedJobs,
-    getActiveJobCount,
-    clearCompletedJobs,
-  } = useJobStore();
-
-  const activeJobs = getActiveJobs();
-  const completedJobs = getCompletedJobs();
-  const activeCount = getActiveJobCount();
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [clearing, setClearing] = useState(false);
+  const toggle = React.useRef<HTMLButtonElement>(null);
+  const isConnected = useJobStore((state) => state.isConnected);
+  const jobs = useJobStore((state) => sidebarOpen ? state.jobs : null);
 
   const handleCancel = async (jobId: string): Promise<void> => {
+    const epoch = captureBackendEpoch();
+    setActionError(null);
     try {
-      await jobApi.cancelJob(jobId);
-    } catch (error) {
-      console.error('Failed to cancel job:', error);
+      const response = await jobApi.cancelJob(jobId);
+      if (response.success) return;
+    } catch {
+      // Do not surface transport details in the panel.
+    }
+    if (isBackendEpochCurrent(epoch)) {
+      setActionError('Could not cancel this job. Check its latest status.');
     }
   };
 
-  const handleClearCompleted = (): void => {
-    clearCompletedJobs();
-    // Also clear on backend
-    jobApi.clearCompletedJobs().catch(console.error);
-  };
+  if (!jobs) return null;
+  const { getActiveJobs, getCompletedJobs, clearCompletedJobs } = useJobStore.getState();
+  const activeJobs = getActiveJobs();
+  const completedJobs = getCompletedJobs();
+  const activeCount = activeJobs.length;
 
-  // Don't render if sidebar is collapsed
-  if (!sidebarOpen) {
-    return null;
-  }
+  const handleClearCompleted = async (): Promise<void> => {
+    const epoch = captureBackendEpoch();
+    const ids = completedJobs
+      .filter((job) => job.type !== 'analysis' || !isAwaitingAnalysisResult(job.id))
+      .map((job) => job.id);
+    setActionError(null);
+    setClearing(true);
+    try {
+      const response = await jobApi.clearCompletedJobs(ids);
+      if (!isBackendEpochCurrent(epoch)) return;
+      const removed = response.data?.cleared_ids;
+      if (!response.success || !Array.isArray(removed)) {
+        setActionError('Could not clear job history. Try again.');
+        return;
+      }
+      // The stream and this response may arrive in either order. Never
+      // remove jobs that finished after the user requested cleanup.
+      clearCompletedJobs(removed);
+      if (!getCompletedJobs().length) {
+        setShowCompleted(false);
+        toggle.current?.focus();
+      } else if (completedJobs.some(job => useJobStore.getState().getJob(job.id))) {
+        setActionError('Some jobs are still finishing. Try clearing them again shortly.');
+      }
+    } catch {
+      if (isBackendEpochCurrent(epoch)) setActionError('Could not clear job history. Try again.');
+    } finally {
+      setClearing(false);
+    }
+  };
 
   const hasJobs = activeJobs.length > 0 || completedJobs.length > 0;
 
@@ -234,17 +262,22 @@ const JobStatusPanel: React.FC<JobStatusPanelProps> = ({ sidebarOpen }) => {
             )}
           </Tooltip>
         </Box>
-        <IconButton size="small" aria-label="Toggle job list" aria-expanded={expanded}>
+        <IconButton ref={toggle} size="small" aria-label="Toggle job list" aria-expanded={expanded}>
           {expanded ? <ExpandLessIcon fontSize="small" /> : <ExpandMoreIcon fontSize="small" />}
         </IconButton>
       </Box>
 
       {/* Content */}
-      <Collapse in={expanded}>
+      <Collapse in={expanded} mountOnEnter unmountOnExit>
         <Box sx={{ maxHeight: 300, overflow: 'auto' }}>
           <Typography variant="caption" color="text.secondary" sx={{ display: 'block', px: 2, py: 1 }}>
             History keeps up to 100 completed jobs in memory and clears on backend restart.
           </Typography>
+          {actionError && (
+            <Typography role="alert" variant="caption" color="error" sx={{ display: 'block', px: 2 }}>
+              {actionError}
+            </Typography>
+          )}
           {/* Active Jobs */}
           {activeJobs.length > 0 && (
             <List dense disablePadding>
@@ -269,6 +302,7 @@ const JobStatusPanel: React.FC<JobStatusPanelProps> = ({ sidebarOpen }) => {
               >
                 <Button
                   size="small"
+                  aria-expanded={showCompleted}
                   onClick={() => setShowCompleted(!showCompleted)}
                   sx={{ textTransform: 'none', fontSize: '0.75rem' }}
                 >
@@ -276,14 +310,14 @@ const JobStatusPanel: React.FC<JobStatusPanelProps> = ({ sidebarOpen }) => {
                 </Button>
                 {showCompleted && (
                   <Tooltip title="Clear completed jobs">
-                    <IconButton size="small" onClick={handleClearCompleted}>
+                    <IconButton aria-label="Clear completed jobs" size="small" loading={clearing} onClick={handleClearCompleted}>
                       <DeleteSweepIcon fontSize="small" />
                     </IconButton>
                   </Tooltip>
                 )}
               </Box>
 
-              <Collapse in={showCompleted}>
+              <Collapse in={showCompleted} mountOnEnter unmountOnExit>
                 <List dense disablePadding>
                   {completedJobs.map((job) => (
                     <JobItem key={job.id} job={job} onCancel={handleCancel} />
@@ -327,4 +361,4 @@ const JobStatusPanel: React.FC<JobStatusPanelProps> = ({ sidebarOpen }) => {
   );
 };
 
-export default JobStatusPanel;
+export default React.memo(JobStatusPanel);

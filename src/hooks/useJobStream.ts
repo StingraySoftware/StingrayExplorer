@@ -106,7 +106,7 @@ export function useJobStream(): void {
     incrementReconnectAttempts,
     resetReconnectAttempts,
     setJobs,
-  } = useJobStore();
+  } = useJobStore.getState();
   const addNotification = useUIStore((state) => state.addNotification);
   const queryClient = useQueryClient();
 

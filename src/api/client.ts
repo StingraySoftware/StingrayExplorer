@@ -86,7 +86,9 @@ class ApiClient {
 
     const method = (options.method || 'GET').toUpperCase();
     const isNameValidation = method === 'POST' && endpoint.split('?')[0] === '/api/jobs/check-name';
-    const isWorkspaceRequest = !['GET', 'HEAD', 'OPTIONS'].includes(method) &&
+    // Clearing the in-memory job list does not change saved project data.
+    const isHistoryClear = method === 'DELETE' && endpoint.split('?')[0] === '/api/jobs/completed';
+    const isWorkspaceRequest = !isHistoryClear && !['GET', 'HEAD', 'OPTIONS'].includes(method) &&
       !endpoint.startsWith('/api/projects/') && !endpoint.includes('selection-preview') && !isNameValidation;
     const finishRequest = isWorkspaceRequest ? beginWorkspaceRequest(epoch.version) : () => undefined;
     try {

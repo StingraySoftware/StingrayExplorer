@@ -6,7 +6,8 @@ const { getJob, getJobPartials, getJobResult } = vi.hoisted(() => ({
   getJobResult: vi.fn(),
 }));
 vi.mock('./jobApi', () => ({ jobApi: { getJob, getJobPartials, getJobResult } }));
-import { runBackgroundAnalysis } from './backgroundJobs';
+import { isAwaitingAnalysisResult, runBackgroundAnalysis } from './backgroundJobs';
+import { publishBackendEpoch } from './backendEpoch';
 
 const job = (status: string, extra = {}) => ({
   success: true,
@@ -44,6 +45,22 @@ describe('runBackgroundAnalysis', () => {
     }));
     expect(result).toMatchObject({ success: false, message });
     expect(getJobResult).not.toHaveBeenCalled();
+  });
+
+  it('stops before polling an obsolete job when the backend changes during submission', async () => {
+    publishBackendEpoch(100, true);
+    try {
+      const result = await runBackgroundAnalysis(async () => {
+        expect(isAwaitingAnalysisResult('job-1')).toBe(true);
+        publishBackendEpoch(101, true);
+        return { success: true, data: { job_id: 'job-1' }, message: '', error: null };
+      });
+      expect(result).toMatchObject({ success: false, error: 'backend_session_changed' });
+      expect(getJob).not.toHaveBeenCalled();
+      expect(isAwaitingAnalysisResult('job-1')).toBe(false);
+    } finally {
+      publishBackendEpoch(null, true);
+    }
   });
 
   it('passes a failed start straight through', async () => {

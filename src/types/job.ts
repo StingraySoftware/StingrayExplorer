@@ -86,6 +86,7 @@ export type JobEventType =
   | 'job_completed'
   | 'job_failed'
   | 'job_cancelled'
+  | 'jobs_removed'
   | 'heartbeat';
 
 /**
@@ -108,7 +109,7 @@ export interface InitialStateEvent extends BaseJobStreamEvent {
  * Job update event (created, started, progress, completed, failed, cancelled).
  */
 export interface JobUpdateEvent extends BaseJobStreamEvent {
-  type: 'job_created' | 'job_started' | 'job_progress' | 'job_completed' | 'job_failed' | 'job_cancelled';
+  type: 'job_created' | 'job_started' | 'job_progress' | 'job_partial' | 'job_completed' | 'job_failed' | 'job_cancelled';
   job: Job;
 }
 
@@ -122,7 +123,13 @@ export interface HeartbeatEvent extends BaseJobStreamEvent {
 /**
  * Union type for all SSE events.
  */
-export type JobStreamEvent = InitialStateEvent | JobUpdateEvent | HeartbeatEvent;
+export type JobStreamEvent = InitialStateEvent | JobUpdateEvent | HeartbeatEvent | JobsRemovedEvent;
+
+/** IDs removed from retained history by eviction or explicit cleanup. */
+export interface JobsRemovedEvent extends BaseJobStreamEvent {
+  type: 'jobs_removed';
+  job_ids: string[];
+}
 
 /**
  * Name conflict check result.

@@ -172,8 +172,13 @@ sidebar is collapsed. A new named result requires a free name when the worker fi
 If an input is deleted or replaced during the calculation, the worker cannot
 publish under the replacement's name.
 
-The in-memory history retains up to 100 completed jobs and clears on
-backend restart. Save a project to retain your scientific results.
+The in-memory history retains the last 100 finished jobs and clears on
+backend restart. A cancelled worker can remain visible until it releases
+its files. **Show completed** opens the history. **Clear completed jobs**
+removes finished entries without changing the saved project or its results.
+If a worker is still releasing files or the app is reading its result,
+wait for it to finish and clear the remaining entry again. Save a project
+to retain your scientific results.
 
 Dynamical spectrum display
 --------------------------
