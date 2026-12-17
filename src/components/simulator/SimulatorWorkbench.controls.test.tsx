@@ -164,22 +164,31 @@ describe('observation-bound injection recovery controls', () => {
     expect(generated).toHaveLength(0); await screen.findByText('Controlled recovery request received');
   });
 
-  it('refuses invalid trial counts, injection grids, seeds and unsupported tail precision', async () => {
+  it.each([
+    ['trial counts', [
+      ['Calibration trials', '31'], ['Calibration trials', '2049'], ['Calibration trials', '32.5'], ['Held-out null trials', '31'],
+      ['Trials per injection level', '31'], ['Trials per injection level', 'NaN'],
+    ]],
+    ['injection grids', [
+      ['Injection rms levels', ''],
+      ['Injection rms levels', '0.1,,0.2'], ['Injection rms levels', '-0.1'], ['Injection rms levels', '1.01'],
+      ['Injection rms levels', '0.1,NaN'], ['Injection rms levels', '0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9'],
+    ]],
+    ['tail precision and localization', [
+      ['Tail probability alpha', '0'], ['Tail probability alpha', '1'], ['Tail probability alpha', '0.001'],
+      ['Localization tolerance (Hz)', '-1'], ['Localization tolerance (Hz)', 'Infinity'],
+    ]],
+    ['seeds and output names', [
+      ['Recovery seed', '-1'],
+      ['Recovery seed', '4294967296'], ['Recovery seed', '0.5'], ['Store recovery as', '../not-a-name'],
+    ]],
+  ] as const)('refuses invalid recovery %s', async (_group, invalid) => {
     mount(); await recoveryTab(); await selectObservation();
     const submit = screen.getByRole('button', { name: /^Run injection recovery$/ });
     const defaults: Record<string, string> = {
       'Store recovery as': 'valid-recovery', 'Calibration trials': '64', 'Held-out null trials': '32', 'Trials per injection level': '32',
       'Injection rms levels': '0.1, 0.25', 'Tail probability alpha': '0.05', 'Localization tolerance (Hz)': '', 'Recovery seed': '42',
     };
-    const invalid = [
-      ['Calibration trials', '31'], ['Calibration trials', '2049'], ['Calibration trials', '32.5'], ['Held-out null trials', '31'],
-      ['Trials per injection level', '31'], ['Trials per injection level', 'NaN'], ['Injection rms levels', ''],
-      ['Injection rms levels', '0.1,,0.2'], ['Injection rms levels', '-0.1'], ['Injection rms levels', '1.01'],
-      ['Injection rms levels', '0.1,NaN'], ['Injection rms levels', '0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9'],
-      ['Tail probability alpha', '0'], ['Tail probability alpha', '1'], ['Tail probability alpha', '0.001'],
-      ['Localization tolerance (Hz)', '-1'], ['Localization tolerance (Hz)', 'Infinity'], ['Recovery seed', '-1'],
-      ['Recovery seed', '4294967296'], ['Recovery seed', '0.5'], ['Store recovery as', '../not-a-name'],
-    ];
     for (const [label, value] of invalid) {
       for (const [field, initial] of Object.entries(defaults)) change(field, initial);
       expect(submit).toBeEnabled(); change(label, value); expect(submit, `${label}=${value}`).toBeDisabled();
