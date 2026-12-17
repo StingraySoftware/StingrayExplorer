@@ -390,16 +390,68 @@ def _partial_event_source(source: GrantedReadFile, fmt, cancellation_check):
         yield path
 
 
+def _event_extension_has_mission(source, error):
+    """Recognize the primary-only mission lookup in earlier Stingray readers."""
+    if not isinstance(source, str) or error.args != ("Keyword 'TELESCOP' not found.",):
+        return False
+    with fits.open(source, memmap=True) as hdus:
+        if "TELESCOP" in hdus[0].header or "MISSION" in hdus[0].header:
+            return False
+        events = [hdu for hdu in hdus if hdu.name == "EVENTS"]
+        return (
+            len(events) == 1
+            and isinstance(events[0], fits.BinTableHDU)
+            and ("TELESCOP" in events[0].header or "MISSION" in events[0].header)
+        )
+
+
 @contextmanager
 def _partial_fits_reader(source, **options):
     """Keep the upstream reader inside the lifetime of its private snapshot."""
-    reader = FITSTimeseriesReader(source, **options)
+    try:
+        reader = FITSTimeseriesReader(source, **options)
+    except KeyError as error:
+        if "force_hduname" in options or not _event_extension_has_mission(source, error):
+            raise
+        reader = FITSTimeseriesReader(source, force_hduname="EVENTS", **options)
     try:
         yield reader
     finally:
         hdus = getattr(reader, "data_hdus", None)
         if hdus is not None:
             hdus.close()
+        else:
+            # Early 2.2 releases keep just the selected HDU from fits.open.
+            hdu = reader.data_hdu
+            info = hdu.fileinfo()
+            if info is not None:
+                try:
+                    if "data" in vars(hdu):
+                        del hdu.data
+                finally:
+                    info["file"].close()
+
+
+def _read_scientific_events(source, fmt, options):
+    try:
+        return EventList.read(source, fmt=fmt, **options)
+    except KeyError as error:
+        if fmt != "ogip" or not _event_extension_has_mission(source, error):
+            raise
+
+    # Early EventList.read ignores force_hduname. Use the same upstream
+    # reader and calibration sequence, explicitly selecting the EVENTS HDU.
+    columns = options.get("additional_columns")
+    with _partial_fits_reader(
+        source, force_hduname="EVENTS", output_class=EventList, additional_columns=columns
+    ) as reader:
+        events = reader[:]
+        _detach_fits_columns(events, columns)
+    rmf = options.get("rmf_file")
+    if rmf is not None:
+        _rewind(rmf)
+        events.convert_pi_to_energy(rmf)
+    return events
 
 
 def _event_row_count(reader) -> int:
@@ -450,10 +502,11 @@ def _duration_without_gtis(source, total_events, cancellation_check):
     return float(high - low)
 
 
-def _detach_fits_columns(events):
+def _detach_fits_columns(events, additional_columns=None):
     # The upstream reader can hand out PI and detector views into its mmap.
     # A retained view keeps the whole snapshot open past the granted read.
-    for attr in ("pi", "detector_id"):
+    extra = [name.lower().replace(".", "_") for name in additional_columns or ()]
+    for attr in ("pi", "energy", "detector_id", *extra):
         values = getattr(events, attr, None)
         if isinstance(values, np.ndarray) and not values.flags.owndata:
             setattr(events, attr, values.copy())
@@ -1161,10 +1214,10 @@ class DataService(BaseService):
                         with h5py.File(reader_source, "r") as hdf5_source:
                             event_list = EventList.read(hdf5_source, fmt=fmt)
                     else:
-                        event_list = EventList.read(
+                        event_list = _read_scientific_events(
                             reader_source,
-                            fmt=fmt,
-                            **event_read_options(
+                            fmt,
+                            event_read_options(
                                 fmt,
                                 rmf_file=rmf_stream,
                                 additional_columns=additional_columns,

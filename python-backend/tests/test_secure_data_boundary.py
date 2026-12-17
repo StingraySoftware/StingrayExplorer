@@ -1749,3 +1749,66 @@ def test_fits_segment_scan_matches_loaded_observation_across_gti_gap(tmp_path):
     np.testing.assert_allclose(
         actual.power_err, reference / np.sqrt(15), rtol=1e-12, atol=1e-12
     )
+
+
+def test_snapshot_reader_closes_before_file_removal_even_if_reader_is_retained(
+    tmp_path,
+):
+    path = tmp_path / "events.evt"
+    _write_slice_observation(path)
+    with fits.open(path, mode="update") as hdus:
+        hdus[0].header.update(TELESCOP="NICER", INSTRUME="XTI")
+    with data_service_module._open_granted_source(
+        str(path), _grant(path), None
+    ) as source:
+        with data_service_module._partial_event_source(
+            source, "ogip", None
+        ) as snapshot:
+            with data_service_module._partial_fits_reader(
+                snapshot, data_kind="times"
+            ) as reader:
+                first = reader[:10]
+                handle = reader.data_hdu.fileinfo()["file"]
+                assert not handle.closed
+            assert handle.closed
+    np.testing.assert_array_equal(first, (np.arange(10) + 0.5) / 256)
+    assert not Path(snapshot).exists()
+
+
+def test_mission_reader_fallback_requires_a_unique_events_header(tmp_path):
+    path = tmp_path / "events.evt"
+    _write_slice_observation(path)
+    with pytest.raises(KeyError) as missing:
+        fits.Header()["TELESCOP"]
+    check = data_service_module._event_extension_has_mission
+    assert check(str(path), missing.value)
+    assert not check(str(path), KeyError("TIME"))
+    with fits.open(path, mode="update") as hdus:
+        hdus[0].header["TELESCOP"] = "NICER"
+    assert not check(str(path), missing.value)
+    with fits.open(path, mode="update") as hdus:
+        del hdus[0].header["TELESCOP"]
+        hdus.append(hdus[1].copy())
+    assert not check(str(path), missing.value)
+
+
+def test_event_mission_in_extension_preserves_additional_columns(tmp_path):
+    path = tmp_path / "events.evt"
+    times = _write_slice_observation(path)
+    channels = np.arange(len(times)) % 127
+    with fits.open(path, mode="update") as hdus:
+        hdus[1] = fits.BinTableHDU.from_columns(
+            hdus[1].columns
+            + fits.ColDefs([fits.Column(name="PHA", format="J", array=channels)]),
+            header=hdus[1].header,
+        )
+    state = StateManager()
+    result = _load_observation_slice(
+        DataService(state), path, "full", additional_columns=["PHA"]
+    )
+    assert result["success"], result
+    events = state.get_event_data("selected")
+    np.testing.assert_array_equal(events.pha, channels)
+    np.testing.assert_array_equal(events.time, times)
+    assert events.mission == "nicer"
+    assert events.mjdref == 58000
