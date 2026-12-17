@@ -89,6 +89,23 @@ function dataRows(ecsv) {
   return ecsv.split(/\r?\n/).filter((line) => !line.startsWith('#')).join('\n');
 }
 
+/** Wait for the actual catalogue before interacting with its disabled controls. */
+export async function openCatalog(page, currentId, open) {
+  const started = Date.now();
+  const [response] = await Promise.all([
+    page.waitForResponse(item =>
+      new URL(item.url()).pathname === '/api/utilities/io/exportable-objects' &&
+      item.request().method() === 'GET', { timeout: 180_000 }),
+    open(),
+  ]);
+  assert.equal(response.status(), 200);
+  const catalog = await response.json();
+  assert.equal(catalog.success, true, catalog.message);
+  const selected = catalog.data.objects.find(entry => entry.result_id === currentId);
+  assert.ok(selected && selected.exportable, selected?.reason ?? 'Missing spectrum identity');
+  console.log('Verified catalogue selection from', catalog.data.objects.length, 'objects in', Date.now() - started, 'ms');
+}
+
 export async function checkStoredPairs({
   page, navigate, choose, responseAfter, selectDialog, output, currentId, workspaceSettled,
 }, pairs, stage) {
@@ -101,10 +118,14 @@ export async function checkStoredPairs({
   page.on('request', track);
   try {
     if (stage === 'original') {
-      await page.getByRole('button', { name: 'Export result', exact: true }).click();
+      await openCatalog(page, currentId,
+        () => page.getByRole('button', { name: 'Export result', exact: true }).click());
       await page.getByRole('heading', { name: 'General I/O Functionality', exact: true }).waitFor();
       await page.getByText('Spectrum result: ' + currentId, { exact: true }).waitFor();
-    } else await navigate('/utilities/io', 'General I/O Functionality');
+    } else {
+      await openCatalog(page, currentId,
+        () => navigate('/utilities/io', 'General I/O Functionality'));
+    }
     assert.equal(Object.keys(pairs).length, 8);
     for (const [kind, [earlier, latest]] of Object.entries(pairs)) {
       assert.notEqual(earlier.id, latest.id);

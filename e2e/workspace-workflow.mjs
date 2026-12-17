@@ -25,7 +25,7 @@ import { checkSpectrumWorker, cancelCurveWorker } from './spectrum-workers.mjs';
 import { checkCandidateHandoffs } from './candidate-handoffs.mjs';
 import { checkCrossHandoffs } from './cross-handoffs.mjs';
 import { checkPlotDownloads } from './plot-downloads.mjs';
-import { makeStoredPairs, checkStoredPairs, checkSimulationHandoff } from './stored-results.mjs';
+import { openCatalog, makeStoredPairs, checkStoredPairs, checkSimulationHandoff } from './stored-results.mjs';
 import { replaceSpectrumWithPendingDiagnostic } from './workspace_observations.mjs';
 
 const { values } = parseArgs({ options: {
@@ -471,7 +471,7 @@ try {
   }
 
   await selectDialog('save', exported);
-  await clickMenu(['File', 'Export...']);
+  await openCatalog(page, current.data.result_id, () => clickMenu(['File', 'Export...']));
   await page.getByRole('tab', { name: 'Export / conversion', exact: true }).waitFor();
   await choose('Loaded object', /workflow_current \(spectrum\)/);
   await choose('Format', 'ECSV');
