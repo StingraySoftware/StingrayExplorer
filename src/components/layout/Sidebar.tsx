@@ -11,13 +11,7 @@ import {
   Typography,
   IconButton,
 } from '@mui/material';
-import HomeIcon from '@mui/icons-material/Home';
-import UploadFileIcon from '@mui/icons-material/UploadFile';
-import AnalyticsIcon from '@mui/icons-material/Analytics';
-import BuildIcon from '@mui/icons-material/Build';
-import ModelTrainingIcon from '@mui/icons-material/ModelTraining';
-import AccessTimeIcon from '@mui/icons-material/AccessTime';
-import ScienceIcon from '@mui/icons-material/Science';
+import { menuItems, type MenuItem } from './navigation';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import CloseIcon from '@mui/icons-material/Close';
 import { ThemeContext } from '../../App';
@@ -30,19 +24,6 @@ const SUB_DRAWER_WIDTH = 240;
 interface SidebarProps {
   open: boolean;
   onSubmenuStateChange: (isOpen: boolean) => void;
-}
-
-interface SubmenuItem {
-  text: string;
-  path: string;
-}
-
-interface MenuItem {
-  text: string;
-  icon: React.ReactNode;
-  path: string;
-  hasSubmenu?: boolean;
-  submenuItems?: SubmenuItem[];
 }
 
 /**
@@ -59,90 +40,6 @@ const Sidebar: React.FC<SidebarProps> = ({ open, onSubmenuStateChange }) => {
   useEffect(() => {
     onSubmenuStateChange(!!activeSubmenu && showSubmenu);
   }, [activeSubmenu, showSubmenu, onSubmenuStateChange]);
-
-  // Navigation items configuration
-  const menuItems: MenuItem[] = [
-    {
-      text: 'Home',
-      icon: <HomeIcon />,
-      path: '/',
-    },
-    {
-      text: 'Data Ingestion',
-      icon: <UploadFileIcon />,
-      path: '/data-ingestion',
-    },
-    {
-      text: 'QuickLook Analysis',
-      icon: <AnalyticsIcon />,
-      path: '/quicklook',
-      hasSubmenu: true,
-      submenuItems: [
-        { text: 'Event List', path: '/quicklook/event-list' },
-        { text: 'Light Curve', path: '/quicklook/light-curve' },
-        { text: 'Power Spectrum', path: '/quicklook/power-spectrum' },
-        { text: 'Avg Power Spectrum', path: '/quicklook/avg-power-spectrum' },
-        { text: 'Cross Spectrum', path: '/quicklook/cross-spectrum' },
-        { text: 'Avg Cross Spectrum', path: '/quicklook/avg-cross-spectrum' },
-        { text: 'Dynamical Power Spectrum', path: '/quicklook/dynamical-power-spectrum' },
-        { text: 'Coherence', path: '/quicklook/coherence' },
-        { text: 'Time Lags', path: '/quicklook/time-lags' },
-        { text: 'Cross Correlation', path: '/quicklook/cross-correlation' },
-        { text: 'Auto Correlation', path: '/quicklook/auto-correlation' },
-        { text: 'Dead Time Corrections', path: '/quicklook/dead-time-corrections' },
-        { text: 'Bispectrum', path: '/quicklook/bispectrum' },
-        { text: 'Power Colors', path: '/quicklook/power-colors' },
-        { text: 'Covariance Spectrum', path: '/quicklook/covariance-spectrum' },
-        { text: 'Avg Covariance Spectrum', path: '/quicklook/avg-covariance-spectrum' },
-        { text: 'Variable Energy Spectrum', path: '/quicklook/variable-energy-spectrum' },
-        { text: 'RMS Energy Spectrum', path: '/quicklook/rms-energy-spectrum' },
-        { text: 'Lag Energy Spectrum', path: '/quicklook/lag-energy-spectrum' },
-        { text: 'Excess Variance Spectrum', path: '/quicklook/excess-variance-spectrum' },
-        { text: 'Colour Diagrams', path: '/quicklook/color-diagrams' },
-      ],
-    },
-    {
-      text: 'Utilities',
-      icon: <BuildIcon />,
-      path: '/utilities',
-      hasSubmenu: true,
-      submenuItems: [
-        { text: 'Statistical Functions', path: '/utilities/statistical-functions' },
-        { text: 'GTI Functionality', path: '/utilities/gti' },
-        { text: 'I/O Functionality', path: '/utilities/io' },
-        { text: 'Mission Specific I/O', path: '/utilities/mission-io' },
-        { text: 'Misc', path: '/utilities/misc' },
-      ],
-    },
-    {
-      text: 'Modeling',
-      icon: <ModelTrainingIcon />,
-      path: '/modeling',
-      hasSubmenu: true,
-      submenuItems: [
-        { text: 'Model Builder', path: '/modeling/builder' },
-        { text: 'MLE Fitting', path: '/modeling/mle' },
-        { text: 'MCMC Fitting', path: '/modeling/mcmc' },
-        { text: 'Model Comparison', path: '/modeling/comparison' },
-      ],
-    },
-    {
-      text: 'Pulsar',
-      icon: <AccessTimeIcon />,
-      path: '/pulsar',
-      hasSubmenu: true,
-      submenuItems: [
-        { text: 'Period Search', path: '/pulsar/search' },
-        { text: 'Phase Folding', path: '/pulsar/folding' },
-        { text: 'Phaseogram', path: '/pulsar/phaseogram' },
-      ],
-    },
-    {
-      text: 'Simulator',
-      icon: <ScienceIcon />,
-      path: '/simulator',
-    },
-  ];
 
   const getActiveMenuItem = (): MenuItem | undefined => {
     return menuItems.find((item) => item.text === activeSubmenu);
@@ -184,6 +81,7 @@ const Sidebar: React.FC<SidebarProps> = ({ open, onSubmenuStateChange }) => {
       'RMS Energy Spectrum',
       'Lag Energy Spectrum',
       'Excess Variance Spectrum',
+      'Colour Diagrams',
     ],
   };
 
@@ -301,7 +199,7 @@ const Sidebar: React.FC<SidebarProps> = ({ open, onSubmenuStateChange }) => {
           >
             {activeItem.text}
           </Typography>
-          <IconButton size="small" onClick={() => setShowSubmenu(false)} sx={{ ml: 1 }}>
+          <IconButton aria-label="Close submenu" size="small" onClick={() => setShowSubmenu(false)} sx={{ ml: 1 }}>
             <CloseIcon sx={{ fontSize: 16 }} />
           </IconButton>
         </Box>

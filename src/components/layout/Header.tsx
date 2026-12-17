@@ -1,8 +1,17 @@
+import { useNavigate } from 'react-router';
+import WorkHistoryIcon from '@mui/icons-material/WorkHistory';
+import { useJobStore } from '@/store/jobStore';
+import { setWorkspaceFields } from '@/api/workspaceSession';
+import JobStatusPanel from './JobStatusPanel';
+import { searchPages } from './navigation';
 import SaveProjectButton from '@/components/analysis/SaveProjectButton';
 import logoUrl from '../../../assets/images/stingray_explorer.png';
 import React, { useContext, useEffect, useState } from 'react';
 import {
   AppBar,
+  Badge,
+  ListItemButton,
+  Popover,
   Toolbar,
   Typography,
   IconButton,
@@ -51,6 +60,29 @@ const Header: React.FC<HeaderProps> = ({
   const { searchOpen, searchQuery, setSearchOpen, setSearchQuery } = useUIStore();
 
   const [localSearchQuery, setLocalSearchQuery] = useState('');
+  const [activePage, setActivePage] = useState(0);
+  const [jobsAnchor, setJobsAnchor] = useState<HTMLElement | null>(null);
+  const activeJobs = useJobStore((state) => state.getActiveJobCount());
+  const navigate = useNavigate();
+  const searchInput = React.useRef<HTMLInputElement>(null);
+  const matches = searchPages(localSearchQuery);
+  const selected = matches[activePage];
+  useEffect(() => {
+    const shortcut = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.key.toLowerCase() !== 'k') return;
+      event.preventDefault();
+      if (searchInput.current) {
+        searchInput.current.focus();
+        searchInput.current.select();
+      } else {
+        setActivePage(0);
+        setLocalSearchQuery(searchQuery);
+        setSearchOpen(true);
+      }
+    };
+    window.addEventListener('keydown', shortcut);
+    return () => window.removeEventListener('keydown', shortcut);
+  }, [searchQuery, setSearchOpen]);
 
   // With titleBarStyle: 'hiddenInset' macOS draws the traffic lights over the
   // web content, so the toolbar must reserve space for them on darwin only.
@@ -72,6 +104,7 @@ const Header: React.FC<HeaderProps> = ({
   };
 
   const handleSearchOpen = (): void => {
+    setActivePage(0);
     setSearchOpen(true);
     setLocalSearchQuery(searchQuery);
   };
@@ -81,11 +114,33 @@ const Header: React.FC<HeaderProps> = ({
     setLocalSearchQuery('');
   };
 
-  const handleSearchSubmit = (e: React.FormEvent): void => {
-    e.preventDefault();
+  const openPage = (page: typeof selected): void => {
+    if (!page) return;
     setSearchQuery(localSearchQuery);
-    // TODO: Implement actual search functionality
-    console.log('Search query:', localSearchQuery);
+    setWorkspaceFields({ $activeSubmenu: page.group || null, $showSubmenu: !!page.group });
+    handleSearchClose();
+    navigate(page.path);
+  };
+
+  const handleSearchSubmit = (event: React.FormEvent): void => {
+    event.preventDefault();
+    openPage(selected);
+  };
+
+  const handleSearchKey = (event: React.KeyboardEvent): void => {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      handleSearchClose();
+    } else if (event.key === 'Enter') {
+      handleSearchSubmit(event);
+    } else if (matches.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+      event.preventDefault();
+      const delta = event.key === 'ArrowDown' ? 1 : -1;
+      const next = (activePage + delta + matches.length) % matches.length;
+      setActivePage(next);
+      document.getElementById(`page-option-${next}`)?.scrollIntoView?.({ block: 'nearest' });
+    }
   };
 
   return (
@@ -188,6 +243,28 @@ const Header: React.FC<HeaderProps> = ({
         <Box sx={{ flexGrow: 1 }} />
         <SaveProjectButton />
 
+        {!sidebarOpen && (
+          <>
+            <Tooltip title="Background jobs">
+              <IconButton
+                aria-label="Background jobs"
+                className="titlebar-no-drag"
+                onClick={(event) => setJobsAnchor(event.currentTarget)}
+              >
+                <Badge badgeContent={activeJobs} color="primary"><WorkHistoryIcon /></Badge>
+              </IconButton>
+            </Tooltip>
+            <Popover
+              open={!!jobsAnchor}
+              anchorEl={jobsAnchor}
+              onClose={() => setJobsAnchor(null)}
+              anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+            >
+              <Box sx={{ width: 310 }}><JobStatusPanel sidebarOpen /></Box>
+            </Popover>
+          </>
+        )}
+
         {/* Search bar */}
         {searchOpen ? (
           <ClickAwayListener onClickAway={handleSearchClose}>
@@ -199,6 +276,7 @@ const Header: React.FC<HeaderProps> = ({
                 sx={{
                   display: 'flex',
                   alignItems: 'center',
+                  position: 'relative',
                   width: 300,
                   height: 36,
                   px: 1.5,
@@ -223,20 +301,52 @@ const Header: React.FC<HeaderProps> = ({
                 <InputBase
                   placeholder="Search pages, features..."
                   value={localSearchQuery}
-                  onChange={(e) => setLocalSearchQuery(e.target.value)}
+                  inputRef={searchInput}
+                  inputProps={{
+                    role: 'combobox',
+                    'aria-label': 'Search pages',
+                    'aria-autocomplete': 'list',
+                    'aria-expanded': true,
+                    'aria-controls': 'page-options',
+                    'aria-activedescendant': selected ? `page-option-${activePage}` : undefined,
+                  }}
+                  onKeyDown={handleSearchKey}
+                  onChange={(e) => { setLocalSearchQuery(e.target.value); setActivePage(0); }}
                   autoFocus
                   sx={{ flex: 1, fontSize: '0.8rem', fontFamily: '"IBM Plex Sans", sans-serif' }}
                 />
-                <IconButton size="small" onClick={handleSearchClose} sx={{ p: 0.5 }}>
+                <Paper
+                  id="page-options" role="listbox" aria-label="Pages" elevation={5}
+                  sx={{ position: 'absolute', top: '100%', left: 0, right: 0, mt: 1, maxHeight: '55vh', overflowY: 'auto' }}
+                >
+                  {matches.length === 0 && <Typography sx={{ p: 2 }} role="status">No matching pages</Typography>}
+                  {matches.map((page, index) => (
+                    <ListItemButton
+                      key={page.path}
+                      role="option"
+                      id={`page-option-${index}`}
+                      selected={index === activePage}
+                      aria-selected={index === activePage}
+                      tabIndex={-1}
+                      onClick={() => openPage(page)}
+                      sx={{ display: 'block' }}
+                    >
+                      <Typography variant="body2">{page.text}</Typography>
+                      {page.group && <Typography variant="caption" color="text.secondary">{page.group}</Typography>}
+                    </ListItemButton>
+                  ))}
+                </Paper>
+                <IconButton aria-label="Close search" size="small" onClick={handleSearchClose} sx={{ p: 0.5 }}>
                   <CloseIcon sx={{ fontSize: 16 }} />
                 </IconButton>
               </Paper>
             </Fade>
           </ClickAwayListener>
         ) : (
-          <Tooltip title="Search (Ctrl+K)">
+          <Tooltip title={isMac ? 'Search pages (⌘K)' : 'Search pages (Ctrl+K)'}>
             <IconButton
               color="inherit"
+              aria-label="Search pages"
               onClick={handleSearchOpen}
               className="titlebar-no-drag"
               sx={{ color: 'text.secondary', mr: 1 }}

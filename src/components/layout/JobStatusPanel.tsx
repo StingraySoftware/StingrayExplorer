@@ -109,10 +109,10 @@ const JobItem: React.FC<{ job: Job; onCancel: (id: string) => void }> = ({ job, 
               sx: { ml: 1 },
             }
           }} />
-        {isActive && job.status === 'pending' && (
+        {isActive && (job.status === 'pending' || job.type === 'analysis') && (
           <ListItemSecondaryAction>
             <Tooltip title="Cancel job">
-              <IconButton size="small" onClick={() => onCancel(job.id)}>
+              <IconButton aria-label={`Cancel ${job.display_name}`} size="small" onClick={() => onCancel(job.id)}>
                 <CloseIcon fontSize="small" />
               </IconButton>
             </Tooltip>
@@ -234,7 +234,7 @@ const JobStatusPanel: React.FC<JobStatusPanelProps> = ({ sidebarOpen }) => {
             )}
           </Tooltip>
         </Box>
-        <IconButton size="small">
+        <IconButton size="small" aria-label="Toggle job list" aria-expanded={expanded}>
           {expanded ? <ExpandLessIcon fontSize="small" /> : <ExpandMoreIcon fontSize="small" />}
         </IconButton>
       </Box>
@@ -242,6 +242,9 @@ const JobStatusPanel: React.FC<JobStatusPanelProps> = ({ sidebarOpen }) => {
       {/* Content */}
       <Collapse in={expanded}>
         <Box sx={{ maxHeight: 300, overflow: 'auto' }}>
+          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', px: 2, py: 1 }}>
+            History keeps up to 100 completed jobs in memory and clears on backend restart.
+          </Typography>
           {/* Active Jobs */}
           {activeJobs.length > 0 && (
             <List dense disablePadding>
@@ -282,21 +285,9 @@ const JobStatusPanel: React.FC<JobStatusPanelProps> = ({ sidebarOpen }) => {
 
               <Collapse in={showCompleted}>
                 <List dense disablePadding>
-                  {completedJobs.slice(0, 10).map((job) => (
+                  {completedJobs.map((job) => (
                     <JobItem key={job.id} job={job} onCancel={handleCancel} />
                   ))}
-                  {completedJobs.length > 10 && (
-                    <Typography
-                      variant="caption"
-                      sx={{
-                        color: "text.secondary",
-                        display: 'block',
-                        textAlign: 'center',
-                        py: 1
-                      }}>
-                      +{completedJobs.length - 10} more
-                    </Typography>
-                  )}
                 </List>
               </Collapse>
             </>

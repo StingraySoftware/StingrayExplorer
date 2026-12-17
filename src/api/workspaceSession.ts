@@ -1,5 +1,5 @@
 import { useUIStore } from '@/store/uiStore';
-import { Dispatch, SetStateAction, useCallback, useState, useSyncExternalStore } from 'react';
+import { createContext, useContext, Dispatch, SetStateAction, useCallback, useState, useSyncExternalStore } from 'react';
 import { captureBackendEpoch } from './backendEpoch';
 import { markWorkspaceChanged } from './workspaceChanges';
 
@@ -31,7 +31,7 @@ function current() {
     // Drafts and presentation choices survive a restart; dataset names cannot
     // carry authority into a replacement backend which may reuse those names.
     fields = Object.fromEntries(Object.entries(fields).filter(([key]) =>
-      !/(^selection$|:(eventList[12]?|eventListName|sourceEventList|selected|existingSelection|objectKey)(:|$))/.test(key)
+      !/(^selection$|:(eventList[12]?|eventListName|sourceEventList|sourceIds|selected|existingSelection|objectKey)(:|$))/.test(key)
     ));
     epoch = next;
   }
@@ -43,7 +43,8 @@ function tracksWorkspaceEdit(key: string): boolean {
   // unsaved edit. They are saved with the project but never prompt a save.
   // The panel layout is saved from the UI store in workspaceSession() and
   // likewise never marks the workspace changed.
-  return !key.startsWith('ephemeral:') && key !== '$submenuOpen' && key !== 'Simulator:activeTab' &&
+  return !key.startsWith('ephemeral:') && key !== '$submenuOpen' && key !== '$activeSubmenu' &&
+    key !== '$showSubmenu' && key !== 'Simulator:activeTab' &&
     key !== '$darkMode' && !key.endsWith(':view');
 }
 function sameFieldValue(first: unknown, second: unknown): boolean {
@@ -80,7 +81,10 @@ export function restoreWorkspaceSession(value?: WorkspaceSession): void {
   notify();
   for (const listener of restoreListeners) listener(value?.path);
 }
-export function useWorkspaceState<T>(key: string, initial: T | (() => T)): [T, Dispatch<SetStateAction<T>>] {
+/** Isolate plot zoom and display preferences when browsing an older result. */
+export const WorkspaceViewScope = createContext('');
+export function useWorkspaceState<T>(fieldKey: string, initial: T | (() => T)): [T, Dispatch<SetStateAction<T>>] {
+  const key = useContext(WorkspaceViewScope) + fieldKey;
   const resolveDefault = (): { key: string; value: T } => ({ key, value: typeof initial === 'function' ? (initial as () => T)() : initial });
   const [storedDefaults, setStoredDefaults] = useState(resolveDefault);
   // Resolve a changed key's default once, during render, as React's derived-state pattern.

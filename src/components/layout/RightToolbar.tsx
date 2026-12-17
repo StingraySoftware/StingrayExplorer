@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   Box,
   IconButton,
@@ -103,7 +103,7 @@ const RightToolbar: React.FC<RightToolbarProps> = ({ visible = true }) => {
   }, []);
 
   // Fetch app-specific resources from backend AND Electron
-  const fetchResources = async (): Promise<void> => {
+  const fetchResources = useCallback(async (): Promise<void> => {
     try {
       // Fetch backend resources
       let backendRes = null;
@@ -195,7 +195,7 @@ const RightToolbar: React.FC<RightToolbarProps> = ({ visible = true }) => {
     } catch {
       // Error fetching resources
     }
-  };
+  }, [backendReady, backendPort, setAppResources]);
 
   // Poll resources when monitoring is active
   useEffect(() => {
@@ -204,7 +204,7 @@ const RightToolbar: React.FC<RightToolbarProps> = ({ visible = true }) => {
     fetchResources();
     const interval = setInterval(fetchResources, 2000); // Poll every 2 seconds
     return () => clearInterval(interval);
-  }, [monitoringActive, backendReady, backendPort]);
+  }, [monitoringActive, fetchResources]);
 
   // Toggle resource monitoring
   const handleToggleMonitoring = (): void => {
@@ -663,13 +663,17 @@ const RightToolbar: React.FC<RightToolbarProps> = ({ visible = true }) => {
         anchorOrigin={{ vertical: 'center', horizontal: 'left' }}
         transformOrigin={{ vertical: 'center', horizontal: 'right' }}
       >
+        <MenuItem onClick={() => { handleOpenExternal('https://stingrayexplorer.readthedocs.io/'); setHelpAnchor(null); }}>
+          <ListItemIcon><MenuBookIcon fontSize="small" /></ListItemIcon>
+          <ListItemText>Explorer documentation</ListItemText>
+        </MenuItem>
         <MenuItem onClick={() => { handleOpenExternal('https://docs.stingray.science/'); setHelpAnchor(null); }}>
           <ListItemIcon>
             <MenuBookIcon fontSize="small" />
           </ListItemIcon>
-          <ListItemText>Documentation</ListItemText>
+          <ListItemText>Stingray documentation</ListItemText>
         </MenuItem>
-        <MenuItem onClick={() => { handleOpenExternal('https://github.com/kartikmandar-GSOC24/StingrayExplorer/issues'); setHelpAnchor(null); }}>
+        <MenuItem onClick={() => { handleOpenExternal('https://github.com/StingraySoftware/StingrayExplorer/issues'); setHelpAnchor(null); }}>
           <ListItemIcon>
             <BugReportIcon fontSize="small" />
           </ListItemIcon>
@@ -688,7 +692,7 @@ const RightToolbar: React.FC<RightToolbarProps> = ({ visible = true }) => {
           </ListItemIcon>
           <ListItemText>Stingray GitHub</ListItemText>
         </MenuItem>
-        <MenuItem onClick={() => { handleOpenExternal('https://github.com/kartikmandar-GSOC24/StingrayExplorer'); setHelpAnchor(null); }}>
+        <MenuItem onClick={() => { handleOpenExternal('https://github.com/StingraySoftware/StingrayExplorer'); setHelpAnchor(null); }}>
           <ListItemIcon>
             <GitHubIcon fontSize="small" />
           </ListItemIcon>
@@ -834,7 +838,7 @@ const RightToolbar: React.FC<RightToolbarProps> = ({ visible = true }) => {
         </DialogContent>
         <DialogActions>
           <Button
-            onClick={() => handleOpenExternal('https://github.com/kartikmandar-GSOC24/StingrayExplorer')}
+            onClick={() => handleOpenExternal('https://github.com/StingraySoftware/StingrayExplorer')}
             startIcon={<GitHubIcon />}
           >
             View on GitHub

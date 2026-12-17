@@ -328,7 +328,7 @@ const LogPanel: React.FC<LogPanelProps> = ({ leftOffset = 0, rightOffset = 0 }) 
           left: 0,
           right: 0,
           height: '1px',
-          background: (theme: any) =>
+          background: (theme) =>
             theme.palette.mode === 'dark'
               ? 'linear-gradient(to right, #00d4aa, #3b82f6, transparent)'
               : 'linear-gradient(to right, #0d9b7a, #2563eb, transparent)',
