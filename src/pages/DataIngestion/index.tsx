@@ -1714,7 +1714,10 @@ const DataIngestionPage: React.FC = () => {
                                     placeholder="Name"
                                     sx={{ width: 140, flexShrink: 0 }}
                                     slotProps={{
-                                      htmlInput: { style: { fontSize: '0.875rem' } }
+                                      htmlInput: {
+                                        'aria-label': `Event list name for ${fileName}`,
+                                        style: { fontSize: '0.875rem' },
+                                      }
                                     }}
                                   />
                                   <Box sx={{ flex: 1, minWidth: 0 }}>
