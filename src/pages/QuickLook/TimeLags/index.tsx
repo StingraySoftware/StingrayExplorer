@@ -57,11 +57,11 @@ const TimeLagsPage: React.FC = () => {
     'time',
   );
   const {
-    result, running, error, warnings, run,
+    result, running, error, warnings, runWithProgress, job,
     resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable,
   } = useAnalysisRunner<TimeLagsData>('Time Lags');
 
-  const timingJob = useTimingJob<TimeLagsData>('time-lags', running);
+  const timingJob = useTimingJob<TimeLagsData>('time-lags', running, job);
   const dtNum = parsePositiveNumber(dt);
   const segNum = parsePositiveNumber(segmentSize);
   const fMin = parsePositiveNumber(freqMin);
@@ -113,7 +113,7 @@ const TimeLagsPage: React.FC = () => {
       segment_size: single ? undefined : segNum ?? undefined,
       freq_range,
     };
-    void run(() => timingJob.execute(params, () => timingApi.calculateTimeLags(params)), { operation: 'time_lags', ...params });
+    void runWithProgress(timingJob.execute(params, () => timingApi.calculateTimeLags(params)), { operation: 'time_lags', ...params });
   };
 
   // Results stored before phase lags existed carry time lags only.

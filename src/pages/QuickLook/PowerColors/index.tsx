@@ -47,11 +47,11 @@ const PowerColorsPage: React.FC = () => {
   const [segmentSize, setSegmentSize] = useWorkspaceState(form.segmentSize, '512');
   const [bands, setBands] = useWorkspaceState<PowerColorBandInput[]>(form.bands, CANONICAL_POWER_COLOR_BANDS);
   const {
-    result, running, error, warnings, run,
+    result, running, error, warnings, runWithProgress, job,
     resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable,
   } =
     useAnalysisRunner<PowerColorsData>('Power Colors');
-  const timingJob = useTimingJob<PowerColorsData>('power-colors', running);
+  const timingJob = useTimingJob<PowerColorsData>('power-colors', running, job);
   const dtNum = parsePositiveNumber(dt);
   const segNum = parsePositiveNumber(segmentSize);
   const validationError = validatePowerColorInputs(dtNum, segNum, bands);
@@ -78,7 +78,7 @@ const PowerColorsPage: React.FC = () => {
   const handleRun = (): void => {
     if (!canRun || dtNum === null || segNum === null) return;
     const params = { ...requestParams, dt: dtNum, segment_size: segNum };
-    void run(() => timingJob.execute(params, () => timingApi.calculatePowerColors(params)), { operation: 'power_colors', ...params });
+    void runWithProgress(timingJob.execute(params, () => timingApi.calculatePowerColors(params)), { operation: 'power_colors', ...params });
   };
 
   // Plot only backend-returned values and immutable result bands. Editing a

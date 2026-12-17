@@ -162,7 +162,14 @@ export interface SpectrumSummary {
 }
 
 // API functions
+export type SpectrumOperation = 'power-spectrum' | 'averaged-power-spectrum' |
+  'cross-spectrum' | 'averaged-cross-spectrum';
+
 export const spectrumApi = {
+  startJob(operation: SpectrumOperation, params: Record<string, unknown>): Promise<ApiResponse<{ job_id: string }>> {
+    return apiClient.post(`/api/spectrum/${operation}`, { ...params, background: true });
+  },
+
   /**
    * Create a power spectrum from an EventList
    */

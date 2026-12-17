@@ -1,3 +1,5 @@
+import { useSpectrumJob } from '@/hooks/useTimingJob';
+import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
 import { quickLookFields } from '@/api/quickLookFields';
 import { crossSpectrumSendTo } from '@/utils/sendTo';
 import SendToMenu from '@/components/analysis/SendToMenu';
@@ -54,7 +56,8 @@ const CrossSpectrumPage: React.FC = () => {
   const [logRebin, setLogRebin] = useWorkspaceState(form.logRebin, true);
   const [rebinOutputName, setRebinOutputName] = useWorkspaceState(form.rebinOutputName, '');
   const queryClient = useQueryClient();
-  const { result, running, error, warnings, run, resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable } = useAnalysisRunner<PowerSpectrumData>('Cross Spectrum');
+  const { result, running, error, warnings, run, runWithProgress, job, resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable } = useAnalysisRunner<PowerSpectrumData>('Cross Spectrum');
+  const spectrumJob = useSpectrumJob<PowerSpectrumData>('cross-spectrum', running, job);
 
   const sendTo = result && backendAvailable && !resultStale ? crossSpectrumSendTo(resultInputs, result.inputs) : null;
   const lastStoredName = result?.name ?? null;
@@ -108,7 +111,7 @@ const CrossSpectrumPage: React.FC = () => {
   const handleRun = (): void => {
     if (!dtNum || !backendAvailable) return;
     const params = { ...createParams, dt: dtNum };
-    void run(() => spectrumApi.createCrossSpectrum(params), { operation: 'cross_spectrum', ...params });
+    void runWithProgress(spectrumJob.execute(params, () => spectrumApi.createCrossSpectrum(params)), { operation: 'cross_spectrum', ...params });
   };
 
   const handleRebin = (): void => {
@@ -209,6 +212,7 @@ const CrossSpectrumPage: React.FC = () => {
                   onChange={(e) => setOutputName(e.target.value)}
                   helperText="Required to enable rebinning"
                 />
+                {spectrumJob.controls}
                 <Button
                   variant="contained"
                   startIcon={running ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
@@ -298,6 +302,7 @@ const CrossSpectrumPage: React.FC = () => {
                 </Alert>
               )}
               <AnalysisResultIdentity
+                latestRequestCancelled={error === BACKGROUND_CANCELLED_MESSAGE}
                 exportType={storedResultAvailable ? 'spectrum' : undefined}
                 inputs={resultInputs}
                 identity={resultIdentity}

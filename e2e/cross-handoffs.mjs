@@ -1,7 +1,8 @@
 /** Follow two disjoint PI bands from both cross-spectrum pages into timing. */
 import assert from 'node:assert/strict';
+import { checkSpectrumWorker } from './spectrum-workers.mjs';
 
-export async function checkCrossHandoffs({ page, navigate, choose, responseAfter }) {
+export async function checkCrossHandoffs({ page, navigate, choose, responseAfter }, workers = false) {
   const compute = () => page.getByRole('button', { name: 'Compute', exact: true }).click();
   const field = (name) => page.getByLabel(name, { exact: true });
   const bands = [[200, 400], [400, 600]];
@@ -21,7 +22,8 @@ export async function checkCrossHandoffs({ page, navigate, choose, responseAfter
     await field('Time bin dt (s)').fill('0.125');
     if (averaged) await field('Segment size (s)').fill('4');
     await field('Store as (optional)').fill(averaged ? 'workflow_avg_cross' : 'workflow_cross');
-    const cross = (await responseAfter('/api/spectrum/' + method, compute)).data;
+    const direct = (await responseAfter('/api/spectrum/' + method, compute)).data;
+    const cross = workers ? await checkSpectrumWorker({ page, responseAfter }, method, direct) : direct;
     const ids = cross.inputs.map((source) => source.dataset_id);
     assert.ok(ids[0] && ids.length === 2 && ids[0] === ids[1]);
     await page.getByText('Result ID: ' + cross.result_id, { exact: true }).waitFor();

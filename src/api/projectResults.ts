@@ -1,3 +1,4 @@
+import type { Job } from '@/types/job';
 import { captureBackendEpoch, isBackendEpochCurrent, subscribeBackendEpoch, type BackendEpoch } from './backendEpoch';
 import { beginWorkspaceRequest, markWorkspaceChanged } from './workspaceChanges';
 import { isDiagnosticRecordKey, restoreDiagnostics, savedDiagnostics } from './diagnosticResults';
@@ -14,7 +15,10 @@ interface AnalysisSnapshot {
   epoch: ReturnType<typeof captureBackendEpoch>;
 }
 
+export type AnalysisProgress = Pick<Job, 'id' | 'status' | 'progress' | 'progress_message'>;
+
 export interface AnalysisRuntimeState {
+  job?: AnalysisProgress;
   result: unknown | null;
   resultInputs: Readonly<Record<string, unknown>> | null;
   resultIdentity: Readonly<NonNullable<SavedAnalysis['resultIdentity']>> | null;
@@ -114,7 +118,7 @@ export function analysisRuntimeState(label: string): AnalysisRuntimeState {
     !isBackendEpochCurrent(state.resultEpoch);
   if (invalidRequest || (invalidResult && !state.stale)) {
     state = {
-      ...state, running: invalidRequest ? false : state.running,
+      ...state, job: invalidRequest ? undefined : state.job, running: invalidRequest ? false : state.running,
       error: invalidRequest ? null : state.error, stale: state.stale || invalidResult,
     };
     runtimeStates.set(label, state);
@@ -145,7 +149,7 @@ export function beginAnalysisRequest(label: string): AnalysisRequest {
   // pending; superseding this request ends only this ownership token.
   requestFinalizers.set(request, beginWorkspaceRequest(request.epoch.version));
   requests.set(label, request);
-  runtimeStates.set(label, { ...current, running: true, error: null, warnings: current.resultWarnings });
+  runtimeStates.set(label, { ...current, job: undefined, running: true, error: null, warnings: current.resultWarnings });
   finishRequest(previous);
   notifyAnalysis(label);
   return request;
@@ -158,6 +162,18 @@ export function isAnalysisRequestCurrent(request: AnalysisRequest): boolean {
   return requests.get(request.label) === request && isBackendEpochCurrent(request.epoch);
 }
 
+/** Polls follow their original request across navigation, never a later run. */
+export function reportAnalysisJob(request: AnalysisRequest, job: AnalysisProgress): void {
+  if (!isAnalysisRequestCurrent(request)) return;
+  const current = analysisRuntimeState(request.label);
+  const { id, status, progress, progress_message } = job;
+  const previous = current.job;
+  if (previous?.id === id && previous.status === status &&
+      previous.progress === progress && previous.progress_message === progress_message) return;
+  runtimeStates.set(request.label, { ...current, job: { id, status, progress, progress_message } });
+  notifyAnalysis(request.label);
+}
+
 export function acceptAnalysisResult(request: AnalysisRequest, record: SavedAnalysis): boolean {
   if (!isAnalysisRequestCurrent(request)) return false;
   publishResult(request.label, record, request.epoch);
@@ -168,7 +184,7 @@ export function failAnalysisRequest(request: AnalysisRequest, error: string, war
   if (!isAnalysisRequestCurrent(request)) return false;
   const current = analysisRuntimeState(request.label);
   runtimeStates.set(request.label, {
-    ...current, running: false, error, previous: current.result !== null,
+    ...current, job: undefined, running: false, error, previous: current.result !== null,
     warnings: [...new Set([...current.resultWarnings, ...warnings])],
   });
   finishRequest(request);
@@ -180,7 +196,7 @@ export function analysisBackendUnavailable(label: string, error: string): void {
   const pending = requests.get(label);
   const current = analysisRuntimeState(label);
   runtimeStates.set(label, {
-    ...current, running: false, error, previous: current.result !== null,
+    ...current, job: undefined, running: false, error, previous: current.result !== null,
     warnings: current.resultWarnings,
   });
   finishRequest(pending);

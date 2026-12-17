@@ -7,6 +7,8 @@ import {
   failAnalysisRequest,
   forgetAnalysis,
   isAnalysisRequestCurrent,
+  reportAnalysisJob,
+  type AnalysisProgress,
   subscribeAnalysis,
 } from '@/api/projectResults';
 import { ApiResponse } from '@/api/client';
@@ -74,8 +76,8 @@ export function useAnalysisRunner<T>(label: string) {
   const read = useCallback(() => analysisRuntimeState(label), [label]);
   const state = useSyncExternalStore(subscribe, read, read);
 
-  const run = useCallback(async (
-    call: () => Promise<ApiResponse<T>>,
+  const runWithProgress = useCallback(async (
+    call: (onJob: (job: AnalysisProgress) => void) => Promise<ApiResponse<T>>,
     inputs?: Record<string, unknown>
   ): Promise<void> => {
     // Pending work belongs to the shared workspace, but a detached view must
@@ -95,7 +97,7 @@ export function useAnalysisRunner<T>(label: string) {
       // Request ownership lives in the shared store. Leaving the page detaches
       // only its view; a valid completion still belongs to this workspace.
       const submittedInputs = originalInputs(inputs);
-      const response = await call();
+      const response = await call((job) => reportAnalysisJob(request, job));
       if (!isAnalysisRequestCurrent(request)) return;
       if (response.success && response.data != null) {
         // A result stored under an output name carries the stored record's
@@ -132,6 +134,10 @@ export function useAnalysisRunner<T>(label: string) {
     }
   }, [label, addNotification]);
 
+  const run = useCallback((
+    call: () => Promise<ApiResponse<T>>, inputs?: Record<string, unknown>
+  ) => runWithProgress(() => call(), inputs), [runWithProgress]);
+
   const reset = useCallback((): void => { forgetAnalysis(label); }, [label]);
   const epoch = captureBackendEpoch();
   const backendAvailable = backend.generation === null || (backend.isReady && epoch.isReady &&
@@ -155,6 +161,8 @@ export function useAnalysisRunner<T>(label: string) {
     error: state.error,
     warnings: state.warnings,
     run,
+    runWithProgress,
+    job: state.job,
     reset,
   };
 }

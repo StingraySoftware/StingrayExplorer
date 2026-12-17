@@ -56,11 +56,11 @@ const BispectrumPage: React.FC = () => {
   const [tab, setTab] = useWorkspaceState(form.tab, 0);
   const [logZ, setLogZ] = useWorkspaceState(form.logZ, true);
   const {
-    result, running, error, warnings, run, resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable,
+    result, running, error, warnings, runWithProgress, job, resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable,
   } = useAnalysisRunner<BispectrumData>('Bispectrum');
   const scientificWarnings = [...new Set([...warnings, ...(result?.warnings ?? [])])];
 
-  const timingJob = useTimingJob<BispectrumData>('bispectrum', running);
+  const timingJob = useTimingJob<BispectrumData>('bispectrum', running, job);
   const dtNum = parsePositiveNumber(dt);
   const maxlagNum = parsePositiveNumber(maxlag);
   const maxlagInt = maxlagNum === null ? null : Math.round(maxlagNum);
@@ -80,7 +80,7 @@ const BispectrumPage: React.FC = () => {
   const handleRun = (): void => {
     if (!canRun || dtNum === null || maxlagInt === null) return;
     const params = { ...requestParams, dt: dtNum, maxlag: maxlagInt };
-    void run(() => timingJob.execute(params, () => timingApi.createBispectrum(params)), { operation: 'bispectrum', ...params });
+    void runWithProgress(timingJob.execute(params, () => timingApi.createBispectrum(params)), { operation: 'bispectrum', ...params });
   };
 
   const heatmapData = useMemo<Data[]>(() => {

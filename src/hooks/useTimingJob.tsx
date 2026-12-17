@@ -6,27 +6,38 @@ import { runBackgroundAnalysis } from '@/api/backgroundJobs';
 import { jobApi } from '@/api/jobApi';
 import { timingApi, type TimingOperation } from '@/api/timingApi';
 import type { ApiResponse } from '@/api/client';
-import type { Job } from '@/types/job';
+import type { AnalysisProgress } from '@/api/projectResults';
+import { spectrumApi, type SpectrumOperation } from '@/api/spectrumApi';
 
 /** Keep the direct endpoint as the default. Both execution modes use the same analysis runner. */
-export function useTimingJob<T>(operation: TimingOperation, running: boolean) {
+export function useTimingJob<T>(operation: TimingOperation, running: boolean, job?: AnalysisProgress) {
+  return useQuickLookJob<T>(operation, running, job, 'Timing', (params) => timingApi.startJob(operation, params));
+}
+
+export function useSpectrumJob<T>(operation: SpectrumOperation, running: boolean, job?: AnalysisProgress) {
+  return useQuickLookJob<T>(operation, running, job, 'Spectrum', (params) => spectrumApi.startJob(operation, params));
+}
+
+function useQuickLookJob<T>(
+  operation: TimingOperation | SpectrumOperation, running: boolean, job: AnalysisProgress | undefined,
+  label: string, start: (params: Record<string, unknown>) => Promise<ApiResponse<{ job_id: string }>>,
+) {
   const [background, setBackground] = useWorkspaceState(`QuickLook/${operation}:background`, false);
-  const [job, setJob] = useState<Job | null>(null);
-  const [cancelError, setCancelError] = useState('');
+  const [cancelError, setCancelError] = useState<{ id: string; message: string } | null>(null);
   function execute(params: Record<string, unknown>, direct: () => Promise<ApiResponse<T>>) {
-    setJob(null);
-    setCancelError('');
-    if (!background) return direct();
-    const epoch = captureBackendEpoch();
-    return runBackgroundAnalysis<T>(() => timingApi.startJob(operation, params), {
-      onJob: (next) => {
-        if (isBackendEpochCurrent(epoch)) setJob(next);
-      },
-    });
+    return (onJob: (job: AnalysisProgress) => void) => {
+      setCancelError(null);
+      if (!background) return direct();
+      return runBackgroundAnalysis<T>(() => start(params), { onJob });
+    };
   }
+
   const cancel = async (id: string) => {
+    const epoch = captureBackendEpoch();
     const response = await jobApi.cancelJob(id);
-    if (!response.success) setCancelError(response.message || 'Cancellation failed. Check Jobs for the latest status.');
+    if (!response.success && isBackendEpochCurrent(epoch)) {
+      setCancelError({ id, message: response.message || 'Cancellation failed. Check Jobs for the latest status.' });
+    }
   };
   const controls = (
     <>
@@ -37,9 +48,9 @@ export function useTimingJob<T>(operation: TimingOperation, running: boolean) {
       {running && background && job && ['pending', 'running'].includes(job.status) && (
         <Stack spacing={1} role="status">
           <Typography variant="caption">{job.progress_message || job.status}</Typography>
-          <LinearProgress variant="determinate" value={100 * job.progress} aria-label="Timing progress" />
+          <LinearProgress variant="determinate" value={100 * job.progress} aria-label={label + ' progress'} />
           <Button size="small" onClick={() => void cancel(job.id)}>Cancel analysis</Button>
-          {cancelError && <Alert severity="warning">{cancelError}</Alert>}
+          {cancelError?.id === job.id && <Alert severity="warning">{cancelError.message}</Alert>}
         </Stack>
       )}
     </>

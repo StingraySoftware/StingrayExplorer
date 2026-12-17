@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from 'vitest';
 import { captureBackendEpoch, publishBackendEpoch, subscribeBackendEpoch } from './backendEpoch';
 import {
-  acceptAnalysisResult, analysisRuntimeState, beginAnalysisRequest, failAnalysisRequest,
+  acceptAnalysisResult, analysisRuntimeState, reportAnalysisJob, beginAnalysisRequest, failAnalysisRequest,
   forgetAnalysis, rememberAnalysis, restoredAnalysis, restoreAnalyses, savedAnalyses, onProjectRestored,
 } from './projectResults';
 import { beginWorkspaceRequest, captureWorkspaceRevision, getWorkspaceChanges, markWorkspaceSaved, resetWorkspaceChanges } from './workspaceChanges';
@@ -202,4 +202,30 @@ it('normalizes missing legacy wrapper metadata before restoring a read-only view
     result: { power: [1] }, resultInputs: null, resultIdentity: null,
     warnings: [], resultWarnings: [], stale: true, running: false,
   }));
+});
+
+it('keeps progress with the live request across remounts, never in the saved result', () => {
+  const label = 'Averaged Power Spectrum';
+  publishBackendEpoch(4, true);
+  rememberAnalysis(label, record);
+  const old = beginAnalysisRequest(label);
+  const update = { id: 'one', progress: 0.3, status: 'running' as const, progress_message: 'FFT' };
+  reportAnalysisJob(old, update);
+  expect(analysisRuntimeState(label).job).toEqual(update);
+  expect(savedAnalyses()[label]).not.toHaveProperty('job');
+  const current = beginAnalysisRequest(label);
+  expect(analysisRuntimeState(label).job).toBeUndefined();
+  reportAnalysisJob(current, { ...update, id: 'two' });
+  reportAnalysisJob(old, update);
+  expect(analysisRuntimeState(label).job?.id).toBe('two');
+  failAnalysisRequest(current, 'Cancelled');
+  expect(analysisRuntimeState(label).job).toBeUndefined();
+  expect(analysisRuntimeState(label).result).toEqual(record.result);
+  expect(analysisRuntimeState(label).previous).toBe(true);
+  const last = beginAnalysisRequest(label);
+  reportAnalysisJob(last, update);
+  publishBackendEpoch(5, true);
+  reportAnalysisJob(last, update);
+  expect(analysisRuntimeState(label).job).toBeUndefined();
+  expect(analysisRuntimeState(label).stale).toBe(true);
 });

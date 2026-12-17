@@ -1,3 +1,5 @@
+import { useSpectrumJob } from '@/hooks/useTimingJob';
+import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
 import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, { useEffect } from 'react';
@@ -72,7 +74,8 @@ const PowerSpectrumPage: React.FC = () => {
   const [noiseLevel, setNoiseLevel] = React.useState<number | null>(null);
   const [markers, setMarkers] = React.useState<SignificanceMarkers | null>(null);
   const queryClient = useQueryClient();
-  const { result, running, error, warnings, run, resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable } = useAnalysisRunner<PowerSpectrumData>('Power Spectrum');
+  const { result, running, error, warnings, run, runWithProgress, job, resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable } = useAnalysisRunner<PowerSpectrumData>('Power Spectrum');
+  const spectrumJob = useSpectrumJob<PowerSpectrumData>('power-spectrum', running, job);
   const scientificWarnings = [...new Set([...warnings, ...(result?.warnings ?? [])])];
 
   const lastStoredName = result?.name ?? null;
@@ -147,7 +150,7 @@ const PowerSpectrumPage: React.FC = () => {
         norm,
         output_name,
       };
-    void run(() => spectrumApi.createPowerSpectrum(params), { operation: 'power_spectrum', ...params });
+    void runWithProgress(spectrumJob.execute(params, () => spectrumApi.createPowerSpectrum(params)), { operation: 'power_spectrum', ...params });
   };
 
   const handleRebin = (): void => {
@@ -308,6 +311,7 @@ const PowerSpectrumPage: React.FC = () => {
                   placeholder={eventList ? `${eventList}_ps` : ''}
                   helperText="Required to enable rebinning"
                 />
+                {spectrumJob.controls}
                 <Button
                   variant="contained"
                   startIcon={running ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
@@ -448,6 +452,7 @@ const PowerSpectrumPage: React.FC = () => {
                 </Alert>
               )}
               <AnalysisResultIdentity
+                latestRequestCancelled={error === BACKGROUND_CANCELLED_MESSAGE}
                 exportType={storedResultAvailable ? 'spectrum' : undefined}
                 inputs={resultInputs}
                 identity={resultIdentity}

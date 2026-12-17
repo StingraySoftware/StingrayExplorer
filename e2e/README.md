@@ -57,6 +57,13 @@ cross spectra and send them to Time Lags. Only the averaged cross spectrum
 also offers Coherence. The checks cover source identities, frequency bins,
 phase in radians and the conversion to time lags in seconds.
 
+Use `--spectrum-workers` to include both spectrum handoff options and run
+the single and averaged power and cross spectra in background processes.
+The workflow compares every plotted bin, phase, warning and source with
+the direct responses. It starts another averaged power spectrum on a stored
+light curve, leaves the page, returns and cancels it. Only the earlier
+successful result should remain in the catalogue and on screen.
+
 After a run with any of these options, run
 `python e2e/check_workspace_products.py /path/to/output` in the scientific
 environment. This independently checks all three project archives. For

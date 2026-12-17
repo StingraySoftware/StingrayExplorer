@@ -82,11 +82,11 @@ const CoherencePage: React.FC = () => {
     false,
   );
   const {
-    result, running, error, warnings, run,
+    result, running, error, warnings, runWithProgress, job,
     resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable,
   } = useAnalysisRunner<CoherenceData>('Coherence');
 
-  const timingJob = useTimingJob<CoherenceData>('coherence', running);
+  const timingJob = useTimingJob<CoherenceData>('coherence', running, job);
   const dtNum = parsePositiveNumber(dt);
   const segNum = parsePositiveNumber(segmentSize);
   const canRun = storeAsError(outputName) === null && pair.error === null && eventList1 !== '' && effectiveEventList2 !== '' && dtNum !== null && segNum !== null && !running && backendAvailable;
@@ -106,7 +106,7 @@ const CoherencePage: React.FC = () => {
   const handleRun = (): void => {
     if (!canRun || dtNum === null || segNum === null) return;
     const params = { ...requestParams, dt: dtNum, segment_size: segNum };
-    void run(() => timingJob.execute(params, () => timingApi.calculateCoherence(params)), { operation: 'coherence', ...params });
+    void runWithProgress(timingJob.execute(params, () => timingApi.calculateCoherence(params)), { operation: 'coherence', ...params });
   };
 
   const intrinsic = result?.intrinsic_coherence ?? null;

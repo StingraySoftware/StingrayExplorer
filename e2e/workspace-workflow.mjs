@@ -19,6 +19,7 @@ import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { checkSpectrumWorker, cancelCurveWorker } from './spectrum-workers.mjs';
 import { checkCrossHandoffs } from './cross-handoffs.mjs';
 import { checkPlotDownloads } from './plot-downloads.mjs';
 import { makeStoredPairs, checkStoredPairs, checkSimulationHandoff } from './stored-results.mjs';
@@ -26,6 +27,7 @@ import { replaceSpectrumWithPendingDiagnostic } from './workspace_observations.m
 
 const { values } = parseArgs({ options: {
   'tools-dir': { type: 'string' },
+  'spectrum-workers': { type: 'boolean' },
   'stored-results': { type: 'boolean' },
   'spectrum-handoffs': { type: 'boolean' },
   'cross-handoffs': { type: 'boolean' },
@@ -229,12 +231,13 @@ try {
   assert.ok(lightcurve.data.warnings.length > 0);
   record('selected photons create a warning-preserving light curve', { result_id: lightcurve.data.result_id });
 
-  if (values['cross-handoffs']) {
-    const transfers = await checkCrossHandoffs({ page, navigate, choose, responseAfter });
+  const workers = values['spectrum-workers'];
+  if (values['cross-handoffs'] || workers) {
+    const transfers = await checkCrossHandoffs({ page, navigate, choose, responseAfter }, workers);
     record('cross-spectrum handoffs retain both bands, source IDs, frequency grid and phase', { transfers });
   }
 
-  if (values['spectrum-handoffs']) {
+  if (values['spectrum-handoffs'] || workers) {
     const compute = (name) => responseAfter('/api/spectrum/' + name,
       () => page.getByRole('button', { name: 'Compute', exact: true }).click());
     await navigate('/quicklook/power-spectrum', 'Power Spectrum');
@@ -244,6 +247,7 @@ try {
     await page.getByLabel('To (PI channel)', { exact: true }).fill('600');
     await page.getByLabel('Time bin dt (s)', { exact: true }).fill('0.125');
     const single = await compute('power-spectrum');
+    if (workers) await checkSpectrumWorker({ page, responseAfter }, 'power-spectrum', single.data);
     const datasetId = single.data.inputs[0].dataset_id;
     assert.ok(datasetId);
     // Send the submitted input, including its identity, even after editing.
@@ -269,6 +273,7 @@ try {
       assert.equal(params.norm, single.data.norm);
       assert.deepEqual(product.data.inputs, single.data.inputs);
       if (operation === 'averaged-power-spectrum') {
+        if (workers) await checkSpectrumWorker({ page, responseAfter }, operation, product.data);
         await segment.fill('8');
       } else {
         await page.getByLabel('Store as (optional)', { exact: true }).fill('workflow_dynamic_worker');
@@ -302,6 +307,11 @@ try {
   await page.getByLabel('Store as (optional)', { exact: true }).fill('workflow_original');
   const original = await responseAfter('/api/spectrum/averaged-power-spectrum', () => page.getByRole('button', { name: 'Compute', exact: true }).click());
 
+  if (workers) {
+    record('all four 1D spectrum workers preserve values, warnings and source identities');
+    await cancelCurveWorker({ page, navigate, responseAfter }, original.data);
+    record('light curve worker remains cancellable after navigation and keeps the previous spectrum');
+  }
   const current = await replaceSpectrumWithPendingDiagnostic(page, original.data.result_id, async () => {
     await choose('Normalization', 'frac');
     await page.getByLabel('Store as (optional)', { exact: true }).fill('workflow_current');
