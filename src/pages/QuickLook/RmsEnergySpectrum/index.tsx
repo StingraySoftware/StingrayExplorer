@@ -1,3 +1,5 @@
+import { useEventJob } from '@/hooks/useTimingJob';
+import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
 import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, {} from 'react';
@@ -56,13 +58,14 @@ const RmsEnergySpectrumPage: React.FC = () => {
     result,
     running,
     error,
-    run,
+    runWithProgress, job,
     resultInputs,
     resultIdentity,
     resultStatus,
     backendAvailable,
     resultStale,
   } = useAnalysisRunner<RmsSpectrumData>('RMS Energy Spectrum');
+  const analysisJob = useEventJob<RmsSpectrumData>('varenergy/rms-spectrum', running, job);
 
   const binTimeNum = parsePositiveNumber(binTime);
   const segNum = parsePositiveNumber(segmentSize);
@@ -136,8 +139,8 @@ const RmsEnergySpectrumPage: React.FC = () => {
       log_bands: logBands,
       norm,
     };
-    void run(
-      () => varenergyApi.rmsSpectrum(parameters),
+    void runWithProgress(
+      analysisJob.execute(parameters, () => varenergyApi.rmsSpectrum(parameters)),
       { operation: 'rms_energy_spectrum', ...parameters }
     );
   };
@@ -297,6 +300,7 @@ const RmsEnergySpectrumPage: React.FC = () => {
                   </Select>
                 </FormControl>
                 <StoreAsField value={outputName} onChange={setOutputName} />
+                {analysisJob.controls}
                 <Button
                   variant="contained"
                   startIcon={running ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
@@ -346,6 +350,7 @@ const RmsEnergySpectrumPage: React.FC = () => {
                 backendAvailable={backendAvailable}
               />
               <AnalysisResultIdentity
+                latestRequestCancelled={error === BACKGROUND_CANCELLED_MESSAGE}
                 inputs={resultInputs}
                 identity={resultIdentity}
                 status={resultStatus}

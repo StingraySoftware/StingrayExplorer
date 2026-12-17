@@ -1,3 +1,5 @@
+import { useEventJob } from '@/hooks/useTimingJob';
+import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
 import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, {} from 'react';
@@ -62,7 +64,7 @@ const VariableEnergySpectrumPage: React.FC = () => {
     result,
     running,
     error,
-    run,
+    runWithProgress, job,
     resultInputs,
     resultIdentity,
     resultStatus,
@@ -71,6 +73,7 @@ const VariableEnergySpectrumPage: React.FC = () => {
   } = useAnalysisRunner<VariableEnergySpectrumData>(
     'Variable Energy Spectrum'
   );
+  const analysisJob = useEventJob<VariableEnergySpectrumData>('varenergy/variable-energy-spectrum', running, job);
 
   const binTimeNum = parsePositiveNumber(binTime);
   const segNum = parsePositiveNumber(segmentSize);
@@ -169,8 +172,8 @@ const VariableEnergySpectrumPage: React.FC = () => {
       ref_min: refMinNum ?? null,
       ref_max: refMaxNum ?? null,
     };
-    void run(
-      () => varenergyApi.variableEnergySpectrum(parameters),
+    void runWithProgress(
+      analysisJob.execute(parameters, () => varenergyApi.variableEnergySpectrum(parameters)),
       { operation: 'variable_energy_spectrum', ...parameters }
     );
   };
@@ -328,6 +331,7 @@ const VariableEnergySpectrumPage: React.FC = () => {
                   />
                 </Box>
                 <StoreAsField value={outputName} onChange={setOutputName} />
+                {analysisJob.controls}
                 <Button
                   variant="contained"
                   startIcon={running ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
@@ -383,6 +387,7 @@ const VariableEnergySpectrumPage: React.FC = () => {
                 backendAvailable={backendAvailable}
               />
               <AnalysisResultIdentity
+                latestRequestCancelled={error === BACKGROUND_CANCELLED_MESSAGE}
                 inputs={resultInputs}
                 identity={resultIdentity}
                 status={resultStatus}

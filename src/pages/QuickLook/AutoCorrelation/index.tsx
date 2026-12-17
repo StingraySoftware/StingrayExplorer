@@ -1,3 +1,5 @@
+import { useEventJob } from '@/hooks/useTimingJob';
+import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
 import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, {} from 'react';
@@ -39,8 +41,9 @@ const AutoCorrelationPage: React.FC = () => {
   const [outputName, setOutputName] = useWorkspaceState(form.outputName, '');
 
   const {
-    result, running, error, run, resultInputs, resultIdentity, resultStatus, backendAvailable, resultStale,
+    result, running, error, runWithProgress, job, resultInputs, resultIdentity, resultStatus, backendAvailable, resultStale,
   } = useAnalysisRunner<CorrelationData>('Auto Correlation');
+  const analysisJob = useEventJob<CorrelationData>('correlation/auto-correlation', running, job);
 
   const formSchema = useFormSchema('auto_correlation');
   // Parameter controls and their validation come from the backend schema.
@@ -61,7 +64,7 @@ const AutoCorrelationPage: React.FC = () => {
   const handleRun = (): void => {
     if (!canRun || dtNum === null) return;
     const params = { ...requestParams, dt: dtNum };
-    void run(() => correlationApi.autoCorrelation(params), { operation: 'auto_correlation', ...params });
+    void runWithProgress(analysisJob.execute(params, () => correlationApi.autoCorrelation(params)), { operation: 'auto_correlation', ...params });
   };
 
   const traces: Data[] = result
@@ -130,6 +133,7 @@ const AutoCorrelationPage: React.FC = () => {
                   is not shown as a measurement here.
                 </Typography>
                 <StoreAsField value={outputName} onChange={setOutputName} />
+                {analysisJob.controls}
                 <Button
                   variant="contained"
                   startIcon={running ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
@@ -176,6 +180,7 @@ const AutoCorrelationPage: React.FC = () => {
                 backendAvailable={backendAvailable}
               />
               <AnalysisResultIdentity
+                latestRequestCancelled={error === BACKGROUND_CANCELLED_MESSAGE}
                 inputs={resultInputs}
                 identity={resultIdentity}
                 status={resultStatus}

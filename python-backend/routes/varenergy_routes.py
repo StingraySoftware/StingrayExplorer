@@ -9,6 +9,7 @@ from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from services.analysis_jobs import submit_event_job
 from models.event_selection import NonSpectralEventSelection
 
 from services.color_service import ColorService
@@ -47,6 +48,7 @@ class ColorEvolutionRequest(BaseModel):
     event_list_name: str
     selection: Optional[NonSpectralEventSelection] = None
     # Optional: also store the result under this name (General I/O, projects).
+    background: bool = False
     output_name: Optional[str] = None
     color1_soft: Band
     color1_hard: Band
@@ -83,6 +85,7 @@ class RmsSpectrumRequest(BaseModel):
     event_list_name: str
     selection: Optional[NonSpectralEventSelection] = None
     # Optional: also store the result under this name (General I/O, projects).
+    background: bool = False
     output_name: Optional[str] = None
     bin_time: float
     segment_size: float
@@ -99,6 +102,7 @@ class LagSpectrumRequest(BaseModel):
     event_list_name: str
     selection: Optional[NonSpectralEventSelection] = None
     # Optional: also store the result under this name (General I/O, projects).
+    background: bool = False
     output_name: Optional[str] = None
     bin_time: float
     segment_size: float
@@ -119,6 +123,7 @@ class ExcessVarianceRequest(BaseModel):
     event_list_name: str
     selection: Optional[NonSpectralEventSelection] = None
     # Optional: also store the result under this name (General I/O, projects).
+    background: bool = False
     output_name: Optional[str] = None
     bin_time: float
     energy_min: float
@@ -132,6 +137,7 @@ class VariableEnergySpectrumRequest(BaseModel):
     event_list_name: str
     selection: Optional[NonSpectralEventSelection] = None
     # Optional: also store the result under this name (General I/O, projects).
+    background: bool = False
     output_name: Optional[str] = None
     bin_time: float
     segment_size: float
@@ -151,6 +157,7 @@ class CovarianceSpectrumRequest(BaseModel):
     event_list_name: str
     selection: Optional[NonSpectralEventSelection] = None
     # Optional: also store the result under this name (General I/O, projects).
+    background: bool = False
     output_name: Optional[str] = None
     bin_time: float
     freq_min: float
@@ -168,6 +175,7 @@ class AvgCovarianceSpectrumRequest(BaseModel):
     event_list_name: str
     selection: Optional[NonSpectralEventSelection] = None
     # Optional: also store the result under this name (General I/O, projects).
+    background: bool = False
     output_name: Optional[str] = None
     bin_time: float
     segment_size: float
@@ -185,9 +193,15 @@ class AvgCovarianceSpectrumRequest(BaseModel):
 @router.post("/rms-spectrum")
 async def rms_spectrum(
     request: RmsSpectrumRequest,
+    http_request: Request,
     service: VarEnergyService = Depends(get_varenergy_service),
 ):
     """Compute the rms spectrum as a function of energy."""
+    if request.background:
+        return await asyncio.to_thread(
+            submit_event_job, service, http_request.app.state.job_manager,
+            "varenergy_rms_spectrum", request.model_dump(exclude={"background"}),
+        )
     return await asyncio.to_thread(
         service.rms_spectrum,
         event_list_name=request.event_list_name,
@@ -208,9 +222,15 @@ async def rms_spectrum(
 @router.post("/lag-spectrum")
 async def lag_spectrum(
     request: LagSpectrumRequest,
+    http_request: Request,
     service: VarEnergyService = Depends(get_varenergy_service),
 ):
     """Compute the time-lag spectrum as a function of energy."""
+    if request.background:
+        return await asyncio.to_thread(
+            submit_event_job, service, http_request.app.state.job_manager,
+            "varenergy_lag_spectrum", request.model_dump(exclude={"background"}),
+        )
     return await asyncio.to_thread(
         service.lag_spectrum,
         event_list_name=request.event_list_name,
@@ -232,9 +252,15 @@ async def lag_spectrum(
 @router.post("/excess-variance")
 async def excess_variance(
     request: ExcessVarianceRequest,
+    http_request: Request,
     service: VarEnergyService = Depends(get_varenergy_service),
 ):
     """Compute the excess-variance spectrum as a function of energy."""
+    if request.background:
+        return await asyncio.to_thread(
+            submit_event_job, service, http_request.app.state.job_manager,
+            "varenergy_excess_variance_spectrum", request.model_dump(exclude={"background"}),
+        )
     return await asyncio.to_thread(
         service.excess_variance_spectrum,
         event_list_name=request.event_list_name,
@@ -252,9 +278,15 @@ async def excess_variance(
 @router.post("/variable-energy-spectrum")
 async def variable_energy_spectrum(
     request: VariableEnergySpectrumRequest,
+    http_request: Request,
     service: VarEnergyService = Depends(get_varenergy_service),
 ):
     """Compute counts, fractional rms and lag spectra in one pass."""
+    if request.background:
+        return await asyncio.to_thread(
+            submit_event_job, service, http_request.app.state.job_manager,
+            "varenergy_variable_energy_spectrum", request.model_dump(exclude={"background"}),
+        )
     return await asyncio.to_thread(
         service.variable_energy_spectrum,
         event_list_name=request.event_list_name,
@@ -276,9 +308,15 @@ async def variable_energy_spectrum(
 @router.post("/covariance-spectrum")
 async def covariance_spectrum(
     request: CovarianceSpectrumRequest,
+    http_request: Request,
     service: VarEnergyService = Depends(get_varenergy_service),
 ):
     """Compute the covariance spectrum over the whole observation."""
+    if request.background:
+        return await asyncio.to_thread(
+            submit_event_job, service, http_request.app.state.job_manager,
+            "varenergy_covariance_spectrum", request.model_dump(exclude={"background"}),
+        )
     return await asyncio.to_thread(
         service.covariance_spectrum,
         event_list_name=request.event_list_name,
@@ -300,9 +338,15 @@ async def covariance_spectrum(
 @router.post("/avg-covariance-spectrum")
 async def avg_covariance_spectrum(
     request: AvgCovarianceSpectrumRequest,
+    http_request: Request,
     service: VarEnergyService = Depends(get_varenergy_service),
 ):
     """Compute the segment-averaged covariance spectrum."""
+    if request.background:
+        return await asyncio.to_thread(
+            submit_event_job, service, http_request.app.state.job_manager,
+            "varenergy_averaged_covariance_spectrum", request.model_dump(exclude={"background"}),
+        )
     return await asyncio.to_thread(
         service.avg_covariance_spectrum,
         event_list_name=request.event_list_name,
@@ -325,9 +369,15 @@ async def avg_covariance_spectrum(
 @router.post("/color-evolution")
 async def color_evolution(
     request: ColorEvolutionRequest,
+    http_request: Request,
     service: ColorService = Depends(get_color_service),
 ):
     """Colour-colour and hardness-intensity diagram values per segment."""
+    if request.background:
+        return await asyncio.to_thread(
+            submit_event_job, service, http_request.app.state.job_manager,
+            "color_evolution", request.model_dump(exclude={"background"}),
+        )
     return await asyncio.to_thread(
         service.color_evolution,
         event_list_name=request.event_list_name,

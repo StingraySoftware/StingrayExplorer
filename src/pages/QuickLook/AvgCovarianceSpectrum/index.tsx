@@ -1,3 +1,5 @@
+import { useEventJob } from '@/hooks/useTimingJob';
+import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
 import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, {} from 'react';
@@ -57,7 +59,7 @@ const AvgCovarianceSpectrumPage: React.FC = () => {
     result,
     running,
     error,
-    run,
+    runWithProgress, job,
     resultInputs,
     resultIdentity,
     resultStatus,
@@ -66,6 +68,7 @@ const AvgCovarianceSpectrumPage: React.FC = () => {
   } = useAnalysisRunner<CovarianceSpectrumData>(
     'Averaged Covariance Spectrum'
   );
+  const analysisJob = useEventJob<CovarianceSpectrumData>('varenergy/avg-covariance-spectrum', running, job);
 
   const binTimeNum = parsePositiveNumber(binTime);
   const segNum = parsePositiveNumber(segmentSize);
@@ -175,8 +178,8 @@ const AvgCovarianceSpectrumPage: React.FC = () => {
       ref_max: refMaxNum,
       norm,
     };
-    void run(
-      () => varenergyApi.avgCovarianceSpectrum(parameters),
+    void runWithProgress(
+      analysisJob.execute(parameters, () => varenergyApi.avgCovarianceSpectrum(parameters)),
       { operation: 'averaged_covariance_spectrum', ...parameters }
     );
   };
@@ -340,6 +343,7 @@ const AvgCovarianceSpectrumPage: React.FC = () => {
                     : 'Absolute normalization retains the source count-rate scale.'}
                 </Typography>
                 <StoreAsField value={outputName} onChange={setOutputName} />
+                {analysisJob.controls}
                 <Button
                   variant="contained"
                   startIcon={running ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
@@ -411,6 +415,7 @@ const AvgCovarianceSpectrumPage: React.FC = () => {
                 backendAvailable={backendAvailable}
               />
               <AnalysisResultIdentity
+                latestRequestCancelled={error === BACKGROUND_CANCELLED_MESSAGE}
                 inputs={resultInputs}
                 identity={resultIdentity}
                 status={resultStatus}

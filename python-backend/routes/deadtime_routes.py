@@ -9,6 +9,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
+from services.analysis_jobs import submit_event_job
 from models.event_selection import EventSelection
 
 from services.deadtime_service import DeadtimeService
@@ -32,6 +33,7 @@ class PdsCorrectionRequest(BaseModel):
     event_list_name: str
     selection: Optional[EventSelection] = None
     # Optional: also store the result under this name (General I/O, projects).
+    background: bool = False
     output_name: Optional[str] = None
     dt: float
     segment_size: float
@@ -46,6 +48,7 @@ class FadCorrectionRequest(BaseModel):
     selection_1: Optional[EventSelection] = None
     selection_2: Optional[EventSelection] = None
     # Optional: also store the result under this name (General I/O, projects).
+    background: bool = False
     output_name: Optional[str] = None
     dt: float
     segment_size: float
@@ -57,9 +60,15 @@ class FadCorrectionRequest(BaseModel):
 @router.post("/pds-correction")
 async def pds_correction(
     request: PdsCorrectionRequest,
+    http_request: Request,
     service: DeadtimeService = Depends(get_deadtime_service),
 ):
     """Apply the model dead-time correction to an averaged power spectrum."""
+    if request.background:
+        return await asyncio.to_thread(
+            submit_event_job, service, http_request.app.state.job_manager,
+            "deadtime_pds_correction", request.model_dump(exclude={"background"}),
+        )
     return await asyncio.to_thread(
         service.calculate_pds_correction,
         event_list_name=request.event_list_name,
@@ -76,9 +85,15 @@ async def pds_correction(
 @router.post("/fad-correction")
 async def fad_correction(
     request: FadCorrectionRequest,
+    http_request: Request,
     service: DeadtimeService = Depends(get_deadtime_service),
 ):
     """Apply the FAD dead-time correction using two independent detectors."""
+    if request.background:
+        return await asyncio.to_thread(
+            submit_event_job, service, http_request.app.state.job_manager,
+            "deadtime_fad_correction", request.model_dump(exclude={"background"}),
+        )
     return await asyncio.to_thread(
         service.calculate_fad_correction,
         event_list_1_name=request.event_list_1_name,

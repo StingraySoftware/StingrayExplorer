@@ -1,3 +1,5 @@
+import { useEventJob } from '@/hooks/useTimingJob';
+import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
 import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, {} from 'react';
@@ -58,7 +60,7 @@ const CovarianceSpectrumPage: React.FC = () => {
     result,
     running,
     error,
-    run,
+    runWithProgress, job,
     resultInputs,
     resultIdentity,
     resultStatus,
@@ -67,6 +69,7 @@ const CovarianceSpectrumPage: React.FC = () => {
   } = useAnalysisRunner<CovarianceSpectrumData>(
     'Covariance Spectrum'
   );
+  const analysisJob = useEventJob<CovarianceSpectrumData>('varenergy/covariance-spectrum', running, job);
 
   const binTimeNum = parsePositiveNumber(binTime);
 
@@ -176,8 +179,8 @@ const CovarianceSpectrumPage: React.FC = () => {
       ref_max: refMaxNum,
       norm,
     };
-    void run(
-      () => varenergyApi.covarianceSpectrum(parameters),
+    void runWithProgress(
+      analysisJob.execute(parameters, () => varenergyApi.covarianceSpectrum(parameters)),
       { operation: 'covariance_spectrum', ...parameters }
     );
   };
@@ -337,6 +340,7 @@ const CovarianceSpectrumPage: React.FC = () => {
                   segments.
                 </Typography>
                 <StoreAsField value={outputName} onChange={setOutputName} />
+                {analysisJob.controls}
                 <Button
                   variant="contained"
                   startIcon={running ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
@@ -410,6 +414,7 @@ const CovarianceSpectrumPage: React.FC = () => {
                 backendAvailable={backendAvailable}
               />
               <AnalysisResultIdentity
+                latestRequestCancelled={error === BACKGROUND_CANCELLED_MESSAGE}
                 inputs={resultInputs}
                 identity={resultIdentity}
                 status={resultStatus}

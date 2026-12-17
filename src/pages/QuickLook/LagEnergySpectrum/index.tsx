@@ -1,3 +1,5 @@
+import { useEventJob } from '@/hooks/useTimingJob';
+import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
 import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, {} from 'react';
@@ -51,13 +53,14 @@ const LagEnergySpectrumPage: React.FC = () => {
     result,
     running,
     error,
-    run,
+    runWithProgress, job,
     resultInputs,
     resultIdentity,
     resultStatus,
     backendAvailable,
     resultStale,
   } = useAnalysisRunner<LagSpectrumData>('Lag-Energy Spectrum');
+  const analysisJob = useEventJob<LagSpectrumData>('varenergy/lag-spectrum', running, job);
 
   const binTimeNum = parsePositiveNumber(binTime);
   const segNum = parsePositiveNumber(segmentSize);
@@ -152,8 +155,8 @@ const LagEnergySpectrumPage: React.FC = () => {
       ref_min: useRefBand ? refMinNum : null,
       ref_max: useRefBand ? refMaxNum : null,
     };
-    void run(
-      () => varenergyApi.lagSpectrum(parameters),
+    void runWithProgress(
+      analysisJob.execute(parameters, () => varenergyApi.lagSpectrum(parameters)),
       { operation: 'lag_energy_spectrum', ...parameters }
     );
   };
@@ -340,6 +343,7 @@ const LagEnergySpectrumPage: React.FC = () => {
                   specific band. stingray requires both edges or neither.
                 </Typography>
                 <StoreAsField value={outputName} onChange={setOutputName} />
+                {analysisJob.controls}
                 <Button
                   variant="contained"
                   startIcon={running ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
@@ -395,6 +399,7 @@ const LagEnergySpectrumPage: React.FC = () => {
                 backendAvailable={backendAvailable}
               />
               <AnalysisResultIdentity
+                latestRequestCancelled={error === BACKGROUND_CANCELLED_MESSAGE}
                 inputs={resultInputs}
                 identity={resultIdentity}
                 status={resultStatus}

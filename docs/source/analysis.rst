@@ -140,9 +140,23 @@ unfiltered event-based power spectrum can seed a pulsar search around the
 measured frequency in Hz. A cross spectrum passes both event selections and
 the bin width to time lags. An averaged cross spectrum can also seed coherence.
 
-For time lags, coherence, power colours and bispectra, select **Run as a
-cancellable background job** before starting to enable cancellation.
-You can also reach Jobs in the header when the sidebar is collapsed.
+Select **Run as a cancellable background job** before computing a single or
+averaged power or cross spectrum, a correlation, an energy spectrum, a colour
+diagram, a dead-time correction, time lags, coherence, power colours or a
+bispectrum. Dynamical Power Spectrum has a separate **Run in background
+(cancellable)** option and can show a preview. Leave the option off to use the
+original direct calculation. The setting applies to the calculation itself.
+Rebinning and diagnostics have separate controls.
+
+For example, choose a stored light curve on **Averaged Power Spectrum**, set
+the segment length, enable background execution and press **Compute**. You can
+navigate away, return to that page and press **Cancel analysis** while the job
+is queued or running. A cancellation leaves the previous successful plot and
+its submitted inputs available. You can also open **Jobs** in the header when the
+sidebar is collapsed. A new named result requires a free name when the worker finishes.
+If an input is deleted or replaced during the calculation, the worker cannot
+publish under the replacement's name.
+
 The in-memory history retains up to 100 completed jobs and clears on
 backend restart. Save a project to retain your scientific results.
 

@@ -1,3 +1,5 @@
+import { useEventJob } from '@/hooks/useTimingJob';
+import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
 import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React from 'react';
@@ -94,13 +96,14 @@ const ColorDiagramsPage: React.FC = () => {
     running,
     error,
     warnings,
-    run,
+    runWithProgress, job,
     resultInputs,
     resultIdentity,
     resultStatus,
     backendAvailable,
     resultStale,
   } = useAnalysisRunner<ColorEvolutionData>('Colour Diagrams');
+  const analysisJob = useEventJob<ColorEvolutionData>('varenergy/color-evolution', running, job);
 
   const unit: 'keV' | 'PI' = usePi ? 'PI' : 'keV';
   const c1Soft = parseBand(color1.soft, 'Colour 1 soft band', unit);
@@ -144,7 +147,7 @@ const ColorDiagramsPage: React.FC = () => {
   const handleRun = (): void => {
     if (!canRun) return;
     const params = { ...requestParams };
-    void run(() => varenergyApi.colorEvolution(params), { operation: 'color_evolution', ...params });
+    void runWithProgress(analysisJob.execute(params, () => varenergyApi.colorEvolution(params)), { operation: 'color_evolution', ...params });
   };
 
   // Labels and values come from the result, so editing the bands cannot
@@ -322,6 +325,7 @@ const ColorDiagramsPage: React.FC = () => {
                 )}
                 <StoreAsField value={outputName} onChange={setOutputName} />
                 {validationError ? <Alert severity="warning">{validationError}</Alert> : null}
+                {analysisJob.controls}
                 <Button
                   variant="contained"
                   startIcon={running ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
@@ -363,6 +367,7 @@ const ColorDiagramsPage: React.FC = () => {
                   backendAvailable={backendAvailable}
                 />
                 <AnalysisResultIdentity
+                  latestRequestCancelled={error === BACKGROUND_CANCELLED_MESSAGE}
                   inputs={resultInputs}
                   identity={resultIdentity}
                   status={resultStatus}

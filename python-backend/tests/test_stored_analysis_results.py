@@ -720,3 +720,78 @@ def test_concurrent_timing_publication_has_one_winner(loaded_state):
     winner = next(result for result in results if result["success"])
     assert loaded_state.get_analysis_result("shared") == winner["data"]
     assert list_stored_records(loaded_state) == [winner["stored_result"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ROUTES)
+async def test_stored_event_worker_matches_direct(inputs, operation):
+    from services.job_manager import JobManager
+    from tests.test_process_jobs import _client, _wait
+    from tests.test_workspace_workflow import _empty_app
+
+    app = _empty_app()
+    state = app.state.state_manager = _state(inputs)
+    jobs = app.state.job_manager = JobManager(state, None, max_workers=1)
+    path, body = ROUTES[operation]
+    try:
+        async with await _client(app) as client:
+            direct = (await client.post(path, json={**body, "output_name": "direct"})).json()
+            assert direct["success"], direct["message"]
+            request = {**body, "output_name": "worker", "background": True}
+            submitted = (await client.post(path, json=request)).json()
+            assert submitted["success"], submitted["message"]
+            assert "job_id" in submitted["data"], "Background request ran synchronously"
+            job_id = submitted["data"]["job_id"]
+            job = await _wait(client, job_id)
+            assert job["status"] == "completed", job
+            result = (await client.get(f"/api/jobs/{job_id}/result")).json()
+            assert result["success"]
+            assert result["data"] == direct["data"]
+            identity = result["stored_result"]
+            assert identity["backend_session_id"] == state.session_id
+            assert identity["result_id"] != direct["stored_result"]["result_id"]
+            assert identity["result_id"] == job["result"]["result_id"]
+            assert identity["kind"] == STORED_OPERATIONS[operation][0]
+            record = state.get_analysis_result("worker")
+            expected = state.get_analysis_result("direct")
+            assert record["metadata"] == expected["metadata"]
+            provenance = record["provenance"]
+            assert provenance["result_id"] == identity["result_id"]
+            assert provenance["operation"] == operation
+            assert provenance["input_source"] == expected["provenance"]["input_source"]
+            for column in CASES[operation][1]:
+                np.testing.assert_array_equal(record[column], expected[column])
+            duplicate = (await client.post(path, json=request)).json()
+            assert not duplicate["success"]
+            assert state.get_analysis_result("worker") is record
+    finally:
+        jobs.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_anonymous_selected_correlation_job_retains_no_catalogue_record(inputs):
+    from services.job_manager import JobManager
+    from tests.test_process_jobs import _client, _wait
+    from tests.test_workspace_workflow import _empty_app
+
+    app = _empty_app()
+    state = app.state.state_manager = _state(inputs)
+    jobs = app.state.job_manager = JobManager(state, None, max_workers=1)
+    path, body = ROUTES["correlation_auto"]
+    selected = {**body, "selection": {"energy_range": [1.0, 5.0]}}
+    try:
+        async with await _client(app) as client:
+            direct = (await client.post(path, json=selected)).json()
+            assert direct["success"] and direct["data"]["selection"]
+            submitted = (
+                await client.post(path, json={**selected, "background": True})
+            ).json()
+            job_id = submitted["data"]["job_id"]
+            job = await _wait(client, job_id)
+            assert job["status"] == "completed", job
+            result = (await client.get(f"/api/jobs/{job_id}/result")).json()
+            assert result["data"] == direct["data"]
+            assert "stored_result" not in result
+            assert not state.list_analysis_result_names()
+    finally:
+        jobs.shutdown()

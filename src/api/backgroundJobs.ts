@@ -1,6 +1,17 @@
-import { ApiResponse } from './client';
+import { apiClient, ApiResponse } from './client';
 import { jobApi } from './jobApi';
 import type { Job } from '@/types/job';
+
+export type EventAnalysisPath =
+  | 'correlation/auto-correlation' | 'correlation/cross-correlation'
+  | 'deadtime/pds-correction' | 'deadtime/fad-correction'
+  | 'varenergy/rms-spectrum' | 'varenergy/lag-spectrum' | 'varenergy/excess-variance'
+  | 'varenergy/variable-energy-spectrum' | 'varenergy/color-evolution'
+  | 'varenergy/covariance-spectrum' | 'varenergy/avg-covariance-spectrum';
+
+export function startEventJob(path: EventAnalysisPath, params: Record<string, unknown>): Promise<ApiResponse<{ job_id: string }>> {
+  return apiClient.post(`/api/${path}`, { ...params, background: true });
+}
 
 export interface BackgroundRunHandlers<P> {
   /** Every polled job record, for progress display. */

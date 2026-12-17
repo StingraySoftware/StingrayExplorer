@@ -128,11 +128,136 @@ def spectrum_analysis(payload, emit):
     return {"response": response, "stored": stored}
 
 
+def submit_event_job(service, job_manager, method, params):
+    """Capture immutable event inputs and admit the job to the shared budget."""
+    from .stored_results import STORED_OPERATIONS, output_name_error, stored_identity
+
+    labels = {
+        "create_bispectrum": "Bispectrum",
+        "calculate_power_colors": "Power colors",
+        "calculate_time_lags": "Time lags",
+        "calculate_coherence": "Coherence",
+    }
+    try:
+        descriptor = STORED_OPERATIONS.get(method)
+        label = descriptor[1] if descriptor else labels[method]
+        name = params.get("output_name")
+        problem = output_name_error(service.state, name)
+        if problem:
+            return service.create_result(False, message=problem)
+        session = service.state.session_id
+        captured = {}
+        for key in ("event_list_name", "event_list_1_name", "event_list_2_name"):
+            source = params.get(key)
+            if source is None or source in captured:
+                continue
+            snapshot = service.state.copy_event_data_with_identity(source)
+            if snapshot is None:
+                return service.create_result(
+                    False, message=f"EventList '{source}' not found"
+                )
+            captured[source] = snapshot
+        sources = {key: value[1] for key, value in captured.items()}
+
+        def publish(worker_result):
+            response = worker_result["response"]
+            if not response["success"]:
+                raise ValueError(response["message"] or "Timing analysis failed")
+            record = worker_result["stored"]
+            identity = response.get("stored_result", {})
+            if name is not None and (
+                record is None
+                or not identity.get("result_id")
+                or identity != stored_identity(name, record)
+                or identity.get("backend_session_id") != session
+                # These records keep names in the stored copy only. Timing
+                # products also identify their name on the display projection.
+                or (descriptor is None and response["data"].get("name") != name)
+                or (descriptor is not None and (
+                    not isinstance(record, dict)
+                    or record.get("name") != name
+                    or record["provenance"]["operation"] != method
+                    or identity.get("kind") != descriptor[0]
+                ))
+            ):
+                raise ValueError(
+                    "The timing result did not match the submitted request"
+                )
+            service.state.publish_timing_job(name, record, session, sources)
+            return {
+                "name": name or "",
+                "kind": identity.get("kind", descriptor[0] if descriptor else method),
+                "result_id": identity.get("result_id", ""),
+            }, response
+
+        job = job_manager.submit_analysis_job(
+            target="services.analysis_jobs:timing_analysis",
+            payload={
+                "method": method,
+                "params": params,
+                "session_id": session,
+                "sources": captured,
+            },
+            display_name=label,
+            publish=publish,
+        )
+        return service.create_result(
+            True, {"job_id": job.id}, f"{label} started in the background"
+        )
+    except Exception as error:
+        return service.handle_error(error, "Starting timing analysis")
+
+
+def _event_method(state, method):
+    """Import only the service needed for this worker's fixed operation."""
+    if method.startswith("varenergy_"):
+        from services.varenergy_service import VarEnergyService
+
+        energy = VarEnergyService(state)
+        return {
+            "varenergy_rms_spectrum": energy.rms_spectrum,
+            "varenergy_lag_spectrum": energy.lag_spectrum,
+            "varenergy_excess_variance_spectrum": energy.excess_variance_spectrum,
+            "varenergy_variable_energy_spectrum": energy.variable_energy_spectrum,
+            "varenergy_covariance_spectrum": energy.covariance_spectrum,
+            "varenergy_averaged_covariance_spectrum": energy.avg_covariance_spectrum,
+        }[method]
+    if method.startswith("correlation_"):
+        from services.correlation_service import CorrelationService
+
+        correlation = CorrelationService(state)
+        return {
+            "correlation_auto": correlation.auto_correlation,
+            "correlation_cross": correlation.cross_correlation,
+        }[method]
+    if method.startswith("deadtime_"):
+        from services.deadtime_service import DeadtimeService
+
+        deadtime = DeadtimeService(state)
+        return {
+            "deadtime_pds_correction": deadtime.calculate_pds_correction,
+            "deadtime_fad_correction": deadtime.calculate_fad_correction,
+        }[method]
+    if method == "color_evolution":
+        from services.color_service import ColorService
+
+        return ColorService(state).color_evolution
+
+    from services.timing_service import TimingService
+
+    service = TimingService(state)
+    return {
+        "create_bispectrum": service.create_bispectrum,
+        "calculate_power_colors": service.calculate_power_colors,
+        "calculate_time_lags": service.calculate_time_lags,
+        "calculate_coherence": service.calculate_coherence,
+    }[method]
+
+
 def timing_analysis(payload, emit):
-    """Run the same timing service against detached observations in a worker."""
+    """Run the same event service against detached observations in a worker."""
     from models.event_selection import EventSelection
     from services.state_manager import StateManager
-    from services.timing_service import TimingService
 
     emit("progress", (0.05, "Preparing event lists"))
     state = StateManager()
@@ -143,15 +268,8 @@ def timing_analysis(payload, emit):
     for key in ("selection", "selection_1", "selection_2"):
         if params.get(key) is not None:
             params[key] = EventSelection(**params[key])
-    service = TimingService(state)
-    methods = {
-        "create_bispectrum": service.create_bispectrum,
-        "calculate_power_colors": service.calculate_power_colors,
-        "calculate_time_lags": service.calculate_time_lags,
-        "calculate_coherence": service.calculate_coherence,
-    }
     emit("progress", (0.25, "Computing timing products"))
-    response = methods[payload["method"]](**params)
+    response = _event_method(state, payload["method"])(**params)
     emit("progress", (0.95, "Returning timing products"))
     name = params.get("output_name")
     stored = state.get_analysis_result(name) if name and response["success"] else None

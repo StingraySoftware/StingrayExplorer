@@ -1,3 +1,5 @@
+import { useEventJob } from '@/hooks/useTimingJob';
+import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
 import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, {} from 'react';
@@ -66,7 +68,7 @@ const ExcessVarianceSpectrumPage: React.FC = () => {
     result,
     running,
     error,
-    run,
+    runWithProgress, job,
     resultInputs,
     resultIdentity,
     resultStatus,
@@ -75,6 +77,7 @@ const ExcessVarianceSpectrumPage: React.FC = () => {
   } = useAnalysisRunner<ExcessVarianceData>(
     'Excess Variance Spectrum'
   );
+  const analysisJob = useEventJob<ExcessVarianceData>('varenergy/excess-variance', running, job);
 
   const binTimeNum = parsePositiveNumber(binTime);
   const energyMinNum = parsePositiveNumber(energyMin);
@@ -133,8 +136,8 @@ const ExcessVarianceSpectrumPage: React.FC = () => {
       log_bands: logBands,
       normalization,
     };
-    void run(
-      () => varenergyApi.excessVariance(parameters),
+    void runWithProgress(
+      analysisJob.execute(parameters, () => varenergyApi.excessVariance(parameters)),
       { operation: 'excess_variance_spectrum', ...parameters }
     );
   };
@@ -248,6 +251,7 @@ const ExcessVarianceSpectrumPage: React.FC = () => {
                   </Select>
                 </FormControl>
                 <StoreAsField value={outputName} onChange={setOutputName} />
+                {analysisJob.controls}
                 <Button
                   variant="contained"
                   startIcon={running ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
@@ -292,6 +296,7 @@ const ExcessVarianceSpectrumPage: React.FC = () => {
                 backendAvailable={backendAvailable}
               />
               <AnalysisResultIdentity
+                latestRequestCancelled={error === BACKGROUND_CANCELLED_MESSAGE}
                 inputs={resultInputs}
                 identity={resultIdentity}
                 status={resultStatus}

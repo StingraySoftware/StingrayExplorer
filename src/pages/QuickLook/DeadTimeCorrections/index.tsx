@@ -1,3 +1,5 @@
+import { useEventJob } from '@/hooks/useTimingJob';
+import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
 import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, {} from 'react';
@@ -108,8 +110,9 @@ const DeadTimeCorrectionsPage: React.FC = () => {
     resultStatus: pdsResultStatus,
     backendAvailable: pdsBackendAvailable,
     resultStale: pdsResultStale,
-    run: runPds,
+    runWithProgress: runPds, job: pdsJob,
   } = useAnalysisRunner<PdsCorrectionData>('Dead-time PDS Correction');
+  const pdsWorker = useEventJob<PdsCorrectionData>('deadtime/pds-correction', pdsRunning, pdsJob);
   const {
     result: fadResult,
     running: fadRunning,
@@ -119,8 +122,9 @@ const DeadTimeCorrectionsPage: React.FC = () => {
     resultStatus: fadResultStatus,
     backendAvailable: fadBackendAvailable,
     resultStale: fadResultStale,
-    run: runFad,
+    runWithProgress: runFad, job: fadJob,
   } = useAnalysisRunner<FadCorrectionData>('FAD Correction');
+  const fadWorker = useEventJob<FadCorrectionData>('deadtime/fad-correction', fadRunning, fadJob);
 
   // --- Panel (a): pure client-side rate conversions -------------------------
   const knownRateNum = parseNonNegativeNumber(knownRate);
@@ -198,7 +202,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
       limit_k: pdsLimitKNum,
     };
     void runPds(
-      () => deadtimeApi.pdsCorrection(params),
+      pdsWorker.execute(params, () => deadtimeApi.pdsCorrection(params)),
       { operation: 'pds_correction', ...params }
     );
   };
@@ -275,7 +279,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
       smoothing_length: fadSmoothingNum,
     };
     void runFad(
-      () => deadtimeApi.fadCorrection(params),
+      fadWorker.execute(params, () => deadtimeApi.fadCorrection(params)),
       { operation: 'fad_correction', ...params }
     );
   };
@@ -408,6 +412,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
                     }
                   />
                   <StoreAsField value={pdsOutputName} onChange={setPdsOutputName} />
+                  {pdsWorker.controls}
                   <Button
                     variant="contained"
                     startIcon={
@@ -504,6 +509,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
                     }
                   />
                   <StoreAsField value={fadOutputName} onChange={setFadOutputName} />
+                  {fadWorker.controls}
                   <Button
                     variant="contained"
                     startIcon={
@@ -663,6 +669,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
                   backendAvailable={pdsBackendAvailable}
                 />
                 <AnalysisResultIdentity
+                  latestRequestCancelled={pdsError === BACKGROUND_CANCELLED_MESSAGE}
                   inputs={pdsResultInputs}
                   identity={pdsResultIdentity}
                   status={pdsResultStatus}
@@ -770,6 +777,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
                   backendAvailable={fadBackendAvailable}
                 />
                 <AnalysisResultIdentity
+                  latestRequestCancelled={fadError === BACKGROUND_CANCELLED_MESSAGE}
                   inputs={fadResultInputs}
                   identity={fadResultIdentity}
                   status={fadResultStatus}

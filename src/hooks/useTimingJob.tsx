@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Alert, Button, Checkbox, FormControlLabel, LinearProgress, Stack, Typography } from '@mui/material';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import { captureBackendEpoch, isBackendEpochCurrent } from '@/api/backendEpoch';
-import { runBackgroundAnalysis } from '@/api/backgroundJobs';
+import { runBackgroundAnalysis, startEventJob, type EventAnalysisPath } from '@/api/backgroundJobs';
 import { jobApi } from '@/api/jobApi';
 import { timingApi, type TimingOperation } from '@/api/timingApi';
 import type { ApiResponse } from '@/api/client';
@@ -18,8 +18,12 @@ export function useSpectrumJob<T>(operation: SpectrumOperation, running: boolean
   return useQuickLookJob<T>(operation, running, job, 'Spectrum', (params) => spectrumApi.startJob(operation, params));
 }
 
+export function useEventJob<T>(path: EventAnalysisPath, running: boolean, job?: AnalysisProgress) {
+  return useQuickLookJob<T>(path, running, job, 'Analysis', (params) => startEventJob(path, params));
+}
+
 function useQuickLookJob<T>(
-  operation: TimingOperation | SpectrumOperation, running: boolean, job: AnalysisProgress | undefined,
+  operation: TimingOperation | SpectrumOperation | EventAnalysisPath, running: boolean, job: AnalysisProgress | undefined,
   label: string, start: (params: Record<string, unknown>) => Promise<ApiResponse<{ job_id: string }>>,
 ) {
   const [background, setBackground] = useWorkspaceState(`QuickLook/${operation}:background`, false);

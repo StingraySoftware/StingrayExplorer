@@ -99,72 +99,9 @@ class TimingService(BaseService):
         )
 
     def submit_timing_job(self, job_manager, method, params):
-        """Capture immutable event inputs and admit the job to the shared budget."""
-        labels = {
-            "create_bispectrum": "Bispectrum",
-            "calculate_power_colors": "Power colors",
-            "calculate_time_lags": "Time lags",
-            "calculate_coherence": "Coherence",
-        }
-        try:
-            label = labels[method]
-            name = params.get("output_name")
-            problem = output_name_error(self.state, name)
-            if problem:
-                return self.create_result(False, message=problem)
-            session = self.state.session_id
-            captured = {}
-            for key in ("event_list_name", "event_list_1_name", "event_list_2_name"):
-                source = params.get(key)
-                if source is None or source in captured:
-                    continue
-                snapshot = self.state.copy_event_data_with_identity(source)
-                if snapshot is None:
-                    return self.create_result(
-                        False, message=f"EventList '{source}' not found"
-                    )
-                captured[source] = snapshot
-            sources = {key: value[1] for key, value in captured.items()}
+        from .analysis_jobs import submit_event_job
 
-            def publish(worker_result):
-                response = worker_result["response"]
-                if not response["success"]:
-                    raise ValueError(response["message"] or "Timing analysis failed")
-                record = worker_result["stored"]
-                identity = response.get("stored_result", {})
-                if name is not None and (
-                    record is None
-                    or not identity.get("result_id")
-                    or identity != stored_identity(name, record)
-                    or identity.get("backend_session_id") != session
-                    or response["data"].get("name") != name
-                ):
-                    raise ValueError(
-                        "The timing result did not match the submitted request"
-                    )
-                self.state.publish_timing_job(name, record, session, sources)
-                return {
-                    "name": name or "",
-                    "kind": identity.get("kind", method),
-                    "result_id": identity.get("result_id", ""),
-                }, response
-
-            job = job_manager.submit_analysis_job(
-                target="services.analysis_jobs:timing_analysis",
-                payload={
-                    "method": method,
-                    "params": params,
-                    "session_id": session,
-                    "sources": captured,
-                },
-                display_name=label,
-                publish=publish,
-            )
-            return self.create_result(
-                True, {"job_id": job.id}, f"{label} started in the background"
-            )
-        except Exception as error:
-            return self.handle_error(error, "Starting timing analysis")
+        return submit_event_job(self, job_manager, method, params)
 
     def create_bispectrum(
         self,

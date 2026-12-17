@@ -9,6 +9,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
+from services.analysis_jobs import submit_event_job
 from models.event_selection import EventSelection
 from services.correlation_service import CorrelationService
 
@@ -55,6 +56,7 @@ OUTPUT_NAME_FIELD = Field(
 class AutoCorrelationRequest(BaseModel):
     event_list_name: str
     selection: Optional[EventSelection] = None
+    background: bool = False
     output_name: Optional[str] = OUTPUT_NAME_FIELD
     dt: float = DT_FIELD
     mode: str = MODE_FIELD
@@ -66,6 +68,7 @@ class CrossCorrelationRequest(BaseModel):
     event_list_2_name: str
     selection_1: Optional[EventSelection] = None
     selection_2: Optional[EventSelection] = None
+    background: bool = False
     output_name: Optional[str] = OUTPUT_NAME_FIELD
     dt: float = DT_FIELD
     mode: str = MODE_FIELD
@@ -76,9 +79,15 @@ class CrossCorrelationRequest(BaseModel):
 @router.post("/auto-correlation")
 async def auto_correlation(
     request: AutoCorrelationRequest,
+    http_request: Request,
     service: CorrelationService = Depends(get_correlation_service),
 ):
     """Auto-correlate an EventList's light curve with itself."""
+    if request.background:
+        return await asyncio.to_thread(
+            submit_event_job, service, http_request.app.state.job_manager,
+            "correlation_auto", request.model_dump(exclude={"background"}),
+        )
     return await asyncio.to_thread(
         service.auto_correlation,
         event_list_name=request.event_list_name,
@@ -93,9 +102,15 @@ async def auto_correlation(
 @router.post("/cross-correlation")
 async def cross_correlation(
     request: CrossCorrelationRequest,
+    http_request: Request,
     service: CorrelationService = Depends(get_correlation_service),
 ):
     """Cross-correlate two EventLists binned onto a shared time grid."""
+    if request.background:
+        return await asyncio.to_thread(
+            submit_event_job, service, http_request.app.state.job_manager,
+            "correlation_cross", request.model_dump(exclude={"background"}),
+        )
     return await asyncio.to_thread(
         service.cross_correlation,
         event_list_1_name=request.event_list_1_name,
