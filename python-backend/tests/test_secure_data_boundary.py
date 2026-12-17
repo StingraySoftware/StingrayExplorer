@@ -1375,8 +1375,8 @@ def test_batch_size_reports_exact_bytes_in_selection_order(tmp_path: Path) -> No
     assert [row["size_bytes"] for row in entries] == sizes
 
 
-def _write_slice_observation(path: Path, *, with_gti=True) -> np.ndarray:
-    rows = np.arange(131072)
+def _write_slice_observation(path: Path, *, with_gti=True, nrows=131072) -> np.ndarray:
+    rows = np.arange(nrows)
     times = (rows + 0.5) / 256
     events = fits.BinTableHDU.from_columns(
         [
@@ -1489,3 +1489,162 @@ def test_ingestion_cancelled_during_validation_does_not_publish(
     assert cancelled.is_set()
     assert not state.has_event_data("selected")
     assert not result["success"]
+
+
+@pytest.mark.parametrize("mode", ["time", "index"])
+@pytest.mark.parametrize("compressed", [False, True])
+def test_partial_fits_uses_one_snapshot_without_reading_all_times(
+    tmp_path: Path, mode: str, compressed: bool
+):
+    import sys
+
+    path = tmp_path / "events.evt"
+    times = _write_slice_observation(path)
+    if compressed:
+        path = path.with_suffix(".evt.gz")
+        path.write_bytes(gzip.compress((tmp_path / "events.evt").read_bytes()))
+    state = StateManager()
+    service = DataService(state)
+    full = service.load_event_list(str(path), "full", file_grant=_grant(path))
+    assert full["success"], full
+    reference = state.get_event_data("full")
+    reader = data_service_module.FITSTimeseriesReader
+    reader_paths = []
+    spools = []
+    time_slices = []
+
+    def observe_reads(frame, event, arg):
+        if event != "call":
+            return
+        if (
+            frame.f_code
+            is data_service_module.tempfile.SpooledTemporaryFile.__init__.__code__
+        ):
+            spools.append(True)
+        if frame.f_code is reader.__init__.__code__:
+            reader_paths.append(frame.f_locals["fname"])
+        if frame.f_code is reader.__getitem__.__code__:
+            if frame.f_locals["self"].data_kind == "times":
+                time_slices.append(frame.f_locals["index"])
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe_reads)
+        result = _load_observation_slice(service, path, mode)
+    finally:
+        sys.setprofile(previous)
+    assert result["success"], result
+    summary = result["data"]
+    info = summary["lazy_loading_info"]
+    selection = slice(128 * 256, 160 * 256) if mode == "time" else slice(65534, 65637)
+    selected = state.get_event_data("selected")
+    np.testing.assert_array_equal(selected.time, times[selection])
+    np.testing.assert_array_equal(selected.time, reference.time[selection])
+    np.testing.assert_array_equal(selected.pi, reference.pi[selection])
+    np.testing.assert_array_equal(
+        selected.gti, [[128, 160]] if mode == "time" else reference.gti
+    )
+    assert summary["notes"] == "slice test"
+    assert selected.mjdref == reference.mjdref
+    assert info["total_file_events"] == len(times)
+    assert info["total_file_duration"] == 480
+    assert info["events_loaded_percent"] == len(selected.time) / len(times) * 100
+    assert reader_paths and all(
+        Path(name) != path and not Path(name).exists() for name in reader_paths
+    )
+    assert (len(set(reader_paths)), time_slices) == (1, [])
+    assert len(spools) == int(compressed)
+    assert selected.pi.flags.owndata
+
+
+def test_partial_fits_duration_without_gti_includes_the_final_chunk(tmp_path: Path):
+    path = tmp_path / "events.evt"
+    times = _write_slice_observation(path, with_gti=False, nrows=131073)
+    state = StateManager()
+    result = _load_observation_slice(DataService(state), path, "index")
+    assert result["success"], result
+    info = result["data"]["lazy_loading_info"]
+    assert info["total_file_events"] == len(times)
+    assert info["total_file_duration"] == times[-1] - times[0]
+    np.testing.assert_array_equal(
+        state.get_event_data("selected").time, times[65534:65637]
+    )
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+@pytest.mark.parametrize("has_bounds", [False, True])
+def test_metadata_preview_limits_fallback_to_two_time_cells(
+    tmp_path, compressed, has_bounds
+):
+    import sys
+
+    path = tmp_path / "events.evt"
+    times = _write_slice_observation(path)
+    if not has_bounds:
+        with fits.open(path, mode="update") as hdus:
+            del hdus[1].header["TSTART"]
+            del hdus[1].header["TSTOP"]
+            hdus[1].header.update(TSCAL1=0.5, TZERO1=16.0)
+            times = times * 0.5 + 16
+    if compressed:
+        compressed_path = tmp_path / "events.evt.gz"
+        compressed_path.write_bytes(gzip.compress(path.read_bytes()))
+        path = compressed_path
+
+    time_reads = []
+
+    def observe_time_reads(frame, event, arg):
+        if event == "call" and frame.f_code is fits.FITS_rec.field.__code__:
+            if frame.f_locals["key"] == "TIME":
+                time_reads.append(len(frame.f_locals["self"]))
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe_time_reads)
+        result = DataService(StateManager()).get_file_metadata(
+            str(path), file_grant=_grant(path)
+        )
+    finally:
+        sys.setprofile(previous)
+    assert result["success"], result
+    meta = result["data"]
+    assert meta["time_range"] == ([0.0, 512.0] if has_bounds else [times[0], times[-1]])
+    assert meta["gti_list"] == [[0, 192], [224, 512]]
+    assert meta["total_gti_time"] == 480
+    assert meta["total_events"] == len(times)
+    assert meta["file_size_mb"] == path.stat().st_size / 1024**2
+    assert time_reads == ([] if has_bounds else [1, 1])
+
+
+@pytest.mark.parametrize("interrupt", ["cancel", "mutate"])
+def test_partial_fits_fails_closed_during_snapshot(tmp_path, interrupt):
+    path = tmp_path / "events.evt"
+    _write_slice_observation(path)
+    state = StateManager()
+    with data_service_module._open_granted_source(
+        str(path), _grant(path), None
+    ) as source:
+        triggered = False
+
+        def check_copy():
+            nonlocal triggered
+            if triggered or source.stream.tell() < data_service_module.COPY_CHUNK_SIZE:
+                return False
+            triggered = True
+            if interrupt == "cancel":
+                return True
+            with path.open("ab") as other:
+                other.write(b"changed")
+            return False
+
+        error = InterruptedError if interrupt == "cancel" else OSError
+        message = "cancelled" if interrupt == "cancel" else "changed"
+        with pytest.raises(error, match=message):
+            DataService(state).load_event_list_by_event_count(
+                str(path),
+                "selected",
+                _file_source=source,
+                _cancellation_check=check_copy,
+            )
+    assert triggered
+    assert not state.has_event_data("selected")

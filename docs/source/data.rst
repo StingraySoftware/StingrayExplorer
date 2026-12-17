@@ -9,8 +9,16 @@ offer four sources:
 
 Local File
    Event files read with Stingray's ``EventList.read``. Batch mode loads
-   several files at once, and *Reselect Last Files* reopens the previous
-   selection.
+   several files at once. **Reselect Last Files** shows the earlier paths
+   and asks you to choose the files again to renew access.
+
+   For FITS events, **Advanced Options** offers **Partial loading** by
+   time range or by a starting index and event count. Indices start at zero.
+   The reader works from a private snapshot of the entire decoded file.
+   Only the selected rows enter the workspace. Allow temporary disk space
+   for the decoded file and, for gzip inputs, the compressed file as well.
+   When there are no GTIs, an index selection scans times in bounded chunks
+   to determine the observation duration.
 
 From URL
    A file downloaded from a URL you enter. Downloads go through a checked

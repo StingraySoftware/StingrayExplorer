@@ -145,26 +145,53 @@ def _open_granted_source(
 
 
 @contextmanager
-def _spooled_copy(
+def _checked_pinned_read(
     source: GrantedReadFile,
     *,
     max_bytes: int,
     cancellation_check=None,
 ) -> Generator[BinaryIO, None, None]:
-    """Copy one pinned input into a bounded anonymous application-owned file."""
+    """Validate the pinned descriptor around a complete, bounded read."""
     if source.size_bytes < 0 or source.size_bytes > max_bytes:
         raise ValueError(f"Selected input exceeds the {max_bytes}-byte safety cap")
     before = os.fstat(source.stream.fileno())
     if before.st_size != source.size_bytes:
         raise OSError("Selected input changed before it could be retained")
+    source.stream.seek(0)
+    _raise_if_cancelled(cancellation_check)
+    yield source.stream
+    if source.stream.tell() != source.size_bytes:
+        raise OSError("Selected input changed while it was being retained")
+    after = os.fstat(source.stream.fileno())
+    before_identity = (
+        before.st_dev,
+        before.st_ino,
+        before.st_size,
+        before.st_mtime_ns,
+        before.st_ctime_ns,
+    )
+    after_identity = (
+        after.st_dev,
+        after.st_ino,
+        after.st_size,
+        after.st_mtime_ns,
+        after.st_ctime_ns,
+    )
+    if after_identity != before_identity:
+        raise OSError("Selected input changed while it was being retained")
+    _raise_if_cancelled(cancellation_check)
+
+
+@contextmanager
+def _bounded_input_spool(stream, max_bytes, expected_bytes, cancellation_check):
     with tempfile.SpooledTemporaryFile(
         max_size=SPOOL_MEMORY_LIMIT, mode="w+b"
     ) as spool:
-        source.stream.seek(0)
+        stream.seek(0)
         copied = 0
         while True:
             _raise_if_cancelled(cancellation_check)
-            chunk = source.stream.read(COPY_CHUNK_SIZE)
+            chunk = stream.read(COPY_CHUNK_SIZE)
             if not chunk:
                 break
             copied += len(chunk)
@@ -173,27 +200,29 @@ def _spooled_copy(
                     f"Selected input exceeds the {max_bytes}-byte safety cap"
                 )
             spool.write(chunk)
-        if copied != source.size_bytes:
+        if copied != expected_bytes:
             raise OSError("Selected input changed while it was being retained")
-        after = os.fstat(source.stream.fileno())
-        before_identity = (
-            before.st_dev,
-            before.st_ino,
-            before.st_size,
-            before.st_mtime_ns,
-            before.st_ctime_ns,
-        )
-        after_identity = (
-            after.st_dev,
-            after.st_ino,
-            after.st_size,
-            after.st_mtime_ns,
-            after.st_ctime_ns,
-        )
-        if after_identity != before_identity:
-            raise OSError("Selected input changed while it was being retained")
-        _raise_if_cancelled(cancellation_check)
         spool.seek(0)
+        yield spool
+
+
+@contextmanager
+def _spooled_copy(
+    source: GrantedReadFile,
+    *,
+    max_bytes: int,
+    cancellation_check=None,
+) -> Generator[BinaryIO, None, None]:
+    """Copy one pinned input into a bounded anonymous application-owned file."""
+    with ExitStack() as stack:
+        with _checked_pinned_read(
+            source, max_bytes=max_bytes, cancellation_check=cancellation_check
+        ) as stream:
+            spool = stack.enter_context(
+                _bounded_input_spool(
+                    stream, max_bytes, source.size_bytes, cancellation_check
+                )
+            )
         yield spool
 
 
@@ -314,6 +343,94 @@ def _scientific_reader_source(
         finally:
             os.close(descriptor)
         yield str(snapshot)
+
+
+@contextmanager
+def _partial_event_source(source: GrantedReadFile, fmt, cancellation_check):
+    """Snapshot the pinned FITS descriptor once before any reader opens it."""
+    if fmt not in {"ogip", "fits"}:
+        # Keep the existing unsupported-format response from the slice methods.
+        with _spooled_copy(
+            source,
+            max_bytes=MAX_FITS_INSPECT_BYTES,
+            cancellation_check=cancellation_check,
+        ) as retained:
+            yield retained
+        return
+
+    with ExitStack() as snapshot:
+        with (
+            _checked_pinned_read(
+                source,
+                max_bytes=MAX_FITS_INSPECT_BYTES,
+                cancellation_check=cancellation_check,
+            ) as stream,
+            ExitStack() as decoding,
+        ):
+            # Raw FITS goes directly to the private file. Limit compressed
+            # input separately, then decode into the same bounded destination.
+            if stream.read(2) == b"\x1f\x8b":
+                retained = decoding.enter_context(
+                    _bounded_input_spool(
+                        stream,
+                        MAX_FITS_INSPECT_BYTES,
+                        source.size_bytes,
+                        cancellation_check,
+                    )
+                )
+                stream = decoding.enter_context(
+                    gzip.GzipFile(fileobj=retained, mode="rb")
+                )
+            path = snapshot.enter_context(
+                _scientific_reader_source(
+                    stream, fmt=fmt, cancellation_check=cancellation_check
+                )
+            )
+        # The size and identity checks must finish before the reader runs.
+        yield path
+
+
+@contextmanager
+def _partial_fits_reader(source, **options):
+    """Keep the upstream reader inside the lifetime of its private snapshot."""
+    reader = FITSTimeseriesReader(source, **options)
+    try:
+        yield reader
+    finally:
+        hdus = getattr(reader, "data_hdus", None)
+        if hdus is not None:
+            hdus.close()
+
+
+def _event_row_count(reader) -> int:
+    # NAXIS2 on the HDU selected by Stingray, not necessarily extension 1.
+    rows = getattr(reader, "nphot", None)
+    if rows is None:
+        rows = reader.data_hdu.header["NAXIS2"]
+    return int(rows)
+
+
+def _duration_without_gtis(source, total_events, cancellation_check):
+    """Match max(time) - min(time), including TIMEZERO and unsorted inputs."""
+    if total_events == 0:
+        return 0.0
+    low, high = np.inf, -np.inf
+    with _partial_fits_reader(source, data_kind="times") as times_reader:
+        for first in range(0, total_events, 65536):
+            _raise_if_cancelled(cancellation_check)
+            times = times_reader[first:min(first + 65536, total_events)]
+            low = np.minimum(low, times.min())
+            high = np.maximum(high, times.max())
+    return float(high - low)
+
+
+def _detach_fits_columns(events):
+    # The upstream reader can hand out PI and detector views into its mmap.
+    # A retained view keeps the whole snapshot open past the granted read.
+    for attr in ("pi", "detector_id"):
+        values = getattr(events, attr, None)
+        if isinstance(values, np.ndarray) and not values.flags.owndata:
+            setattr(events, attr, values.copy())
 
 
 class DataService(BaseService):
@@ -2013,51 +2130,11 @@ class DataService(BaseService):
             selected = stack.enter_context(
                 _open_granted_source(file_path, file_grant, _file_source)
             )
-            retained_event_stream = stack.enter_context(
-                _spooled_copy(
-                    selected,
-                    max_bytes=MAX_FITS_INSPECT_BYTES,
-                    cancellation_check=_cancellation_check,
-                )
-            )
-            retained_times_stream = stack.enter_context(
-                _spooled_copy(
-                    selected,
-                    max_bytes=MAX_FITS_INSPECT_BYTES,
-                    cancellation_check=_cancellation_check,
-                )
-            )
-            event_stream = stack.enter_context(
-                _decoded_event_stream(
-                    retained_event_stream,
-                    fmt=fmt,
-                    cancellation_check=_cancellation_check,
-                )
-            )
-            times_stream = stack.enter_context(
-                _decoded_event_stream(
-                    retained_times_stream,
-                    fmt=fmt,
-                    cancellation_check=_cancellation_check,
-                )
-            )
             event_source = stack.enter_context(
-                _scientific_reader_source(
-                    event_stream,
-                    fmt=fmt,
-                    cancellation_check=_cancellation_check,
-                )
-            )
-            times_source = stack.enter_context(
-                _scientific_reader_source(
-                    times_stream,
-                    fmt=fmt,
-                    cancellation_check=_cancellation_check,
-                )
+                _partial_event_source(selected, fmt, _cancellation_check)
             )
             return self._load_event_list_by_time_range_from_stream(
                 event_source,
-                times_source,
                 name,
                 start_time,
                 end_time,
@@ -2069,7 +2146,6 @@ class DataService(BaseService):
     def _load_event_list_by_time_range_from_stream(
         self,
         event_stream: BinaryIO | str,
-        times_stream: BinaryIO | str,
         name: str,
         start_time: float,
         end_time: float,
@@ -2134,69 +2210,67 @@ class DataService(BaseService):
             # Create the reader
             if not isinstance(event_stream, str):
                 _rewind(event_stream)
-            reader = FITSTimeseriesReader(
+            with _partial_fits_reader(
                 event_stream, output_class=EventList, data_kind="events"
-            )
+            ) as reader:
+                # Get file metadata
+                original_gti = reader.gti
+                mjdref = getattr(reader, "mjdref", 0.0)
+                mission = getattr(reader, "mission", None)
+                instr = getattr(reader, "instr", None)
 
-            # Get file metadata
-            original_gti = reader.gti
-            mjdref = getattr(reader, "mjdref", 0.0)
-            mission = getattr(reader, "mission", None)
-            instr = getattr(reader, "instr", None)
+                total_events = _event_row_count(reader)
+                _raise_if_cancelled(cancellation_check)
 
-            # Get total event count for reporting
-            if not isinstance(times_stream, str):
-                _rewind(times_stream)
-            times_reader = FITSTimeseriesReader(times_stream, data_kind="times")
-            total_events = len(times_reader[:])
+                # Calculate absolute times if relative times are provided
+                # If start_time is small (< 1000), treat as relative to GTI start
+                if original_gti is not None and len(original_gti) > 0:
+                    gti_start = float(original_gti[0, 0])
+                    gti_end = float(original_gti[-1, 1])
+                    total_duration = float(np.sum(original_gti[:, 1] - original_gti[:, 0]))
 
-            # Calculate absolute times if relative times are provided
-            # If start_time is small (< 1000), treat as relative to GTI start
-            if original_gti is not None and len(original_gti) > 0:
-                gti_start = float(original_gti[0, 0])
-                gti_end = float(original_gti[-1, 1])
-                total_duration = float(np.sum(original_gti[:, 1] - original_gti[:, 0]))
+                    # If times look relative (small values), convert to absolute
+                    if start_time < 1000 and end_time < 1000:
+                        abs_start = gti_start + start_time
+                        abs_end = gti_start + end_time
+                    else:
+                        abs_start = start_time
+                        abs_end = end_time
 
-                # If times look relative (small values), convert to absolute
-                if start_time < 1000 and end_time < 1000:
-                    abs_start = gti_start + start_time
-                    abs_end = gti_start + end_time
+                    # Clamp to valid range
+                    abs_start = max(abs_start, gti_start)
+                    abs_end = min(abs_end, gti_end)
                 else:
                     abs_start = start_time
                     abs_end = end_time
+                    total_duration = 0.0
 
-                # Clamp to valid range
-                abs_start = max(abs_start, gti_start)
-                abs_end = min(abs_end, gti_end)
-            else:
-                abs_start = start_time
-                abs_end = end_time
-                total_duration = 0.0
+                if abs_start >= abs_end:
+                    return self.create_result(
+                        success=False,
+                        data=None,
+                        message=f"Invalid time range: start ({abs_start}) >= end ({abs_end})",
+                        error="Invalid time range",
+                    )
 
-            if abs_start >= abs_end:
-                return self.create_result(
-                    success=False,
-                    data=None,
-                    message=f"Invalid time range: start ({abs_start}) >= end ({abs_end})",
-                    error="Invalid time range",
-                )
+                # Use filter_at_time_intervals to get events in the time range
+                # This returns a generator - we get the first (and only) result
+                time_intervals = [[abs_start, abs_end]]
+                event_list = None
 
-            # Use filter_at_time_intervals to get events in the time range
-            # This returns a generator - we get the first (and only) result
-            time_intervals = [[abs_start, abs_end]]
-            event_list = None
+                for filtered_events in reader.filter_at_time_intervals(time_intervals):
+                    event_list = filtered_events
+                    break  # Only one interval
 
-            for filtered_events in reader.filter_at_time_intervals(time_intervals):
-                event_list = filtered_events
-                break  # Only one interval
+                if event_list is None or len(event_list.time) == 0:
+                    return self.create_result(
+                        success=False,
+                        data=None,
+                        message=f"No events found in time range [{start_time}, {end_time}]",
+                        error="Empty time range",
+                    )
 
-            if event_list is None or len(event_list.time) == 0:
-                return self.create_result(
-                    success=False,
-                    data=None,
-                    message=f"No events found in time range [{start_time}, {end_time}]",
-                    error="Empty time range",
-                )
+                _detach_fits_columns(event_list)
 
             # Set metadata that might not be transferred
             event_list.mjdref = _to_python_float(mjdref) or 0.0
@@ -2306,51 +2380,11 @@ class DataService(BaseService):
             selected = stack.enter_context(
                 _open_granted_source(file_path, file_grant, _file_source)
             )
-            retained_event_stream = stack.enter_context(
-                _spooled_copy(
-                    selected,
-                    max_bytes=MAX_FITS_INSPECT_BYTES,
-                    cancellation_check=_cancellation_check,
-                )
-            )
-            retained_times_stream = stack.enter_context(
-                _spooled_copy(
-                    selected,
-                    max_bytes=MAX_FITS_INSPECT_BYTES,
-                    cancellation_check=_cancellation_check,
-                )
-            )
-            event_stream = stack.enter_context(
-                _decoded_event_stream(
-                    retained_event_stream,
-                    fmt=fmt,
-                    cancellation_check=_cancellation_check,
-                )
-            )
-            times_stream = stack.enter_context(
-                _decoded_event_stream(
-                    retained_times_stream,
-                    fmt=fmt,
-                    cancellation_check=_cancellation_check,
-                )
-            )
             event_source = stack.enter_context(
-                _scientific_reader_source(
-                    event_stream,
-                    fmt=fmt,
-                    cancellation_check=_cancellation_check,
-                )
-            )
-            times_source = stack.enter_context(
-                _scientific_reader_source(
-                    times_stream,
-                    fmt=fmt,
-                    cancellation_check=_cancellation_check,
-                )
+                _partial_event_source(selected, fmt, _cancellation_check)
             )
             return self._load_event_list_by_event_count_from_stream(
                 event_source,
-                times_source,
                 name,
                 start_index,
                 count,
@@ -2362,7 +2396,6 @@ class DataService(BaseService):
     def _load_event_list_by_event_count_from_stream(
         self,
         event_stream: BinaryIO | str,
-        times_stream: BinaryIO | str,
         name: str,
         start_index: int,
         count: int,
@@ -2427,56 +2460,51 @@ class DataService(BaseService):
             # Create the reader
             if not isinstance(event_stream, str):
                 _rewind(event_stream)
-            reader = FITSTimeseriesReader(
+            with _partial_fits_reader(
                 event_stream, output_class=EventList, data_kind="events"
-            )
+            ) as reader:
+                # Get file metadata
+                original_gti = reader.gti
+                mjdref = getattr(reader, "mjdref", 0.0)
+                mission = getattr(reader, "mission", None)
+                instr = getattr(reader, "instr", None)
 
-            # Get file metadata
-            original_gti = reader.gti
-            mjdref = getattr(reader, "mjdref", 0.0)
-            mission = getattr(reader, "mission", None)
-            instr = getattr(reader, "instr", None)
+                total_events = _event_row_count(reader)
+                _raise_if_cancelled(cancellation_check)
 
-            # Get total event count
-            if not isinstance(times_stream, str):
-                _rewind(times_stream)
-            times_reader = FITSTimeseriesReader(times_stream, data_kind="times")
-            all_times = times_reader[:]
-            total_events = len(all_times)
+                if original_gti is not None and len(original_gti) > 0:
+                    total_duration = float(np.sum(original_gti[:, 1] - original_gti[:, 0]))
+                else:
+                    total_duration = _duration_without_gtis(
+                        event_stream, total_events, cancellation_check
+                    )
 
-            if original_gti is not None and len(original_gti) > 0:
-                total_duration = float(np.sum(original_gti[:, 1] - original_gti[:, 0]))
-            else:
-                total_duration = (
-                    float(all_times.max() - all_times.min())
-                    if total_events > 0
-                    else 0.0
-                )
+                # Validate indices
+                if start_index < 0:
+                    start_index = 0
+                if start_index >= total_events:
+                    return self.create_result(
+                        success=False,
+                        data=None,
+                        message=f"Start index {start_index} exceeds total events {total_events}",
+                        error="Invalid start index",
+                    )
 
-            # Validate indices
-            if start_index < 0:
-                start_index = 0
-            if start_index >= total_events:
-                return self.create_result(
-                    success=False,
-                    data=None,
-                    message=f"Start index {start_index} exceeds total events {total_events}",
-                    error="Invalid start index",
-                )
+                end_index = min(start_index + count, total_events)
+                actual_count = end_index - start_index
 
-            end_index = min(start_index + count, total_events)
-            actual_count = end_index - start_index
+                # Use slice to load only requested events
+                event_list = reader[start_index:end_index]
 
-            # Use slice to load only requested events
-            event_list = reader[start_index:end_index]
+                if event_list is None or len(event_list.time) == 0:
+                    return self.create_result(
+                        success=False,
+                        data=None,
+                        message=f"No events found in range [{start_index}:{end_index}]",
+                        error="Empty event range",
+                    )
 
-            if event_list is None or len(event_list.time) == 0:
-                return self.create_result(
-                    success=False,
-                    data=None,
-                    message=f"No events found in range [{start_index}:{end_index}]",
-                    error="Empty event range",
-                )
+                _detach_fits_columns(event_list)
 
             # Set metadata that might not be transferred
             event_list.mjdref = _to_python_float(mjdref) or 0.0
@@ -2576,24 +2604,19 @@ class DataService(BaseService):
             selected = stack.enter_context(
                 _open_granted_source(file_path, file_grant, _file_source)
             )
-            retained_stream = stack.enter_context(
-                _spooled_copy(selected, max_bytes=MAX_FITS_INSPECT_BYTES)
-            )
-            stream = stack.enter_context(
-                _decoded_event_stream(retained_stream, fmt=fmt)
-            )
+            stream = stack.enter_context(_partial_event_source(selected, fmt, None))
             return self._get_file_metadata_from_stream(stream, selected.size_bytes, fmt)
 
     def _get_file_metadata_from_stream(
         self,
-        file_stream: BinaryIO,
+        file_stream: BinaryIO | str,
         file_size: int,
         fmt: str,
     ) -> Dict[str, Any]:
         """
         Get metadata from a FITS file without loading the full data.
 
-        Uses FITSTimeseriesReader to efficiently read only metadata:
+        Uses FITS headers and the GTI table to read metadata:
         - Total event count
         - Time range
         - GTI information
@@ -2635,8 +2658,9 @@ class DataService(BaseService):
             instr = None
             original_gti = None
 
-            _rewind(file_stream)
-            with fits.open(file_stream, memmap=False) as hdulist:
+            if not isinstance(file_stream, str):
+                _rewind(file_stream)
+            with fits.open(file_stream, memmap=isinstance(file_stream, str)) as hdulist:
                 # Find the EVENTS or EVT extension
                 events_hdu = None
                 for hdu in hdulist:
@@ -2671,10 +2695,10 @@ class DataService(BaseService):
                         time_min = float(tstart)
                         time_max = float(tstop)
                     elif total_events > 0:
-                        # Fallback: read only first and last few rows (much faster than full load)
-                        time_col = events_hdu.data["TIME"]
-                        time_min = float(time_col[0])
-                        time_max = float(time_col[-1])
+                        # Slice the rows first. Extracting a scaled TIME column
+                        # before slicing can convert the entire table in memory.
+                        time_min = float(events_hdu.data[:1]["TIME"][0])
+                        time_max = float(events_hdu.data[-1:]["TIME"][0])
 
                 # Read GTI extension (usually small, OK to load fully)
                 gti_hdu = None
