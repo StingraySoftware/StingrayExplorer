@@ -70,7 +70,7 @@ class LogStreamClient {
           });
         }
         if (data.type === 'log' && data.level && data.message) {
-          useLogStore.getState().addLog({
+          useLogStore.getState().queueLog({
             level: data.level,
             source: data.source || 'python',
             message: data.message,

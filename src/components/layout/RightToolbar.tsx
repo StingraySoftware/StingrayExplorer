@@ -69,7 +69,8 @@ const RightToolbar: React.FC<RightToolbarProps> = ({ visible = true }) => {
     setAppResources,
   } = useUIStore();
 
-  const { togglePanel: toggleLogPanel, isOpen: logPanelOpen } = useLogStore();
+  const toggleLogPanel = useLogStore((state) => state.togglePanel);
+  const logPanelOpen = useLogStore((state) => state.isOpen);
   const { isReady: backendReady, port: backendPort } = useBackendContext();
 
   // App version

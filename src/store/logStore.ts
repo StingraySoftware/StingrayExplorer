@@ -30,6 +30,7 @@ interface LogStoreState {
  */
 interface LogStoreActions {
   addLog: (log: Omit<LogEntry, 'id' | 'timestamp'>) => void;
+  queueLog: (log: Omit<LogEntry, 'id' | 'timestamp'>) => void;
   clearLogs: () => void;
   togglePanel: () => void;
   setOpen: (isOpen: boolean) => void;
@@ -48,10 +49,22 @@ const generateId = (): string => {
   return `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
 };
 
+// Electron can deliver dozens of lines in one IPC burst. Notify React once
+// per batch while preserving arrival times and the order of both log streams.
+let pending: LogEntry[] = [];
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
+function takePending(): LogEntry[] {
+  if (flushTimer !== null) clearTimeout(flushTimer);
+  flushTimer = null;
+  const entries = pending;
+  pending = [];
+  return entries;
+}
+
 /**
  * Zustand store for application logs
  */
-export const useLogStore = create<LogStore>((set) => ({
+export const useLogStore = create<LogStore>((set, get) => ({
   logs: [],
   maxLogs: 1000,
   isOpen: false,
@@ -70,16 +83,24 @@ export const useLogStore = create<LogStore>((set) => ({
       };
 
       // Keep only the last maxLogs entries
-      const logs = [...state.logs, newLog];
-      if (logs.length > state.maxLogs) {
-        logs.shift();
-      }
+      const logs = [...state.logs, ...takePending(), newLog].slice(-state.maxLogs);
 
       return { logs };
     });
   },
 
+  queueLog: (log): void => {
+    pending.push({ ...log, id: generateId(), timestamp: new Date() });
+    if (pending.length > get().maxLogs) pending.shift();
+    if (flushTimer !== null) return;
+    flushTimer = setTimeout(() => {
+      const entries = takePending();
+      set((state) => ({ logs: [...state.logs, ...entries].slice(-state.maxLogs) }));
+    }, 16);
+  },
+
   clearLogs: (): void => {
+    takePending();
     set({ logs: [] });
   },
 

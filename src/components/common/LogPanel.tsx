@@ -237,7 +237,7 @@ const LogPanel: React.FC<LogPanelProps> = ({ leftOffset = 0, rightOffset = 0 }) 
     if (typeof window !== 'undefined' && window.electronAPI) {
       // Set up the log listener first
       const unsubscribe = window.electronAPI.onLog((log) => {
-        useLogStore.getState().addLog(log);
+        useLogStore.getState().queueLog(log);
       });
 
       // Signal that we're ready to receive logs (triggers flush of buffered logs)
