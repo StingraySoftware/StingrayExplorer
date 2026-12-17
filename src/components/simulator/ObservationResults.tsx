@@ -87,7 +87,9 @@ export default function ObservationResults({ result, inputs, currentInputs, iden
 
     <Typography variant="subtitle1">Recorded native outputs</Typography>
     {status !== 'stale' && verified && result.native_outputs.lightcurve?.result_id && (
-      <SendToMenu actions={lightcurveToSpectra(result.native_outputs.lightcurve.name, result.native_outputs.lightcurve.result_id)} />
+      <SendToMenu actions={lightcurveToSpectra(
+        result.native_outputs.lightcurve.name, result.native_outputs.lightcurve.result_id, psd,
+      )} />
     )}
     {nativeOutputs.map(([kind, output]) => <Typography key={kind} variant="body2" sx={{ overflowWrap: 'anywhere' }}>
       {OUTPUT_LABELS[kind] ?? kind}: {output!.name} · ID {output!.result_id}

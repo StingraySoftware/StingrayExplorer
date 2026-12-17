@@ -30,7 +30,11 @@ export interface EventListInputs {
   norm: string;
 }
 
-export function lightcurveToSpectra(lightcurveName: string, resultId?: string): SendAction[] {
+export function lightcurveToSpectra(
+  lightcurveName: string,
+  resultId?: string,
+  averaged?: { segment_size: number; norm: string } | null,
+): SendAction[] {
   return [
     {
       label: 'Power spectrum',
@@ -48,6 +52,10 @@ export function lightcurveToSpectra(lightcurveName: string, resultId?: string): 
         [APS.source]: 'lightcurve',
         [APS.lightcurve]: lightcurveName,
         [APS.lightcurveId]: resultId ?? '',
+        ...(averaged ? {
+          [APS.segmentSize]: String(averaged.segment_size),
+          [APS.norm]: averaged.norm,
+        } : {}),
       },
     },
   ];

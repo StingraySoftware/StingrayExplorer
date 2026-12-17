@@ -146,3 +146,36 @@ export async function checkStoredPairs({
     page.off('request', track);
   }
 }
+
+/** After testing the original draft and export, recompute from the earlier native light curve. */
+export async function checkSimulationHandoff({ page, choose, responseAfter }, pairs) {
+  const observation = pairs.simulated_observation[0];
+  await page.getByRole('tab', { name: 'Stored results', exact: true }).click();
+  await choose('Stored result', new RegExp(observation.id));
+  const result = page.getByRole('region', { name: 'Simulated observation result' });
+  await result.getByText('Result ID: ' + observation.id, { exact: true }).waitFor();
+  await result.getByRole('button', { name: 'Send to', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Averaged power spectrum', exact: true }).click();
+  await page.getByRole('heading', { name: 'Averaged Power Spectrum', exact: true }).waitFor();
+  assert.equal(await page.getByLabel('Segment size (s)', { exact: true }).inputValue(), '8');
+  // The earlier named spectrum is still stored. Use an anonymous calculation.
+  await page.getByLabel('Store as (optional)', { exact: true }).fill('');
+  const endpoint = '/api/spectrum/averaged-power-spectrum';
+  const [submitted, response] = await Promise.all([
+    page.waitForRequest((request) =>
+      request.method() === 'POST' && new URL(request.url()).pathname === endpoint),
+    responseAfter(endpoint, () => page.getByRole('button', { name: 'Compute', exact: true }).click()),
+  ]);
+  const params = submitted.postDataJSON();
+  const { inputs, freq, power, norm } = response.data;
+  assert.equal(params.segment_size, 8);
+  assert.equal(params.norm, 'leahy');
+  assert.equal(norm, params.norm);
+  assert.equal(inputs[0].kind, 'lightcurve');
+  assert.equal(inputs[0].dt, 0.0625);
+  assert.ok(params.expected_lightcurve_id);
+  assert.equal(inputs[0].result_id, params.expected_lightcurve_id);
+  assert.equal(inputs[0].name, params.lightcurve_name);
+  assert.equal(inputs[0].lineage.inputs[0].result_id, observation.id);
+  return { freq, power, lightcurveId: inputs[0].result_id };
+}

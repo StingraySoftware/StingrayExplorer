@@ -37,6 +37,25 @@ def check_history(directory, pairs):
         print(f"{kind}: {len(before)} rows, {len(before.colnames)} columns verified")
 
 
+def check_simulation(directory, projection):
+    """Check all full segments inside the two GTIs, excluding the 4 s tail."""
+    table = Table.read(
+        directory / "reopened-simulated_observation.ecsv", format="ascii.ecsv"
+    )
+    source = table.meta["simulated_observation"]
+    np.testing.assert_array_equal(source["gti"], [[0, 12], [16, 32]])
+    lightcurve = source["native_outputs"]["lightcurve"]
+    assert projection["lightcurveId"] == lightcurve["result_id"]
+    segments = np.stack([table["counts"][i : i + 128] for i in (0, 256, 384)])
+    fft = np.fft.rfft(segments, axis=1)[:, 1:-1]
+    expected = 2 * np.mean(abs(fft) ** 2, axis=0) / segments.sum(axis=1).mean()
+    freq = np.fft.rfftfreq(128, 0.0625)[1:-1]
+    for spectrum in (source["psd"]["data"], projection):
+        np.testing.assert_array_equal(spectrum["freq"], freq)
+        np.testing.assert_allclose(spectrum["power"], expected, rtol=1e-12, atol=1e-12)
+    print(f"Simulated light curve: {freq.size} powers verified across two GTIs")
+
+
 def check_spectra(directory, manifests):
     """Compute independent Leahy powers from the known 128 s synthetic observation."""
     events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
@@ -157,6 +176,9 @@ def main(directory: Path):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)
+    for row in report["checks"]:
+        if "simulatedPSD" in row:
+            check_simulation(directory, row["simulatedPSD"])
     if handoffs:
         check_spectra(directory, manifests)
     if cross:

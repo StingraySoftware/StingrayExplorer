@@ -38,7 +38,12 @@ newer then the earlier result of each kind, checks identities and submitted
 inputs, and exports each earlier result to ECSV. After saving, restarting
 and reopening, it repeats these checks, compares the data rows, and verifies
 that the unsent segment duration survived. It fails if browsing triggers
-another modeling, simulator or pulsar calculation. Allow extra time for the
+another modeling, simulator or pulsar calculation. Once the draft and
+exports are verified, the test sends the earlier simulation to Averaged
+Power Spectrum, checks the light curve's identity, 8 s segments and Leahy
+normalization, and explicitly computes an unnamed spectrum. The independent
+checker compares it and the simulation's original spectrum with the FFT
+of the exported counts inside both GTIs. Allow extra time for the
 scientific calculations and 40,000-row posterior exports.
 
 Use `--spectrum-handoffs` to follow **Send to** from a single power spectrum

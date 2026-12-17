@@ -18,6 +18,19 @@ describe('send to', () => {
     ]).toBe('id-two');
   });
 
+  it('sends the simulated PSD settings only to the averaged light-curve calculation', () => {
+    const [single, averaged] = lightcurveToSpectra('sim lc', 'sim-id', { segment_size: 8, norm: 'leahy' });
+    expect(averaged.fields).toMatchObject({
+      'QuickLook/AvgPowerSpectrum/index.tsx:selected:lightcurveId': 'sim-id',
+      'QuickLook/AvgPowerSpectrum/index.tsx:segmentSize:3': '8',
+      'QuickLook/AvgPowerSpectrum/index.tsx:norm:4': 'leahy',
+    });
+    const [ordinary, unconfigured] = lightcurveToSpectra('sim lc', 'sim-id');
+    expect(single).toEqual(ordinary);
+    expect(unconfigured.fields).not.toHaveProperty('QuickLook/AvgPowerSpectrum/index.tsx:segmentSize:3');
+    expect(unconfigured.fields).not.toHaveProperty('QuickLook/AvgPowerSpectrum/index.tsx:norm:4');
+  });
+
   it('carries an event-list spectrum\'s inputs, including its photon selection', () => {
     const send = spectrumSendTo(
       {

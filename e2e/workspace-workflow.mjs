@@ -21,7 +21,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { checkCrossHandoffs } from './cross-handoffs.mjs';
 import { checkPlotDownloads } from './plot-downloads.mjs';
-import { makeStoredPairs, checkStoredPairs } from './stored-results.mjs';
+import { makeStoredPairs, checkStoredPairs, checkSimulationHandoff } from './stored-results.mjs';
 import { replaceSpectrumWithPendingDiagnostic } from './workspace_observations.mjs';
 
 const { values } = parseArgs({ options: {
@@ -414,6 +414,11 @@ try {
   assert.ok(exportedText.includes(current.data.result_id));
   record('native Export reaches verified scientific export with original result identity');
   await workspaceSettled();
+
+  if (pairs) {
+    const simulatedPSD = await checkSimulationHandoff(historyTools, pairs);
+    record('earlier simulation supplies its native light curve, segment and normalization', { simulatedPSD });
+  }
 
   initialChildren = [...initialChildren, ...await processChildren()];
   // Exercise explicit discard on application quit after one final unsaved edit.
