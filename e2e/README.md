@@ -46,6 +46,13 @@ to an averaged spectrum and then a dynamical spectrum. This checks that the
 original event ID, PI selection, normalization and submitted time bins and
 segments survive edits to the source forms.
 
+After a run with either option, run
+`python e2e/check_workspace_products.py /path/to/output` in the scientific
+environment. This independently checks all three project archives. For
+stored results it compares the ECSV columns, masks, units and provenance
+before and after reopening. For spectrum handoffs it reads the original FITS
+events with Astropy and checks saved powers against a NumPy FFT.
+
 The default output is a fresh temporary directory. An explicit `--output` directory
 must be new; the fixture and project snapshots refuse accidental overwrite. Port
 5173 must be available. The harness uses an empty Vite environment-file directory
