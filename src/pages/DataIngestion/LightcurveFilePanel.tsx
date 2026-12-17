@@ -19,6 +19,7 @@ import { lightcurveApi, LightcurveFileTable } from '@/api/lightcurveApi';
 import { captureBackendEpoch, isBackendEpochCurrent, subscribeBackendEpoch } from '@/api/backendEpoch';
 import { useBackendContext } from '@/context/BackendContext';
 import { nameError } from '@/utils/derivedName';
+import { exportRowWarning } from './sizeLimits';
 
 const FITS_FILTERS = [
   { name: 'Light-curve FITS', extensions: ['lc', 'fits', 'fit', 'fts', 'lcurve'] },
@@ -61,6 +62,10 @@ const LightcurveFilePanel: React.FC = () => {
   }, []);
 
   const table = tables?.find((candidate) => candidate.index === tableIndex) ?? null;
+  const exportWarning = table && exportRowWarning(table.n_rows, 'lightcurve');
+  const nBands = table?.bands_by_column?.[rateColumn] ?? table?.n_bands ?? 1;
+  const bandValid = nBands === 1 ||
+    (band !== '' && Number.isInteger(band) && band >= 0 && band < nBands);
   // Times in seconds need the file's epoch; days-unit files state absolute times.
   const needsEpoch = table !== null && !table.has_mjdref && table.timeunit !== 'd';
   const mjdref = table ? epochs[table.index] ?? '' : '';
@@ -102,6 +107,7 @@ const LightcurveFilePanel: React.FC = () => {
     !busy &&
     file !== null &&
     table !== null &&
+    bandValid &&
     outputProblem === null &&
     (!needsEpoch || mjdrefValid);
 
@@ -180,6 +186,7 @@ const LightcurveFilePanel: React.FC = () => {
               {' · '}HDU {table.index} {table.name} · {table.n_rows} bins · times in{' '}
               {table.timeunit === 'd' ? 'days' : 'seconds'}
             </Typography>
+            {exportWarning && <Alert severity="warning">{exportWarning}</Alert>}
             {table.rate_columns.length > 1 && (
               <FormControl size="small">
                 <InputLabel id="lc-file-column">Rate column</InputLabel>
@@ -187,7 +194,12 @@ const LightcurveFilePanel: React.FC = () => {
                   labelId="lc-file-column"
                   label="Rate column"
                   value={rateColumn}
-                  onChange={(event) => setRateColumn(event.target.value)}
+                  onChange={(event) => {
+                    const next = event.target.value;
+                    const width = table.bands_by_column?.[next] ?? table.n_bands;
+                    setRateColumn(next);
+                    setBand(width === 1 ? '' : width === nBands ? band : 0);
+                  }}
                 >
                   {table.rate_columns.map((column) => (
                     <MenuItem key={column} value={column}>
@@ -197,7 +209,18 @@ const LightcurveFilePanel: React.FC = () => {
                 </Select>
               </FormControl>
             )}
-            {table.n_bands > 1 && (
+            {nBands > 256 ? (
+              <TextField
+                label="Energy band"
+                type="number"
+                size="small"
+                value={band}
+                onChange={(event) => setBand(event.target.value === '' ? '' : Number(event.target.value))}
+                error={!bandValid}
+                helperText={`Choose a band from 0 to ${nBands - 1}`}
+                slotProps={{ htmlInput: { min: 0, max: nBands - 1, step: 1 } }}
+              />
+            ) : nBands > 1 && (
               <FormControl size="small">
                 <InputLabel id="lc-file-band">Energy band</InputLabel>
                 <Select
@@ -206,7 +229,7 @@ const LightcurveFilePanel: React.FC = () => {
                   value={band}
                   onChange={(event) => setBand(event.target.value as number)}
                 >
-                  {Array.from({ length: table.n_bands }, (_, index) => (
+                  {Array.from({ length: nBands }, (_, index) => (
                     <MenuItem key={index} value={index}>
                       Band {index}
                     </MenuItem>

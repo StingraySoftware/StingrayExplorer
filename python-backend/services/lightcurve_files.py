@@ -15,6 +15,8 @@ reject 80-bit times (x86_64) in ``Lightcurve``'s checks; there times and GTIs
 are built in float64 and the provenance records ``time_precision``.
 """
 
+import os
+import tempfile
 import warnings
 from copy import deepcopy
 from functools import lru_cache
@@ -74,6 +76,52 @@ def _bands(hdu, column):
     return shape[1] if len(shape) == 2 else 1
 
 
+def _declared_bands(hdu, column):
+    """Match FITS_rec field shape without reading, scaling or decoding the table."""
+    field = hdu.columns[column]
+    code = field.format.format
+    if code in {"P", "Q"}:
+        # The pair in the record dtype is a heap descriptor. The actual
+        # variable-length field has one object per row.
+        return 1
+    if code == "X":
+        return int(field.format.repeat)
+    # ColDefs applies TDIM, including a shorter vector in a padded record.
+    shape = hdu.columns.dtype.fields[field.name][0].shape
+    return int(shape[0]) if len(shape) == 1 else 1
+
+
+def _preserve_row_width(hdu):
+    """Keep the original record stride if the last TDIM omits padding.
+
+    Some Astropy releases give ColDefs.dtype the width up to the last
+    *logical* value. The next row actually starts NAXIS1 bytes later.
+    Only restore padding accounted for by the physical TFORM widths.
+    """
+    if not isinstance(hdu, fits.BinTableHDU):
+        return False
+    width = int(hdu.header["NAXIS1"])
+    columns = hdu.columns
+    dtype = columns.dtype
+    if dtype.itemsize == width:
+        return False
+    if (
+        dtype.itemsize > width
+        or not columns[-1].dim
+        or sum(fmt.dtype.itemsize for fmt in columns.formats) != width
+    ):
+        raise LightcurveFileError("FITS row size disagrees with the column layout")
+    columns.dtype = np.dtype(
+        {
+            "names": dtype.names,
+            "formats": [dtype.fields[name][0] for name in dtype.names],
+            "offsets": [dtype.fields[name][1] for name in dtype.names],
+            "itemsize": width,
+        }
+    )
+    return True
+
+
 def describe_lightcurve_hdus(hdul):
     """List table HDUs that look like light curves, for the HDU/band chooser."""
     found = []
@@ -84,13 +132,15 @@ def describe_lightcurve_hdus(hdul):
         if not columns:
             continue
         header = hdu.header
+        bands = {name: _declared_bands(hdu, name) for name in columns}
         found.append(
             {
                 "index": index,
                 "name": hdu.name,
                 "rate_columns": columns,
-                "n_rows": int(len(hdu.data)),
-                "n_bands": int(_bands(hdu, columns[0])),
+                "n_rows": int(header["NAXIS2"]),
+                "n_bands": bands[columns[0]],
+                **({"bands_by_column": bands} if len(set(bands.values())) > 1 else {}),
                 "timeunit": header.get("TIMEUNIT"),
                 "has_mjdref": _header_number(header, "MJDREF") is not None,
                 "telescope": header.get("TELESCOP"),
@@ -154,6 +204,32 @@ def _from_stingray(stream, candidate, column, gti_extension, fracexp_limit):
         "mjdref": float(data["mjdref"]),
         "dt": float(data["dt"]),
     }
+
+
+def _read_padded_scalar(hdul, candidate, column, gti_extension, fracexp_limit):
+    """Give Stingray correctly aligned columns when it must reopen a table."""
+    def projected(hdu, names):
+        # Values have already been scaled by Astropy. Preserve the physical
+        # timing metadata without applying structural or scaling cards twice.
+        arrays = [hdu.data[name] for name in names]
+        header = hdu.header.copy(strip=True)
+        for key in ("CHECKSUM", "DATASUM", "THEAP"):
+            header.remove(key, ignore_missing=True)
+        return fits.BinTableHDU(np.rec.fromarrays(arrays, names=names), header=header)
+
+    rate = hdul[candidate["index"]]
+    names = ["TIME", column]
+    for name in ("ERROR1" if column == "RATE1" else "ERROR", "FRACEXP"):
+        if name in rate.columns.names:
+            names.append(name)
+    tables = [fits.PrimaryHDU(), projected(rate, names)]
+    if gti_extension:
+        tables.append(projected(hdul[gti_extension], ["START", "STOP"]))
+    with tempfile.TemporaryFile(mode="w+b") as snapshot:
+        fits.HDUList(tables).writeto(snapshot)
+        snapshot.flush()
+        with os.fdopen(os.dup(snapshot.fileno()), "rb") as source:
+            return _from_stingray(source, {"index": 1}, column, gti_extension, fracexp_limit)
 
 
 def _explicit(hdul, candidate, column, band, gti_extension, fracexp_limit, mjdref):
@@ -240,7 +316,9 @@ def read_lightcurve_fits(
                 f"{candidate['name']!r}; choose one of "
                 + ", ".join(candidate["rate_columns"])
             )
-        n_bands = _bands(hdul[candidate["index"]], column)
+        rate_hdu = hdul[candidate["index"]]
+        padded = _preserve_row_width(rate_hdu)
+        n_bands = _bands(rate_hdu, column)
         if n_bands > 1 and band is None:
             raise LightcurveFileError(
                 f"Column {column!r} holds {n_bands} energy bands; choose a band "
@@ -251,6 +329,8 @@ def read_lightcurve_fits(
         if n_bands == 1:
             band = None
         gti_extension = _gti_extension(hdul)
+        if gti_extension:
+            padded = _preserve_row_width(hdul[gti_extension]) or padded
         timeunit = str(header.get("TIMEUNIT", "")).strip().lower() or None
         has_epoch = _header_number(header, "MJDREF") is not None
         # Days-unit files state absolute times, so Stingray derives seconds
@@ -267,9 +347,14 @@ def read_lightcurve_fits(
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             if stingray_can_read:
-                fields = _from_stingray(
-                    stream, candidate, column, gti_extension, fracexp_limit
-                )
+                if padded:
+                    fields = _read_padded_scalar(
+                        hdul, candidate, column, gti_extension, fracexp_limit
+                    )
+                else:
+                    fields = _from_stingray(
+                        stream, candidate, column, gti_extension, fracexp_limit
+                    )
                 reader = "stingray.io.lcurve_from_fits"
                 epoch_source = "header" if has_epoch else "absolute_days"
             else:
@@ -320,6 +405,8 @@ def read_lightcurve_fits(
             "timesys": header.get("TIMESYS"),
             "stingray_version": stingray.__version__,
         }
+        if padded:
+            provenance["padded_rows"] = True
         if time_precision is not None:
             provenance["time_precision"] = time_precision
     for attribute, key in (("mission", "TELESCOP"), ("instr", "INSTRUME"), ("timesys", "TIMESYS")):

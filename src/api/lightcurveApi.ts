@@ -43,6 +43,8 @@ export interface LightcurveFileTable {
   rate_columns: string[];
   n_rows: number;
   n_bands: number;
+  /** Present when rate columns have different vector lengths. */
+  bands_by_column?: Record<string, number>;
   timeunit: string | null;
   has_mjdref: boolean;
   telescope: string | null;

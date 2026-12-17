@@ -5,6 +5,14 @@ import type { BatchFileSizeInfo, FileSizeInfo } from '@/api/dataApi';
 const eventLimit = 8 * 1024 ** 3;
 const archiveLimit = 20 * 1024 ** 3;
 
+// MAX_EXPORT_ROWS applies to the complete stored table, regardless of plot stride.
+export function exportRowWarning(rows: number, kind: 'event' | 'lightcurve'): string | null {
+  if (rows <= 2_000_000) return null;
+  return kind === 'event'
+    ? 'This event list exceeds the 2 million row export limit. For FITS events, load a smaller time or event range to export.'
+    : 'This table exceeds the 2 million row export limit. To export a light curve, choose a table with fewer bins.';
+}
+
 export function exceedsEventLimit(bytes: number): boolean {
   return bytes > eventLimit;
 }

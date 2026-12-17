@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { archiveSizeWarning, batchFileOverLimit, downloadGuidance, recommendPartialLoading } from './sizeLimits';
+import { archiveSizeWarning, batchFileOverLimit, downloadGuidance, exportRowWarning, recommendPartialLoading } from './sizeLimits';
 
 const limit = 8 * 1024 ** 3;
 
@@ -32,4 +32,10 @@ describe('event input size guidance', () => {
     expect(batchFileOverLimit({ size_mb: 8192 })).toBe(false);
     expect(batchFileOverLimit({ size_mb: 8192.1 })).toBe(true);
   });
+});
+
+it('separates event and light-curve export limits from the input size limit', () => {
+  expect(exportRowWarning(2_000_000, 'event')).toBeNull();
+  expect(exportRowWarning(2_000_001, 'event')).toMatch(/2 million.*smaller.*range/i);
+  expect(exportRowWarning(2_000_001, 'lightcurve')).toMatch(/2 million.*bins/i);
 });

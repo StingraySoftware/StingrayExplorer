@@ -508,3 +508,87 @@ def test_changed_rate_table_cannot_be_published_with_earlier_digest(tmp_path, gr
     assert retried["success"], retried
     assert retried["data"]["inputs"][0]["sha256"] == new_digest
     assert state.get_lightcurve_data("selected").counts[3] == 31
+
+
+def test_table_discovery_skips_all_rate_data_including_unselected_hdus(tmp_path):
+    path = tmp_path / "multiple.fits"
+    rows = np.arange(65537)
+    hdus = [fits.PrimaryHDU()]
+    for i, width in enumerate([1, 3]):
+        hdu = _rate_hdu(
+            [
+                fits.Column("TIME", "D", array=rows + 0.5),
+                fits.Column(
+                    "RATE",
+                    f"{width}J",
+                    array=np.ones((len(rows), width), dtype=np.int32),
+                ),
+            ],
+            name=f"RATE{i}",
+            MJDREF=58000,
+            TIMEDEL=1,
+            TIMEUNIT="s",
+        )
+        hdu.header.update(TSCAL2=0.25, TZERO2=2)
+        hdus.append(hdu)
+    fits.HDUList(hdus).writeto(path)
+    with fits.open(path, memmap=False) as hdul:
+        descriptions = describe_lightcurve_hdus(hdul)
+        assert [row["n_bands"] for row in descriptions] == [1, 3]
+        assert [row["n_rows"] for row in descriptions] == [len(rows)] * 2
+        assert all("data" not in vars(hdu) for hdu in hdul[1:])
+    curve, _, _ = _read(path, hdu=2, band=2)
+    np.testing.assert_array_equal(curve.counts, np.full(len(rows), 2.25))
+
+
+def test_band_counts_follow_selected_column_and_tdim(tmp_path, granted):
+    time = np.arange(32) + 0.5
+    rate = np.arange(32 * 4).reshape(32, 4)
+    hdu = _rate_hdu(
+        [
+            fits.Column("TIME", "D", array=time),
+            fits.Column("RATE", "E", array=time),
+            fits.Column("RATE1", "4E", array=rate),
+            fits.Column("ERROR1", "4E", array=rate / 2),
+        ],
+        MJDREF=58000,
+        TIMEUNIT="s",
+        TIMEDEL=1,
+    )
+    # Each vector includes a padding value. Only three bands are accessible.
+    hdu.header.update(TDIM3="(3)", TDIM4="(3)")
+    path, token = granted(_write(tmp_path / "mixed.fits", hdu))
+    service = LightcurveService(StateManager())
+    inspected = service.inspect_lightcurve_file(path, token)
+    assert inspected["success"], inspected
+    table = inspected["data"]["tables"][0]
+    assert table["n_bands"] == 1
+    assert table["bands_by_column"] == {"RATE": 1, "RATE1": 3}
+    curve, provenance, _ = _read(path, rate_column="RATE1", band=2)
+    np.testing.assert_array_equal(curve.counts, rate[:, 2])
+    np.testing.assert_array_equal(curve.counts_err, rate[:, 2] / 2)
+    assert provenance["band"] == 2
+    with pytest.raises(LightcurveFileError, match="between 0 and 2"):
+        _read(path, rate_column="RATE1", band=3)
+
+
+@pytest.mark.parametrize("days", [False, True])
+def test_padded_scalar_preserves_stingray_epoch_and_counts(tmp_path, days):
+    import hashlib
+
+    ordinary = DATA / "lcurveA.fits" if days else nicer_like(tmp_path / "ordinary.lc")
+    reference, _, _ = _read(ordinary)
+    padded = tmp_path / "padded.lc"
+    with fits.open(ordinary) as original:
+        rows = len(original[1].data)
+        extra = fits.Column("EXTRA", "5E", array=np.arange(rows * 5).reshape(rows, 5))
+        cols = original[1].columns + fits.ColDefs([extra])
+        rates = fits.BinTableHDU.from_columns(cols, header=original[1].header)
+        rates.header[f"TDIM{len(cols)}"] = "(3)"
+        fits.HDUList([original[0], rates, *original[2:]]).writeto(padded)
+    digest = hashlib.sha256(padded.read_bytes()).digest()
+    actual, source, _ = _read(padded)
+    assert source["reader"] == "stingray.io.lcurve_from_fits"
+    for field in ("mjdref", "time", "counts", "counts_err", "gti", "dt"):
+        np.testing.assert_array_equal(getattr(actual, field), getattr(reference, field))
+    assert hashlib.sha256(padded.read_bytes()).digest() == digest
