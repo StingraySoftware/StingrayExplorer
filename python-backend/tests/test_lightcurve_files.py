@@ -472,3 +472,39 @@ async def test_missing_light_curve_and_mismatched_dt_are_reported(app, tmp_path)
         app, "/api/spectrum/power-spectrum", {"lightcurve_name": "xrt", "dt": 0.5}
     )
     assert "2.0 s bins" in mismatched.json()["message"]
+
+
+def test_changed_rate_table_cannot_be_published_with_earlier_digest(tmp_path, granted):
+    import hashlib
+    import sys
+
+    file = nicer_like(tmp_path / "changing.lc")
+    original_digest = hashlib.sha256(file.read_bytes()).hexdigest()
+    path, token = granted(file)
+    state = StateManager()
+    service = LightcurveService(state)
+    changed = False
+
+    def change_after_hash(frame, event, arg):
+        nonlocal changed
+        if not changed and event == "call" and frame.f_code is read_lightcurve_fits.__code__:
+            with fits.open(file, mode="update", memmap=False) as hdus:
+                hdus[1].data["RATE"][3] = 31.0
+            changed = True
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(change_after_hash)
+        result = service.load_lightcurve_file(path, token, "selected")
+    finally:
+        sys.setprofile(previous)
+    new_digest = hashlib.sha256(file.read_bytes()).hexdigest()
+    assert changed and new_digest != original_digest
+    assert not result["success"]
+    assert state.get_lightcurve_data("selected") is None
+    assert str(tmp_path) not in json.dumps(result)
+    path, token = granted(file)
+    retried = service.load_lightcurve_file(path, token, "selected")
+    assert retried["success"], retried
+    assert retried["data"]["inputs"][0]["sha256"] == new_digest
+    assert state.get_lightcurve_data("selected").counts[3] == 31

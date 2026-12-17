@@ -6,6 +6,7 @@ Handles creation and manipulation of lightcurves.
 
 from copy import deepcopy
 import hashlib
+import os
 from pathlib import PurePath
 from typing import Any, Dict, List, Optional
 
@@ -603,16 +604,36 @@ class LightcurveService(BaseService):
             if problem:
                 raise ValueError(problem)
             with open_verified_read_grant(file_path, file_grant) as granted:
+                # Astropy may close the stream it reads. Keep the granted
+                # descriptor open to verify the same file after both passes.
+                descriptor = granted.stream.fileno()
+                before = os.fstat(descriptor)
+                changed = "The selected light curve changed while reading. Select it again."
+                if before.st_size != granted.size_bytes:
+                    raise LightcurveFileError(changed)
                 digest = hashlib.sha256()
-                for block in iter(lambda: granted.stream.read(1 << 20), b""):
+                remaining = granted.size_bytes
+                while remaining:
+                    block = granted.stream.read(min(remaining, 1 << 20))
+                    if not block:
+                        raise LightcurveFileError(changed)
                     digest.update(block)
-                lc, provenance, warnings = read_lightcurve_fits(
-                    granted.stream,
-                    hdu=hdu,
-                    rate_column=rate_column,
-                    band=band,
-                    mjdref=mjdref,
-                )
+                    remaining -= len(block)
+                with os.fdopen(os.dup(descriptor), "rb") as stream:
+                    lc, provenance, warnings = read_lightcurve_fits(
+                        stream,
+                        hdu=hdu,
+                        rate_column=rate_column,
+                        band=band,
+                        mjdref=mjdref,
+                    )
+                after = os.fstat(descriptor)
+                if (
+                    before.st_size != after.st_size
+                    or before.st_mtime_ns != after.st_mtime_ns
+                    or before.st_ctime_ns != after.st_ctime_ns
+                ):
+                    raise LightcurveFileError(changed)
                 source_name = PurePath(str(granted.path)).name
 
             source = {
