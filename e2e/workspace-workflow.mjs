@@ -126,8 +126,9 @@ async function navigate(path, heading) {
 async function responseAfter(endpoint, action, timeout = 30_000) {
   const pending = page.waitForResponse((response) =>
     new URL(response.url()).pathname === endpoint && response.request().method() === 'POST', { timeout });
-  await action();
-  const response = await pending;
+  // Observe both promises immediately. A timed-out response must not
+  // become an unhandled rejection while the control is still pending.
+  const [response] = await Promise.all([pending, action()]);
   const payload = await response.json();
   assert.equal(response.status(), 200, endpoint);
   assert.equal(payload.success, true, `${endpoint}: ${payload.message}`);

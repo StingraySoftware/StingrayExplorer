@@ -103,7 +103,17 @@ export async function openCatalog(page, currentId, open) {
   assert.equal(catalog.success, true, catalog.message);
   const selected = catalog.data.objects.find(entry => entry.result_id === currentId);
   assert.ok(selected && selected.exportable, selected?.reason ?? 'Missing spectrum identity');
-  console.log('Verified catalogue selection from', catalog.data.objects.length, 'objects in', Date.now() - started, 'ms');
+  const verified = Date.now();
+  const timing = response.request().timing();
+  const interval = (from, to) => from >= 0 && to >= from ? Math.round(to - from) : null;
+  const exportTab = page.getByRole('tab', { name: 'Export / conversion', exact: true });
+  const exporting = await exportTab.getAttribute('aria-selected') === 'true';
+  if (exporting) await page.getByRole('combobox', { name: 'Loaded object', exact: true }).waitFor();
+  console.log('Verified catalogue selection from', catalog.data.objects.length, 'objects in', verified - started, 'ms', {
+    requestToFirstByteMs: interval(timing.requestStart, timing.responseStart),
+    responseBodyMs: interval(timing.responseStart, timing.responseEnd),
+    actionToSelectorMs: exporting ? Date.now() - started : null,
+  });
 }
 
 export async function checkStoredPairs({
