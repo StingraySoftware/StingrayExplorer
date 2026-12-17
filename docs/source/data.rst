@@ -38,6 +38,30 @@ short-lived grant that names the file you chose.
 After loading, the preview tabs show the event list's overview, time data,
 energy and PI columns, GTIs, metadata, the FITS header and validation results.
 
+Try the bundled event list
+--------------------------
+
+The small test file ``monol_testA.evt`` lets you check the full sequence
+without downloading an observation. In a source checkout, look under
+``files/data``. In the macOS app, use **Show Package Contents** in Finder
+and look under ``Contents/Resources/files/data``.
+
+1. In **Data Ingestion → Local File**, choose ``monol_testA.evt``, use
+   OGIP format, name the event list ``example`` and click **Load Event List**.
+   The file contains 1,000 events. Leave the photon selection unfiltered.
+2. In **QuickLook → Light Curve**, choose ``example``, enter ``1`` for
+   **Time bin dt (s)** and ``demo`` for **Store as**, then click **Generate**.
+   The 1,025 bins cover the good time interval, including bins with no events.
+   Their counts sum to 1,000.
+3. In **QuickLook → Power Spectrum**, choose the event list ``example``,
+   set the bin width to one second and use ``leahy`` normalization. Enter
+   ``demo_power`` under **Store as (optional)** and click **Compute**.
+   Expect 512 positive frequencies, spaced by 1/1,025 Hz. This is a test
+   observation. A peak on this plot alone does not establish a periodic signal.
+4. Save a project under a new filename. To check the numerical spectrum,
+   select ``demo_power`` in **Utilities → I/O Functionality → Export / conversion**,
+   choose ECSV and export to a new file.
+
 Photon selections
 -----------------
 

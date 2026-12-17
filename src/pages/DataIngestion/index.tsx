@@ -2365,7 +2365,8 @@ const DataIngestionPage: React.FC = () => {
               <Button
                 variant="contained"
                 onClick={handleLoadFile}
-                disabled={isLoading || selectedFiles.length === 0}
+                // Size checks can change the loading mode. Wait for the final settings.
+                disabled={isLoading || isCheckingFileSize || isCheckingBatchSize || selectedFiles.length === 0}
                 fullWidth
                 startIcon={isLoading ? <CircularProgress size={20} /> : <UploadFileIcon />}
               >

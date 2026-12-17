@@ -9,6 +9,10 @@ testing and demonstration purposes with StingrayExplorer.
                               EVENT LIST FILES
 ================================================================================
 
+The large NICER tutorial observation below is a separate download.
+It is not bundled with the application. For an offline example, start with
+monol_testA.evt and follow the data ingestion guide.
+
 ni1200120106_0mpu7_cl_bary.evt.gz (2.4 GB compressed)
 ------------------------------------------------------------------------------
   Source:       MAXI J1820+070 (accreting stellar-mass black hole)

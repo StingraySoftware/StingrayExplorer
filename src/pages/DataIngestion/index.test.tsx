@@ -266,9 +266,11 @@ describe('Data Ingestion granted selections', () => {
     renderWithProviders(<DataIngestionPage />);
     await userEvent.click(screen.getByRole('button', { name: 'Browse Files' }));
     await waitFor(() => expect(mocks.checkFileSize).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('button', { name: 'Load Event List' })).toBeDisabled();
     await userEvent.click(screen.getByRole('button', { name: /^Clear All$/ }));
     await userEvent.click(screen.getByRole('button', { name: 'Browse Files' }));
     expect(await screen.findByText('12.0 MB')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Load Event List' })).toBeEnabled();
     await act(async () => { pending.resolve(fileSize(991)); await pending.promise; });
     expect(screen.getByText('12.0 MB')).toBeInTheDocument();
     expect(screen.queryByText('991.0 MB')).not.toBeInTheDocument();
