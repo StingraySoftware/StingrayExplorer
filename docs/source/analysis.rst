@@ -140,6 +140,21 @@ unfiltered event-based power spectrum can seed a pulsar search around the
 measured frequency in Hz. A cross spectrum passes both event selections and
 the bin width to time lags. An averaged cross spectrum can also seed coherence.
 
+For an event list on **Averaged Power Spectrum**, **Stream segments** bins
+photons in chunks of 65,536 and passes complete segments to
+``AveragedPowerspectrum.from_lc_iterable``. This avoids building a light
+curve over the entire observation. The input events and any detached
+copies still occupy memory. File loading limits and the background worker
+memory budget still apply.
+
+Use sorted events and explicit, non-overlapping good time intervals (GTIs).
+The interval boundaries must line up with the time bins measured from the
+first GTI start. Choose a segment of 3 to 1,048,576 whole bins at the
+effective instrument bin width. A photon chunk can end inside a bin or
+segment. Accumulation continues across chunks, discards incomplete tails
+at each GTI end and skips empty segments. The default calculation and
+stored light curve inputs continue to use ``from_lightcurve``.
+
 Select **Run as a cancellable background job** before computing a single or
 averaged power or cross spectrum, a correlation, an energy spectrum, a colour
 diagram, a dead-time correction, time lags, coherence, power colours or a

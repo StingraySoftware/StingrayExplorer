@@ -334,6 +334,7 @@ class SpectrumService(BaseService):
         lightcurve_name: Optional[str] = None,
         expected_lightcurve_id: Optional[str] = None,
         expected_dataset_id: Optional[str] = None,
+        stream_segments: bool = False,
     ) -> Dict[str, Any]:
         """
         Create an averaged power spectrum from an EventList.
@@ -353,6 +354,8 @@ class SpectrumService(BaseService):
                 raise ValueError(
                     "Choose exactly one source: an event list or a light curve"
                 )
+            if stream_segments and lightcurve_name is not None:
+                raise ValueError("Segment streaming requires an event list")
             if lightcurve_name is not None:
                 if expected_dataset_id is not None:
                     raise ValueError("An expected dataset identity requires an event list")
@@ -385,9 +388,14 @@ class SpectrumService(BaseService):
                 list(source["lineage"].get("warnings") or []) if lc is not None else []
             )
             with collect_warnings(warnings):
-                if lc is None:
-                    lc = compatible_event_lightcurve(event_list, dt)
-                ps = AveragedPowerspectrum.from_lightcurve(lc, segment_size, norm=norm)
+                if stream_segments:
+                    from .streamed_spectrum import streamed_event_power
+
+                    ps = streamed_event_power(event_list, dt, segment_size, norm)
+                else:
+                    if lc is None:
+                        lc = compatible_event_lightcurve(event_list, dt)
+                    ps = AveragedPowerspectrum.from_lightcurve(lc, segment_size, norm=norm)
             ps_data = self._complete(
                 ps,
                 output_name,
@@ -398,6 +406,7 @@ class SpectrumService(BaseService):
                     "segment_size": segment_size,
                     "norm": norm,
                     "output_name": output_name,
+                    **({"stream_segments": True} if stream_segments else {}),
                 },
                 warnings,
             )

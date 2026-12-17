@@ -67,6 +67,7 @@ class CreatePowerSpectrumRequest(_SingleSourceRequest):
 
 
 class CreateAveragedPowerSpectrumRequest(_SingleSourceRequest):
+    stream_segments: bool = Field(default=False, strict=True)
     segment_size: float
     norm: CreationNorm = "leahy"
     output_name: Optional[str] = None
@@ -212,6 +213,7 @@ async def create_averaged_power_spectrum(
         selection=request.selection,
         dt=request.dt,
         segment_size=request.segment_size,
+        stream_segments=request.stream_segments,
         norm=request.norm,
         output_name=request.output_name,
     )

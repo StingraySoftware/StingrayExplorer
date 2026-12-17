@@ -430,6 +430,7 @@ async def test_cancelled_bispectrum_is_never_published(app):
     "path,source,named",
     [
         ("averaged-power-spectrum", "events", True),
+        ("averaged-power-spectrum", "stream", True),
         ("averaged-power-spectrum", "curve", True),
         ("power-spectrum", "curve", False),
         ("power-spectrum", "events", True),
@@ -442,7 +443,7 @@ async def test_spectrum_worker_matches_direct(app, path, source, named):
     body = {"dt": 0.0625, "norm": "leahy"}
     if path.startswith("averaged"):
         body["segment_size"] = 4.0
-    if source == "events":
+    if source in ("events", "stream"):
         body.update(
             event_list_name="ev",
             expected_dataset_id=state.get_event_identity("ev"),
@@ -471,6 +472,8 @@ async def test_spectrum_worker_matches_direct(app, path, source, named):
         if named:
             body["output_name"] = "worker"
         request = {**body, "background": True}
+        if source == "stream":
+            request["stream_segments"] = True
         submitted = (await client.post(url, json=request)).json()
         assert submitted["success"], submitted["message"]
         assert "job_id" in submitted["data"], "Background request ran synchronously"
@@ -483,6 +486,9 @@ async def test_spectrum_worker_matches_direct(app, path, source, named):
         assert job["result"]["result_id"] == actual["result_id"]
         for key in ("freq", "power", "inputs", "backend_session_id", "warnings", "operation", "norm"):
             assert actual[key] == expected[key], key
+        if source == "stream":
+            assert actual["parameters"]["stream_segments"] is True
+            assert "stream_segments" not in expected["parameters"]
         if source in ("bands", "pair"):
             assert actual["power_phase"] == expected["power_phase"]
         if source == "bands":

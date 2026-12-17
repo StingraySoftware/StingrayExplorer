@@ -71,6 +71,8 @@ const AvgPowerSpectrumPage: React.FC = () => {
   const fromLightcurve = source === 'lightcurve';
   const [dt, setDt] = useWorkspaceState(form.dt, '0.0625');
   const [segmentSize, setSegmentSize] = useWorkspaceState(form.segmentSize, '16');
+  const [streamSegments, setStreamSegments] = useWorkspaceState('QuickLook/AvgPowerSpectrum:streamSegments', false);
+  const streaming = streamSegments && !fromLightcurve ? { stream_segments: true } : {};
   const [norm, setNorm] = useWorkspaceState(form.norm, 'leahy');
   const [outputName, setOutputName] = useWorkspaceState(form.outputName, '');
   const [logX, setLogX] = useWorkspaceState(form.logX, true);
@@ -132,7 +134,7 @@ const AvgPowerSpectrumPage: React.FC = () => {
       output_name: outputName.trim() || undefined,
     }
     : {
-      event_list_name: eventList, ...eventIdentity,
+      event_list_name: eventList, ...eventIdentity, ...streaming,
       ...(selection ? { selection } : {}),
       dt: dtNum,
       segment_size: segNum,
@@ -154,7 +156,7 @@ const AvgPowerSpectrumPage: React.FC = () => {
     const params = fromLightcurve
       ? { lightcurve_name: lightcurveName, ...lightcurveIdentity, segment_size: segNum, norm, output_name }
       : {
-        event_list_name: eventList, ...eventIdentity,
+        event_list_name: eventList, ...eventIdentity, ...streaming,
         ...(selection ? { selection } : {}),
         dt: dtNum ?? undefined,
         segment_size: segNum,
@@ -330,6 +332,21 @@ const AvgPowerSpectrumPage: React.FC = () => {
                   placeholder={eventList ? `${eventList}_aps` : ''}
                   helperText="Required to enable rebinning"
                 />
+                {!fromLightcurve && (
+                  <Box>
+                    <FormControlLabel
+                      label="Stream segments"
+                      control={<Switch checked={streamSegments} disabled={running}
+                        onChange={(event) => setStreamSegments(event.target.checked)} />}
+                    />
+                    {streamSegments && (
+                      <Typography variant="caption" component="p" color="text.secondary">
+                        Bins the loaded events one segment at a time. The event list stays in memory.
+                        GTI boundaries and segment lengths must align with the time bins.
+                      </Typography>
+                    )}
+                  </Box>
+                )}
                 {spectrumJob.controls}
                 <Button
                   variant="contained"

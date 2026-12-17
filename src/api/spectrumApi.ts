@@ -208,6 +208,7 @@ export const spectrumApi = {
     selection?: EventSelection | null;
     dt?: number;
     segment_size: number;
+    stream_segments?: boolean;
     norm?: string;
     output_name?: string;
   }): Promise<ApiResponse<PowerSpectrumData>> {
@@ -219,6 +220,7 @@ export const spectrumApi = {
       selection: params.selection ?? undefined,
       dt: params.dt,
       segment_size: params.segment_size,
+      ...(params.stream_segments ? { stream_segments: true } : {}),
       norm: params.norm || 'leahy',
       output_name: params.output_name,
     });
