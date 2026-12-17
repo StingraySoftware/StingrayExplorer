@@ -57,10 +57,21 @@ cross spectra and send them to Time Lags. Only the averaged cross spectrum
 also offers Coherence. The checks cover source identities, frequency bins,
 phase in radians and the conversion to time lags in seconds.
 
+Add `--ingestion` to open two synthetic OGIP light curves in succession.
+The harness delays delivery of the first real inspection response until
+the second table is visible. It then verifies the selected name and loads
+that table. The same run checks a two-file batch and two partial FITS
+loads, by time and event index. The independent checker compares saved
+times, PI channels, rate bins and the source digest with the fixtures in
+all three project snapshots.
+
 Use `--spectrum-workers` to include both spectrum handoff options and run
 the single and averaged power and cross spectra in background processes.
 The workflow compares every plotted bin, phase, warning and source with
-the direct responses. It starts another averaged power spectrum on a stored
+the direct responses. The averaged event spectrum uses **Stream segments**
+in the worker. The checker reads all 127 powers and errors from the three
+snapshots and compares them with the FFT of four full 32 s segments.
+The workflow starts another averaged power spectrum on a stored
 light curve, leaves the page, returns and cancels it. Only the earlier
 successful result should remain in the catalogue and on screen.
 

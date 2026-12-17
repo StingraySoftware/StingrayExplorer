@@ -19,6 +19,7 @@ import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { checkIngestion } from './ingestion.mjs';
 import { checkEventWorkers, checkDeadtimeWorkers } from './event-workers.mjs';
 import { checkSpectrumWorker, cancelCurveWorker } from './spectrum-workers.mjs';
 import { checkCandidateHandoffs } from './candidate-handoffs.mjs';
@@ -29,6 +30,7 @@ import { replaceSpectrumWithPendingDiagnostic } from './workspace_observations.m
 
 const { values } = parseArgs({ options: {
   'tools-dir': { type: 'string' },
+  ingestion: { type: 'boolean' },
   'deadtime-workers': { type: 'boolean' },
   'event-workers': { type: 'boolean' },
   'spectrum-workers': { type: 'boolean' },
@@ -222,6 +224,11 @@ try {
     return dataApi.listEventLists();
   }), (payload) => payload.success && payload.data?.some((item) => item.name === 'workspace_observation'), 'native-granted event ingestion');
   record('native import menu loads synthetic FITS through signed grants');
+  if (values.ingestion) {
+    execFileSync(python, [join(root, 'e2e/create_workspace_fixture.py'), output, '--rates']);
+    const ingestion = await checkIngestion({ page, selectDialog, responseAfter, fixture, output, poll });
+    record('light curve, batch and partial event ingestion preserve the selected files', { ingestion });
+  }
 
   await clickMenu(['Analysis', 'QuickLook', 'Light Curve']);
   await page.getByRole('heading', { name: 'Light Curve', exact: true }).waitFor();
@@ -316,7 +323,16 @@ try {
       assert.equal(params.norm, single.data.norm);
       assert.deepEqual(product.data.inputs, single.data.inputs);
       if (operation === 'averaged-power-spectrum') {
-        if (workers) await checkSpectrumWorker({ page, responseAfter }, operation, product.data);
+        if (workers) {
+          const stream = page.getByLabel('Stream segments', { exact: true });
+          assert.equal(await stream.isChecked(), false);
+          await stream.check();
+          const streamed = await checkSpectrumWorker({ page, responseAfter }, operation, product.data);
+          assert.equal(streamed.parameters.stream_segments, true);
+          assert.equal(product.data.parameters.stream_segments, undefined);
+          await stream.uncheck();
+          record('segment streaming matches the full binned spectrum', { streamedId: streamed.result_id });
+        }
         await segment.fill('8');
       } else {
         await page.getByLabel('Store as (optional)', { exact: true }).fill('workflow_dynamic_worker');

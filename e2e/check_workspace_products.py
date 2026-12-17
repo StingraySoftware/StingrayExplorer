@@ -1,6 +1,8 @@
 """Independently verify the optional source desktop acceptance products."""
 
 import argparse
+from hashlib import sha256
+from io import BytesIO
 import json
 from pathlib import Path
 from zipfile import ZipFile
@@ -262,14 +264,74 @@ def check_candidate(directory, manifests, candidate):
     print(f"Candidate at {frequency} Hz: {len(time)} events and {expected.size} cells verified")
 
 
+def _array(archive, reference):
+    return np.load(BytesIO(archive.read(reference["$array_file"])), allow_pickle=False)
+
+
+def check_streamed(directory, archive, manifest, result_id):
+    events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
+    selected = (events["PI"] >= 200) & (events["PI"] < 600)
+    counts, _ = np.histogram(events["TIME"][selected], np.arange(1025) / 8)
+    segments = counts.reshape(4, 256)
+    fft = np.fft.rfft(segments, axis=1)[:, 1:-1]
+    expected = 2 * np.mean(abs(fft) ** 2, axis=0) / segments.sum(axis=1).mean()
+    catalog = manifest["state"]["$dict"]["spectrum_data"]["$dict"]
+    data = catalog["worker_averaged_power_spectrum"]["attributes"]["$dict"]
+    identity = data["result_identity"]["$dict"]
+    assert identity["result_id"] == result_id
+    assert identity["parameters"]["$dict"]["stream_segments"] is True
+    assert data["m"] == 4 and data["norm"] == "leahy"
+    source = identity["inputs"][0]["$dict"]
+    assert source["dataset_id"] == manifest["event_ids"]["workspace_observation"]
+    assert source["selection"]["$dict"]["pi_range"] == [200, 600]
+    np.testing.assert_array_equal(_array(archive, data["freq"]), np.fft.rfftfreq(256, 0.125)[1:-1])
+    for key, values in (("power", expected), ("power_err", expected / 2)):
+        np.testing.assert_allclose(_array(archive, data[key]), values, rtol=1e-12, atol=1e-12)
+
+
+def check_ingestion(directory, archive, manifest, summary):
+    state = manifest["state"]["$dict"]
+    events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
+    within = (events["TIME"] >= 16) & (events["TIME"] < 32)
+    assert summary == {"whole": len(events), "inRange": int(within.sum()), "count": 1234}
+    inputs = {
+        "batch_a": events, "batch_b": events, "by_time": events[within],
+        "by_index": events[37:1271],
+    }
+    assert len({manifest["event_ids"][name] for name in inputs}) == len(inputs)
+    for name, reference in inputs.items():
+        data = state["event_data"]["$dict"][name]["attributes"]["$dict"]
+        np.testing.assert_array_equal(_array(archive, data["_time"]), reference["TIME"])
+        np.testing.assert_array_equal(_array(archive, data["pi"]), reference["PI"])
+    rates_path = directory / "selected_rate.fits"
+    rates = fits.getdata(rates_path, extname="RATE")
+    curve = state["lightcurve_data"]["$dict"]["selected_rate"]["attributes"]["$dict"]
+    source = curve["result_identity"]["$dict"]["inputs"][0]["$dict"]
+    assert source["sha256"] == sha256(rates_path.read_bytes()).hexdigest()
+    assert source["source_name"] == rates_path.name
+    assert curve["dt"] == 1
+    np.testing.assert_array_equal(_array(archive, curve["_time"]), rates["TIME"])
+    np.testing.assert_array_equal(_array(archive, curve["_counts"]), rates["RATE"])
+
+
 def main(directory: Path):
     report = json.loads((directory / "result.json").read_text())
     assert report["status"] == "passed"
+    streamed = next((row["streamedId"] for row in report["checks"] if "streamedId" in row), None)
+    ingestion = next((row["ingestion"] for row in report["checks"] if "ingestion" in row), None)
     manifests = []
     for key in ("project", "projectCopy", "protectedProject"):
         with ZipFile(directory / Path(report["artifacts"][key]).name) as archive:
             assert archive.testzip() is None
             manifests.append(json.loads(archive.read("manifest.json")))
+            if streamed:
+                check_streamed(directory, archive, manifests[-1], streamed)
+            if ingestion:
+                check_ingestion(directory, archive, manifests[-1], ingestion)
+    if streamed:
+        print("Streamed spectrum: 127 Leahy powers and errors verified across three archives")
+    if ingestion:
+        print("Both batch files, time and index slices and the OGIP rate table match the FITS inputs")
     pairs = next((row["pairs"] for row in report["checks"] if "pairs" in row), None)
     handoffs = any("datasetId" in row for row in report["checks"])
     cross = any("transfers" in row for row in report["checks"])
@@ -286,7 +348,7 @@ def main(directory: Path):
     )
     if candidate:
         check_candidate(directory, manifests, candidate)
-    if not any((pairs, handoffs, cross, events, deadtime, candidate)):
+    if not any((pairs, handoffs, cross, events, deadtime, candidate, ingestion)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)

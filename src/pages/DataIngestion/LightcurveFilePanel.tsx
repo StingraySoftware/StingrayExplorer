@@ -16,6 +16,7 @@ import {
 import ShowChartIcon from '@mui/icons-material/ShowChart';
 import GrantedFileField, { GrantedFileSelection } from '@/components/utilities/GrantedFileField';
 import { lightcurveApi, LightcurveFileTable } from '@/api/lightcurveApi';
+import { captureBackendEpoch, isBackendEpochCurrent, subscribeBackendEpoch } from '@/api/backendEpoch';
 import { useBackendContext } from '@/context/BackendContext';
 import { nameError } from '@/utils/derivedName';
 
@@ -40,6 +41,23 @@ const LightcurveFilePanel: React.FC = () => {
     { severity: 'success' | 'error'; message: string } | null
   >(null);
 
+  const inspection = React.useRef(0);
+  const nameEdited = React.useRef(false);
+  React.useEffect(() => {
+    const unsubscribe = subscribeBackendEpoch(() => {
+      inspection.current += 1;
+      setFile(null);
+      setTables(null);
+      setTableIndex('');
+      setBusy(false);
+      setOutcome(null);
+    });
+    return () => {
+      inspection.current += 1;
+      unsubscribe();
+    };
+  }, []);
+
   const table = tables?.find((candidate) => candidate.index === tableIndex) ?? null;
   // Times in seconds need the file's epoch; days-unit files state absolute times.
   const needsEpoch = table !== null && !table.has_mjdref && table.timeunit !== 'd';
@@ -48,6 +66,8 @@ const LightcurveFilePanel: React.FC = () => {
   const outputProblem = nameError(outputName);
 
   const chooseFile = async (selection: GrantedFileSelection | null): Promise<void> => {
+    const request = ++inspection.current;
+    const epoch = captureBackendEpoch();
     setFile(selection);
     setTables(null);
     setTableIndex('');
@@ -57,13 +77,14 @@ const LightcurveFilePanel: React.FC = () => {
       file_path: selection.path,
       file_grant: selection.grant,
     });
+    if (request !== inspection.current || !isBackendEpochCurrent(epoch)) return;
     if (response.success && response.data) {
       const found = response.data.tables;
       setTables(found);
       setTableIndex(found[0]?.index ?? '');
       setRateColumn(found[0]?.rate_columns[0] ?? '');
       setBand(found[0] && found[0].n_bands > 1 ? 0 : '');
-      if (!outputName) {
+      if (!nameEdited.current) {
         const base = selection.path.split(/[\\/]/).pop() ?? 'lightcurve';
         setOutputName(base.replace(/\.[^.]+$/, '').replace(/[^A-Za-z0-9 _.-]/g, '_').slice(0, 64));
       }
@@ -82,6 +103,8 @@ const LightcurveFilePanel: React.FC = () => {
 
   const load = async (): Promise<void> => {
     if (!canLoad || !file || !table) return;
+    const epoch = captureBackendEpoch();
+    const request = inspection.current;
     setBusy(true);
     setOutcome(null);
     const response = await lightcurveApi.loadFromFile({
@@ -93,6 +116,7 @@ const LightcurveFilePanel: React.FC = () => {
       ...(band === '' ? {} : { band }),
       ...(needsEpoch ? { mjdref: mjdrefValue } : {}),
     });
+    if (request !== inspection.current || !isBackendEpochCurrent(epoch)) return;
     setBusy(false);
     if (response.success && response.data) {
       setOutcome({
@@ -121,7 +145,7 @@ const LightcurveFilePanel: React.FC = () => {
           value={file}
           onChange={(selection) => void chooseFile(selection)}
           filters={FITS_FILTERS}
-          disabled={!backendAvailable}
+          disabled={!backendAvailable || busy}
         />
         {tables && tables.length > 1 && (
           <FormControl size="small">
@@ -200,7 +224,10 @@ const LightcurveFilePanel: React.FC = () => {
               label="Store as"
               size="small"
               value={outputName}
-              onChange={(event) => setOutputName(event.target.value)}
+              onChange={(event) => {
+                nameEdited.current = event.target.value !== '';
+                setOutputName(event.target.value);
+              }}
               error={outputName !== '' && outputProblem !== null}
               helperText={outputName !== '' && outputProblem ? outputProblem : ' '}
             />

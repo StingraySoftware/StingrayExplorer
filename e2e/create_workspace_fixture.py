@@ -65,10 +65,36 @@ def create_fixture(
     fits.HDUList([primary, events, gtis]).writeto(destination, checksum=True)
 
 
+def create_rate_fixtures(directory: Path) -> None:
+    """Distinct OGIP inputs for two successive grant-backed inspections."""
+    for name, length in (("early_rate", 64), ("selected_rate", 128)):
+        times = np.arange(length, dtype=float) + 0.5
+        rate = 20 + np.arange(length) % 7
+        table = fits.BinTableHDU.from_columns(
+            [
+                fits.Column(name="TIME", format="D", unit="s", array=times),
+                fits.Column(name="RATE", format="E", unit="count/s", array=rate),
+                fits.Column(name="ERROR", format="E", array=np.sqrt(rate)),
+            ],
+            name="RATE",
+        )
+        table.header.update(
+            TELESCOP="NICER", INSTRUME="XTI", MJDREFI=58000, MJDREFF=0.0,
+            TIMESYS="TT", TIMEUNIT="s", TIMEDEL=1.0, TSTART=0.0, TSTOP=length,
+        )
+        fits.HDUList([fits.PrimaryHDU(), table]).writeto(
+            directory / f"{name}.fits", checksum=True
+        )
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
     parser.add_argument("--duration", type=float, default=128.0)
     parser.add_argument("--detector", type=int, choices=(1, 2))
+    parser.add_argument("--rates", action="store_true")
     arguments = parser.parse_args()
-    create_fixture(arguments.destination, arguments.duration, arguments.detector)
+    if arguments.rates:
+        create_rate_fixtures(arguments.destination)
+    else:
+        create_fixture(arguments.destination, arguments.duration, arguments.detector)
