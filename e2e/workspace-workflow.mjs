@@ -19,7 +19,9 @@ import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { checkEventWorkers, checkDeadtimeWorkers } from './event-workers.mjs';
 import { checkSpectrumWorker, cancelCurveWorker } from './spectrum-workers.mjs';
+import { checkCandidateHandoffs } from './candidate-handoffs.mjs';
 import { checkCrossHandoffs } from './cross-handoffs.mjs';
 import { checkPlotDownloads } from './plot-downloads.mjs';
 import { makeStoredPairs, checkStoredPairs, checkSimulationHandoff } from './stored-results.mjs';
@@ -27,9 +29,12 @@ import { replaceSpectrumWithPendingDiagnostic } from './workspace_observations.m
 
 const { values } = parseArgs({ options: {
   'tools-dir': { type: 'string' },
+  'deadtime-workers': { type: 'boolean' },
+  'event-workers': { type: 'boolean' },
   'spectrum-workers': { type: 'boolean' },
   'stored-results': { type: 'boolean' },
   'spectrum-handoffs': { type: 'boolean' },
+  'candidate-handoffs': { type: 'boolean' },
   'cross-handoffs': { type: 'boolean' },
   'plot-downloads': { type: 'boolean' },
   output: { type: 'string' },
@@ -231,6 +236,35 @@ try {
   assert.ok(lightcurve.data.warnings.length > 0);
   record('selected photons create a warning-preserving light curve', { result_id: lightcurve.data.result_id });
 
+  if (values['candidate-handoffs']) {
+    const candidate = await checkCandidateHandoffs({ page, navigate, choose, responseAfter });
+    record('spectrum to fit and peak to pulsar handoffs preserve source, epoch and units', { candidate });
+  }
+
+  if (values['deadtime-workers']) {
+    for (const index of [1, 2]) {
+      const name = 'counter_' + index;
+      const path = join(output, name + '.evt');
+      execFileSync(python, [join(root, 'e2e/create_workspace_fixture.py'), path, '--detector', String(index)]);
+      await navigate('/quicklook/light-curve', 'Light Curve');
+      await selectDialog('open', path);
+      await clickMenu(['File', 'Open Data File...']);
+      await page.getByRole('heading', { name: 'Data Ingestion', exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Load Event List', exact: true }).click();
+      await poll(async () => page.evaluate(async () => {
+        const { dataApi } = await import('/src/api/dataApi.ts');
+        return dataApi.listEventLists();
+      }), (payload) => payload.success && payload.data?.some((item) => item.name === name), 'counter ' + index);
+    }
+    const deadtimeJobs = await checkDeadtimeWorkers({ page, navigate, choose, responseAfter });
+    record('model and FAD dead-time workers preserve results from independent counters', { deadtimeJobs });
+  }
+
+  if (values['event-workers']) {
+    const eventJobs = await checkEventWorkers({ page, navigate, choose, responseAfter });
+    record('correlation, energy and colour workers match the direct analyses', { eventJobs });
+  }
+
   const workers = values['spectrum-workers'];
   if (values['cross-handoffs'] || workers) {
     const transfers = await checkCrossHandoffs({ page, navigate, choose, responseAfter }, workers);
@@ -247,7 +281,16 @@ try {
     await page.getByLabel('To (PI channel)', { exact: true }).fill('600');
     await page.getByLabel('Time bin dt (s)', { exact: true }).fill('0.125');
     const single = await compute('power-spectrum');
-    if (workers) await checkSpectrumWorker({ page, responseAfter }, 'power-spectrum', single.data);
+    if (workers) {
+      await checkSpectrumWorker({ page, responseAfter }, 'power-spectrum', single.data);
+      const peaks = await responseAfter('/api/spectrum/significant-powers', () =>
+        page.getByRole('button', { name: 'Find significant powers', exact: true }).click());
+      // Sampling at 8 Hz aliases the injected 5 Hz signal to 3 Hz.
+      assert.equal(peaks.data.rows[0].frequency, 3);
+      await page.getByText(/Requires an unfiltered event list/).first().waitFor();
+      assert.equal(await page.getByRole('button', { name: /Search around/ }).count(), 0);
+      record('period search refuses a filtered peak instead of dropping the PI selection');
+    }
     const datasetId = single.data.inputs[0].dataset_id;
     assert.ok(datasetId);
     // Send the submitted input, including its identity, even after editing.

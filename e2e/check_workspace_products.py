@@ -161,6 +161,107 @@ def check_cross_spectra(directory, manifests):
         )
 
 
+def check_event_jobs(directory, manifests, identities):
+    """Check all worker identities, and rebuild correlations and colours from FITS."""
+    events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
+    time = events["TIME"]
+    pi = events["PI"]
+
+    def counts(low, high, width):
+        selected = (pi >= low) & (pi < high)
+        return np.histogram(time[selected], np.arange(0, 128 + width, width))[0]
+
+    for manifest in manifests:
+        renderer = manifest["renderer"]["$dict"]
+        for page, identity in identities.items():
+            snapshot = renderer[page]["$dict"]
+            assert snapshot["resultIdentity"]["$dict"]["resultId"] == identity
+        for page, bands in [
+            ("Auto Correlation", [(100, 900), (100, 900)]),
+            ("Cross Correlation", [(200, 400), (400, 600)]),
+        ]:
+            result = renderer[page]["$dict"]["result"]["$dict"]
+            first, second = (counts(low, high, 1 / 16) for low, high in bands)
+            assert result["mode"] == "same" and result["norm"] == "none"
+            expected = np.correlate(first - first.mean(), second - second.mean(), "same")
+            np.testing.assert_array_equal(result["time_lags"], np.arange(-1024, 1024) / 16)
+            np.testing.assert_allclose(result["corr"], expected, rtol=1e-12, atol=1e-10)
+        colours = renderer["Colour Diagrams"]["$dict"]["result"]["$dict"]
+        # The synthetic NICER fixture maps each PI channel to 0.01 keV.
+        for key, expected in {
+            "color1": counts(200, 400, 16) / counts(50, 200, 16),
+            "color2": counts(600, 1000, 16) / counts(400, 600, 16),
+            "intensity": counts(50, 1000, 16) / 16,
+        }.items():
+            np.testing.assert_allclose(colours[key], expected, rtol=1e-12, atol=1e-12)
+    print(f"{len(identities)} worker identities, 4096 correlations and 8 colour segments verified")
+
+
+def check_deadtime_jobs(directory, manifests, identities):
+    """Check independent counters and recover the uncorrected Leahy powers."""
+    first, second = (
+        fits.getdata(directory / f"counter_{i}.evt", extname="EVENTS")["TIME"]
+        for i in (1, 2)
+    )
+    assert not np.array_equal(first, second)
+    for events in (first, second):
+        assert np.min(np.diff(events)) >= 0.0025
+    counts, _ = np.histogram(first, np.arange(128001) / 1000)
+    segments = counts.reshape(16, 8000)
+    fft = np.fft.rfft(segments, axis=1)[:, 1:-1]
+    expected = 2 * np.mean(abs(fft) ** 2, axis=0) / segments.sum(axis=1).mean()
+    for manifest in manifests:
+        renderer = manifest["renderer"]["$dict"]
+        for page, identity in identities.items():
+            snapshot = renderer[page]["$dict"]
+            assert snapshot["resultIdentity"]["$dict"]["resultId"] == identity
+        model = renderer["Dead-time PDS Correction"]["$dict"]["result"]["$dict"]
+        assert model["n_segments"] == 16
+        np.testing.assert_allclose(
+            model["power_uncorrected"], expected, rtol=1e-12, atol=1e-12
+        )
+        fad = renderer["FAD Correction"]["$dict"]["result"]["$dict"]
+        assert fad["n_segments"] == 64
+    print(f"Two detector identities and {expected.size} uncorrected powers verified")
+
+
+def check_candidate(directory, manifests, candidate):
+    """Independently fold the full photon list at the frequency handed off."""
+    time = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")["TIME"]
+    counts, _ = np.histogram(time, np.arange(2049) / 16)
+    powers = 2 * abs(np.fft.rfft(counts)[1:-1]) ** 2 / len(time)
+    frequencies = np.fft.rfftfreq(2048, 1 / 16)[1:-1]
+    assert frequencies[np.argmax(powers)] == 5
+    frequency = candidate["frequency"]
+    phase = np.remainder((time - float(candidate["epoch"])) * frequency, 1)
+    ids = candidate["ids"]
+    for manifest in manifests:
+        assert manifest["event_ids"]["workspace_observation"] == candidate["eventId"]
+        renderer = manifest["renderer"]["$dict"]
+
+        def product(label, kind):
+            snapshot = renderer[label]["$dict"]
+            assert snapshot["resultIdentity"]["$dict"]["resultId"] == ids[kind]
+            return snapshot["result"]["$dict"]
+
+        fit = product("PSD Fitting", "fit")
+        assert fit["parent"]["$dict"]["result_id"] == ids["spectrum"]
+        np.testing.assert_array_equal(fit["freq"], frequencies)
+        np.testing.assert_allclose(fit["power"], powers, rtol=1e-12, atol=1e-12)
+        search = product("Pulsar Period Search", "search")["arrays"]["$dict"]
+        assert search["frequencies"][50] == 5
+        assert search["frequencies"][np.argmax(search["statistics"])] == frequency
+        fold = product("Pulsar Phase Folding", "fold")["arrays"]["$dict"]
+        matrix = product("Pulsar Phaseogram", "phaseogram")["arrays"]["$dict"]
+        expected, _, _ = np.histogram2d(
+            time, phase, bins=(matrix["time_edges"], fold["phase_edges"])
+        )
+        assert expected.sum() == len(time)
+        np.testing.assert_array_equal(matrix["counts_matrix"], expected)
+        np.testing.assert_array_equal(fold["counts"], expected.sum(axis=0))
+    print(f"Candidate at {frequency} Hz: {len(time)} events and {expected.size} cells verified")
+
+
 def main(directory: Path):
     report = json.loads((directory / "result.json").read_text())
     assert report["status"] == "passed"
@@ -172,7 +273,20 @@ def main(directory: Path):
     pairs = next((row["pairs"] for row in report["checks"] if "pairs" in row), None)
     handoffs = any("datasetId" in row for row in report["checks"])
     cross = any("transfers" in row for row in report["checks"])
-    if pairs is None and not handoffs and not cross:
+    events = next((row["eventJobs"] for row in report["checks"] if "eventJobs" in row), None)
+    if events:
+        check_event_jobs(directory, manifests, events)
+    deadtime = next(
+        (row["deadtimeJobs"] for row in report["checks"] if "deadtimeJobs" in row), None
+    )
+    if deadtime:
+        check_deadtime_jobs(directory, manifests, deadtime)
+    candidate = next(
+        (row["candidate"] for row in report["checks"] if "candidate" in row), None
+    )
+    if candidate:
+        check_candidate(directory, manifests, candidate)
+    if not any((pairs, handoffs, cross, events, deadtime, candidate)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)

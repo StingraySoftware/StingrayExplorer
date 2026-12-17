@@ -64,6 +64,21 @@ the direct responses. It starts another averaged power spectrum on a stored
 light curve, leaves the page, returns and cancels it. Only the earlier
 successful result should remain in the catalogue and on screen.
 
+Use `--event-workers` for direct and background runs of both correlations,
+all six energy spectra and Colour Diagrams. Use `--deadtime-workers` for
+model and FAD corrections. The latter generates two more FITS files from
+independent counters with 2.5 ms non-paralyzable dead time and imports
+them through native file grants. Both options compare the unnamed direct
+response with the named worker result. The comparison tests execution
+parity and does not calibrate a real instrument.
+
+Add `--candidate-handoffs` to fit the unfiltered 5 Hz signal's power
+spectrum and open a period search from its significant peak. This follows
+the first candidate into phase folding and then a phaseogram. The checker
+recomputes the input spectrum, folded profile and phaseogram counts from
+the original FITS photons. The peak comparison checks source selection
+and frequency units. It does not estimate a search-wide false-alarm rate.
+
 After a run with any of these options, run
 `python e2e/check_workspace_products.py /path/to/output` in the scientific
 environment. This independently checks all three project archives. For
@@ -72,7 +87,10 @@ before and after reopening. For spectrum handoffs it reads the original FITS
 events with Astropy and checks saved powers against a NumPy FFT. For cross
 spectra it reconstructs the complex powers from the recorded magnitudes
 and phases and compares them with the FFTs of the two bands. It also
-checks phase and time lags, raw coherence and its uncertainty.
+checks phase and time lags, raw coherence and its uncertainty. For event
+jobs it recomputes both correlation arrays and the colour ratios and rates.
+For dead-time jobs it checks both detector streams and the original
+uncorrected Leahy powers.
 
 Add `--plot-downloads` to save a PNG and an SVG from the averaged spectrum
 toolbar. The test sets the Electron download destination inside the output

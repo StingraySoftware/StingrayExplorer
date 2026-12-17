@@ -7,18 +7,31 @@ from astropy.io import fits
 import numpy as np
 
 
-def create_fixture(destination: Path, duration: float = 128.0) -> None:
+def create_fixture(
+    destination: Path, duration: float = 128.0, detector: int | None = None
+) -> None:
     if not np.isfinite(duration) or duration <= 0:
         raise ValueError("The synthetic observation duration must be positive")
-    rng = np.random.default_rng(20261112)
-    rate = 1_000.0
-    amplitude = 0.4
-    peak = rate * (1 + amplitude)
-    candidates = np.sort(rng.uniform(0, duration, rng.poisson(peak * duration)))
-    accepted = rng.uniform(0, peak, candidates.size) < rate * (
-        1 + amplitude * np.sin(2 * np.pi * 5 * candidates)
-    )
-    times = candidates[accepted]
+    if detector is None:
+        resolution = 1 / 128
+        rng = np.random.default_rng(20261112)
+        rate = 1_000.0
+        amplitude = 0.4
+        peak = rate * (1 + amplitude)
+        candidates = np.sort(rng.uniform(0, duration, rng.poisson(peak * duration)))
+        accepted = rng.uniform(0, peak, candidates.size) < rate * (
+            1 + amplitude * np.sin(2 * np.pi * 5 * candidates)
+        )
+        times = candidates[accepted]
+    else:
+        # Independent constant-rate counters on a microsecond clock. Following
+        # each detection the counter is insensitive for 2,500 ticks. Arrivals
+        # during this interval do not extend the dead time.
+        rng = np.random.default_rng(20261112 + detector)
+        resolution = 1e-6
+        waits = rng.geometric(-np.expm1(-300 * resolution), size=int(duration * 400) + 2)
+        ticks = np.cumsum(waits + 2500) - 2500
+        times = (ticks[ticks + 0.5 < duration / resolution] + 0.5) * resolution
     channels = rng.integers(100, 900, size=times.size, dtype=np.int32)
     primary = fits.PrimaryHDU()
     primary.header.update(TELESCOP="NICER", INSTRUME="XTI", OBJECT="SYNTHETIC")
@@ -38,7 +51,7 @@ def create_fixture(destination: Path, duration: float = 128.0) -> None:
         TIMEREF="LOCAL",
         TIMEUNIT="s",
         TIMEZERO=0.0,
-        TIMEDEL=1 / 128,
+        TIMEDEL=resolution,
         TSTART=0.0,
         TSTOP=duration,
     )
@@ -56,5 +69,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
     parser.add_argument("--duration", type=float, default=128.0)
+    parser.add_argument("--detector", type=int, choices=(1, 2))
     arguments = parser.parse_args()
-    create_fixture(arguments.destination, arguments.duration)
+    create_fixture(arguments.destination, arguments.duration, arguments.detector)
