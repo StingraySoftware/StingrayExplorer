@@ -1133,7 +1133,8 @@ const HeasarcBrowserPanel: React.FC<HeasarcBrowserPanelProps> = ({ onDataLoaded 
             <li>Enter a source name, coordinates, or ObsID</li>
             <li>Click Search to find observations</li>
             <li>Click the folder icon to browse available files</li>
-            <li>Select an event file and click Download & Load</li>
+            <li>Select one event file, click Download and choose where to save it.</li>
+            <li>After the download completes, open Local File and select the saved file to load it.</li>
           </ol>
         </Typography>
         <Typography variant="caption" sx={{

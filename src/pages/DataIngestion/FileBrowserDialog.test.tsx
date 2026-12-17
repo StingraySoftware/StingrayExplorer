@@ -103,6 +103,7 @@ describe('FileBrowserDialog secure archive download', () => {
     const onDownloadComplete = renderDialog();
 
     expect(await screen.findByText('event.evt')).toBeInTheDocument();
+    expect(screen.getByText(/Local File.*20 GiB.*8 GiB/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Download' }));
 
     await waitFor(() => {
@@ -189,5 +190,11 @@ describe('FileBrowserDialog secure archive download', () => {
     );
     expect(rawSaveFile).not.toHaveBeenCalled();
     expect(rawShowItemInFolder).not.toHaveBeenCalled();
+    downloadToDiskSSE.mockImplementationOnce(async function* () {
+      yield { type: 'complete', file_name: 'retry.evt', size_bytes: 12, sha256: 'b'.repeat(64), warnings: [] };
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Download' }));
+    await waitFor(() => expect(onDownloadComplete).toHaveBeenCalledOnce());
+    expect(saveGrantedFile).toHaveBeenCalledTimes(2);
   });
 });

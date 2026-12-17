@@ -18,7 +18,11 @@ From URL
    network addresses are refused.
 
 Browse HEASARC
-   Search the HEASARC archive and load an observation's event files.
+   Search the HEASARC archive and browse an observation. Select one event
+   file and click **Download** to save it. After the download completes, use
+   **Local File** to open the saved file. Downloads can be up to 20 GiB.
+   The event reader limits both input and decoded data to 8 GiB, including
+   for partial loads.
 
 Light Curve
    A binned light curve from a FITS table: NICER, Swift-XRT, RXTE and generic

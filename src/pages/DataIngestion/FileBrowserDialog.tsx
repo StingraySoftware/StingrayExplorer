@@ -494,7 +494,7 @@ const FileBrowserDialog: React.FC<FileBrowserDialogProps> = ({
           addNotification({
             type: 'success',
             title: 'Download Complete',
-            message: 'The file was securely saved. Use "Load from Local" to open it.',
+            message: 'The file was securely saved. Use "Local File" to open it.',
           });
 
           if (event.warnings.length > 0) {
@@ -694,7 +694,8 @@ const FileBrowserDialog: React.FC<FileBrowserDialogProps> = ({
                 mt: 2
               }}>
               Select a file and click "Download" to save it locally.
-              Then use the "Load from Local" tab to load it into the application.
+              Then use the "Local File" tab to open it. Downloads can be up to 20 GiB.
+              Event files must fit the 8 GiB input and decoding limits to load.
             </Typography>
           </>
         )}

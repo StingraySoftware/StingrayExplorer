@@ -1422,6 +1422,8 @@ const DataIngestionPage: React.FC = () => {
                   mb: 3
                 }}>
                 Load FITS/OGIP, HDF5, or ECSV event lists through the native file picker.
+                The input and decoded data each have an 8 GiB limit. Partial loading can
+                reduce the events kept in memory, but the file must still fit these limits.
               </Typography>
 
               {/* File Selection */}
