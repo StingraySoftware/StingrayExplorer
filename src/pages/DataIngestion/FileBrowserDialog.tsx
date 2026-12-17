@@ -38,6 +38,7 @@ import {
   FileType,
 } from '@/api/archiveApi';
 import { useUIStore } from '@/store/uiStore';
+import { archiveSizeWarning, downloadGuidance, exceedsEventLimit } from './sizeLimits';
 
 interface ObsData {
   ra?: number | null;
@@ -314,6 +315,9 @@ const FileBrowserDialog: React.FC<FileBrowserDialogProps> = ({
   }, [open, loadFiles]);
 
   const handleToggleSelect = useCallback((entry: FileEntry): void => {
+    setDownloadState((previous) => previous.status === 'downloading'
+      ? previous
+      : { status: 'idle', message: '', percent: 0 });
     setSelectedFiles((prev) => {
       const next = new Set(prev);
       if (next.has(entry.full_url)) {
@@ -386,6 +390,9 @@ const FileBrowserDialog: React.FC<FileBrowserDialogProps> = ({
   };
 
   const selectedInfo = getSelectedFilesInfo();
+  const sizeWarning = selectedInfo.count === 1 && downloadState.status === 'idle'
+    ? archiveSizeWarning(selectedInfo.totalSize)
+    : null;
 
   const formatTotalSize = (bytes: number): string => {
     if (bytes < 1024) return `${bytes} B`;
@@ -485,16 +492,19 @@ const FileBrowserDialog: React.FC<FileBrowserDialogProps> = ({
           }
         } else if (event.type === 'complete') {
           receivedTerminalEvent = true;
+          const guidance = downloadGuidance(event.size_bytes);
+          const tooLarge = exceedsEventLimit(event.size_bytes);
           setDownloadState({
             status: 'complete',
-            message: `Downloaded ${event.file_name} (${formatTotalSize(event.size_bytes)})`,
+            message: `Downloaded ${event.file_name} (${formatTotalSize(event.size_bytes)})` +
+              (tooLarge ? ` ${guidance}` : ''),
             percent: 100,
           });
 
           addNotification({
-            type: 'success',
+            type: tooLarge ? 'warning' : 'success',
             title: 'Download Complete',
-            message: 'The file was securely saved. Use "Local File" to open it.',
+            message: guidance,
           });
 
           if (event.warnings.length > 0) {
@@ -662,6 +672,8 @@ const FileBrowserDialog: React.FC<FileBrowserDialogProps> = ({
               )}
             </Box>
 
+            {sizeWarning && <Alert severity="warning" sx={{ mt: 2 }}>{sizeWarning}</Alert>}
+
             {/* Download progress/status */}
             {downloadState.status !== 'idle' && (
               <Box sx={{ mt: 2 }}>
@@ -694,7 +706,7 @@ const FileBrowserDialog: React.FC<FileBrowserDialogProps> = ({
                 mt: 2
               }}>
               Select a file and click "Download" to save it locally.
-              Then use the "Local File" tab to open it. Downloads can be up to 20 GiB.
+              Use "Local File" for supported event files. Downloads can be up to 20 GiB.
               Event files must fit the 8 GiB input and decoding limits to load.
             </Typography>
           </>

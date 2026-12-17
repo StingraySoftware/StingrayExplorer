@@ -1354,3 +1354,22 @@ def test_remote_scientific_failure_redacts_url_and_reader_details(
     assert result["error"] == "event_read_failed"
     assert supplied not in repr(result)
     assert "token=private" not in repr(result)
+
+
+def test_batch_size_reports_exact_bytes_in_selection_order(tmp_path: Path) -> None:
+    first = tmp_path / "small.evt"
+    second = tmp_path / "events.evt.gz"
+    _write_event_fits(first)
+    second.write_bytes(gzip.compress(first.read_bytes()))
+    paths = [second, first]
+    result = DataService(StateManager()).check_batch_file_size(
+        [{"file_path": str(path), "file_grant": _grant(path)} for path in paths]
+    )
+    assert result["success"]
+    sizes = [path.stat().st_size for path in paths]
+    entries = result["data"]["files"]
+    assert [row["file_name"] for row in entries] == [path.name for path in paths]
+    assert [row["size_mb"] for row in entries] == [
+        round(size / 1024**2, 1) for size in sizes
+    ]
+    assert [row["size_bytes"] for row in entries] == sizes

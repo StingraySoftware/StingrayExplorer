@@ -1134,14 +1134,14 @@ const HeasarcBrowserPanel: React.FC<HeasarcBrowserPanelProps> = ({ onDataLoaded 
             <li>Click Search to find observations</li>
             <li>Click the folder icon to browse available files</li>
             <li>Select one event file, click Download and choose where to save it.</li>
-            <li>After the download completes, open Local File and select the saved file to load it.</li>
+            <li>Open the saved event file in Local File if it fits the 8 GiB input and decoding limits.</li>
           </ol>
         </Typography>
         <Typography variant="caption" sx={{
           color: "text.secondary"
         }}>
           The file browser shows all available files in the observation directory.
-          Event files are marked with a star icon.
+          Event files are marked with a star icon. Downloads can be up to 20 GiB.
           Use &quot;Show Filters&quot; to filter by minimum exposure or date range.
         </Typography>
       </Box>

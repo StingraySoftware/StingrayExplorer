@@ -85,6 +85,7 @@ import { jobApi } from '@/api/jobApi';
 import type { BatchFileConfig } from '@/types/job';
 import DerivedEventListsPanel, { describeLineage } from '@/components/analysis/DerivedEventListsPanel';
 import type { GrantedFileSelection } from '@/components/utilities/GrantedFileField';
+import { batchFileOverLimit, exceedsEventLimit, recommendPartialLoading } from './sizeLimits';
 import HeasarcBrowserPanel from './HeasarcBrowserPanel';
 import LightcurveFilePanel from './LightcurveFilePanel';
 import ShowChartIcon from '@mui/icons-material/ShowChart';
@@ -440,7 +441,7 @@ const DataIngestionPage: React.FC = () => {
       if (response.success && response.data) {
         setFileSizeInfo(response.data);
         // Auto-enable lazy loading if recommended for large files
-        if (response.data.recommend_lazy && !useTrueLazyLoading) {
+        if (recommendPartialLoading(response.data) && !useTrueLazyLoading) {
           setUseTrueLazyLoading(true);
         }
       }
@@ -473,8 +474,9 @@ const DataIngestionPage: React.FC = () => {
       if (response.success && response.data) {
         setBatchSizeInfo(response.data);
         setBatchSizeSelectionPaths(files.map((file) => file.path));
-        // Auto-enable lazy loading if recommended
-        if (response.data.recommend_partial_loading && !useTrueLazyLoading) {
+        // Keep the RAM safeguard for loadable members of a mixed batch.
+        if (response.data.recommend_partial_loading && !useTrueLazyLoading &&
+            !response.data.files.every(batchFileOverLimit)) {
           setUseTrueLazyLoading(true);
         }
       } else {
@@ -1537,7 +1539,12 @@ const DataIngestionPage: React.FC = () => {
                         }}>
                           Available RAM: {batchSizeInfo.available_ram_mb.toFixed(0)} MB
                         </Typography>
-                        {batchSizeInfo.recommend_partial_loading && (
+                        {batchSizeInfo.files.some(batchFileOverLimit) ? (
+                          <Alert severity="warning" sx={{ mt: 1 }}>
+                            Files over 8 GiB cannot load, even partially. Remove the marked
+                            files or select smaller inputs. The limit applies per file.
+                          </Alert>
+                        ) : batchSizeInfo.recommend_partial_loading && (
                           <Typography
                             variant="caption"
                             sx={{
@@ -1553,6 +1560,15 @@ const DataIngestionPage: React.FC = () => {
 
                     {/* Single file size info */}
                     {fileSizeInfo && !isCheckingFileSize && selectedFiles.length === 1 && (
+                      exceedsEventLimit(fileSizeInfo.file_size_bytes) ? (
+                        <Alert severity="warning" sx={{ mb: 2 }}>
+                          This file ({fileSizeInfo.file_size_bytes.toLocaleString()} bytes)
+                          exceeds the 8 GiB input limit, even for partial loading. Choose a smaller file.
+                          {fileSizeInfo.ram_usage_percent !== undefined && (
+                            <> Estimated RAM usage is {fileSizeInfo.ram_usage_percent.toFixed(0)}% of available memory.</>
+                          )}
+                        </Alert>
+                      ) : (
                       <Box
                         sx={{
                           mb: 2,
@@ -1598,7 +1614,7 @@ const DataIngestionPage: React.FC = () => {
                           </Typography>
                         )}
                       </Box>
-                    )}
+                    ))}
 
                     {/* Settings Mode Toggle (only for batch) */}
                     {selectedFiles.length > 1 && (
@@ -1669,6 +1685,9 @@ const DataIngestionPage: React.FC = () => {
                                         color: "text.secondary"
                                       }}>
                                         {sizeInfo.size_mb.toFixed(1)} MB
+                                        {batchFileOverLimit(sizeInfo) && (
+                                          <Chip label="Over 8 GiB" size="small" color="warning" sx={{ ml: 1 }} />
+                                        )}
                                         {sizeInfo.ram_percent > 30 && (
                                           <Chip
                                             label={`${sizeInfo.ram_percent.toFixed(0)}%`}
@@ -2347,7 +2366,8 @@ const DataIngestionPage: React.FC = () => {
                   )}
 
                   {/* Loading mode indicator */}
-                  {useTrueLazyLoading && (
+                  {useTrueLazyLoading && !(fileSizeInfo && exceedsEventLimit(fileSizeInfo.file_size_bytes)) &&
+                    !batchSizeInfo?.files.some(batchFileOverLimit) && (
                     <Alert
                       severity="success"
                       sx={{ mt: 2 }}
@@ -2395,7 +2415,8 @@ const DataIngestionPage: React.FC = () => {
                   color: "text.secondary",
                   mb: 3
                 }}>
-                Fetch event list data directly from a remote URL (use raw links for GitHub)
+                Fetch event list data directly from a remote URL (use raw links for GitHub).
+                The download and the decoded data must each fit within 8 GiB.
               </Typography>
 
               {/* URL Input */}

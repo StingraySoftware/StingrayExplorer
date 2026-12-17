@@ -2876,6 +2876,7 @@ class DataService(BaseService):
                     files_info.append(
                         {
                             "file_name": source.path.name,
+                            "size_bytes": size_bytes,
                             "size_mb": round(size_mb, 1),
                             "estimated_ram_mb": round(estimated_ram_mb, 1),
                             "ram_percent": round(ram_percent, 1),

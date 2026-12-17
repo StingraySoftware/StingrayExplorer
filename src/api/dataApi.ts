@@ -257,6 +257,7 @@ export interface BatchLoadResult {
 }
 
 export interface BatchFileSizeInfo {
+  size_bytes?: number;
   file_name: string;
   size_mb: number;
   estimated_ram_mb: number;
