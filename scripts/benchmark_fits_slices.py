@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python-backend"))
 from services.data_service import (
     DataService,
     _event_row_count,
+    _fits_event_gtis,
     _fits_time_chunks,
     _partial_event_source,
     _partial_fits_reader,
@@ -130,7 +131,7 @@ def _scan(source, segments):
             # Uneven chunks split bins and segments across read boundaries.
             chunks = _fits_time_chunks(reader, rows, None, chunk_size=65521)
             spectrum = AveragedPowerspectrum.from_lc_iterable(
-                segment_counts(chunks, reader.gti, DT, SECONDS),
+                segment_counts(chunks, _fits_event_gtis(reader), DT, SECONDS),
                 DT,
                 segment_size=SECONDS,
                 norm="leahy",

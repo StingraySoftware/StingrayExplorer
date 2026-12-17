@@ -33,6 +33,7 @@ import numpy as np
 import psutil
 from astropy.io import fits
 from stingray import EventList
+from stingray.gti import cross_two_gtis
 from stingray.io import FITSTimeseriesReader
 
 try:
@@ -460,6 +461,20 @@ def _event_row_count(reader) -> int:
     if rows is None:
         rows = reader.data_hdu.header["NAXIS2"]
     return int(rows)
+
+
+def _fits_event_gtis(reader, interval=None):
+    """Match the clock of the events returned by Stingray's slice reader.
+
+    The reader searches unshifted file times and keeps its GTIs on that
+    clock. Both event slices and time-only chunks include reader.timezero.
+    """
+    intervals = reader.gti
+    if intervals is None:
+        return None
+    if interval is not None:
+        intervals = cross_two_gtis(intervals, [interval])
+    return np.asarray(intervals) + reader.timezero
 
 
 def _fits_time_chunks(
@@ -2303,6 +2318,7 @@ class DataService(BaseService):
 
                 # Calculate absolute times if relative times are provided
                 # If start_time is small (< 1000), treat as relative to GTI start
+                offset = reader.timezero
                 if original_gti is not None and len(original_gti) > 0:
                     gti_start = float(original_gti[0, 0])
                     gti_end = float(original_gti[-1, 1])
@@ -2313,22 +2329,22 @@ class DataService(BaseService):
                         abs_start = gti_start + start_time
                         abs_end = gti_start + end_time
                     else:
-                        abs_start = start_time
-                        abs_end = end_time
+                        abs_start = start_time - offset
+                        abs_end = end_time - offset
 
                     # Clamp to valid range
                     abs_start = max(abs_start, gti_start)
                     abs_end = min(abs_end, gti_end)
                 else:
-                    abs_start = start_time
-                    abs_end = end_time
+                    abs_start = start_time - offset
+                    abs_end = end_time - offset
                     total_duration = 0.0
 
                 if abs_start >= abs_end:
                     return self.create_result(
                         success=False,
                         data=None,
-                        message=f"Invalid time range: start ({abs_start}) >= end ({abs_end})",
+                        message=f"Invalid time range: start ({abs_start + offset}) >= end ({abs_end + offset})",
                         error="Invalid time range",
                     )
 
@@ -2349,6 +2365,11 @@ class DataService(BaseService):
                         error="Empty time range",
                     )
 
+                if offset and original_gti is not None:
+                    # A partial filter writes raw GTIs back onto shifted
+                    # photons. A whole-file filter already shifted both.
+                    # Re-derive from the original to avoid a double shift.
+                    event_list.gti = _fits_event_gtis(reader, time_intervals[0])
                 _detach_fits_columns(event_list)
 
             # Set metadata that might not be transferred
@@ -2396,7 +2417,7 @@ class DataService(BaseService):
                 "lazy_loading_info": {
                     "method": "time_range",
                     "requested_range": [start_time, end_time],
-                    "actual_range": [abs_start, abs_end],
+                    "actual_range": [float(abs_start + offset), float(abs_end + offset)],
                     "loaded_duration": loaded_duration,
                     "total_file_duration": total_duration,
                     "total_file_events": total_events,

@@ -1687,7 +1687,8 @@ def test_time_scan_releases_mapped_rows_and_respects_cancellation(tmp_path):
                     next(scan)
 
 
-def test_fits_segment_scan_matches_loaded_observation_across_gti_gap(tmp_path):
+@pytest.mark.parametrize("offset", [0.0, 12345.25, -5.125])
+def test_fits_segment_scan_matches_loaded_observation_across_gti_gap(tmp_path, offset):
     from stingray import AveragedPowerspectrum
     from services.spectrum_service import SpectrumService
     from services.streamed_spectrum import segment_counts
@@ -1698,6 +1699,9 @@ def test_fits_segment_scan_matches_loaded_observation_across_gti_gap(tmp_path):
     times = np.sort(np.random.default_rng(20261217).uniform(0, 512, rows))
     with fits.open(path, mode="update") as hdus:
         hdus[1].data["TIME"] = times
+        if offset:
+            for hdu in hdus[1:]:
+                hdu.header.update(TIMEZERO=offset, TIMEUNIT="s")
     state = StateManager()
     loaded = _load_observation_slice(DataService(state), path, "full")
     assert loaded["success"], loaded
@@ -1724,7 +1728,7 @@ def test_fits_segment_scan_matches_loaded_observation_across_gti_gap(tmp_path):
                     reader, rows, None, chunk_size=4093, window_bytes=12 * 16384
                 )
                 actual = AveragedPowerspectrum.from_lc_iterable(
-                    segment_counts(chunks, reader.gti, dt, length),
+                    segment_counts(chunks, data_service_module._fits_event_gtis(reader), dt, length),
                     dt,
                     segment_size=length,
                     norm="leahy",
@@ -1812,3 +1816,64 @@ def test_event_mission_in_extension_preserves_additional_columns(tmp_path):
     np.testing.assert_array_equal(events.time, times)
     assert events.mission == "nicer"
     assert events.mjdref == 58000
+
+
+@pytest.mark.parametrize("mode", ["full", "index", "time", "absolute"])
+def test_event_timezero_keeps_photons_and_gtis_on_one_clock(tmp_path, mode):
+    path = tmp_path / "offset.evt"
+    times = _write_slice_observation(path)
+    offset = 12345.25
+    with fits.open(path, mode="update") as hdus:
+        for hdu in hdus[1:]:
+            hdu.header.update(TIMEZERO=offset, TIMEUNIT="s")
+
+    state = StateManager()
+    service = DataService(state)
+    if mode == "absolute":
+        result = service.load_event_list_by_time_range(
+            file_path=str(path), file_grant=_grant(path), name="selected",
+            start_time=offset + 128, end_time=offset + 160,
+        )
+    else:
+        result = _load_observation_slice(service, path, mode)
+    assert result["success"], result
+    events = state.get_event_data("selected")
+    if mode in ("time", "absolute"):
+        selected = np.flatnonzero((times >= 128) & (times < 160))
+        expected_gti = np.array([[128, 160]]) + offset
+        np.testing.assert_array_equal(events.gti, expected_gti)
+        np.testing.assert_array_equal(
+            result["data"]["lazy_loading_info"]["actual_range"], expected_gti[0]
+        )
+    else:
+        selected = np.arange(len(times)) if mode == "full" else np.arange(65534, 65637)
+        np.testing.assert_array_equal(events.gti, np.array([[0, 192], [224, 512]]) + offset)
+    np.testing.assert_array_equal(events.time, times[selected] + offset)
+    np.testing.assert_array_equal(events.pi, 100 + selected % 200)
+
+
+@pytest.mark.parametrize("start,end", [(0, 512), (160, 256), (480, 580)])
+def test_offset_time_selection_clips_gtis_without_double_shift(tmp_path, start, end):
+    path = tmp_path / "offset.evt"
+    times = _write_slice_observation(path)
+    offset = -5.125
+    with fits.open(path, mode="update") as hdus:
+        for hdu in hdus[1:]:
+            hdu.header.update(TIMEZERO=offset, TIMEUNIT="s")
+    state = StateManager()
+    result = DataService(state).load_event_list_by_time_range(
+        file_path=str(path), file_grant=_grant(path), name="selected",
+        start_time=start, end_time=end,
+    )
+    assert result["success"], result
+    events = state.get_event_data("selected")
+    intervals = np.array([
+        [max(start, lo), min(end, hi)]
+        for lo, hi in [(0, 192), (224, 512)] if lo < end and start < hi
+    ])
+    np.testing.assert_array_equal(events.gti, intervals + offset)
+    np.testing.assert_array_equal(events.time, times[(times >= start) & (times < end)] + offset)
+    np.testing.assert_array_equal(
+        result["data"]["lazy_loading_info"]["actual_range"],
+        np.array([start, min(end, 512)]) + offset,
+    )
