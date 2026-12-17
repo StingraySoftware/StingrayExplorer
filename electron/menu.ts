@@ -62,14 +62,7 @@ export function createAppMenu(
         },
         {
           label: 'Open Recent',
-          enabled: false,
-          role: 'recentDocuments' as const,
-          submenu: [
-            {
-              label: 'Clear Recent',
-              role: 'clearRecentDocuments' as const,
-            },
-          ],
+          click: (): void => dispatch({ type: 'open-recent' }),
         },
         { type: 'separator' },
         {
@@ -251,14 +244,14 @@ export function createAppMenu(
         {
           label: 'Stingray Explorer Wiki',
           click: async (): Promise<void> => {
-            await shell.openExternal('https://github.com/kartikmandar-GSOC24/StingrayExplorer/wiki');
+            await shell.openExternal('https://stingrayexplorer.readthedocs.io/');
           },
         },
         { type: 'separator' },
         {
           label: 'Report Issue',
           click: async (): Promise<void> => {
-            await shell.openExternal('https://github.com/kartikmandar-GSOC24/StingrayExplorer/issues');
+            await shell.openExternal('https://github.com/StingraySoftware/StingrayExplorer/issues');
           },
         },
         { type: 'separator' },

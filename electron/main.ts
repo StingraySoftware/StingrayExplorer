@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog, shell, ipcMain, Menu, MenuItem, type IpcMai
 import path from 'path';
 import { PythonManager, LogLevel, LogSource, LogMessage } from './pythonManager';
 import { setupIpcHandlers } from './ipcHandlers';
+import { projectArgument, projectFileHint } from './projectFile';
 import { createAppMenu } from './menu';
 import {
   BackendStatusStore,
@@ -473,7 +474,27 @@ const primaryInstance = app.requestSingleInstanceLock();
 if (!primaryInstance) {
   app.exit(0);
 } else {
-  app.on('second-instance', () => {
+  const requestProject = (file: string): void => {
+    const command: MenuCommand = { type: 'open-project-file', path: file };
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      if (pendingMenuCommands.length < 10) pendingMenuCommands.push(command);
+    } else dispatchMenuCommand(command);
+  };
+  if (process.platform === 'darwin') {
+    app.on('open-file', (event, file) => {
+      event.preventDefault();
+      const hint = projectFileHint(file);
+      if (!hint || quitting || allowQuit) return;
+      requestProject(hint);
+      if (app.isReady()) void showMainWindow();
+    });
+  } else {
+    const file = projectArgument(process.argv);
+    if (file) requestProject(file);
+  }
+  app.on('second-instance', (_event, argv) => {
+    const file = projectArgument(argv);
+    if (file && process.platform !== 'darwin') requestProject(file);
     void showMainWindow();
   });
 }

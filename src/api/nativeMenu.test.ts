@@ -48,7 +48,8 @@ describe('native menu commands', () => {
     ]);
     expect(item('Save').accelerator).toBe('CmdOrCtrl+S');
     expect(item('Open Project...').accelerator).toBe('CmdOrCtrl+Shift+O');
-    expect(item('Open Recent').enabled).toBe(false);
+    item('Open Recent').click?.({} as never, {} as never, {} as never);
+    expect(commands.at(-1)).toEqual({ type: 'open-recent' });
   });
 
   it('routes reload shortcuts through protection rather than native unguarded roles', () => {

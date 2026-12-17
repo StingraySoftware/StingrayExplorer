@@ -37,6 +37,16 @@ A save acknowledges only the renderer edits and scientific state included in
 that snapshot. Work that changes while saving remains unsaved. Running
 calculations also remain pending until their final results have been accepted.
 
+Reopening recent projects
+-------------------------
+
+**File → Open Recent** lists up to ten successfully saved or reopened
+project paths. Select a path, then confirm the file in the native picker.
+On systems where the installed application is associated with ``.srproj``,
+opening a project from the desktop also suggests a path in that picker.
+Only the file you confirm receives a new read grant. **Clear recent projects**
+removes the local history and leaves your files intact.
+
 Protecting unsaved work
 -----------------------
 

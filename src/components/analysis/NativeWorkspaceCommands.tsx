@@ -7,6 +7,7 @@ import { useNavigate } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { ThemeContext } from '@/App';
 import { useUIStore } from '@/store/uiStore';
+import { clearRecentProjects, recentProjects } from '@/api/recentProjects';
 import { setWorkspaceFields } from '@/api/workspaceSession';
 import {
   openAnalysisProject, registerProjectOpenConfirmation, saveAnalysisProject,
@@ -38,6 +39,8 @@ export default function NativeWorkspaceCommands({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const operation = useProjectCommandState();
+  const [recents, setRecents] = useState<string[] | null>(null);
+  const [pendingFiles, setPendingFiles] = useState<string[]>([]);
   const notify = useUIStore((state) => state.addNotification);
   const logPanelOpen = useUIStore((state) => state.logPanelOpen);
   const rightToolbarCollapsed = useUIStore((state) => state.rightToolbarCollapsed);
@@ -106,10 +109,27 @@ export default function NativeWorkspaceCommands({
     });
   }, [notify]);
 
+  // A file association can arrive before the first backend handshake.
+  const openingFile = useRef(false);
+  useEffect(() => {
+    if (!backend.isReady || operation || confirmation || recents || openingFile.current || !pendingFiles.length) return;
+    openingFile.current = true;
+    void openAnalysisProject(queryClient, undefined, pendingFiles[0]).then(notifyProjectResult).finally(() => {
+      openingFile.current = false;
+      setPendingFiles((files) => files.slice(1));
+    });
+  }, [backend.isReady, operation, confirmation, recents, pendingFiles, queryClient, notifyProjectResult]);
+
   const handleMenu = useCallback((command: MenuCommand) => {
     switch (command.type) {
       case 'open-data':
         navigate('/data-ingestion', { state: { nativeImportRequest: crypto.randomUUID() } });
+        break;
+      case 'open-recent':
+        setRecents(recentProjects());
+        break;
+      case 'open-project-file':
+        setPendingFiles((files) => files.includes(command.path) ? files : [...files, command.path]);
         break;
       case 'open-project':
         void openAnalysisProject(queryClient).then(notifyProjectResult);
@@ -213,6 +233,28 @@ export default function NativeWorkspaceCommands({
   };
 
   return <>
+    <Dialog open={recents !== null} onClose={() => setRecents(null)} aria-labelledby="recent-projects-title">
+      <DialogTitle id="recent-projects-title">Open recent project</DialogTitle>
+      <DialogContent>
+        <Typography>Confirm the project in the native file picker before reopening.</Typography>
+        {recents?.length === 0 && <Typography>No recent projects.</Typography>}
+        <Stack>
+          {recents?.map((file) => (
+            <Button key={file} disabled={!!operation} sx={{ textTransform: 'none', overflowWrap: 'anywhere' }}
+              onClick={() => { setRecents(null); handleMenu({ type: 'open-project-file', path: file }); }}>
+              {file}
+            </Button>
+          ))}
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button disabled={!recents?.length} onClick={() => {
+          if (clearRecentProjects()) setRecents([]);
+          else notify({ type: 'error', title: 'Recent projects', message: 'Could not clear the recent project list.' });
+        }}>Clear recent projects</Button>
+        <Button onClick={() => setRecents(null)}>Cancel</Button>
+      </DialogActions>
+    </Dialog>
     <Dialog open={confirmation !== null} onClose={() => { if (!saving && !continuing && confirmation) void complete(confirmation, false); }} aria-labelledby="unsaved-work-title">
       <DialogTitle id="unsaved-work-title">Unsaved analysis work</DialogTitle>
       <DialogContent>

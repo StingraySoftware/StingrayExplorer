@@ -6,10 +6,10 @@
   "main": "dist-electron/main.js",
   "author": "Kartik Mandar <kartik4321mandar@gmail.com>",
   "license": "MIT",
-  "homepage": "https://github.com/kartikmandar-GSOC24/StingrayExplorer",
+  "homepage": "https://github.com/StingraySoftware/StingrayExplorer",
   "repository": {
     "type": "git",
-    "url": "https://github.com/kartikmandar-GSOC24/StingrayExplorer.git"
+    "url": "https://github.com/StingraySoftware/StingrayExplorer.git"
   },
   "scripts": {
     "dev": "electron-vite dev",
@@ -22,9 +22,10 @@
     "package:linux": "node scripts/package.mjs linux",
     "package:all": "node scripts/package.mjs all",
     "python:install": "cd python-backend && pip install -r requirements.txt",
-    "python:dev": "cd python-backend && python -X context_aware_warnings=1 main.py 8765",
+    "python:dev": "npm run dev",
     "python:build": "node scripts/package.mjs backend",
     "lint": "eslint src",
+    "format": "npm run lint:fix",
     "lint:fix": "eslint src --fix",
     "typecheck": "tsc --noEmit",
     "test": "vitest",
@@ -33,6 +34,9 @@
   "build": {
     "appId": "com.stingray.explorer",
     "productName": "Stingray Explorer",
+    "fileAssociations": [
+      { "ext": "srproj", "name": "Stingray project", "role": "Editor", "mimeType": "application/x-stingray-project" }
+    ],
     "electronDist": "node_modules/electron/dist",
     "copyright": "Copyright (c) 2024 Kartik Mandar",
     "directories": {

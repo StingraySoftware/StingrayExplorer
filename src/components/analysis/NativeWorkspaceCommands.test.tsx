@@ -10,6 +10,7 @@ import { apiClient } from '@/api/client';
 import { publishBackendEpoch } from '@/api/backendEpoch';
 import { captureWorkspaceRevision, getWorkspaceChanges, markWorkspaceChanged, resetWorkspaceChanges } from '@/api/workspaceChanges';
 import { restoreAnalyses } from '@/api/projectResults';
+import { clearRecentProjects, rememberProject, recentProjects } from '@/api/recentProjects';
 import { workspaceSession } from '@/api/workspaceSession';
 import type { MenuCommand, WorkspaceActionRequest } from '@/types/workspaceCommands';
 import NativeWorkspaceCommands from './NativeWorkspaceCommands';
@@ -39,7 +40,7 @@ beforeEach(() => {
   publishBackendEpoch(1, true);
   restoreAnalyses({}); resetWorkspaceChanges(); toggleSidebar.mockReset();
   vi.mocked(apiClient.get).mockReset().mockResolvedValue({ success: true, data: { ...receipt, has_data: false, counts: {}, active_jobs: 0 }, message: '', error: null });
-  vi.mocked(apiClient.post).mockReset().mockResolvedValue({ success: true, data: receipt, message: 'Project saved', error: null });
+  vi.mocked(apiClient.post).mockReset().mockResolvedValue({ success: true, data: { ...receipt, renderer: {} }, message: 'Project saved', error: null });
   window.electronAPI = {
     onMenuCommand: vi.fn((callback) => { menu = callback; return vi.fn(); }),
     onWorkspaceActionRequested: vi.fn((callback) => { action = callback; return vi.fn(); }),
@@ -83,6 +84,36 @@ describe('native command integration', () => {
     await waitFor(() => expect(apiClient.post).toHaveBeenCalledTimes(2));
     expect(window.electronAPI?.saveGrantedFile).toHaveBeenCalledTimes(2);
     await waitFor(() => expect(getWorkspaceChanges().busy).toBe(false));
+  });
+
+  it('offers recent projects as picker hints and accepts only the new native selection', async () => {
+    clearRecentProjects();
+    rememberProject('/original.srproj');
+    renderWithProviders(<Harness />);
+    act(() => menu({ type: 'open-recent' }));
+    await userEvent.click(await screen.findByRole('button', { name: '/original.srproj' }));
+    await waitFor(() => expect(window.electronAPI?.openGrantedFile).toHaveBeenCalledWith(
+      expect.objectContaining({ defaultPath: '/original.srproj' })));
+    expect(apiClient.post).toHaveBeenCalledWith('/api/projects/open', {
+      file_path: '/saved.srproj', file_grant: 'read-grant',
+    });
+    expect(recentProjects()).toEqual(['/saved.srproj', '/original.srproj']);
+    act(() => menu({ type: 'open-recent' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Clear recent projects' }));
+    expect(recentProjects()).toEqual([]);
+  });
+
+  it('waits for the backend and protects unsaved work on a file association request', async () => {
+    const view = renderWithProviders(<Harness backend={{ ...ready, isReady: false, phase: 'starting' }} />);
+    act(() => menu({ type: 'open-project-file', path: '/external.srproj' }));
+    expect(apiClient.get).not.toHaveBeenCalled();
+    markWorkspaceChanged('unsaved draft');
+    view.rerender(<Harness />);
+    await screen.findByRole('dialog', { name: 'Unsaved analysis work' });
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(window.electronAPI?.openGrantedFile).not.toHaveBeenCalled();
+    expect(apiClient.post).not.toHaveBeenCalled();
+    expect(getWorkspaceChanges().dirty).toBe(true);
   });
 
   it('cancels a native destructive action without clearing dirty work', async () => {

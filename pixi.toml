@@ -5,8 +5,8 @@ channels = ["conda-forge"]
 platforms = ["linux-64", "osx-64", "osx-arm64", "win-64"]
 
 [tasks]
-# Development - Run these in separate terminals
-start-backend = { cmd = "cd python-backend && python main.py", description = "Start Python backend server (auto-finds free port)" }
+# Electron manages the authenticated backend. Use one of these entry points.
+start-backend = { cmd = "npm run python:dev", description = "Start the backend through Electron" }
 start-frontend = { cmd = "npm run dev", description = "Start Electron frontend" }
 
 # Run both together (recommended)
@@ -28,7 +28,7 @@ test = { depends-on = ["test-python"], description = "Run all tests" }
 
 # Utilities
 lint = { cmd = "npm run lint", description = "Run linter" }
-format = { cmd = "npm run format", description = "Format code" }
+format = { cmd = "npm run format", description = "Apply automatic ESLint fixes to the renderer" }
 health-check = { cmd = "curl -s http://127.0.0.1:8765/health", description = "Check backend health" }
 
 # Package

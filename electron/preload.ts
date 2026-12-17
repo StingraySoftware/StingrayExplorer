@@ -16,6 +16,7 @@ const electronAPI = {
   /** Open native-selected files with short-lived backend-verifiable grants. */
   openGrantedFile: (options?: {
     title?: string;
+    defaultPath?: string;
     filters?: { name: string; extensions: string[] }[];
     multiple?: boolean;
   }): Promise<{ path: string; grant: string }[] | null> =>

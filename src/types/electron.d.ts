@@ -8,6 +8,7 @@ export interface ElectronAPI {
   // File System Operations
   openGrantedFile: (options?: {
     title?: string;
+    defaultPath?: string;
     filters?: { name: string; extensions: string[] }[];
     multiple?: boolean;
   }) => Promise<{ path: string; grant: string }[] | null>;

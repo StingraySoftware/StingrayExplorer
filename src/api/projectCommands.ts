@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
+import { rememberProject } from './recentProjects';
 import { apiClient } from './client';
 import { captureBackendEpoch, isBackendEpochCurrent } from './backendEpoch';
 import { savedAnalyses, restoreAnalyses, type SavedAnalysis } from './projectResults';
@@ -119,6 +120,7 @@ export function saveAnalysisProject(): Promise<ProjectCommandResult> {
       if (!response.success) return failure(response.message || response.error || 'Project save failed.');
       await refreshWorkspaceBackendState();
       if (!isBackendEpochCurrent(epoch)) return staleResult();
+      rememberProject(destination.path);
       const fullySaved = markWorkspaceSaved(revision, response.data ?? undefined);
       return {
         status: 'saved', savedRevision: revision, fullySaved,
@@ -142,6 +144,7 @@ export function saveAnalysisProject(): Promise<ProjectCommandResult> {
 export function openAnalysisProject(
   queryClient: QueryClient,
   source?: GrantedFileSelection,
+  defaultPath?: string,
 ): Promise<ProjectCommandResult> {
   if (pendingOpen) return pendingOpen;
   if (operation !== null) return Promise.resolve({ status: 'busy', message: 'Wait for the current project operation to finish.' });
@@ -168,6 +171,7 @@ export function openAnalysisProject(
       if (!source && !window.electronAPI?.openGrantedFile) throw new Error('The native open dialog is unavailable.');
       const selected = source ?? (await window.electronAPI?.openGrantedFile({
         title: 'Open analysis project',
+        ...(defaultPath && { defaultPath }),
         filters: [{ name: 'Stingray project', extensions: ['srproj'] }],
       }))?.[0];
       if (!isBackendEpochCurrent(epoch)) return staleResult();
@@ -198,6 +202,7 @@ export function openAnalysisProject(
       } else {
         markWorkspaceChanged('project-merged');
       }
+      rememberProject(selected.path);
       void queryClient.invalidateQueries();
       return { status: 'opened', message: response.message || 'Project reopened.' };
     } catch (error) {

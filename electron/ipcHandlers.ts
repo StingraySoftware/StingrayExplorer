@@ -10,6 +10,7 @@ import {
   type IpcMainInvokeEvent,
 } from 'electron';
 import { PythonManager, type NativeFileGrant } from './pythonManager';
+import { projectFileHint } from './projectFile';
 import { isAllowedExternalUrl } from './securityPolicy';
 import type { BackendStatus } from '../src/types/backendStatus';
 
@@ -58,6 +59,7 @@ export function setupIpcHandlers(
       event,
       options?: {
         title?: string;
+        defaultPath?: string;
         filters?: { name: string; extensions: string[] }[];
         multiple?: boolean;
       }
@@ -70,6 +72,8 @@ export function setupIpcHandlers(
           ? (['openFile', 'multiSelections'] as ('openFile' | 'multiSelections')[])
           : (['openFile'] as ('openFile')[]),
       };
+      const hint = projectFileHint(options?.defaultPath);
+      if (hint) dialogOptions.defaultPath = hint;
       // On macOS, even valid custom scientific extensions can be disabled when
       // NSOpenPanel receives an extension filter. Omit the property entirely
       // for unrestricted pickers; the backend validates the selected format.
