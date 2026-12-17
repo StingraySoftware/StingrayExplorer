@@ -198,3 +198,110 @@ async def test_repeated_subscribe_close_does_not_accumulate_delivery_resources(m
         await stream.aclose()
         assert manager.active_connections == 0
         assert not manager._stream_subscribers
+
+
+@pytest.mark.asyncio
+async def test_history_eviction_reaches_all_listeners_after_final_worker(manager):
+    from contextlib import ExitStack
+    from threading import Event
+
+    from services.job_manager import MAX_COMPLETED_JOBS, _JobResources
+
+    history = []
+    for _ in range(MAX_COMPLETED_JOBS):
+        existing = _running_job(manager)
+        assert manager._complete_running_job(existing, {"name": "retained"})
+        history.append(existing.id)
+    active = _running_job(manager)
+    job = Job(type=JobType.ANALYSIS, display_name="Last worker")
+    started, release = Event(), Event()
+
+    def run(current):
+        assert manager._start_job(current)
+        started.set()
+        assert release.wait(5)
+        assert manager._complete_running_job(current, {"name": "new"})
+
+    streams = [manager.stream_updates(heartbeat_interval=0.1) for _ in range(2)]
+    try:
+        manager._schedule(job, _JobResources(ExitStack()), run)
+        assert started.wait(2)
+        for stream in streams:
+            initial = await anext(stream)
+            assert len(initial["jobs"]) == MAX_COMPLETED_JOBS + 2
+        release.set()
+        for stream in streams:
+            await _until_finished(stream, job.id)
+            removal = await anext(stream)
+            assert removal["type"] == "jobs_removed"
+            assert removal["job_ids"] == history[:1]
+        assert manager.get_job(history[0]) is None
+        assert manager.get_job(active.id) is active
+        assert manager.get_job(job.id) is job
+        assert len(manager.list_jobs(limit=200)) == MAX_COMPLETED_JOBS + 1
+        assert manager.clear_completed_jobs() == MAX_COMPLETED_JOBS
+        for stream in streams:
+            removal = await anext(stream)
+            assert removal["type"] == "jobs_removed"
+            assert removal["job_ids"] == [*history[1:], job.id]
+        assert manager.list_jobs() == [active]
+    finally:
+        release.set()
+        for stream in streams:
+            await stream.aclose()
+
+
+@pytest.mark.asyncio
+async def test_clear_only_removes_drained_jobs_and_overflow_reconciles(manager):
+    from contextlib import ExitStack
+    from threading import Event
+
+    from services.job_manager import MAX_STREAM_UPDATES, _JobResources
+
+    started, release, closed = Event(), Event(), Event()
+    stack = ExitStack()
+    stack.callback(closed.set)
+    draining = Job(type=JobType.ANALYSIS, display_name="Cancelling")
+
+    def run(job):
+        assert manager._start_job(job)
+        started.set()
+        assert release.wait(5)
+
+    stream = manager.stream_updates(heartbeat_interval=0.01)
+    try:
+        manager._schedule(draining, _JobResources(stack), run)
+        assert started.wait(2)
+        assert manager.cancel_job(draining.id)
+        failed = _running_job(manager)
+        assert manager._fail_active_job(failed, "Failed")
+        active = _running_job(manager)
+        assert len((await anext(stream))["jobs"]) == 3
+        for _ in range(MAX_STREAM_UPDATES):
+            assert manager._update_running_job(active, 0.1, "Progress")
+        assert manager.clear_completed_job_ids() == [failed.id]
+        snapshot = await anext(stream)
+        assert snapshot["type"] == "initial_state"
+        assert {job["id"] for job in snapshot["jobs"]} == {active.id, draining.id}
+        assert not closed.is_set()
+        assert manager.clear_completed_jobs() == 0
+        release.set()
+        assert closed.wait(2)
+        assert manager.clear_completed_job_ids() == [draining.id]
+        assert (await anext(stream))["job_ids"] == [draining.id]
+        assert manager.list_jobs() == [active]
+    finally:
+        release.set()
+        await stream.aclose()
+
+
+def test_targeted_clear_preserves_newer_finished_jobs_and_active_jobs(manager):
+    selected, newer, active = [_running_job(manager) for _ in range(3)]
+    for job in (selected, newer):
+        assert manager._complete_running_job(job, {"name": "output"})
+    assert manager.clear_completed_job_ids(set()) == []
+    assert manager.clear_completed_job_ids({selected.id, active.id}) == [selected.id]
+    assert manager.clear_completed_job_ids({selected.id}) == []
+    assert manager.get_job(newer.id) is newer
+    assert manager.get_job(active.id) is active
+    assert manager.clear_completed_jobs() == 1

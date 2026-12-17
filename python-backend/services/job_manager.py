@@ -235,55 +235,61 @@ class JobManager:
         Returns:
             Number of jobs removed
         """
+        return len(self.clear_completed_job_ids())
+
+    def clear_completed_job_ids(self, selected: set[str] | None = None) -> list[str]:
+        """Clear drained jobs and return exactly the IDs removed under this lock."""
         with self._lock:
-            to_remove = []
-            for job_id, job in self._jobs.items():
-                future = self._futures.get(job_id)
-                if job.is_finished and (
-                    future is None or (isinstance(future, Future) and future.done())
-                ):
-                    to_remove.append(job_id)
-
-            for job_id in to_remove:
-                del self._jobs[job_id]
-                self._futures.pop(job_id, None)
-                self._created_job_ids.discard(job_id)
-                self._analysis_outputs.pop(job_id, None)
-                resource = self._resources.pop(job_id, None)
-                if resource is not None:
-                    resource.close()
-
+            to_remove = [
+                job.id for job in self._drained_jobs_locked()
+                if selected is None or job.id in selected
+            ]
+            self._remove_jobs_locked(to_remove)
             logger.info(f"Cleared {len(to_remove)} completed jobs")
-            return len(to_remove)
+            return to_remove
+
+    def _drained_jobs_locked(self) -> list[Job]:
+        # Cancellation becomes visible before a running worker releases its
+        # input grants. Never evict that worker (or an in-flight submission).
+        finished_jobs = []
+        for job_id, job in self._jobs.items():
+            future = self._futures.get(job_id)
+            if job.is_finished and (
+                future is None or (isinstance(future, Future) and future.done())
+            ):
+                finished_jobs.append(job)
+        return finished_jobs
+
+    def _remove_jobs_locked(self, job_ids: list[str]) -> None:
+        if not job_ids:
+            return
+        for job_id in job_ids:
+            del self._jobs[job_id]
+            self._futures.pop(job_id, None)
+            self._created_job_ids.discard(job_id)
+            self._analysis_outputs.pop(job_id, None)
+            resource = self._resources.pop(job_id, None)
+            if resource is not None:
+                resource.close()
+
+        # Keep terminal updates ordered before eviction without re-sending
+        # the entire retained history for every subsequent job completion.
+        self._notify_subscribers_locked({
+            "type": "jobs_removed",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "job_ids": job_ids,
+        })
 
     def _cleanup_old_jobs(self) -> None:
         """Remove oldest completed jobs if exceeding limit."""
         with self._lock:
-            finished_jobs = []
-            for job_id, job in self._jobs.items():
-                future = self._futures.get(job_id)
-                if job.is_finished and (
-                    future is None or (isinstance(future, Future) and future.done())
-                ):
-                    finished_jobs.append((job_id, job))
-
+            finished_jobs = self._drained_jobs_locked()
             if len(finished_jobs) <= MAX_COMPLETED_JOBS:
                 return
 
-            # Sort by completed_at (oldest first)
-            finished_jobs.sort(key=lambda x: x[1].completed_at or "")
-
-            # Remove oldest jobs exceeding limit
+            finished_jobs.sort(key=lambda job: job.completed_at or "")
             to_remove = len(finished_jobs) - MAX_COMPLETED_JOBS
-            for job_id, _ in finished_jobs[:to_remove]:
-                del self._jobs[job_id]
-                self._futures.pop(job_id, None)
-                self._created_job_ids.discard(job_id)
-                self._analysis_outputs.pop(job_id, None)
-                resource = self._resources.pop(job_id, None)
-                if resource is not None:
-                    resource.close()
-
+            self._remove_jobs_locked([job.id for job in finished_jobs[:to_remove]])
             logger.debug(f"Cleaned up {to_remove} old completed jobs")
 
     # =========================================================================
@@ -490,13 +496,15 @@ class JobManager:
             raise
         with self._lock:
             self._futures[job.id] = future
-            future.add_done_callback(
-                lambda completed: self._on_job_complete(job.id, completed)
-            )
             was_cancelled = job.status == JobStatus.CANCELLED
             self._broadcast_created_once_locked(job)
             if was_cancelled:
                 self._broadcast_update("job_cancelled", job)
+            # A finished future runs this callback synchronously and may
+            # immediately prune a long-draining cancellation from history.
+            future.add_done_callback(
+                lambda completed: self._on_job_complete(job.id, completed)
+            )
         if was_cancelled:
             future.cancel()
         return job
@@ -1132,17 +1140,17 @@ class JobManager:
         if resource is not None:
             resource.close()
 
-        if future.cancelled():
-            return
-
-        # Handle any unexpected exceptions from the future
         try:
-            future.result()  # Will re-raise any exception
+            if not future.cancelled():
+                future.result()  # Will re-raise any exception
         except Exception as error:
             job = self.get_job(job_id)
             if job and job.is_active:
                 self._fail_active_job(job, "The background job failed unexpectedly")
                 logger.error("Job %s future raised %s", job_id, type(error).__name__)
+        finally:
+            # Several workers can finish after the last submission.
+            self._cleanup_old_jobs()
 
     # =========================================================================
     # SSE Streaming
@@ -1170,23 +1178,26 @@ class JobManager:
                 self._update_queue.get_nowait()
                 self._update_queue.put_nowait(update)
 
-            snapshot = None
-            for subscriber in self._stream_subscribers:
-                try:
-                    subscriber.put_nowait(update)
-                except queue.Full:
-                    # A slow consumer needs authoritative current truth, not
-                    # an old running update whose completion was discarded.
-                    # The shared lock orders this snapshot with registration
-                    # and every subsequent job lifecycle update.
-                    if snapshot is None:
-                        snapshot = self._stream_snapshot_locked()
-                    while True:
-                        try:
-                            subscriber.get_nowait()
-                        except queue.Empty:
-                            break
-                    subscriber.put_nowait(snapshot)
+            self._notify_subscribers_locked(update)
+
+    def _notify_subscribers_locked(self, update: Dict[str, Any]) -> None:
+        snapshot = None
+        for subscriber in self._stream_subscribers:
+            try:
+                subscriber.put_nowait(update)
+            except queue.Full:
+                # A slow consumer needs authoritative current truth, not
+                # an old running update whose completion was discarded.
+                # The shared lock orders this snapshot with registration
+                # and every subsequent job lifecycle update.
+                if snapshot is None:
+                    snapshot = self._stream_snapshot_locked()
+                while True:
+                    try:
+                        subscriber.get_nowait()
+                    except queue.Empty:
+                        break
+                subscriber.put_nowait(snapshot)
 
     async def stream_updates(
         self,

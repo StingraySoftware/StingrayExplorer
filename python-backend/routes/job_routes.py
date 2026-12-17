@@ -8,6 +8,7 @@ import json
 import logging
 import asyncio
 from typing import Annotated, Any, List, Literal, Optional
+from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Path, Query, Request
 from fastapi.responses import StreamingResponse
@@ -471,12 +472,14 @@ async def stream_job_updates(request: Request):
     - job_created: New job submitted
     - job_started: Job execution started
     - job_progress: Job progress updated
+    - job_partial: Preview availability updated
     - job_completed: Job finished successfully
     - job_failed: Job failed with error
     - job_cancelled: Job was cancelled
+    - jobs_removed: Finished job IDs cleared or evicted from history
     - heartbeat: Keep-alive signal
 
-    First sends initial_state with all currently active jobs.
+    First sends initial_state with all retained jobs, including completed jobs.
     """
     job_manager = get_job_manager(request)
 
@@ -574,9 +577,7 @@ async def get_job_partials(job_id: str, request: Request):
 @router.post("/{job_id}/cancel", response_model=ApiResponse)
 async def cancel_job(request: Request, job_id: JobIdText) -> ApiResponse:
     """
-    Cancel a pending job.
-
-    Only pending jobs can be cancelled. Running jobs cannot be interrupted.
+    Cancel a pending or running job. Running workers may still be draining.
     """
     job_manager = get_job_manager(request)
 
@@ -600,7 +601,7 @@ async def cancel_job(request: Request, job_id: JobIdText) -> ApiResponse:
                 return ApiResponse(
                     success=False,
                     error="Cannot cancel job",
-                    message=f"Job is {job.status.value}, only pending jobs can be cancelled",
+                    message=f"Job is {job.status.value}, only pending or running jobs can be cancelled",
                 )
 
     except Exception as error:
@@ -642,16 +643,21 @@ async def check_name_conflict(request: Request, body: CheckNameRequest) -> ApiRe
 
 
 @router.delete("/completed", response_model=ApiResponse)
-async def clear_completed_jobs(request: Request) -> ApiResponse:
-    """Clear all completed/failed/cancelled jobs."""
+async def clear_completed_jobs(
+    request: Request,
+    job_id: Annotated[list[UUID] | None, Query(max_length=132)] = None,
+) -> ApiResponse:
+    """Clear finished jobs. Optional IDs protect results arriving during a clear."""
     job_manager = get_job_manager(request)
 
     try:
-        count = job_manager.clear_completed_jobs()
+        selected = {str(value) for value in job_id} if job_id is not None else None
+        cleared_ids = job_manager.clear_completed_job_ids(selected)
+        count = len(cleared_ids)
 
         return ApiResponse(
             success=True,
-            data={"cleared_count": count},
+            data={"cleared_count": count, "cleared_ids": cleared_ids},
             message=f"Cleared {count} completed jobs",
         )
 
