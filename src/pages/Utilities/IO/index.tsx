@@ -1,5 +1,5 @@
 import StoredResults from './StoredResults';
-import { getObjectKey } from '@/utils/exportSelection';
+import { getObjectKey, upgradeEventKey } from '@/utils/exportSelection';
 import { ioViewKeys, setExportView, useWorkspaceState } from '@/api/workspaceSession';
 import ProjectPanel from '@/components/analysis/ProjectPanel';
 import React, { useEffect, useInsertionEffect, useMemo, useRef, useState } from 'react';
@@ -850,7 +850,13 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
   useEffect(() => {
     // A project or a result page may have supplied a selection before the
     // catalogue arrives. Never replace that identity with the first row.
-    if (!catalog) return;
+    if (!catalog || loadingObjects) return;
+    const upgraded = upgradeEventKey(objectKey, objects);
+    if (upgraded !== objectKey) {
+      dialogRevision.current += 1;
+      setExportView({ object: upgraded });
+      return;
+    }
     const current = objects.find((object) => getObjectKey(object) === objectKey);
     if (current?.exportable) {
       const formats = getObjectFormats(current, catalog);
@@ -870,7 +876,7 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
     });
     setDestination(null);
     setDestinationError(null);
-  }, [objects, objectKey, format, catalog]);
+  }, [objects, objectKey, format, catalog, loadingObjects]);
 
   const selectedObject = useMemo(
     () => objects.find((object) => object.exportable && getObjectKey(object) === objectKey),
@@ -978,7 +984,7 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
         }}>
           Export a compatible loaded object through an explicit native destination. Existing files
           are never overwritten, and the backend verifies the written artifact when supported.
-          Exports are limited to 2 million rows, 20 million cells and an estimated 512 MiB.
+          Exports are limited to 2 million rows, 1,024 columns, 20 million cells and an estimated 512 MiB.
           For larger observations, load a smaller event or time range before analysis.
         </Typography>
         <Button startIcon={<RefreshIcon />} onClick={onRefresh} disabled={loadingObjects}>

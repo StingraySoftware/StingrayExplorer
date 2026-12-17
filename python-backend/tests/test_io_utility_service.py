@@ -2383,3 +2383,34 @@ def test_saved_result_with_selection_exports_lineage_as_metadata(
         assert "selections" not in payload["columns"]
         ranges = [item["energy_range_kev"] for item in payload["metadata"]["selections"]]
         assert ranges == [[0.5, 3.0], [3.0, 10.0]]
+
+
+def test_event_export_rejects_reuse_of_selected_name(service, io_state, tmp_path):
+    original_id = io_state.get_event_identity("events")
+    io_state.remove_event_data("events")
+    replacement = EventList(time=np.array([19.0, 20.0]), gti=np.array([[18.0, 21.0]]))
+    io_state.add_event_data("events", replacement)
+    path = tmp_path / "snapshot.ecsv"
+
+    def export(identity):
+        return service.export_object(
+            "event_list", "events", "ecsv", str(path), make_grant(path, "write"),
+            expected_result_id=identity,
+        )
+
+    stale = export(original_id)
+    assert not stale["success"], "Export wrote replacement photons under a stale selection"
+    assert "replaced" in stale["message"]
+    assert not path.exists()
+    assert not list(tmp_path.iterdir())
+
+    catalog = service.list_exportable_objects()["data"]["objects"]
+    entry = next(item for item in catalog if item["object_type"] == "event_list")
+    assert entry["result_id"] == io_state.get_event_identity("events") != original_id
+    receipt = export(entry["result_id"])
+    assert receipt["success"], receipt
+    data = receipt["data"]
+    assert data["result_id"] == entry["result_id"]
+    assert data["backend_session_id"] == entry["backend_session_id"]
+    assert data["provenance"]["input_source"]["result_id"] == entry["result_id"]
+    np.testing.assert_array_equal(Table.read(path)["time"], replacement.time)

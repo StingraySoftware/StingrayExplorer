@@ -420,6 +420,11 @@ class StateManager:
         with self._lock:
             return self._event_identities.get(name)
 
+    def event_catalog(self) -> tuple[list[tuple[str, Any]], dict[str, str]]:
+        """Pair event references with their IDs under the same lock, without copying photons."""
+        with self._lock:
+            return list(self._event_data.items()), dict(self._event_identities)
+
     def copy_event_data_with_identity(
         self, name: str, selection: Any = None, *, expected_dataset_id: Optional[str] = None
     ) -> Any:
@@ -502,6 +507,8 @@ class StateManager:
         max_columns: Optional[int] = None,
         max_cells: Optional[int] = None,
         max_bytes: Optional[int] = None,
+        *,
+        expected_dataset_id: Optional[str] = None,
     ) -> Any:
         """Return a detached snapshot of an EventList, or ``None`` if absent.
 
@@ -512,6 +519,13 @@ class StateManager:
         """
         with self._lock:
             event_list = self._event_data.get(name)
+            if (
+                expected_dataset_id is not None
+                and self._event_identities.get(name) != expected_dataset_id
+            ):
+                raise ValueError(
+                    "The original event list was removed or replaced. Refresh and select the intended observation."
+                )
             if event_list is not None and any(
                 limit is not None
                 for limit in (max_events, max_columns, max_cells, max_bytes)

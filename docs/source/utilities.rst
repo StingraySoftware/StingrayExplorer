@@ -44,16 +44,21 @@ Misc
 Exporting results
 -----------------
 
-General I/O is the only export path. Event lists, light curves and spectra can
-be exported as ECSV, JSON, FITS, CSV and, where available, HDF5. Every export:
+General I/O exports event lists, light curves and spectra as ECSV, JSON,
+FITS, CSV and, where available, HDF5. The export button beside a loaded
+event list in Data Ingestion uses the same service for ECSV and HDF5.
+Exports are limited to 2 million rows, 1,024 columns, 20 million cells and
+an estimated 512 MiB.
 
-* asks for the destination through the native save dialog and refuses to
-  overwrite an existing file by accident;
-* is bound to the selected result's ID, so a reused name cannot export a
-  different product;
-* is verified in its own format before it is published.
+* The app asks for a destination through the native save dialog and refuses
+  to overwrite an existing file.
+* It checks the selected dataset or result ID when available. If an event
+  list was replaced under the same name, refresh and select it again.
+* It verifies the file in its own format before publishing it.
 
-ECSV, JSON, FITS and HDF5 carry the result's identity and calculation record.
+For raw event lists, the export receipt identifies the source dataset.
+For identified spectra, ECSV, JSON, FITS and HDF5 carry the result's
+identity and calculation record.
 CSV keeps the numeric columns and says explicitly that the metadata is lost.
 Complex spectra are exported with real and imaginary parts as well as
 magnitude and phase, and keep frequency bin widths and averaging information.

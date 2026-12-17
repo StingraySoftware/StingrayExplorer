@@ -3768,8 +3768,9 @@ class IOUtilityService(BaseService):
             if hdf5_capability["supported"]:
                 enabled_formats.append("hdf5")
             objects: list[dict[str, Any]] = []
+            event_lists, event_ids = self.state.event_catalog()
             sources = (
-                ("event_list", self.state.get_event_data()),
+                ("event_list", event_lists),
                 ("lightcurve", self.state.get_lightcurve_data()),
                 ("analysis_result", self.state.get_analysis_result()),
                 ("spectrum", self.state.get_spectrum_data()),
@@ -3878,6 +3879,9 @@ class IOUtilityService(BaseService):
                             entry["reason"] = (
                                 "This spectrum has no saved result identity; recreate it before export"
                             )
+                    if object_type == "event_list":
+                        entry["result_id"] = event_ids[name]
+                        entry["backend_session_id"] = self.state.session_id
                     if object_type == "analysis_result":
                         stored = stored_identity(name, obj)
                         if stored and stored["result_id"]:
@@ -3924,6 +3928,7 @@ class IOUtilityService(BaseService):
                 max_columns=MAX_EXPORT_COLUMNS,
                 max_cells=MAX_EXPORT_CELLS,
                 max_bytes=MAX_EXPORT_ESTIMATED_BYTES,
+                expected_dataset_id=expected_result_id,
             )
         elif object_type == "lightcurve":
             identity_guard = (
@@ -4330,6 +4335,14 @@ class IOUtilityService(BaseService):
                 if object_type == "analysis_result"
                 else getattr(obj, "result_identity", None)
             )
+            if object_type == "event_list" and expected_result_id is not None:
+                # The copy validated this dataset ID under the state lock.
+                # Never look the name up again after writing the file.
+                source_identity = {
+                    "name": object_name,
+                    "result_id": expected_result_id,
+                    "backend_session_id": self.state.session_id,
+                }
             if isinstance(source_identity, dict) and source_identity.get("result_id"):
                 identity = copy.deepcopy(source_identity)
                 data["result_id"] = identity["result_id"]
