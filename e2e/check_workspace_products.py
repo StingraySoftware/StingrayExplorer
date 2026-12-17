@@ -293,7 +293,25 @@ def check_ingestion(directory, archive, manifest, summary):
     state = manifest["state"]["$dict"]
     events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
     within = (events["TIME"] >= 16) & (events["TIME"] < 32)
-    assert summary == {"whole": len(events), "inRange": int(within.sum()), "count": 1234}
+    manual_id = summary.get("manualId")
+    if manual_id is not None:
+        manual_path = directory / "epoch_second.fits"
+        manual = fits.getdata(manual_path, extname="RATE")
+        stored = state["lightcurve_data"]["$dict"]["custom_rate"]["attributes"]["$dict"]
+        identity = stored["result_identity"]["$dict"]
+        assert identity["result_id"] == manual_id
+        provenance = identity["inputs"][0]["$dict"]
+        assert provenance["sha256"] == sha256(manual_path.read_bytes()).hexdigest()
+        assert provenance["source_name"] == manual_path.name
+        assert provenance["hdu"]["$dict"] == {"index": 1, "name": "RATE"}
+        assert stored["mjdref"] == provenance["mjdref"] == 59002.5
+        assert provenance["mjdref_source"] == "request"
+        np.testing.assert_array_equal(_array(archive, stored["_time"]), manual["TIME"])
+        np.testing.assert_array_equal(_array(archive, stored["_counts"]), manual["RATE"])
+    expected = {"whole": len(events), "inRange": int(within.sum()), "count": 1234}
+    if manual_id is not None:
+        expected["manualId"] = manual_id
+    assert summary == expected
     inputs = {
         "batch_a": events, "batch_b": events, "by_time": events[within],
         "by_index": events[37:1271],

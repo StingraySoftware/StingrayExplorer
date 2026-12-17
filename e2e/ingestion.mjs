@@ -33,6 +33,37 @@ export async function checkIngestion({ page, selectDialog, responseAfter, fixtur
   assert.equal(curve.data.dt, 1);
   console.log('Verified out-of-order inspections and the selected light curve');
 
+  // A manually supplied epoch describes the selected observation. A
+  // custom output name remains an edit when a different file is chosen.
+  await responseAfter(endpoint, () => choose('epoch_first'));
+  const epoch = field('Reference epoch MJDREF');
+  await epoch.fill('58001');
+  await field('Store as').fill('custom_rate');
+  assert.equal(await button('Load light curve').isEnabled(), true);
+  await responseAfter(endpoint, () => choose('epoch_second'));
+  await page.getByText(/112 bins · times in seconds/).waitFor();
+  assert.equal(await field('Store as').inputValue(), 'custom_rate');
+  assert.equal(await epoch.inputValue(), '');
+  assert.equal(await button('Load light curve').isDisabled(), true);
+  await epoch.fill('59002.5');
+  const chooseTable = async (label) => {
+    await page.getByRole('combobox', { name: 'Table', exact: true }).click();
+    await page.getByRole('option', { name: label }).click();
+  };
+  await chooseTable(/HDU 2 · RATE_ALT/);
+  assert.equal(await epoch.inputValue(), '');
+  assert.equal(await button('Load light curve').isDisabled(), true);
+  await epoch.fill('59123');
+  await chooseTable(/HDU 1 · RATE /);
+  assert.equal(await epoch.inputValue(), '59002.5');
+  const manual = await responseAfter('/api/lightcurve/from-file', () => button('Load light curve').click());
+  assert.equal(manual.data.name, 'custom_rate');
+  assert.ok(manual.data.result_id);
+  assert.equal(manual.data.n_bins, 112);
+  assert.equal(manual.data.inputs[0].mjdref, 59002.5);
+  assert.equal(manual.data.inputs[0].mjdref_source, 'request');
+  console.log('Verified manual epoch and custom name on a different observation');
+
   await tab('Local File');
   const bytes = (await stat(fixture)).size;
   const browse = async (name, batch = false) => {
@@ -79,5 +110,5 @@ export async function checkIngestion({ page, selectDialog, responseAfter, fixtur
   await button('Load Event List').click();
   const [count] = await waitForNames('by_index');
   assert.equal(count, 1234);
-  return { whole, inRange, count };
+  return { whole, inRange, count, manualId: manual.data.result_id };
 }

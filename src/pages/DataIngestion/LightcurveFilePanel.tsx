@@ -34,7 +34,8 @@ const LightcurveFilePanel: React.FC = () => {
   const [tableIndex, setTableIndex] = React.useState<number | ''>('');
   const [rateColumn, setRateColumn] = React.useState('');
   const [band, setBand] = React.useState<number | ''>('');
-  const [mjdref, setMjdref] = React.useState('');
+  // A typed epoch belongs to one table in this particular file selection.
+  const [epochs, setEpochs] = React.useState<Record<number, string>>({});
   const [outputName, setOutputName] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [outcome, setOutcome] = React.useState<
@@ -47,6 +48,7 @@ const LightcurveFilePanel: React.FC = () => {
     const unsubscribe = subscribeBackendEpoch(() => {
       inspection.current += 1;
       setFile(null);
+      setEpochs({});
       setTables(null);
       setTableIndex('');
       setBusy(false);
@@ -61,6 +63,7 @@ const LightcurveFilePanel: React.FC = () => {
   const table = tables?.find((candidate) => candidate.index === tableIndex) ?? null;
   // Times in seconds need the file's epoch; days-unit files state absolute times.
   const needsEpoch = table !== null && !table.has_mjdref && table.timeunit !== 'd';
+  const mjdref = table ? epochs[table.index] ?? '' : '';
   const mjdrefValue = Number(mjdref);
   const mjdrefValid = mjdref.trim() !== '' && Number.isFinite(mjdrefValue);
   const outputProblem = nameError(outputName);
@@ -69,6 +72,7 @@ const LightcurveFilePanel: React.FC = () => {
     const request = ++inspection.current;
     const epoch = captureBackendEpoch();
     setFile(selection);
+    setEpochs({});
     setTables(null);
     setTableIndex('');
     setOutcome(null);
@@ -215,9 +219,12 @@ const LightcurveFilePanel: React.FC = () => {
                 label="Reference epoch MJDREF"
                 size="small"
                 value={mjdref}
-                onChange={(event) => setMjdref(event.target.value)}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setEpochs((current) => ({ ...current, [table.index]: value }));
+                }}
                 error={mjdref !== '' && !mjdrefValid}
-                helperText="This file has no MJDREF; enter the mission's reference MJD"
+                helperText="Enter the mission's reference MJD for this table. Choosing another file clears it."
               />
             )}
             <TextField

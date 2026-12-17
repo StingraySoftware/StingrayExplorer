@@ -66,8 +66,11 @@ def create_fixture(
 
 
 def create_rate_fixtures(directory: Path) -> None:
-    """Distinct OGIP inputs for two successive grant-backed inspections."""
-    for name, length in (("early_rate", 64), ("selected_rate", 128)):
+    """Distinct OGIP inputs for grant-backed inspections and manual epochs."""
+    for name, length in (
+        ("early_rate", 64), ("selected_rate", 128),
+        ("epoch_first", 96), ("epoch_second", 112),
+    ):
         times = np.arange(length, dtype=float) + 0.5
         rate = 20 + np.arange(length) % 7
         table = fits.BinTableHDU.from_columns(
@@ -82,7 +85,16 @@ def create_rate_fixtures(directory: Path) -> None:
             TELESCOP="NICER", INSTRUME="XTI", MJDREFI=58000, MJDREFF=0.0,
             TIMESYS="TT", TIMEUNIT="s", TIMEDEL=1.0, TSTART=0.0, TSTOP=length,
         )
-        fits.HDUList([fits.PrimaryHDU(), table]).writeto(
+        if name.startswith("epoch_"):
+            del table.header["MJDREFI"]
+            del table.header["MJDREFF"]
+        hdus = [fits.PrimaryHDU(), table]
+        if name == "epoch_second":
+            other = table.copy()
+            other.name = "RATE_ALT"
+            other.data["RATE"] += 10
+            hdus.append(other)
+        fits.HDUList(hdus).writeto(
             directory / f"{name}.fits", checksum=True
         )
 
