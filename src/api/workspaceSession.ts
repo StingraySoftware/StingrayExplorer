@@ -37,7 +37,7 @@ function current() {
     // Drafts and presentation choices survive a restart; dataset names cannot
     // carry authority into a replacement backend which may reuse those names.
     fields = Object.fromEntries(Object.entries(fields).filter(([key]) =>
-      !/(^selection$|:(eventList[12]?|eventListName|sourceEventList|sourceIds|selected|existingSelection|objectKey)(:|$))/.test(key)
+      !/(^selection$|:(eventList[12]?|eventListName|sourceEventList|datasetId|sourceIds|selected|existingSelection|objectKey)(:|$))/.test(key)
     ));
     epoch = next;
   }

@@ -42,10 +42,22 @@ it('does not revive backend selections across an ordinary restart', () => {
   act(() => appearance.result.current[1](false));
   const first = renderHook(() => useWorkspaceState('selection', ''));
   act(() => first.result.current[1]('old'));
+  const pinned = {
+    'QuickLook/AvgPowerSpectrum:datasetId': 'original',
+    'QuickLook/DynamicalPowerSpectrum:datasetId': 'original',
+    'QuickLook/Coherence:sourceIds': ['first', 'second'],
+  };
+  act(() => setWorkspaceFields({ ...pinned, [quickLookFields.AvgPowerSpectrum.dt]: '0.125' }));
+  const saved = workspaceSession();
   first.unmount();
   publishBackendEpoch(2, true);
   const second = renderHook(() => useWorkspaceState('selection', ''));
   expect(second.result.current[0]).toBe('');
+  const afterRestart = workspaceSession().fields;
+  for (const key of Object.keys(pinned)) expect(afterRestart[key]).toBeUndefined();
+  expect(afterRestart[quickLookFields.AvgPowerSpectrum.dt]).toBe('0.125');
+  act(() => restoreWorkspaceSession(saved));
+  expect(workspaceSession().fields).toMatchObject(pinned);
   const retainedAppearance = renderHook(() => useWorkspaceState('$darkMode', true));
   expect(retainedAppearance.result.current[0]).toBe(false);
   appearance.unmount();
