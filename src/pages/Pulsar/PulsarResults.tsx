@@ -35,7 +35,7 @@ interface Props {
   warnings: string[];
   cancelled: boolean;
   canHandoff: boolean;
-  handoff: (operation: 'fold' | 'phaseogram', frequency: number) => void;
+  handoff?: (operation: 'fold' | 'phaseogram', frequency: number) => void;
 }
 
 function FoldProfile({ arrays, workspaceKey }: { arrays: PulsarFoldArrays; workspaceKey: string }) {
@@ -100,8 +100,8 @@ export default function PulsarResults({ operation, result, inputs, currentInputs
         <TableCell>{number(recordedNumber(candidate.local_log_p_value) ?? recordedNumber(candidateInference(result, candidate, 'local_log_p_values')))}</TableCell>
         <TableCell sx={{ maxWidth: 200, overflowWrap: 'anywhere' }}>{metadata(candidate.local_probability_status ?? candidateInference(result, candidate, 'local_probability_status'))}</TableCell>
         <TableCell><Stack direction="row" spacing={1}>
-          <Button size="small" disabled={!canHandoff} onClick={() => handoff('fold', candidate.frequency)} aria-label={`Fold candidate ${index + 1}`}>Fold</Button>
-          <Button size="small" disabled={!canHandoff} onClick={() => handoff('phaseogram', candidate.frequency)} aria-label={`Phaseogram candidate ${index + 1}`}>Phaseogram</Button>
+          <Button size="small" disabled={!canHandoff} onClick={() => handoff?.('fold', candidate.frequency)} aria-label={`Fold candidate ${index + 1}`}>Fold</Button>
+          <Button size="small" disabled={!canHandoff} onClick={() => handoff?.('phaseogram', candidate.frequency)} aria-label={`Phaseogram candidate ${index + 1}`}>Phaseogram</Button>
         </Stack></TableCell>
       </TableRow>)}</TableBody></Table></Box>
       <Typography variant="caption">ln(p) is the natural logarithm of the local probability. Floating-point probability underflow is shown explicitly; its finite logarithmic value remains informative.</Typography>
@@ -116,7 +116,7 @@ export default function PulsarResults({ operation, result, inputs, currentInputs
         <Typography variant="subtitle1">Integrated pulse profile</Typography>
       </> : null}
       <FoldProfile arrays={result.arrays} workspaceKey={workspaceKey} />
-      {result.kind === 'pulsar_fold' && frequency !== null ? <Button variant="outlined" disabled={!canHandoff} onClick={() => handoff('phaseogram', frequency)}>Open phaseogram</Button> : null}
+      {result.kind === 'pulsar_fold' && frequency !== null ? <Button variant="outlined" disabled={!canHandoff} onClick={() => handoff?.('phaseogram', frequency)}>Open phaseogram</Button> : null}
     </>}
 
     <Accordion disableGutters elevation={0} variant="outlined"><AccordionSummary expandIcon={<ExpandMoreIcon />}><Typography variant="body2">Timing, exposure and inference record</Typography></AccordionSummary>

@@ -1,3 +1,6 @@
+import { quickLookFields } from '@/api/quickLookFields';
+import { crossSpectrumSendTo } from '@/utils/sendTo';
+import SendToMenu from '@/components/analysis/SendToMenu';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -33,25 +36,28 @@ import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
 import { spectrumApi, PowerSpectrumData } from '@/api/spectrumApi';
 import { parsePositiveNumber } from '@/utils/numbers';
 
+const form = quickLookFields.AvgCrossSpectrum;
+
 const NORM_OPTIONS = ['leahy', 'frac', 'abs', 'none'];
 
 const AvgCrossSpectrumPage: React.FC = () => {
-  const [eventList1, setEventList1] = useWorkspaceState('QuickLook/AvgCrossSpectrum/index.tsx:eventList1:1', '');
-  const [eventList2, setEventList2] = useWorkspaceState('QuickLook/AvgCrossSpectrum/index.tsx:eventList2:2', '');
-  const pair = usePairedSelection('QuickLook/AvgCrossSpectrum/index.tsx');
+  const [eventList1, setEventList1] = useWorkspaceState(form.eventList1, '');
+  const [eventList2, setEventList2] = useWorkspaceState(form.eventList2, '');
+  const pair = usePairedSelection(form.prefix);
   const effectiveEventList2 = pair.twoBand ? eventList1 : eventList2;
-  const [dt, setDt] = useWorkspaceState('QuickLook/AvgCrossSpectrum/index.tsx:dt:3', '0.0625');
-  const [segmentSize, setSegmentSize] = useWorkspaceState('QuickLook/AvgCrossSpectrum/index.tsx:segmentSize:4', '16');
-  const [norm, setNorm] = useWorkspaceState('QuickLook/AvgCrossSpectrum/index.tsx:norm:5', 'leahy');
-  const [outputName, setOutputName] = useWorkspaceState('QuickLook/AvgCrossSpectrum/index.tsx:outputName:6', '');
-  const [logX, setLogX] = useWorkspaceState('QuickLook/AvgCrossSpectrum/index.tsx:logX:7', true);
-  const [logY, setLogY] = useWorkspaceState('QuickLook/AvgCrossSpectrum/index.tsx:logY:8', true);
-  const [rebinFactor, setRebinFactor] = useWorkspaceState('QuickLook/AvgCrossSpectrum/index.tsx:rebinFactor:9', '0.02');
-  const [logRebin, setLogRebin] = useWorkspaceState('QuickLook/AvgCrossSpectrum/index.tsx:logRebin:10', true);
-  const [rebinOutputName, setRebinOutputName] = useWorkspaceState('QuickLook/AvgCrossSpectrum/index.tsx:rebinOutputName:11', '');
+  const [dt, setDt] = useWorkspaceState(form.dt, '0.0625');
+  const [segmentSize, setSegmentSize] = useWorkspaceState(form.segmentSize, '16');
+  const [norm, setNorm] = useWorkspaceState(form.norm, 'leahy');
+  const [outputName, setOutputName] = useWorkspaceState(form.outputName, '');
+  const [logX, setLogX] = useWorkspaceState(form.logX, true);
+  const [logY, setLogY] = useWorkspaceState(form.logY, true);
+  const [rebinFactor, setRebinFactor] = useWorkspaceState(form.rebinFactor, '0.02');
+  const [logRebin, setLogRebin] = useWorkspaceState(form.logRebin, true);
+  const [rebinOutputName, setRebinOutputName] = useWorkspaceState(form.rebinOutputName, '');
   const queryClient = useQueryClient();
   const { result, running, error, warnings, run, resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable } = useAnalysisRunner<PowerSpectrumData>('Averaged Cross Spectrum');
 
+  const sendTo = result && backendAvailable && !resultStale ? crossSpectrumSendTo(resultInputs, result.inputs) : null;
   const lastStoredName = result?.name ?? null;
   const existingSpectra = useQuery({
     queryKey: ['spectra'],
@@ -285,6 +291,7 @@ const AvgCrossSpectrumPage: React.FC = () => {
                 <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
                   Result
                 </Typography>
+                {sendTo && <SendToMenu {...sendTo} />}
                 {result?.norm && <Chip size="small" label={`norm: ${result.norm}`} />}
                 {result && <Chip size="small" label={`${result.n_freq.toLocaleString()} freqs`} variant="outlined" />}
                 {result?.segment_size !== undefined && (
@@ -333,7 +340,7 @@ const AvgCrossSpectrumPage: React.FC = () => {
                     }}>
                       Cross-power magnitude
                     </Typography>
-                    <PlotlyChart workspaceKey='QuickLook/AvgCrossSpectrum/index.tsx:chart:1'                       data={magnitudeTrace}
+                    <PlotlyChart workspaceKey={form.chart1}                       data={magnitudeTrace}
                       layout={{
                         xaxis: { title: { text: 'Frequency (Hz)' }, type: logX ? 'log' : 'linear' },
                         yaxis: { title: { text: '|C(f)|' }, type: logY ? 'log' : 'linear' },
@@ -348,7 +355,7 @@ const AvgCrossSpectrumPage: React.FC = () => {
                       }}>
                         Cross-spectrum phase
                       </Typography>
-                      <PlotlyChart workspaceKey='QuickLook/AvgCrossSpectrum/index.tsx:chart:2'                         data={phaseTrace}
+                      <PlotlyChart workspaceKey={form.chart2}                         data={phaseTrace}
                         layout={{
                           xaxis: { title: { text: 'Frequency (Hz)' }, type: logX ? 'log' : 'linear' },
                           yaxis: { title: { text: 'Phase (rad)' }, range: [-3.5, 3.5] },

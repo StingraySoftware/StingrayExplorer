@@ -1,3 +1,4 @@
+import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -47,24 +48,28 @@ import { spectrumApi, PowerSpectrumData } from '@/api/spectrumApi';
 import type { ApiResponse } from '@/api/client';
 import { parsePositiveNumber } from '@/utils/numbers';
 
+const form = quickLookFields.AvgPowerSpectrum;
+
 const NORM_OPTIONS = ['leahy', 'frac', 'abs', 'none'];
 
 const AvgPowerSpectrumPage: React.FC = () => {
-  const [eventList, setEventList] = useWorkspaceState('QuickLook/AvgPowerSpectrum/index.tsx:eventList:1', '');
+  const [eventList, setEventList] = useWorkspaceState(form.eventList, '');
   const { draft: selectionDraft, setDraft: setSelectionDraft, selection, error: selectionError } =
-    useEventSelection('QuickLook/AvgPowerSpectrum/index.tsx:selection');
-  const [source, setSource] = useWorkspaceState<'event_list' | 'lightcurve'>('QuickLook/AvgPowerSpectrum/index.tsx:source', 'event_list');
-  const [lightcurveName, setLightcurveName] = useWorkspaceState('QuickLook/AvgPowerSpectrum/index.tsx:selected:lightcurve', '');
+    useEventSelection(form.selection);
+  const [source, setSource] = useWorkspaceState<'event_list' | 'lightcurve'>(form.source, 'event_list');
+  const [lightcurveName, setLightcurveName] = useWorkspaceState(form.lightcurve, '');
+  const [lightcurveId, setLightcurveId] = useWorkspaceState(form.lightcurveId, '');
+  const lightcurveIdentity = lightcurveId ? { expected_lightcurve_id: lightcurveId } : {};
   const fromLightcurve = source === 'lightcurve';
-  const [dt, setDt] = useWorkspaceState('QuickLook/AvgPowerSpectrum/index.tsx:dt:2', '0.0625');
-  const [segmentSize, setSegmentSize] = useWorkspaceState('QuickLook/AvgPowerSpectrum/index.tsx:segmentSize:3', '16');
-  const [norm, setNorm] = useWorkspaceState('QuickLook/AvgPowerSpectrum/index.tsx:norm:4', 'leahy');
-  const [outputName, setOutputName] = useWorkspaceState('QuickLook/AvgPowerSpectrum/index.tsx:outputName:5', '');
-  const [logX, setLogX] = useWorkspaceState('QuickLook/AvgPowerSpectrum/index.tsx:logX:6', true);
-  const [logY, setLogY] = useWorkspaceState('QuickLook/AvgPowerSpectrum/index.tsx:logY:7', true);
-  const [rebinFactor, setRebinFactor] = useWorkspaceState('QuickLook/AvgPowerSpectrum/index.tsx:rebinFactor:8', '0.02');
-  const [logRebin, setLogRebin] = useWorkspaceState('QuickLook/AvgPowerSpectrum/index.tsx:logRebin:9', true);
-  const [rebinOutputName, setRebinOutputName] = useWorkspaceState('QuickLook/AvgPowerSpectrum/index.tsx:rebinOutputName:10', '');
+  const [dt, setDt] = useWorkspaceState(form.dt, '0.0625');
+  const [segmentSize, setSegmentSize] = useWorkspaceState(form.segmentSize, '16');
+  const [norm, setNorm] = useWorkspaceState(form.norm, 'leahy');
+  const [outputName, setOutputName] = useWorkspaceState(form.outputName, '');
+  const [logX, setLogX] = useWorkspaceState(form.logX, true);
+  const [logY, setLogY] = useWorkspaceState(form.logY, true);
+  const [rebinFactor, setRebinFactor] = useWorkspaceState(form.rebinFactor, '0.02');
+  const [logRebin, setLogRebin] = useWorkspaceState(form.logRebin, true);
+  const [rebinOutputName, setRebinOutputName] = useWorkspaceState(form.rebinOutputName, '');
   const [noiseLevel, setNoiseLevel] = React.useState<number | null>(null);
   const [markers, setMarkers] = React.useState<SignificanceMarkers | null>(null);
   const queryClient = useQueryClient();
@@ -112,7 +117,7 @@ const AvgPowerSpectrumPage: React.FC = () => {
 
   const createParams = fromLightcurve
     ? {
-      lightcurve_name: lightcurveName,
+      lightcurve_name: lightcurveName, ...lightcurveIdentity,
       segment_size: segNum,
       norm,
       output_name: outputName.trim() || undefined,
@@ -132,13 +137,13 @@ const AvgPowerSpectrumPage: React.FC = () => {
       ? { ...resultInputs, creation_inputs: creationInputs }
       : creationInputs;
 
-  const sendTo = result ? spectrumSendTo(resultInputs, 'averaged_power_spectrum', ['dynamical']) : null;
+  const sendTo = result && !resultStale && backendAvailable ? spectrumSendTo(resultInputs, 'averaged_power_spectrum', ['dynamical']) : null;
 
   const handleRun = (): void => {
     if (!canRun || !segNum) return;
     const output_name = outputName.trim() || undefined;
     const params = fromLightcurve
-      ? { lightcurve_name: lightcurveName, segment_size: segNum, norm, output_name }
+      ? { lightcurve_name: lightcurveName, ...lightcurveIdentity, segment_size: segNum, norm, output_name }
       : {
         event_list_name: eventList,
         ...(selection ? { selection } : {}),
@@ -260,7 +265,7 @@ const AvgPowerSpectrumPage: React.FC = () => {
                     <LightcurveSelector
                       label="Light curve"
                       value={lightcurveName}
-                      onChange={setLightcurveName}
+                      onChange={(name) => { setLightcurveId(''); setLightcurveName(name); }}
                     />
                     <Typography variant="caption" sx={{ color: 'text.secondary' }}>
                       Uses the light curve&apos;s own bins; rebin it on the Light Curve page to
@@ -378,7 +383,7 @@ const AvgPowerSpectrumPage: React.FC = () => {
                   </Stack>
                   <Box sx={{ mt: 2 }}>
                     <PowerSpectrumToolkit
-                      workspaceKey='QuickLook/AvgPowerSpectrum/index.tsx'
+                      workspaceKey={form.prefix}
                       spectrumName={lastStoredName}
                       resultId={result?.result_id}
                       norm={result?.norm}
@@ -389,7 +394,8 @@ const AvgPowerSpectrumPage: React.FC = () => {
                       onNoiseLevelChange={setNoiseLevel}
                     />
                     <SpectrumSignificance
-                      workspaceKey='QuickLook/AvgPowerSpectrum/index.tsx'
+                      spectrum={result}
+                      workspaceKey={form.prefix}
                       spectrumName={lastStoredName}
                       resultId={result?.result_id}
                       norm={result?.norm}
@@ -417,7 +423,13 @@ const AvgPowerSpectrumPage: React.FC = () => {
                 <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
                   Result
                 </Typography>
-                {sendTo && <SendToMenu actions={sendTo.actions} unavailable={sendTo.unavailable} />}
+                {result && !resultStale && backendAvailable && (sendTo || lastStoredName) && (
+                  <SendToMenu
+                    actions={sendTo?.actions ?? []}
+                    unavailable={sendTo?.unavailable}
+                    spectrum={storedResultAvailable ? result : null}
+                  />
+                )}
                 {result?.norm && <Chip size="small" label={`norm: ${result.norm}`} />}
                 {result && <Chip size="small" label={`${result.n_freq.toLocaleString()} freqs`} variant="outlined" />}
                 {typeof result?.n_segments === 'number' && (
@@ -479,7 +491,7 @@ const AvgPowerSpectrumPage: React.FC = () => {
                 </Typography>
               ) : null}
               {result ? (
-                <PlotlyChart workspaceKey='QuickLook/AvgPowerSpectrum/index.tsx:chart:1'                   data={plotData}
+                <PlotlyChart workspaceKey={form.chart1}                   data={plotData}
                   layout={{
                     xaxis: { title: { text: 'Frequency (Hz)' }, type: logX ? 'log' : 'linear' },
                     yaxis: { title: { text: 'Power' }, type: logPower ? 'log' : 'linear' },

@@ -1,3 +1,4 @@
+import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, {} from 'react';
 import {
@@ -29,6 +30,8 @@ import { StoreAsField, StoredResultNotice, storeAsError, storeAsParam } from '@/
 import { varenergyApi, VariableEnergySpectrumData } from '@/api/varenergyApi';
 import { parsePositiveNumber } from '@/utils/numbers';
 
+const form = quickLookFields.VariableEnergySpectrum;
+
 /** Shared helper text for a required min/max numeric pair. */
 const rangeHelperText = (raw: string, parsed: number | null, inverted: boolean): string => {
   if (raw !== '' && parsed === null) return 'Must be a positive number';
@@ -39,21 +42,21 @@ const rangeHelperText = (raw: string, parsed: number | null, inverted: boolean):
 const VariableEnergySpectrumPage: React.FC = () => {
   const theme = useTheme();
 
-  const [eventList, setEventList] = useWorkspaceState('QuickLook/VariableEnergySpectrum/index.tsx:eventList:1', '');
+  const [eventList, setEventList] = useWorkspaceState(form.eventList, '');
   const { draft: selectionDraft, setDraft: setSelectionDraft, selection, error: selectionError } =
-    useEventSelection('QuickLook/VariableEnergySpectrum/index.tsx:selection', { spectral: false });
-  const [binTime, setBinTime] = useWorkspaceState('QuickLook/VariableEnergySpectrum/index.tsx:binTime:2', '0.1');
-  const [segmentSize, setSegmentSize] = useWorkspaceState('QuickLook/VariableEnergySpectrum/index.tsx:segmentSize:3', '8');
-  const [freqMin, setFreqMin] = useWorkspaceState('QuickLook/VariableEnergySpectrum/index.tsx:freqMin:4', '0.1');
-  const [freqMax, setFreqMax] = useWorkspaceState('QuickLook/VariableEnergySpectrum/index.tsx:freqMax:5', '1');
-  const [energyMin, setEnergyMin] = useWorkspaceState('QuickLook/VariableEnergySpectrum/index.tsx:energyMin:6', '0.5');
-  const [energyMax, setEnergyMax] = useWorkspaceState('QuickLook/VariableEnergySpectrum/index.tsx:energyMax:7', '10');
-  const [nBands, setNBands] = useWorkspaceState('QuickLook/VariableEnergySpectrum/index.tsx:nBands:8', '5');
-  const [logBands, setLogBands] = useWorkspaceState('QuickLook/VariableEnergySpectrum/index.tsx:logBands:9', false);
-  const [refMin, setRefMin] = useWorkspaceState('QuickLook/VariableEnergySpectrum/index.tsx:refMin:10', '');
-  const [refMax, setRefMax] = useWorkspaceState('QuickLook/VariableEnergySpectrum/index.tsx:refMax:11', '');
-  const [logX, setLogX] = useWorkspaceState('QuickLook/VariableEnergySpectrum/index.tsx:logX:12', false);
-  const [outputName, setOutputName] = useWorkspaceState('QuickLook/VariableEnergySpectrum/index.tsx:outputName:13', '');
+    useEventSelection(form.selection, { spectral: false });
+  const [binTime, setBinTime] = useWorkspaceState(form.binTime, '0.1');
+  const [segmentSize, setSegmentSize] = useWorkspaceState(form.segmentSize, '8');
+  const [freqMin, setFreqMin] = useWorkspaceState(form.freqMin, '0.1');
+  const [freqMax, setFreqMax] = useWorkspaceState(form.freqMax, '1');
+  const [energyMin, setEnergyMin] = useWorkspaceState(form.energyMin, '0.5');
+  const [energyMax, setEnergyMax] = useWorkspaceState(form.energyMax, '10');
+  const [nBands, setNBands] = useWorkspaceState(form.nBands, '5');
+  const [logBands, setLogBands] = useWorkspaceState(form.logBands, false);
+  const [refMin, setRefMin] = useWorkspaceState(form.refMin, '');
+  const [refMax, setRefMax] = useWorkspaceState(form.refMax, '');
+  const [logX, setLogX] = useWorkspaceState(form.logX, false);
+  const [outputName, setOutputName] = useWorkspaceState(form.outputName, '');
 
   const {
     result,
@@ -407,7 +410,7 @@ const VariableEnergySpectrumPage: React.FC = () => {
                     <Typography variant="subtitle2" gutterBottom>
                       Counts vs energy
                     </Typography>
-                    <PlotlyChart workspaceKey='QuickLook/VariableEnergySpectrum/index.tsx:chart:1'                       data={countsTraces}
+                    <PlotlyChart workspaceKey={form.chart1}                       data={countsTraces}
                       layout={{
                         xaxis: energyAxis,
                         // Linear, not log: CountSpectrum legitimately returns 0 for an
@@ -422,7 +425,7 @@ const VariableEnergySpectrumPage: React.FC = () => {
                     <Typography variant="subtitle2" gutterBottom>
                       Fractional rms vs energy
                     </Typography>
-                    <PlotlyChart workspaceKey='QuickLook/VariableEnergySpectrum/index.tsx:chart:2'                       data={rmsTraces}
+                    <PlotlyChart workspaceKey={form.chart2}                       data={rmsTraces}
                       layout={{
                         xaxis: energyAxis,
                         yaxis: { title: { text: 'Fractional rms' } },
@@ -434,7 +437,7 @@ const VariableEnergySpectrumPage: React.FC = () => {
                     <Typography variant="subtitle2" gutterBottom>
                       Lag vs energy
                     </Typography>
-                    <PlotlyChart workspaceKey='QuickLook/VariableEnergySpectrum/index.tsx:chart:3'                       data={lagTraces}
+                    <PlotlyChart workspaceKey={form.chart3}                       data={lagTraces}
                       layout={{
                         xaxis: energyAxis,
                         yaxis: { title: { text: 'Lag (s)' } },

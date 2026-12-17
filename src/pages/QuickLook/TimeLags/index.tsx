@@ -1,3 +1,7 @@
+import { quickLookFields } from '@/api/quickLookFields';
+import { useTimingJob } from '@/hooks/useTimingJob';
+import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
+import { StoreAsField, StoredResultNotice, storeAsError, storeAsParam } from '@/components/analysis/StoredResult';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, {} from 'react';
 import {
@@ -30,29 +34,34 @@ import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
 import { timingApi, TimeLagsData, CrossSpectrumType } from '@/api/timingApi';
 import { parsePositiveNumber } from '@/utils/numbers';
 
+const form = quickLookFields.TimeLags;
+
 const TimeLagsPage: React.FC = () => {
-  const [eventList1, setEventList1] = useWorkspaceState('QuickLook/TimeLags/index.tsx:eventList1:1', '');
-  const [eventList2, setEventList2] = useWorkspaceState('QuickLook/TimeLags/index.tsx:eventList2:2', '');
-  const pair = usePairedSelection('QuickLook/TimeLags/index.tsx');
+  const [outputName, setOutputName] = useWorkspaceState('QuickLook/TimeLags:outputName', '');
+  const [sourceIds, setSourceIds] = useWorkspaceState<string[]>('QuickLook/TimeLags:sourceIds', []);
+  const [eventList1, setEventList1] = useWorkspaceState(form.eventList1, '');
+  const [eventList2, setEventList2] = useWorkspaceState(form.eventList2, '');
+  const pair = usePairedSelection(form.prefix);
   const effectiveEventList2 = pair.twoBand ? eventList1 : eventList2;
-  const [dt, setDt] = useWorkspaceState('QuickLook/TimeLags/index.tsx:dt:3', '0.0625');
-  const [segmentSize, setSegmentSize] = useWorkspaceState('QuickLook/TimeLags/index.tsx:segmentSize:4', '16');
-  const [freqMin, setFreqMin] = useWorkspaceState('QuickLook/TimeLags/index.tsx:freqMin:5', '');
-  const [freqMax, setFreqMax] = useWorkspaceState('QuickLook/TimeLags/index.tsx:freqMax:6', '');
-  const [logX, setLogX] = useWorkspaceState('QuickLook/TimeLags/index.tsx:logX:7', true);
+  const [dt, setDt] = useWorkspaceState(form.dt, '0.0625');
+  const [segmentSize, setSegmentSize] = useWorkspaceState(form.segmentSize, '16');
+  const [freqMin, setFreqMin] = useWorkspaceState(form.freqMin, '');
+  const [freqMax, setFreqMax] = useWorkspaceState(form.freqMax, '');
+  const [logX, setLogX] = useWorkspaceState(form.logX, true);
   const [spectrumType, setSpectrumType] = useWorkspaceState<CrossSpectrumType>(
-    'QuickLook/TimeLags/index.tsx:spectrumType:8',
+    form.spectrumType,
     'averaged',
   );
   const [lagView, setLagView] = useWorkspaceState<'time' | 'phase'>(
-    'QuickLook/TimeLags/index.tsx:lagView:9',
+    form.lagView,
     'time',
   );
   const {
     result, running, error, warnings, run,
-    resultInputs, resultIdentity, resultStatus, backendAvailable,
+    resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable,
   } = useAnalysisRunner<TimeLagsData>('Time Lags');
 
+  const timingJob = useTimingJob<TimeLagsData>('time-lags', running);
   const dtNum = parsePositiveNumber(dt);
   const segNum = parsePositiveNumber(segmentSize);
   const fMin = parsePositiveNumber(freqMin);
@@ -64,7 +73,7 @@ const TimeLagsPage: React.FC = () => {
   const freqRangeValid =
     !freqMinInvalid && !freqMaxInvalid && !freqRangePartial && !freqRangeInverted;
   const single = spectrumType === 'single';
-  const canRun = pair.error === null &&
+  const canRun = storeAsError(outputName) === null && pair.error === null &&
     eventList1 !== '' &&
     effectiveEventList2 !== '' &&
     dtNum !== null &&
@@ -75,9 +84,11 @@ const TimeLagsPage: React.FC = () => {
   // The averaged default is left out so results computed before the single
   // spectrum option existed still match their inputs.
   const requestParams = {
+    ...storeAsParam(outputName),
     event_list_1_name: eventList1,
     event_list_2_name: effectiveEventList2,
     ...pair.requestSelections,
+    ...(sourceIds.length === 2 ? { expected_dataset_ids: [sourceIds[0], sourceIds[1]] as [string, string] } : {}),
     dt: dtNum,
     segment_size: single ? undefined : segNum,
     freq_range: freqMin === '' && freqMax === '' ? undefined : [fMin, fMax],
@@ -102,7 +113,7 @@ const TimeLagsPage: React.FC = () => {
       segment_size: single ? undefined : segNum ?? undefined,
       freq_range,
     };
-    void run(() => timingApi.calculateTimeLags(params), { operation: 'time_lags', ...params });
+    void run(() => timingJob.execute(params, () => timingApi.calculateTimeLags(params)), { operation: 'time_lags', ...params });
   };
 
   // Results stored before phase lags existed carry time lags only.
@@ -159,9 +170,9 @@ const TimeLagsPage: React.FC = () => {
                 <PairedEventInputs
                   pair={pair}
                   eventList1={eventList1}
-                  onEventList1={setEventList1}
+                  onEventList1={(name) => { setSourceIds([]); setEventList1(name); }}
                   eventList2={eventList2}
-                  onEventList2={setEventList2}
+                  onEventList2={(name) => { setSourceIds([]); setEventList2(name); }}
                 />
                 <TextField
                   label="Time bin dt (s)"
@@ -219,6 +230,8 @@ const TimeLagsPage: React.FC = () => {
                     helperText={freqHelperText(freqMax, fMax)}
                   />
                 </Box>
+                <StoreAsField value={outputName} onChange={setOutputName} />
+                {timingJob.controls}
                 <Button
                   variant="contained"
                   startIcon={running ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
@@ -286,14 +299,22 @@ const TimeLagsPage: React.FC = () => {
                 </Alert>
               )}
               <UtilityWarnings warnings={warnings} />
+              <StoredResultNotice
+                name={resultInputs?.output_name}
+                resultId={resultIdentity?.resultId}
+                kind="time_lags"
+                stale={resultStale}
+                backendAvailable={backendAvailable}
+              />
               <AnalysisResultIdentity
+                latestRequestCancelled={error === BACKGROUND_CANCELLED_MESSAGE}
                 inputs={resultInputs}
                 identity={resultIdentity}
                 status={resultStatus}
                 currentInputs={currentInputs}
               />
               {result ? (
-                <PlotlyChart workspaceKey='QuickLook/TimeLags/index.tsx:chart:1'                   data={traces}
+                <PlotlyChart workspaceKey={form.chart1}                   data={traces}
                   layout={{
                     xaxis: { title: { text: 'Frequency (Hz)' }, type: logX ? 'log' : 'linear' },
                     yaxis: {

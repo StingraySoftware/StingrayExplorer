@@ -1,3 +1,4 @@
+import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, {} from 'react';
 import {
@@ -32,24 +33,26 @@ import { StoreAsField, StoredResultNotice, storeAsError, storeAsParam } from '@/
 import { varenergyApi, CovarianceSpectrumData } from '@/api/varenergyApi';
 import { parsePositiveNumber } from '@/utils/numbers';
 
+const form = quickLookFields.CovarianceSpectrum;
+
 type CovarianceNorm = 'abs' | 'frac';
 
 const CovarianceSpectrumPage: React.FC = () => {
-  const [eventList, setEventList] = useWorkspaceState('QuickLook/CovarianceSpectrum/index.tsx:eventList:1', '');
+  const [eventList, setEventList] = useWorkspaceState(form.eventList, '');
   const { draft: selectionDraft, setDraft: setSelectionDraft, selection, error: selectionError } =
-    useEventSelection('QuickLook/CovarianceSpectrum/index.tsx:selection', { spectral: false });
-  const [binTime, setBinTime] = useWorkspaceState('QuickLook/CovarianceSpectrum/index.tsx:binTime:2', '0.1');
-  const [freqMin, setFreqMin] = useWorkspaceState('QuickLook/CovarianceSpectrum/index.tsx:freqMin:3', '0.1');
-  const [freqMax, setFreqMax] = useWorkspaceState('QuickLook/CovarianceSpectrum/index.tsx:freqMax:4', '1');
-  const [energyMin, setEnergyMin] = useWorkspaceState('QuickLook/CovarianceSpectrum/index.tsx:energyMin:5', '0.5');
-  const [energyMax, setEnergyMax] = useWorkspaceState('QuickLook/CovarianceSpectrum/index.tsx:energyMax:6', '10');
-  const [nBands, setNBands] = useWorkspaceState('QuickLook/CovarianceSpectrum/index.tsx:nBands:7', '5');
-  const [logBands, setLogBands] = useWorkspaceState('QuickLook/CovarianceSpectrum/index.tsx:logBands:8', false);
-  const [refMin, setRefMin] = useWorkspaceState('QuickLook/CovarianceSpectrum/index.tsx:refMin:9', '');
-  const [refMax, setRefMax] = useWorkspaceState('QuickLook/CovarianceSpectrum/index.tsx:refMax:10', '');
-  const [norm, setNorm] = useWorkspaceState<CovarianceNorm>('QuickLook/CovarianceSpectrum/index.tsx:norm:11', 'abs');
-  const [logEnergy, setLogEnergy] = useWorkspaceState('QuickLook/CovarianceSpectrum/index.tsx:logEnergy:12', false);
-  const [outputName, setOutputName] = useWorkspaceState('QuickLook/CovarianceSpectrum/index.tsx:outputName:13', '');
+    useEventSelection(form.selection, { spectral: false });
+  const [binTime, setBinTime] = useWorkspaceState(form.binTime, '0.1');
+  const [freqMin, setFreqMin] = useWorkspaceState(form.freqMin, '0.1');
+  const [freqMax, setFreqMax] = useWorkspaceState(form.freqMax, '1');
+  const [energyMin, setEnergyMin] = useWorkspaceState(form.energyMin, '0.5');
+  const [energyMax, setEnergyMax] = useWorkspaceState(form.energyMax, '10');
+  const [nBands, setNBands] = useWorkspaceState(form.nBands, '5');
+  const [logBands, setLogBands] = useWorkspaceState(form.logBands, false);
+  const [refMin, setRefMin] = useWorkspaceState(form.refMin, '');
+  const [refMax, setRefMax] = useWorkspaceState(form.refMax, '');
+  const [norm, setNorm] = useWorkspaceState<CovarianceNorm>(form.norm, 'abs');
+  const [logEnergy, setLogEnergy] = useWorkspaceState(form.logEnergy, false);
+  const [outputName, setOutputName] = useWorkspaceState(form.outputName, '');
 
   const {
     result,
@@ -441,7 +444,7 @@ const CovarianceSpectrumPage: React.FC = () => {
                     </Typography>
                   </Box>
                 ) : (
-                  <PlotlyChart workspaceKey='QuickLook/CovarianceSpectrum/index.tsx:chart:1'                     data={traces}
+                  <PlotlyChart workspaceKey={form.chart1}                     data={traces}
                     layout={{
                       xaxis: { title: { text: 'Energy (keV)' }, type: logEnergy ? 'log' : 'linear' },
                       yaxis: { title: { text: yAxisLabel }, type: 'linear', zeroline: true },

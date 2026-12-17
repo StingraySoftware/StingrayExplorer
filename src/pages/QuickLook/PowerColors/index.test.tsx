@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen } from '@testing-library/react';
+import { fireEvent, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '@/test/testUtils';
 
@@ -78,6 +78,20 @@ describe('PowerColorsPage', () => {
       data: result,
       warnings: ['Additional request warning'],
     });
+  });
+
+  it('validates optional storage and sends the exact chosen name', async () => {
+    renderWithProviders(<PowerColorsPage />);
+    await chooseEventList();
+    const field = screen.getByLabelText('Store as (optional)');
+    fireEvent.change(field, { target: { value: '../bad' } });
+    const button = screen.getByRole('button', { name: /Compute/ });
+    expect(button).toBeDisabled();
+    fireEvent.change(field, { target: { value: 'Run 17' } });
+    calculatePowerColors.mockResolvedValueOnce({ success: false, message: 'Name already exists' });
+    await userEvent.click(button);
+    expect(calculatePowerColors).toHaveBeenCalledWith(expect.objectContaining({ output_name: 'Run 17' }));
+    expect(await screen.findByText(/Name already exists/)).toBeInTheDocument();
   });
 
   it('uses exact canonical bounds and resolved 512-second defaults', async () => {

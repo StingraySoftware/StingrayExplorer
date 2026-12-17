@@ -1,3 +1,5 @@
+import SendToMenu from '@/components/analysis/SendToMenu';
+import { lightcurveToSpectra } from '@/utils/sendTo';
 import { useMemo } from 'react';
 import {
   Accordion, AccordionDetails, AccordionSummary, Alert, Box, Card, CardContent, Chip,
@@ -82,6 +84,9 @@ export default function ObservationResults({ result, inputs, currentInputs, iden
     </> : <Alert severity="warning">PSD unavailable: {result.psd.reason ?? 'No valid complete PSD segments are available.'} The generated counts and light curve remain valid stored products. No replacement spectrum is inferred.</Alert>}
 
     <Typography variant="subtitle1">Recorded native outputs</Typography>
+    {status !== 'stale' && verified && result.native_outputs.lightcurve?.result_id && (
+      <SendToMenu actions={lightcurveToSpectra(result.native_outputs.lightcurve.name, result.native_outputs.lightcurve.result_id)} />
+    )}
     {nativeOutputs.map(([kind, output]) => <Typography key={kind} variant="body2" sx={{ overflowWrap: 'anywhere' }}>
       {OUTPUT_LABELS[kind] ?? kind}: {output!.name} · ID {output!.result_id}
     </Typography>)}

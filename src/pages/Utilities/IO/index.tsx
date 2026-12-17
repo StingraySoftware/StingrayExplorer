@@ -1,3 +1,5 @@
+import StoredResults from './StoredResults';
+import { getObjectKey } from '@/utils/exportSelection';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import ProjectPanel from '@/components/analysis/ProjectPanel';
 import React, { useEffect, useInsertionEffect, useMemo, useRef, useState } from 'react';
@@ -135,13 +137,6 @@ function getObjectFormats(
   return object.formats.filter(
     (format) => advertisedFormats.has(format) && capabilityMatrix?.[format]?.supported === true
   );
-}
-
-function getObjectKey(object: ExportableObject): string {
-  if (object.result_id) {
-    return `${object.object_type}:${object.name}:${object.backend_session_id ?? ''}:${object.result_id ?? ''}`;
-  }
-  return `${object.object_type}:${getObjectName(object)}`;
 }
 
 function fileHduRows(result: FileInspectionResult): Array<Record<string, ResultCell>> {
@@ -846,13 +841,16 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
 
   useEffect(() => {
     dialogRevision.current += 1;
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- A backend restart must clear destination grants in the same step that bumps dialogRevision, so a dialog resolving in between cannot keep a grant from the old backend.
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Backend and workspace selection changes must clear destination grants in the same step that bumps dialogRevision, so a dialog resolving in between cannot keep a grant from the old backend.
     setDestination(null);
     setDestinationError(null);
     return () => { dialogRevision.current += 1; };
-  }, [backendKey]);
+  }, [backendKey, objectKey, format]);
 
   useEffect(() => {
+    // A project or a result page may have supplied a selection before the
+    // catalogue arrives. Never replace that identity with the first row.
+    if (!catalog) return;
     const current = objects.find((object) => getObjectKey(object) === objectKey);
     if (current?.exportable) {
       const formats = getObjectFormats(current, catalog);
@@ -864,16 +862,16 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
       setDestinationError(null);
       return;
     }
-    const first = objects.find((object) => object.exportable);
+    const first = !objectKey ? objects.find((object) => object.exportable) : undefined;
     dialogRevision.current += 1;
-    setObjectKey(first ? getObjectKey(first) : '');
+    if (first) setObjectKey(getObjectKey(first));
     setFormat(first ? getObjectFormats(first, catalog)[0] ?? '' : '');
     setDestination(null);
     setDestinationError(null);
   }, [objects, objectKey, format, catalog, setFormat, setObjectKey]);
 
   const selectedObject = useMemo(
-    () => objects.find((object) => getObjectKey(object) === objectKey),
+    () => objects.find((object) => object.exportable && getObjectKey(object) === objectKey),
     [objects, objectKey]
   );
   const formats = getObjectFormats(selectedObject, catalog);
@@ -969,6 +967,8 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
         }}>
           Export a compatible loaded object through an explicit native destination. Existing files
           are never overwritten, and the backend verifies the written artifact when supported.
+          Exports are limited to 2 million rows, 20 million cells and an estimated 512 MiB.
+          For larger observations, load a smaller event or time range before analysis.
         </Typography>
         <Button startIcon={<RefreshIcon />} onClick={onRefresh} disabled={loadingObjects}>
           Refresh
@@ -995,7 +995,7 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
                 <Select
                   labelId="export-object-label"
                   label="Loaded object"
-                  value={objectKey}
+                  value={selectedObject ? objectKey : ''}
                   onChange={(event) => selectObject(event.target.value)}
                 >
                   {objects.map((object) => (
@@ -1021,7 +1021,7 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
                 <Select
                   labelId="export-format-label"
                   label="Format"
-                  value={format}
+                  value={format && formats.includes(format) ? format : ''}
                   onChange={(event) => selectFormat(event.target.value as UtilityExportFormat)}
                 >
                   {formats.map((supportedFormat) => (
@@ -1033,7 +1033,9 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
               </FormControl>
             </Grid>
           </Grid>
-          {formats.length === 0 ? (
+          {objectKey && !selectedObject ? (
+            <Alert severity="warning">The selected result is no longer available for export. Choose a loaded object to continue.</Alert>
+          ) : formats.length === 0 ? (
             <Alert severity="warning">The selected object has no verified export format.</Alert>
           ) : null}
           {selectedCapability ? (
@@ -1281,8 +1283,13 @@ const IOPage: React.FC = () => {
           <Tab id="io-tab-1" aria-controls="io-panel-1" label="RMF utilities" />
           <Tab id="io-tab-2" aria-controls="io-panel-2" label="Export / conversion" />
           <Tab id="io-tab-3" aria-controls="io-panel-3" label="Analysis projects" />
+          <Tab id="io-tab-4" aria-controls="io-panel-4" label="Stored results" />
         </Tabs>
         <Box sx={{ p: { xs: 2, md: 3 } }}>
+          <Box id="io-panel-4" role="tabpanel" aria-labelledby="io-tab-4" hidden={tab !== 4}>
+            {tab === 4 && <StoredResults objects={catalog?.objects ?? []} loading={loadingObjects} error={objectsError}
+              refresh={() => setRefreshSequence((value) => value + 1)} />}
+          </Box>
           <Box id="io-panel-3" role="tabpanel" aria-labelledby="io-tab-3" hidden={tab !== 3}><ProjectPanel /></Box>
           <Box
             id="io-panel-0"

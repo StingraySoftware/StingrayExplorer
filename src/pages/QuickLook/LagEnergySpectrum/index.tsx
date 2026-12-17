@@ -1,3 +1,4 @@
+import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, {} from 'react';
 import {
@@ -28,21 +29,23 @@ import { StoreAsField, StoredResultNotice, storeAsError, storeAsParam } from '@/
 import { varenergyApi, LagSpectrumData } from '@/api/varenergyApi';
 import { parsePositiveNumber } from '@/utils/numbers';
 
+const form = quickLookFields.LagEnergySpectrum;
+
 const LagEnergySpectrumPage: React.FC = () => {
-  const [eventList, setEventList] = useWorkspaceState('QuickLook/LagEnergySpectrum/index.tsx:eventList:1', '');
+  const [eventList, setEventList] = useWorkspaceState(form.eventList, '');
   const { draft: selectionDraft, setDraft: setSelectionDraft, selection, error: selectionError } =
-    useEventSelection('QuickLook/LagEnergySpectrum/index.tsx:selection', { spectral: false });
-  const [binTime, setBinTime] = useWorkspaceState('QuickLook/LagEnergySpectrum/index.tsx:binTime:2', '0.01');
-  const [segmentSize, setSegmentSize] = useWorkspaceState('QuickLook/LagEnergySpectrum/index.tsx:segmentSize:3', '8');
-  const [freqMin, setFreqMin] = useWorkspaceState('QuickLook/LagEnergySpectrum/index.tsx:freqMin:4', '0.1');
-  const [freqMax, setFreqMax] = useWorkspaceState('QuickLook/LagEnergySpectrum/index.tsx:freqMax:5', '1');
-  const [energyMin, setEnergyMin] = useWorkspaceState('QuickLook/LagEnergySpectrum/index.tsx:energyMin:6', '0.5');
-  const [energyMax, setEnergyMax] = useWorkspaceState('QuickLook/LagEnergySpectrum/index.tsx:energyMax:7', '10');
-  const [nBands, setNBands] = useWorkspaceState('QuickLook/LagEnergySpectrum/index.tsx:nBands:8', '5');
-  const [logBands, setLogBands] = useWorkspaceState('QuickLook/LagEnergySpectrum/index.tsx:logBands:9', false);
-  const [refMin, setRefMin] = useWorkspaceState('QuickLook/LagEnergySpectrum/index.tsx:refMin:10', '');
-  const [refMax, setRefMax] = useWorkspaceState('QuickLook/LagEnergySpectrum/index.tsx:refMax:11', '');
-  const [outputName, setOutputName] = useWorkspaceState('QuickLook/LagEnergySpectrum/index.tsx:outputName:12', '');
+    useEventSelection(form.selection, { spectral: false });
+  const [binTime, setBinTime] = useWorkspaceState(form.binTime, '0.01');
+  const [segmentSize, setSegmentSize] = useWorkspaceState(form.segmentSize, '8');
+  const [freqMin, setFreqMin] = useWorkspaceState(form.freqMin, '0.1');
+  const [freqMax, setFreqMax] = useWorkspaceState(form.freqMax, '1');
+  const [energyMin, setEnergyMin] = useWorkspaceState(form.energyMin, '0.5');
+  const [energyMax, setEnergyMax] = useWorkspaceState(form.energyMax, '10');
+  const [nBands, setNBands] = useWorkspaceState(form.nBands, '5');
+  const [logBands, setLogBands] = useWorkspaceState(form.logBands, false);
+  const [refMin, setRefMin] = useWorkspaceState(form.refMin, '');
+  const [refMax, setRefMax] = useWorkspaceState(form.refMax, '');
+  const [outputName, setOutputName] = useWorkspaceState(form.outputName, '');
 
   const {
     result,
@@ -425,7 +428,7 @@ const LagEnergySpectrumPage: React.FC = () => {
                     </Typography>
                   </Box>
                 ) : (
-                  <PlotlyChart workspaceKey='QuickLook/LagEnergySpectrum/index.tsx:chart:1'                     data={traces}
+                  <PlotlyChart workspaceKey={form.chart1}                     data={traces}
                     layout={{
                       xaxis: { title: { text: 'Energy (keV)' } },
                       yaxis: { title: { text: 'Time lag (s)' }, type: 'linear' },

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { checkedView } from './StoredResults';
 import { renderWithProviders } from '@/test/testUtils';
 import { useUIStore } from '@/store/uiStore';
 import { BackendContext } from '@/context/BackendContext';
@@ -665,11 +666,7 @@ describe('General I/O Utilities page', () => {
     expect(screen.queryByText('h5py version')).not.toBeInTheDocument();
   });
 
-  it.each(['spectrum', 'lightcurve'] as const)(
-    'requires a fresh native destination when a same-named %s is replaced', async (objectType) => {
-    const original = { ...spectrumObject('result-one'), object_type: objectType };
-    listExportableObjects.mockResolvedValueOnce(success(catalog([original])))
-      .mockResolvedValue(success(catalog([{ ...original, result_id: 'result-two' }])));
+  function preparePowerDestination() {
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
       value: {
@@ -680,6 +677,14 @@ describe('General I/O Utilities page', () => {
         }),
       },
     });
+  }
+
+  it.each(['spectrum', 'lightcurve', 'analysis_result'] as const)(
+    'requires a fresh native destination when a same-named %s is replaced', async (objectType) => {
+    const original = { ...spectrumObject('result-one'), object_type: objectType };
+    listExportableObjects.mockResolvedValueOnce(success(catalog([original])))
+      .mockResolvedValue(success(catalog([{ ...original, result_id: 'result-two' }])));
+    preparePowerDestination();
     renderWithProviders(<IOPage />);
     await userEvent.click(screen.getByRole('tab', { name: 'Export / conversion' }));
     await screen.findByLabelText('Loaded object');
@@ -688,7 +693,37 @@ describe('General I/O Utilities page', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(listExportableObjects).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.getByLabelText('Destination')).toHaveValue(''));
+    expect(screen.getByText(/selected result is no longer available/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Choose destination' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled();
+  });
+
+  it('requires matching result, session and name before displaying stored plots', () => {
+    const view = { name: 'fit', backend_session_id: 'session-one', result_id: 'fit-one' };
+    const item = { ...spectrumObject('fit-one'), ...view };
+    expect(checkedView(item, success(view))).toBe(view);
+    for (const change of [{ name: 'other' }, { backend_session_id: 'new' }, { result_id: 'fit-two' }]) {
+      expect(() => checkedView(item, success({ ...view, ...change }))).toThrow(/changed/);
+    }
+  });
+
+  it('opens the earlier result by ID and exports that exact object', async () => {
+    const earlier = { ...spectrumObject('earlier-id', 'first'), object_type: 'analysis_result' as const, kind: 'time_lags' };
+    const recent = { ...earlier, name: 'second', result_id: 'recent-id' };
+    listExportableObjects.mockResolvedValue(success(catalog([recent, earlier])));
+    preparePowerDestination();
+    renderWithProviders(<IOPage />);
+    await userEvent.click(screen.getByRole('tab', { name: 'Export / conversion' }));
+    await screen.findByText('Source result: recent-id');
+    await userEvent.click(screen.getByRole('button', { name: 'Choose destination' }));
+    expect(screen.getByLabelText('Destination')).toHaveValue('/exports/power.ecsv');
+    await userEvent.click(screen.getByRole('tab', { name: 'Stored results' }));
+    await userEvent.click(await screen.findByLabelText('Stored result'));
+    await userEvent.click(await screen.findByRole('option', { name: /first.*earlier-id/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Export selected result' }));
+    expect(await screen.findByText('Source result: earlier-id')).toBeInTheDocument();
+    expect(screen.getByLabelText('Destination')).toHaveValue('');
+    expect(exportObject).not.toHaveBeenCalled();
   });
 
   it('binds an identified light curve export to its original result ID', async () => {
@@ -740,6 +775,9 @@ describe('General I/O Utilities page', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Choose destination' }));
     await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(listExportableObjects).toHaveBeenCalledTimes(2));
+    await screen.findByText(/selected result is no longer available/i);
+    await userEvent.click(screen.getByLabelText('Loaded object'));
+    await userEvent.click(await screen.findByRole('option', { name: /power/ }));
     await screen.findByText('Spectrum result: result-two');
     await act(async () => {
       finishDialog?.({ path: '/exports/old-power.ecsv', grant: 'old-grant' });

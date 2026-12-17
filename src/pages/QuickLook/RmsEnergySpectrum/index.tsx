@@ -1,3 +1,4 @@
+import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, {} from 'react';
 import {
@@ -32,22 +33,24 @@ import { StoreAsField, StoredResultNotice, storeAsError, storeAsParam } from '@/
 import { varenergyApi, RmsSpectrumData } from '@/api/varenergyApi';
 import { parsePositiveNumber } from '@/utils/numbers';
 
+const form = quickLookFields.RmsEnergySpectrum;
+
 type RmsNorm = 'frac' | 'abs';
 
 const RmsEnergySpectrumPage: React.FC = () => {
-  const [eventList, setEventList] = useWorkspaceState('QuickLook/RmsEnergySpectrum/index.tsx:eventList:1', '');
+  const [eventList, setEventList] = useWorkspaceState(form.eventList, '');
   const { draft: selectionDraft, setDraft: setSelectionDraft, selection, error: selectionError } =
-    useEventSelection('QuickLook/RmsEnergySpectrum/index.tsx:selection', { spectral: false });
-  const [binTime, setBinTime] = useWorkspaceState('QuickLook/RmsEnergySpectrum/index.tsx:binTime:2', '0.1');
-  const [segmentSize, setSegmentSize] = useWorkspaceState('QuickLook/RmsEnergySpectrum/index.tsx:segmentSize:3', '8');
-  const [freqMin, setFreqMin] = useWorkspaceState('QuickLook/RmsEnergySpectrum/index.tsx:freqMin:4', '0.1');
-  const [freqMax, setFreqMax] = useWorkspaceState('QuickLook/RmsEnergySpectrum/index.tsx:freqMax:5', '1');
-  const [energyMin, setEnergyMin] = useWorkspaceState('QuickLook/RmsEnergySpectrum/index.tsx:energyMin:6', '0.5');
-  const [energyMax, setEnergyMax] = useWorkspaceState('QuickLook/RmsEnergySpectrum/index.tsx:energyMax:7', '10');
-  const [nBands, setNBands] = useWorkspaceState('QuickLook/RmsEnergySpectrum/index.tsx:nBands:8', '5');
-  const [logBands, setLogBands] = useWorkspaceState('QuickLook/RmsEnergySpectrum/index.tsx:logBands:9', false);
-  const [norm, setNorm] = useWorkspaceState<RmsNorm>('QuickLook/RmsEnergySpectrum/index.tsx:norm:10', 'frac');
-  const [outputName, setOutputName] = useWorkspaceState('QuickLook/RmsEnergySpectrum/index.tsx:outputName:11', '');
+    useEventSelection(form.selection, { spectral: false });
+  const [binTime, setBinTime] = useWorkspaceState(form.binTime, '0.1');
+  const [segmentSize, setSegmentSize] = useWorkspaceState(form.segmentSize, '8');
+  const [freqMin, setFreqMin] = useWorkspaceState(form.freqMin, '0.1');
+  const [freqMax, setFreqMax] = useWorkspaceState(form.freqMax, '1');
+  const [energyMin, setEnergyMin] = useWorkspaceState(form.energyMin, '0.5');
+  const [energyMax, setEnergyMax] = useWorkspaceState(form.energyMax, '10');
+  const [nBands, setNBands] = useWorkspaceState(form.nBands, '5');
+  const [logBands, setLogBands] = useWorkspaceState(form.logBands, false);
+  const [norm, setNorm] = useWorkspaceState<RmsNorm>(form.norm, 'frac');
+  const [outputName, setOutputName] = useWorkspaceState(form.outputName, '');
 
   const {
     result,
@@ -375,7 +378,7 @@ const RmsEnergySpectrumPage: React.FC = () => {
                     </Typography>
                   </Box>
                 ) : (
-                  <PlotlyChart workspaceKey='QuickLook/RmsEnergySpectrum/index.tsx:chart:1'                     data={traces}
+                  <PlotlyChart workspaceKey={form.chart1}                     data={traces}
                     layout={{
                       xaxis: { title: { text: 'Energy (keV)' } },
                       yaxis: { title: { text: yAxisLabel }, type: 'linear' },

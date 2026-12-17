@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '@/test/testUtils';
 import { useUIStore } from '@/store/uiStore';
@@ -80,6 +80,26 @@ describe('TimeLagsPage', () => {
       message: 'done',
       error: null,
     });
+  });
+
+  it('validates optional storage and sends the exact chosen name', async () => {
+    renderWithProviders(<TimeLagsPage />);
+    await selectEventList('Event list 1', 'obs1');
+    await selectEventList('Event list 2', 'obs2');
+    const background = screen.getByRole('checkbox', { name: /cancellable background job/ });
+    expect(background).not.toBeChecked();
+    await userEvent.click(background);
+    expect(background).toBeChecked();
+    await userEvent.click(background);
+    const field = screen.getByLabelText('Store as (optional)');
+    fireEvent.change(field, { target: { value: '../bad' } });
+    const button = screen.getByRole('button', { name: /Compute/ });
+    expect(button).toBeDisabled();
+    fireEvent.change(field, { target: { value: 'Run 17' } });
+    calculateTimeLags.mockResolvedValueOnce({ success: false, message: 'Name already exists' });
+    await userEvent.click(button);
+    expect(calculateTimeLags).toHaveBeenCalledWith(expect.objectContaining({ output_name: 'Run 17' }));
+    expect(await screen.findByText(/Name already exists/)).toBeInTheDocument();
   });
 
   it('shows phase lags with their errors when the phase view is chosen', async () => {

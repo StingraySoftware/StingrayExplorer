@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FUTURE_SEND_TARGETS, colorDiagramsSendTo, lightcurveToSpectra, spectrumSendTo } from './sendTo';
+import { crossSpectrumSendTo, FUTURE_SEND_TARGETS, colorDiagramsSendTo, lightcurveToSpectra, spectrumSendTo } from './sendTo';
 import { parseSelectionDraft, selectionToDraft } from './eventSelection';
 
 describe('send to', () => {
@@ -9,8 +9,13 @@ describe('send to', () => {
     expect(single.fields).toEqual({
       'QuickLook/PowerSpectrum/index.tsx:source': 'lightcurve',
       'QuickLook/PowerSpectrum/index.tsx:selected:lightcurve': 'nicer lc',
+      'QuickLook/PowerSpectrum/index.tsx:selected:lightcurveId': '',
     });
     expect(averaged.route).toBe('/quicklook/avg-power-spectrum');
+    expect(averaged.fields['QuickLook/AvgPowerSpectrum/index.tsx:selected:lightcurveId']).toBe('');
+    expect(lightcurveToSpectra('second', 'id-two')[1].fields[
+      'QuickLook/AvgPowerSpectrum/index.tsx:selected:lightcurveId'
+    ]).toBe('id-two');
   });
 
   it('carries an event-list spectrum\'s inputs, including its photon selection', () => {
@@ -111,5 +116,39 @@ describe('colour-diagram send to', () => {
       },
     });
     expect(colorDiagramsSendTo({ operation: 'rms_spectrum', event_list_name: 'obs' })).toBeNull();
+  });
+});
+
+describe('cross-spectrum handoffs', () => {
+  const sources = [{ name: 'obs', dataset_id: 'a' }, { name: 'obs', dataset_id: 'a' }];
+  const inputs = {
+    operation: 'averaged_cross_spectrum', event_list_1_name: 'obs', event_list_2_name: 'obs',
+    dt: 1 / 64, segment_size: 16,
+    selection_1: { energy_range: [1, 3] }, selection_2: { energy_range: [3, 10] },
+  };
+
+  it('pins both source IDs, selections and physical bin widths in each averaged destination', () => {
+    const send = crossSpectrumSendTo(inputs, sources);
+    expect(send?.actions.map((action) => action.route)).toEqual(['/quicklook/time-lags', '/quicklook/coherence']);
+    for (const [index, page] of ['TimeLags', 'Coherence'].entries()) {
+      const fields = send!.actions[index].fields;
+      const key = `QuickLook/${page}/index.tsx`;
+      expect(fields[`${key}:twoBand`]).toBe(true);
+      expect(fields[`${key}:dt:3`]).toBe('0.015625');
+      expect(fields[`${key}:segmentSize:4`]).toBe('16');
+      expect(fields[`QuickLook/${page}:sourceIds`]).toEqual(['a', 'a']);
+      expect(fields[`${key}:selection1`]).toMatchObject({ low: '1', high: '3' });
+      expect(fields[`${key}:selection2`]).toMatchObject({ low: '3', high: '10' });
+    }
+  });
+
+  it('keeps single lags single and refuses missing or mismatched identities', () => {
+    const send = crossSpectrumSendTo({ ...inputs, operation: 'cross_spectrum' }, sources);
+    expect(send?.actions).toHaveLength(1);
+    expect(send?.actions[0].fields['QuickLook/TimeLags/index.tsx:spectrumType:8']).toBe('single');
+    expect(send?.unavailable[0].label).toBe('Coherence');
+    expect(crossSpectrumSendTo(inputs, [])?.actions).toEqual([]);
+    expect(crossSpectrumSendTo(inputs, [sources[0], { ...sources[1], name: 'other' }])?.actions).toEqual([]);
+    expect(crossSpectrumSendTo({ operation: 'rebin_spectrum' }, sources)).toBeNull();
   });
 });

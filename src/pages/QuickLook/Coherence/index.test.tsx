@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '@/test/testUtils';
 import { useUIStore } from '@/store/uiStore';
@@ -80,6 +80,19 @@ describe('CoherencePage', () => {
       error: null,
     });
     calculateCoherence.mockReset();
+  });
+
+  it('validates optional storage and sends the exact chosen name', async () => {
+    await compute();
+    const field = screen.getByLabelText('Store as (optional)');
+    fireEvent.change(field, { target: { value: '../bad' } });
+    const button = screen.getByRole('button', { name: /Compute/ });
+    expect(button).toBeDisabled();
+    fireEvent.change(field, { target: { value: 'Run 17' } });
+    calculateCoherence.mockResolvedValueOnce({ success: false, message: 'Name already exists' });
+    await userEvent.click(button);
+    expect(calculateCoherence).toHaveBeenCalledWith(expect.objectContaining({ output_name: 'Run 17' }));
+    expect(await screen.findByText(/Name already exists/)).toBeInTheDocument();
   });
 
   it('plots intrinsic coherence with its errors beside the raw estimate', async () => {

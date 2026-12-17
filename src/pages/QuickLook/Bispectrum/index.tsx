@@ -1,3 +1,7 @@
+import { quickLookFields } from '@/api/quickLookFields';
+import { useTimingJob } from '@/hooks/useTimingJob';
+import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
+import { StoredResultNotice } from '@/components/analysis/StoredResult';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, { useMemo } from 'react';
 import {
@@ -34,26 +38,29 @@ import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
 import { timingApi, BispectrumData } from '@/api/timingApi';
 import { parsePositiveNumber } from '@/utils/numbers';
 
+const form = quickLookFields.Bispectrum;
+
 const SCALE_OPTIONS = ['biased', 'unbiased'];
 const WINDOW_OPTIONS = ['uniform', 'parzen', 'hamming', 'hanning', 'triangular', 'welch', 'blackmann', 'flat-top'];
 const MAXLAG_CAP = 500;
 
 const BispectrumPage: React.FC = () => {
-  const [eventList, setEventList] = useWorkspaceState('QuickLook/Bispectrum/index.tsx:eventList:1', '');
+  const [eventList, setEventList] = useWorkspaceState(form.eventList, '');
   const { draft: selectionDraft, setDraft: setSelectionDraft, selection, error: selectionError } =
-    useEventSelection('QuickLook/Bispectrum/index.tsx:selection');
-  const [dt, setDt] = useWorkspaceState('QuickLook/Bispectrum/index.tsx:dt:2', '0.1');
-  const [maxlag, setMaxlag] = useWorkspaceState('QuickLook/Bispectrum/index.tsx:maxlag:3', '25');
-  const [scale, setScale] = useWorkspaceState('QuickLook/Bispectrum/index.tsx:scale:4', 'unbiased');
-  const [windowFn, setWindowFn] = useWorkspaceState('QuickLook/Bispectrum/index.tsx:windowFn:5', 'uniform');
-  const [outputName, setOutputName] = useWorkspaceState('QuickLook/Bispectrum/index.tsx:outputName:6', '');
-  const [tab, setTab] = useWorkspaceState('QuickLook/Bispectrum/index.tsx:tab:7', 0);
-  const [logZ, setLogZ] = useWorkspaceState('QuickLook/Bispectrum/index.tsx:logZ:8', true);
+    useEventSelection(form.selection);
+  const [dt, setDt] = useWorkspaceState(form.dt, '0.1');
+  const [maxlag, setMaxlag] = useWorkspaceState(form.maxlag, '25');
+  const [scale, setScale] = useWorkspaceState(form.scale, 'unbiased');
+  const [windowFn, setWindowFn] = useWorkspaceState(form.windowFn, 'uniform');
+  const [outputName, setOutputName] = useWorkspaceState(form.outputName, '');
+  const [tab, setTab] = useWorkspaceState(form.tab, 0);
+  const [logZ, setLogZ] = useWorkspaceState(form.logZ, true);
   const {
-    result, running, error, warnings, run, resultInputs, resultIdentity, resultStatus, backendAvailable,
+    result, running, error, warnings, run, resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable,
   } = useAnalysisRunner<BispectrumData>('Bispectrum');
   const scientificWarnings = [...new Set([...warnings, ...(result?.warnings ?? [])])];
 
+  const timingJob = useTimingJob<BispectrumData>('bispectrum', running);
   const dtNum = parsePositiveNumber(dt);
   const maxlagNum = parsePositiveNumber(maxlag);
   const maxlagInt = maxlagNum === null ? null : Math.round(maxlagNum);
@@ -73,7 +80,7 @@ const BispectrumPage: React.FC = () => {
   const handleRun = (): void => {
     if (!canRun || dtNum === null || maxlagInt === null) return;
     const params = { ...requestParams, dt: dtNum, maxlag: maxlagInt };
-    void run(() => timingApi.createBispectrum(params), { operation: 'bispectrum', ...params });
+    void run(() => timingJob.execute(params, () => timingApi.createBispectrum(params)), { operation: 'bispectrum', ...params });
   };
 
   const heatmapData = useMemo<Data[]>(() => {
@@ -190,6 +197,7 @@ const BispectrumPage: React.FC = () => {
                   value={outputName}
                   onChange={(e) => setOutputName(e.target.value)}
                 />
+                {timingJob.controls}
                 <Button
                   variant="contained"
                   startIcon={running ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
@@ -233,7 +241,15 @@ const BispectrumPage: React.FC = () => {
                   {error}
                 </Alert>
               )}
+              <StoredResultNotice
+                name={resultInputs?.output_name}
+                resultId={resultIdentity?.resultId}
+                kind="bispectrum"
+                stale={resultStale}
+                backendAvailable={backendAvailable}
+              />
               <AnalysisResultIdentity
+                latestRequestCancelled={error === BACKGROUND_CANCELLED_MESSAGE}
                 inputs={resultInputs}
                 identity={resultIdentity}
                 status={resultStatus}
@@ -246,7 +262,7 @@ const BispectrumPage: React.FC = () => {
                 </Box>
               ) : null}
               {result ? (
-                <PlotlyChart workspaceKey='QuickLook/Bispectrum/index.tsx:chart:1'                   data={heatmapData}
+                <PlotlyChart workspaceKey={form.chart1}                   data={heatmapData}
                   layout={{
                     xaxis: { title: { text: 'Frequency f1 (Hz)' } },
                     yaxis: { title: { text: 'Frequency f2 (Hz)' } },

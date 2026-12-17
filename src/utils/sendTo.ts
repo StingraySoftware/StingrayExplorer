@@ -1,3 +1,4 @@
+import { quickLookFields } from '@/api/quickLookFields';
 import type { EventSelection } from '@/api/selectionApi';
 import { selectionToDraft, type SelectionDraft } from './eventSelection';
 
@@ -15,9 +16,9 @@ export interface UnavailableSendAction {
   reason: string;
 }
 
-const PS = 'QuickLook/PowerSpectrum/index.tsx';
-const APS = 'QuickLook/AvgPowerSpectrum/index.tsx';
-const DPS = 'QuickLook/DynamicalPowerSpectrum/index.tsx';
+const PS = quickLookFields.PowerSpectrum;
+const APS = quickLookFields.AvgPowerSpectrum;
+const DPS = quickLookFields.DynamicalPowerSpectrum;
 
 /** Inputs that describe an event-list analysis, as the source page holds them. */
 export interface EventListInputs {
@@ -27,17 +28,25 @@ export interface EventListInputs {
   norm: string;
 }
 
-export function lightcurveToSpectra(lightcurveName: string): SendAction[] {
+export function lightcurveToSpectra(lightcurveName: string, resultId?: string): SendAction[] {
   return [
     {
       label: 'Power spectrum',
       route: '/quicklook/power-spectrum',
-      fields: { [`${PS}:source`]: 'lightcurve', [`${PS}:selected:lightcurve`]: lightcurveName },
+      fields: {
+        [PS.source]: 'lightcurve',
+        [PS.lightcurve]: lightcurveName,
+        [PS.lightcurveId]: resultId ?? '',
+      },
     },
     {
       label: 'Averaged power spectrum',
       route: '/quicklook/avg-power-spectrum',
-      fields: { [`${APS}:source`]: 'lightcurve', [`${APS}:selected:lightcurve`]: lightcurveName },
+      fields: {
+        [APS.source]: 'lightcurve',
+        [APS.lightcurve]: lightcurveName,
+        [APS.lightcurveId]: resultId ?? '',
+      },
     },
   ];
 }
@@ -52,11 +61,11 @@ export function eventSpectrumTo(
       label: 'Averaged power spectrum',
       route: '/quicklook/avg-power-spectrum',
       fields: {
-        [`${APS}:source`]: 'event_list',
-        [`${APS}:eventList:1`]: inputs.eventList,
-        [`${APS}:selection`]: inputs.selection,
-        [`${APS}:dt:2`]: inputs.dt,
-        [`${APS}:norm:4`]: inputs.norm,
+        [APS.source]: 'event_list',
+        [APS.eventList]: inputs.eventList,
+        [APS.selection]: inputs.selection,
+        [APS.dt]: inputs.dt,
+        [APS.norm]: inputs.norm,
       },
     });
   }
@@ -65,20 +74,20 @@ export function eventSpectrumTo(
       label: 'Dynamical power spectrum',
       route: '/quicklook/dynamical-power-spectrum',
       fields: {
-        [`${DPS}:eventList:1`]: inputs.eventList,
-        [`${DPS}:selection`]: inputs.selection,
-        [`${DPS}:dt:2`]: inputs.dt,
-        [`${DPS}:norm:4`]: inputs.norm,
+        [DPS.eventList]: inputs.eventList,
+        [DPS.selection]: inputs.selection,
+        [DPS.dt]: inputs.dt,
+        [DPS.norm]: inputs.norm,
       },
     });
   }
   return actions;
 }
 
-/** Destinations that do not yet have a result handoff. */
+/** Contextual reasons for unavailable destinations. */
 export const FUTURE_SEND_TARGETS: UnavailableSendAction[] = [
-  { label: 'Fit a model', reason: 'Arrives with spectral modelling (Phase 5)' },
-  { label: 'Pulse TOAs', reason: 'Arrives with the pulsar tools (Phase 4)' },
+  { label: 'Fit a model', reason: 'Store an eligible power spectrum first.' },
+  { label: 'Pulse TOAs', reason: 'Pulse arrival-time extraction is unavailable.' },
 ];
 
 /**
@@ -93,7 +102,10 @@ export function spectrumSendTo(
   if (!inputs || inputs.operation !== operation) return null;
   if (typeof inputs.lightcurve_name === 'string') {
     return {
-      actions: include.includes('averaged') ? lightcurveToSpectra(inputs.lightcurve_name).slice(1) : [],
+      actions: include.includes('averaged') ? lightcurveToSpectra(
+        inputs.lightcurve_name,
+        typeof inputs.expected_lightcurve_id === 'string' ? inputs.expected_lightcurve_id : undefined,
+      ).slice(1) : [],
       unavailable: include.includes('dynamical')
         ? [{ label: 'Dynamical power spectrum', reason: 'Dynamical spectra are computed from event lists' }]
         : [],
@@ -114,8 +126,8 @@ export function spectrumSendTo(
   };
 }
 
-const LC = 'QuickLook/LightCurve/index.tsx';
-const PC = 'QuickLook/PowerColors/index.tsx';
+const LC = quickLookFields.LightCurve;
+const PC = quickLookFields.PowerColors;
 
 /**
  * "Send to" actions for a colour-diagram result, built from the inputs it was
@@ -136,12 +148,12 @@ export function colorDiagramsSendTo(
       label: 'Light curve of the intensity band',
       route: '/quicklook/light-curve',
       fields: {
-        [`${LC}:eventList:1`]: inputs.event_list_name,
-        [`${LC}:selection`]: selectionToDraft({
+        [LC.eventList]: inputs.event_list_name,
+        [LC.selection]: selectionToDraft({
           ...(selection ?? {}),
           ...(inputs.use_pi === true ? { pi_range: band } : { energy_range: band }),
         }),
-        ...(segment !== null ? { [`${LC}:dt:2`]: segment } : {}),
+        ...(segment !== null ? { [LC.dt]: segment } : {}),
       },
     });
   }
@@ -149,10 +161,59 @@ export function colorDiagramsSendTo(
     label: 'Power colours',
     route: '/quicklook/power-colors',
     fields: {
-      [`${PC}:eventList:1`]: inputs.event_list_name,
-      [`${PC}:selection`]: selectionToDraft(selection),
-      ...(segment !== null ? { [`${PC}:segmentSize:3`]: segment } : {}),
+      [PC.eventList]: inputs.event_list_name,
+      [PC.selection]: selectionToDraft(selection),
+      ...(segment !== null ? { [PC.segmentSize]: segment } : {}),
     },
   });
   return { actions, unavailable: [] };
+}
+
+/** Prepare a fresh timing calculation using the two observations behind the plot. */
+export function crossSpectrumSendTo(
+  inputs: Readonly<Record<string, unknown>> | null,
+  sources: unknown[] | undefined,
+): { actions: SendAction[]; unavailable: UnavailableSendAction[] } | null {
+  const averaged = inputs?.operation === 'averaged_cross_spectrum';
+  if (!inputs || (!averaged && inputs.operation !== 'cross_spectrum')) return null;
+  const first = inputs.event_list_1_name;
+  const second = inputs.event_list_2_name;
+  const ids = sources?.map((value, index) => {
+    const source = value as { name?: unknown; dataset_id?: unknown } | null;
+    return source && source.name === (index === 0 ? first : second) ? source.dataset_id : null;
+  });
+  if (typeof first !== 'string' || typeof second !== 'string' ||
+      ids?.length !== 2 || !ids.every((id) => typeof id === 'string' && id.length > 0) ||
+      !Number.isFinite(inputs.dt) || (averaged && !Number.isFinite(inputs.segment_size))) {
+    return { actions: [], unavailable: [{
+      label: 'Timing analysis', reason: 'Recompute the cross spectrum to record both source identities and bin widths.',
+    }] };
+  }
+  const pair = (page: 'TimeLags' | 'Coherence') => {
+    const form = quickLookFields[page];
+    const key = form.prefix;
+    return {
+      [form.eventList1]: first,
+      [form.eventList2]: second,
+      [`QuickLook/${page}:sourceIds`]: ids,
+      [`${key}:twoBand`]: first === second && Boolean(inputs.selection_1 && inputs.selection_2),
+      [`${key}:selection1`]: selectionToDraft(inputs.selection_1 as EventSelection | undefined),
+      [`${key}:selection2`]: selectionToDraft(inputs.selection_2 as EventSelection | undefined),
+      [form.dt]: String(inputs.dt),
+      ...(averaged ? { [form.segmentSize]: String(inputs.segment_size) } : {}),
+    };
+  };
+  const actions: SendAction[] = [{
+    label: 'Time lags', route: '/quicklook/time-lags',
+    fields: {
+      ...pair('TimeLags'),
+      [quickLookFields.TimeLags.spectrumType]: averaged ? 'averaged' : 'single',
+      [quickLookFields.TimeLags.freqMin]: '',
+      [quickLookFields.TimeLags.freqMax]: '',
+    },
+  }];
+  if (averaged) actions.push({ label: 'Coherence', route: '/quicklook/coherence', fields: pair('Coherence') });
+  return { actions, unavailable: averaged ? [] : [{
+    label: 'Coherence', reason: 'Coherence requires averaged segments. Use an averaged cross spectrum.',
+  }] };
 }

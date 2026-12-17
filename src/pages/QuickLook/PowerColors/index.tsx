@@ -1,3 +1,7 @@
+import { quickLookFields } from '@/api/quickLookFields';
+import { useTimingJob } from '@/hooks/useTimingJob';
+import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
+import { StoreAsField, StoredResultNotice, storeAsError, storeAsParam } from '@/components/analysis/StoredResult';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, {} from 'react';
 import {
@@ -30,28 +34,33 @@ import {
   type PowerColorBandInput,
 } from '@/utils/powerColors';
 
+const form = quickLookFields.PowerColors;
+
 const BAND_COLORS = ['#00d4aa', '#3b82f6', '#f59e0b', '#ef4444'];
 
 const PowerColorsPage: React.FC = () => {
-  const [eventList, setEventList] = useWorkspaceState('QuickLook/PowerColors/index.tsx:eventList:1', '');
+  const [outputName, setOutputName] = useWorkspaceState('QuickLook/PowerColors:outputName', '');
+  const [eventList, setEventList] = useWorkspaceState(form.eventList, '');
   const { draft: selectionDraft, setDraft: setSelectionDraft, selection, error: selectionError } =
-    useEventSelection('QuickLook/PowerColors/index.tsx:selection');
-  const [dt, setDt] = useWorkspaceState('QuickLook/PowerColors/index.tsx:dt:2', '0.015625');
-  const [segmentSize, setSegmentSize] = useWorkspaceState('QuickLook/PowerColors/index.tsx:segmentSize:3', '512');
-  const [bands, setBands] = useWorkspaceState<PowerColorBandInput[]>('QuickLook/PowerColors/index.tsx:bands:4', CANONICAL_POWER_COLOR_BANDS);
+    useEventSelection(form.selection);
+  const [dt, setDt] = useWorkspaceState(form.dt, '0.015625');
+  const [segmentSize, setSegmentSize] = useWorkspaceState(form.segmentSize, '512');
+  const [bands, setBands] = useWorkspaceState<PowerColorBandInput[]>(form.bands, CANONICAL_POWER_COLOR_BANDS);
   const {
     result, running, error, warnings, run,
-    resultInputs, resultIdentity, resultStatus, backendAvailable,
+    resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable,
   } =
     useAnalysisRunner<PowerColorsData>('Power Colors');
+  const timingJob = useTimingJob<PowerColorsData>('power-colors', running);
   const dtNum = parsePositiveNumber(dt);
   const segNum = parsePositiveNumber(segmentSize);
   const validationError = validatePowerColorInputs(dtNum, segNum, bands);
-  const canRun = selectionError === null && eventList !== '' && validationError === null && !running && backendAvailable;
+  const canRun = storeAsError(outputName) === null && selectionError === null && eventList !== '' && validationError === null && !running && backendAvailable;
   const frequencyRanges = Object.fromEntries(
     bands.map((band) => [band.label, [Number(band.fmin), Number(band.fmax)]])
   ) as Record<string, [number, number]>;
   const requestParams = {
+    ...storeAsParam(outputName),
     event_list_name: eventList,
     ...(selection ? { selection } : {}),
     dt: dtNum,
@@ -69,7 +78,7 @@ const PowerColorsPage: React.FC = () => {
   const handleRun = (): void => {
     if (!canRun || dtNum === null || segNum === null) return;
     const params = { ...requestParams, dt: dtNum, segment_size: segNum };
-    void run(() => timingApi.calculatePowerColors(params), { operation: 'power_colors', ...params });
+    void run(() => timingJob.execute(params, () => timingApi.calculatePowerColors(params)), { operation: 'power_colors', ...params });
   };
 
   // Plot only backend-returned values and immutable result bands. Editing a
@@ -194,6 +203,8 @@ const PowerColorsPage: React.FC = () => {
                   </Box>
                 ))}
                 {validationError ? <Alert severity="warning">{validationError}</Alert> : null}
+                <StoreAsField value={outputName} onChange={setOutputName} />
+                {timingJob.controls}
                 <Button
                   variant="contained"
                   startIcon={running
@@ -219,7 +230,15 @@ const PowerColorsPage: React.FC = () => {
               <Stack spacing={2}>
                 {error ? <Alert severity="error">{error}</Alert> : null}
                 <UtilityWarnings warnings={warnings} />
+                <StoredResultNotice
+                  name={resultInputs?.output_name}
+                  resultId={resultIdentity?.resultId}
+                  kind="power_colors"
+                  stale={resultStale}
+                  backendAvailable={backendAvailable}
+                />
                 <AnalysisResultIdentity
+                  latestRequestCancelled={error === BACKGROUND_CANCELLED_MESSAGE}
                   inputs={resultInputs}
                   identity={resultIdentity}
                   status={resultStatus}
@@ -241,7 +260,7 @@ const PowerColorsPage: React.FC = () => {
                       <Typography variant="subtitle2" gutterBottom>
                         Integrated band variance vs time
                       </Typography>
-                      <PlotlyChart workspaceKey='QuickLook/PowerColors/index.tsx:chart:1'                         data={bandTraces}
+                      <PlotlyChart workspaceKey={form.chart1}                         data={bandTraces}
                         layout={{
                           showlegend: true,
                           xaxis: { title: { text: 'Time (s)' } },
@@ -272,7 +291,7 @@ const PowerColorsPage: React.FC = () => {
                       <Grid container spacing={2}>
                         <Grid size={{ xs: 12, lg: 6 }}>
                           {result.valid_segments.some(Boolean) ? (
-                            <PlotlyChart workspaceKey='QuickLook/PowerColors/index.tsx:chart:2'
+                            <PlotlyChart workspaceKey={form.chart2}
                               data={scatterTrace}
                               layout={{
                                 showlegend: false,
@@ -310,7 +329,7 @@ const PowerColorsPage: React.FC = () => {
                                   : ' bands A–D'}. Hue errors are propagated from the same
                                 periodogram errors and are unreliable near the centre.
                               </Typography>
-                              <PlotlyChart workspaceKey='QuickLook/PowerColors/index.tsx:chart:3'
+                              <PlotlyChart workspaceKey={form.chart3}
                                 data={hueRmsTrace}
                                 layout={{
                                   xaxis: { title: { text: 'Hue (degrees)' }, range: [0, 360], dtick: 60 },

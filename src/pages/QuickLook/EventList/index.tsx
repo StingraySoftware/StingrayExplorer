@@ -1,3 +1,4 @@
+import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, { useEffect } from 'react';
 import type { Data } from 'plotly.js';
@@ -42,6 +43,8 @@ import { dataApi, EventListFullPreview, EventListInfo } from '@/api/dataApi';
 import { useUIStore } from '@/store/uiStore';
 import { useBackendContext } from '@/context/BackendContext';
 
+const form = quickLookFields.EventList;
+
 const mono = { fontFamily: '"JetBrains Mono", monospace' };
 
 const eventListInfoKey = (name: string) => ['eventListInfo', name] as const;
@@ -66,8 +69,8 @@ const InfoRow: React.FC<{ label: string; value: React.ReactNode }> = ({ label, v
 );
 
 const EventListPage: React.FC = () => {
-  const [selected, setSelected] = useWorkspaceState<string | null>('QuickLook/EventList/index.tsx:selected:1', null);
-  const [tab, setTab] = useWorkspaceState('QuickLook/EventList/index.tsx:tab:2', 0);
+  const [selected, setSelected] = useWorkspaceState<string | null>(form.selected, null);
+  const [tab, setTab] = useWorkspaceState(form.tab, 0);
   const [deleteTarget, setDeleteTarget] = React.useState<string | null>(null);
   const addNotification = useUIStore((s) => s.addNotification);
   const queryClient = useQueryClient();
@@ -327,7 +330,7 @@ const EventListPage: React.FC = () => {
                         <Typography variant="subtitle2" gutterBottom>
                           Arrival time distribution (preview sample)
                         </Typography>
-                        <PlotlyChart workspaceKey='QuickLook/EventList/index.tsx:chart:1'                           data={[
+                        <PlotlyChart workspaceKey={form.chart1}                           data={[
                             {
                               x: preview.times_preview,
                               type: 'histogram',
@@ -347,7 +350,7 @@ const EventListPage: React.FC = () => {
                           <Typography variant="subtitle2" gutterBottom>
                             Energy distribution (preview sample)
                           </Typography>
-                          <PlotlyChart workspaceKey='QuickLook/EventList/index.tsx:chart:2'                             data={[
+                          <PlotlyChart workspaceKey={form.chart2}                             data={[
                               {
                                 x: preview.energy_preview,
                                 type: 'histogram',

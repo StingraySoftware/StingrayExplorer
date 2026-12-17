@@ -170,6 +170,7 @@ export const spectrumApi = {
     /** Exactly one of event_list_name (binned at dt) or lightcurve_name. */
     event_list_name?: string;
     lightcurve_name?: string;
+    expected_lightcurve_id?: string;
     selection?: EventSelection | null;
     dt?: number;
     norm?: string;
@@ -178,6 +179,7 @@ export const spectrumApi = {
     return apiClient.post('/api/spectrum/power-spectrum', {
       event_list_name: params.event_list_name,
       lightcurve_name: params.lightcurve_name,
+      expected_lightcurve_id: params.expected_lightcurve_id,
       selection: params.selection ?? undefined,
       dt: params.dt,
       norm: params.norm || 'leahy',
@@ -192,6 +194,7 @@ export const spectrumApi = {
     /** Exactly one of event_list_name (binned at dt) or lightcurve_name. */
     event_list_name?: string;
     lightcurve_name?: string;
+    expected_lightcurve_id?: string;
     selection?: EventSelection | null;
     dt?: number;
     segment_size: number;
@@ -201,6 +204,7 @@ export const spectrumApi = {
     return apiClient.post('/api/spectrum/averaged-power-spectrum', {
       event_list_name: params.event_list_name,
       lightcurve_name: params.lightcurve_name,
+      expected_lightcurve_id: params.expected_lightcurve_id,
       selection: params.selection ?? undefined,
       dt: params.dt,
       segment_size: params.segment_size,

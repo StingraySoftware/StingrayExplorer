@@ -1,3 +1,4 @@
+import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -40,16 +41,18 @@ import { parsePositiveNumber } from '@/utils/numbers';
 import { useUIStore } from '@/store/uiStore';
 import { useBackendContext } from '@/context/BackendContext';
 
+const form = quickLookFields.LightCurve;
+
 const LIGHTCURVES_QUERY_KEY = ['lightcurves'] as const;
 
 const LightCurvePage: React.FC = () => {
-  const [eventList, setEventList] = useWorkspaceState('QuickLook/LightCurve/index.tsx:eventList:1', '');
+  const [eventList, setEventList] = useWorkspaceState(form.eventList, '');
   const { draft: selectionDraft, setDraft: setSelectionDraft, selection, error: selectionError } =
-    useEventSelection('QuickLook/LightCurve/index.tsx:selection');
-  const [dt, setDt] = useWorkspaceState('QuickLook/LightCurve/index.tsx:dt:2', '1.0');
-  const [outputName, setOutputName] = useWorkspaceState('QuickLook/LightCurve/index.tsx:outputName:3', '');
+    useEventSelection(form.selection);
+  const [dt, setDt] = useWorkspaceState(form.dt, '1.0');
+  const [outputName, setOutputName] = useWorkspaceState(form.outputName, '');
   const [existingSelection, setExistingSelection] = useWorkspaceState('QuickLook/LightCurve:existingSelection', '');
-  const [rebinFactor, setRebinFactor] = useWorkspaceState('QuickLook/LightCurve/index.tsx:rebinFactor:4', '2');
+  const [rebinFactor, setRebinFactor] = useWorkspaceState(form.rebinFactor, '2');
   const addNotification = useUIStore((s) => s.addNotification);
   const queryClient = useQueryClient();
   const { generation } = useBackendContext();
@@ -323,7 +326,7 @@ const LightCurvePage: React.FC = () => {
                   />
                 )}
                 {result?.name && storedResultAvailable && (
-                  <SendToMenu actions={lightcurveToSpectra(result.name)} />
+                  <SendToMenu actions={lightcurveToSpectra(result.name, result.result_id)} />
                 )}
               </Box>
               {result?.plot_stride !== undefined && result.plot_stride > 1 && (
@@ -355,7 +358,7 @@ const LightCurvePage: React.FC = () => {
                 </Alert>
               ) : null}
               {result ? (
-                <PlotlyChart workspaceKey='QuickLook/LightCurve/index.tsx:chart:1'                   data={plotData}
+                <PlotlyChart workspaceKey={form.chart1}                   data={plotData}
                   layout={{
                     xaxis: { title: { text: 'Time (s)' } },
                     yaxis: { title: { text: `Counts / ${result.dt} s bin` } },

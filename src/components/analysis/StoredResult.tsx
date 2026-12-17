@@ -1,6 +1,8 @@
 import React from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Alert, TextField } from '@mui/material';
+import { useNavigate } from 'react-router';
+import { selectForExport } from '@/utils/exportSelection';
+import { Alert, Button, TextField } from '@mui/material';
 import { resultsApi } from '@/api/resultsApi';
 import { nameError } from '@/utils/derivedName';
 
@@ -64,10 +66,11 @@ export const StoredResultNotice: React.FC<StoredResultNoticeProps> = ({
   stale,
   backendAvailable,
 }) => {
+  const navigate = useNavigate();
   const storedName = typeof name === 'string' && name !== '' ? name : null;
   const listing = useQuery({
     // Keyed by name, so a newly stored result is always looked up afresh.
-    queryKey: [...STORED_RESULTS_QUERY_KEY, storedName],
+    queryKey: [...STORED_RESULTS_QUERY_KEY, storedName, resultId],
     enabled: storedName !== null && backendAvailable && !stale,
     staleTime: 0,
     refetchInterval: 15_000,
@@ -90,7 +93,7 @@ export const StoredResultNotice: React.FC<StoredResultNoticeProps> = ({
   if (!listing.isSuccess) return null;
   // A record stored before identities were written has no result_id, so only
   // its name and kind can be compared.
-  const present = listing.data.some((record) =>
+  const present = listing.data.find((record) =>
     record.name === storedName && record.kind === kind &&
     (record.result_id === null || resultId == null || record.result_id === resultId)
   );
@@ -103,7 +106,18 @@ export const StoredResultNotice: React.FC<StoredResultNoticeProps> = ({
     );
   }
   return (
-    <Alert severity="success" sx={{ mb: 1 }}>
+    <Alert
+      severity="success"
+      sx={{ mb: 1 }}
+      action={backendAvailable && present.result_id && present.result_id === resultId ? (
+        <Button size="small" color="inherit" onClick={() => {
+          selectForExport({ ...present, object_type: 'analysis_result' });
+          navigate('/utilities/io');
+        }}>
+          Export result
+        </Button>
+      ) : undefined}
+    >
       Stored as &apos;{storedName}&apos;: available in General I/O and saved with the project.
     </Alert>
   );

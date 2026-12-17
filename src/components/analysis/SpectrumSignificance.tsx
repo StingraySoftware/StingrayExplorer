@@ -1,3 +1,4 @@
+import PeakSearch from './PeakSearch';
 import React, { useEffect } from 'react';
 import {
   Alert,
@@ -20,6 +21,7 @@ import { useWorkspaceState } from '@/api/workspaceSession';
 import {
   spectrumApi,
   type ModulationUpperLimitData,
+  type PowerSpectrumData,
   type SignificantPowerRow,
   type SignificantPowersData,
 } from '@/api/spectrumApi';
@@ -39,6 +41,7 @@ export interface SpectrumSignificanceProps {
   /** Name of the stored spectrum on display. */
   spectrumName: string;
   resultId?: string;
+  spectrum?: PowerSpectrumData | null;
   norm?: string;
   whiteNoiseSubtracted: boolean;
   /** Whether the displayed spectrum is still the stored, current one. */
@@ -65,6 +68,7 @@ const SpectrumSignificance: React.FC<SpectrumSignificanceProps> = ({
   workspaceKey,
   spectrumName,
   resultId,
+  spectrum,
   norm,
   whiteNoiseSubtracted,
   available,
@@ -84,6 +88,10 @@ const SpectrumSignificance: React.FC<SpectrumSignificanceProps> = ({
   const foundDiagnostic = useSpectrumDiagnostic<SignificantPowersData>({ ...diagnosticSource, kind: 'significance' });
   const limitDiagnostic = useSpectrumDiagnostic<ModulationUpperLimitData>({ ...diagnosticSource, kind: 'modulation-upper-limit' });
   const { data: found, warnings: foundWarnings, error: foundError, loading: searching } = foundDiagnostic;
+  // Keep the table stable while the reopened project's catalogue is loading.
+  // Identity controls the displayed data, availability controls new actions.
+  const peakSource = spectrum?.result_id && spectrum.result_id === found?.result_id &&
+    spectrum.name === found.name ? spectrum : null;
   const { data: limit, warnings: limitWarnings, error: limitError, loading: limiting } = limitDiagnostic;
 
   useEffect(() => {
@@ -191,6 +199,7 @@ const SpectrumSignificance: React.FC<SpectrumSignificanceProps> = ({
                     <TableCell>Power</TableCell>
                     <TableCell>p</TableCell>
                     <TableCell>σ</TableCell>
+                    {peakSource && <TableCell>Period Search</TableCell>}
                   </TableRow>
                 </TableHead>
                 <TableBody>
@@ -200,6 +209,7 @@ const SpectrumSignificance: React.FC<SpectrumSignificanceProps> = ({
                       <TableCell>{row.power === null ? '—' : row.power.toPrecision(3)}</TableCell>
                       <TableCell>{formatProbability(row)}</TableCell>
                       <TableCell>{row.sigma === null ? '—' : row.sigma.toPrecision(3)}</TableCell>
+                      {peakSource && <TableCell><PeakSearch disabled={busy} spectrum={peakSource} frequency={row.frequency} /></TableCell>}
                     </TableRow>
                   ))}
                 </TableBody>

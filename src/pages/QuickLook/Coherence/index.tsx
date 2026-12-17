@@ -1,3 +1,7 @@
+import { quickLookFields } from '@/api/quickLookFields';
+import { useTimingJob } from '@/hooks/useTimingJob';
+import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
+import { StoreAsField, StoredResultNotice, storeAsError, storeAsParam } from '@/components/analysis/StoredResult';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, {} from 'react';
 import {
@@ -27,6 +31,8 @@ import { UtilityWarnings } from '@/components/utilities/UtilityResult';
 import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
 import { timingApi, CoherenceData } from '@/api/timingApi';
 import { parsePositiveNumber } from '@/utils/numbers';
+
+const form = quickLookFields.Coherence;
 
 /**
  * Y-axis range for the coherence plot. The default [0, 1.2] suits the raw
@@ -62,29 +68,34 @@ function coherenceAxisRange(
 }
 
 const CoherencePage: React.FC = () => {
-  const [eventList1, setEventList1] = useWorkspaceState('QuickLook/Coherence/index.tsx:eventList1:1', '');
-  const [eventList2, setEventList2] = useWorkspaceState('QuickLook/Coherence/index.tsx:eventList2:2', '');
-  const pair = usePairedSelection('QuickLook/Coherence/index.tsx');
+  const [outputName, setOutputName] = useWorkspaceState('QuickLook/Coherence:outputName', '');
+  const [sourceIds, setSourceIds] = useWorkspaceState<string[]>('QuickLook/Coherence:sourceIds', []);
+  const [eventList1, setEventList1] = useWorkspaceState(form.eventList1, '');
+  const [eventList2, setEventList2] = useWorkspaceState(form.eventList2, '');
+  const pair = usePairedSelection(form.prefix);
   const effectiveEventList2 = pair.twoBand ? eventList1 : eventList2;
-  const [dt, setDt] = useWorkspaceState('QuickLook/Coherence/index.tsx:dt:3', '0.0625');
-  const [segmentSize, setSegmentSize] = useWorkspaceState('QuickLook/Coherence/index.tsx:segmentSize:4', '16');
-  const [logX, setLogX] = useWorkspaceState('QuickLook/Coherence/index.tsx:logX:5', true);
+  const [dt, setDt] = useWorkspaceState(form.dt, '0.0625');
+  const [segmentSize, setSegmentSize] = useWorkspaceState(form.segmentSize, '16');
+  const [logX, setLogX] = useWorkspaceState(form.logX, true);
   const [adjustBias, setAdjustBias] = useWorkspaceState(
-    'QuickLook/Coherence/index.tsx:intrinsicAdjustBias:6',
+    form.intrinsicAdjustBias,
     false,
   );
   const {
     result, running, error, warnings, run,
-    resultInputs, resultIdentity, resultStatus, backendAvailable,
+    resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable,
   } = useAnalysisRunner<CoherenceData>('Coherence');
 
+  const timingJob = useTimingJob<CoherenceData>('coherence', running);
   const dtNum = parsePositiveNumber(dt);
   const segNum = parsePositiveNumber(segmentSize);
-  const canRun = pair.error === null && eventList1 !== '' && effectiveEventList2 !== '' && dtNum !== null && segNum !== null && !running && backendAvailable;
+  const canRun = storeAsError(outputName) === null && pair.error === null && eventList1 !== '' && effectiveEventList2 !== '' && dtNum !== null && segNum !== null && !running && backendAvailable;
   const requestParams = {
+    ...storeAsParam(outputName),
     event_list_1_name: eventList1,
     event_list_2_name: effectiveEventList2,
     ...pair.requestSelections,
+    ...(sourceIds.length === 2 ? { expected_dataset_ids: [sourceIds[0], sourceIds[1]] as [string, string] } : {}),
     dt: dtNum,
     segment_size: segNum,
     // Omitted at its default so results from before this option still match.
@@ -95,7 +106,7 @@ const CoherencePage: React.FC = () => {
   const handleRun = (): void => {
     if (!canRun || dtNum === null || segNum === null) return;
     const params = { ...requestParams, dt: dtNum, segment_size: segNum };
-    void run(() => timingApi.calculateCoherence(params), { operation: 'coherence', ...params });
+    void run(() => timingJob.execute(params, () => timingApi.calculateCoherence(params)), { operation: 'coherence', ...params });
   };
 
   const intrinsic = result?.intrinsic_coherence ?? null;
@@ -164,9 +175,9 @@ const CoherencePage: React.FC = () => {
                 <PairedEventInputs
                   pair={pair}
                   eventList1={eventList1}
-                  onEventList1={setEventList1}
+                  onEventList1={(name) => { setSourceIds([]); setEventList1(name); }}
                   eventList2={eventList2}
-                  onEventList2={setEventList2}
+                  onEventList2={(name) => { setSourceIds([]); setEventList2(name); }}
                 />
                 <TextField
                   label="Time bin dt (s)"
@@ -194,6 +205,8 @@ const CoherencePage: React.FC = () => {
                   }
                   label="Iterate the intrinsic-coherence bias (Ingram 2019)"
                 />
+                <StoreAsField value={outputName} onChange={setOutputName} />
+                {timingJob.controls}
                 <Button
                   variant="contained"
                   startIcon={running ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
@@ -251,14 +264,22 @@ const CoherencePage: React.FC = () => {
                 </Alert>
               )}
               <UtilityWarnings warnings={warnings} />
+              <StoredResultNotice
+                name={resultInputs?.output_name}
+                resultId={resultIdentity?.resultId}
+                kind="coherence"
+                stale={resultStale}
+                backendAvailable={backendAvailable}
+              />
               <AnalysisResultIdentity
+                latestRequestCancelled={error === BACKGROUND_CANCELLED_MESSAGE}
                 inputs={resultInputs}
                 identity={resultIdentity}
                 status={resultStatus}
                 currentInputs={currentInputs}
               />
               {result ? (
-                <PlotlyChart workspaceKey='QuickLook/Coherence/index.tsx:chart:1'                   data={traces}
+                <PlotlyChart workspaceKey={form.chart1}                   data={traces}
                   layout={{
                     xaxis: { title: { text: 'Frequency (Hz)' }, type: logX ? 'log' : 'linear' },
                     yaxis: { title: { text: 'Coherence γ²' }, range: yRange },

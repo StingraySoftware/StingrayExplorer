@@ -1,3 +1,4 @@
+import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, {} from 'react';
 import {
@@ -44,6 +45,8 @@ import {
   parseNonNegativeNumber,
 } from '@/utils/deadtime';
 
+const form = quickLookFields.DeadTimeCorrections;
+
 const FAD_NORMS = ['frac', 'leahy', 'abs', 'none'];
 
 /** Leahy white-noise power of a dead-time-free Poisson process. */
@@ -68,32 +71,32 @@ const DeadTimeCorrectionsPage: React.FC = () => {
   const referenceLineColor = theme.palette.text.secondary;
 
   // Panel (a) — client-side rate calculator
-  const [rateMode, setRateMode] = useWorkspaceState<'incident' | 'detected'>('QuickLook/DeadTimeCorrections/index.tsx:rateMode:1', 'incident');
-  const [knownRate, setKnownRate] = useWorkspaceState('QuickLook/DeadTimeCorrections/index.tsx:knownRate:2', '300');
-  const [calculatorDeadTime, setCalculatorDeadTime] = useWorkspaceState('QuickLook/DeadTimeCorrections/index.tsx:calculatorDeadTime:3', '0.0025');
+  const [rateMode, setRateMode] = useWorkspaceState<'incident' | 'detected'>(form.rateMode, 'incident');
+  const [knownRate, setKnownRate] = useWorkspaceState(form.knownRate, '300');
+  const [calculatorDeadTime, setCalculatorDeadTime] = useWorkspaceState(form.calculatorDeadTime, '0.0025');
 
   // Panel (b) — model (Zhang+95) PDS correction
-  const [pdsEventList, setPdsEventList] = useWorkspaceState('QuickLook/DeadTimeCorrections/index.tsx:pdsEventList:4', '');
-  const pdsSelection = useEventSelection('QuickLook/DeadTimeCorrections/index.tsx:pdsSelection');
-  const [pdsDt, setPdsDt] = useWorkspaceState('QuickLook/DeadTimeCorrections/index.tsx:pdsDt:5', '0.001');
-  const [pdsSegmentSize, setPdsSegmentSize] = useWorkspaceState('QuickLook/DeadTimeCorrections/index.tsx:pdsSegmentSize:6', '20');
-  const [pdsDeadTime, setPdsDeadTime] = useWorkspaceState('QuickLook/DeadTimeCorrections/index.tsx:pdsDeadTime:7', '0.0025');
-  const [pdsBackgroundRate, setPdsBackgroundRate] = useWorkspaceState('QuickLook/DeadTimeCorrections/index.tsx:pdsBackgroundRate:8', '0');
-  const [pdsLimitK, setPdsLimitK] = useWorkspaceState('QuickLook/DeadTimeCorrections/index.tsx:pdsLimitK:9', '200');
-  const [pdsLogAxes, setPdsLogAxes] = useWorkspaceState('QuickLook/DeadTimeCorrections/index.tsx:pdsLogAxes:10', true);
+  const [pdsEventList, setPdsEventList] = useWorkspaceState(form.pdsEventList, '');
+  const pdsSelection = useEventSelection(form.pdsSelection);
+  const [pdsDt, setPdsDt] = useWorkspaceState(form.pdsDt, '0.001');
+  const [pdsSegmentSize, setPdsSegmentSize] = useWorkspaceState(form.pdsSegmentSize, '20');
+  const [pdsDeadTime, setPdsDeadTime] = useWorkspaceState(form.pdsDeadTime, '0.0025');
+  const [pdsBackgroundRate, setPdsBackgroundRate] = useWorkspaceState(form.pdsBackgroundRate, '0');
+  const [pdsLimitK, setPdsLimitK] = useWorkspaceState(form.pdsLimitK, '200');
+  const [pdsLogAxes, setPdsLogAxes] = useWorkspaceState(form.pdsLogAxes, true);
 
   // Panel (c) — FAD correction
-  const [fadEventList1, setFadEventList1] = useWorkspaceState('QuickLook/DeadTimeCorrections/index.tsx:fadEventList1:11', '');
-  const [fadEventList2, setFadEventList2] = useWorkspaceState('QuickLook/DeadTimeCorrections/index.tsx:fadEventList2:12', '');
-  const fadSelection1 = useEventSelection('QuickLook/DeadTimeCorrections/index.tsx:fadSelection1');
-  const fadSelection2 = useEventSelection('QuickLook/DeadTimeCorrections/index.tsx:fadSelection2');
-  const [fadDt, setFadDt] = useWorkspaceState('QuickLook/DeadTimeCorrections/index.tsx:fadDt:13', '0.001');
-  const [fadSegmentSize, setFadSegmentSize] = useWorkspaceState('QuickLook/DeadTimeCorrections/index.tsx:fadSegmentSize:14', '8');
-  const [fadNorm, setFadNorm] = useWorkspaceState('QuickLook/DeadTimeCorrections/index.tsx:fadNorm:15', 'frac');
-  const [fadSmoothingLength, setFadSmoothingLength] = useWorkspaceState('QuickLook/DeadTimeCorrections/index.tsx:fadSmoothingLength:16', '');
-  const [showCospectrum, setShowCospectrum] = useWorkspaceState('QuickLook/DeadTimeCorrections/index.tsx:showCospectrum:17', false);
-  const [pdsOutputName, setPdsOutputName] = useWorkspaceState('QuickLook/DeadTimeCorrections/index.tsx:pdsOutputName:18', '');
-  const [fadOutputName, setFadOutputName] = useWorkspaceState('QuickLook/DeadTimeCorrections/index.tsx:fadOutputName:19', '');
+  const [fadEventList1, setFadEventList1] = useWorkspaceState(form.fadEventList1, '');
+  const [fadEventList2, setFadEventList2] = useWorkspaceState(form.fadEventList2, '');
+  const fadSelection1 = useEventSelection(form.fadSelection1);
+  const fadSelection2 = useEventSelection(form.fadSelection2);
+  const [fadDt, setFadDt] = useWorkspaceState(form.fadDt, '0.001');
+  const [fadSegmentSize, setFadSegmentSize] = useWorkspaceState(form.fadSegmentSize, '8');
+  const [fadNorm, setFadNorm] = useWorkspaceState(form.fadNorm, 'frac');
+  const [fadSmoothingLength, setFadSmoothingLength] = useWorkspaceState(form.fadSmoothingLength, '');
+  const [showCospectrum, setShowCospectrum] = useWorkspaceState(form.showCospectrum, false);
+  const [pdsOutputName, setPdsOutputName] = useWorkspaceState(form.pdsOutputName, '');
+  const [fadOutputName, setFadOutputName] = useWorkspaceState(form.fadOutputName, '');
   const fadNormLabelId = React.useId();
 
   const {
@@ -677,7 +680,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
                   </Alert>
                 )}
                 {pdsResult ? (
-                  <PlotlyChart workspaceKey='QuickLook/DeadTimeCorrections/index.tsx:chart:1'                     data={pdsTraces}
+                  <PlotlyChart workspaceKey={form.chart1}                     data={pdsTraces}
                     layout={{
                       showlegend: true,
                       xaxis: {
@@ -794,7 +797,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
                   </Alert>
                 )}
                 {fadResult ? (
-                  <PlotlyChart workspaceKey='QuickLook/DeadTimeCorrections/index.tsx:chart:2'                     data={fadTraces}
+                  <PlotlyChart workspaceKey={form.chart2}                     data={fadTraces}
                     layout={{
                       showlegend: true,
                       xaxis: { title: { text: 'Frequency (Hz)' }, type: 'log' },

@@ -87,7 +87,8 @@ never overwrites the original, and a stored name cannot silently be reused.
 
 The covariance, rms, lag, excess-variance and variable-energy spectra, the
 auto- and cross-correlations, both dead-time corrections and the colour
-diagrams are kept only on their page unless you fill in **Store as (optional)**. With a name, the result
+diagrams, as well as time lags, coherence, power colours and bispectra,
+are kept only on their page unless you fill in **Store as (optional)**. With a name, the result
 is also stored, with its inputs, selections, requested and effective settings
 and the Stingray version, so it appears in **Utilities → I/O Functionality**
 for export and is saved with the project. The values shown on the page are the
@@ -102,6 +103,40 @@ start, stop and centre time, both colours, the intensity and their errors as
 columns, and its bands as metadata. Each stored result gets its own identity, and
 the page says when the stored copy has been removed or another result has
 since been stored under the same name, so the plot is only a snapshot.
+
+Use **Stored results** in General I/O to choose a result by name and ID.
+You can reopen the plots for posterior, assessment, simulated observation,
+recovery and pulsar results without rerunning the calculation. Other records
+show their identity and export availability. **Export selected result**
+selects the same record for export. Choose a fresh destination when you
+change the result or format. If the record disappears, refresh and select
+the intended result explicitly.
+
+Power-colour exports include each segment's band variances and errors
+in separate A through D columns, with the frequency ranges in Hz in the
+metadata. A bispectrum export has one row per matrix cell. The two
+frequency coordinates in Hz locate the real part, imaginary part,
+magnitude and phase (radians). The two lag coordinates in seconds locate
+the third-order cumulant. Use the numerical export for the full arrays.
+The plot toolbar also offers PNG and SVG downloads of the current view.
+SVG files can contain raster images for heatmaps and WebGL traces.
+
+Navigation and background jobs
+------------------------------
+
+Press **Cmd+K** on macOS or **Ctrl+K** on other platforms to search pages.
+Use the arrow keys to select a result, Enter to open it and Escape to close
+search. **Send to** opens the destination form for review. For example, an
+eligible stored power spectrum can be sent to fitting. A peak from an
+unfiltered event-based power spectrum can seed a pulsar search around the
+measured frequency in Hz. A cross spectrum passes both event selections and
+the bin width to time lags. An averaged cross spectrum can also seed coherence.
+
+For time lags, coherence, power colours and bispectra, select **Run as a
+cancellable background job** before starting to enable cancellation.
+You can also reach Jobs in the header when the sidebar is collapsed.
+The in-memory history retains up to 100 completed jobs and clears on
+backend restart. Save a project to retain your scientific results.
 
 Dynamical spectrum display
 --------------------------

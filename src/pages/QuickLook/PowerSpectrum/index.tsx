@@ -1,3 +1,4 @@
+import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -47,23 +48,27 @@ import { spectrumApi, PowerSpectrumData } from '@/api/spectrumApi';
 import type { ApiResponse } from '@/api/client';
 import { parsePositiveNumber } from '@/utils/numbers';
 
+const form = quickLookFields.PowerSpectrum;
+
 const NORM_OPTIONS = ['leahy', 'frac', 'abs', 'none'];
 
 const PowerSpectrumPage: React.FC = () => {
-  const [eventList, setEventList] = useWorkspaceState('QuickLook/PowerSpectrum/index.tsx:eventList:1', '');
+  const [eventList, setEventList] = useWorkspaceState(form.eventList, '');
   const { draft: selectionDraft, setDraft: setSelectionDraft, selection, error: selectionError } =
-    useEventSelection('QuickLook/PowerSpectrum/index.tsx:selection');
-  const [source, setSource] = useWorkspaceState<'event_list' | 'lightcurve'>('QuickLook/PowerSpectrum/index.tsx:source', 'event_list');
-  const [lightcurveName, setLightcurveName] = useWorkspaceState('QuickLook/PowerSpectrum/index.tsx:selected:lightcurve', '');
+    useEventSelection(form.selection);
+  const [source, setSource] = useWorkspaceState<'event_list' | 'lightcurve'>(form.source, 'event_list');
+  const [lightcurveName, setLightcurveName] = useWorkspaceState(form.lightcurve, '');
+  const [lightcurveId, setLightcurveId] = useWorkspaceState(form.lightcurveId, '');
+  const lightcurveIdentity = lightcurveId ? { expected_lightcurve_id: lightcurveId } : {};
   const fromLightcurve = source === 'lightcurve';
-  const [dt, setDt] = useWorkspaceState('QuickLook/PowerSpectrum/index.tsx:dt:2', '0.0625');
-  const [norm, setNorm] = useWorkspaceState('QuickLook/PowerSpectrum/index.tsx:norm:3', 'leahy');
-  const [outputName, setOutputName] = useWorkspaceState('QuickLook/PowerSpectrum/index.tsx:outputName:4', '');
-  const [logX, setLogX] = useWorkspaceState('QuickLook/PowerSpectrum/index.tsx:logX:5', true);
-  const [logY, setLogY] = useWorkspaceState('QuickLook/PowerSpectrum/index.tsx:logY:6', true);
-  const [rebinFactor, setRebinFactor] = useWorkspaceState('QuickLook/PowerSpectrum/index.tsx:rebinFactor:7', '0.02');
-  const [logRebin, setLogRebin] = useWorkspaceState('QuickLook/PowerSpectrum/index.tsx:logRebin:8', true);
-  const [rebinOutputName, setRebinOutputName] = useWorkspaceState('QuickLook/PowerSpectrum/index.tsx:rebinOutputName:9', '');
+  const [dt, setDt] = useWorkspaceState(form.dt, '0.0625');
+  const [norm, setNorm] = useWorkspaceState(form.norm, 'leahy');
+  const [outputName, setOutputName] = useWorkspaceState(form.outputName, '');
+  const [logX, setLogX] = useWorkspaceState(form.logX, true);
+  const [logY, setLogY] = useWorkspaceState(form.logY, true);
+  const [rebinFactor, setRebinFactor] = useWorkspaceState(form.rebinFactor, '0.02');
+  const [logRebin, setLogRebin] = useWorkspaceState(form.logRebin, true);
+  const [rebinOutputName, setRebinOutputName] = useWorkspaceState(form.rebinOutputName, '');
   const [noiseLevel, setNoiseLevel] = React.useState<number | null>(null);
   const [markers, setMarkers] = React.useState<SignificanceMarkers | null>(null);
   const queryClient = useQueryClient();
@@ -110,7 +115,7 @@ const PowerSpectrumPage: React.FC = () => {
 
   const createParams = fromLightcurve
     ? {
-      lightcurve_name: lightcurveName,
+      lightcurve_name: lightcurveName, ...lightcurveIdentity,
       norm,
       output_name: outputName.trim() || undefined,
     }
@@ -128,13 +133,13 @@ const PowerSpectrumPage: React.FC = () => {
       ? { ...resultInputs, creation_inputs: creationInputs }
       : creationInputs;
 
-  const sendTo = result ? spectrumSendTo(resultInputs, 'power_spectrum', ['averaged', 'dynamical']) : null;
+  const sendTo = result && !resultStale && backendAvailable ? spectrumSendTo(resultInputs, 'power_spectrum', ['averaged', 'dynamical']) : null;
 
   const handleRun = (): void => {
     if (!canRun) return;
     const output_name = outputName.trim() || undefined;
     const params = fromLightcurve
-      ? { lightcurve_name: lightcurveName, norm, output_name }
+      ? { lightcurve_name: lightcurveName, ...lightcurveIdentity, norm, output_name }
       : {
         event_list_name: eventList,
         ...(selection ? { selection } : {}),
@@ -255,7 +260,7 @@ const PowerSpectrumPage: React.FC = () => {
                     <LightcurveSelector
                       label="Light curve"
                       value={lightcurveName}
-                      onChange={setLightcurveName}
+                      onChange={(name) => { setLightcurveId(''); setLightcurveName(name); }}
                     />
                     <Typography variant="caption" sx={{ color: 'text.secondary' }}>
                       Uses the light curve&apos;s own bins; rebin it on the Light Curve page to
@@ -365,7 +370,7 @@ const PowerSpectrumPage: React.FC = () => {
                   </Stack>
                   <Box sx={{ mt: 2 }}>
                     <PowerSpectrumToolkit
-                      workspaceKey='QuickLook/PowerSpectrum/index.tsx'
+                      workspaceKey={form.prefix}
                       spectrumName={lastStoredName}
                       resultId={result?.result_id}
                       norm={result?.norm}
@@ -376,7 +381,8 @@ const PowerSpectrumPage: React.FC = () => {
                       onNoiseLevelChange={setNoiseLevel}
                     />
                     <SpectrumSignificance
-                      workspaceKey='QuickLook/PowerSpectrum/index.tsx'
+                      spectrum={result}
+                      workspaceKey={form.prefix}
                       spectrumName={lastStoredName}
                       resultId={result?.result_id}
                       norm={result?.norm}
@@ -404,7 +410,13 @@ const PowerSpectrumPage: React.FC = () => {
                 <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
                   Result
                 </Typography>
-                {sendTo && <SendToMenu actions={sendTo.actions} unavailable={sendTo.unavailable} />}
+                {result && !resultStale && backendAvailable && (sendTo || lastStoredName) && (
+                  <SendToMenu
+                    actions={sendTo?.actions ?? []}
+                    unavailable={sendTo?.unavailable}
+                    spectrum={storedResultAvailable ? result : null}
+                  />
+                )}
                 {result?.norm && <Chip size="small" label={`norm: ${result.norm}`} />}
                 {result && <Chip size="small" label={`${result.n_freq.toLocaleString()} freqs`} variant="outlined" />}
                 {typeof result?.df === 'number' && (
@@ -463,7 +475,7 @@ const PowerSpectrumPage: React.FC = () => {
                 </Typography>
               ) : null}
               {result ? (
-                <PlotlyChart workspaceKey='QuickLook/PowerSpectrum/index.tsx:chart:1'                   data={plotData}
+                <PlotlyChart workspaceKey={form.chart1}                   data={plotData}
                   layout={{
                     xaxis: { title: { text: 'Frequency (Hz)' }, type: logX ? 'log' : 'linear' },
                     yaxis: { title: { text: 'Power' }, type: logPower ? 'log' : 'linear' },

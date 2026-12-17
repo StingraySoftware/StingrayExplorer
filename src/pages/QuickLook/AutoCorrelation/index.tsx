@@ -1,3 +1,4 @@
+import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, {} from 'react';
 import {
@@ -26,14 +27,16 @@ import { correlationApi, CorrelationData } from '@/api/correlationApi';
 import SchemaForm from '@/components/forms/SchemaForm';
 import { parseSchemaValue, useFormSchema } from '@/components/forms/schemaValues';
 
+const form = quickLookFields.AutoCorrelation;
+
 const AutoCorrelationPage: React.FC = () => {
-  const [eventList, setEventList] = useWorkspaceState('QuickLook/AutoCorrelation/index.tsx:eventList:1', '');
+  const [eventList, setEventList] = useWorkspaceState(form.eventList, '');
   const { draft: selectionDraft, setDraft: setSelectionDraft, selection, error: selectionError } =
-    useEventSelection('QuickLook/AutoCorrelation/index.tsx:selection');
-  const [dt, setDt] = useWorkspaceState('QuickLook/AutoCorrelation/index.tsx:dt:2', '0.1');
-  const [mode, setMode] = useWorkspaceState<'same' | 'full'>('QuickLook/AutoCorrelation/index.tsx:mode:3', 'same');
-  const [norm, setNorm] = useWorkspaceState<'none' | 'variance'>('QuickLook/AutoCorrelation/index.tsx:norm:4', 'none');
-  const [outputName, setOutputName] = useWorkspaceState('QuickLook/AutoCorrelation/index.tsx:outputName:5', '');
+    useEventSelection(form.selection);
+  const [dt, setDt] = useWorkspaceState(form.dt, '0.1');
+  const [mode, setMode] = useWorkspaceState<'same' | 'full'>(form.mode, 'same');
+  const [norm, setNorm] = useWorkspaceState<'none' | 'variance'>(form.norm, 'none');
+  const [outputName, setOutputName] = useWorkspaceState(form.outputName, '');
 
   const {
     result, running, error, run, resultInputs, resultIdentity, resultStatus, backendAvailable, resultStale,
@@ -190,7 +193,7 @@ const AutoCorrelationPage: React.FC = () => {
                 </Alert>
               )}
               {result ? (
-                <PlotlyChart workspaceKey='QuickLook/AutoCorrelation/index.tsx:chart:1'                   data={traces}
+                <PlotlyChart workspaceKey={form.chart1}                   data={traces}
                   layout={{
                     xaxis: { title: { text: 'Time lag (s)' } },
                     yaxis: {

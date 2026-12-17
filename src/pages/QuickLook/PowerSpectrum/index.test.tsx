@@ -1,3 +1,5 @@
+import { PULSAR_DRAFT_KEYS } from '@/api/pulsarDraft';
+import { readWorkspaceField } from '@/api/workspaceSession';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -207,6 +209,11 @@ describe('PowerSpectrum result identity', () => {
         { name: 'Detection level (p = 0.01)', x: [1, 2], y: [6.2, 6.2] },
       ],
     }));
+    await userEvent.click(screen.getByRole('button', { name: 'Search around 2 Hz' }));
+    expect(readWorkspaceField(PULSAR_DRAFT_KEYS.search)).toMatchObject({
+      selectedSource: JSON.stringify(['obs1', 'events-1']),
+      frequency: '2', frequencyMin: '1.5', frequencyMax: '2.5', frequencyCount: '101',
+    });
   });
 
   it('keeps the plot read-only after a same-port backend restart', async () => {

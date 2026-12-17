@@ -101,7 +101,13 @@ export interface CoherenceData {
 }
 
 // API functions
+export type TimingOperation = 'bispectrum' | 'power-colors' | 'time-lags' | 'coherence';
+
 export const timingApi = {
+  startJob(operation: TimingOperation, params: Record<string, unknown>): Promise<ApiResponse<{ job_id: string }>> {
+    return apiClient.post(`/api/timing/${operation}`, { ...params, background: true });
+  },
+
   /**
    * Create a bispectrum from an EventList
    */
@@ -154,6 +160,7 @@ export const timingApi = {
     event_list_2_name: string;
     selection_1?: EventSelection | null;
     selection_2?: EventSelection | null;
+    expected_dataset_ids?: [string, string];
     dt: number;
     /** Required for averaged spectra; ignored for a single cross spectrum. */
     segment_size?: number;
@@ -166,6 +173,7 @@ export const timingApi = {
       event_list_2_name: params.event_list_2_name,
       selection_1: params.selection_1 ?? undefined,
       selection_2: params.selection_2 ?? undefined,
+      expected_dataset_ids: params.expected_dataset_ids,
       dt: params.dt,
       segment_size: params.segment_size,
       freq_range: params.freq_range,
@@ -182,6 +190,7 @@ export const timingApi = {
     event_list_2_name: string;
     selection_1?: EventSelection | null;
     selection_2?: EventSelection | null;
+    expected_dataset_ids?: [string, string];
     dt: number;
     segment_size: number;
     output_name?: string;
@@ -192,6 +201,7 @@ export const timingApi = {
       event_list_2_name: params.event_list_2_name,
       selection_1: params.selection_1 ?? undefined,
       selection_2: params.selection_2 ?? undefined,
+      expected_dataset_ids: params.expected_dataset_ids,
       dt: params.dt,
       segment_size: params.segment_size,
       output_name: params.output_name,

@@ -1,3 +1,4 @@
+import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, {} from 'react';
 import {
@@ -32,6 +33,8 @@ import { StoreAsField, StoredResultNotice, storeAsError, storeAsParam } from '@/
 import { varenergyApi, ExcessVarianceData } from '@/api/varenergyApi';
 import { parsePositiveNumber } from '@/utils/numbers';
 
+const form = quickLookFields.ExcessVarianceSpectrum;
+
 const NORMALIZATION_OPTIONS = ['fvar', 'none'] as const;
 
 /**
@@ -46,18 +49,18 @@ function parsePositiveInteger(value: string): number | null {
 }
 
 const ExcessVarianceSpectrumPage: React.FC = () => {
-  const [eventList, setEventList] = useWorkspaceState('QuickLook/ExcessVarianceSpectrum/index.tsx:eventList:1', '');
+  const [eventList, setEventList] = useWorkspaceState(form.eventList, '');
   const { draft: selectionDraft, setDraft: setSelectionDraft, selection, error: selectionError } =
-    useEventSelection('QuickLook/ExcessVarianceSpectrum/index.tsx:selection', { spectral: false });
+    useEventSelection(form.selection, { spectral: false });
   // The backend report flags small bin_time as the most common cause of an
   // all-NaN excess variance; 0.1 s is the recommended, pre-validated default.
-  const [binTime, setBinTime] = useWorkspaceState('QuickLook/ExcessVarianceSpectrum/index.tsx:binTime:2', '0.1');
-  const [energyMin, setEnergyMin] = useWorkspaceState('QuickLook/ExcessVarianceSpectrum/index.tsx:energyMin:3', '0.5');
-  const [energyMax, setEnergyMax] = useWorkspaceState('QuickLook/ExcessVarianceSpectrum/index.tsx:energyMax:4', '10');
-  const [nBands, setNBands] = useWorkspaceState('QuickLook/ExcessVarianceSpectrum/index.tsx:nBands:5', '5');
-  const [logBands, setLogBands] = useWorkspaceState('QuickLook/ExcessVarianceSpectrum/index.tsx:logBands:6', false);
-  const [normalization, setNormalization] = useWorkspaceState<'fvar' | 'none'>('QuickLook/ExcessVarianceSpectrum/index.tsx:normalization:7', 'fvar');
-  const [outputName, setOutputName] = useWorkspaceState('QuickLook/ExcessVarianceSpectrum/index.tsx:outputName:8', '');
+  const [binTime, setBinTime] = useWorkspaceState(form.binTime, '0.1');
+  const [energyMin, setEnergyMin] = useWorkspaceState(form.energyMin, '0.5');
+  const [energyMax, setEnergyMax] = useWorkspaceState(form.energyMax, '10');
+  const [nBands, setNBands] = useWorkspaceState(form.nBands, '5');
+  const [logBands, setLogBands] = useWorkspaceState(form.logBands, false);
+  const [normalization, setNormalization] = useWorkspaceState<'fvar' | 'none'>(form.normalization, 'fvar');
+  const [outputName, setOutputName] = useWorkspaceState(form.outputName, '');
 
   const {
     result,
@@ -311,7 +314,7 @@ const ExcessVarianceSpectrumPage: React.FC = () => {
                 </Alert>
               )}
               {result ? (
-                <PlotlyChart workspaceKey='QuickLook/ExcessVarianceSpectrum/index.tsx:chart:1'                   data={traces}
+                <PlotlyChart workspaceKey={form.chart1}                   data={traces}
                   layout={{
                     xaxis: { title: { text: 'Energy (keV)' } },
                     yaxis: { title: { text: yAxisTitle } },

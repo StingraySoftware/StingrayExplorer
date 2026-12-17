@@ -1,3 +1,6 @@
+import { quickLookFields } from '@/api/quickLookFields';
+import { crossSpectrumSendTo } from '@/utils/sendTo';
+import SendToMenu from '@/components/analysis/SendToMenu';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -33,24 +36,27 @@ import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
 import { spectrumApi, PowerSpectrumData } from '@/api/spectrumApi';
 import { parsePositiveNumber } from '@/utils/numbers';
 
+const form = quickLookFields.CrossSpectrum;
+
 const NORM_OPTIONS = ['leahy', 'frac', 'abs', 'none'];
 
 const CrossSpectrumPage: React.FC = () => {
-  const [eventList1, setEventList1] = useWorkspaceState('QuickLook/CrossSpectrum/index.tsx:eventList1:1', '');
-  const [eventList2, setEventList2] = useWorkspaceState('QuickLook/CrossSpectrum/index.tsx:eventList2:2', '');
-  const pair = usePairedSelection('QuickLook/CrossSpectrum/index.tsx');
+  const [eventList1, setEventList1] = useWorkspaceState(form.eventList1, '');
+  const [eventList2, setEventList2] = useWorkspaceState(form.eventList2, '');
+  const pair = usePairedSelection(form.prefix);
   const effectiveEventList2 = pair.twoBand ? eventList1 : eventList2;
-  const [dt, setDt] = useWorkspaceState('QuickLook/CrossSpectrum/index.tsx:dt:3', '0.0625');
-  const [norm, setNorm] = useWorkspaceState('QuickLook/CrossSpectrum/index.tsx:norm:4', 'leahy');
-  const [outputName, setOutputName] = useWorkspaceState('QuickLook/CrossSpectrum/index.tsx:outputName:5', '');
-  const [logX, setLogX] = useWorkspaceState('QuickLook/CrossSpectrum/index.tsx:logX:6', true);
-  const [logY, setLogY] = useWorkspaceState('QuickLook/CrossSpectrum/index.tsx:logY:7', true);
-  const [rebinFactor, setRebinFactor] = useWorkspaceState('QuickLook/CrossSpectrum/index.tsx:rebinFactor:8', '0.02');
-  const [logRebin, setLogRebin] = useWorkspaceState('QuickLook/CrossSpectrum/index.tsx:logRebin:9', true);
-  const [rebinOutputName, setRebinOutputName] = useWorkspaceState('QuickLook/CrossSpectrum/index.tsx:rebinOutputName:10', '');
+  const [dt, setDt] = useWorkspaceState(form.dt, '0.0625');
+  const [norm, setNorm] = useWorkspaceState(form.norm, 'leahy');
+  const [outputName, setOutputName] = useWorkspaceState(form.outputName, '');
+  const [logX, setLogX] = useWorkspaceState(form.logX, true);
+  const [logY, setLogY] = useWorkspaceState(form.logY, true);
+  const [rebinFactor, setRebinFactor] = useWorkspaceState(form.rebinFactor, '0.02');
+  const [logRebin, setLogRebin] = useWorkspaceState(form.logRebin, true);
+  const [rebinOutputName, setRebinOutputName] = useWorkspaceState(form.rebinOutputName, '');
   const queryClient = useQueryClient();
   const { result, running, error, warnings, run, resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable } = useAnalysisRunner<PowerSpectrumData>('Cross Spectrum');
 
+  const sendTo = result && backendAvailable && !resultStale ? crossSpectrumSendTo(resultInputs, result.inputs) : null;
   const lastStoredName = result?.name ?? null;
   const existingSpectra = useQuery({
     queryKey: ['spectra'],
@@ -274,6 +280,7 @@ const CrossSpectrumPage: React.FC = () => {
                 <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
                   Result
                 </Typography>
+                {sendTo && <SendToMenu {...sendTo} />}
                 {result?.norm && <Chip size="small" label={`norm: ${result.norm}`} />}
                 {result && <Chip size="small" label={`${result.n_freq.toLocaleString()} freqs`} variant="outlined" />}
                 <FormControlLabel
@@ -316,7 +323,7 @@ const CrossSpectrumPage: React.FC = () => {
                     }}>
                       Cross-power magnitude
                     </Typography>
-                    <PlotlyChart workspaceKey='QuickLook/CrossSpectrum/index.tsx:chart:1'                       data={magnitudeTrace}
+                    <PlotlyChart workspaceKey={form.chart1}                       data={magnitudeTrace}
                       layout={{
                         xaxis: { title: { text: 'Frequency (Hz)' }, type: logX ? 'log' : 'linear' },
                         yaxis: { title: { text: '|C(f)|' }, type: logY ? 'log' : 'linear' },
@@ -331,7 +338,7 @@ const CrossSpectrumPage: React.FC = () => {
                       }}>
                         Cross-spectrum phase
                       </Typography>
-                      <PlotlyChart workspaceKey='QuickLook/CrossSpectrum/index.tsx:chart:2'                         data={phaseTrace}
+                      <PlotlyChart workspaceKey={form.chart2}                         data={phaseTrace}
                         layout={{
                           xaxis: { title: { text: 'Frequency (Hz)' }, type: logX ? 'log' : 'linear' },
                           yaxis: { title: { text: 'Phase (rad)' }, range: [-3.5, 3.5] },

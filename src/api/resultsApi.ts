@@ -6,9 +6,8 @@ import { apiClient, ApiResponse, StoredResultIdentity } from './client';
 
 export const resultsApi = {
   /**
-   * Name, kind and identity of every stored var-energy, correlation and
-   * dead-time record. A light check: unlike the General I/O catalogue it
-   * builds no export table.
+   * List named analysis records, including timing products, without
+   * materializing their numerical export tables.
    */
   listStoredResults(): Promise<ApiResponse<StoredResultIdentity[]>> {
     return apiClient.get('/api/results/stored');

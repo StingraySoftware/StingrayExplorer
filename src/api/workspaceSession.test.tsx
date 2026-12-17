@@ -1,3 +1,4 @@
+import { quickLookFields } from './quickLookFields';
 import { act, renderHook } from '@testing-library/react';
 import { expect, it } from 'vitest';
 import { useWorkspaceState, workspaceSession, restoreWorkspaceSession, onWorkspaceRestored, recordWorkspacePath, setWorkspaceFields } from './workspaceSession';
@@ -71,6 +72,10 @@ it('keeps default initialization, navigation and restoration clean', () => {
   expect(getWorkspaceChanges().dirty).toBe(false);
   setWorkspaceFields({ $submenuOpen: true });
   expect(workspaceSession().fields.$submenuOpen).toBe(true);
+  setWorkspaceFields({ $activeSubmenu: 'QuickLook', $showSubmenu: true });
+  expect(workspaceSession().fields).toMatchObject({ $activeSubmenu: 'QuickLook', $showSubmenu: true });
+  expect(getWorkspaceChanges().dirty).toBe(false);
+  setWorkspaceFields({ $activeSubmenu: null, $showSubmenu: false });
   expect(getWorkspaceChanges().dirty).toBe(false);
 });
 
@@ -160,4 +165,26 @@ it('saves and restores the panel layout without counting layout changes as unsav
   });
   expect(useUIStore.getState().logPanelOpen).toBe(false);
   expect(getWorkspaceChanges().dirty).toBe(false);
+});
+
+it('keeps stable QuickLook identifiers compatible with version 1 projects and unknown fields', () => {
+  const legacy = {
+    'QuickLook/CrossSpectrum/index.tsx:dt:3': '0.0030',
+    'QuickLook/TimeLags/index.tsx:dt:3': 'unfinished',
+    'QuickLook/TimeLags/index.tsx:chart:1:view': { xaxis: { range: [4, 8] } },
+    'future-field': [1, 2, 3],
+  };
+  restoreWorkspaceSession({ version: 1, fields: legacy });
+  const hook = renderHook(() => ({
+    cross: useWorkspaceState(quickLookFields.CrossSpectrum.dt, ''),
+    lag: useWorkspaceState(quickLookFields.TimeLags.dt, ''),
+  }));
+  expect(hook.result.current.cross[0]).toBe('0.0030');
+  expect(hook.result.current.lag[0]).toBe('unfinished');
+  act(() => hook.result.current.cross[1]('0.125'));
+  expect(workspaceSession().fields).toEqual({ ...legacy, 'QuickLook/CrossSpectrum/index.tsx:dt:3': '0.125' });
+  const keys = Object.values(quickLookFields).flatMap((page) => Object.values(page));
+  expect(new Set(keys).size).toBe(keys.length);
+  hook.unmount();
+  restoreWorkspaceSession();
 });

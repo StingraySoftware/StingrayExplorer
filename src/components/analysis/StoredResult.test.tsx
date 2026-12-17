@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { workspaceSession } from '@/api/workspaceSession';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { renderWithProviders } from '@/test/testUtils';
 
 const listStoredResults = vi.fn();
@@ -63,6 +64,11 @@ describe('StoredResultNotice', () => {
       />
     );
     expect(await screen.findByText(/Stored as 'kept'/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Export result' }));
+    expect(workspaceSession().fields).toMatchObject({
+      'Utilities/IO/index.tsx:tab:6': 2,
+      'Utilities/IO/index.tsx:objectKey:4': 'analysis_result:kept:session:id-1',
+    });
     expect(listExportableObjects).not.toHaveBeenCalled();
   });
 

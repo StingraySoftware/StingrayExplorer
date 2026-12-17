@@ -1,3 +1,4 @@
+import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, { useMemo } from 'react';
 import {
@@ -36,6 +37,8 @@ import type { Job } from '@/types/job';
 import { parsePositiveNumber } from '@/utils/numbers';
 import { dynamicalDisplay } from '@/utils/dynamicalDisplay';
 
+const form = quickLookFields.DynamicalPowerSpectrum;
+
 const NORM_OPTIONS = ['leahy', 'frac', 'abs', 'none'];
 
 /** Early preview a background job publishes: the first segments only. */
@@ -48,15 +51,15 @@ interface DynamicalPreview {
 }
 
 const DynamicalPowerSpectrumPage: React.FC = () => {
-  const [eventList, setEventList] = useWorkspaceState('QuickLook/DynamicalPowerSpectrum/index.tsx:eventList:1', '');
+  const [eventList, setEventList] = useWorkspaceState(form.eventList, '');
   const { draft: selectionDraft, setDraft: setSelectionDraft, selection, error: selectionError } =
-    useEventSelection('QuickLook/DynamicalPowerSpectrum/index.tsx:selection');
-  const [dt, setDt] = useWorkspaceState('QuickLook/DynamicalPowerSpectrum/index.tsx:dt:2', '0.0625');
-  const [segmentSize, setSegmentSize] = useWorkspaceState('QuickLook/DynamicalPowerSpectrum/index.tsx:segmentSize:3', '8');
-  const [norm, setNorm] = useWorkspaceState('QuickLook/DynamicalPowerSpectrum/index.tsx:norm:4', 'leahy');
-  const [outputName, setOutputName] = useWorkspaceState('QuickLook/DynamicalPowerSpectrum/index.tsx:outputName:5', '');
-  const [logZ, setLogZ] = useWorkspaceState('QuickLook/DynamicalPowerSpectrum/index.tsx:logZ:6', true);
-  const [background, setBackground] = useWorkspaceState('QuickLook/DynamicalPowerSpectrum/index.tsx:background', false);
+    useEventSelection(form.selection);
+  const [dt, setDt] = useWorkspaceState(form.dt, '0.0625');
+  const [segmentSize, setSegmentSize] = useWorkspaceState(form.segmentSize, '8');
+  const [norm, setNorm] = useWorkspaceState(form.norm, 'leahy');
+  const [outputName, setOutputName] = useWorkspaceState(form.outputName, '');
+  const [logZ, setLogZ] = useWorkspaceState(form.logZ, true);
+  const [background, setBackground] = useWorkspaceState(form.background, false);
   const [backgroundJob, setBackgroundJob] = React.useState<Job | null>(null);
   const [preview, setPreview] = React.useState<DynamicalPreview | null>(null);
   const { result, running, error, run, resultInputs, resultIdentity, resultStatus, backendAvailable } = useAnalysisRunner<DynamicalPowerSpectrumData>(
@@ -272,7 +275,7 @@ const DynamicalPowerSpectrumPage: React.FC = () => {
                     the job finishes.
                   </Typography>
                   <PlotlyChart
-                    workspaceKey="QuickLook/DynamicalPowerSpectrum/index.tsx:previewChart"
+                    workspaceKey={form.previewChart}
                     data={[
                       {
                         z: preview.dyn_ps,
@@ -321,7 +324,7 @@ const DynamicalPowerSpectrumPage: React.FC = () => {
                 </Alert>
               )}
               {result ? (
-                <PlotlyChart workspaceKey='QuickLook/DynamicalPowerSpectrum/index.tsx:chart:1'                   data={heatmap}
+                <PlotlyChart workspaceKey={form.chart1}                   data={heatmap}
                   layout={{
                     xaxis: { title: { text: 'Time (s)' } },
                     yaxis: { title: { text: 'Frequency (Hz)' } },

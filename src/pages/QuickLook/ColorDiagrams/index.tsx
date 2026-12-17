@@ -1,3 +1,4 @@
+import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React from 'react';
 import {
@@ -44,7 +45,8 @@ import {
   parseBand,
 } from '@/utils/colorDiagrams';
 
-const KEY = 'QuickLook/ColorDiagrams/index.tsx';
+const form = quickLookFields.ColorDiagrams;
+
 
 interface BandFieldsProps {
   label: string;
@@ -74,18 +76,18 @@ const BandFields: React.FC<BandFieldsProps> = ({ label, unit, value, onChange })
 );
 
 const ColorDiagramsPage: React.FC = () => {
-  const [eventList, setEventList] = useWorkspaceState(`${KEY}:eventList:1`, '');
+  const [eventList, setEventList] = useWorkspaceState(form.eventList, '');
   const { draft: selectionDraft, setDraft: setSelectionDraft, selection, error: selectionError } =
-    useEventSelection(`${KEY}:selection`, { spectral: false });
-  const [usePi, setUsePi] = useWorkspaceState(`${KEY}:usePi:2`, false);
-  const [color1, setColor1] = useWorkspaceState<ColorInput>(`${KEY}:color1:3`, DEFAULT_COLOR1);
-  const [color2Enabled, setColor2Enabled] = useWorkspaceState(`${KEY}:color2Enabled:4`, true);
-  const [color2, setColor2] = useWorkspaceState<ColorInput>(`${KEY}:color2:5`, DEFAULT_COLOR2);
-  const [intensity, setIntensity] = useWorkspaceState<BandInput>(`${KEY}:intensity:6`, DEFAULT_INTENSITY);
-  const [wholeGtis, setWholeGtis] = useWorkspaceState(`${KEY}:wholeGtis:7`, false);
-  const [segmentSize, setSegmentSize] = useWorkspaceState(`${KEY}:segmentSize:8`, '16');
-  const [hidColor, setHidColor] = useWorkspaceState<'color1' | 'color2'>(`${KEY}:hidColor:9`, 'color2');
-  const [outputName, setOutputName] = useWorkspaceState(`${KEY}:outputName:10`, '');
+    useEventSelection(form.selection, { spectral: false });
+  const [usePi, setUsePi] = useWorkspaceState(form.usePi, false);
+  const [color1, setColor1] = useWorkspaceState<ColorInput>(form.color1, DEFAULT_COLOR1);
+  const [color2Enabled, setColor2Enabled] = useWorkspaceState(form.color2Enabled, true);
+  const [color2, setColor2] = useWorkspaceState<ColorInput>(form.color2, DEFAULT_COLOR2);
+  const [intensity, setIntensity] = useWorkspaceState<BandInput>(form.intensity, DEFAULT_INTENSITY);
+  const [wholeGtis, setWholeGtis] = useWorkspaceState(form.wholeGtis, false);
+  const [segmentSize, setSegmentSize] = useWorkspaceState(form.segmentSize, '16');
+  const [hidColor, setHidColor] = useWorkspaceState<'color1' | 'color2'>(form.hidColor, 'color2');
+  const [outputName, setOutputName] = useWorkspaceState(form.outputName, '');
 
   const {
     result,
@@ -384,7 +386,7 @@ const ColorDiagramsPage: React.FC = () => {
                         </Typography>
                         {hasColor2 ? (
                           <PlotlyChart
-                            workspaceKey={`${KEY}:chart:1`}
+                            workspaceKey={form.chart1}
                             data={ccdTraces}
                             layout={{
                               showlegend: false,
@@ -405,7 +407,7 @@ const ColorDiagramsPage: React.FC = () => {
                           Hardness-intensity diagram
                         </Typography>
                         <PlotlyChart
-                          workspaceKey={`${KEY}:chart:2`}
+                          workspaceKey={form.chart2}
                           data={hidTraces}
                           layout={{
                             showlegend: false,
@@ -421,7 +423,7 @@ const ColorDiagramsPage: React.FC = () => {
                         Colours against time
                       </Typography>
                       <PlotlyChart
-                        workspaceKey={`${KEY}:chart:3`}
+                        workspaceKey={form.chart3}
                         data={colorTimeTraces}
                         layout={{
                           showlegend: true,
@@ -436,7 +438,7 @@ const ColorDiagramsPage: React.FC = () => {
                         Intensity against time
                       </Typography>
                       <PlotlyChart
-                        workspaceKey={`${KEY}:chart:4`}
+                        workspaceKey={form.chart4}
                         data={intensityTimeTraces}
                         layout={{
                           showlegend: false,

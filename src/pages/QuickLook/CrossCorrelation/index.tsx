@@ -1,3 +1,4 @@
+import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, {} from 'react';
 import {
@@ -25,16 +26,18 @@ import { correlationApi, CorrelationData } from '@/api/correlationApi';
 import SchemaForm from '@/components/forms/SchemaForm';
 import { parseSchemaValue, useFormSchema } from '@/components/forms/schemaValues';
 
+const form = quickLookFields.CrossCorrelation;
+
 
 const CrossCorrelationPage: React.FC = () => {
-  const [eventList1, setEventList1] = useWorkspaceState('QuickLook/CrossCorrelation/index.tsx:eventList1:1', '');
-  const [eventList2, setEventList2] = useWorkspaceState('QuickLook/CrossCorrelation/index.tsx:eventList2:2', '');
-  const pair = usePairedSelection('QuickLook/CrossCorrelation/index.tsx');
+  const [eventList1, setEventList1] = useWorkspaceState(form.eventList1, '');
+  const [eventList2, setEventList2] = useWorkspaceState(form.eventList2, '');
+  const pair = usePairedSelection(form.prefix);
   const effectiveEventList2 = pair.twoBand ? eventList1 : eventList2;
-  const [dt, setDt] = useWorkspaceState('QuickLook/CrossCorrelation/index.tsx:dt:3', '0.1');
-  const [mode, setMode] = useWorkspaceState('QuickLook/CrossCorrelation/index.tsx:mode:4', 'same');
-  const [norm, setNorm] = useWorkspaceState('QuickLook/CrossCorrelation/index.tsx:norm:5', 'none');
-  const [outputName, setOutputName] = useWorkspaceState('QuickLook/CrossCorrelation/index.tsx:outputName:6', '');
+  const [dt, setDt] = useWorkspaceState(form.dt, '0.1');
+  const [mode, setMode] = useWorkspaceState(form.mode, 'same');
+  const [norm, setNorm] = useWorkspaceState(form.norm, 'none');
+  const [outputName, setOutputName] = useWorkspaceState(form.outputName, '');
   const {
     result, running, error, run, resultInputs, resultIdentity, resultStatus, backendAvailable, resultStale,
   } = useAnalysisRunner<CorrelationData>('Cross Correlation');
@@ -189,7 +192,7 @@ const CrossCorrelationPage: React.FC = () => {
               )}
               {result ? (
                 <>
-                  <PlotlyChart workspaceKey='QuickLook/CrossCorrelation/index.tsx:chart:1'                     data={traces}
+                  <PlotlyChart workspaceKey={form.chart1}                     data={traces}
                     layout={{
                       xaxis: { title: { text: 'Time lag (s)' } },
                       yaxis: { title: { text: 'Correlation' } },

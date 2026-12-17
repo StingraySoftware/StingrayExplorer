@@ -1,3 +1,4 @@
+import { MemoryRouter } from 'react-router';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -187,6 +188,29 @@ describe('SpectrumSignificance', () => {
     expect(screen.queryByLabelText('Modulation upper limit result')).not.toBeInTheDocument();
     expect(savedDiagnostics()).toEqual({});
     expect(screen.getByRole('button', { name: 'Compute upper limit' })).toBeEnabled();
+  });
+
+  it('keeps restored peak rows stable while waiting for the catalogue to confirm their identity', async () => {
+    significantPowers.mockResolvedValue(ok(significant));
+    const { props, unmount } = renderPanel();
+    await userEvent.click(screen.getByRole('button', { name: 'Find significant powers' }));
+    await screen.findByLabelText('Significant powers result');
+    const records = savedAnalyses();
+    unmount();
+    act(() => restoreAnalyses(records));
+    const spectrum = {
+      name: props.spectrumName, result_id: resultId, freq: [7.25, 14.5], power: [0.41, 0.02],
+      n_freq: 2, df: 0.01, inputs: [{ name: 'events', dataset_id: 'event-1' }],
+    };
+    const panel = (available: boolean) => (
+      <MemoryRouter><SpectrumSignificance {...props} spectrum={spectrum} available={available} /></MemoryRouter>
+    );
+    const view = render(panel(false));
+    const text = screen.getByLabelText('Significant powers result').textContent;
+    expect(screen.getByRole('button', { name: 'Search around 7.25 Hz' })).toBeDisabled();
+    view.rerender(panel(true));
+    expect(screen.getByLabelText('Significant powers result').textContent).toBe(text);
+    expect(screen.getByRole('button', { name: 'Search around 7.25 Hz' })).toBeEnabled();
   });
 
   it('restores saved significance, upper limits, warnings and annotations as read-only', async () => {
