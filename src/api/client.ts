@@ -41,7 +41,7 @@ class ApiClient {
       try {
         const port = await window.electronAPI.getBackendPort();
         if (port && port !== this.port) {
-          console.log(`[ApiClient] Port updated: ${this.port} -> ${port}`);
+          if (import.meta.env.DEV) console.log(`[ApiClient] Port updated: ${this.port} -> ${port}`);
           await this.setPort(port);
         }
       } catch (error) {
@@ -70,7 +70,7 @@ class ApiClient {
     if (!isBackendEpochCurrent(epoch)) return obsoleteResponse();
     const url = `${this.baseUrl}${endpoint}`;
 
-    console.log(`[ApiClient] ${options.method || 'GET'} ${url}`);
+    if (import.meta.env.DEV) console.log(`[ApiClient] ${options.method || 'GET'} ${endpoint.split('?')[0]}`);
 
     const defaultHeaders: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -96,7 +96,7 @@ class ApiClient {
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
         if (!isBackendEpochCurrent(epoch)) return obsoleteResponse();
-        console.error(`[ApiClient] HTTP ${response.status}:`, errorData);
+        console.error(`[ApiClient] HTTP ${response.status}`);
         const validationMessage = Array.isArray(errorData.detail)
           ? errorData.detail
               .map((issue: { loc?: Array<string | number>; msg?: string }) => {
@@ -129,7 +129,7 @@ class ApiClient {
       if (data.success && isWorkspaceRequest && (method === 'DELETE' || /^\/api\/(jobs\/|data\/(load|derived\/))/.test(endpoint))) {
         markWorkspaceChanged('Data workspace changed');
       }
-      console.log(`[ApiClient] Response:`, data.success ? 'success' : 'failed');
+      if (import.meta.env.DEV) console.log(`[ApiClient] Response:`, data.success ? 'success' : 'failed');
       return data;
     } catch (error) {
       if (!isBackendEpochCurrent(epoch)) return obsoleteResponse();

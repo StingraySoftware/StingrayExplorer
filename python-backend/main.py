@@ -525,6 +525,8 @@ def create_app(
     )
     app.include_router(timing_routes.router, prefix="/api/timing", tags=["Timing"])
     app.include_router(log_routes.router, prefix="/api/logs", tags=["Logs"])
+    if not getattr(sys, "frozen", False):
+        app.include_router(log_routes.development_router, prefix="/api/logs", tags=["Logs"])
     app.include_router(archive_routes.router, prefix="/api/archive", tags=["Archive"])
     app.include_router(job_routes.router, prefix="/api/jobs", tags=["Jobs"])
     app.include_router(

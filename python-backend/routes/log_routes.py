@@ -12,6 +12,7 @@ from fastapi.responses import StreamingResponse
 from utils.log_stream import log_stream_manager
 
 router = APIRouter()
+development_router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
@@ -89,7 +90,7 @@ async def get_log_status() -> dict:
     }
 
 
-@router.post("/test")
+@development_router.post("/test")
 async def test_log_generation() -> dict:
     """
     Generate test log messages at various levels for testing the SSE stream.
