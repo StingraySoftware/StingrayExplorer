@@ -79,6 +79,45 @@ async def _success(client, path, body):
     return payload
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", [None, "recorded_coherence"])
+async def test_fits_coherence_has_the_same_json_frequency_axis_as_lags(tmp_path, name):
+    source = tmp_path / "coherence.evt"
+    _write_observation(source)
+    app = _empty_app()
+    state = app.state.state_manager
+    with warnings.catch_warnings(record=True):
+        events = EventList.read(str(source), fmt="ogip")
+    state.add_event_data("observation", events)
+    dataset_id = state.get_event_identity("observation")
+    pair = {
+        "event_list_1_name": "observation",
+        "event_list_2_name": "observation",
+        "expected_dataset_ids": [dataset_id, dataset_id],
+        "selection_1": {"pi_range": [200, 400]},
+        "selection_2": {"pi_range": [400, 600]},
+        "dt": 0.6,
+        "segment_size": 9.6,
+    }
+    async with client_for(app) as client:
+        lags = await _success(client, "/api/timing/time-lags", pair)
+        response = await _success(
+            client, "/api/timing/coherence", {**pair, "output_name": name}
+        )
+    result = response["data"]
+    assert result["freq"] == lags["data"]["freq"]
+    np.testing.assert_allclose(result["freq"], np.fft.rfftfreq(16, 0.6)[1:-1])
+    assert len(result["coherence"]) == len(result["freq"])
+    if name:
+        stored = state.copy_analysis_result(
+            name, expected_result_id=response["stored_result"]["result_id"]
+        )
+        assert stored["freq"] == result["freq"]
+        assert stored["coherence"] == result["coherence"]
+    else:
+        assert "stored_result" not in response
+
+
 def _analysis_record(data, inputs, warnings):
     return {
         "result": deepcopy(data),

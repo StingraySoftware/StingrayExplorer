@@ -1011,7 +1011,10 @@ class TimingService(BaseService):
                     selection_record(event_list_1),
                     selection_record(event_list_2),
                 ],
-                "freq": cs.freq.tolist(),
+                # The FITS clock can promote this axis to longdouble. Its
+                # tolist() retains NumPy scalars that FastAPI cannot encode.
+                # Match the lag and cross-spectrum JSON projections.
+                "freq": np.asarray(cs.freq, dtype=float).tolist(),
                 "coherence": _finite_list(coherence_vals),
                 "coherence_err": (
                     _finite_list(coherence_err) if coherence_err is not None else None
