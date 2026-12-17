@@ -161,6 +161,28 @@ limitations. The full-resolution JSON reference is serialized from the same
 matrix after memory sampling; it is a payload-size comparison, not a measured
 historical version of the whole app.
 
+For a larger FITS scan, choose an existing scratch directory with room for
+the generated observation and one equally large snapshot. The default uses
+nine segments. The following run needs about 4.33 GB of free space.
+
+.. code-block:: bash
+
+   pixi run -e dev python scripts/benchmark_fits_slices.py --scratch /path/to/scratch --segments 5500
+
+The script generates 180,224,000 events in chunks, pins the file it created
+and checks a 131,072-row selection against the expected times and channels.
+It then scans the file with the backend time reader and segment accumulator.
+A gap removes one segment. The script checks the remaining 5,499 segments
+against an independent FFT of the known counts, including Leahy powers and
+uncertainties. The scan is a backend experiment. The desktop's **Stream
+segments** control still needs an event list in memory.
+
+The JSON lines report wall time in seconds, process RSS and logical snapshot
+size in bytes. Sampling every 100 ms can miss short peaks or a whole
+snapshot on small inputs. The input file size is reported separately. Both
+files are temporary. Only generated data is used. Report storage, system
+load and cache conditions alongside timings.
+
 Workspace workflow acceptance
 -----------------------------
 

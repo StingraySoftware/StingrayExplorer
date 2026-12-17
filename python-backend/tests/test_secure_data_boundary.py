@@ -1648,3 +1648,104 @@ def test_partial_fits_fails_closed_during_snapshot(tmp_path, interrupt):
             )
     assert triggered
     assert not state.has_event_data("selected")
+
+
+def test_time_scan_releases_mapped_rows_and_respects_cancellation(tmp_path):
+    import weakref
+
+    path = tmp_path / "events.evt"
+    times = _write_slice_observation(path)
+    with fits.open(path, mode="update") as hdus:
+        hdus[1].header.update(TSCAL1=0.5, TZERO1=16.0, TIMEZERO=8.0)
+    expected = times * 0.5 + 24
+    cancelled = threading.Event()
+    with data_service_module._open_granted_source(
+        str(path), _grant(path), None
+    ) as source:
+        with data_service_module._partial_event_source(
+            source, "ogip", None
+        ) as snapshot:
+            with data_service_module._partial_fits_reader(
+                snapshot, data_kind="times"
+            ) as reader:
+                first_map = weakref.ref(reader.data_hdu.data)
+                chunks = data_service_module._fits_time_chunks(
+                    reader, len(times), cancelled.is_set, window_bytes=12 * 65536
+                )
+                first = next(chunks)
+                second = next(chunks)
+                assert first_map() is None
+                np.testing.assert_array_equal(first, expected[:65536])
+                np.testing.assert_array_equal(second, expected[65536:])
+                assert list(chunks) == []
+                scan = data_service_module._fits_time_chunks(
+                    reader, len(times), cancelled.is_set
+                )
+                np.testing.assert_array_equal(next(scan), first)
+                cancelled.set()
+                with pytest.raises(InterruptedError, match="cancelled"):
+                    next(scan)
+
+
+def test_fits_segment_scan_matches_loaded_observation_across_gti_gap(tmp_path):
+    from stingray import AveragedPowerspectrum
+    from services.spectrum_service import SpectrumService
+    from services.streamed_spectrum import segment_counts
+
+    path = tmp_path / "events.evt"
+    rows = len(_write_slice_observation(path))
+    # Vary counts from one segment to the next, including events in the gap.
+    times = np.sort(np.random.default_rng(20261217).uniform(0, 512, rows))
+    with fits.open(path, mode="update") as hdus:
+        hdus[1].data["TIME"] = times
+    state = StateManager()
+    loaded = _load_observation_slice(DataService(state), path, "full")
+    assert loaded["success"], loaded
+    dt, length = 0.125, 32
+    result = SpectrumService(state).create_averaged_power_spectrum(
+        event_list_name="selected",
+        dt=dt,
+        segment_size=length,
+        norm="leahy",
+        output_name="full",
+    )
+    assert result["success"], result
+    expected = state.get_spectrum_data("full")
+    with data_service_module._open_granted_source(
+        str(path), _grant(path), None
+    ) as source:
+        with data_service_module._partial_event_source(
+            source, "ogip", None
+        ) as snapshot:
+            with data_service_module._partial_fits_reader(
+                snapshot, data_kind="times"
+            ) as reader:
+                chunks = data_service_module._fits_time_chunks(
+                    reader, rows, None, chunk_size=4093, window_bytes=12 * 16384
+                )
+                actual = AveragedPowerspectrum.from_lc_iterable(
+                    segment_counts(chunks, reader.gti, dt, length),
+                    dt,
+                    segment_size=length,
+                    norm="leahy",
+                    silent=True,
+                )
+    for field in (
+        "freq",
+        "power",
+        "power_err",
+        "unnorm_power",
+        "unnorm_power_err",
+        "m",
+        "nphots",
+    ):
+        np.testing.assert_array_equal(getattr(actual, field), getattr(expected, field))
+    assert actual.m == 15
+    counts, _ = np.histogram(times, np.arange(4097) * dt)
+    good = np.delete(counts.reshape(16, 256), 6, axis=0)
+    fft = np.fft.rfft(good, axis=1)[:, 1:-1]
+    reference = 2 * np.mean(abs(fft) ** 2, axis=0) / good.sum(axis=1).mean()
+    np.testing.assert_allclose(actual.power, reference, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(
+        actual.power_err, reference / np.sqrt(15), rtol=1e-12, atol=1e-12
+    )

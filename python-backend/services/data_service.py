@@ -410,15 +410,41 @@ def _event_row_count(reader) -> int:
     return int(rows)
 
 
+def _fits_time_chunks(
+    reader, total_events, cancellation_check, *, chunk_size=65536, window_bytes=32 << 20
+):
+    """Scan only TIME from a private snapshot, releasing touched mmap pages.
+
+    Stingray applies the time offset to each slice, yielding detached arrays.
+    Astropy caches the mapped FITS record array on the HDU until released.
+    Dropping that cache periodically keeps old pages out of a long scan.
+    """
+    if reader.data_kind != "times":
+        raise ValueError("A time-only FITS reader is required")
+    hdu = reader.data_hdu
+    row_bytes = max(1, int(hdu.header["NAXIS1"]))
+    batch = min(chunk_size, max(1, window_bytes // row_bytes))
+    mapped_bytes = 0
+    for first in range(0, total_events, batch):
+        _raise_if_cancelled(cancellation_check)
+        stop = min(first + batch, total_events)
+        size = (stop - first) * row_bytes
+        # A non-mapped Astropy configuration already holds the table in
+        # memory. Evicting it there would reread the entire file each time.
+        if fits.conf.use_memmap and mapped_bytes and mapped_bytes + size > window_bytes:
+            del hdu.data
+            mapped_bytes = 0
+        yield reader[first:stop]
+        mapped_bytes += size
+
+
 def _duration_without_gtis(source, total_events, cancellation_check):
     """Match max(time) - min(time), including TIMEZERO and unsorted inputs."""
     if total_events == 0:
         return 0.0
     low, high = np.inf, -np.inf
     with _partial_fits_reader(source, data_kind="times") as times_reader:
-        for first in range(0, total_events, 65536):
-            _raise_if_cancelled(cancellation_check)
-            times = times_reader[first:min(first + 65536, total_events)]
+        for times in _fits_time_chunks(times_reader, total_events, cancellation_check):
             low = np.minimum(low, times.min())
             high = np.maximum(high, times.max())
     return float(high - low)
