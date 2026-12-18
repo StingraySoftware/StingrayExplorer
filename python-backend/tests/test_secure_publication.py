@@ -753,3 +753,56 @@ def test_gti_mask_history_and_export_after_reopen(tmp_path):
     np.testing.assert_array_equal(table["time"], [2.5, 3.5, 6.5, 7.5])
     np.testing.assert_array_equal(table["pi"], [2, 3, 6, 7])
     np.testing.assert_array_equal(table["energy"], [3, 4, 7, 8])
+
+
+@requires_posix_publication
+def test_gti_csv_condition_project_roundtrip_and_grants(tmp_path):
+    import csv
+    from hashlib import sha256
+
+    from services.gti_files import ExportTable, ImportTable, export_table, import_table
+    from services.gti_tables import Condition, condition_intervals
+    from services.project_service import ProjectService
+    from services.state_manager import StateManager
+    from tests.test_gti_tables import install, rows
+
+    state = StateManager()
+    request = Condition(**install(state), quantity="rate", minimum=4, maximum=10)
+    data = condition_intervals(state, request)
+    project = tmp_path / "windows.srproj"
+    saved = ProjectService(state).save(str(project), _write_grant(project), {})
+    assert saved["success"], saved
+    restored = StateManager()
+    opened = ProjectService(restored).reopen(
+        str(project), issue_file_grant(str(project), access="read").grant
+    )
+    assert opened["success"], opened
+    reopened = condition_intervals(restored, request)
+    assert rows(data) == rows(reopened)
+    assert data["metadata"] == reopened["metadata"]
+    path = tmp_path / "windows.csv"
+    target = ExportTable(path=str(path), grant=_write_grant(path),
+                         gtis=rows(reopened), metadata=reopened["metadata"])
+    receipt = export_table(target)
+    raw = path.read_bytes()
+    assert receipt["verified"] and sha256(raw).hexdigest() == receipt["sha256"]
+    assert str(tmp_path).encode() not in raw
+    records = csv.DictReader(raw.decode("ascii").splitlines()[1:])
+    assert [[float(r["START"]), float(r["STOP"])] for r in records] == [
+        [0, 1], [2, 3], [4, 4.5], [5, 5.5]
+    ]
+    with pytest.raises((OSError, ValueError)):
+        export_table(target)
+    assert path.read_bytes() == raw
+    source = ImportTable(path=str(path), grant=issue_file_grant(str(path), access="read").grant)
+    imported = import_table(source)
+    assert imported["metadata"] == data["metadata"]
+    assert rows(imported) == rows(data)
+    assert imported["provenance"]["input_source"]["sha256"] == receipt["sha256"]
+    other = tmp_path / "other.csv"
+    other.write_bytes(raw)
+    with pytest.raises((OSError, ValueError)):
+        import_table(source.model_copy(update={"path": str(other)}))
+    with pytest.raises((OSError, ValueError)):
+        export_table(target.model_copy(update={"path": str(tmp_path / "different.csv")}))
+    assert not (tmp_path / "different.csv").exists()

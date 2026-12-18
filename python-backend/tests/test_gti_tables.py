@@ -134,3 +134,46 @@ async def test_condition_routes():
             },
         )
         assert rows(filtered.json()["data"]) == [[1, 1.25]]
+
+
+def test_csv_header_integrity_and_exact_decimal_values():
+    from services.gti_files import decode, encode
+    from services.gti_tables import TableMetadata
+
+    array = np.array([[-0.125, 1.1], [1e9, np.nextafter(1e9, np.inf)]])
+    meta = TableMetadata(time_reference="relative_seconds")
+    raw = encode(array, meta)
+    restored, timing = decode(raw.replace(b"\n", b"\r\n"), "absolute_mission_time")
+    assert timing == meta
+    np.testing.assert_array_equal(restored, array)
+    for altered in (
+        raw.replace(b"1.1,", b"1.2,") + b"0,1\n",
+        raw.replace(b"relative_seconds", b"absolute_mission_time"),
+    ):
+        with pytest.raises(ValueError, match="checksum"):
+            decode(altered)
+
+
+def test_plain_csv_requires_explicit_basis_and_accurate_values():
+    from services.gti_files import MAX_BYTES, decode
+
+    raw = b"start,stop\r\n1e-2,2e+2\r\n"
+    with pytest.raises(ValueError, match="reference"):
+        decode(raw)
+    array, metadata = decode(raw, "relative_seconds")
+    np.testing.assert_array_equal(array, [[0.01, 200]])
+    assert metadata.time_reference == "relative_seconds"
+    for bad in [
+        b"START,STOP\n" + row
+        for row in (
+            b"0,nan",
+            b"0,1e900",
+            b"1e-999,1",
+            b"0,1\n0,3",
+            b"1,2,3",
+            b"0,=x",
+            b"0,1\n" * 10001,
+        )
+    ] + [b"x" * (MAX_BYTES + 1), b"\xff", b"start_ms,stop_ms\n0,1"]:
+        with pytest.raises(ValueError):
+            decode(bad, "relative_seconds")

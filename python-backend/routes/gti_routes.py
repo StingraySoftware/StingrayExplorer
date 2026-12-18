@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
+from services.gti_files import ExportTable, ImportTable, export_table, import_table
 from services.gti_service import GTIService
 from services.gti_tables import Condition, IntervalFilter, condition_intervals, filter_intervals
 from services.utility_helpers import MAX_GTI_ROWS
@@ -205,3 +206,13 @@ async def condition(request: Condition, service: GTIServiceDependency):
 @router.post("/filter", response_model=UtilityResponse)
 async def filter_gtis(request: IntervalFilter):
     return await _table_operation(filter_intervals, request)
+
+
+@router.post("/table/import", response_model=UtilityResponse)
+async def read_table(request: ImportTable):
+    return await _table_operation(import_table, request)
+
+
+@router.post("/table/export", response_model=UtilityResponse)
+async def write_table(request: ExportTable):
+    return await _table_operation(export_table, request)
