@@ -572,3 +572,58 @@ def test_curve_pair_export_and_reopen(tmp_path):
             expected = before[column]
             assert target.get_analysis_result(operation)["provenance"] == before["provenance"]
         np.testing.assert_array_equal(table[column], expected)
+
+
+@requires_posix_publication
+def test_dynamical_diagnostics_reopen_and_export(tmp_path):
+    import numpy as np
+    from astropy.table import Table
+
+    from services.dynamical_diagnostics import DiagnosticRequest, DiagnosticService
+    from services.io_utility_service import IOUtilityService
+    from services.project_service import ProjectService
+    from services.state_manager import StateManager
+    from tests.test_dynamical_diagnostics import install
+
+    state = StateManager()
+    args, _, _ = install(state)
+    service = DiagnosticService(state)
+    methods = {
+        "rebin": {"frequency_factor": 2, "time_factor": 2},
+        "ridge": {"freq_min": 1, "freq_max": 5},
+        "shift_add": {"freq_min": 1, "freq_max": 5, "half_width": 2},
+        "band_rms": {"freq_min": 1, "freq_max": 5, "noise_density": 0.02},
+    }
+    for method, params in methods.items():
+        response = service.run(DiagnosticRequest(
+            **args, **params, method=method, output_name=method
+        ))
+        assert response["success"], response
+    project = tmp_path / "dynamic.srproj"
+    saved = ProjectService(state).save(str(project), _write_grant(project), {})
+    assert saved["success"], saved
+    target = StateManager()
+    opened = ProjectService(target).reopen(
+        str(project), issue_file_grant(str(project), access="read").grant
+    )
+    assert opened["success"], opened
+    io = IOUtilityService(target)
+    catalogue = io.list_exportable_objects()["data"]["objects"]
+    for method in methods:
+        path = tmp_path / f"{method}.ecsv"
+        entry, = [item for item in catalogue if item["name"] == method]
+        exported = io.export_object(
+            "analysis_result", method, "ecsv", str(path), _write_grant(path),
+            expected_result_id=entry["result_id"],
+        )
+        assert exported["success"], exported
+        table = Table.read(path, format="ascii.ecsv")
+        original = state.get_analysis_result(method)
+        assert target.get_analysis_result(method)["provenance"] == original["provenance"]
+        assert original["provenance"]["input_source"]["result_id"] == args["expected_result_id"]
+        for key in original["metadata"]["units"]:
+            expected = original[key]
+            if key == "rms":
+                np.testing.assert_array_equal(np.ma.getmaskarray(table[key]), [v is None for v in expected])
+            else:
+                np.testing.assert_array_equal(table[key], expected)

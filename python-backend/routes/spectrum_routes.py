@@ -10,6 +10,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_valida
 from models.event_selection import EventSelection
 
 from services.spectrum_service import SpectrumService
+from services.dynamical_diagnostics import DiagnosticRequest, DiagnosticService
 from services.curve_pairs import CurvePairRequest, CurvePairService
 
 router = APIRouter()
@@ -20,6 +21,16 @@ def get_spectrum_service(request: Request) -> SpectrumService:
     return SpectrumService(
         state_manager=request.app.state.state_manager,
         performance_monitor=request.app.state.performance_monitor,
+    )
+
+
+@router.post("/dynamical-diagnostic")
+async def dynamical_diagnostic(request: DiagnosticRequest, http_request: Request):
+    state = http_request.app.state
+    return await asyncio.to_thread(
+        DiagnosticService(state.state_manager).run,
+        request,
+        getattr(state, "job_manager", None),
     )
 
 
