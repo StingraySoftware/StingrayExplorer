@@ -56,7 +56,7 @@ export interface EventListSummary {
   /** Stable identity of this loaded dataset, independent of its display name. */
   dataset_id?: string;
   n_events: number;
-  time_range: [number, number];
+  time_range: [number | null, number | null];
   has_energy?: boolean;
   has_pi?: boolean;
   has_detector_id?: boolean;
@@ -72,7 +72,7 @@ export interface EventListSummary {
 }
 
 export interface EventListInfo extends EventListSummary {
-  duration: number;
+  duration: number | null;
   mjdref: number | null;
   // GTI details
   gti_list?: [number, number][];
@@ -352,8 +352,8 @@ export interface EventListFullPreview {
   // Core data
   times_preview: number[];
   n_events: number;
-  time_range: [number, number];
-  duration: number;
+  time_range: [number | null, number | null];
+  duration: number | null;
   // Energy data
   has_energy: boolean;
   energy_preview: number[] | null;

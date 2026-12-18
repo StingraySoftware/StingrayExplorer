@@ -59,3 +59,33 @@ async def test_inspection_requires_selected_id(app, suffix):
             await client.get(endpoint, params={"expected_dataset_id": replacement})
         ).json()
         assert current["success"] and current["data"]["dataset_id"] == replacement
+
+
+@pytest.mark.parametrize("view", ["list_event_lists", "get_event_list_info", "get_event_list_full_preview"])
+def test_empty_mask_does_not_hide_observations(view):
+    from services.gti_service import GTIService
+
+    state = StateManager()
+    state.add_event_data("input", EventList(
+        time=[1.0, 2.0], energy=[3.0, 3.5], pi=[300, 350], gti=[[0, 10]],
+    ))
+    saved = GTIService(state).save_masked("input", [[4, 8]], "quiet")
+    assert saved["success"], saved
+    service = DataService(state)
+    listing = view == "list_event_lists"
+    result = service.list_event_lists() if listing else getattr(service, view)("quiet")
+    assert result["success"], result
+    data = result["data"]
+    if listing:
+        assert {item["name"] for item in data} == {"quiet", "input"}
+        data = next(item for item in data if item["name"] == "quiet")
+    else:
+        assert data["duration"] is None
+        assert data.get("mean_count_rate") is None
+        assert data.get("energy_range") is None
+        assert data.get("pi_range") is None
+        assert data["good_time_count_rate"] == 0
+        assert data["total_gti_time"] == 4
+    assert data["n_events"] == 0
+    assert data["time_range"] == [None, None]
+    assert data["dataset_id"] == saved["data"]["destination_dataset_id"]

@@ -744,6 +744,17 @@ def _import_gti_summary(events):
     return {"gti_warnings": text.splitlines()[:MAX_PUBLIC_SCIENTIFIC_WARNINGS]}
 
 
+def _arrival_range(times):
+    """An empty observation has no first or last detected photon."""
+    if not len(times):
+        return [None, None]
+    return [_to_python_float(times.min()), _to_python_float(times.max())]
+
+
+def _arrival_span(times):
+    return _to_python_float(times.max() - times.min()) if len(times) else None
+
+
 def _inspection_rates(sorted_times, intervals):
     """Count half-open GTIs on the same ordered times used for arrival statistics."""
     if intervals is None or not len(intervals):
@@ -1968,15 +1979,12 @@ class DataService(BaseService):
             sorted_times = np.sort(event_list.time)
 
             # Basic info - use helper functions for numpy type conversion
-            duration = _to_python_float(event_list.time.max() - event_list.time.min())
+            duration = _arrival_span(event_list.time)
             info = {
                 "name": name,
                 "dataset_id": dataset_id,
                 "n_events": len(event_list.time),
-                "time_range": [
-                    _to_python_float(event_list.time.min()),
-                    _to_python_float(event_list.time.max()),
-                ],
+                "time_range": _arrival_range(event_list.time),
                 "duration": duration,
                 "has_energy": event_list.energy is not None,
                 "has_pi": event_list.pi is not None,
@@ -1987,12 +1995,12 @@ class DataService(BaseService):
             info.update(_inspection_rates(sorted_times, intervals))
 
             # Energy/PI range
-            if event_list.energy is not None:
+            if event_list.energy is not None and len(event_list.energy):
                 info["energy_range"] = [
                     _to_python_float(event_list.energy.min()),
                     _to_python_float(event_list.energy.max()),
                 ]
-            if event_list.pi is not None:
+            if event_list.pi is not None and len(event_list.pi):
                 info["pi_range"] = [int(event_list.pi.min()), int(event_list.pi.max())]
 
             # Mission metadata (if available)
@@ -2095,10 +2103,7 @@ class DataService(BaseService):
                         "name": name,
                         "dataset_id": dataset_id,
                         "n_events": len(event_list.time),
-                        "time_range": [
-                            _to_python_float(event_list.time.min()),
-                            _to_python_float(event_list.time.max()),
-                        ],
+                        "time_range": _arrival_range(event_list.time),
                         "has_energy": event_list.energy is not None,
                         "has_pi": event_list.pi is not None,
                         "has_detector_id": getattr(event_list, "detector_id", None)
@@ -2285,13 +2290,8 @@ class DataService(BaseService):
                 # Core data - use explicit float conversion for longdouble support
                 "times_preview": _to_python_float_list(event_list.time[:time_limit]),
                 "n_events": len(event_list.time),
-                "time_range": [
-                    _to_python_float(event_list.time.min()),
-                    _to_python_float(event_list.time.max()),
-                ],
-                "duration": _to_python_float(
-                    event_list.time.max() - event_list.time.min()
-                ),
+                "time_range": _arrival_range(event_list.time),
+                "duration": _arrival_span(event_list.time),
                 # Energy data
                 "has_energy": event_list.energy is not None,
                 "energy_preview": (
@@ -2304,7 +2304,7 @@ class DataService(BaseService):
                         _to_python_float(event_list.energy.min()),
                         _to_python_float(event_list.energy.max()),
                     ]
-                    if event_list.energy is not None
+                    if event_list.energy is not None and len(event_list.energy)
                     else None
                 ),
                 # PI data
@@ -2316,7 +2316,7 @@ class DataService(BaseService):
                 ),
                 "pi_range": (
                     [int(event_list.pi.min()), int(event_list.pi.max())]
-                    if event_list.pi is not None
+                    if event_list.pi is not None and len(event_list.pi)
                     else None
                 ),
                 # GTI data - sort each interval to handle inverted GTIs from unsorted data
@@ -2376,6 +2376,10 @@ class DataService(BaseService):
             # Check for additional columns
             additional_cols = []
             for attr in dir(event_list):
+                # The computed mask property calls create_gti_mask, which
+                # requires a nonempty time array even for valid exposure.
+                if attr == "mask" and not len(event_list.time):
+                    continue
                 if not attr.startswith("_") and attr not in [
                     "time",
                     "energy",

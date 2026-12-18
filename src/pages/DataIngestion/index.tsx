@@ -1413,7 +1413,8 @@ const DataIngestionPage: React.FC = () => {
   };
 
   // Format time range
-  const formatTimeRange = (range: [number, number]): string => {
+  const formatTimeRange = (range: EventListSummary['time_range']): string => {
+    if (range[0] === null || range[1] === null) return 'No photon arrivals';
     const duration = range[1] - range[0];
     return `${duration.toFixed(2)}s`;
   };
@@ -2838,7 +2839,7 @@ const DataIngestionPage: React.FC = () => {
                     <Typography variant="caption" sx={{
                       color: "text.secondary"
                     }}>Duration</Typography>
-                    <Typography variant="body1">{selectedEventListDetails.duration.toFixed(6)}s</Typography>
+                    <Typography variant="body1">{selectedEventListDetails.duration == null ? 'N/A' : selectedEventListDetails.duration.toFixed(6) + 's'}</Typography>
                   </Grid>
                   <Grid
                     size={{
@@ -2908,7 +2909,7 @@ const DataIngestionPage: React.FC = () => {
                     <Typography variant="caption" sx={{
                       color: "text.secondary"
                     }}>Start Time</Typography>
-                    <Typography variant="body1">{selectedEventListDetails.time_range[0].toFixed(6)}</Typography>
+                    <Typography variant="body1">{selectedEventListDetails.time_range[0]?.toFixed(6) ?? 'N/A'}</Typography>
                   </Grid>
                   <Grid
                     size={{
@@ -2918,7 +2919,7 @@ const DataIngestionPage: React.FC = () => {
                     <Typography variant="caption" sx={{
                       color: "text.secondary"
                     }}>End Time</Typography>
-                    <Typography variant="body1">{selectedEventListDetails.time_range[1].toFixed(6)}</Typography>
+                    <Typography variant="body1">{selectedEventListDetails.time_range[1]?.toFixed(6) ?? 'N/A'}</Typography>
                   </Grid>
                   {selectedEventListDetails.min_time_diff !== undefined && (
                     <Grid
@@ -3084,7 +3085,7 @@ const DataIngestionPage: React.FC = () => {
                       }}>
                       <Paper variant="outlined" sx={{ p: 2, textAlign: 'center' }}>
                         <Typography variant="h4" color="secondary">
-                          {fullPreviewData.duration.toFixed(6)}s
+                          {fullPreviewData.duration == null ? 'N/A' : fullPreviewData.duration.toFixed(6) + 's'}
                         </Typography>
                         <Typography variant="caption" sx={{
                           color: "text.secondary"
@@ -3154,7 +3155,7 @@ const DataIngestionPage: React.FC = () => {
                       <Typography variant="body1" sx={{
                         fontFamily: "monospace"
                       }}>
-                        {fullPreviewData.time_range[0].toFixed(6)}
+                        {fullPreviewData.time_range[0]?.toFixed(6) ?? 'N/A'}
                       </Typography>
                     </Grid>
                     <Grid
@@ -3168,7 +3169,7 @@ const DataIngestionPage: React.FC = () => {
                       <Typography variant="body1" sx={{
                         fontFamily: "monospace"
                       }}>
-                        {fullPreviewData.time_range[1].toFixed(6)}
+                        {fullPreviewData.time_range[1]?.toFixed(6) ?? 'N/A'}
                       </Typography>
                     </Grid>
                     <Grid
