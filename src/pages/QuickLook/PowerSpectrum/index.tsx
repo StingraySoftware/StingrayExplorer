@@ -237,7 +237,9 @@ const PowerSpectrumPage: React.FC = () => {
   return (
     <PageTemplate
       title="Power Spectrum"
-      description="Compute a single (non-averaged) power spectrum from an event list"
+      description={fromLightcurve
+        ? 'Compute a single (non-averaged) power spectrum from a stored light curve'
+        : 'Compute a single (non-averaged) power spectrum from an event list'}
       category="Frequency Domain"
       status="ready"
     >
@@ -507,7 +509,7 @@ const PowerSpectrumPage: React.FC = () => {
                   <Typography sx={{
                     color: "text.secondary"
                   }}>
-                    Choose an event list and compute a power spectrum.
+                    Choose {fromLightcurve ? 'a light curve' : 'an event list'} and compute a power spectrum.
                   </Typography>
                 </Box>
               )}
