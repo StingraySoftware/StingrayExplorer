@@ -1,0 +1,116 @@
+"""Partial event imports without GTI extensions must keep paired photon columns."""
+
+from pathlib import Path
+
+from astropy.io import fits
+import numpy as np
+import pytest
+
+from services.data_service import DataService
+from services.state_manager import StateManager
+from services.utility_helpers import GrantedReadFile
+
+
+DATA = Path(__file__).resolve().parents[2] / "files/data"
+
+
+def _read(path, start, stop):
+    state = StateManager()
+    with path.open("rb") as stream:
+        source = GrantedReadFile(path, stream, path.stat().st_size)
+        response = DataService(state).load_event_list_by_time_range(
+            str(path), "selected", start_time=start, end_time=stop, _file_source=source,
+        )
+    return response, state.get_event_data("selected")
+
+
+@pytest.mark.parametrize("suffix", ["", "_unsrt"])
+def test_calibrated_nustar_range_without_gtis(suffix):
+    path = DATA / f"monol_testA_calib{suffix}.evt"
+    rows = fits.getdata(path, "EVENTS")
+    time = rows["TIME"]
+    start, stop = np.sort(time)[[123, 601]]
+    mask = (time >= start) & (time < stop)
+    response, events = _read(path, start, stop)
+    assert response["success"], response
+    assert response["data"]["n_events"] == 478
+    np.testing.assert_array_equal(events.time, time[mask])
+    np.testing.assert_array_equal(events.energy, rows["ENERGY"][mask])
+    np.testing.assert_array_equal(events.gti, [[start, stop]])
+    assert events.mission == "nustar" and events.instr == "FPMA"
+    assert any("no gti" in s.lower() for s in response["data"]["gti_warnings"])
+    info = response["data"]["lazy_loading_info"]
+    assert info["actual_range"] == [start, stop]
+    assert info["total_file_duration"] == time.max() - time.min()
+
+
+def test_no_gti_outside_time_window_does_not_publish():
+    result, events = _read(DATA / "monol_testA_calib.evt", 5, 10)
+    assert not result["success"] and events is None
+    assert "No events found" in result["message"]
+
+
+def test_no_gti_mixed_clock_keeps_coincident_photons_across_chunk_boundary(tmp_path):
+    path = tmp_path / "clock.evt"
+    raw = np.arange(65540, dtype=np.int64) * 125
+    raw[65535:] = np.array([750, 0, 750, 1250, 1000])
+    channels = np.arange(len(raw), dtype=np.int32) % 512
+    table = fits.BinTableHDU.from_columns([
+        fits.Column(name="TIME", format="K", unit="us", array=raw),
+        fits.Column(name="PI", format="J", array=channels),
+    ], name="EVENTS")
+    table.header.update(
+        TELESCOP="NICER", INSTRUME="XTI", MJDREFI=58000, MJDREFF=0.0,
+        TIMEUNIT="ms", TIMEZERO=10000, TSTART=10000, TSTOP=19000,
+    )
+    table.writeto(path)
+    result, events = _read(path, 10.00075, 10.00125)
+    assert result["success"], result
+    times = raw.astype(np.longdouble) / 1_000_000 + 10
+    selected = (times >= 10.00075) & (times < 10.00125)
+    np.testing.assert_array_equal(events.time, times[selected])
+    np.testing.assert_array_equal(events.pi, channels[selected])
+    np.testing.assert_allclose(events.energy, channels[selected] * 0.01, rtol=1e-14)
+    np.testing.assert_array_equal(events.gti, [[10.00075, 10.00125]])
+
+
+def test_no_gti_wide_window_clips_to_the_observation():
+    path = DATA / "monol_testA_calib.evt"
+    response, events = _read(path, 79_999_000, 80_002_000)
+    assert response["success"]
+    np.testing.assert_array_equal(events.time, fits.getdata(path, "EVENTS")["TIME"])
+    np.testing.assert_array_equal(events.gti, [[80_000_000, 80_001_025]])
+    info = response["data"]["lazy_loading_info"]
+    assert info["actual_range"] == [80_000_000, 80_001_025]
+    assert info["loaded_duration"] == 1025
+
+
+def test_no_gti_cancel_after_a_time_chunk_leaves_no_events(tmp_path):
+    import sys
+    from services.data_service import _fits_time_chunks
+    from tests.test_secure_data_boundary import _write_slice_observation
+
+    path = tmp_path / "long.evt"
+    _write_slice_observation(path, with_gti=False, nrows=131073)
+    state = StateManager()
+    cancelled = False
+
+    def stop_after_chunk(frame, event, result):
+        nonlocal cancelled
+        if event == "return" and frame.f_code is _fits_time_chunks.__code__ and result is not None:
+            cancelled = True
+
+    previous = sys.getprofile()
+    with path.open("rb") as stream:
+        source = GrantedReadFile(path, stream, path.stat().st_size)
+        try:
+            sys.setprofile(stop_after_chunk)
+            response = DataService(state).load_event_list_by_time_range(
+                str(path), "selected", start_time=0, end_time=512,
+                _file_source=source, _cancellation_check=lambda: cancelled,
+            )
+        finally:
+            sys.setprofile(previous)
+    assert cancelled
+    assert not response["success"]
+    assert state.list_event_names() == []

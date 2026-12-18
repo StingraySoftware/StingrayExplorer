@@ -118,7 +118,8 @@ class EventClock:
             if cancellation_check is not None and cancellation_check():
                 raise InterruptedError("The data operation was cancelled")
             stop = min(first + 65536, len(times))
-            raw = hdu.data[start + first : start + stop][self.column]
+            rows = start[first:stop] if isinstance(start, np.ndarray) else slice(start + first, start + stop)
+            raw = hdu.data[rows][self.column]
             times[first:stop] = self.seconds(raw)
         if times is not events.time:
             events.time = times

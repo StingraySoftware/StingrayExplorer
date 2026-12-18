@@ -20,6 +20,13 @@ Local File
    When there are no GTIs, an index selection scans times in bounded chunks
    to determine the observation duration.
 
+   For a time range without a GTI table, use absolute times on the photon
+   clock, even for values below 1,000 seconds. The loader scans the time
+   column in chunks and keeps matching rows in file order, including
+   coincident photons. The selected interval assumes continuous exposure
+   within the observation bounds. Check for gaps and sort unordered
+   events before timing analysis.
+
    For a time range with GTIs, if both values are below 1,000 seconds,
    the loader treats them as offsets from the first GTI start. Otherwise
    enter times on the event clock, including ``TIMEZERO``. For example,

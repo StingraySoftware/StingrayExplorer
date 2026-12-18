@@ -620,6 +620,61 @@ def _duration_without_gtis(source, total_events, cancellation_check):
     return float(high - low)
 
 
+def _time_range_without_gtis(source, reader, clock, start, stop, cancellation_check):
+    """Scan on the photon clock when no GTI table can guide the reader.
+
+    The events need not be sorted. Keep contiguous selections as slices
+    and only gather row indices for disjoint matches, in original order.
+    """
+    low, high = np.inf, -np.inf
+    total = _event_row_count(reader)
+    offset = 0
+    pieces = []
+    with _partial_fits_reader(source, data_kind="times") as times_reader:
+        for times in _fits_time_chunks(times_reader, total, cancellation_check):
+            finite = np.isfinite(times)
+            if not np.all(finite):
+                raise ValueError("A time range needs finite photon times")
+            low = np.minimum(low, times.min())
+            high = np.maximum(high, times.max())
+            matches = np.flatnonzero((times >= start) & (times < stop))
+            if len(matches):
+                matches += offset
+                first, end = int(matches[0]), int(matches[-1]) + 1
+                if end - first == len(matches):
+                    if pieces and isinstance(pieces[-1], slice) and pieces[-1].stop == first:
+                        first = pieces.pop().start
+                    pieces.append(slice(first, end))
+                else:
+                    pieces.append(matches)
+            offset += len(times)
+    if not pieces:
+        return None, 0.0
+    _raise_if_cancelled(cancellation_check)
+    if len(pieces) == 1:
+        rows = pieces[0]
+    else:
+        rows = np.concatenate([
+            np.arange(piece.start, piece.stop) if isinstance(piece, slice) else piece
+            for piece in pieces
+        ])
+    selected = reader[rows]
+    if clock is not None:
+        clock.apply(selected, reader.data_hdu, rows.start if isinstance(rows, slice) else rows,
+                    cancellation_check)
+    # The requested window is not evidence of exposure beyond the file.
+    # Use header bounds only if consistent with the photon clock.
+    header = reader.data_hdu.header
+    begin = clock.keyword_seconds(header, "TSTART") if clock is not None else None
+    end = clock.keyword_seconds(header, "TSTOP") if clock is not None else None
+    if begin is None or not np.isfinite(begin) or begin > low:
+        begin = low
+    if end is None or not np.isfinite(end) or end <= high:
+        end = np.nextafter(float(high), np.inf)
+    selected.gti = np.asarray([[max(start, begin), min(stop, end)]], dtype=np.longdouble)
+    return selected, float(high - low)
+
+
 def _detach_fits_columns(events, additional_columns=None):
     # The upstream reader can hand out PI and detector views into its mmap.
     # A retained view keeps the whole snapshot open past the granted read.
@@ -2476,7 +2531,7 @@ class DataService(BaseService):
                 # If start_time is small (< 1000), treat as relative to GTI start
                 # Corrected intervals are already on the returned photon clock.
                 converted = clock is not None and clock.changed
-                offset = 0 if converted or aligned_gtis is not None else reader.timezero
+                offset = 0 if converted or aligned_gtis is not None or original_gti is None else reader.timezero
                 if aligned_gtis is not None and len(aligned_gtis) == 0:
                     return self.create_result(
                         success=False, data=None, message="No common good time intervals",
@@ -2524,7 +2579,17 @@ class DataService(BaseService):
                     or reader.time_column.upper() != "TIME"
                     or (abs_start - gti_start < 1e-3 and gti_end - abs_end < 1e-3)
                 )
-                if exact_slice:
+                if original_gti is None:
+                    event_list, total_duration = _time_range_without_gtis(
+                        event_stream, reader, clock, abs_start, abs_end, cancellation_check
+                    )
+                    if event_list is not None:
+                        abs_start, abs_end = map(float, event_list.gti[0])
+                        timing_notes.append(
+                            "No GTI table was available. The selected window assumes "
+                            "continuous exposure. Check for gaps before analysis."
+                        )
+                elif exact_slice:
                     event_list = _exact_fits_time_slice(
                         reader,
                         [start_time, end_time] if absolute_clock else time_intervals[0],
