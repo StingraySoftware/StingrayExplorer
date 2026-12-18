@@ -167,6 +167,11 @@ const EventListSelector: React.FC<EventListSelectorProps> = ({
     );
   }
 
+  // A restored draft can arrive before its catalogue. Keep the saved
+  // selection intact while loading, but only display a matching option.
+  const available = data?.some((item) =>
+    item.name === value && (!expectedDatasetId || item.dataset_id === expectedDatasetId)
+  );
   return (
     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
       <FormControl fullWidth size="small" disabled={disabled || isLoading}>
@@ -180,7 +185,7 @@ const EventListSelector: React.FC<EventListSelectorProps> = ({
         </InputLabel>
         <Select
           labelId={labelId}
-          value={value}
+          value={available ? value : ''}
           label={label}
           onChange={(event) => {
             const name = event.target.value;
