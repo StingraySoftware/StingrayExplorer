@@ -137,6 +137,27 @@ below ``1 / (2 dt)``. This conservative application limit uses
 the bin width. Irregular sampling has no single universal Nyquist limit. At most 8,192 frequencies
 and 20 million sample-frequency pairs are evaluated per run.
 
+Averaging several observations
+------------------------------
+
+The pooled average starts a new segment grid at every observation and
+every gap. Only complete bins within good times contribute. No segment
+extends across an observation boundary, even when the observations touch.
+The calculation rejects overlapping Fourier windows, partial exposure,
+negative counts and Gaussian errors. It discards incomplete tails and
+segments containing no photons. Excluding empty segments can bias sparse
+observations. Check the recorded counts of discarded segments.
+
+For each positive Fourier frequency below Nyquist, average the squared
+Fourier amplitudes with equal weight per retained segment. Longer
+observations therefore contribute more segments. With mean total counts
+``C`` per segment and segment duration ``T``, multiply the average by
+``2 / C`` for Leahy, ``2 T / C²`` for fractional rms or ``2 / T`` for
+absolute rms. Unnormalized powers use a factor of one. The standard
+error estimate is the power divided by the square root of the number
+of segments. Verify comparable rates, variability and energy selection
+before interpreting this common-mean spectrum.
+
 Power-spectrum binning and limits
 ---------------------------------
 

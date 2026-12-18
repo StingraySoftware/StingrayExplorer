@@ -28,6 +28,7 @@ import { checkBusyNavigation, checkClear, checkConsole, checkKeyboard, checkPend
 import { checkCandidateHandoffs } from './candidate-handoffs.mjs';
 import { checkDashboard } from './dashboard.mjs';
 import { loadCorrectionCurves, checkCorrections } from './curve-corrections.mjs';
+import { checkObservationAverage } from './observation-average.mjs';
 import { checkCurveTransforms } from './curve-transforms.mjs';
 import { checkResponse } from './response-lookup.mjs';
 import { checkEventSplits } from './event-splits.mjs';
@@ -60,6 +61,7 @@ const { values } = parseArgs({ options: {
   'response-lookup': { type: 'boolean' },
   'weighted-events': { type: 'boolean' },
   'curve-corrections': { type: 'boolean' },
+  'observation-average': { type: 'boolean' },
   'curve-transforms': { type: 'boolean' },
   'event-splits': { type: 'boolean' },
   'gti-table': { type: 'boolean' },
@@ -444,6 +446,11 @@ try {
     record('segment worker retains the selected light curve and signed variance table', { segments });
   }
 
+  let observations;
+  if (values['observation-average']) {
+    observations = await checkObservationAverage({ page, navigate, choose, responseAfter }, lightcurve.data.result_id);
+    record('pooled spectrum preserves observation order, complete segments and tails', { observations });
+  }
   let transformed;
   if (values['curve-transforms']) {
     transformed = await checkCurveTransforms({ page, choose, responseAfter }, lightcurve.data.result_id);
@@ -879,6 +886,21 @@ try {
     await page.getByText('Weights from weight', { exact: true }).waitFor();
     record('reopened weighted curve keeps the source label and separate unweighted draft');
     await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
+  }
+  if (observations) {
+    const saved = await page.evaluate(async () => {
+      const { spectrumApi } = await import('/src/api/spectrumApi.ts');
+      const { readWorkspaceField } = await import('/src/api/workspaceSession.ts');
+      return {
+        item: (await spectrumApi.listSpectra()).data.find(item => item.name === 'obs_pool'),
+        selected: readWorkspaceField('QuickLook/AvgPowerSpectrum:selected:observations'),
+      };
+    });
+    assert.equal(saved.item.result_id, observations.pool);
+    assert.deepEqual(saved.selected, [
+      { name: 'obs_later', id: observations.obs_later }, { name: 'obs_early', id: observations.obs_early },
+    ]);
+    record('reopened catalogue retains the pooled result and observation selections');
   }
   if (lombId) {
     await navigate('/quicklook/lomb-scargle', 'Lomb–Scargle');

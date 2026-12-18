@@ -273,6 +273,17 @@ table can contain up to 65,536 rows. Give the diagnostic a separate name
 to save and export it through General I/O. The input spectrum keeps its
 original grid and identity. See :doc:`science` for band and noise conventions.
 
+On **Averaged Power Spectrum**, select **Observations** to pool segments
+from 2 to 16 stored Poisson light curves with at most four million bins
+in total. Use **Add observation** for each curve. If a curve was replaced,
+remove its old entry and select the new one explicitly. Check that the bin
+width, clock, instrument, calibration and source selection agree. Choose
+a segment size of 3 to 1,048,576 whole bins. Each observation must supply
+at least one complete nonempty segment. Enable the cancellable background
+job for long runs. Enter a name to keep the spectrum for rebinning or
+export. Check the exposure beside each observation and the warnings for
+excluded tails and empty segments.
+
 For an event list on **Averaged Power Spectrum**, **Stream segments** bins
 photons in chunks of 65,536 and passes complete segments to
 ``AveragedPowerspectrum.from_lc_iterable``. This avoids building a light

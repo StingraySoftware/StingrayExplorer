@@ -628,6 +628,27 @@ def check_corrections(directory, archive, manifest, ids):
     assert manifest["workspace"]["$dict"]["fields"]["$dict"]["QuickLook/LightCurve/transform:iterations"] == "8"
 
 
+def check_observation_average(directory, archive, manifest, ids):
+    events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
+    keep = (events["PI"] >= 200) & (events["PI"] < 600)
+    counts = np.histogram(events["TIME"][keep], np.arange(2049) / 16)[0]
+    blocks = np.r_[counts[:32 * 16], counts[50 * 16:122 * 16]].reshape(13, 128)
+    power = 2 * np.mean(abs(np.fft.rfft(blocks, axis=1)[:, 1:-1]) ** 2, axis=0) / blocks.sum(axis=1).mean()
+    data = manifest["state"]["$dict"]["spectrum_data"]["$dict"]["obs_pool"]["attributes"]["$dict"]
+    identity = data["result_identity"]["$dict"]
+    assert identity["result_id"] == ids["pool"]
+    assert identity["provenance"]["$dict"]["input_source"]["$dict"]["kind"] == "lightcurve_collection"
+    assert identity["parameters"]["$dict"]["exposure_s"] == 104
+    for row, name, segments in zip(identity["inputs"], ("obs_later", "obs_early"), (9, 4), strict=True):
+        source = row["$dict"]
+        assert source["result_id"] == ids[name] == manifest["lightcurve_ids"][name]
+        assert source["n_segments"] == segments and source["dropped_tail_bins"] == 80
+    np.testing.assert_array_equal(_array(archive, data["freq"]), np.arange(1, 64) / 8)
+    np.testing.assert_array_equal(_array(archive, data["gti"]), [[0, 32], [50, 122]])
+    np.testing.assert_allclose(_array(archive, data["power"]), power, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(_array(archive, data["power_err"]), power / np.sqrt(13), rtol=1e-12, atol=1e-12)
+
+
 def check_transforms(directory, archive, manifest, ids):
     events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
     keep = (events["PI"] >= 200) & (events["PI"] < 600)
@@ -1004,6 +1025,7 @@ def main(directory: Path):
     ingestion = next((row["ingestion"] for row in report["checks"] if "ingestion" in row), None)
     example = next((row["example"] for row in report["checks"] if "example" in row), None)
     segments = next((row["segments"] for row in report["checks"] if "segments" in row), None)
+    observations = next((row["observations"] for row in report["checks"] if "observations" in row), None)
     transformed = next((row["transformed"] for row in report["checks"] if "transformed" in row), None)
     selection = next((row["curveSelection"] for row in report["checks"] if "curveSelection" in row), None)
     bispectrum = next((row["bispectrum"] for row in report["checks"] if "bispectrum" in row), None)
@@ -1025,6 +1047,8 @@ def main(directory: Path):
                 check_weighted(directory, archive, manifests[-1], weighted)
             if corrections:
                 check_corrections(directory, archive, manifests[-1], corrections)
+            if observations:
+                check_observation_average(directory, archive, manifests[-1], observations)
             if transformed:
                 check_transforms(directory, archive, manifests[-1], transformed)
             if selection:
@@ -1102,7 +1126,9 @@ def main(directory: Path):
         print("Verified 2,048 weighted sums, errors and ordinary counts in all three projects")
     if calibration:
         print("Verified original and response-calibrated energies, channel data and provenance in all three projects")
-    if not any((calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
+    if observations:
+        print("Checked 63 pooled Leahy powers, errors, 13 segments, exposure and parent IDs in three projects")
+    if not any((observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)

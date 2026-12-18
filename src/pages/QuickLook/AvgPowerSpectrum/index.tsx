@@ -1,3 +1,4 @@
+import { Contributions, useObservations } from './Observations';
 import { useSpectrumJob } from '@/hooks/useTimingJob';
 import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
 import { quickLookFields } from '@/api/quickLookFields';
@@ -47,7 +48,7 @@ import AnalysisResultIdentity from '@/components/analysis/AnalysisResultIdentity
 import { UtilityWarnings } from '@/components/utilities/UtilityResult';
 import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
 import { spectrumApi, PowerSpectrumData } from '@/api/spectrumApi';
-import type { ApiResponse } from '@/api/client';
+import { apiClient, type ApiResponse } from '@/api/client';
 import { parsePositiveNumber } from '@/utils/numbers';
 
 const form = quickLookFields.AvgPowerSpectrum;
@@ -64,11 +65,13 @@ const AvgPowerSpectrumPage: React.FC = () => {
   }, [setDatasetId, setEventList]);
   const { draft: selectionDraft, setDraft: setSelectionDraft, selection, error: selectionError } =
     useEventSelection(form.selection);
-  const [source, setSource] = useWorkspaceState<'event_list' | 'lightcurve'>(form.source, 'event_list');
+  const [source, setSource] = useWorkspaceState<'event_list' | 'lightcurve' | 'observations'>(form.source, 'event_list');
   const [lightcurveName, setLightcurveName] = useWorkspaceState(form.lightcurve, '');
   const [lightcurveId, setLightcurveId] = useWorkspaceState(form.lightcurveId, '');
   const lightcurveIdentity = lightcurveId ? { expected_lightcurve_id: lightcurveId } : {};
   const fromLightcurve = source === 'lightcurve';
+  const pooling = source === 'observations';
+  const observations = useObservations(pooling);
   const [dt, setDt] = useWorkspaceState(form.dt, '0.0625');
   const [segmentSize, setSegmentSize] = useWorkspaceState(form.segmentSize, '16');
   const [streamSegments, setStreamSegments] = useWorkspaceState('QuickLook/AvgPowerSpectrum:streamSegments', false);
@@ -120,13 +123,15 @@ const AvgPowerSpectrumPage: React.FC = () => {
   const dtNum = parsePositiveNumber(dt);
   const segNum = parsePositiveNumber(segmentSize);
   const rebinNum = parsePositiveNumber(rebinFactor);
-  const sourceReady = fromLightcurve
+  const sourceReady = pooling ? observations.ready : fromLightcurve
     ? lightcurveName !== ''
     : selectionError === null && eventList !== '' && dtNum !== null;
   const canRun = sourceReady && segNum !== null && !running && backendAvailable;
   const rebinValid = logRebin ? rebinNum !== null : rebinNum !== null && rebinNum > 1;
 
-  const createParams = fromLightcurve
+  const createParams = pooling
+    ? { ...observations.params, segment_size: segNum, norm, output_name: outputName.trim() || undefined }
+    : fromLightcurve
     ? {
       lightcurve_name: lightcurveName, ...lightcurveIdentity,
       segment_size: segNum,
@@ -153,6 +158,14 @@ const AvgPowerSpectrumPage: React.FC = () => {
   const handleRun = (): void => {
     if (!canRun || !segNum) return;
     const output_name = outputName.trim() || undefined;
+    if (pooling) {
+      const endpoint = '/api/spectrum/observation-average';
+      void runWithProgress(spectrumJob.execute(createParams,
+        () => apiClient.post<PowerSpectrumData>(endpoint, createParams),
+        body => apiClient.post<{ job_id: string }>(endpoint, { ...body, background: true }),
+      ), creationInputs);
+      return;
+    }
     const params = fromLightcurve
       ? { lightcurve_name: lightcurveName, ...lightcurveIdentity, segment_size: segNum, norm, output_name }
       : {
@@ -263,15 +276,17 @@ const AvgPowerSpectrumPage: React.FC = () => {
                   exclusive
                   fullWidth
                   value={source}
-                  onChange={(_event, value: 'event_list' | 'lightcurve' | null) => {
+                  onChange={(_event, value: 'event_list' | 'lightcurve' | 'observations' | null) => {
                     if (value) setSource(value);
                   }}
                   aria-label="Source"
+                  sx={{ flexWrap: 'wrap' }}
                 >
                   <ToggleButton value="event_list">Event list</ToggleButton>
                   <ToggleButton value="lightcurve">Light curve</ToggleButton>
+                  <ToggleButton value="observations">Observations</ToggleButton>
                 </ToggleButtonGroup>
-                {fromLightcurve ? (
+                {pooling ? observations.controls : fromLightcurve ? (
                   <>
                     <LightcurveSelector
                       label="Light curve"
@@ -336,10 +351,10 @@ const AvgPowerSpectrumPage: React.FC = () => {
                   size="small"
                   value={outputName}
                   onChange={(e) => setOutputName(e.target.value)}
-                  placeholder={eventList ? `${eventList}_aps` : ''}
+                  placeholder={pooling ? 'pooled_aps' : eventList ? `${eventList}_aps` : ''}
                   helperText="Required to enable rebinning"
                 />
-                {!fromLightcurve && (
+                {!fromLightcurve && !pooling && (
                   <Box>
                     <FormControlLabel
                       label="Stream segments"
@@ -506,6 +521,7 @@ const AvgPowerSpectrumPage: React.FC = () => {
                 currentInputs={currentInputs}
                 result={result}
               />
+              {result && <Contributions result={result} />}
               {scientificWarnings.length > 0 ? (
                 <Box sx={{ mb: 1 }}>
                   <UtilityWarnings warnings={scientificWarnings} />
@@ -538,7 +554,7 @@ const AvgPowerSpectrumPage: React.FC = () => {
                   <Typography sx={{
                     color: "text.secondary"
                   }}>
-                    Choose an event list and compute a power spectrum.
+                    Choose a source and compute a power spectrum.
                   </Typography>
                 </Box>
               )}

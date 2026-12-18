@@ -122,6 +122,11 @@ export function spectrumSendTo(
   const source = sources?.[0] as {
     name?: unknown; dataset_id?: unknown; result_id?: unknown; kind?: unknown;
   } | undefined;
+  if (Array.isArray(inputs.lightcurve_names)) {
+    return { actions: [], unavailable: [{
+      label: 'Dynamical power spectrum', reason: 'Choose a single event list for a dynamical spectrum.',
+    }] };
+  }
   const lightcurve = typeof inputs.lightcurve_name === 'string';
   const expected = lightcurve ? inputs.expected_lightcurve_id : inputs.expected_dataset_id;
   const captured = lightcurve ? source?.result_id : source?.dataset_id;
