@@ -11,6 +11,7 @@ from models.event_selection import EventSelection
 
 from services.spectrum_service import SpectrumService
 from services.dynamical_diagnostics import DiagnosticRequest, DiagnosticService
+from services.cross_products import CrossNormalization, CrossProductService
 from services.curve_pairs import CurvePairRequest, CurvePairService
 from services.observation_average import ObservationAverageRequest, ObservationAverageService
 
@@ -387,6 +388,14 @@ async def rebin_spectrum(
         log=request.log,
         output_name=request.output_name,
         expected_result_id=request.expected_result_id,
+    )
+
+
+@router.post("/renormalize-cross")
+async def renormalize_cross(request: CrossNormalization, http_request: Request):
+    return await asyncio.to_thread(
+        CrossProductService(http_request.app.state.state_manager).renormalize_cross,
+        request,
     )
 
 

@@ -1117,3 +1117,48 @@ def test_observation_average_export_and_reopen(tmp_path):
         np.array(table.meta["gti"], float), [[0, 4], [6.25, 10.25], [20, 28], [32, 40]]
     )
     assert [row["result_id"] for row in table.meta["inputs"]] == args["expected_lightcurve_ids"]
+
+
+@requires_posix_publication
+def test_normalized_cross_reopen_and_export(tmp_path):
+    import numpy as np
+    from astropy.table import Table
+
+    from services.cross_products import CrossNormalization, CrossProductService
+    from services.io_utility_service import IOUtilityService
+    from services.project_service import ProjectService
+    from services.state_manager import StateManager
+    from tests.test_cross_products import source
+
+    state = StateManager()
+    args, powers = source(state)
+    response = CrossProductService(state).renormalize_cross(
+        CrossNormalization(**args, norm="frac", output_name="fractional")
+    )
+    assert response["success"], response
+    project = tmp_path / "norm.srproj"
+    saved = ProjectService(state).save(str(project), _write_grant(project), {})
+    assert saved["success"], saved
+    restored = StateManager()
+    opened = ProjectService(restored).reopen(
+        str(project), issue_file_grant(str(project), access="read").grant
+    )
+    assert opened["success"], opened
+    path = tmp_path / "norm.ecsv"
+    result = IOUtilityService(restored).export_object(
+        "spectrum", "fractional", "ecsv", str(path), _write_grant(path),
+        expected_result_id=response["data"]["result_id"],
+    )
+    assert result["success"], result
+    table = Table.read(path, format="ascii.ecsv")
+    np.testing.assert_allclose(table["power_real"] + 1j * table["power_imag"], powers["frac"])
+    np.testing.assert_allclose(
+        table["power_err_real"] + 1j * table["power_err_imag"],
+        state.get_spectrum_data("fractional").power_err,
+    )
+    assert table.meta["provenance"]["parent_result"]["result_id"] == args["expected_result_id"]
+    derived = CrossProductService(restored).renormalize_cross(CrossNormalization(
+        name="fractional", expected_result_id=table.meta["result_id"], norm="abs", output_name="absolute",
+    ))
+    assert derived["success"], derived
+    np.testing.assert_allclose(restored.get_spectrum_data("absolute").power, powers["abs"])
