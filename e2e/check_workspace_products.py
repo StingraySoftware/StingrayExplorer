@@ -1017,6 +1017,31 @@ def restored_fractional_powers(directory, manifests, identity):
     return expected
 
 
+def check_prior_fit(directory, archive, manifest, ids):
+    from scipy.stats import cauchy, gamma
+
+    powers = restored_fractional_powers(directory, [manifest], ids["parent"])
+    results = manifest["state"]["$dict"]["analysis_results"]["$dict"]
+    fit = results["prior_fit"]["$dict"]
+    assert fit["result_id"] == ids["fit"]
+    np.testing.assert_allclose(_array(archive, fit["model_power"]), powers.mean(), rtol=2e-12)
+    record = results["cauchy_posterior"]["$dict"]
+    assert record["parent_fit"]["$dict"]["result_id"] == ids["fit"]
+    assert record["result_id"] == ids["posterior"]
+    assert record["priors"]["$dict"]["noise"]["$dict"] == dict(
+        kind="truncated_cauchy", lower=0.00001, upper=1., location=0.005, scale=0.01)
+    chain = _array(archive, record["chain"])
+    assert chain.shape == (40, 8, 1)
+    law = cauchy(loc=0.005, scale=0.01)
+    prior = law.logpdf(chain[..., 0]) - np.log(law.cdf(1.)-law.cdf(0.00001))
+    likelihood = gamma.logpdf(powers, 8, scale=chain/8).sum(axis=-1)
+    for key, values in (("log_prior",prior), ("log_likelihood",likelihood), ("log_posterior",prior+likelihood)):
+        np.testing.assert_allclose(_array(archive, record[key]), values, rtol=1e-12, atol=1e-11)
+    fields = manifest["workspace"]["$dict"]["fields"]["$dict"]
+    assert fields["Modeling/PSD Posterior:priors"]["$dict"]["noise"]["$dict"]["scale"] == "0.06"
+    print("verified 320 retained samples with Cauchy prior, Gamma likelihood and unsent scale change")
+
+
 def check_component_fits(directory, archive, manifest, ids):
     from scipy.optimize import brentq
     from scipy.stats import gamma
@@ -1685,6 +1710,7 @@ def main(directory: Path):
     calibration = next((row["calibration"] for row in report["checks"] if "calibration" in row), None)
     weighted = next((row["weighted"] for row in report["checks"] if "weighted" in row), None)
     corrections = next((row["corrections"] for row in report["checks"] if "corrections" in row), None)
+    psd_prior = next((row["psdPrior"] for row in report["checks"] if "psdPrior" in row), None)
     psd_components = next((row["psdComponents"] for row in report["checks"] if "psdComponents" in row), None)
     spacecraft = next((row["spacecraft"] for row in report["checks"] if "spacecraft" in row), None)
     if spacecraft:
@@ -1740,6 +1766,8 @@ def main(directory: Path):
                 check_curve_selection(directory, archive, manifests[-1], selection)
             if streamed:
                 check_streamed(directory, archive, manifests[-1], streamed)
+            if psd_prior:
+                check_prior_fit(directory, archive, manifests[-1], psd_prior)
             if psd_components:
                 check_component_fits(directory, archive, manifests[-1], psd_components)
             if spacecraft:
@@ -1848,7 +1876,7 @@ def main(directory: Path):
         print("Verified original and response-calibrated energies, channel data and provenance in all three projects")
     if observations:
         print("Checked 63 pooled Leahy powers, errors, 13 segments, exposure and parent IDs in three projects")
-    if not any((psd_components, spacecraft, scan, pulse_bands, timing, products, streamed, dispersion, arrivals, null_id, exchange, presto, xspec, qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
+    if not any((psd_prior, psd_components, spacecraft, scan, pulse_bands, timing, products, streamed, dispersion, arrivals, null_id, exchange, presto, xspec, qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)

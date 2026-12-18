@@ -25,7 +25,7 @@ import { checkSpectrumWorker, cancelCurveWorker } from './spectrum-workers.mjs';
 import { checkBackendRecovery } from './backend-recovery.mjs';
 import { checkLegacyProject } from './legacy-project.mjs';
 import { checkBusyNavigation, checkClear, checkConsole, checkKeyboard, checkPendingResult } from './navigation.mjs';
-import { checkComponents } from './psd-components.mjs';
+import { checkComponents, checkPrior } from './psd-components.mjs';
 import { checkCandidateHandoffs } from './candidate-handoffs.mjs';
 import { verifyTable, recoverTable } from './verified-table.mjs';
 import { checkDashboard } from './dashboard.mjs';
@@ -87,6 +87,7 @@ const { values } = parseArgs({ options: {
   'h-test': { type: 'boolean' },
   'phase-dispersion': { type: 'boolean' },
   'spin-ephemeris': { type: 'boolean' },
+  'psd-priors': { type: 'boolean' },
   'psd-components': { type: 'boolean' },
   'spacecraft': { type: 'boolean' },
   'timing-corrections': { type: 'boolean' },
@@ -1087,6 +1088,12 @@ try {
   assert.equal(await page.getByLabel('Significant powers result').innerText(), significanceText);
   await page.getByText(`Result ID: ${current.data.result_id}`, { exact: true }).waitFor();
   record('results and diagnostics survive route navigation', { parent_result_id: current.data.result_id, rms: rms.data.rms });
+
+  if (values['psd-priors']) {
+    const psdPrior = await checkPrior({ page, navigate, choose, responseAfter }, current.data.result_id);
+    record('Cauchy posterior has separate recorded priors and pending edits', { psdPrior });
+    await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
+  }
 
   if (values['psd-components']) {
     const psdComponents = await checkComponents({ page, navigate, choose, responseAfter }, current.data.result_id);

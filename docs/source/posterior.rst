@@ -21,11 +21,20 @@ action to copy fit bounds as uniform priors; review those bounds before
 sampling. Priors can also be wider than the original optimizer bounds. The
 stored fitted value must lie within the chosen prior support.
 
-The initial workflow provides two proper, finite priors:
+Choose a proper prior on a finite interval.
 
 * A **uniform** prior has density ``1 / (upper - lower)`` on its support.
 * A **log-uniform** prior has density
   ``1 / (parameter * log(upper / lower))`` and requires positive bounds.
+* A **truncated normal** prior uses the mean and standard deviation of the
+  Gaussian before restricting it to the selected interval.
+* A **truncated Cauchy** prior uses the median and half width at half maximum
+  of the original Cauchy density. It retains heavier tails within the bounds.
+
+For either truncated distribution the location must be within the bounds
+and the scale must be positive. Both inputs use the physical units of the
+parameter. The density is divided by the probability of the allowed interval.
+Changing the bounds can therefore change the effective center and spread.
 
 Noise, bend and cutoff frequencies and each Lorentzian width must be
 positive. Amplitudes, centroids and index increases must be nonnegative.

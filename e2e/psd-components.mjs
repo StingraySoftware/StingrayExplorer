@@ -78,3 +78,48 @@ export async function checkComponents({ page, navigate, choose, responseAfter },
   await panel.getByLabel('Store as (optional)').fill('next_comparison');
   return { parent, simple: simple.result_id, built: built.result_id, comparison: outcome.stored_result.result_id };
 }
+
+export async function checkPrior({ page, navigate, choose, responseAfter }, parent) {
+  const button = name => page.getByRole('button', { name, exact: true });
+  const field = name => page.getByLabel(name, { exact: true });
+  const run = async (endpoint, label) => {
+    const [submission, delivered] = await Promise.all([
+      responseAfter(endpoint, () => button(label).click()),
+      page.waitForResponse((response) =>
+        /^\/api\/jobs\/[^/]+\/result$/.test(new URL(response.url()).pathname), { timeout: 180_000 }),
+    ]);
+    assert.ok(submission.data.job_id);
+    assert.equal(new URL(delivered.url()).pathname, '/api/jobs/' + submission.data.job_id + '/result');
+    const result = await delivered.json();
+    assert.equal(result.success, true, result.message);
+    await page.getByText('Result ID: ' + result.data.result_id, { exact: true }).waitFor();
+    return result.data;
+  };
+  await navigate('/modeling/mle', 'Maximum Likelihood Fitting');
+  await choose('Stored power spectrum', /workflow_current/);
+  await field('Store fit as').fill('prior_fit');
+  const fit = await run('/api/modeling/fit', 'Fit PSD');
+  assert.equal(fit.parent.result_id, parent);
+  await navigate('/modeling/mcmc', 'MCMC Fitting');
+  await choose('Stored fit', /prior_fit/);
+  await field('Store posterior as').fill('cauchy_posterior');
+  await choose('Noise level prior', 'Truncated Cauchy');
+  for (const [label, value] of Object.entries({
+    'Noise level lower prior bound': '0.00001', 'Noise level upper prior bound': '1',
+    'Noise level prior location': '0.005', 'Noise level prior scale': '0',
+    'Walkers': '8', 'Warmup steps': '20', 'Retained steps': '40',
+    'Predictive draws': '32', 'Random seed': '114',
+  })) await field(label).fill(value);
+  assert.equal(await button('Sample posterior').isDisabled(), true);
+  await field('Noise level prior scale').fill('0.01');
+  await choose('Noise level prior', /^Uniform$/);
+  await choose('Noise level prior', 'Truncated Cauchy');
+  assert.equal(await field('Noise level prior location').inputValue(), '0.005');
+  const data = await run('/api/modeling/sample', 'Sample posterior');
+  assert.equal(data.parent_fit.result_id, fit.result_id);
+  assert.equal(data.priors.noise.scale, 0.01);
+  const table = page.getByRole('table', { name: 'Recorded posterior priors' });
+  assert.match(await table.innerText(), /Truncated Cauchy .*location .*scale/);
+  await field('Noise level prior scale').fill('0.06');
+  return { parent, fit: fit.result_id, posterior: data.result_id };
+}

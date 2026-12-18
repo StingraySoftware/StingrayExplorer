@@ -1,8 +1,11 @@
 import { apiClient, type ApiResponse } from './client';
 import type { FittedParameter, PSDModelPreset } from './modelingApi';
 
-export type PriorKind = 'uniform' | 'log_uniform';
-export interface PosteriorPrior { kind: PriorKind; lower: number; upper: number }
+export type PriorKind = 'uniform' | 'log_uniform' | 'truncated_normal' | 'truncated_cauchy';
+export type PosteriorPrior = { lower: number; upper: number } & (
+  | { kind: 'uniform' | 'log_uniform' }
+  | { kind: 'truncated_normal' | 'truncated_cauchy'; location: number; scale: number }
+);
 export interface ScientificParent { name: string; result_id: string; backend_session_id: string }
 export interface PosteriorFitSource {
   name: string;

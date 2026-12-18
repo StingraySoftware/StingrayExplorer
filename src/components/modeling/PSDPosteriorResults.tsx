@@ -7,7 +7,7 @@ import {
 import type { Data } from 'plotly.js';
 import AnalysisResultIdentity from '@/components/analysis/AnalysisResultIdentity';
 import PlotlyChart from '@/components/plots/PlotlyChart';
-import type { PSDPosteriorView } from '@/api/posteriorApi';
+import type { PSDPosteriorView, PosteriorPrior } from '@/api/posteriorApi';
 import { PSD_POSTERIOR_WORKSPACE_KEY } from '@/api/posteriorSession';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import type { AnalysisResultIdentity as ResultIdentity, AnalysisResultStatus } from '@/hooks/useAnalysisRunner';
@@ -23,6 +23,15 @@ const LABELS: Record<string, string> = {
 export const posteriorParameterLabel = (name: string) => LABELS[name] ?? extraLabel(name);
 export const posteriorNumber = (value: number | null | undefined): string =>
   typeof value === 'number' && Number.isFinite(value) ? value.toPrecision(6) : 'Unavailable';
+
+function priorDescription(prior?: PosteriorPrior) {
+  if (!prior) return 'Unavailable';
+  if ('location' in prior) {
+    const family = prior.kind === 'truncated_normal' ? 'Truncated normal' : 'Truncated Cauchy';
+    return family + ' · location ' + posteriorNumber(prior.location) + ' · scale ' + posteriorNumber(prior.scale);
+  }
+  return prior.kind === 'log_uniform' ? 'Log-uniform' : 'Uniform';
+}
 
 interface Props {
   result: PSDPosteriorView;
@@ -109,7 +118,7 @@ export default function PSDPosteriorResults({ result, inputs, currentInputs, ide
       <TableCell>Parameter</TableCell><TableCell>Prior or fixed value</TableCell><TableCell>Bounds</TableCell>
     </TableRow></TableHead><TableBody>{result.parameters.map((item) => <TableRow key={item.name}>
       <TableCell>{posteriorParameterLabel(item.name)}</TableCell>
-      <TableCell>{item.fixed ? `Fixed at ${posteriorNumber(item.value)}` : result.priors[item.name]?.kind === 'log_uniform' ? 'Log-uniform' : 'Uniform'}</TableCell>
+      <TableCell>{item.fixed ? `Fixed at ${posteriorNumber(item.value)}` : priorDescription(result.priors[item.name])}</TableCell>
       <TableCell>{item.fixed ? 'Fixed' : `${posteriorNumber(result.priors[item.name]?.lower)} … ${posteriorNumber(result.priors[item.name]?.upper)}`}</TableCell>
     </TableRow>)}</TableBody></Table></Box>
     <Typography variant="subtitle1">{reliable ? 'Conditional posterior quantiles' : 'Provisional sample quantiles'}</Typography>

@@ -23,7 +23,9 @@ import {
 import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
 import PSDPosteriorResults, { posteriorNumber, posteriorParameterLabel } from './PSDPosteriorResults';
 
-interface PriorDraft { kind: string; lower: string; upper: string }
+interface PriorDraft { kind: string; lower: string; upper: string; location?: string; scale?: string }
+const hasShape = (kind: string): kind is 'truncated_normal' | 'truncated_cauchy' =>
+  kind === 'truncated_normal' || kind === 'truncated_cauchy';
 type PriorDrafts = Record<string, PriorDraft>;
 const key = (field: string) => `${PSD_POSTERIOR_WORKSPACE_KEY}:${field}`;
 const sourceValue = (fit: PosteriorFitSource) => JSON.stringify([
@@ -39,6 +41,8 @@ const priorDraft = (value: unknown): PriorDraft => {
     kind: typeof row.kind === 'string' ? row.kind : '',
     lower: typeof row.lower === 'string' ? row.lower : '',
     upper: typeof row.upper === 'string' ? row.upper : '',
+    ...(typeof row.location === 'string' ? { location: row.location } : {}),
+    ...(typeof row.scale === 'string' ? { scale: row.scale } : {}),
   };
 };
 
@@ -83,10 +87,16 @@ export default function PSDMCMCWorkbench() {
     const upper = finiteNumber(draft.upper);
     const needsPositive = requiresPositive(parameter.name);
     const needsNonnegative = parameter.name !== 'continuum_index';
-    if ((draft.kind !== 'uniform' && draft.kind !== 'log_uniform') || lower === null || upper === null || lower >= upper ||
+    if ((draft.kind !== 'uniform' && draft.kind !== 'log_uniform' && !hasShape(draft.kind)) || lower === null || upper === null || lower >= upper ||
       (needsPositive && lower <= 0) || (needsNonnegative && lower < 0) ||
       (draft.kind === 'log_uniform' && lower <= 0) || parameter.value < lower || parameter.value > upper) {
       priorError ||= `${posteriorParameterLabel(parameter.name)}: choose an explicit proper prior with finite bounds containing the fitted starting value. Log-uniform bounds must be positive.`;
+    } else if (hasShape(draft.kind)) {
+      const location = finiteNumber(draft.location ?? '');
+      const scale = finiteNumber(draft.scale ?? '');
+      if (location === null || location < lower || location > upper || scale === null || scale <= 0) {
+        priorError ||= posteriorParameterLabel(parameter.name) + ' needs a location inside its bounds and a positive scale.';
+      } else priorInputs[parameter.name] = { kind: draft.kind, lower, upper, location, scale };
     } else priorInputs[parameter.name] = { kind: draft.kind, lower, upper };
   }
   const walkers = finiteNumber(walkersText);
@@ -187,18 +197,27 @@ export default function PSDMCMCWorkbench() {
           const label = posteriorParameterLabel(parameter.name);
           if (parameter.fixed) return <Alert key={parameter.name} severity="info">{label} is fixed at {posteriorNumber(parameter.value)}. No prior is sampled for this parameter.</Alert>;
           const draft = priorDraft(priors[parameter.name]);
-          const kindValid = draft.kind === 'uniform' || draft.kind === 'log_uniform';
+          const kindValid = draft.kind === 'uniform' || draft.kind === 'log_uniform' || hasShape(draft.kind);
           return <Stack key={parameter.name} spacing={1} sx={{ p: 1.5, border: 1, borderColor: 'divider', borderRadius: 1 }}>
             <Typography variant="subtitle2">{label} · fitted start {posteriorNumber(parameter.value)}</Typography>
             <FormControl size="small"><InputLabel id={`prior-${parameter.name}-label`}>{label} prior</InputLabel>
               <Select labelId={`prior-${parameter.name}-label`} label={`${label} prior`} value={kindValid ? draft.kind : ''} onChange={(event) => changePrior(parameter.name, 'kind', event.target.value as PriorKind)}>
                 <MenuItem value="" disabled>Choose a prior</MenuItem><MenuItem value="uniform">Uniform</MenuItem><MenuItem value="log_uniform">Log-uniform</MenuItem>
+                <MenuItem value="truncated_normal">Truncated normal</MenuItem>
+                <MenuItem value="truncated_cauchy">Truncated Cauchy</MenuItem>
               </Select>
             </FormControl>
             <Stack direction="row" spacing={1}>
               <TextField label="Lower" size="small" value={draft.lower} slotProps={{ htmlInput: { 'aria-label': `${label} lower prior bound` } }} onChange={(event) => changePrior(parameter.name, 'lower', event.target.value)} />
               <TextField label="Upper" size="small" value={draft.upper} slotProps={{ htmlInput: { 'aria-label': `${label} upper prior bound` } }} onChange={(event) => changePrior(parameter.name, 'upper', event.target.value)} />
             </Stack>
+            {hasShape(draft.kind) && <>
+              <Stack direction="row" spacing={1}>
+                <TextField label="Location" size="small" value={draft.location ?? ''} slotProps={{ htmlInput: { 'aria-label': label + ' prior location' } }} onChange={(event) => changePrior(parameter.name, 'location', event.target.value)} />
+                <TextField label="Scale" size="small" value={draft.scale ?? ''} slotProps={{ htmlInput: { 'aria-label': label + ' prior scale' } }} onChange={(event) => changePrior(parameter.name, 'scale', event.target.value)} />
+              </Stack>
+              <Typography variant="caption">Enter the {draft.kind === 'truncated_normal' ? 'mean and standard deviation' : 'median and half width at half maximum'} before truncation, in parameter units.</Typography>
+            </>}
           </Stack>;
         })}
         {priorError && source ? <Alert severity="warning">{priorError}</Alert> : null}
