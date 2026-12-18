@@ -244,11 +244,12 @@ def check_excess_variance(events, result):
         np.testing.assert_allclose(actual, values, rtol=1e-12, atol=1e-12, equal_nan=True)
 
 
-def check_event_jobs(directory, manifests, identities):
+def check_event_jobs(directory, manifests, identities, correlations_only=False):
     """Check all worker identities, and rebuild correlations and colours from FITS."""
     events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
     time = events["TIME"]
     pi = events["PI"]
+    assert len(identities) == (2 if correlations_only else 9)
 
     def counts(low, high, width):
         selected = (pi >= low) & (pi < high)
@@ -259,16 +260,18 @@ def check_event_jobs(directory, manifests, identities):
         for page, identity in identities.items():
             snapshot = renderer[page]["$dict"]
             assert snapshot["resultIdentity"]["$dict"]["resultId"] == identity
-            if "Spectrum" in page:
+            if "Spectrum" in page or "Correlation" in page:
                 dataset_id = manifest["event_ids"]["workspace_observation"]
-                assert snapshot["resultInputs"]["$dict"]["expected_dataset_id"] == dataset_id
+                pair = page == "Cross Correlation"
+                key = "dataset_ids" if pair else "dataset_id"
+                expected_id = [dataset_id, dataset_id] if pair else dataset_id
+                assert snapshot["resultInputs"]["$dict"]["expected_" + key] == expected_id
                 stored = manifest["state"]["$dict"]["analysis_results"]["$dict"]
                 provenance = next(
                     row["$dict"]["provenance"]["$dict"] for row in stored.values()
                     if row["$dict"]["provenance"]["$dict"]["result_id"] == identity
                 )
-                assert provenance["input_source"]["$dict"]["dataset_id"] == dataset_id
-        check_excess_variance(events, renderer["Excess Variance Spectrum"]["$dict"]["result"]["$dict"])
+                assert provenance["input_source"]["$dict"][key] == expected_id
         for page, bands in [
             ("Auto Correlation", [(100, 900), (100, 900)]),
             ("Cross Correlation", [(200, 400), (400, 600)]),
@@ -279,6 +282,9 @@ def check_event_jobs(directory, manifests, identities):
             expected = np.correlate(first - first.mean(), second - second.mean(), "same")
             np.testing.assert_array_equal(result["time_lags"], np.arange(-1024, 1024) / 16)
             np.testing.assert_allclose(result["corr"], expected, rtol=1e-12, atol=1e-10)
+        if correlations_only:
+            continue
+        check_excess_variance(events, renderer["Excess Variance Spectrum"]["$dict"]["result"]["$dict"])
         colours = renderer["Colour Diagrams"]["$dict"]["result"]["$dict"]
         # The synthetic NICER fixture maps each PI channel to 0.01 keV.
         for key, expected in {
@@ -287,7 +293,9 @@ def check_event_jobs(directory, manifests, identities):
             "intensity": counts(50, 1000, 16) / 16,
         }.items():
             np.testing.assert_allclose(colours[key], expected, rtol=1e-12, atol=1e-12)
-    print(f"{len(identities)} worker identities, 4096 correlations and 8 colour segments verified")
+    print(f"{len(identities)} worker identities and 4096 correlations verified")
+    if not correlations_only:
+        print("Five excess-variance bands and eight colour segments verified")
 
 
 def check_deadtime_jobs(directory, manifests, identities):
@@ -628,7 +636,8 @@ def main(directory: Path):
     if colours:
         check_colour_handoffs(directory, manifests, colours)
     if events:
-        check_event_jobs(directory, manifests, events)
+        correlations_only = any(row.get("correlationsOnly") for row in report["checks"])
+        check_event_jobs(directory, manifests, events, correlations_only)
     deadtime = next(
         (row["deadtimeJobs"] for row in report["checks"] if "deadtimeJobs" in row), None
     )

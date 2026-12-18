@@ -32,7 +32,7 @@ async function runNamedWorker(page, compute, direct, name, path) {
   return resultId;
 }
 
-export async function checkEventWorkers({ page, navigate, choose, responseAfter }) {
+export async function checkEventWorkers({ page, navigate, choose, responseAfter }, correlationsOnly = false) {
   const identities = {};
   const datasetId = await page.evaluate(async () => {
     const { dataApi } = await import('/src/api/dataApi.ts');
@@ -42,6 +42,7 @@ export async function checkEventWorkers({ page, navigate, choose, responseAfter 
   assert.ok(datasetId);
   const field = (name) => page.getByLabel(name, { exact: true });
   for (const [route, heading, path] of workflows) {
+    if (correlationsOnly && !path.startsWith('correlation/')) continue;
     await navigate('/quicklook/' + route, heading);
     if (route === 'cross-correlation') await field('Two bands of one event list').click();
     await choose('Event list', /workspace_observation/);
@@ -60,12 +61,15 @@ export async function checkEventWorkers({ page, navigate, choose, responseAfter 
     const compute = async () => {
       const endpoint = '/api/' + path;
       const click = () => page.getByRole('button', { name: 'Compute', exact: true }).click();
-      if (!path.startsWith('varenergy/')) return responseAfter(endpoint, click);
       const [request, result] = await Promise.all([
         page.waitForRequest(item => item.method() === 'POST' && new URL(item.url()).pathname === endpoint),
         responseAfter(endpoint, click),
       ]);
-      assert.equal(request.postDataJSON().expected_dataset_id, datasetId, path);
+      if (route === 'cross-correlation') {
+        assert.deepEqual(request.postDataJSON().expected_dataset_ids, [datasetId, datasetId]);
+      } else {
+        assert.equal(request.postDataJSON().expected_dataset_id, datasetId, path);
+      }
       return result;
     };
     const direct = await compute();

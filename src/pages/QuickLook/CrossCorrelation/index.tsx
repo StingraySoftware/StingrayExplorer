@@ -1,4 +1,5 @@
 import { useEventJob } from '@/hooks/useTimingJob';
+import { useTimingSources } from '@/hooks/useTimingSources';
 import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
 import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
@@ -35,6 +36,7 @@ const CrossCorrelationPage: React.FC = () => {
   const [eventList1, setEventList1] = useWorkspaceState(form.eventList1, '');
   const [eventList2, setEventList2] = useWorkspaceState(form.eventList2, '');
   const pair = usePairedSelection(form.prefix);
+  const sources = useTimingSources('CrossCorrelation', pair.twoBand);
   const effectiveEventList2 = pair.twoBand ? eventList1 : eventList2;
   const [dt, setDt] = useWorkspaceState(form.dt, '0.1');
   const [mode, setMode] = useWorkspaceState(form.mode, 'same');
@@ -50,11 +52,12 @@ const CrossCorrelationPage: React.FC = () => {
   const dtNum = formSchema.data
     ? (parseSchemaValue(formSchema.data.properties.dt, dt).value as number | null)
     : null;
-  const canRun = pair.error === null && storeAsError(outputName) === null && eventList1 !== '' && effectiveEventList2 !== '' && dtNum !== null && !running && backendAvailable;
+  const canRun = sources.canSubmit && pair.error === null && storeAsError(outputName) === null && eventList1 !== '' && effectiveEventList2 !== '' && dtNum !== null && !running && backendAvailable;
   const requestParams = {
     ...storeAsParam(outputName),
     event_list_1_name: eventList1,
     event_list_2_name: effectiveEventList2,
+    ...sources.request,
     ...pair.requestSelections,
     dt: dtNum,
     mode,
@@ -102,11 +105,15 @@ const CrossCorrelationPage: React.FC = () => {
                 <Typography variant="subtitle2">Parameters</Typography>
                 <PairedEventInputs
                   pair={pair}
+                  sourceIds={sources.sourceIds}
                   eventList1={eventList1}
-                  onEventList1={setEventList1}
+                  onEventList1={(name) => { sources.select(0, name); setEventList1(name); }}
                   eventList2={eventList2}
-                  onEventList2={setEventList2}
+                  onEventList2={(name) => { sources.select(1, name); setEventList2(name); }}
                 />
+                {!sources.canSubmit && eventList1 && effectiveEventList2 && (
+                  <Alert severity="warning">Reselect the missing observation to verify its dataset ID.</Alert>
+                )}
                 <Typography variant="caption" sx={{
                   color: "text.secondary"
                 }}>

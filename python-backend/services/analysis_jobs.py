@@ -147,11 +147,21 @@ def submit_event_job(service, job_manager, method, params):
             return service.create_result(False, message=problem)
         session = service.state.session_id
         captured = {}
-        for key in ("event_list_name", "event_list_1_name", "event_list_2_name"):
+        expected_pair = params.get("expected_dataset_ids") or (None, None)
+        for key, expected in (
+            ("event_list_name", params.get("expected_dataset_id")),
+            ("event_list_1_name", expected_pair[0]),
+            ("event_list_2_name", expected_pair[1]),
+        ):
             source = params.get(key)
-            if source is None or source in captured:
+            if source is None:
                 continue
-            expected = params.get("expected_dataset_id") if key == "event_list_name" else None
+            if source in captured:
+                # A single observation can supply both bands. Both requested
+                # IDs must agree with the snapshot even when names are equal.
+                if expected is not None and captured[source][1] != expected:
+                    raise ValueError("The original event list was replaced. Reselect both inputs.")
+                continue
             snapshot = service.state.copy_event_data_with_identity(source, expected_dataset_id=expected)
             if snapshot is None:
                 return service.create_result(

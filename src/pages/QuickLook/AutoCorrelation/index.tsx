@@ -1,4 +1,5 @@
 import { useEventJob } from '@/hooks/useTimingJob';
+import { useEventListInput } from '@/hooks/useEventListInput';
 import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
 import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
@@ -32,7 +33,7 @@ import { parseSchemaValue, useFormSchema } from '@/components/forms/schemaValues
 const form = quickLookFields.AutoCorrelation;
 
 const AutoCorrelationPage: React.FC = () => {
-  const [eventList, setEventList] = useWorkspaceState(form.eventList, '');
+  const { eventList, selector, identity } = useEventListInput(form);
   const { draft: selectionDraft, setDraft: setSelectionDraft, selection, error: selectionError } =
     useEventSelection(form.selection);
   const [dt, setDt] = useWorkspaceState(form.dt, '0.1');
@@ -54,6 +55,7 @@ const AutoCorrelationPage: React.FC = () => {
   const requestParams = {
     ...storeAsParam(outputName),
     event_list_name: eventList,
+    ...identity,
     ...(selection ? { selection } : {}),
     dt: dtNum,
     mode,
@@ -97,7 +99,7 @@ const AutoCorrelationPage: React.FC = () => {
             <CardContent>
               <Stack spacing={2}>
                 <Typography variant="subtitle2">Parameters</Typography>
-                <EventListSelector label="Event list" value={eventList} onChange={setEventList} />
+                <EventListSelector label="Event list" {...selector} />
                 <EventSelectionField
                   eventListName={eventList}
                   value={selectionDraft}

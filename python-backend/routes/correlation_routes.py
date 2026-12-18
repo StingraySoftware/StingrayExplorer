@@ -55,6 +55,7 @@ OUTPUT_NAME_FIELD = Field(
 # Request Models
 class AutoCorrelationRequest(BaseModel):
     event_list_name: str
+    expected_dataset_id: Optional[str] = None
     selection: Optional[EventSelection] = None
     background: bool = False
     output_name: Optional[str] = OUTPUT_NAME_FIELD
@@ -66,6 +67,7 @@ class AutoCorrelationRequest(BaseModel):
 class CrossCorrelationRequest(BaseModel):
     event_list_1_name: str
     event_list_2_name: str
+    expected_dataset_ids: Optional[tuple[str, str]] = None
     selection_1: Optional[EventSelection] = None
     selection_2: Optional[EventSelection] = None
     background: bool = False
@@ -91,6 +93,7 @@ async def auto_correlation(
     return await asyncio.to_thread(
         service.auto_correlation,
         event_list_name=request.event_list_name,
+        expected_dataset_id=request.expected_dataset_id,
         selection=request.selection,
         output_name=request.output_name,
         dt=request.dt,
@@ -115,6 +118,7 @@ async def cross_correlation(
         service.cross_correlation,
         event_list_1_name=request.event_list_1_name,
         event_list_2_name=request.event_list_2_name,
+        expected_dataset_ids=request.expected_dataset_ids,
         selection_1=request.selection_1,
         selection_2=request.selection_2,
         output_name=request.output_name,

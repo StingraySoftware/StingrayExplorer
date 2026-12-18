@@ -309,6 +309,7 @@ class CorrelationService(BaseService):
         norm: str = "none",
         selection: Optional[EventSelection] = None,
         output_name: Optional[str] = None,
+        expected_dataset_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Auto-correlate one event list's light curve with itself.
 
@@ -336,7 +337,10 @@ class CorrelationService(BaseService):
                         success=False, data=None, message=message, error=None
                     )
 
-            if not self.state.has_event_data(event_list_name):
+            captured = self.state.copy_event_data_with_identity(
+                event_list_name, selection, expected_dataset_id=expected_dataset_id
+            )
+            if captured is None:
                 return self.create_result(
                     success=False,
                     data=None,
@@ -344,7 +348,7 @@ class CorrelationService(BaseService):
                     error=None,
                 )
 
-            event_list = self.state.event_data_for_analysis(event_list_name, selection)
+            event_list, dataset_id = captured
             empty = _empty_error(event_list, event_list_name)
             if empty:
                 return self.create_result(
@@ -387,25 +391,27 @@ class CorrelationService(BaseService):
 
             data = self._build_payload(correlation, mode, norm, warnings_out)
             data["selection"] = selection_record(event_list)
-            stored_error = publish_record(
-                self.state,
-                output_name,
-                data,
-                operation="correlation_auto",
-                input_source={
-                    "kind": "event_list",
-                    "name": event_list_name,
-                    "selection": selection_record(event_list),
-                },
-                parameters={
-                    "requested_dt": float(dt),
-                    "dt": data["dt"],
-                    "mode": mode,
-                    "norm": norm,
-                    "interval": [float(start), float(stop)],
-                },
-                units={"time_lags": "s"},
-            )
+            with self.state.guard_event_source(event_list_name, dataset_id):
+                stored_error = publish_record(
+                    self.state,
+                    output_name,
+                    data,
+                    operation="correlation_auto",
+                    input_source={
+                        "kind": "event_list",
+                        "name": event_list_name,
+                        "dataset_id": dataset_id,
+                        "selection": selection_record(event_list),
+                    },
+                    parameters={
+                        "requested_dt": float(dt),
+                        "dt": data["dt"],
+                        "mode": mode,
+                        "norm": norm,
+                        "interval": [float(start), float(stop)],
+                    },
+                    units={"time_lags": "s"},
+                )
             if stored_error:
                 return self.create_result(
                     success=False, data=None, message=stored_error, error=None
@@ -442,6 +448,7 @@ class CorrelationService(BaseService):
         selection_1: Optional[EventSelection] = None,
         selection_2: Optional[EventSelection] = None,
         output_name: Optional[str] = None,
+        expected_dataset_ids: Optional[Tuple[str, str]] = None,
     ) -> Dict[str, Any]:
         """Cross-correlate two event lists binned onto one shared grid.
 
@@ -459,17 +466,24 @@ class CorrelationService(BaseService):
                         success=False, data=None, message=message, error=None
                     )
 
-            for name in (event_list_1_name, event_list_2_name):
-                if not self.state.has_event_data(name):
+            snapshots = []
+            for index, (name, selection) in enumerate((
+                (event_list_1_name, selection_1), (event_list_2_name, selection_2),
+            )):
+                captured = self.state.copy_event_data_with_identity(
+                    name, selection,
+                    expected_dataset_id=expected_dataset_ids[index] if expected_dataset_ids else None,
+                )
+                if captured is None:
                     return self.create_result(
                         success=False,
                         data=None,
                         message=f"EventList '{name}' not found",
                         error=None,
                     )
+                snapshots.append(captured)
 
-            events1 = self.state.event_data_for_analysis(event_list_1_name, selection_1)
-            events2 = self.state.event_data_for_analysis(event_list_2_name, selection_2)
+            (events1, first_id), (events2, second_id) = snapshots
             for event_list, name in (
                 (events1, event_list_1_name),
                 (events2, event_list_2_name),
@@ -557,27 +571,32 @@ class CorrelationService(BaseService):
                 selection_record(events1),
                 selection_record(events2),
             ]
-            stored_error = publish_record(
-                self.state,
-                output_name,
-                data,
-                operation="correlation_cross",
-                input_source={
-                    "kind": "event_list_pair",
-                    "names": [event_list_1_name, event_list_2_name],
-                    "selections": deepcopy(data["selections"]),
-                },
-                parameters={
-                    "requested_dt": float(dt),
-                    "dt": data["dt"],
-                    "mode": mode,
-                    "norm": norm,
-                    "interval": [float(grid_start), float(grid_stop)],
-                    # Positive time_shift: the first event list lags the second.
-                    "time_shift_convention": "positive: first list lags second",
-                },
-                units={"time_lags": "s"},
-            )
+            with (
+                self.state.guard_event_source(event_list_1_name, first_id),
+                self.state.guard_event_source(event_list_2_name, second_id),
+            ):
+                stored_error = publish_record(
+                    self.state,
+                    output_name,
+                    data,
+                    operation="correlation_cross",
+                    input_source={
+                        "kind": "event_list_pair",
+                        "names": [event_list_1_name, event_list_2_name],
+                        "dataset_ids": [first_id, second_id],
+                        "selections": deepcopy(data["selections"]),
+                    },
+                    parameters={
+                        "requested_dt": float(dt),
+                        "dt": data["dt"],
+                        "mode": mode,
+                        "norm": norm,
+                        "interval": [float(grid_start), float(grid_stop)],
+                        # Positive time_shift: the first event list lags the second.
+                        "time_shift_convention": "positive: first list lags second",
+                    },
+                    units={"time_lags": "s"},
+                )
             if stored_error:
                 return self.create_result(
                     success=False, data=None, message=stored_error, error=None

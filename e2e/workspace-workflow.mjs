@@ -44,6 +44,7 @@ const { values } = parseArgs({ options: {
   'remote-ingestion': { type: 'boolean' },
   'deadtime-workers': { type: 'boolean' },
   'event-workers': { type: 'boolean' },
+  'correlation-workers': { type: 'boolean' },
   'colour-handoffs': { type: 'boolean' },
   'curve-identity': { type: 'boolean' },
   'spectrum-workers': { type: 'boolean' },
@@ -366,9 +367,11 @@ try {
     record('model and FAD dead-time workers preserve results from independent counters', { deadtimeJobs });
   }
 
-  if (values['event-workers']) {
-    const eventJobs = await checkEventWorkers({ page, navigate, choose, responseAfter });
-    record('correlation, energy and colour workers match the direct analyses', { eventJobs });
+  if (values['event-workers'] || values['correlation-workers']) {
+    const correlationsOnly = !values['event-workers'];
+    const eventJobs = await checkEventWorkers({ page, navigate, choose, responseAfter }, correlationsOnly);
+    record(correlationsOnly ? 'correlation workers match the direct analyses'
+      : 'correlation, energy and colour workers match the direct analyses', { eventJobs, correlationsOnly });
   }
 
   if (values['cross-handoffs'] || workers) {
