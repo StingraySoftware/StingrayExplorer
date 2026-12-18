@@ -563,6 +563,37 @@ def check_dispersion(directory, manifests, result_id):
     print("Verified 65 phase dispersion values and occupancies for 2048 bins in three projects")
 
 
+def check_pulse_bands(directory, manifests, result_id):
+    from scipy.optimize import brentq
+    from scipy.stats import binom
+
+    events = fits.getdata(directory / "pulsar_observation.evt", extname="EVENTS")
+    phase = (events["TIME"] - 300000000) * 7.125 % 1
+    counts = np.histogram2d(events["PI"], phase, bins=([100, 300, 600, 900], np.arange(17)/16))[0]
+    assert counts.sum() == 47792
+    # Both observing intervals contain integer cycles. Every bin gets 15 s.
+    fractions, bounds = [], []
+    for row in counts:
+        n = row.sum()
+        fractions.append((row.max() - row.min())/(row.max() + row.min()))
+        tail = .05 / (2 * counts.size)
+        low = brentq(lambda p: binom.sf(row.min()-1, n, p)-tail, 0, 1, xtol=1e-15)
+        high = brentq(lambda p: binom.cdf(row.max(), n, p)-tail, 0, 1, xtol=1e-15)
+        bounds.append((high-low)/(high+low))
+    for manifest in manifests:
+        saved = manifest["renderer"]["$dict"]["Pulsed fractions by band"]["$dict"]
+        stored = manifest["state"]["$dict"]["analysis_results"]["$dict"]["pi_pulses"]["$dict"]
+        assert stored["provenance"]["$dict"]["result_id"] == saved["resultIdentity"]["$dict"]["resultId"] == result_id
+        for data in (stored, saved["result"]["$dict"]):
+            assert data["dataset_id"] == manifest["event_ids"]["pulsar_observation"]
+            np.testing.assert_array_equal(data["profiles"], counts)
+            np.testing.assert_allclose(data["exposure"], [15]*16, atol=1e-12, rtol=0)
+            np.testing.assert_allclose(data["pulsed_fraction"], fractions, atol=1e-13, rtol=0)
+            np.testing.assert_allclose(data["upper_bound"], bounds, atol=1e-11, rtol=0)
+        assert manifest["workspace"]["$dict"]["fields"]["$dict"]["Pulsar/Bands:pi"] == "100, 250, 600, 900"
+    print("verified 48 energy-channel counts, exposure, fractions and binomial limits across three projects")
+
+
 def check_arrival_times(directory, manifests, result_id):
     time = fits.getdata(directory / "pulsar_observation.evt", extname="EVENTS")["TIME"] - 300000000
     hist = np.histogram2d(time, time*7.125 % 1, bins=(np.arange(17)*16, np.arange(33)/32))[0]
@@ -1655,6 +1686,9 @@ def main(directory: Path):
     dispersion = next((row["dispersion"] for row in report["checks"] if "dispersion" in row), None)
     if dispersion:
         check_dispersion(directory, manifests, dispersion)
+    pulse_bands = next((row["pulseBands"] for row in report["checks"] if "pulseBands" in row), None)
+    if pulse_bands:
+        check_pulse_bands(directory, manifests, pulse_bands)
     arrivals = next((row["arrivalTimes"] for row in report["checks"] if "arrivalTimes" in row), None)
     if arrivals:
         check_arrival_times(directory, manifests, arrivals)
@@ -1677,7 +1711,7 @@ def main(directory: Path):
         print("Verified original and response-calibrated energies, channel data and provenance in all three projects")
     if observations:
         print("Checked 63 pooled Leahy powers, errors, 13 segments, exposure and parent IDs in three projects")
-    if not any((timing, products, streamed, dispersion, arrivals, null_id, exchange, presto, xspec, qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
+    if not any((pulse_bands, timing, products, streamed, dispersion, arrivals, null_id, exchange, presto, xspec, qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)

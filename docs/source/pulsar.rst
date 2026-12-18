@@ -143,6 +143,43 @@ Upstream folding defaults that estimate exposure from detected photon extrema
 are not the observing-window contract of this page. Warnings and effective
 settings are retained beside the result.
 
+Pulsed fraction by band
+~~~~~~~~~~~~~~~~~~~~~~~
+
+In **Phase Folding**, select the event list and fill the timing solution
+and phase bins. Open **Pulsed fraction by band**. Choose energy in keV or
+integer PI channels, then enter 2–65 increasing nonnegative edges. Each
+band includes its lower edge and excludes its upper edge. Check the energy
+calibration before interpreting a keV selection.
+
+**Measure pulsed fractions** uses the current form, including spin
+derivatives, independently of any older fold displayed on the page.
+Each phase rate is the observed count divided by that phase bin's GTI
+exposure. For each band the reported fraction is
+
+.. math::
+
+   (r_{\max} - r_{\min}) / (r_{\max} + r_{\min}).
+
+This includes background. Noise and the number of phase bins influence
+both extrema. An exposed phase bin with zero counts can give a fraction
+of one. An empty band or missing phase exposure gives no estimate.
+
+Only request upper bounds for independent Poisson photons with the timing
+model, band edges and phase binning fixed in advance. Conditioned on each
+band total, each phase count has a binomial marginal. The calculation
+uses Clopper–Pearson intervals with tail probability
+:math:`(1-C)/(2BN)` for confidence level :math:`C`, :math:`B` bands and
+:math:`N` phase bins. Divide the two endpoints by phase exposure. Use the
+largest upper and smallest lower endpoint in the same fraction formula.
+The common band total cancels. This gives conservative simultaneous
+upper bounds for the observed phase-bin modulation. The model excludes
+dead time, correlated events, timing uncertainty and selection after
+examining the observation. Declared clock quantization withholds bounds.
+
+Choose a separate storage name to keep the energy or PI table. ECSV,
+JSON and FITS also retain phase counts and exposure seconds as metadata.
+
 Period search
 -------------
 

@@ -18,6 +18,7 @@ import type { PulsarView } from '@/types/pulsar';
 import { pulsarInputs } from './validation';
 import { samePulsarRequest, usePulsarAuthority } from './usePulsarAuthority';
 import PulsarResults from './PulsarResults';
+import PulsedFraction from './PulsedFraction';
 import SpinEphemeris from './SpinEphemeris';
 import TimingCorrections from './PeriodSearch/TimingCorrections';
 import PhaseDispersion from './PeriodSearch/PhaseDispersion';
@@ -164,6 +165,9 @@ export default function PulsarWorkbench({ operation }: { operation: PulsarOperat
         <Typography variant="caption">The worker checks photon, frequency, harmonic and phase-exposure budgets before allocation. Sparse or unevenly exposed data can have descriptive statistics without a supported probability reference.</Typography>
       </Stack></CardContent></Card></Grid>
       <Grid size={{ xs: 12, lg: 8 }}><Stack spacing={2}>
+        {operation === 'fold' && <PulsedFraction source={source}
+          draft={parsed.request && 'frequency' in parsed.request ? parsed.request : null}
+          isCurrent={() => Boolean(source?.dataset_id && liveSource(source.name, source.dataset_id) && authority.capture())} />}
         {runner.error ? <Alert severity={runner.error === BACKGROUND_CANCELLED_MESSAGE ? 'info' : 'error'}>{runner.error}</Alert> : null}
         {runner.running ? job && ['pending', 'running'].includes(job.status) ? <Card variant="outlined"><CardContent><Stack spacing={1}>
           <Typography>{job.progress_message || 'Preparing the Pulsar worker'}</Typography><LinearProgress variant="determinate" value={Math.max(0, Math.min(100, job.progress * 100))} />

@@ -87,6 +87,7 @@ const { values } = parseArgs({ options: {
   'phase-dispersion': { type: 'boolean' },
   'spin-ephemeris': { type: 'boolean' },
   'timing-corrections': { type: 'boolean' },
+  'pulsed-fraction': { type: 'boolean' },
   'arrival-times': { type: 'boolean' },
   dashboard: { type: 'boolean' },
   'lomb-scargle': { type: 'boolean' },
@@ -587,7 +588,7 @@ try {
     await field('Dispersion trials').fill('135');
     record('light curve phase dispersion retains original bins, grid and curve identity', { dispersion: response.stored_result.result_id });
   }
-  if (values['search-calibration'] || values['h-test'] || values['refine-peak'] || values['arrival-times']) {
+  if (values['search-calibration'] || values['h-test'] || values['refine-peak'] || values['arrival-times'] || values['pulsed-fraction']) {
     const path = join(output, 'pulsar_observation.evt');
     execFileSync(python, [join(root, 'e2e/create_pulsar_fixture.py'), path]);
     await selectDialog('open', path);
@@ -689,6 +690,40 @@ try {
     await page.getByLabel('Frequency (Hz)', { exact: true }).fill('1.77');
     assert.equal(await page.getByText(/A spin ephemeris is attached/).count(), 0);
     record('clock-bound ephemeris survives folding and phaseogram handoff', { spinEphemeris: ids });
+  }
+  if (values['pulsed-fraction']) {
+    await navigate('/pulsar/folding', 'Phase Folding');
+    await choose('Event list', /pulsar_observation/);
+    await page.getByLabel('Frequency (Hz)', { exact: true }).fill('7.125');
+    await page.getByLabel('Phase bins', { exact: true }).fill('16');
+    const panel = page.getByRole('region', { name: 'Pulsed fraction by band' });
+    await panel.getByRole('button', { name: 'Pulsed fraction by band' }).click();
+    await choose('Band coordinate', /PI channel/);
+    const edges = panel.getByLabel('PI channel edges', { exact: true });
+    const check = panel.getByRole('checkbox', { name: /chose the timing solution/ });
+    const submit = panel.getByRole('button', { name: 'Measure pulsed fractions' });
+    await edges.fill('100, 300.5, 800');
+    assert.ok(await submit.isDisabled());
+    await edges.fill('100, 300, 600, 900');
+    await check.check();
+    await panel.getByLabel('Store as (optional)', { exact: true }).fill('pi_pulses');
+    const [submission, delivered] = await Promise.all([
+      responseAfter('/api/pulsar/pulsed-fraction', () => submit.click()),
+      page.waitForResponse(item => /^\/api\/jobs\/[^/]+\/result$/.test(new URL(item.url()).pathname)),
+    ]);
+    assert.equal(new URL(delivered.url()).pathname, '/api/jobs/' + submission.data.job_id + '/result');
+    const product = await delivered.json();
+    assert.ok(product.success, product.message);
+    const table = panel.getByRole('table', { name: 'Pulsed fraction measurements' });
+    await table.waitFor();
+    assert.equal(await table.getByRole('row').count(), 4);
+    assert.ok(product.data.upper_bound.every((p, i) => p > product.data.pulsed_fraction[i] && p < 1));
+    await panel.getByRole('button', { name: 'Export result' }).waitFor();
+    await edges.fill('100, 250, 600, 900');
+    assert.ok(!await check.isChecked());
+    record('band fractions, exposure and simultaneous limits computed for the declared model', {
+      pulseBands: product.stored_result.result_id,
+    });
   }
   if (values['arrival-times']) {
     await navigate('/pulsar/phaseogram', 'Phaseogram');
