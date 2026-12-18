@@ -158,3 +158,35 @@ def test_grouped_fit_rejects_unverified_membership(loaded_state, bad):
         result = service.fit(request)
         assert not result["success"], result
     assert loaded_state.get_analysis_result("fit") is None
+
+
+def test_grouped_comparison_uses_distinct_shapes_for_each_group(loaded_state):
+    from services.modeling_service import ModelingService
+    from services.fit_comparison import CompareRequest, CompareService
+
+    request = rebinned(loaded_state)
+    fit = ModelingService(loaded_state)
+    left = fit.fit(request)
+    assert left["success"], left
+    request["parameters"]["noise"].update(value=3.0, fixed=True)
+    right = fit.fit({**request, "output_name": "fixed"})
+    assert right["success"], right
+    comparison = CompareRequest(
+        fit_names=["fit", "fixed"],
+        expected_fit_ids=[left["data"]["result_id"], right["data"]["result_id"]],
+    )
+    service = CompareService(loaded_state)
+    result = service.run(comparison)
+    assert result["success"], result
+    shape = np.array(left["data"]["grouping"]["bin_counts"]) * left["data"]["m"]
+    expected = [
+        gamma.logpdf(
+            v["data"]["power"], shape, scale=np.array(v["data"]["model_power"]) / shape
+        ).sum()
+        for v in (left, right)
+    ]
+    assert result["data"]["delta_log_likelihood"][1] == pytest.approx(
+        expected[1] - expected[0], abs=1e-10
+    )
+    loaded_state.remove_spectrum_data("parent")
+    assert not service.run(comparison)["success"]

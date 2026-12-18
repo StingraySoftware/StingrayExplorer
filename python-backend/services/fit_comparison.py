@@ -6,6 +6,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from . import psd_components as builder
+from . import psd_groups
 from .base_service import BaseService
 from .fit_products import validate_psd_fit
 from .posterior_service import PosteriorService
@@ -101,6 +102,9 @@ def calculate(payload, emit=None):
         left["parent"] != right["parent"]
         or left["norm"] != right["norm"]
         or left["m"] != right["m"]
+        or left.get("grouping") != right.get("grouping")
+        or left["settings"]["requested"].get("grouped_parent_id")
+        != right["settings"]["requested"].get("grouped_parent_id")
         or not np.array_equal(
             left["input_snapshot"]["frequency_indices"],
             right["input_snapshot"]["frequency_indices"],
@@ -111,7 +115,10 @@ def calculate(payload, emit=None):
     if emit:
         emit("progress", (0.65, "Comparing likelihoods on identical bins"))
     gain = likelihood_gain(
-        left["power"], left["model_power"], right["model_power"], left["m"]
+        left["power"],
+        left["model_power"],
+        right["model_power"],
+        psd_groups.effective_averages(left),
     )
     n = len(left["freq"])
     columns = {
@@ -138,6 +145,16 @@ def calculate(payload, emit=None):
         n_bins=n,
         norm=left["norm"],
         m=left["m"],
+        **(
+            {
+                "grouping": left["grouping"],
+                "original_result_id": left["settings"]["requested"][
+                    "grouped_parent_id"
+                ],
+            }
+            if "grouping" in left
+            else {}
+        ),
         min_freq=float(left["freq"][0]),
         max_freq=float(left["freq"][-1]),
         spectrum=left["parent"],
@@ -161,14 +178,35 @@ def calculate(payload, emit=None):
 
 
 class CompareService(BaseService):
+    def _capture(self, name, identity):
+        fit = self.state.copy_psd_fit(name, identity)
+        if fit is None:
+            raise ValueError("The chosen PSD fit was deleted")
+        if "grouping" not in fit:
+            PosteriorService(self.state)._validate_fit_source(fit)
+            return fit
+        validate_psd_fit(fit)
+        parent = fit["parent"]
+        spectrum = self.state.copy_spectrum_for_analysis(
+            parent["name"], parent["result_id"]
+        )
+        if (
+            spectrum is None
+            or spectrum.result_identity["backend_session_id"]
+            != parent["backend_session_id"]
+            or not fit["convergence"]["success"]
+        ):
+            raise ValueError("Choose a converged fit on the original grouped spectrum")
+        self.state._check_fit_bins(spectrum, fit)
+        return fit
+
     def prepare(self, request):
         with self.state._lock:
             issue = output_name_error(self.state, request.output_name)
             if issue:
                 raise ValueError(issue)
-            service = PosteriorService(self.state)
             fits = [
-                service._capture_fit(name, identity)
+                self._capture(name, identity)
                 for name, identity in zip(request.fit_names, request.expected_fit_ids)
             ]
             return dict(session=self.state.session_id, fits=fits)
@@ -205,14 +243,16 @@ class CompareService(BaseService):
                 name,
                 data,
                 operation="psd_comparison",
-                non_column_fields=("fits", "spectrum"),
+                non_column_fields=("fits", "spectrum", "grouping"),
                 input_source=dict(
                     kind="psd_fits", spectrum=data["spectrum"], fits=data["fits"]
                 ),
                 parameters=dict(
                     reference_index=1,
                     delta="second minus first",
-                    likelihood="normalized_gamma",
+                    likelihood="grouped_gamma"
+                    if "grouping" in data
+                    else "normalized_gamma",
                     n_bins=data["n_bins"],
                     norm=data["norm"],
                     m=data["m"],
