@@ -30,6 +30,7 @@ from models.event_selection import EventSelection
 from .base_service import BaseService
 from .event_selection import EventSelectionError, band_overlap_warning
 from .scientific_compatibility import (
+    align_dynamical_windows,
     compatible_event_lightcurve,
     compatible_modulation_upper_limit,
 )
@@ -917,6 +918,7 @@ class SpectrumService(BaseService):
             with collect_warnings(warnings):
                 lc = compatible_event_lightcurve(event_list, dt)
                 dps = DynamicalPowerspectrum(lc, segment_size=segment_size, norm=norm)
+                align_dynamical_windows(dps, lc, segment_size)
             dps_data = self._complete(
                 dps,
                 output_name,

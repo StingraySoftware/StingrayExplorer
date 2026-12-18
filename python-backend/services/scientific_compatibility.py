@@ -445,6 +445,42 @@ def compatible_event_lightcurve(events, dt):
     return events.to_lc(dt=compatible_event_dt(events, dt))
 
 
+def align_dynamical_windows(spectrum, curve, requested):
+    """Match the binned FFT columns to their actual sample windows.
+
+    Stingray can label columns using the requested duration, even when the
+    FFT uses a different integer bin count. It also skips empty binned
+    segments in the powers while retaining their timestamps.
+    """
+    from stingray.gti import bin_intervals_from_gtis
+
+    dt = float(curve.dt)
+    samples = round(1 / (dt * float(spectrum.df)))
+    duration = samples * dt
+    if samples < 3 or not np.isclose(duration * spectrum.df, 1, atol=0, rtol=1e-10):
+        raise ValueError("Cannot determine the dynamical FFT duration")
+    starts, stops = bin_intervals_from_gtis(curve.gti, duration, curve.time, dt=dt)
+    starts, stops = np.asarray(starts), np.asarray(stops)
+    if not starts.size or np.any(stops - starts != samples):
+        raise ValueError("Cannot identify complete dynamical FFT windows")
+    if len(starts) != spectrum.dyn_ps.shape[1]:
+        # Only event-derived, nonnegative count bins reach this path. Check
+        # the count against the actual FFT result before assigning any time.
+        keep = np.fromiter(
+            (np.any(curve.counts[i:j]) for i, j in zip(starts, stops)),
+            dtype=bool, count=len(starts),
+        )
+        if keep.sum() != spectrum.dyn_ps.shape[1]:
+            raise ValueError("Dynamical power columns do not match nonempty windows")
+        warnings.warn(f"Excluded {int((~keep).sum())} empty FFT windows. Their times remain gaps.")
+        starts = starts[keep]
+    if not np.isclose(duration, requested, rtol=1e-12, atol=0):
+        warnings.warn(f"FFT segments use {samples} bins ({duration} s), requested {requested} s.")
+    spectrum.time = np.asarray(curve.time)[starts] + (samples - 1) * dt / 2
+    spectrum.sample_time = dt
+    spectrum.segment_size = spectrum.dt = duration
+
+
 def rebin_lightcurve_with_standard_errors(lightcurve, factor):
     """Rebin detached inputs with standard errors on both sides of upstream #953."""
     import copy

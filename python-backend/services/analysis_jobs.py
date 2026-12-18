@@ -19,7 +19,7 @@ def _preview(events, dt, segment_size, norm):
 
     from services.analysis_helpers import event_gtis
     from services.display_projection import dynamical_projection
-    from services.scientific_compatibility import compatible_event_lightcurve
+    from services.scientific_compatibility import align_dynamical_windows, compatible_event_lightcurve
 
     gti = event_gtis(events)
     window = np.array([[gti[0, 0], gti[0, 0] + PREVIEW_SEGMENTS * segment_size]])
@@ -35,6 +35,7 @@ def _preview(events, dt, segment_size, norm):
     preview_events.gti = preview_gti
     lightcurve = compatible_event_lightcurve(preview_events, dt)
     preview = DynamicalPowerspectrum(lightcurve, segment_size=segment_size, norm=norm)
+    align_dynamical_windows(preview, lightcurve, segment_size)
     return {
         **dynamical_projection(
             preview,

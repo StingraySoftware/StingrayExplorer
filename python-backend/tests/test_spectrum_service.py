@@ -111,3 +111,39 @@ def test_disjoint_event_lists_rejected_readably(loaded_state):
     result = svc.create_cross_spectrum("ev1", "ev_far", dt=0.0625)
     assert not result["success"]
     assert "no overlapping time range" in result["message"]
+
+
+@pytest.mark.parametrize("requested,bins", [(2.0, 16), (2.1, 16), (2.2, 17)])
+def test_dynamical_times_match_the_actual_nonempty_fft_windows(requested, bins):
+    from stingray import EventList
+    from services.analysis_jobs import _preview
+    from services.state_manager import StateManager
+
+    t = np.arange(128) / 8 + 0.0625
+    counts = np.random.default_rng(42).poisson(25, len(t))
+    counts[bins : 2 * bins] = 0
+    counts[64 : 64 + bins] = 0
+    counts[66] = 1  # A single photon is valid for this binned estimator.
+    events = EventList(time=np.repeat(t, counts), dt=0.0625, gti=[[0, 6], [8, 16]])
+    state = StateManager()
+    state.add_event_data("ticks", events)
+    response = SpectrumService(state).create_dynamical_power_spectrum(
+        "ticks", 0.12, requested, output_name="dynamic"
+    )
+    assert response["success"], response
+    result = response["data"]
+    assert result["parameters"]["requested_dt"] == 0.12
+    assert result["dt"] == 0.125
+    assert result["requested_segment_size"] == requested
+    assert result["segment_size"] == bins / 8
+    assert any("empty" in warning for warning in result["warnings"])
+    starts = [
+        i for a, b in ((0, 48), (64, 128))
+        for i in range(a, b - bins + 1, bins) if counts[i:i + bins].sum()
+    ]
+    blocks = np.array([counts[i:i + bins] for i in starts])
+    expected = 2 * abs(np.fft.fft(blocks, axis=1)[:, 1:(bins + 1) // 2]) ** 2 / blocks.sum(axis=1).mean()
+    for product in (result, _preview(events, 0.12, requested, "leahy")):
+        np.testing.assert_array_equal(product["time"], (np.array(starts) + bins / 2) / 8)
+        np.testing.assert_allclose(product["dyn_ps"], expected.T, rtol=1e-12, atol=1e-12)
+    np.testing.assert_array_equal(state.get_spectrum_data("dynamic").time, result["time"])

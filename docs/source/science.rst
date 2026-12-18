@@ -164,6 +164,15 @@ in keV or PI channels, in each segment, with Stingray's
   segments are then not of the requested length. The application passes a
   copy with ``dt`` set to 0, so every release splits the photons by time.
 
+Dynamical spectra
+-----------------
+
+The stored time of each power column is the centre of its actual sampled
+window. The instrument clock can round the requested bin width, and an FFT
+uses a whole number of those bins. Check the effective bin width and segment
+duration in the result. Entirely empty FFT windows skipped by the estimator
+remain gaps in time. A nonempty one-photon window is retained.
+
 Lags and coherence
 ------------------
 
