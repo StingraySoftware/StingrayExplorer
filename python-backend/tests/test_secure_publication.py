@@ -409,3 +409,91 @@ def test_project_save_reports_incomplete_cleanup_without_deleting_other_files(tm
     assert receipt["success"] and destination.stat().st_size == receipt["data"]["bytes"]
     assert "private staging" in receipt["message"]
     assert receipt["data"]["warnings"][0] in receipt["message"]
+
+
+def test_dashboard_config_roundtrip_no_overwrite_and_invalid_input(tmp_path):
+    from models.dashboard import DashboardConfig
+    from services.dashboard_files import read_config, write_dashboard
+    from tests.test_dashboard import CONFIG
+
+    path = tmp_path / "layout.json"
+    config = DashboardConfig.model_validate(CONFIG)
+
+    def read():
+        return read_config(str(path), issue_file_grant(str(path), access="read").grant)
+
+    size, warnings = write_dashboard(str(path), _write_grant(path), config)
+    assert size == path.stat().st_size and not warnings
+    assert read() == config
+    original = path.read_bytes()
+    with pytest.raises(FileExistsError):
+        write_dashboard(str(path), _write_grant(path), config)
+    assert path.read_bytes() == original
+    assert not list(tmp_path.glob(".stingray-export-*"))
+    with pytest.raises(PermissionError):
+        read_config(str(path), _write_grant(path))
+    for raw, error in [
+        (b'{"version":1,"version":2}', "Duplicate"),
+        (b'{"version":2}', "Invalid dashboard"),
+        (b" " * 65537, "64 KiB"),
+    ]:
+        path.write_bytes(raw)
+        with pytest.raises(ValueError, match=error):
+            read()
+
+
+def test_dashboard_report_verified_export_and_project_roundtrip(tmp_path):
+    import json
+    from copy import deepcopy
+
+    from pydantic import ValidationError
+    from models.dashboard import DashboardReport
+    from services.dashboard_files import write_dashboard
+    from services.dashboard_service import dashboard_analysis
+    from services.project_service import ProjectService
+    from services.state_manager import StateManager
+    from tests.conftest import make_event_list
+    from tests.test_dashboard import CONFIG
+
+    state = StateManager()
+    events = make_event_list(5, n_events=40000, length=256)
+    state.add_event_data("example", events)
+    source = {"name": "example", "dataset_id": state.get_event_identity("example")}
+    request = {"config": CONFIG, "observations": [source]}
+    progress = []
+    report = dashboard_analysis(
+        {"events": {"example": events}, "request": request, "session_id": state.session_id},
+        lambda kind, event: progress.append(event),
+    )
+    report["failures"] = 0
+    destination = tmp_path / "report.json"
+    document = DashboardReport.model_validate(report)
+    write_dashboard(str(destination), _write_grant(destination), document)
+    assert json.loads(destination.read_bytes()) == report
+    record = {
+        "result": report,
+        "resultIdentity": {
+            "resultId": report["result_id"],
+            "backendSessionId": state.session_id,
+            "backendGeneration": 1,
+            "completedAt": report["created_at"],
+        },
+        "resultInputs": request,
+    }
+    renderer = {"QuickLook dashboard": record}
+    archive = tmp_path / "two.srproj"
+    saved = ProjectService(state).save(str(archive), _write_grant(archive), renderer)
+    assert saved["success"], saved
+    opened = ProjectService(StateManager()).reopen(
+        str(archive), issue_file_grant(str(archive), access="read").grant
+    )
+    assert opened["success"], opened
+    assert opened["data"]["renderer"] == renderer
+    damaged = deepcopy(report)
+    damaged["observations"][0]["dataset_id"] = "replacement"
+    with pytest.raises(ValidationError, match="identity mismatch"):
+        DashboardReport.model_validate(damaged)
+    damaged = deepcopy(report)
+    damaged["observations"][0]["panels"]["power"]["data"]["freq"].pop()
+    with pytest.raises(ValidationError, match="Unaligned"):
+        DashboardReport.model_validate(damaged)

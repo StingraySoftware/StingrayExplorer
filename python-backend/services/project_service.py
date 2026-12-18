@@ -189,6 +189,20 @@ def validate_workspace(workspace):
         json.dumps(workspace, allow_nan=False)
 
 
+def _validate_dashboard(renderer):
+    record = renderer.get("QuickLook dashboard")
+    if record is None:
+        return
+    from models.dashboard import DashboardReport
+
+    report = DashboardReport.model_validate(record["result"])
+    identity = record.get("resultIdentity") or {}
+    if identity.get("resultId") != report.result_id or identity.get(
+        "backendSessionId"
+    ) != report.backend_session_id:
+        raise ValueError("Dashboard identity differs from its saved report")
+
+
 def validate_renderer_records(renderer):
     """Match renderer restoration checks before publishing any saved objects.
 
@@ -200,6 +214,7 @@ def validate_renderer_records(renderer):
     if not isinstance(renderer, dict):
         raise ValueError("Invalid saved analysis records")
     _validate_renderer_fits(renderer)
+    _validate_dashboard(renderer)
     json.dumps(renderer, allow_nan=False)
     for key, record in renderer.items():
         if not isinstance(record, dict) or "result" not in record:
@@ -599,6 +614,7 @@ class ProjectService(BaseService):
         try:
             validate_workspace(workspace)
             _validate_renderer_fits(renderer)
+            _validate_dashboard(renderer)
             renderer = copy.deepcopy(renderer)
             checked_version(stingray.__version__)
             from .project_archive import (
