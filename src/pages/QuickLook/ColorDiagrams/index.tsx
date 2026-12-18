@@ -234,7 +234,7 @@ const ColorDiagramsPage: React.FC = () => {
         name: intensityLabel,
       } as Data]
     : [];
-  const sendTo = result ? colorDiagramsSendTo(resultInputs) : null;
+  const sendTo = result && backendAvailable && !resultStale ? colorDiagramsSendTo(resultInputs, result) : null;
 
   return (
     <PageTemplate

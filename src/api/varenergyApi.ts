@@ -88,6 +88,8 @@ export type ColorBand = [number, number];
  * marks a segment where a colour is undefined (no photons in one band).
  */
 export interface ColorEvolutionData {
+  source_event_list_name?: string;
+  source_dataset_id?: string;
   time: number[];
   start: number[];
   stop: number[];

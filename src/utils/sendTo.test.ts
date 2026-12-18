@@ -108,6 +108,25 @@ describe('send to', () => {
 });
 
 describe('colour-diagram send to', () => {
+  it('pins both destinations to the captured observation and rejects contradictory sources', () => {
+    const request = {
+      operation: 'color_evolution', event_list_name: 'obs', segment_size: 16,
+      selection: { detector_ids: [1, 3] }, use_pi: true, intensity_band: [200, 600],
+    };
+    const source = { source_event_list_name: 'obs', source_dataset_id: 'pinned' };
+    const sent = colorDiagramsSendTo(request, source);
+    expect(sent?.actions[0].fields['QuickLook/LightCurve:datasetId']).toBe('pinned');
+    expect(sent?.actions[1].fields['QuickLook/PowerColors:datasetId']).toBe('pinned');
+    expect(sent?.actions[0].fields['QuickLook/LightCurve/index.tsx:selection']).toMatchObject({
+      mode: 'pi', low: '200', high: '600', detectors: '1, 3',
+    });
+    expect(sent?.actions[1].fields['QuickLook/PowerColors/index.tsx:selection']).toMatchObject({
+      mode: 'none', detectors: '1, 3',
+    });
+    expect(colorDiagramsSendTo(request, { ...source, source_event_list_name: 'other' })?.actions).toEqual([]);
+    expect(colorDiagramsSendTo(request, { ...source, source_dataset_id: '' })?.actions).toEqual([]);
+  });
+
   it('opens the intensity-band light curve and the power colours of the same photons', () => {
     const send = colorDiagramsSendTo({
       operation: 'color_evolution',

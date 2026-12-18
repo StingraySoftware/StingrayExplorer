@@ -47,6 +47,12 @@ const LIGHTCURVES_QUERY_KEY = ['lightcurves'] as const;
 
 const LightCurvePage: React.FC = () => {
   const [eventList, setEventList] = useWorkspaceState(form.eventList, '');
+  const [datasetId, setDatasetId] = useWorkspaceState('QuickLook/LightCurve:datasetId', '');
+  const eventIdentity = datasetId ? { expected_dataset_id: datasetId } : {};
+  const selectEvents = React.useCallback((name: string) => {
+    setDatasetId('');
+    setEventList(name);
+  }, [setDatasetId, setEventList]);
   const { draft: selectionDraft, setDraft: setSelectionDraft, selection, error: selectionError } =
     useEventSelection(form.selection);
   const [dt, setDt] = useWorkspaceState(form.dt, '1.0');
@@ -103,7 +109,7 @@ const LightCurvePage: React.FC = () => {
 
   const creationInputs = {
     operation: 'lightcurve_from_event_list',
-    event_list_name: eventList,
+    event_list_name: eventList, ...eventIdentity,
     ...(selection ? { selection } : {}),
     dt: dtNum,
     output_name: outputName.trim() || `${eventList}_lc`,
@@ -124,7 +130,7 @@ const LightCurvePage: React.FC = () => {
   const handleGenerate = (): void => {
     if (!dtNum || !eventList || !backendAvailable) return;
     const params = {
-      event_list_name: eventList, dt: dtNum,
+      event_list_name: eventList, ...eventIdentity, dt: dtNum,
       ...(selection ? { selection } : {}),
       output_name: outputName.trim() || `${eventList}_lc`,
     };
@@ -201,7 +207,7 @@ const LightCurvePage: React.FC = () => {
             <CardContent>
               <Stack spacing={2}>
                 <Typography variant="subtitle2">Generate from event list</Typography>
-                <EventListSelector label="Event list" value={eventList} onChange={setEventList} />
+                <EventListSelector label="Event list" value={eventList} expectedDatasetId={datasetId} onChange={selectEvents} />
                 <EventSelectionField
                   eventListName={eventList}
                   value={selectionDraft}

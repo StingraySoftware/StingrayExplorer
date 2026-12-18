@@ -261,6 +261,19 @@ source page. When the result includes a source ID, replacing an observation
 under the same name requires a new selection. Check the source yourself
 for older records that only contain a name.
 
+From **Colour Diagrams**, choose **Send to** and then **Light curve of
+the intensity band** to count photons in the same energy or PI interval.
+The light curve uses the submitted segment length as its time bin.
+**Power colours** keeps the original detector and time selection across
+the full passband. Check the Fourier bands against the segment length
+and time resolution before computing. If you used one segment per
+good-time interval, check the destination's bin or segment length yourself.
+
+Both destinations check the original observation ID. If you delete an
+observation and reuse its name, select the replacement explicitly. Saved
+diagrams remain visible after reopening a project. Recompute the diagram
+to start a new analysis from the restored observation.
+
 Background jobs
 ---------------
 

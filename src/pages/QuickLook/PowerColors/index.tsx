@@ -41,6 +41,12 @@ const BAND_COLORS = ['#00d4aa', '#3b82f6', '#f59e0b', '#ef4444'];
 const PowerColorsPage: React.FC = () => {
   const [outputName, setOutputName] = useWorkspaceState('QuickLook/PowerColors:outputName', '');
   const [eventList, setEventList] = useWorkspaceState(form.eventList, '');
+  const [datasetId, setDatasetId] = useWorkspaceState('QuickLook/PowerColors:datasetId', '');
+  const eventIdentity = datasetId ? { expected_dataset_id: datasetId } : {};
+  const selectEvents = React.useCallback((name: string) => {
+    setDatasetId('');
+    setEventList(name);
+  }, [setDatasetId, setEventList]);
   const { draft: selectionDraft, setDraft: setSelectionDraft, selection, error: selectionError } =
     useEventSelection(form.selection);
   const [dt, setDt] = useWorkspaceState(form.dt, '0.015625');
@@ -61,7 +67,7 @@ const PowerColorsPage: React.FC = () => {
   ) as Record<string, [number, number]>;
   const requestParams = {
     ...storeAsParam(outputName),
-    event_list_name: eventList,
+    event_list_name: eventList, ...eventIdentity,
     ...(selection ? { selection } : {}),
     dt: dtNum,
     segment_size: segNum,
@@ -155,7 +161,7 @@ const PowerColorsPage: React.FC = () => {
             <CardContent>
               <Stack spacing={2}>
                 <Typography variant="subtitle2">Parameters</Typography>
-                <EventListSelector label="Event list" value={eventList} onChange={setEventList} />
+                <EventListSelector label="Event list" value={eventList} expectedDatasetId={datasetId} onChange={selectEvents} />
                 <EventSelectionField
                   eventListName={eventList}
                   value={selectionDraft}

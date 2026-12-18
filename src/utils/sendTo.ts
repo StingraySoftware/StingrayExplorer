@@ -168,10 +168,18 @@ const PC = quickLookFields.PowerColors;
  * segment length) and the Fourier power colours of the same photons.
  */
 export function colorDiagramsSendTo(
-  inputs: Readonly<Record<string, unknown>> | null
+  inputs: Readonly<Record<string, unknown>> | null,
+  source?: { source_event_list_name?: string; source_dataset_id?: string },
 ): { actions: SendAction[]; unavailable: UnavailableSendAction[] } | null {
   if (!inputs || inputs.operation !== 'color_evolution') return null;
   if (typeof inputs.event_list_name !== 'string') return null;
+  const datasetId = source?.source_dataset_id;
+  if (source && (!datasetId || source.source_event_list_name !== inputs.event_list_name)) {
+    return { actions: [], unavailable: [{
+      label: 'Follow-up analysis',
+      reason: 'Recompute the colour diagram to verify the original observation.',
+    }] };
+  }
   const selection = inputs.selection as EventSelection | undefined;
   const band = inputs.intensity_band as [number, number] | undefined;
   const segment = typeof inputs.segment_size === 'number' ? String(inputs.segment_size) : null;
@@ -182,6 +190,7 @@ export function colorDiagramsSendTo(
       route: '/quicklook/light-curve',
       fields: {
         [LC.eventList]: inputs.event_list_name,
+        ...(datasetId ? { 'QuickLook/LightCurve:datasetId': datasetId } : {}),
         [LC.selection]: selectionToDraft({
           ...(selection ?? {}),
           ...(inputs.use_pi === true ? { pi_range: band } : { energy_range: band }),
@@ -195,6 +204,7 @@ export function colorDiagramsSendTo(
     route: '/quicklook/power-colors',
     fields: {
       [PC.eventList]: inputs.event_list_name,
+      ...(datasetId ? { 'QuickLook/PowerColors:datasetId': datasetId } : {}),
       [PC.selection]: selectionToDraft(selection),
       ...(segment !== null ? { [PC.segmentSize]: segment } : {}),
     },

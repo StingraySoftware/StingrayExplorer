@@ -79,6 +79,7 @@ export const lightcurveApi = {
    */
   async createFromEventList(params: {
     event_list_name: string;
+    expected_dataset_id?: string;
     selection?: EventSelection | null;
     dt: number;
     output_name: string;
@@ -87,6 +88,7 @@ export const lightcurveApi = {
   }): Promise<ApiResponse<LightcurveData>> {
     return apiClient.post('/api/lightcurve/from-event-list', {
       event_list_name: params.event_list_name,
+      ...(params.expected_dataset_id ? { expected_dataset_id: params.expected_dataset_id } : {}),
       selection: params.selection ?? undefined,
       dt: params.dt,
       output_name: params.output_name,

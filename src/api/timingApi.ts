@@ -136,6 +136,7 @@ export const timingApi = {
    */
   async calculatePowerColors(params: {
     event_list_name: string;
+    expected_dataset_id?: string;
     selection?: EventSelection | null;
     dt: number;
     segment_size: number;
@@ -144,6 +145,7 @@ export const timingApi = {
   }): Promise<ApiResponse<PowerColorsData>> {
     return apiClient.post('/api/timing/power-colors', {
       event_list_name: params.event_list_name,
+      ...(params.expected_dataset_id ? { expected_dataset_id: params.expected_dataset_id } : {}),
       selection: params.selection ?? undefined,
       dt: params.dt,
       segment_size: params.segment_size,
