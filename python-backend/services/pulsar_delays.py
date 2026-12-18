@@ -127,6 +127,29 @@ def _binary(time, request):
     return time - delay((lo + hi) / 2)
 
 
+def _clock_digest(events):
+    """Fingerprint the actual timing inputs, independent of the output mapping."""
+    from .pulsar_products import _snapshot_digest
+
+    intervals = stored_gti(events)
+    if (
+        intervals is None
+        or np.ma.isMaskedArray(intervals)
+        or np.ma.isMaskedArray(events.time)
+    ):
+        raise ValueError("Use unmasked photon times and explicit good times")
+    return _snapshot_digest(
+        {
+            "times": np.asarray(events.time),
+            "gti": np.asarray(intervals),
+            **{
+                key: getattr(events, key, None)
+                for key in ("mjdref", "timesys", "timeref", "ephem", "dt")
+            },
+        }
+    )
+
+
 def correct(payload, emit=None):
     request = DelayRequest.model_validate(payload["request"])
     events = payload["events"]
@@ -171,6 +194,7 @@ def correct(payload, emit=None):
         else "Keplerian geometric delay only. Source emission times omit relativistic delays, secular evolution and timing-model uncertainty."
     )
     parameters = dict(
+        source_digest=payload["source_digest"],
         request=request.model_dump(exclude={"background"}, exclude_none=True),
         input_clock={
             key: getattr(events, key, None) for key in ("timesys", "timeref", "ephem")
@@ -214,14 +238,18 @@ class DelayService(BaseService):
                 raise ValueError("The selected source no longer exists")
             _check_clock(events, request.method)
             count = len(events.time)
-            payload = dict(request=request.model_dump(), events=events)
+            digest = _clock_digest(events)
+            payload = dict(
+                request=request.model_dump(), events=events, source_digest=digest
+            )
 
             def publish(product):
                 lineage = product.event_lineage
                 (parent,) = lineage["parents"]
                 params = lineage["parameters"]
                 if (
-                    lineage["operation"] != "pulsar_" + request.method
+                    params["source_digest"] != digest
+                    or lineage["operation"] != "pulsar_" + request.method
                     or params["request"]
                     != request.model_dump(exclude={"background"}, exclude_none=True)
                     or (parent["name"], parent["dataset_id"], len(product.time))
@@ -231,6 +259,10 @@ class DelayService(BaseService):
                         "The timing result does not match the captured request"
                     )
                 with self.state.guard_event_source(source, identity):
+                    if _clock_digest(self.state.get_event_data(source)) != digest:
+                        raise ValueError(
+                            "Photon times, good times or the input clock changed during correction"
+                        )
                     if (
                         session != self.state.session_id
                         or not self.state.add_event_data_if_absent(output, product)

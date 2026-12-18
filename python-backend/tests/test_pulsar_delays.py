@@ -153,7 +153,7 @@ def test_corrections_refuse_ambiguous_clocks_or_stale_parents(case):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("action", ["cancel", "replace"])
+@pytest.mark.parametrize("action", ["cancel", "replace", "mutate"])
 async def test_worker_guards(app, action):
     from services.pulsar_delays import DelayRequest, DelayService
 
@@ -162,6 +162,8 @@ async def test_worker_guards(app, action):
     async with await _client(app) as client:
         with state._lock:
             response = DelayService(state).run(request, app.state.job_manager)
+            if action == "mutate":
+                state.get_event_data("input").time[0] += .125
             if action == "replace":
                 install(state)
         assert response["success"], response
