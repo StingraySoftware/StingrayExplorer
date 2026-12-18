@@ -53,6 +53,7 @@ from .event_gti_clock import (
     EventClock, gti_factors, gti_seconds, read_event_timing, same_time_reference,
 )
 from .event_selection import selection_mask
+from .event_tables import EventTableError, EventTableReader
 from .event_calibration import calibration_status, mark_import
 from .scientific_compatibility import event_read_options, stored_gti
 from .remote_source import (
@@ -522,7 +523,7 @@ def _read_scientific_events(source, fmt, options, *, prepare_epoch=False):
     if fmt == "ascii.ecsv":
         # EventList forwards unknown keywords to StingrayObject.read, which
         # only accepts the source and format. ECSV already reads all columns.
-        events = EventList.read(source, fmt=fmt)
+        events = EventTableReader.read(source, fmt=fmt)
         if options.get("high_precision") and events.time is not None:
             events.high_precision = True
             events.time = np.asarray(events.time, dtype=np.longdouble)
@@ -783,6 +784,11 @@ def _detach_fits_columns(events, additional_columns=None):
             setattr(events, attr, values.copy())
 
 
+def _stored_interval_count(events):
+    intervals = stored_gti(events, fall_back_to_public=True)
+    return 0 if intervals is None else len(intervals)
+
+
 def _import_gti_summary(events):
     """Keep original import diagnostics off derived or selected products."""
     if getattr(events, "event_lineage", None) is not None:
@@ -862,12 +868,13 @@ class DataService(BaseService):
         Returns:
             True if any GTI was fixed, False otherwise
         """
-        if event_list.gti is None or len(event_list.gti) == 0:
+        intervals = stored_gti(event_list, fall_back_to_public=True)
+        if intervals is None or len(intervals) == 0:
             return False
 
         # Leave valid tables in place and publish repairs only after the
         # last block. Never edit a borrowed array or leave half a repair.
-        original = np.asarray(event_list.gti)
+        original = np.asarray(intervals)
         fixed_gti = None
         for first, block in _validation_blocks(original, cancellation_check):
             inverted = np.flatnonzero(block[:, 1] < block[:, 0])
@@ -900,7 +907,8 @@ class DataService(BaseService):
         warnings: List[str] = []
 
         # Check 1: Empty or missing GTI
-        if event_list.gti is None or len(event_list.gti) == 0:
+        intervals = stored_gti(event_list, fall_back_to_public=True)
+        if intervals is None or len(intervals) == 0:
             warnings.append(
                 "GTI is empty or missing - no valid observation intervals defined"
             )
@@ -910,7 +918,7 @@ class DataService(BaseService):
         invalid_intervals = []
         invalid_count = 0
         ordered = True
-        gti = np.asarray(event_list.gti)
+        gti = np.asarray(intervals)
         for i, (start, stop) in enumerate(gti):
             if i % 256 == 0:
                 _raise_if_cancelled(cancellation_check)
@@ -1120,10 +1128,11 @@ class DataService(BaseService):
             )
 
         # Check 6: GTI validity (start < stop for all intervals)
-        if event_list.gti is not None and len(event_list.gti) > 0:
+        intervals = stored_gti(event_list, fall_back_to_public=True)
+        if intervals is not None and len(intervals) > 0:
             invalid_gti = sum(
                 int(np.sum(block[:, 1] <= block[:, 0]))
-                for _, block in _validation_blocks(np.asarray(event_list.gti), cancellation_check)
+                for _, block in _validation_blocks(np.asarray(intervals), cancellation_check)
             )
             validations.append(
                 {
@@ -1136,7 +1145,7 @@ class DataService(BaseService):
                     if invalid_gti > 0
                     else "All GTI intervals are valid",
                     "count": invalid_gti,
-                    "total": len(event_list.gti),
+                    "total": len(intervals),
                 }
             )
         else:
@@ -1669,7 +1678,7 @@ class DataService(BaseService):
                 ],
                 "has_energy": event_list.energy is not None,
                 "has_pi": event_list.pi is not None,
-                "gti_count": len(event_list.gti) if event_list.gti is not None else 0,
+                "gti_count": _stored_interval_count(event_list),
                 "gti_warnings": gti_warnings if gti_warnings else None,
                 "stingray_warnings": stingray_warnings if stingray_warnings else None,
                 "validation_issues": validation_issues if validation_issues else None,
@@ -1698,6 +1707,8 @@ class DataService(BaseService):
                 name, event_list, summary, message, cancellation_check
             )
 
+        except EventTableError as exc:
+            return self.create_result(False, None, str(exc), error="invalid_event_table")
         except Exception:
             return self.create_result(
                 success=False,
@@ -2816,7 +2827,7 @@ class DataService(BaseService):
                 ],
                 "has_energy": event_list.energy is not None,
                 "has_pi": event_list.pi is not None,
-                "gti_count": len(event_list.gti) if event_list.gti is not None else 0,
+                "gti_count": _stored_interval_count(event_list),
                 "gti_warnings": gti_warnings if gti_warnings else None,
                 "validation_issues": validation_issues if validation_issues else None,
                 "notes": notes if notes else None,
@@ -3062,7 +3073,7 @@ class DataService(BaseService):
                 ],
                 "has_energy": event_list.energy is not None,
                 "has_pi": event_list.pi is not None,
-                "gti_count": len(event_list.gti) if event_list.gti is not None else 0,
+                "gti_count": _stored_interval_count(event_list),
                 "gti_warnings": gti_warnings if gti_warnings else None,
                 "validation_issues": validation_issues if validation_issues else None,
                 "notes": notes if notes else None,
