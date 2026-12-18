@@ -1633,6 +1633,9 @@ def _apply_known_units(
                 "bin_hi": u.s,
                 "dt": u.s,
                 "bg_counts": u.ct,
+                "background_estimate": u.ct,
+                "background_error": u.ct,
+                "input_frac_exp": u.dimensionless_unscaled,
                 "bg_ratio": u.dimensionless_unscaled,
                 "frac_exp": u.dimensionless_unscaled,
             }

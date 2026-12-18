@@ -9,6 +9,7 @@ from stingray import Lightcurve
 
 from .analysis_helpers import collect_warnings, event_gtis, timing_reference_error
 from .base_service import BaseService
+from .curve_corrections import subtract_background
 from .curve_exposure import accepted_bins, exposure_selection, normalize_exposure
 from .lightcurve_service import _result_identity
 from .scientific_compatibility import stored_gti
@@ -18,7 +19,7 @@ from .utility_helpers import validate_derived_name
 
 class CurveTransformRequest(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
-    method: Literal["trim", "split", "shift", "epoch", "join", "exposure"]
+    method: Literal["trim", "split", "shift", "epoch", "join", "exposure", "subtract_background"]
     name: str = Field(min_length=1)
     expected_result_id: str = Field(min_length=1)
     output_name: str = Field(min_length=1, max_length=64)
@@ -28,6 +29,7 @@ class CurveTransformRequest(BaseModel):
     stop: float | None = None
     offset: float | None = None
     mjdref: float | None = None
+    background_scale: float | None = Field(default=None, gt=0)
     min_exposure: float | None = Field(default=None, ge=0, le=1)
     background: bool = False
 
@@ -37,6 +39,10 @@ class CurveTransformRequest(BaseModel):
             "trim": {"start", "stop"},
             "split": set(),
             "exposure": {"min_exposure"},
+            "subtract_background": (
+                {"second_name", "second_result_id", "background_scale"}
+                if self.second_name is not None else set()
+            ),
             "shift": {"offset"},
             "epoch": {"mjdref"},
             "join": {"second_name", "second_result_id"},
@@ -44,6 +50,7 @@ class CurveTransformRequest(BaseModel):
         provided = {
             key
             for key in (
+                "background_scale",
                 "min_exposure",
                 "start",
                 "stop",
@@ -62,7 +69,7 @@ class CurveTransformRequest(BaseModel):
             self.name == self.second_name
             or self.expected_result_id == self.second_result_id
         ):
-            raise ValueError("Choose distinct curves to join")
+            raise ValueError("Choose distinct curves for this operation")
         problem = validate_derived_name(self.output_name)
         if problem:
             raise ValueError(problem)
@@ -225,6 +232,13 @@ def _parts(curves, request, warnings):
         return
 
     indices, edges = observed_runs(first, request.start, request.stop)
+    if request.method == "subtract_background":
+        times = t[indices]
+        output = _build([first], [indices], times, _edges(times, dt), epoch)
+        other_indices = observed_runs(curves[1])[0] if len(curves) > 1 else None
+        subtract_background(curves, indices, output, request.background_scale, warnings, other_indices)
+        yield request.output_name, output
+        return
     if request.method == "exposure":
         pick, fractions, divide = exposure_selection(first, indices, request.min_exposure, warnings)
         times = t[pick]
@@ -327,7 +341,7 @@ class CurveTransformService(BaseService):
         try:
             session = self.state.session_id
             sources = {request.name: request.expected_result_id}
-            if request.method == "join":
+            if request.second_name is not None:
                 sources[request.second_name] = request.second_result_id
             curves = []
             for name, result_id in sources.items():

@@ -94,3 +94,100 @@ def test_bad_exposure_no_publication(bad):
     )
     assert not result["success"]
     assert state.list_lightcurve_names() == ["base"]
+
+
+def background_pair(state):
+    for name, counts in [("source", [10, 4, 3, 5]), ("sky", [8, 24, 4, 2])]:
+        state.add_lightcurve_data(
+            name,
+            Lightcurve(
+                [0.25, 0.75, 1.25, 1.75], counts, dt=0.5, mjdref=59000.0, gti=[[0, 2]]
+            ),
+        )
+    return dict(
+        name="source",
+        expected_result_id=state.get_lightcurve_identity("source"),
+        second_name="sky",
+        second_result_id=state.get_lightcurve_identity("sky"),
+        background_scale=0.25,
+    )
+
+
+def test_independent_curve_background_and_negative_net_counts():
+    state = StateManager()
+    args = background_pair(state)
+    (product,) = apply(state, args, "subtract_background", "net")
+    curve = state.get_lightcurve_data("net")
+    np.testing.assert_array_equal(curve.counts, [8, -2, 2, 4.5])
+    np.testing.assert_allclose(curve.counts_err, np.sqrt([10.5, 5.5, 3.25, 5.125]))
+    np.testing.assert_allclose(curve.background_estimate, [2, 6, 1, 0.5])
+    assert curve.err_dist == "gauss"
+    assert curve.result_identity["inputs"][1]["result_id"] == args["second_result_id"]
+    result = CurveTransformService(state).run(
+        CurveTransformRequest(
+            **{**args, "name": "net", "expected_result_id": product["result_id"]},
+            method="subtract_background",
+            output_name="again",
+        )
+    )
+    assert not result["success"] and not state.get_lightcurve_identity("again")
+
+
+def test_stored_background_on_exposure_corrected_source():
+    state = StateManager()
+    args = install(state)
+    (product,) = apply(state, args, "exposure", "full", min_exposure=0.75)
+    apply(
+        state,
+        dict(name="full", expected_result_id=product["result_id"]),
+        "subtract_background",
+        "net",
+    )
+    result = state.get_lightcurve_data("net")
+    for j, i in enumerate([2, 3, 4, 8, 9, 10, 11]):
+        fraction = 0.7 + 0.3 * i / 11
+        assert result.counts[j] == pytest.approx(
+            (10 + i - (i + 3) * (i + 1)) / fraction
+        )
+        assert result.counts_err[j] == pytest.approx(
+            np.sqrt((i + 0.25) ** 2 + (i + 3) * (i + 1) ** 2) / fraction
+        )
+    assert np.all(state.get_lightcurve_data("base").counts >= 10)
+
+
+@pytest.mark.parametrize(
+    "issue", ["clock", "width", "gap", "identity", "same", "scale", "exposure"]
+)
+def test_background_preflight(issue):
+    state = StateManager()
+    args = background_pair(state)
+    sky = state.get_lightcurve_data("sky")
+    if issue == "clock":
+        sky.mjdref += 1
+    if issue == "width":
+        sky.dt = 0.25
+    if issue == "gap":
+        sky.gti = [[0, 1], [1.5, 2]]
+    if issue == "identity":
+        args["second_result_id"] = "old"
+    if issue == "same":
+        args["second_name"] = "source"
+    if issue == "scale":
+        args["background_scale"] = 0
+    if issue == "exposure":
+        sky.frac_exp = np.array([1.0, 0.5, 1.0, 1.0])
+    if issue in ("same", "scale"):
+        with pytest.raises(ValueError):
+            CurveTransformRequest(
+                **args, method="subtract_background", output_name="net"
+            )
+    else:
+        result = CurveTransformService(state).run(
+            CurveTransformRequest(
+                **args,
+                method="subtract_background",
+                output_name="net",
+            )
+        )
+        assert not result["success"], result
+    assert not state.get_lightcurve_identity("net")

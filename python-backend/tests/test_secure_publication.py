@@ -895,3 +895,40 @@ def test_exposure_correction_project_and_ecsv(tmp_path):
     np.testing.assert_allclose(table["counts"], (pick + 10) / fractions)
     np.testing.assert_allclose(table["counts_err"], (pick + .25) / fractions)
     np.testing.assert_allclose(table["input_frac_exp"], fractions)
+
+
+@requires_posix_publication
+def test_curve_background_project_and_ecsv(tmp_path):
+    import numpy as np
+    from astropy.table import Table
+
+    from services.io_utility_service import IOUtilityService
+    from services.project_service import ProjectService
+    from services.state_manager import StateManager
+    from tests.test_curve_corrections import background_pair
+    from tests.test_curve_transforms import apply
+
+    state = StateManager()
+    args = background_pair(state)
+    product, = apply(state, args, "subtract_background", "net")
+    project = tmp_path / "subtracted.srproj"
+    saved = ProjectService(state).save(str(project), _write_grant(project), {})
+    assert saved["success"], saved
+    restored = StateManager()
+    opened = ProjectService(restored).reopen(
+        str(project), issue_file_grant(str(project), access="read").grant
+    )
+    assert opened["success"], opened
+    curve = restored.get_lightcurve_data("net")
+    assert curve.result_identity == state.get_lightcurve_data("net").result_identity
+    path = tmp_path / "net.ecsv"
+    exported = IOUtilityService(restored).export_object(
+        "lightcurve", "net", "ecsv", str(path), _write_grant(path),
+        expected_result_id=product["result_id"],
+    )
+    assert exported["success"], exported
+    table = Table.read(path, format="ascii.ecsv")
+    np.testing.assert_array_equal(table["counts"], [8, -2, 2, 4.5])
+    np.testing.assert_allclose(table["counts_err"], np.sqrt([10.5, 5.5, 3.25, 5.125]))
+    np.testing.assert_array_equal(table["background_estimate"], [2, 6, 1, .5])
+    np.testing.assert_allclose(table["background_error"], np.sqrt([8, 24, 4, 2]) * .25)
