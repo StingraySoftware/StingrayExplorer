@@ -211,6 +211,14 @@ Choose the same bin width when creating the curves. **Send to** carries both
 curve IDs in their original order and the segment size for averaged results.
 If a curve has been replaced, select its new version explicitly.
 
+After computing a **Dynamical Power Spectrum**, scroll below the heatmap
+to **Dynamical diagnostics**. Choose time and frequency grouping factors,
+or enter a frequency band for tracking, shift-and-add or fractional rms.
+The background job reads the original full-resolution matrix. Each derived
+table can contain up to 65,536 rows. Give the diagnostic a separate name
+to save and export it through General I/O. The input spectrum keeps its
+original grid and identity. See :doc:`science` for band and noise conventions.
+
 For an event list on **Averaged Power Spectrum**, **Stream segments** bins
 photons in chunks of 65,536 and passes complete segments to
 ``AveragedPowerspectrum.from_lc_iterable``. This avoids building a light

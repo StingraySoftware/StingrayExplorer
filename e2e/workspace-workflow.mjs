@@ -27,6 +27,7 @@ import { checkLegacyProject } from './legacy-project.mjs';
 import { checkBusyNavigation, checkClear, checkConsole, checkKeyboard, checkPendingResult } from './navigation.mjs';
 import { checkCandidateHandoffs } from './candidate-handoffs.mjs';
 import { checkDashboard } from './dashboard.mjs';
+import { checkDynamicalDiagnostics } from './dynamical-diagnostics.mjs';
 import { checkCrossHandoffs } from './cross-handoffs.mjs';
 import { checkPlotDownloads } from './plot-downloads.mjs';
 import { openCatalog, makeStoredPairs, checkStoredPairs, checkSimulationHandoff } from './stored-results.mjs';
@@ -55,6 +56,7 @@ const { values } = parseArgs({ options: {
   'candidate-handoffs': { type: 'boolean' },
   dashboard: { type: 'boolean' },
   'lomb-scargle': { type: 'boolean' },
+  'dynamical-diagnostics': { type: 'boolean' },
   'curve-pair': { type: 'boolean' },
   'cross-handoffs': { type: 'boolean' },
   'plot-downloads': { type: 'boolean' },
@@ -459,7 +461,8 @@ try {
     record('stored light curves keep both IDs through cross spectra, lags and coherence', { curvePair });
   }
 
-  if (values['spectrum-handoffs'] || workers) {
+  let diagnostics;
+  if (values['spectrum-handoffs'] || values['dynamical-diagnostics'] || workers) {
     const compute = (name) => responseAfter('/api/spectrum/' + name,
       () => page.getByRole('button', { name: 'Compute', exact: true }).click());
     await navigate('/quicklook/power-spectrum', 'Power Spectrum');
@@ -545,6 +548,10 @@ try {
         }
         await page.getByText('Result ID: ' + worker.data.result_id, { exact: true }).waitFor();
         record('dynamical worker matches the direct spectrum and retains a distinct result ID');
+        if (values['dynamical-diagnostics']) {
+          diagnostics = await checkDynamicalDiagnostics({ page, choose, responseAfter }, worker.data.result_id);
+          record('four dynamical diagnostics retain the full spectrum ID', { diagnostics });
+        }
       }
     }
     record('spectrum handoffs retain the original photons, bin width and segment size', { datasetId });
@@ -711,6 +718,13 @@ try {
   assert.equal(await page.getByLabel('Significant powers result').innerText(), significanceText);
   assert.ok(reopened.data);
   record('native Open restores original result identities, diagnostic outputs and unsent drafts');
+  if (diagnostics) {
+    await navigate('/quicklook/dynamical-power-spectrum', 'Dynamical Power Spectrum');
+    await page.getByText('Result ID: ' + diagnostics.band_rms, { exact: true }).waitFor();
+    assert.equal(await page.getByLabel('Band end (Hz)', { exact: true }).inputValue(), '3.25');
+    record('restored dynamical diagnostic keeps its draft band separate from the result');
+    await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
+  }
   if (lombId) {
     await navigate('/quicklook/lomb-scargle', 'Lomb–Scargle');
     assert.equal(await page.getByLabel('Frequency samples', { exact: true }).inputValue(), '123');

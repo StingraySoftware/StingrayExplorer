@@ -173,6 +173,28 @@ uses a whole number of those bins. Check the effective bin width and segment
 duration in the result. Entirely empty FFT windows skipped by the estimator
 remain gaps in time. A nonempty one-photon window is retained.
 
+The following diagnostics use the full stored powers.
+
+* **Rebin time and frequency** takes arithmetic means over nonoverlapping
+  rectangles. Time groups restart at gaps. Incomplete groups at the end
+  of each run and the high-frequency edge are dropped with a warning.
+  Each exported row gives the group centre in seconds and Hz and its
+  mean power in the original normalization.
+* **Track peak frequency** chooses the largest power in each time column
+  among bin centres inside the closed search band. The lowest frequency
+  wins ties. **Shift and add** aligns those peaks at zero offset, then
+  averages equal-width windows of whole bins with equal segment weights.
+  A window extending beyond the available grid is refused. Selecting peaks
+  this way also aligns noise peaks, so these plots cannot establish a detection.
+* **Fractional rms by segment** integrates the overlap of each frequency bin
+  with the requested band. For a common count rate R and resolution df, the
+  factors converting Leahy, absolute and unnormalized powers to fractional
+  density are 1/R, 1/R² and 2 df/R² respectively. The flat noise density
+  entered in fractional units is subtracted before integration. The default
+  zero includes counting noise. Check for varying source rates, background
+  and dead time before assuming flat noise. A negative variance is recorded
+  with undefined rms. This exploratory measurement has no detection threshold.
+
 Lags and coherence
 ------------------
 

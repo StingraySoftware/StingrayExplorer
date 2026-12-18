@@ -1,3 +1,4 @@
+import Diagnostics from './Diagnostics';
 import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, { useMemo } from 'react';
@@ -68,7 +69,7 @@ const DynamicalPowerSpectrumPage: React.FC = () => {
   const [background, setBackground] = useWorkspaceState(form.background, false);
   const [backgroundJob, setBackgroundJob] = React.useState<Job | null>(null);
   const [preview, setPreview] = React.useState<DynamicalPreview | null>(null);
-  const { result, running, error, run, resultInputs, resultIdentity, resultStatus, backendAvailable } = useAnalysisRunner<DynamicalPowerSpectrumData>(
+  const { result, running, error, run, resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable } = useAnalysisRunner<DynamicalPowerSpectrumData>(
     'Dynamical Power Spectrum'
   );
 
@@ -352,6 +353,9 @@ const DynamicalPowerSpectrumPage: React.FC = () => {
                     Compute a dynamical power spectrum to see the time-frequency map.
                   </Typography>
                 </Box>
+              )}
+              {result?.name && result.result_id && (
+                <Diagnostics name={result.name} id={result.result_id} disabled={resultStale || running} />
               )}
             </CardContent>
           </Card>

@@ -93,6 +93,41 @@ def check_spectra(directory, manifests):
         )
 
 
+def check_diagnostics(directory, manifests, ids):
+    events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
+    selected = (events["PI"] >= 200) & (events["PI"] < 600)
+    blocks = np.histogram(events["TIME"][selected], np.arange(1025) / 8)[0].reshape(4, 256)
+    fft = np.fft.rfft(blocks, axis=1)[:, 1:-1]
+    power = 2 * abs(fft)**2 / blocks.sum(axis=1).mean()
+    freq = np.arange(1, 128) / 32
+    times = np.arange(16, 128, 32)
+    peaks = np.argmax(power[:, 79:112], axis=1) + 79
+    grouped = [power[i:i+2, j:j+3].mean() for i in [0, 2] for j in range(0, 126, 3)]
+    shifted = np.mean([row[k-2:k+3] for row, k in zip(power, peaks)], axis=0)
+    # Half of each boundary bin and all 31 interior bins. Convert to fractional density.
+    band = power[:, 80:111].sum(axis=1) + 0.5 * (power[:, 79] + power[:, 111])
+    variance = band / blocks.sum(axis=1).mean() - 0.0001
+    expected = {
+        "rebin": {"time": np.repeat([32, 96], 42), "power": grouped, "freq": np.tile(freq[1:126:3], 2)},
+        "ridge": {"time": times, "freq": freq[peaks], "power": power[np.arange(4), peaks]},
+        "shift_add": {"frequency_offset": np.arange(-2, 3) / 32, "power": shifted},
+        "band_rms": {"time": times, "rms": np.sqrt(variance), "variance": variance},
+    }
+    for manifest in manifests:
+        saved = manifest["renderer"]["$dict"]["Dynamical diagnostic"]["$dict"]
+        assert saved["resultInputs"]["$dict"]["freq_max"] == 3.5
+        assert manifest["workspace"]["$dict"]["fields"]["$dict"]["QuickLook/DynamicalDiagnostics:maximum"] == "3.25"
+        for method, columns in expected.items():
+            stored = manifest["state"]["$dict"]["analysis_results"]["$dict"]["native_" + method]["$dict"]
+            assert stored["provenance"]["$dict"]["result_id"] == ids[method]
+            assert stored["parent_result_id"] == ids["parent"]
+            for key, values in columns.items():
+                np.testing.assert_allclose(stored[key], values, rtol=1e-12, atol=1e-12)
+                if method == "band_rms":
+                    np.testing.assert_array_equal(saved["result"]["$dict"][key], stored[key])
+    print("Verified 84 grouped powers, ridge, shifted average and fractional rms in three archives")
+
+
 def check_cross_spectra(directory, manifests, *, edited_pair=False, curve_pair=None):
     """Reconstruct complex cross powers from the two recorded PI selections."""
     events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
@@ -795,6 +830,9 @@ def main(directory: Path):
     for row in report["checks"]:
         if "simulatedPSD" in row:
             check_simulation(directory, row["simulatedPSD"])
+    diagnostics = next((row["diagnostics"] for row in report["checks"] if "diagnostics" in row), None)
+    if diagnostics:
+        check_diagnostics(directory, manifests, diagnostics)
     if handoffs:
         check_spectra(directory, manifests)
     if cross or curve_pair:
