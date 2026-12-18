@@ -1,3 +1,4 @@
+import FitComparison from './FitComparison';
 import { useEffect, useInsertionEffect, useRef, useSyncExternalStore } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -180,6 +181,7 @@ export default function PSDAssessmentWorkbench() {
   const jobActive = runner.running && job && ['pending', 'running'].includes(job.status);
 
   return <PageTemplate title="Model Comparison" description="Compare PSD models and assess QPO candidates with declared posterior-predictive simulations" category="Modeling" status="ready">
+    <FitComparison />
     <Grid container spacing={3}>
       <Grid size={{ xs: 12, lg: 4 }}><Card variant="outlined"><CardContent><Stack spacing={2}>
         <Typography variant="h6">Assessment inputs</Typography>

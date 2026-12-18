@@ -1031,6 +1031,7 @@ def check_component_fits(directory, archive, manifest, ids):
     def score(noise):
         return np.sum((powers - noise - fixed) / (noise + fixed)**2)
     fitted = brentq(score, 1e-12, 1.0, xtol=1e-16)
+    likelihoods = []
     for name, key, noise in (("flat_noise", "simple", powers.mean()), ("two_peaks", "built", fitted)):
         record = analysis[name]["$dict"]
         assert record["result_id"] == ids[key]
@@ -1048,11 +1049,21 @@ def check_component_fits(directory, archive, manifest, ids):
         mean = sum(expected.values())
         np.testing.assert_allclose(_array(archive, record["model_power"]), mean, rtol=1e-6)
         reference = gamma.logpdf(powers, 8, scale=mean/8).sum()
+        likelihoods.append(reference)
         np.testing.assert_allclose(record["statistics"]["$dict"]["log_likelihood"], reference, rtol=1e-11)
     fields = manifest["workspace"]["$dict"]["fields"]["$dict"]
     assert fields["Modeling/PSD Fitting:peakCount"] == 3
     assert fields["Modeling/PSD Fitting:builderParameters"]["$dict"]["lorentzian_3_frequency"]["$dict"]["value"] == "6.5"
-    print("verified two 127-bin PSD fits, four components, likelihoods and separate draft")
+    comparison = analysis["fit_comparison"]["$dict"]
+    assert fields["Modeling/FitComparison:output"] == "next_comparison"
+    assert comparison["provenance"]["$dict"]["result_id"] == ids["comparison"]
+    parents = comparison["fits"]["$dict"]
+    assert parents["1"]["$dict"]["result_id"] == ids["simple"]
+    assert parents["2"]["$dict"]["result_id"] == ids["built"]
+    delta = likelihoods[1] - likelihoods[0]
+    for key, expected in (("delta_aic", -2*delta), ("delta_bic", -2*delta), ("delta_log_likelihood", delta)):
+        np.testing.assert_allclose(comparison[key], [0, expected], rtol=1e-10)
+    print("verified two 127-bin PSD fits, four components, likelihoods, comparison and drafts")
 
 
 def check_event_exchange(directory, manifests, receipt):

@@ -52,5 +52,29 @@ export async function checkComponents({ page, navigate, choose, responseAfter },
   assert.deepEqual(Object.keys(built.components).sort(), ['continuum', 'lorentzian', 'lorentzian_2', 'noise']);
   await choose('Lorentzian peaks', /^3$/);
   assert.equal(await field('Lorentzian 3 centroid (Hz) starting value').inputValue(), '6.5');
-  return { parent, simple: simple.result_id, built: built.result_id };
+  await navigate('/modeling/comparison', 'Model Comparison');
+  await page.getByRole('button', { name: 'Compare fits on identical bins' }).click();
+  await choose('Reference fit', /flat_noise/);
+  await choose('Comparison fit', /flat_noise/);
+  const compare = page.getByRole('button', { name: 'Compare fits', exact: true });
+  assert.equal(await compare.isDisabled(), true);
+  await choose('Comparison fit', /two_peaks/);
+  const panel = page.getByRole('region', { name: 'Descriptive comparison' });
+  await panel.getByLabel('Store as (optional)').fill('fit_comparison');
+  const [submitted, completed] = await Promise.all([
+    responseAfter('/api/modeling/compare', () => compare.click()),
+    page.waitForResponse((response) =>
+      /^\/api\/jobs\/[^/]+\/result$/.test(new URL(response.url()).pathname), { timeout: 180_000 }),
+  ]);
+  assert.equal(new URL(completed.url()).pathname, '/api/jobs/' + submitted.data.job_id + '/result');
+  const outcome = await completed.json();
+  assert.equal(outcome.success, true, outcome.message);
+  assert.equal(outcome.data.fits['1'].result_id, simple.result_id);
+  assert.equal(outcome.data.fits['2'].result_id, built.result_id);
+  assert.equal(outcome.data.nested, false);
+  assert.equal(outcome.data.n_bins, simple.freq.length);
+  const table = panel.getByRole('table', { name: 'Fit comparison statistics' });
+  await table.getByText(outcome.data.delta_aic[1].toPrecision(8), { exact: true }).first().waitFor();
+  await panel.getByLabel('Store as (optional)').fill('next_comparison');
+  return { parent, simple: simple.result_id, built: built.result_id, comparison: outcome.stored_result.result_id };
 }

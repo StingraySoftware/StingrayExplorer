@@ -5,7 +5,35 @@ PSD model comparison and QPO assessment
 continuum model. It builds on the stored fits in :doc:`modeling` and the full
 posterior products in :doc:`posterior`.
 
-The initial comparison uses a power law plus constant noise as the null model,
+Compare fits on identical bins
+------------------------------
+
+Choose a reference and a second fit from any of the presets or component
+combinations. This comparison uses the stored fit values without refitting
+or sampling. Both fits must still have their original spectrum, with the
+same result identity, selected Fourier indices, frequencies, observed powers,
+averaging and normalization. Two similarly named spectra are insufficient.
+
+The second row shows differences relative to the reference. For *n* fitted
+bins and *k* free parameters, AIC is ``2 k − 2 log L`` and BIC is
+``k log(n) − 2 log L``. Here *L* uses the normalized Gamma likelihood.
+Negative differences favor the second fit by that criterion. The calculation
+cancels common terms before summing, so differences can retain more precision
+than subtracting the displayed totals.
+
+The nesting message checks a sufficient condition. Shared parameters must
+fit inside the second model's bounds. Additional peaks must allow zero height.
+A power law can appear within a bending continuum when the index increase
+allows zero. These conditions do not establish regular likelihood-ratio
+asymptotics. A vanishing peak can leave its width and centroid unidentified.
+Use the separate calibrated assessment below for supported candidate tests.
+Enter a new output name to preserve both fit IDs, their conventions and the
+statistics for General I/O export and project reopening.
+
+Posterior-predictive candidate assessment
+-----------------------------------------
+
+The candidate assessment uses a power law plus constant noise as the null model,
 and the same continuum plus a Lorentzian as the alternative. The calculation
 reports posterior-predictive tail estimates under the declared independent-bin
 Gamma model. It does not compute a posterior probability that a QPO exists or
