@@ -18,6 +18,12 @@ export async function verifyTable({ page, choose, clickMenu, responseAfter, sele
   assert.equal(receipt.data.result_id, source);
   await button('Use this checksum for import').click();
   const panel = page.getByRole('tabpanel', { name: 'Import table' });
+  const adapterPath = join(output, 'explorer_tables.py');
+  await selectDialog('save', adapterPath);
+  const adapter = await responseAfter('/api/utilities/io/export-table-adapter', () => button('Save Python adapter').click());
+  const moduleHash = createHash('sha256').update(await readFile(adapterPath)).digest('hex');
+  assert.equal(adapter.data.sha256, moduleHash);
+  await panel.getByText(new RegExp('Module SHA-256 ' + moduleHash)).waitFor();
   const hash = panel.getByLabel('Expected SHA-256');
   assert.equal(await hash.inputValue(), digest);
   const submit = button('Verify and import');

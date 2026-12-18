@@ -177,3 +177,11 @@ async def inspect_table(
     service: IOUtilityService = Depends(get_io_utility_service),
 ):
     return await asyncio.to_thread(service.inspect_verified_table, **request.model_dump())
+
+
+@router.post("/export-table-adapter", response_model=UtilityResponse)
+async def export_table_adapter(
+    request: GrantedInputRequest,
+    service: IOUtilityService = Depends(get_io_utility_service),
+):
+    return await asyncio.to_thread(service.export_table_adapter, **request.model_dump())

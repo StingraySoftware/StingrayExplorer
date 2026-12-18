@@ -206,3 +206,47 @@ Keep the SHA-256 from the receipt to re-import the extracted
 ``source.json`` as a read-only table. This file preserves the original
 tabular precision, units, identities and missing values. Its size limit
 is 8 MiB. The checksum applies only to this file.
+
+Exchanging tables with pandas
+-----------------------------
+
+In **General I/O → Import table**, select **Save Python adapter**.
+Keep the suggested name ``explorer_tables.py``. This standalone module
+contains the same JSON checks as the app and carries no project data.
+The module receipt identifies the Python file. Use the separate
+**JSON export receipt** for the data.
+
+In a trusted Python project with pandas installed, place the module
+on your import path. For example, to work with a power spectrum::
+
+   import explorer_tables as et
+
+   table = et.read("power.json", receipt_sha256)
+   frame = et.to_pandas(table)
+   print(frame.attrs["stingray_explorer"]["table"]["column_units"])
+   print(frame[["freq", "power"]].head())
+   assert et.from_pandas(frame) == table
+
+The adapter keeps fixed-size array cells as lists and uses object
+columns for nullable integers and mixed types. This avoids rounding
+large detector identifiers. Keep any extended-precision residual
+columns with the main values. A DataFrame index is separate from the
+scientific columns. Use ``reset_index()`` if you need to keep an index.
+
+To import an edited table, give it a new name, describe the operation
+and supply units for every output column. This example adds a frequency
+column without changing the original power or frequency::
+
+   frame["freq_mhz"] = frame["freq"] * 1000
+   units = {**table["column_units"], "freq_mhz": "mHz"}
+   edited = et.from_pandas(frame, name="power_mhz", units=units,
+                           operation="Add frequency in millihertz")
+   raw, digest = et.encode(edited)
+   with open("power_mhz.json", "xb") as stream:
+       stream.write(raw)
+   print(digest)
+
+Select the new JSON file in **Import table** and use its new digest.
+The read-only result keeps the original metadata under ``source``.
+The adapter refuses silent edits to the source identity. Checksums
+detect accidental changes but cannot establish who authored a result.

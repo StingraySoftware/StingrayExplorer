@@ -201,6 +201,10 @@ export interface ExportResult extends UtilityMetadata {
 }
 
 export const ioApi = {
+  exportTableAdapter(params: GrantedPathRequest): Promise<ApiResponse<{ sha256: string; bytes: number }>> {
+    return apiClient.post(`${IO_PREFIX}/export-table-adapter`, params);
+  },
+
   importTable(params: GrantedPathRequest & { sha256: string; output_name: string }): Promise<ApiResponse<VerifiedTable>> {
     return apiClient.post(`${IO_PREFIX}/import-table`, params);
   },

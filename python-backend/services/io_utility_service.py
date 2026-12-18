@@ -4038,6 +4038,38 @@ class IOUtilityService(BaseService):
         except Exception as exception:
             return self.handle_error(exception, "Listing exportable objects")
 
+    def export_table_adapter(self, file_path, file_grant):
+        """Only export the bundled module. No renderer or project data enters code."""
+        from pathlib import Path
+
+        try:
+            if Path(file_path).suffix.lower() != ".py":
+                raise ValueError("Choose a new .py file for the Python adapter")
+            with open_secure_publication(file_path, file_grant) as publication:
+                publication.assert_destination_available()
+                source = Path(__file__).with_name("explorer_tables.py")
+                if source.is_symlink() or not source.is_file():
+                    raise ValueError("The bundled Python adapter is unavailable")
+                raw = source.read_bytes()
+                if not raw or len(raw) > 256 * 1024:
+                    raise ValueError("Invalid bundled Python adapter size")
+                digest = hashlib.sha256(raw).hexdigest()
+                publication.reserve_staging(".py")
+                with publication.open_writer("wb", encoding=None) as stream:
+                    stream.write(raw)
+                with publication.open_reader("rb", encoding=None) as stream:
+                    if stream.read(len(raw) + 1) != raw:
+                        raise ValueError("Python adapter failed byte verification")
+                if publication.verified_size() != len(raw):
+                    raise ValueError("Python adapter size changed")
+                warnings = publication.publish()
+            return self.create_result(
+                True, {"sha256": digest, "bytes": len(raw)}, "Saved and verified Python adapter",
+                warnings=warnings,
+            )
+        except Exception as exc:
+            return self.handle_error(exc, "Exporting Python adapter")
+
     def import_verified_table(self, file_path, file_grant, sha256, output_name):
         try:
             session = self.state.session_id

@@ -38,6 +38,47 @@ export function TablePreview({ result }: { result: VerifiedTable }) {
   </Stack>;
 }
 
+export function PythonAdapter({ available }: { available: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ severity: 'success' | 'warning' | 'error'; text: string } | null>(null);
+
+  async function save() {
+    const epoch = captureBackendEpoch();
+    setBusy(true);
+    setNotice(null);
+    try {
+      if (!window.electronAPI?.saveGrantedFile) throw new Error('The native save dialog is unavailable.');
+      const file = await window.electronAPI.saveGrantedFile({
+        title: 'Save Python table adapter', defaultPath: 'explorer_tables.py',
+        filters: [{ name: 'Python', extensions: ['py'] }],
+      });
+      if (!file || !isBackendEpochCurrent(epoch)) return;
+      const response = await ioApi.exportTableAdapter({ file_path: file.path, file_grant: file.grant });
+      if (!response.success || !response.data) throw new Error(response.error || response.message);
+      setNotice({
+        severity: response.warnings?.length ? 'warning' : 'success',
+        text: [response.message, 'Module SHA-256 ' + response.data.sha256, ...(response.warnings ?? [])].join(' '),
+      });
+    } catch (error) {
+      setNotice({ severity: 'error', text: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <Stack spacing={1} component="section" aria-label="Python table exchange">
+    <Typography variant="subtitle2">Work with tables in Python</Typography>
+    <Typography variant="body2">
+      Save the standalone reader as explorer_tables.py. Use a JSON file and its export receipt
+      to check the data before converting it to a pandas DataFrame. The module contains no project data.
+    </Typography>
+    <Button variant="outlined" disabled={!available || busy} onClick={() => void save()}>
+      {busy ? 'Saving adapter…' : 'Save Python adapter'}
+    </Button>
+    {notice && <Alert severity={notice.severity} sx={{ overflowWrap: 'anywhere' }}>{notice.text}</Alert>}
+  </Stack>;
+}
+
 export function TableImport({ available, refresh }: { available: boolean; refresh: () => void }) {
   const [file, setFile] = useState<GrantedFileSelection | null>(null);
   const [digest, setDigest] = useWorkspaceState(digestKey, '');
@@ -79,5 +120,6 @@ export function TableImport({ available, refresh }: { available: boolean; refres
       </Alert>
       <TablePreview result={result} />
     </>}
+    <PythonAdapter available={available && !running} />
   </Stack>;
 }

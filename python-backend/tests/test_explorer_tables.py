@@ -89,3 +89,26 @@ def test_pandas_rejects_lost_index_or_altered_identity():
     frame.attrs["stingray_explorer"]["table"]["metadata"]["result_id"] = "wrong"
     with pytest.raises(ValueError, match="metadata changed"):
         et.from_pandas(frame)
+
+
+def test_adapter_export_is_bundled_source_only_and_exclusive(tmp_path):
+    from pathlib import Path
+
+    service = IOUtilityService(StateManager())
+    target = tmp_path / "explorer_tables.py"
+    wrong = tmp_path / "other.py"
+    bad = tmp_path / "not-python.json"
+    assert not service.export_table_adapter(str(target), make_grant(wrong, "write"))[
+        "success"
+    ]
+    assert not service.export_table_adapter(str(bad), make_grant(bad, "write"))[
+        "success"
+    ]
+    assert not list(tmp_path.iterdir())
+    grant = make_grant(target, "write")
+    result = service.export_table_adapter(str(target), grant)
+    assert result["success"], result
+    assert target.read_bytes() == Path(et.__file__).read_bytes()
+    assert result["data"]["sha256"] == sha256(target.read_bytes()).hexdigest()
+    assert not service.export_table_adapter(str(target), grant)["success"]
+    assert target.read_bytes() == Path(et.__file__).read_bytes()

@@ -14,6 +14,8 @@ from .utility_helpers import (
 )
 
 OPERATION = "verified_table_import"
+
+
 def claims(record):
     return (
         isinstance(record, dict)

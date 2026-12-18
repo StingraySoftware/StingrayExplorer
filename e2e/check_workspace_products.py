@@ -888,6 +888,20 @@ def check_verified_table(directory, manifest, ids):
     table = json.loads(source)
     assert table["metadata"]["result_identity"]["result_id"] == ids["source"]
     assert table["column_units"]["freq"] == "Hz" and table["column_units"]["power"] == "1 / Hz"
+    exported = directory / "explorer_tables.py"
+    if exported.exists():
+        # Never execute code from an acceptance directory. Read the trusted
+        # checkout module and require byte-for-byte equality with the export.
+        from importlib.util import module_from_spec, spec_from_file_location
+
+        original = Path(__file__).resolve().parents[1] / "python-backend/services/explorer_tables.py"
+        assert exported.read_bytes() == original.read_bytes()
+        spec = spec_from_file_location("explorer_tables", original)
+        adapter = module_from_spec(spec)
+        spec.loader.exec_module(adapter)
+        frame = adapter.to_pandas(adapter.read(directory / "recovered-power.json", ids["digest"]))
+        assert adapter.from_pandas(frame) == table
+        print("Verified the exported Python module and a pandas round trip of 127 bins")
     stored = manifest["state"]["$dict"]["analysis_results"]["$dict"]["verified_power"]["$dict"]
     assert stored["document"].encode("utf-8") == source
     assert stored["provenance"]["$dict"]["result_id"] == ids["id"] != ids["source"]

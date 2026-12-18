@@ -23,6 +23,8 @@ for package in ("services", "routes", "models", "utils", "stingray", "uvicorn"):
 
 # Stingray uses package data and Numba caches need original source locations.
 datas = collect_data_files("stingray", include_py_files=True, excludes=["**/tests/**"])
+# Ship the same standalone reader used by General I/O for offline exchange.
+datas.append((str(backend / "services" / "explorer_tables.py"), "services"))
 for distribution in (
     "stingray", "numpy", "scipy", "emcee", "astropy", "numba", "llvmlite", "pandas",
     "tables", "h5py", "fastapi", "pydantic", "psutil", "matplotlib", "uvicorn",

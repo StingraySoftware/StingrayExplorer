@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
 import { ioViewKeys, restoreWorkspaceSession, setWorkspaceFields, workspaceSession } from '@/api/workspaceSession';
-import { selectExportDigest, TablePreview } from './TableImport';
+import { PythonAdapter, selectExportDigest, TablePreview } from './TableImport';
 
 afterEach(() => restoreWorkspaceSession());
 
@@ -24,4 +24,15 @@ it('renders large integer and null cells as original text and escapes file label
   expect(screen.getByText('[1152921504606846977, null]')).toBeInTheDocument();
   expect(screen.getByText(/<b>raw<\/b>/)).toBeInTheDocument();
   expect(screen.getByText('ct')).toBeInTheDocument();
+});
+
+it('restricts standalone adapter export to a connected backend and does not change drafts', () => {
+  setWorkspaceFields({ 'GeneralIO/importTable:name': 'unsent' });
+  const original = workspaceSession().fields;
+  const { rerender } = render(<PythonAdapter available={false} />);
+  const button = screen.getByRole('button', { name: 'Save Python adapter' });
+  expect(button).toBeDisabled();
+  rerender(<PythonAdapter available />);
+  expect(button).toBeEnabled();
+  expect(workspaceSession().fields).toEqual(original);
 });
