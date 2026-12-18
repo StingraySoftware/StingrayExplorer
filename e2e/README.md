@@ -52,10 +52,22 @@ original event ID, PI selection, normalization and submitted time bins and
 segments survive edits to the source forms. It compares the dynamical
 worker's output with the direct result from those same photons.
 
+Use `--legacy-project` to open a copy of the pre-registry project after a
+backend restart. The run displays the historical power spectrum, exports
+it by ID and saves a new snapshot. The independent checker compares the
+original state, array bytes, renderer values, identities and exported
+frequency and power columns. Include
+`python-backend/tests/fixtures/pre_registry_project.srproj` in the
+source tree when testing from an isolated build.
+
 Use `--cross-handoffs` to select two disjoint PI bands, calculate both
 cross spectra and send them to Time Lags. Only the averaged cross spectrum
 also offers Coherence. The checks cover source identities, frequency bins,
 phase in radians and the conversion to time lags in seconds.
+With `--ingestion`, each averaged destination selects another copy of
+the observation, toggles two-band mode and restores the edited pair.
+Requests must carry the correct IDs and selections on each calculation.
+The identical photons must still yield the original phases and coherence.
 
 Add `--ingestion` to open two synthetic OGIP light curves in succession.
 The harness delays delivery of the first real inspection response until
@@ -63,8 +75,9 @@ the second table is visible. It then verifies the selected name and loads
 that table. The same run checks a two-file batch, an event index range
 and relative and absolute FITS time ranges. One input stores absolute
 GTIs with a zero offset and relative photons with a nonzero offset.
-The test checks the warning on load and after reopen. The independent
-checker reads both clocks from the fixture and compares saved times,
+Another stores microsecond photon times, millisecond header values and
+absolute GTIs in seconds. The test checks the warnings on load and after
+reopen. The independent checker reads the clocks and compares saved times,
 GTIs, PI channels, rate bins and the source digest in all three snapshots.
 
 Use `--spectrum-workers` to include both spectrum handoff options and run

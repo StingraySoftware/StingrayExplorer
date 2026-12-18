@@ -93,7 +93,7 @@ def check_spectra(directory, manifests):
         )
 
 
-def check_cross_spectra(directory, manifests):
+def check_cross_spectra(directory, manifests, *, edited_pair=False):
     """Reconstruct complex cross powers from the two recorded PI selections."""
     events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
     bands = []
@@ -124,6 +124,20 @@ def check_cross_spectra(directory, manifests):
             actual = result["power"] * np.exp(1j * np.asarray(result["power_phase"]))
             np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
             if kind == "Averaged Cross Spectrum":
+                if edited_pair:
+                    names = ["workspace_observation", "batch_a"]
+                    pair = [manifest["event_ids"][name] for name in names]
+                    assert pair[0] != pair[1]
+                    fields = manifest["workspace"]["$dict"]["fields"]["$dict"]
+                    for label in ("Time Lags", "Coherence"):
+                        page = label.replace(" ", "")
+                        assert fields[f"QuickLook/{page}:sourceIds"] == pair
+                        saved = manifest["renderer"]["$dict"][label]["$dict"]
+                        request = saved["resultInputs"]["$dict"]
+                        assert request["expected_dataset_ids"] == pair
+                        assert [request[f"event_list_{i}_name"] for i in (1, 2)] == names
+                        assert request["selection_1"]["$dict"]["pi_range"] == [200, 400]
+                        assert request["selection_2"]["$dict"]["pi_range"] == [400, 600]
                 # The last lag calculation in the workflow uses 32 segments.
                 lag = manifest["renderer"]["$dict"]["Time Lags"]["$dict"]["result"][
                     "$dict"
@@ -328,6 +342,16 @@ def check_ingestion(directory, archive, manifest, summary):
             np.testing.assert_array_equal(_array(archive, stored["pi"]), photons["PI"][mask])
             np.testing.assert_array_equal(_array(archive, stored["_gti"]), bounds[None, :])
             assert manifest["event_ids"]["by_independent"] != manifest["event_ids"]["by_offset"]
+    if "unitCount" in summary:
+        photons = fits.getdata(directory / "by_units.evt", extname="EVENTS")
+        mask = (photons["TIME"] >= 16_000_000) & (photons["TIME"] < 32_000_000)
+        expected["unitCount"] = int(mask.sum())
+        absolute = photons["TIME"][mask].astype(np.longdouble) / 1_000_000 + 12345.25
+        stored = state["event_data"]["$dict"]["by_units"]["attributes"]["$dict"]
+        np.testing.assert_array_equal(_array(archive, stored["_time"]), absolute)
+        np.testing.assert_array_equal(_array(archive, stored["pi"]), photons["PI"][mask])
+        np.testing.assert_array_equal(_array(archive, stored["_gti"]), [[12361.25, 12377.25]])
+        assert manifest["event_ids"]["by_units"] != manifest["event_ids"]["by_independent"]
     if "eventId" in summary:
         expected["eventId"] = manifest["event_ids"]["by_index"]
         exported = Table.read(directory / "by_index.ecsv", format="ascii.ecsv")
@@ -398,9 +422,51 @@ def check_bundled_example(directory, archive, manifest, example):
         np.testing.assert_array_equal(exported[key], stored)
 
 
+def check_legacy(directory, legacy):
+    """Compare every original state value, including the bytes behind array references."""
+    source = directory / "prior.srproj"
+    assert sha256(source.read_bytes()).hexdigest() == legacy["original"]
+    with ZipFile(source) as before, ZipFile(directory / "prior-resaved.srproj") as after:
+        assert before.testzip() is None and after.testzip() is None
+        old, new = (json.loads(archive.read("manifest.json")) for archive in (before, after))
+        for key in ("schema", "event_ids", "lightcurve_ids"):
+            assert old[key] == new[key]
+
+        def verify(a, b, path):
+            if isinstance(a, dict):
+                assert isinstance(b, dict), path
+                if path.startswith("state") and "/dps/attributes/" not in path:
+                    assert set(a) == set(b), path
+                for key, value in a.items():
+                    if key == "$array_file":
+                        assert before.read(value) == after.read(b[key]), path
+                    else:
+                        verify(value, b[key], f"{path}/{key}")
+            elif isinstance(a, list):
+                assert isinstance(b, list) and len(a) == len(b), path
+                for index, (left, right) in enumerate(zip(a, b)):
+                    verify(left, right, f"{path}/{index}")
+            else:
+                assert a == b, path
+
+        verify(old["state"], new["state"], "state")
+        verify(old["renderer"], new["renderer"], "renderer")
+        record = new["renderer"]["$dict"]["Power Spectrum"]["$dict"]
+        assert record["stale"] is True
+        ps = old["state"]["$dict"]["spectrum_data"]["$dict"]["ps"]["attributes"]["$dict"]
+        table = Table.read(directory / "prior-ps.ecsv", format="ascii.ecsv")
+        assert table.meta["result_id"] == legacy["id"] == record["result"]["$dict"]["result_id"]
+        for column in ("freq", "power"):
+            np.testing.assert_array_equal(table[column], _array(before, ps[column]))
+        print(f"Prior project retained its state, {len(old['arrays'])} arrays and {len(table)} exported bins")
+
+
 def main(directory: Path):
     report = json.loads((directory / "result.json").read_text())
     assert report["status"] == "passed"
+    legacy = next((row["legacy"] for row in report["checks"] if "legacy" in row), None)
+    if legacy:
+        check_legacy(directory, legacy)
     streamed = next((row["streamedId"] for row in report["checks"] if "streamedId" in row), None)
     ingestion = next((row["ingestion"] for row in report["checks"] if "ingestion" in row), None)
     example = next((row["example"] for row in report["checks"] if "example" in row), None)
@@ -446,7 +512,7 @@ def main(directory: Path):
     )
     if candidate:
         check_candidate(directory, manifests, candidate)
-    if not any((pairs, handoffs, cross, events, deadtime, candidate, ingestion, example)):
+    if not any((pairs, handoffs, cross, events, deadtime, candidate, ingestion, example, legacy)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)
@@ -456,7 +522,8 @@ def main(directory: Path):
     if handoffs:
         check_spectra(directory, manifests)
     if cross:
-        check_cross_spectra(directory, manifests)
+        edited = any(row.get("editedTimingPair") for row in report["checks"])
+        check_cross_spectra(directory, manifests, edited_pair=edited)
 
 
 if __name__ == "__main__":

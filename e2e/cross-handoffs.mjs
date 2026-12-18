@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { checkSpectrumWorker } from './spectrum-workers.mjs';
 
-export async function checkCrossHandoffs({ page, navigate, choose, responseAfter }, workers = false) {
+export async function checkCrossHandoffs({ page, navigate, choose, responseAfter }, workers = false, ingestion = false) {
   const compute = () => page.getByRole('button', { name: 'Compute', exact: true }).click();
   const field = (name) => page.getByLabel(name, { exact: true });
   const bands = [[200, 400], [400, 600]];
@@ -75,6 +75,37 @@ export async function checkCrossHandoffs({ page, navigate, choose, responseAfter
         assert.equal(response.data.coherence.length, cross.freq.length);
       }
       results.push({ method, target, bins: cross.freq.length, result_id: cross.result_id });
+      if (ingestion && averaged) {
+        // The batch contains identical photons with a different dataset ID.
+        // Changing one source must leave the other pinned. Temporarily using
+        // two bands must not lose the independently selected second source.
+        const batchId = await page.evaluate(async () => {
+          const { dataApi } = await import('/src/api/dataApi.ts');
+          const lists = await dataApi.listEventLists();
+          return lists.data.find(item => item.name === 'batch_a').dataset_id;
+        });
+        assert.ok(batchId && batchId !== ids[0]);
+        await field('Two bands of one event list').click();
+        await choose('Event list 2', /batch_a/);
+        for (const twoBand of [false, true, false]) {
+          if (await field('Two bands of one event list').isChecked() !== twoBand) {
+            await field('Two bands of one event list').click();
+          }
+          const [request, recalculated] = await Promise.all([
+            page.waitForRequest(item => item.method() === 'POST' && new URL(item.url()).pathname === endpoint),
+            responseAfter(endpoint, compute),
+          ]);
+          const edited = request.postDataJSON();
+          assert.deepEqual(edited.expected_dataset_ids, [ids[0], twoBand ? ids[0] : batchId]);
+          assert.equal(edited.event_list_2_name, twoBand ? 'workspace_observation' : 'batch_a');
+          assert.deepEqual(edited.selection_1, params.selection_1);
+          assert.deepEqual(edited.selection_2, params.selection_2);
+          assert.deepEqual(recalculated.data.freq, cross.freq);
+          const quantity = lag ? 'phase_lags' : 'coherence';
+          assert.deepEqual(recalculated.data[quantity], response.data[quantity]);
+        }
+        console.log('Verified source edits and two-band round trip for', target);
+      }
       console.log('Verified', method, 'to', target, 'in', Date.now() - start, 'ms');
     }
   }

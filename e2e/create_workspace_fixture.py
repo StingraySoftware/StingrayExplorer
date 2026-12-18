@@ -77,6 +77,18 @@ def create_rate_fixtures(directory: Path) -> None:
         hdus["GTI"].header.update(TIMEZERO=0.0, TIMEUNIT="s")
         hdus["GTI"].data["START"][0] = 12361.25
         hdus["GTI"].data["STOP"][0] = 12377.25
+    create_fixture(directory / "by_units.evt")
+    with fits.open(directory / "by_units.evt", mode="update", checksum=True) as hdus:
+        photons = hdus["EVENTS"]
+        photons.columns["TIME"].unit = "us"
+        photons.data["TIME"] = np.rint(photons.data["TIME"] * 1_000_000)
+        photons.header.update(
+            TIMEUNIT="ms", TIMEZERO=12345250.0, TIMEDEL=1000 / 128,
+            TSTART=12345250.0, TSTOP=12473250.0,
+        )
+        hdus["GTI"].header.update(TIMEUNIT="s", TIMEZERO=0.0)
+        hdus["GTI"].data["START"][0] = 12345.25
+        hdus["GTI"].data["STOP"][0] = 12473.25
     for name, length in (
         ("early_rate", 64), ("selected_rate", 128),
         ("epoch_first", 96), ("epoch_second", 112),

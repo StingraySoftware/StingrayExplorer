@@ -197,6 +197,16 @@ export async function checkIngestion({ page, selectDialog, responseAfter, fixtur
   const independent = page.getByRole('listitem').filter({ has: page.getByText('by_independent', { exact: true }) });
   await independent.getByText('1 GTI warning', { exact: true }).waitFor();
   assert.equal(await independent.locator('p div, span div').count(), 0);
+  await selectDialog('open', join(output, 'by_units.evt'));
+  await responseAfter('/api/data/check-size', () => button('Browse Files').click());
+  await field('Partial loading').check();
+  await field('Start Time (s)').fill('12361.25');
+  await field('End Time (s)').fill('12377.25');
+  await button('Load Event List').click();
+  const [unitCount] = await waitForNames('by_units');
+  assert.ok(unitCount > 0 && unitCount < whole);
+  const converted = page.getByRole('listitem').filter({ has: page.getByText('by_units', { exact: true }) });
+  await converted.getByText('2 GTI warnings', { exact: true }).waitFor();
   await browse('by_index');
   await field('Partial loading').check();
   await page.getByText('Load by Time Range', { exact: true }).click();
@@ -217,7 +227,7 @@ export async function checkIngestion({ page, selectDialog, responseAfter, fixtur
   assert.equal(receipt.data.provenance.input_source.result_id, receipt.data.result_id);
   return {
     whole, inRange, count, manualId: manual.data.result_id, bandId: multi.data.result_id,
-    eventId: receipt.data.result_id, offsetCount, independentCount,
+    eventId: receipt.data.result_id, offsetCount, independentCount, unitCount,
   };
 }
 

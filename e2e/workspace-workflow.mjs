@@ -23,6 +23,7 @@ import { checkBundledExample, checkIngestion, checkRemoteIngestion } from './ing
 import { checkEventWorkers, checkDeadtimeWorkers } from './event-workers.mjs';
 import { checkSpectrumWorker, cancelCurveWorker } from './spectrum-workers.mjs';
 import { checkBackendRecovery } from './backend-recovery.mjs';
+import { checkLegacyProject } from './legacy-project.mjs';
 import { checkBusyNavigation, checkClear, checkConsole, checkKeyboard, checkPendingResult } from './navigation.mjs';
 import { checkCandidateHandoffs } from './candidate-handoffs.mjs';
 import { checkCrossHandoffs } from './cross-handoffs.mjs';
@@ -34,6 +35,7 @@ const { values } = parseArgs({ options: {
   'tools-dir': { type: 'string' },
   navigation: { type: 'boolean' },
   'backend-recovery': { type: 'boolean' },
+  'legacy-project': { type: 'boolean' },
   ingestion: { type: 'boolean' },
   'bundled-example': { type: 'boolean' },
   'remote-ingestion': { type: 'boolean' },
@@ -319,8 +321,10 @@ try {
   }
 
   if (values['cross-handoffs'] || workers) {
-    const transfers = await checkCrossHandoffs({ page, navigate, choose, responseAfter }, workers);
-    record('cross-spectrum handoffs retain both bands, source IDs, frequency grid and phase', { transfers });
+    const transfers = await checkCrossHandoffs({ page, navigate, choose, responseAfter }, workers, values.ingestion);
+    record('cross-spectrum handoffs retain both bands, source IDs, frequency grid and phase', {
+      transfers, editedTimingPair: Boolean(values.ingestion),
+    });
   }
 
   if (values['spectrum-handoffs'] || workers) {
@@ -517,6 +521,17 @@ try {
   assert.equal(createHash('sha256').update(await readFile(project)).digest('hex'), initialProjectDigest);
   record('successful protected Save completes before restart and preserves the prior snapshot', { generation: restarted.generation });
 
+  if (values['legacy-project']) {
+    const legacy = await checkLegacyProject({
+      page, root, output, selectDialog, responseAfter, clickMenu, navigate, choose, workspaceSettled,
+    });
+    record('an older project displays and exports its saved spectrum without changing the source', { legacy });
+    initialChildren = [...initialChildren, ...await processChildren()];
+    await page.getByRole('button', { name: 'Restart Python backend', exact: true }).click();
+    await poll(backendStatus, status => status.phase === 'ready' && status.generation > restarted.generation,
+      'restart after opening the prior project', 240_000);
+  }
+
   await selectDialog('open', protectedProject);
   const reopened = await responseAfter('/api/projects/open', () => clickMenu(['File', 'Open Project...']));
   await page.getByRole('heading', { name: 'Averaged Power Spectrum', exact: true }).waitFor();
@@ -573,14 +588,18 @@ try {
 
   if (values.ingestion) {
     const { eventId, count } = checks.find(item => item.ingestion).ingestion;
-    const restored = await page.evaluate(async () => {
+    const [restored, converted] = await page.evaluate(async () => {
       const { dataApi } = await import('/src/api/dataApi.ts');
       const lists = await dataApi.listEventLists();
-      return lists.data.find(item => item.name === 'by_independent');
+      return ['by_independent', 'by_units'].map(name => lists.data.find(item => item.name === name));
     });
     assert.equal(restored.gti_count, 1);
     assert.match(restored.gti_warnings[0], /GTI table's own time offset/);
     record('independently timed GTIs retain their import warning after reopening');
+    assert.equal(converted.gti_count, 1);
+    assert.match(converted.gti_warnings[0], /GTI table's own time offset/);
+    assert.match(converted.gti_warnings[1], /Converted photon times/);
+    record('mixed photon and header units retain both warnings after reopening');
     await choose('Loaded object', /by_index \(event list\)/);
     await choose('Format', 'ECSV');
     const exportButton = page.getByRole('button', { name: 'Export', exact: true });

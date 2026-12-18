@@ -55,11 +55,11 @@ def _events(indices):
     return data
 
 
-def _write_observation(stream, segments, independent_clock=False):
+def _write_observation(stream, segments, independent_clock=False, microsecond_photons=False):
     rows = segments * ROWS
     events = fits.BinTableHDU.from_columns(
         [
-            fits.Column(name="TIME", format="D", unit="s"),
+            fits.Column(name="TIME", format="D", unit="us" if microsecond_photons else "s"),
             fits.Column(name="PI", format="J"),
         ],
         name="EVENTS",
@@ -87,11 +87,16 @@ def _write_observation(stream, segments, independent_clock=False):
         ],
         name="GTI",
     )
-    if independent_clock:
+    if independent_clock or microsecond_photons:
         events.header["TIMEZERO"] = EVENT_OFFSET
         gti.header.update(TIMEZERO=0.0, TIMEUNIT="ms")
         for key in ("START", "STOP"):
             gti.data[key] = (gti.data[key] + EVENT_OFFSET) * 1000
+    if microsecond_photons:
+        events.header.update(
+            TIMEUNIT="ms", TIMEZERO=EVENT_OFFSET * 1000, TIMEDEL=1000 / 1024,
+            TSTART=EVENT_OFFSET * 1000, TSTOP=(EVENT_OFFSET + segments * SECONDS) * 1000,
+        )
     trailer = io.BytesIO()
     primary = fits.PrimaryHDU()
     fits.HDUList([primary, gti]).writeto(trailer)
@@ -99,7 +104,10 @@ def _write_observation(stream, segments, independent_clock=False):
     stream.write(header)
     stream.write(events.header.tostring().encode("ascii"))
     for start in range(0, rows, 8 * ROWS):
-        stream.write(_events(np.arange(start, min(rows, start + 8 * ROWS))).tobytes())
+        block = _events(np.arange(start, min(rows, start + 8 * ROWS)))
+        if microsecond_photons:
+            block["TIME"] *= 1_000_000
+        stream.write(block.tobytes())
     stream.write(bytes(-(rows * RECORD.itemsize) % 2880))
     stream.write(trailer.getvalue()[len(header) :])
     stream.flush()
@@ -235,6 +243,10 @@ def main():
         help="Use absolute GTIs in milliseconds and shifted photons in seconds. Also verify a time slice.",
     )
     parser.add_argument(
+        "--microsecond-photons", action="store_true",
+        help="Use microsecond photon times, millisecond keywords and independent absolute GTIs.",
+    )
+    parser.add_argument(
         "--segments", type=int, default=9, help="5500 for a 2.16 GB table"
     )
     args = parser.parse_args()
@@ -246,15 +258,16 @@ def main():
         try:
             tempfile.tempdir = directory
             with (root / "generated.evt").open("x+b") as stream:
-                source = _write_observation(stream, args.segments, args.independent_gti_clock)
+                independent = args.independent_gti_clock or args.microsecond_photons
+                source = _write_observation(stream, args.segments, independent, args.microsecond_photons)
                 print(
                     json.dumps(
                         dict(rows=args.segments * ROWS, input_bytes=source.size_bytes)
                     ),
                     flush=True,
                 )
-                operations = (_slice, _time_range, _scan) if args.independent_gti_clock else (_slice, _scan)
-                offset = EVENT_OFFSET if args.independent_gti_clock else 0
+                operations = (_slice, _time_range, _scan) if independent else (_slice, _scan)
+                offset = EVENT_OFFSET if independent else 0
                 for operation in operations:
                     _measure(operation, source, args.segments, root, offset)
         finally:
