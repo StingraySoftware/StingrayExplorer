@@ -21,8 +21,36 @@ class GtiPeriodogramRequest(BaseModel):
     expected_result_id: str = Field(min_length=1)
     norm: Literal["leahy", "frac", "abs", "none"] = "leahy"
     sigma: float = Field(default=3.0, gt=0, le=12)
+    probe_frequency: float | None = Field(
+        default=None, gt=0, exclude_if=lambda value: value is None
+    )
     output_name: str | None = None
     background: bool = False
+
+
+def _sampling_response(frequency, observed, n, dt):
+    """Power response of a unit complex tone to mean subtraction and gap filling."""
+    cycles = np.longdouble(frequency) * dt
+    if not 0 < cycles < 0.5:
+        raise ValueError("Choose a probe strictly below the Nyquist frequency")
+    # Relative phases avoid loss of precision for large mission epochs. Subtract
+    # one analytically before centering to resolve nearly constant tones.
+    phase = np.remainder(np.arange(n, dtype=np.longdouble) * cycles, 1)
+    tone = np.expm1(2j * np.pi * phase.astype(float))
+    if not np.any(tone):
+        raise ValueError("The chosen probe is below numeric resolution")
+    residual = np.zeros(n, dtype=complex)
+    residual[observed] = tone[observed] - tone[observed].mean()
+
+    def response(signal, count):
+        amplitude = np.fft.fft(signal)[1 : (n + 1) // 2] / count
+        return (np.abs(amplitude) ** 2).tolist()
+
+    return dict(
+        probe_frequency=frequency,
+        sampled_response=response(residual, len(observed)),
+        continuous_response=response(tone - tone.mean(), n),
+    )
 
 
 def calculate(payload, emit=None):
@@ -99,7 +127,13 @@ def calculate(payload, emit=None):
         warnings.append(
             "All frequencies were flagged. Inspect the window before interpreting the spectrum."
         )
+    diagnostics = {}
+    if request.probe_frequency is not None:
+        if emit:
+            emit("progress", (0.85, "Comparing sampled and uninterrupted responses"))
+        diagnostics = _sampling_response(request.probe_frequency, observed, n, dt)
     return dict(
+        **diagnostics,
         lightcurve_name=request.name,
         lightcurve_id=request.expected_result_id,
         dt=float(dt),
@@ -190,6 +224,7 @@ class GtiPeriodogramService(BaseService):
                         or data["lightcurve_name"] != request.name
                         or data["norm"] != request.norm
                         or data["sigma"] != request.sigma
+                        or data.get("probe_frequency") != request.probe_frequency
                         or not _same_input(
                             curve, self.state.get_lightcurve_data(request.name)
                         )
@@ -218,12 +253,25 @@ class GtiPeriodogramService(BaseService):
                             "threshold": data["threshold"],
                             "exposure_fraction": data["exposure_fraction"],
                             "dt": data["dt"],
+                            **(
+                                {
+                                    "response_method": "mean_centered_unit_complex_tone",
+                                    "probe_frequency_unit": "Hz",
+                                }
+                                if request.probe_frequency is not None
+                                else {}
+                            ),
                         },
                         units={
                             "freq": "Hz",
                             "power": unit,
                             "power_err": unit,
                             "window_leahy": "",
+                            **(
+                                {"sampled_response": "", "continuous_response": ""}
+                                if request.probe_frequency is not None
+                                else {}
+                            ),
                         },
                     )
                     if error:

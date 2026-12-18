@@ -141,6 +141,16 @@ the sampling window. It does not measure source detection significance.
 Gaps can correlate nearby powers and change recovered amplitudes even
 at retained frequencies.
 
+To inspect leakage, enter an optional **Probe frequency** strictly between
+zero and the Nyquist frequency. The calculation projects a unit complex
+sinusoid sampled at the bin centers onto the positive Fourier frequencies.
+It subtracts the mean over the observed bins and fills missing residuals
+with zero. The squared magnitude divided by the squared number of observed
+bins gives ``sampled_response``. The same calculation with all bins present
+gives ``continuous_response``. Both are dimensionless. They describe the
+response to an ideal sampled tone without finite integration attenuation.
+They neither adjust the measured powers nor remove the effects of gaps.
+
 Lomb–Scargle conventions
 -------------------------
 

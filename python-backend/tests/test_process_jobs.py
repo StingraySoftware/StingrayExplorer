@@ -142,14 +142,21 @@ def test_memory_cap_also_covers_worker_imports_before_target_execution():
 
 @pytest.fixture
 def app():
-    application = create_app(session_secret=TEST_BACKEND_SESSION_SECRET)
     state = StateManager()
     state.add_event_data("ev", make_event_list(5, n_events=40000, length=256.0))
+    yield from worker_application(state)
+
+
+def worker_application(state):
+    """Start the real application and process workers for a supplied workspace."""
+    application = create_app(session_secret=TEST_BACKEND_SESSION_SECRET)
     application.state.state_manager = state
     application.state.performance_monitor = None
     application.state.job_manager = JobManager(state, DataService(state), max_workers=2)
-    yield application
-    application.state.job_manager.shutdown()
+    try:
+        yield application
+    finally:
+        application.state.job_manager.shutdown()
 
 
 async def _client(app):

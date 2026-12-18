@@ -17,6 +17,9 @@ interface Periodogram {
   freq: number[];
   power: number[];
   window_leahy: number[];
+  probe_frequency?: number;
+  sampled_response?: number[];
+  continuous_response?: number[];
   retained: boolean[];
   threshold: number;
   n_flagged: number;
@@ -48,6 +51,19 @@ function GtiPlot({ data, id }: { data: Periodogram; id: string }) {
       { type: 'scatter', mode: 'lines', name: 'Threshold', x: [data.freq[0], data.freq[data.freq.length - 1]],
         y: [data.threshold, data.threshold], line: { dash: 'dash' } },
     ]} layout={{ xaxis, yaxis: { title: { text: 'Window power (Leahy)' } } }} />
+    {data.probe_frequency !== undefined && data.sampled_response && data.continuous_response && <>
+      <Typography variant="subtitle2">Sampling response at {data.probe_frequency} Hz</Typography>
+      <Typography variant="body2">
+        A unit complex sinusoid sampled on these bins shows how gaps redistribute power.
+        Both responses subtract their observed mean. The observed powers and flags stay unchanged.
+      </Typography>
+      <PlotlyChart workspaceKey={prefix + id + ':response'} data={[
+        { type: 'scattergl', mode: 'lines+markers', name: 'Observed intervals',
+          x: data.freq.slice(), y: data.sampled_response.slice(), marker: { size: 3 } },
+        { type: 'scatter', mode: 'lines', name: 'Uninterrupted grid',
+          x: data.freq.slice(), y: data.continuous_response.slice(), line: { dash: 'dash' } },
+      ]} layout={{ xaxis, yaxis: { title: { text: 'Squared relative amplitude' } } }} />
+    </>}
   </>;
 }
 
@@ -56,12 +72,16 @@ export default function GtiPeriodogram({ name, id, norm }: { name: string; id: s
   const { job, result, resultIdentity, resultStatus, resultInputs, error, running, backendAvailable } = runner;
   const [output, setOutput] = useWorkspaceState(prefix + 'name', '');
   const [sigma, setSigma] = useWorkspaceState(prefix + 'sigma', '3');
+  const [probe, setProbe] = useWorkspaceState(prefix + 'probe', '');
   const [cancelError, setCancelError] = useState('');
   const problem = storeAsError(output);
   const level = parsePositiveNumber(sigma);
+  const frequency = parsePositiveNumber(probe);
+  const badProbe = probe.trim() !== '' && frequency === null;
   const invalid = level === null || level > 12;
-  const settings = { name, expected_result_id: id, norm, sigma: level, ...storeAsParam(output) };
-  const ready = name && id && backendAvailable && !running && !problem && !invalid;
+  const settings = { name, expected_result_id: id, norm, sigma: level,
+    ...(frequency === null ? {} : { probe_frequency: frequency }), ...storeAsParam(output) };
+  const ready = name && id && backendAvailable && !running && !problem && !invalid && !badProbe;
   function compute() {
     if (!ready) return;
     setCancelError('');
@@ -85,6 +105,9 @@ export default function GtiPeriodogram({ name, id, norm }: { name: string; id: s
       </Typography>
       <TextField label="Window threshold (σ)" size="small" value={sigma} error={invalid}
         onChange={event => setSigma(event.target.value)} helperText="Choose a value above 0 and up to 12. Higher values flag fewer frequencies." />
+      <TextField label="Probe frequency (Hz, optional)" size="small" value={probe} error={badProbe}
+        onChange={event => setProbe(event.target.value)}
+        helperText="Choose a positive frequency below Nyquist to compare sampling with and without gaps." />
       <TextField label="Store periodogram as (optional)" size="small" value={output}
         onChange={event => setOutput(event.target.value)} error={Boolean(problem)}
         helperText={problem ?? 'Include all powers, errors and window flags in General I/O export.'} />
