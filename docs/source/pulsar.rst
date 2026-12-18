@@ -77,13 +77,19 @@ Period search
 -------------
 
 Declare minimum and maximum frequencies and a frequency count. The result records
-the complete actual trial grid. The two search statistics are:
+the complete actual trial grid. The search statistics are:
 
 * **Epoch folding**: the recorded phase-profile statistic at each frequency,
   with its binning and exposure treatment.
 * **Z squared n**: the unbinned event statistic using a declared harmonic count.
   Its trigonometric sums use the event phases directly rather than a binned
   approximation.
+* **H-test** searches orders from one through the selected harmonic limit.
+  At each frequency it maximizes ``Z²(m) - 4(m - 1)``. Orders indistinguishable
+  at floating point precision use the lowest tied order. Candidate rows and
+  the full ``selected_harmonics`` column record the order. The fixed-order
+  chi-square reference is withheld. Conditional calibration repeats order
+  selection at every frequency in every simulated observation.
 
 The search retains every statistic and its candidate table. Selecting a
 candidate fills the corresponding frequency, exact epoch and source identity in

@@ -95,7 +95,7 @@ export default function PulsarResults({ operation, result, inputs, currentInputs
     {result.kind === 'pulsar_search' ? <>
       <Typography variant="subtitle1">Frequency search</Typography>
       <Box role="img" aria-label="Pulsar search statistic"><PlotlyChart workspaceKey={`${workspaceKey}:searchPlot`} data={searchData} height={390}
-        layout={{ xaxis: { title: { text: 'Trial frequency (Hz)' } }, yaxis: { title: { text: result.settings.effective.method === 'z2_n' ? 'Unbinned Z²ₙ statistic' : 'Epoch-folding statistic' } } }} /></Box>
+        layout={{ xaxis: { title: { text: 'Trial frequency (Hz)' } }, yaxis: { title: { text: result.settings.effective.method === 'h_test' ? 'H statistic' : result.settings.effective.method === 'z2_n' ? 'Unbinned Z²ₙ statistic' : 'Epoch-folding statistic' } } }} /></Box>
       <Typography variant="caption">Search display: {count(result.arrays.frequencies.length)} of {count(result.display.original_frequency_count ?? result.arrays.frequencies.length)} original frequency samples, including recorded candidates. This is an index-selected preview; no scientific rebinning is applied.</Typography>
       {calibration && result.inference.global_probability_status === 'conditional_monte_carlo_grid_maximum' ? <Alert severity="info">
         Search-wide false-alarm probability {probability(recordedNumber(result.inference.global_p_value))} for the grid maximum.
@@ -114,9 +114,11 @@ export default function PulsarResults({ operation, result, inputs, currentInputs
       }[result.refinement.status]}</Alert> : null}
       <Typography variant="subtitle1">Search candidates</Typography>
       <Box sx={{ overflowX: 'auto' }}><Table size="small" aria-label="Period search candidates"><TableHead><TableRow>
-        <TableCell>Rank</TableCell><TableCell>Original grid index</TableCell><TableCell>Frequency (Hz)</TableCell><TableCell>Statistic</TableCell><TableCell>Local probability</TableCell><TableCell>Local ln(p)</TableCell><TableCell>Reference status</TableCell><TableCell>Inspect</TableCell>
+        <TableCell>Rank</TableCell><TableCell>Original grid index</TableCell><TableCell>Frequency (Hz)</TableCell><TableCell>Statistic</TableCell>{result.arrays.selected_harmonics ? <TableCell>Selected harmonics</TableCell> : null}<TableCell>Local probability</TableCell><TableCell>Local ln(p)</TableCell><TableCell>Reference status</TableCell><TableCell>Inspect</TableCell>
       </TableRow></TableHead><TableBody>{result.candidates.map((candidate, index) => <TableRow key={candidate.index}>
-        <TableCell>{index + 1}</TableCell><TableCell>{candidate.index}</TableCell><TableCell>{number(candidate.frequency)}</TableCell><TableCell>{number(candidate.statistic)}</TableCell><TableCell>{probability(candidate.local_p_value)}</TableCell>
+        <TableCell>{index + 1}</TableCell><TableCell>{candidate.index}</TableCell><TableCell>{number(candidate.frequency)}</TableCell><TableCell>{number(candidate.statistic)}</TableCell>
+        {result.arrays.selected_harmonics ? <TableCell>{result.arrays.selected_harmonics[result.display.frequency_indices?.indexOf(candidate.index) ?? candidate.index]}</TableCell> : null}
+        <TableCell>{probability(candidate.local_p_value)}</TableCell>
         <TableCell>{number(recordedNumber(candidate.local_log_p_value) ?? recordedNumber(candidateInference(result, candidate, 'local_log_p_values')))}</TableCell>
         <TableCell sx={{ maxWidth: 200, overflowWrap: 'anywhere' }}>{metadata(candidate.local_probability_status ?? candidateInference(result, candidate, 'local_probability_status'))}</TableCell>
         <TableCell><Stack direction="row" spacing={1}>

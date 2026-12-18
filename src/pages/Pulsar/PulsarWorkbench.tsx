@@ -120,8 +120,8 @@ export default function PulsarWorkbench({ operation }: { operation: PulsarOperat
           <Stack direction="row" spacing={1}>{field('frequencyMin', 'Minimum frequency (Hz)')}{field('frequencyMax', 'Maximum frequency (Hz)')}</Stack>
           {field('frequencyCount', 'Frequency samples', '2–8,192 evenly spaced samples, including both bounds. These are not independent-trial counts.')}
           <FormControl size="small"><InputLabel id="pulsar-search-method">Search method</InputLabel><Select labelId="pulsar-search-method" label="Search method" value={draft.text('method')} onChange={(event) => draft.update('method', event.target.value)}>
-            {!['epoch_folding', 'z2_n'].includes(draft.text('method')) ? <MenuItem value={draft.text('method')} disabled>Unsupported saved method</MenuItem> : null}
-            <MenuItem value="epoch_folding">Epoch folding</MenuItem><MenuItem value="z2_n">Z²ₙ (unbinned)</MenuItem>
+            {!['epoch_folding', 'z2_n', 'h_test'].includes(draft.text('method')) ? <MenuItem value={draft.text('method')} disabled>Unsupported saved method</MenuItem> : null}
+            <MenuItem value="epoch_folding">Epoch folding</MenuItem><MenuItem value="z2_n">Z²ₙ (unbinned)</MenuItem><MenuItem value="h_test">H-test (adaptive)</MenuItem>
           </Select></FormControl>
           <FormControl size="small">
             <InputLabel id="pulsar-calibration">Search-wide calibration</InputLabel>
@@ -137,11 +137,11 @@ export default function PulsarWorkbench({ operation }: { operation: PulsarOperat
             {field('seed', 'Simulation seed', 'Integer from 0 to 4,294,967,295.')}
           </> : null}
           {draft.text('method') === 'z2_n' ? <FormControlLabel label="Refine strongest peak" control={<Checkbox checked={draft.text('refinePeak') === 'on'} onChange={(_, checked) => draft.update('refinePeak', checked ? 'on' : 'off')} />} /> : null}
-          {field('nharm', 'Harmonics', '1–16; used by the exact unbinned Z²ₙ statistic.')}
+          {field('nharm', 'Harmonics', '1–16. Sets the fixed Z²ₙ order or maximum H-test order.')}
         </> : field('frequency', 'Frequency (Hz)', 'Frequency at the reference epoch, from 1e-12 to 1e6 Hz.')}
         {field('fdot', 'Frequency derivative (Hz/s)', 'At the reference epoch. Use zero for no drift.')}
         {field('fddot', 'Second derivative (Hz/s²)', 'Both derivatives stay fixed across a frequency search.')}
-        {field('nbin', 'Phase bins', '4–256 bins. Z²ₙ uses individual event phases; phase bins describe the accompanying profiles.')}
+        {field('nbin', 'Phase bins', '4–256 bins. Z²ₙ and H use individual event phases, phase bins describe the accompanying profiles.')}
         {operation === 'phaseogram' ? field('nt', 'Time bins', '1–512 bins across the elapsed observing window, including gaps.') : null}
         {operation === 'phaseogram' ? <FormControlLabel label="Measure pulse arrival times" control={<Checkbox checked={draft.text('measureArrivals') === 'on'} onChange={(_, checked) => draft.update('measureArrivals', checked ? 'on' : 'off')} />} /> : null}
         <Alert severity="info">This workflow uses the complete selected EventList and explicit GTIs. Use Data Ingestion to create a filtered event list first. It performs no barycentric, orbital or clock correction.</Alert>

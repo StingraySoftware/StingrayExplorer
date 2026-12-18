@@ -67,3 +67,19 @@ it('keeps arrival measurement opt-in for old phaseogram drafts', () => {
   act(() => result.current.update('measureArrivals', 'on'));
   expect(parsed().request).toMatchObject({ measure_arrivals: true });
 });
+
+it('charges every H-test harmonic to both budgets and omits the fixed-order fit', () => {
+  const { result } = renderHook(() => usePulsarDraft('search'));
+  const parsed = () => pulsarInputs('search', result.current, { name: 'obs', dataset_id: 'id', time_range: [0, 100], n_events: 48000 });
+  act(() => result.current.update('method', 'h_test'));
+  act(() => result.current.update('refinePeak', 'on'));
+  act(() => result.current.update('frequencyCount', '5'));
+  act(() => result.current.update('nharm', '4'));
+  act(() => result.current.update('calibration', 'poisson'));
+  expect(parsed().request).toMatchObject({ method: 'h_test', nharm: 4 });
+  expect(parsed().request).not.toHaveProperty('refine_peak');
+  act(() => result.current.update('nharm', '5'));
+  expect(parsed().error).toMatch(/calibration work budget/);
+  act(() => result.current.update('frequencyCount', '500'));
+  expect(parsed().error).toMatch(/event-frequency work budget/);
+});

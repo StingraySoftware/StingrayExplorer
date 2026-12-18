@@ -83,6 +83,7 @@ const { values } = parseArgs({ options: {
   'spin-derivatives': { type: 'boolean' },
   'search-calibration': { type: 'boolean' },
   'refine-peak': { type: 'boolean' },
+  'h-test': { type: 'boolean' },
   'arrival-times': { type: 'boolean' },
   dashboard: { type: 'boolean' },
   'lomb-scargle': { type: 'boolean' },
@@ -557,7 +558,7 @@ try {
     await page.getByRole('button', { name: 'Event list', exact: true }).click();
   }
 
-  if (values['search-calibration'] || values['refine-peak'] || values['arrival-times']) {
+  if (values['search-calibration'] || values['h-test'] || values['refine-peak'] || values['arrival-times']) {
     const path = join(output, 'pulsar_observation.evt');
     execFileSync(python, [join(root, 'e2e/create_pulsar_fixture.py'), path]);
     await selectDialog('open', path);
@@ -585,7 +586,7 @@ try {
     assert.equal(product.data.arrival_times.filter(row => row.status === 'measured').length, 15);
     record('pulse arrivals and missing exposure remain distinct', { arrivalTimes: product.data.result_id });
   }
-  if (values['search-calibration'] || values['refine-peak']) {
+  if (values['search-calibration'] || values['h-test'] || values['refine-peak']) {
     await navigate('/pulsar/search', 'Period Search');
     await choose('Event list', /pulsar_observation/);
     const field = name => page.getByLabel(name, { exact: true });
@@ -595,6 +596,10 @@ try {
       await choose('Search method', /unbinned/);
       await field('Harmonics').fill('1');
       await page.getByRole('checkbox', { name: 'Refine strongest peak' }).check();
+    }
+    if (values['h-test']) {
+      await choose('Search method', /H-test/);
+      await field('Harmonics').fill('4');
     }
     await field('Frequency samples').fill(values['refine-peak'] ? '9' : '5');
     await choose('Search-wide calibration', 'Conditional Poisson');
@@ -613,6 +618,11 @@ try {
     assert.ok(response.success, response.message);
     assert.equal(response.data.inference.global_p_value, 0.01);
     await page.getByText(/Search-wide false-alarm probability 0.010/).waitFor();
+    if (values['h-test']) {
+      await page.getByRole('columnheader', { name: 'Selected harmonics' }).waitFor();
+      assert.equal(response.data.arrays.selected_harmonics.length, 5);
+      assert.ok(response.data.inference.local_p_values.every(probability => probability === null));
+    }
     await field('Simulation seed').fill('42');
     if (values['refine-peak']) {
       const fit = response.data.refinement;

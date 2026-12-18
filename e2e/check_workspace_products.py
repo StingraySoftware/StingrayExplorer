@@ -563,10 +563,17 @@ def check_arrival_times(directory, manifests, result_id):
 def check_null_search(directory, manifests, result_id):
     time = fits.getdata(directory / "pulsar_observation.evt", extname="EVENTS")["TIME"] - 300000000
     refined = "refinement" in manifests[0]["renderer"]["$dict"]["Pulsar Period Search"]["$dict"]["result"]["$dict"]
+    adaptive = "selected_harmonics" in manifests[0]["renderer"]["$dict"]["Pulsar Period Search"]["$dict"]["result"]["$dict"]["arrays"]["$dict"]
     frequencies = np.linspace(7.12, 7.13, 9 if refined else 5)
+    def adaptive_scores(t, f):
+        powers = [2*abs(np.exp(2j*np.pi*f*k*t).sum())**2/len(t) for k in range(1,5)]
+        return np.cumsum(powers) - 4*np.arange(4)
     def statistics(t):
         values = []
         for f in frequencies:
+            if adaptive:
+                values.append(max(adaptive_scores(t, f)))
+                continue
             if refined:
                 values.append(2*abs(np.exp(2j*np.pi*f*t).sum())**2/len(t))
                 continue
@@ -583,7 +590,10 @@ def check_null_search(directory, manifests, result_id):
     for manifest in manifests:
         saved = manifest["renderer"]["$dict"]["Pulsar Period Search"]["$dict"]["result"]["$dict"]
         assert saved["result_id"] == result_id
-        np.testing.assert_allclose(saved["arrays"]["$dict"]["statistics"], observed, rtol=1e-12, atol=1e-9 if refined else 0)
+        np.testing.assert_allclose(saved["arrays"]["$dict"]["statistics"], observed, rtol=1e-12, atol=1e-9 if refined or adaptive else 0)
+        if adaptive:
+            orders = [1+np.argmax(adaptive_scores(time, f)) for f in frequencies]
+            np.testing.assert_array_equal(saved["arrays"]["$dict"]["selected_harmonics"], orders)
         if refined:
             from scipy.optimize import minimize_scalar
             def objective(df):
@@ -600,7 +610,7 @@ def check_null_search(directory, manifests, result_id):
         assert inference["global_p_value"] == .01
         null = inference["calibration"]["$dict"]
         assert null["seed"] == 186 and null["exceedances"] == 0
-        np.testing.assert_allclose(null["maxima"], expected, rtol=1e-12, atol=1e-9 if refined else 0)
+        np.testing.assert_allclose(null["maxima"], expected, rtol=1e-12, atol=1e-9 if refined or adaptive else 0)
         draft = manifest["workspace"]["$dict"]["fields"]["$dict"]["Pulsar/Search:draft"]["$dict"]
         assert draft["seed"] == "42"
     print(f"Verified {len(frequencies)} frequencies and all 99 simulated maxima for {len(time)} events in three projects")

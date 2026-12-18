@@ -33,9 +33,9 @@ export function pulsarInputs(operation: PulsarOperation, draft: ReturnType<typeo
     const nharm = finite(draft.text('nharm'));
     if (minimum === null || maximum === null || minimum < 1e-12 || maximum > 1e6 || maximum <= minimum) return { request: null, error: 'Search frequencies must lie between 1e-12 and 1e6 Hz, with minimum below maximum.' };
     if (!integer(count, 2, 8192)) return { request: null, error: 'Choose 2–8,192 integer frequency samples.' };
-    if (method !== 'epoch_folding' && method !== 'z2_n') return { request: null, error: 'Choose a supported search method.' };
+    if (method !== 'epoch_folding' && method !== 'z2_n' && method !== 'h_test') return { request: null, error: 'Choose a supported search method.' };
     if (!integer(nharm, 1, 16)) return { request: null, error: 'Choose 1–16 integer harmonics.' };
-    if (source && source.n_events * count * (method === 'z2_n' ? nharm : 1) > 100_000_000) return { request: null, error: 'Reduce frequency samples, harmonics or source photons to stay within the event-frequency work budget.' };
+    if (source && source.n_events * count * (method !== 'epoch_folding' ? nharm : 1) > 100_000_000) return { request: null, error: 'Reduce frequency samples, harmonics or source photons to stay within the event-frequency work budget.' };
     if (source?.gti_count && count * source.gti_count * nbin > 50_000_000) return { request: null, error: 'Reduce frequency samples or phase bins to stay within the GTI exposure work budget.' };
     if (!['off', 'on'].includes(draft.text('refinePeak'))) return { request: null, error: 'Choose a supported peak fit.' };
     const refine = method === 'z2_n' && draft.text('refinePeak') === 'on';
@@ -46,7 +46,7 @@ export function pulsarInputs(operation: PulsarOperation, draft: ReturnType<typeo
       const seed = finite(draft.text('seed'));
       if (!integer(simulations, 99, 4095)) return { request: null, error: 'Choose 99–4,095 simulations.' };
       if (!integer(seed, 0, 4294967295)) return { request: null, error: 'Use an integer seed from 0 to 4,294,967,295.' };
-      if (simulations * count > 100_000 || (source && simulations * count * source.n_events * (method === 'z2_n' ? nharm : 1) > 100_000_000)) {
+      if (simulations * count > 100_000 || (source && simulations * count * source.n_events * (method !== 'epoch_folding' ? nharm : 1) > 100_000_000)) {
         return { request: null, error: 'Reduce the grid, simulations or event count to stay within the calibration work budget.' };
       }
       calibration = { null_model: 'conditional_homogeneous_poisson', simulations, seed };

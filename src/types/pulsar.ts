@@ -1,5 +1,5 @@
 export type PulsarKind = 'pulsar_search' | 'pulsar_fold' | 'pulsar_phaseogram';
-export type PulsarMethod = 'epoch_folding' | 'z2_n';
+export type PulsarMethod = 'epoch_folding' | 'z2_n' | 'h_test';
 export interface PulsarRequest {
   event_list_name: string;
   expected_event_list_id: string;
@@ -53,6 +53,7 @@ export interface PulsarSearchArrays {
   frequencies: number[];
   statistics: number[];
   phase_exposure_uniform: boolean[];
+  selected_harmonics?: number[];
   local_p_values?: Array<number | null>;
   local_log_p_values?: Array<number | null>;
 }
