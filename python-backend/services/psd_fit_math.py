@@ -17,6 +17,7 @@ from scipy.optimize import minimize
 from scipy.special import gammaln
 
 from . import psd_components as builder
+from . import psd_groups
 
 REFERENCE_FREQUENCY = 1.0
 MODEL_NAMES = (
@@ -497,7 +498,15 @@ def _at_bound(value, row, scale):
 
 
 def _uncertainty(
-    frequency, power, averages, model, values, names, configured, converged
+    frequency,
+    power,
+    averages,
+    model,
+    values,
+    names,
+    configured,
+    converged,
+    group_width=None,
 ):
     free = [name for name in names if not configured[name]["fixed"]]
     result = {
@@ -543,7 +552,8 @@ def _uncertainty(
         )
         return result, {}, bounds, precision
     if any(
-        frequency.size < 2 or values[key] < float(np.median(np.diff(frequency)))
+        frequency.size < 2
+        or values[key] < (group_width or float(np.median(np.diff(frequency))))
         for key in builder.width_names(model)
     ):
         result["limitations"].append(
@@ -641,6 +651,8 @@ def fit_psd(
     model: str,
     parameters: Mapping,
     *,
+    bin_counts=None,
+    fourier_resolution=None,
     max_iterations: int = 1000,
     starts: int = 3,
     should_cancel: Callable[[], bool] | None = None,
@@ -658,6 +670,17 @@ def fit_psd(
     shape = _real_number(averages, "Averaging factor")
     if shape <= 0:
         raise ValueError("The averaging factor must be positive")
+    temporal = shape
+    grouping = None
+    group_width = None
+    weights = None
+    if bin_counts is not None or fourier_resolution is not None:
+        grouping = psd_groups.geometry(
+            frequencies, temporal, bin_counts, fourier_resolution
+        )
+        shape = temporal * np.asarray(grouping["bin_counts"], dtype=float)
+        weights = shape / np.mean(shape)
+        group_width = float(max(grouping["bin_counts"]) * fourier_resolution)
     observed, _, _ = _likelihood_arrays(observed, np.ones(frequencies.shape), shape)
     names, configured = _configured_parameters(model, parameters)
     free = [name for name in names if not configured[name]["fixed"]]
@@ -730,13 +753,18 @@ def fit_psd(
             return np.inf, np.zeros(len(free))
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
             ratio = observed / mean
-            value = float(np.mean(np.log(mean) + ratio))
+            terms = np.log(mean) + ratio
+            residual = (mean - observed) / mean
+            if weights is not None:
+                terms *= weights
+                residual *= weights
+            value = float(np.mean(terms))
             chain = np.array(scales, copy=True)
             physical = np.asarray([values[name] for name in free])
             chain[nonnegative] += physical[nonnegative]
             gradient = (
                 np.mean(
-                    ((mean - observed) / mean)[:, None] * (jacobian / mean[:, None]),
+                    residual[:, None] * (jacobian / mean[:, None]),
                     axis=0,
                 )
                 * chain
@@ -750,7 +778,10 @@ def fit_psd(
         if free:
             values["noise"] = float(
                 np.clip(
-                    _positive_mean(observed),
+                    _positive_mean(observed)
+                    if weights is None
+                    else float(np.max(observed))
+                    * float(np.average(observed / np.max(observed), weights=weights)),
                     configured["noise"]["lower"],
                     configured["noise"]["upper"],
                 )
@@ -863,13 +894,23 @@ def fit_psd(
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
         saturated_deviance = float(
             -2 * shape * np.sum(_gamma_deviation(observed, mean))
+            if weights is None
+            else -2 * np.sum(shape * _gamma_deviation(observed, mean))
         )
     if not np.isfinite(saturated_deviance):
         raise ValueError("Fit deviance is not finite")
     if not np.isfinite(-2 * log_likelihood + len(free) * np.log(frequencies.size)):
         raise ValueError("Fit likelihood statistics are not representable")
     uncertainty, errors, bound_flags, precision = _uncertainty(
-        frequencies, observed, shape, model, values, names, configured, success
+        frequencies,
+        observed,
+        shape,
+        model,
+        values,
+        names,
+        configured,
+        success,
+        group_width,
     )
     if precision["status"] == "failed":
         success = False
@@ -885,9 +926,11 @@ def fit_psd(
         )
     if free and uncertainty["status"] != "available":
         warnings.extend(uncertainty["limitations"][1:])
+    if grouping:
+        warnings.append(psd_groups.LIMITATION)
     if widths := builder.width_names(model):
-        if frequencies.size < 2 or min(values[key] for key in widths) < 2 * float(
-            np.median(np.diff(frequencies))
+        if frequencies.size < 2 or min(values[key] for key in widths) < 2 * (
+            group_width or float(np.median(np.diff(frequencies)))
         ):
             warnings.append(
                 "The fitted Lorentzian is not well resolved by the original frequency bins; its centroid and width should not be interpreted as precise measurements."
@@ -913,14 +956,17 @@ def fit_psd(
         "reference_frequency": REFERENCE_FREQUENCY,
         "parameter_convention": {
             **builder.conventions(model),
-            "frequency_evaluation": "Mean model evaluated at original Fourier-bin centers; no finite-window convolution or frequency-bin integration",
+            "frequency_evaluation": psd_groups.CONVENTION
+            if grouping
+            else "Mean model evaluated at original Fourier-bin centers; no finite-window convolution or frequency-bin integration",
             "power_law": "A * (frequency / 1 Hz) ** (-index)",
             "lorentzian": "peak_height / (1 + 4 * ((frequency - centroid) / FWHM) ** 2)",
             "lorentzian_amplitude": "peak height in parent power units, not integrated rms",
         },
         "freq": frequencies.tolist(),
         "power": observed.tolist(),
-        "m": shape,
+        "m": temporal,
+        **({"grouping": grouping} if grouping else {}),
         "model_power": mean.tolist(),
         "ratio": ratio.tolist(),
         "components": {name: array.tolist() for name, array in components.items()},
@@ -947,7 +993,9 @@ def fit_psd(
             "gradient_norm": gradient_norm,
             "precision": precision,
             "method": "analytic" if model == "constant" or not free else "L-BFGS-B",
-            "optimization_objective": "Mean log(model) + power/model; scalar m and additive terms omitted for optimization only",
+            "optimization_objective": "Gamma shape weighted mean of log(model) + power/model"
+            if grouping
+            else "Mean log(model) + power/model; scalar m and additive terms omitted for optimization only",
             "coordinate_transform": "log1p(value / scale) for nonnegative parameters; linear index",
             "parameter_scales": {name: float(scales_by_name[name]) for name in free},
             "attempts": attempts,
