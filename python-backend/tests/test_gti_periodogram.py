@@ -92,7 +92,7 @@ def test_invalid_input_never_publishes(case):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("action", ["cancel", "replace"])
+@pytest.mark.parametrize("action", ["cancel", "replace", "change_counts", "change_gti"])
 async def test_worker_guards(app, action):
     state = app.state.state_manager
     args, _, _ = install(state)
@@ -102,6 +102,10 @@ async def test_worker_guards(app, action):
             response = GtiPeriodogramService(state).run(request, app.state.job_manager)
             if action == "replace":
                 install(state)
+            elif action == "change_counts":
+                state.get_lightcurve_data("sample").counts[0] += 1
+            elif action == "change_gti":
+                state.get_lightcurve_data("sample").gti[0, 1] -= 0.125
         assert response["success"], response
         job_id = response["data"]["job_id"]
         if action == "cancel":

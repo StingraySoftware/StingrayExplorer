@@ -10,6 +10,7 @@ from stingray import Lightcurve, Powerspectrum
 from .analysis_helpers import collect_warnings
 from .base_service import BaseService
 from .curve_pairs import _observed_grid
+from .scientific_compatibility import stored_gti
 from .spectrum_products import _decimal, _public_lineage
 from .stored_results import output_name_error, publish_record, stored_result_field
 
@@ -121,6 +122,37 @@ def calculate(payload, emit=None):
     )
 
 
+def _same_input(curve, live):
+    """Compare the analysis inputs while the source lock is held, without inferring GTIs."""
+    if live is None:
+        return False
+
+    def equal(a, b):
+        if a is None or b is None:
+            return a is b
+        left, right = np.asarray(a), np.asarray(b)
+        if left.dtype != right.dtype:
+            return False
+        return np.array_equal(left, right, equal_nan=left.dtype.kind == "f")
+
+    fields = (
+        "time",
+        "counts",
+        "dt",
+        "err_dist",
+        "mjdref",
+        "timesys",
+        "timeref",
+        "ephem",
+        "exposure_accepted",
+        "frac_exp",
+        "input_frac_exp",
+    )
+    return equal(stored_gti(curve), stored_gti(live)) and all(
+        equal(getattr(curve, key, None), getattr(live, key, None)) for key in fields
+    )
+
+
 class GtiPeriodogramService(BaseService):
     def run(self, request, manager=None):
         try:
@@ -129,16 +161,14 @@ class GtiPeriodogramService(BaseService):
             issue = output_name_error(self.state, name)
             if issue:
                 raise ValueError(issue)
-            captured = self.state.copy_lightcurve_data_with_identity(
-                request.name, expected_result_id=request.expected_result_id
+            # The read-only wrapper shares counts with the live curve. Freeze the
+            # submitted samples before a worker can observe any subsequent edits.
+            identity = request.expected_result_id
+            curve = self.state.copy_lightcurve_data(
+                request.name, max_points=4_000_000, expected_result_id=identity
             )
-            if captured is None:
+            if curve is None:
                 raise ValueError("The chosen light curve was deleted")
-            curve, identity = captured
-            if curve.time is not None and len(curve.time) > 4_000_000:
-                raise ValueError(
-                    "Select a light curve with at most four million samples"
-                )
             parent = getattr(curve, "result_identity", None) or {}
             lineage = _public_lineage(
                 {
@@ -160,6 +190,9 @@ class GtiPeriodogramService(BaseService):
                         or data["lightcurve_name"] != request.name
                         or data["norm"] != request.norm
                         or data["sigma"] != request.sigma
+                        or not _same_input(
+                            curve, self.state.get_lightcurve_data(request.name)
+                        )
                     ):
                         raise ValueError("The selected periodogram input changed")
                     unit = {
