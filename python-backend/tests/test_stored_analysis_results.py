@@ -24,6 +24,7 @@ from services.curve_pairs import CurvePairRequest, CurvePairService
 from services.curve_segments import SegmentRequest, SegmentService
 from services.dynamical_diagnostics import DiagnosticRequest, DiagnosticService
 from services.spectrum_service import SpectrumService
+from services.pulsar_scan import ScanRequest, ScanService
 from services.pulsed_fraction import BandRequest, BandService
 from services.phase_dispersion import DispersionRequest, DispersionService
 from services.gti_periodogram import GtiPeriodogramRequest, GtiPeriodogramService
@@ -88,6 +89,10 @@ def _state(inputs):
 
 def _product_request(state, operation):
     """Build real parent products only for cases using their saved identities."""
+    if operation == "pulsar_scan":
+        return dict(event_list_name="mod", expected_event_list_id=state.get_event_identity("mod"),
+                    mode="acceleration", frequency_min=1., frequency_max=2., frequency_count=5,
+                    acceleration_min=-1., acceleration_max=1., acceleration_count=3, nharm=1)
     if operation == "pulsed_fraction":
         return dict(event_list_name="mod", expected_event_list_id=state.get_event_identity("mod"),
                     axis="energy", edges=[0.5, 2., 4., 10.], frequency=2., nbin=8, fixed_model=True)
@@ -125,6 +130,12 @@ def _product_request(state, operation):
 
 # operation -> (call(state, **kw), columns that must be stored unchanged)
 CASES = {
+    "pulsar_scan": (
+        lambda s, **kw: ScanService(s).run(ScanRequest(
+            **_product_request(s, "pulsar_scan"), **kw
+        )),
+        ("freq", "acceleration", "fdot", "statistic", "row", "photons"),
+    ),
     "pulsed_fraction": (
         lambda s, **kw: BandService(s).run(BandRequest(
             **_product_request(s, "pulsed_fraction"), **kw
@@ -482,6 +493,7 @@ def test_stored_results_export_their_columns_and_provenance(
 
 
 ROUTES = {
+    "pulsar_scan": ("/api/pulsar/scan", {}),
     "pulsed_fraction": ("/api/pulsar/pulsed-fraction", {}),
     "phase_dispersion": ("/api/pulsar/phase-dispersion", {}),
     "gti_periodogram": ("/api/spectrum/gti-periodogram", {}),

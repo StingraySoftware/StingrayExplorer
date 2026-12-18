@@ -2766,3 +2766,27 @@ def test_missing_pulse_limits_stay_missing_on_export(service, io_state, tmp_path
         meta = payload["metadata"]
     assert meta["profiles"] == response["data"]["profiles"]
     assert meta["exposure"] == response["data"]["exposure"]
+
+
+@pytest.mark.parametrize("fmt", ["ecsv", "fits"])
+def test_transient_scan_export_preserves_original_window_times_and_gaps(service, io_state, tmp_path, fmt):
+    from tests.test_pulsar_scan import install, run
+
+    request = install(io_state, "transient")
+    response = run(io_state, request)
+    assert response["success"]
+    path = tmp_path / f"trials.{fmt}"
+    out = service.export_object(
+        "analysis_result", "trial", fmt, str(path), make_grant(path, "write"),
+        response["stored_result"]["result_id"],
+    )
+    assert out["success"], out
+    if fmt == "ecsv":
+        table = Table.read(path, format="ascii.ecsv")
+        assert np.all(np.ma.getmaskarray(table["statistic"])[5:15])
+        meta = table.meta
+    else:
+        with fits.open(path) as hdus:
+            assert np.isnan(hdus["DATA"].data["statistic"][5:15]).all()
+            meta = json.loads(hdus["METADATA"].data["JSON"][0])
+    assert meta["windows"] == response["data"]["windows"]

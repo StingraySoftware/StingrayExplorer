@@ -13,6 +13,7 @@ from models.pulsar import (
 )
 from services.pulsar_service import PulsarService
 from services.pulsar_delays import DelayRequest, DelayService
+from services.pulsar_scan import ScanRequest, ScanService
 from services.pulsed_fraction import BandRequest, BandService
 from services.phase_dispersion import DispersionRequest, DispersionService
 
@@ -119,6 +120,16 @@ async def pulsed_fraction(request: BandRequest, http_request: Request):
     state = http_request.app.state
     return await asyncio.to_thread(
         BandService(state.state_manager).run,
+        request,
+        getattr(state, "job_manager", None),
+    )
+
+
+@router.post("/scan")
+async def scan_pulsar(request: ScanRequest, http_request: Request):
+    state = http_request.app.state
+    return await asyncio.to_thread(
+        ScanService(state.state_manager).run,
         request,
         getattr(state, "job_manager", None),
     )
