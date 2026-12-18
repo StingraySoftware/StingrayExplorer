@@ -11,6 +11,7 @@ from models.pulsar import (
     PulsarSearchRequest,
 )
 from services.pulsar_service import PulsarService
+from services.phase_dispersion import DispersionRequest, DispersionService
 
 router = APIRouter()
 
@@ -81,3 +82,13 @@ async def search_pulsar(
             service.submit_search, request, http_request.app.state.job_manager
         )
     return await asyncio.to_thread(service.search, request)
+
+
+@router.post("/phase-dispersion")
+async def phase_dispersion(request: DispersionRequest, http_request: Request):
+    state = http_request.app.state
+    return await asyncio.to_thread(
+        DispersionService(state.state_manager).run,
+        request,
+        getattr(state, "job_manager", None),
+    )

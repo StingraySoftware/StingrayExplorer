@@ -24,6 +24,7 @@ from services.curve_pairs import CurvePairRequest, CurvePairService
 from services.curve_segments import SegmentRequest, SegmentService
 from services.dynamical_diagnostics import DiagnosticRequest, DiagnosticService
 from services.spectrum_service import SpectrumService
+from services.phase_dispersion import DispersionRequest, DispersionService
 from services.gti_periodogram import GtiPeriodogramRequest, GtiPeriodogramService
 from services.io_utility_service import IOUtilityService
 from services.lomb_scargle import LombScargleService
@@ -86,6 +87,9 @@ def _state(inputs):
 
 def _product_request(state, operation):
     """Build real parent products only for cases using their saved identities."""
+    if operation == "phase_dispersion":
+        return dict(name="sampled", expected_result_id=state.get_lightcurve_identity("sampled"),
+                    frequency_min=0.9, frequency_max=1.1, frequency_count=11, nbin=8)
     if operation == "gti_periodogram":
         return dict(name="sampled", expected_result_id=state.get_lightcurve_identity("sampled"))
     if operation == "dynamical_cross_spectrum":
@@ -117,6 +121,12 @@ def _product_request(state, operation):
 
 # operation -> (call(state, **kw), columns that must be stored unchanged)
 CASES = {
+    "phase_dispersion": (
+        lambda s, **kw: DispersionService(s).run(DispersionRequest(
+            **_product_request(s, "phase_dispersion"), **kw
+        )),
+        ("freq", "theta", "occupied_bins", "singleton_bins"),
+    ),
     "gti_periodogram": (
         lambda s, **kw: GtiPeriodogramService(s).run(GtiPeriodogramRequest(
             **_product_request(s, "gti_periodogram"), **kw
@@ -462,6 +472,7 @@ def test_stored_results_export_their_columns_and_provenance(
 
 
 ROUTES = {
+    "phase_dispersion": ("/api/pulsar/phase-dispersion", {}),
     "gti_periodogram": ("/api/spectrum/gti-periodogram", {}),
     "dynamical_cross_spectrum": ("/api/spectrum/lightcurve-pair", {}),
     "lightcurve_segments": ("/api/lightcurve/segments", {}),
