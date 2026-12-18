@@ -1,13 +1,12 @@
 """Lossless read-only import of a previously verified General I/O JSON table."""
 
 from datetime import datetime, timezone
-from hashlib import sha256
 import json
-import math
 from pathlib import Path
 import re
 from uuid import uuid4
 
+from .explorer_tables import MAX_BYTES, SCHEMA, parse as parse
 from .utility_helpers import (
     open_verified_read_grant,
     operation_provenance,
@@ -15,123 +14,12 @@ from .utility_helpers import (
 )
 
 OPERATION = "verified_table_import"
-SCHEMA = "stingray-explorer.tabular.v1"
-MAX_BYTES = 8 * 1024**2
-MAX_CELLS = 500_000
-
-
 def claims(record):
     return (
         isinstance(record, dict)
         and isinstance(record.get("provenance"), dict)
         and record["provenance"].get("operation") == OPERATION
     )
-
-
-def _unique(items):
-    result = {}
-    for key, value in items:
-        if key in result:
-            raise ValueError("Duplicate JSON field")
-        if any(
-            word in key.lower()
-            for word in ("grant", "secret", "credential", "password", "token")
-        ):
-            raise ValueError("Unexpected private field in export")
-        result[key] = value
-    return result
-
-
-def _validate_tree(value, depth=0):
-    if depth > 32:
-        raise ValueError("Export metadata is too deeply nested")
-    if isinstance(value, dict):
-        for key, item in value.items():
-            key.encode("utf-8")
-            _validate_tree(item, depth + 1)
-    elif isinstance(value, list):
-        for item in value:
-            _validate_tree(item, depth + 1)
-    elif isinstance(value, float) and not math.isfinite(value):
-        raise ValueError("Expected finite values or nulls in the export")
-    elif isinstance(value, str):
-        value.encode("utf-8")
-
-
-def _shape(values, budget, depth=0):
-    if not isinstance(values, list):
-        if isinstance(values, dict):
-            raise ValueError("Table cells must be scalar values or fixed-size arrays")
-        budget[0] -= 1
-        if budget[0] < 0:
-            raise ValueError("Choose a table with at most 500,000 scalar cells")
-        return ()
-    if depth >= 8 or (depth and not values):
-        raise ValueError("Invalid array column dimensions")
-    shape = None
-    for value in values:
-        child = _shape(value, budget, depth + 1)
-        if shape is not None and shape != child:
-            raise ValueError("Array-valued cells must have a fixed shape")
-        shape = child
-    return (len(values), *(shape or ()))
-
-
-def parse(raw, digest):
-    if not raw or len(raw) > MAX_BYTES:
-        raise ValueError("Choose a nonempty General I/O JSON export up to 8 MiB")
-    if sha256(raw).hexdigest() != digest:
-        raise ValueError("SHA-256 does not match the export receipt")
-    try:
-        table = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
-        _validate_tree(table)
-    except (UnicodeError, RecursionError, json.JSONDecodeError) as exc:
-        raise ValueError("Expected a UTF-8 JSON table") from exc
-    if (
-        not isinstance(table, dict)
-        or set(table)
-        != {
-            "schema",
-            "object_type",
-            "object_name",
-            "row_count",
-            "columns",
-            "column_units",
-            "metadata",
-        }
-        or table["schema"] != SCHEMA
-    ):
-        raise ValueError("Expected a Stingray Explorer tabular v1 export")
-    rows = table["row_count"]
-    columns = table["columns"]
-    units = table["column_units"]
-    if (
-        table["object_type"]
-        not in ("event_list", "lightcurve", "spectrum", "analysis_result")
-        or not isinstance(table["object_name"], str)
-        or not 1 <= len(table["object_name"]) <= 4096
-        or type(rows) is not int
-        or not 0 <= rows <= MAX_CELLS
-        or not isinstance(columns, dict)
-        or not 1 <= len(columns) <= 256
-        or not isinstance(units, dict)
-        or units.keys() != columns.keys()
-        or not isinstance(table["metadata"], dict)
-    ):
-        raise ValueError("Invalid table source, dimensions, metadata or units")
-    budget = [MAX_CELLS]
-    for key, values in columns.items():
-        unit = units[key]
-        if (
-            not 1 <= len(key) <= 512
-            or not isinstance(values, list)
-            or len(values) != rows
-            or unit is not None
-            and (not isinstance(unit, str) or len(unit) > 512)
-        ):
-            raise ValueError("Misaligned columns or invalid unit label")
-        _shape(values, budget)
-    return table
 
 
 def _source(table, digest):

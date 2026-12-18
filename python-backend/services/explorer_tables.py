@@ -1,0 +1,241 @@
+"""Portable adapters for Stingray Explorer tabular v1 exports.
+
+With this file on your Python path, use:
+
+    import explorer_tables as et
+    table = et.read("power.json", receipt_sha256)
+    frame = et.to_pandas(table)
+    original = et.from_pandas(frame)
+    raw, receipt = et.encode(original)
+
+Supply a trusted receipt for read(). Unchanged round trips retain all fields.
+For edited data supply a new name, explicit units and a description of the
+operation to from_pandas(). The returned table records the source separately.
+Only the standard library is needed for JSON. Install pandas for DataFrames.
+"""
+
+from copy import deepcopy
+from hashlib import sha256
+import json
+import math
+from pathlib import Path
+
+SCHEMA = "stingray-explorer.tabular.v1"
+MAX_BYTES = 8 * 1024**2
+MAX_CELLS = 500_000
+
+
+def _unique(items):
+    result = {}
+    for key, value in items:
+        if key in result:
+            raise ValueError("Duplicate JSON field")
+        if any(
+            word in key.lower()
+            for word in ("grant", "secret", "credential", "password", "token")
+        ):
+            raise ValueError("Unexpected private field in export")
+        result[key] = value
+    return result
+
+
+def _validate_tree(value, depth=0):
+    if depth > 32:
+        raise ValueError("Export metadata is too deeply nested")
+    if isinstance(value, dict):
+        for key, item in value.items():
+            key.encode("utf-8")
+            _validate_tree(item, depth + 1)
+    elif isinstance(value, list):
+        for item in value:
+            _validate_tree(item, depth + 1)
+    elif isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("Expected finite values or nulls in the export")
+    elif isinstance(value, str):
+        value.encode("utf-8")
+
+
+def _shape(values, budget, depth=0):
+    if not isinstance(values, list):
+        if isinstance(values, dict):
+            raise ValueError("Table cells must be scalar values or fixed-size arrays")
+        budget[0] -= 1
+        if budget[0] < 0:
+            raise ValueError("Choose a table with at most 500,000 scalar cells")
+        return ()
+    if depth >= 8 or (depth and not values):
+        raise ValueError("Invalid array column dimensions")
+    shape = None
+    for value in values:
+        child = _shape(value, budget, depth + 1)
+        if shape is not None and shape != child:
+            raise ValueError("Array-valued cells must have a fixed shape")
+        shape = child
+    return (len(values), *(shape or ()))
+
+
+def parse(raw, digest):
+    if not raw or len(raw) > MAX_BYTES:
+        raise ValueError("Choose a nonempty General I/O JSON export up to 8 MiB")
+    if sha256(raw).hexdigest() != digest:
+        raise ValueError("SHA-256 does not match the export receipt")
+    try:
+        table = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
+        _validate_tree(table)
+    except (UnicodeError, RecursionError, json.JSONDecodeError) as exc:
+        raise ValueError("Expected a UTF-8 JSON table") from exc
+    if (
+        not isinstance(table, dict)
+        or set(table)
+        != {
+            "schema",
+            "object_type",
+            "object_name",
+            "row_count",
+            "columns",
+            "column_units",
+            "metadata",
+        }
+        or table["schema"] != SCHEMA
+    ):
+        raise ValueError("Expected a Stingray Explorer tabular v1 export")
+    rows = table["row_count"]
+    columns = table["columns"]
+    units = table["column_units"]
+    if (
+        table["object_type"]
+        not in ("event_list", "lightcurve", "spectrum", "analysis_result")
+        or not isinstance(table["object_name"], str)
+        or not 1 <= len(table["object_name"]) <= 4096
+        or type(rows) is not int
+        or not 0 <= rows <= MAX_CELLS
+        or not isinstance(columns, dict)
+        or not 1 <= len(columns) <= 256
+        or not isinstance(units, dict)
+        or units.keys() != columns.keys()
+        or not isinstance(table["metadata"], dict)
+    ):
+        raise ValueError("Invalid table source, dimensions, metadata or units")
+    budget = [MAX_CELLS]
+    for key, values in columns.items():
+        unit = units[key]
+        if (
+            not 1 <= len(key) <= 512
+            or not isinstance(values, list)
+            or len(values) != rows
+            or unit is not None
+            and (not isinstance(unit, str) or len(unit) > 512)
+        ):
+            raise ValueError("Misaligned columns or invalid unit label")
+        _shape(values, budget)
+    return table
+
+
+def read(path, digest):
+    """Read only the caller's chosen table, after checking the exact bytes."""
+    with Path(path).open("rb") as stream:
+        return parse(stream.read(MAX_BYTES + 1), digest.lower())
+
+
+def encode(table):
+    """Return validated UTF-8 bytes and their SHA-256 for read-only import."""
+    raw = json.dumps(
+        table, allow_nan=False, ensure_ascii=False, separators=(",", ":")
+    ).encode()
+    digest = sha256(raw).hexdigest()
+    parse(raw, digest)
+    return raw, digest
+
+
+def _context(table):
+    # Bind metadata and columns together. A slice, reordered frame or column
+    # edit must not implicitly claim the identity of the original observation.
+    raw, _ = encode(table)
+    checked = json.loads(raw)
+    columns = checked.pop("columns")
+    info = {"table": checked, "columns_sha256": _fingerprint(columns)}
+    return columns, {**info, "content_sha256": _fingerprint(info)}
+
+
+def _restore(context, columns, adapter, *, name=None, units=None, operation=None):
+    if not isinstance(context, dict) or not isinstance(context.get("table"), dict):
+        raise ValueError("Missing Stingray Explorer source metadata")
+    source = deepcopy(context)
+    digest = source.pop("content_sha256", None)
+    if _fingerprint(source) != digest:
+        raise ValueError("The original metadata changed")
+    original = source["table"]
+    if name is None and units is None and operation is None:
+        if _fingerprint(columns) != source.get("columns_sha256"):
+            raise ValueError(
+                "Changed table. Supply a new name, column units and operation"
+            )
+        candidate = {**original, "columns": columns}
+        raw, _ = encode(candidate)
+        return json.loads(raw)
+    if not isinstance(name, str) or not name.strip() or name == original["object_name"]:
+        raise ValueError("Choose a distinct name for the derived table")
+    if (
+        not isinstance(operation, str)
+        or not operation.strip()
+        or not isinstance(units, dict)
+    ):
+        raise ValueError("Supply the operation and explicit column units")
+    if not columns:
+        raise ValueError("Expected at least one column")
+    candidate = {
+        "schema": SCHEMA,
+        "object_type": "analysis_result",
+        "object_name": name,
+        "columns": columns,
+        "row_count": len(next(iter(columns.values()))),
+        "column_units": units,
+        "metadata": {"adapter": adapter, "operation": operation, "source": context},
+    }
+    raw, _ = encode(candidate)
+    return json.loads(raw)
+
+
+def _fingerprint(table):
+    raw = json.dumps(table, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    return sha256(raw.encode()).hexdigest()
+
+
+def to_pandas(table):
+    """Return a DataFrame with metadata, units and a content hash in attrs."""
+    import pandas as pd
+
+    columns, context = _context(table)
+    data = {}
+    for key, values in columns.items():
+        # Keep nullable integers and heterogeneous cells out of float64
+        # inference. Conversion can otherwise silently drop least-significant bits.
+        types = {type(value) for value in values}
+        dtype = None if types in ({int}, {float}, {bool}) else object
+        data[key] = pd.Series(values, dtype=dtype)
+    frame = pd.DataFrame(data)
+    frame.attrs["stingray_explorer"] = context
+    return frame
+
+
+def from_pandas(frame, *, name=None, units=None, operation=None):
+    """Return a validated table. An explicit row index must become a column."""
+    import pandas as pd
+
+    if not frame.columns.is_unique or not all(
+        isinstance(k, str) for k in frame.columns
+    ):
+        raise ValueError("DataFrame columns require unique string names")
+    if frame.index.name is not None or not frame.index.equals(
+        pd.RangeIndex(len(frame))
+    ):
+        raise ValueError("Preserve the index as a column or explicitly reset it")
+    columns = {key: frame[key].tolist() for key in frame.columns}
+    return _restore(
+        frame.attrs.get("stingray_explorer"),
+        columns,
+        "pandas",
+        name=name,
+        units=units,
+        operation=operation,
+    )
