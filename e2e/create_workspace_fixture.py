@@ -135,14 +135,46 @@ def create_rate_fixtures(directory: Path) -> None:
         )
 
 
+def create_correction_fixtures(directory: Path) -> None:
+    """Two independent rates on a common grid with a low-exposure bin."""
+    bins = np.arange(32)
+    fractions = np.ones(32)
+    fractions[[0, 15]] = [0.9375, 0.5]
+    for name, rate in (
+        ("raw_signal", 10 + bins % 7 + 4 * (bins > 15)),
+        ("raw_sky", 5 + bins % 3),
+    ):
+        table = fits.BinTableHDU.from_columns([
+            fits.Column(name="TIME", format="D", unit="s", array=bins + 0.5),
+            fits.Column(name="RATE", format="D", unit="count/s", array=rate),
+            fits.Column(name="RATE_ERR", format="D", array=rate / 8),
+            fits.Column(name="FRACEXP", format="D", array=fractions),
+        ], name="RATE")
+        table.header.update(
+            TELESCOP="NICER", INSTRUME="XTI", MJDREFI=58000, MJDREFF=0.0,
+            TIMESYS="TT", TIMEREF="LOCAL", TIMEUNIT="s", TIMEDEL=1.0,
+            TSTART=0.0, TSTOP=32.0,
+        )
+        gti = fits.BinTableHDU.from_columns([
+            fits.Column(name="START", format="D", array=[0.0]),
+            fits.Column(name="STOP", format="D", array=[32.0]),
+        ], name="GTI")
+        fits.HDUList([fits.PrimaryHDU(), table, gti]).writeto(
+            directory / f"{name}.fits", checksum=True
+        )
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
     parser.add_argument("--duration", type=float, default=128.0)
     parser.add_argument("--detector", type=int, choices=(1, 2))
     parser.add_argument("--rates", action="store_true")
+    parser.add_argument("--corrections", action="store_true")
     arguments = parser.parse_args()
-    if arguments.rates:
+    if arguments.corrections:
+        create_correction_fixtures(arguments.destination)
+    elif arguments.rates:
         create_rate_fixtures(arguments.destination)
     else:
         create_fixture(arguments.destination, arguments.duration, arguments.detector)

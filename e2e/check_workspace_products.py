@@ -528,6 +528,58 @@ def check_segments(directory, manifest, ids):
                     np.testing.assert_allclose(actual, np.sqrt(value) / divisor, rtol=1e-12, atol=1e-12)
 
 
+def check_corrections(directory, archive, manifest, ids):
+    source, sky = [
+        fits.getdata(directory / f"{name}.fits", extname="RATE")
+        for name in ("raw_signal", "raw_sky")
+    ]
+    keep = source["FRACEXP"] >= 0.92
+    assert np.count_nonzero(keep) == 31
+
+    def scaled(table, key):
+        return table[key][keep] / table["FRACEXP"][keep]
+
+    counts, error = scaled(source, "RATE"), scaled(source, "RATE_ERR")
+    background, sky_error = scaled(sky, "RATE") / 4, scaled(sky, "RATE_ERR") / 4
+    net = counts - background
+    combined = np.hypot(error, sky_error)
+    fitted = []
+    for values in (net[:15], net[15:]):
+        second = np.diff(np.eye(len(values)), n=2, axis=0)
+        weights = np.ones(len(values))
+        for _ in range(6):
+            baseline = np.linalg.solve(
+                np.diag(weights) + 250 * (second.T @ second), weights * values
+            )
+            weights = np.where(values > baseline, 0.04, np.where(values < baseline, 0.96, 0))
+        fitted.append(baseline)
+    baseline = np.concatenate(fitted)
+    for name, parents, data, uncertainty in (
+        ("clean", ["raw_signal"], counts, error),
+        ("net", ["clean", "raw_sky"], net, combined),
+        ("residual", ["net"], net - baseline, combined),
+    ):
+        curve = manifest["state"]["$dict"]["lightcurve_data"]["$dict"][name]["attributes"]["$dict"]
+        identity = curve["result_identity"]["$dict"]
+        assert identity["result_id"] == manifest["lightcurve_ids"][name] == ids[name]
+        assert [item["$dict"]["result_id"] for item in identity["inputs"]] == [ids[p] for p in parents]
+        expected = {
+            "_time": source["TIME"][keep], "_gti": [[0, 15], [16, 32]],
+            "_counts": data, "_counts_err": uncertainty,
+            "input_frac_exp": source["FRACEXP"][keep],
+        }
+        if name != "clean":
+            expected.update(background_estimate=background, background_error=sky_error)
+        if name == "residual":
+            expected.update(baseline_counts=baseline)
+            assert identity["parameters"]["$dict"]["iterations"] == 6
+        for key, wanted in expected.items():
+            np.testing.assert_allclose(_array(archive, curve[key]), wanted, atol=1e-9, rtol=1e-10)
+    saved = manifest["renderer"]["$dict"]["Light curve transformation"]["$dict"]
+    assert saved["resultInputs"]["$dict"]["iterations"] == 6
+    assert manifest["workspace"]["$dict"]["fields"]["$dict"]["QuickLook/LightCurve/transform:iterations"] == "8"
+
+
 def check_transforms(directory, archive, manifest, ids):
     events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
     keep = (events["PI"] >= 200) & (events["PI"] < 600)
@@ -895,6 +947,7 @@ def main(directory: Path):
     if legacy:
         check_legacy(directory, legacy)
     streamed = next((row["streamedId"] for row in report["checks"] if "streamedId" in row), None)
+    corrections = next((row["corrections"] for row in report["checks"] if "corrections" in row), None)
     splits = next((row["partitions"] for row in report["checks"] if "partitions" in row), None)
     table = next((row["gtiTable"] for row in report["checks"] if "gtiTable" in row), None)
     mask = next((row["gtiMask"] for row in report["checks"] if "gtiMask" in row), None)
@@ -916,6 +969,8 @@ def main(directory: Path):
                 check_bispectrum(directory, archive, manifests[-1], bispectrum)
             if segments:
                 check_segments(directory, manifests[-1], segments)
+            if corrections:
+                check_corrections(directory, archive, manifests[-1], corrections)
             if transformed:
                 check_transforms(directory, archive, manifests[-1], transformed)
             if selection:
@@ -987,7 +1042,9 @@ def main(directory: Path):
         print(f"Verified {table['count']} GTIs in each CSV and all three saved workspaces")
     if splits:
         print("Verified four event partitions and the rejoined photons in all three projects")
-    if not any((splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
+    if corrections:
+        print("Verified exposure, scaled background, baseline, uncertainty and gap in all three projects")
+    if not any((corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)

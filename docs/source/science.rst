@@ -39,6 +39,32 @@ Good time intervals
   spectrum. Photons outside GTIs, short GTIs, and incomplete segment tails do
   not contribute to that rate.
 
+Light curve corrections
+-----------------------
+
+For a measured count N and fixed exposure fraction f, the corrected
+count is N/f. Its measurement variance is N/f² for Poisson data or
+(σ/f)² for a supplied standard error σ. FITS rate errors are converted
+to count errors using the bin duration. The reader retains the original
+fractions as ``input_frac_exp`` so corrections apply only once. The original
+grid can include zero placeholders for rejected FITS samples. The
+``exposure_accepted`` flags distinguish them from measured zero counts.
+Use **Correct exposure** to produce a curve with explicit gaps before
+analyzing individual runs.
+
+For an independent background B with scale a, the net count is S − aB
+and its variance is Var(S) + a² Var(B). The stored-column option uses
+``bg_counts`` and ``bg_ratio`` with Poisson background noise and the same
+live exposure as the source. Negative net counts are retained. The export
+includes ``background_estimate`` and ``background_error`` in count units.
+
+Baseline fitting starts with equal weights and penalizes squared second
+differences. At each iteration, bins above the fit get weight p and
+bins below it get weight 1 − p, where p is **Asymmetry**. Each run has
+its own fit. The export includes ``baseline_counts``. Reported residual
+errors include input measurement uncertainty only. They exclude fit
+uncertainty and the correlations induced by detrending.
+
 Light curve segment variability
 -------------------------------
 
@@ -47,8 +73,8 @@ tails and bins crossing GTI edges, and refuses retained bins with partial
 exposure. All measurements use count rates in counts per second.
 
 The sample rms is the square root of the sample variance (divisor N − 1).
-For Poisson counts the noise variance is the mean count per bin divided by
-the squared bin duration. For Gaussian errors it is the mean squared
+For Poisson counts the noise variance is the mean count variance per bin
+(see the exposure correction above) divided by the squared bin duration. For Gaussian errors it is the mean squared
 supplied rate uncertainty. The standard error on the mean rate is
 ``sqrt(noise variance / N)``. It describes independent measurement
 errors only.

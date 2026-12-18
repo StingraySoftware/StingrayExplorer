@@ -15,12 +15,17 @@ import { parseNumber } from '@/utils/numbers';
 import { nameError } from '@/utils/derivedName';
 import { selectForExport } from '@/utils/exportSelection';
 
+import { correctionOptions } from './correctionOptions';
+
 const methods = {
   trim: 'Trim by time',
   split: 'Split at gaps',
   shift: 'Shift times',
   epoch: 'Change reference epoch',
   join: 'Join observations',
+  exposure: 'Correct exposure',
+  subtract_background: 'Subtract background',
+  baseline: 'Subtract baseline',
 };
 type Method = keyof typeof methods;
 interface Product {
@@ -58,6 +63,12 @@ export default function Transforms({ name, id, disabled, curves, onView }: Props
   const [epoch, setEpoch] = useWorkspaceState(key + 'epoch', '');
   const [second, setSecond] = useWorkspaceState(key + 'selected:second', '');
   const [secondId, setSecondId] = useWorkspaceState(key + 'selected:secondId', '');
+  const [minimum, setMinimum] = useWorkspaceState(key + 'minimum', '0.9');
+  const [source, setSource] = useWorkspaceState(key + 'backgroundSource', 'columns');
+  const [scale, setScale] = useWorkspaceState(key + 'scale', '1');
+  const [smoothing, setSmoothing] = useWorkspaceState(key + 'smoothing', '100000');
+  const [asymmetry, setAsymmetry] = useWorkspaceState(key + 'asymmetry', '0.01');
+  const [iterations, setIterations] = useWorkspaceState(key + 'iterations', '10');
   const [output, setOutput] = useWorkspaceState(key + 'output', '');
   const [cancelError, setCancelError] = useState('');
   const { result, resultIdentity, resultStatus, resultInputs, resultStale, running, error,
@@ -72,8 +83,12 @@ export default function Transforms({ name, id, disabled, curves, onView }: Props
   const mjdref = parseNumber(epoch);
   const badRange = low === null || high === null || high <= low;
   const duplicate = second === name || secondId === id;
+  const correction = correctionOptions(method, { minimum, source, scale, smoothing, asymmetry, iterations });
+  const paired = method === 'join' || correction.paired;
+  const pairReady = !paired || (!duplicate && !!secondId &&
+    curves?.some(curve => curve.name === second && curve.result_id === secondId));
   const valid = method === 'trim' ? !badRange : method === 'shift' ? offset !== null :
-    method === 'epoch' ? mjdref !== null : method === 'join' ? second && secondId && !duplicate : true;
+    method === 'epoch' ? mjdref !== null : pairReady && correction.valid;
   const problem = nameError(output) || (method === 'split' && output.length > 61 ? 'Use at most 61 characters' : null);
   const enabled = backendAvailable && !disabled && !running && valid && !problem;
   const params = {
@@ -81,7 +96,8 @@ export default function Transforms({ name, id, disabled, curves, onView }: Props
     ...(method === 'trim' ? { start: low, stop: high } : {}),
     ...(method === 'shift' ? { offset } : {}),
     ...(method === 'epoch' ? { mjdref } : {}),
-    ...(method === 'join' ? { second_name: second, second_result_id: secondId } : {}),
+    ...correction.params,
+    ...(paired ? { second_name: second, second_result_id: secondId } : {}),
   };
   const inputs = { operation: 'lightcurve_transform', ...params };
   function compute() {
@@ -126,10 +142,38 @@ export default function Transforms({ name, id, disabled, curves, onView }: Props
     {method === 'epoch' && <TextField label="New MJD reference" size="small" value={epoch}
       onChange={e => setEpoch(e.target.value)} error={epoch !== '' && mjdref === null}
       helperText="Preserve physical times by shifting the bin centres and GTIs to the new origin. Time system stays fixed." />}
-    {method === 'join' && <>
+    {method === 'exposure' && <>
+      <TextField label="Minimum exposure fraction" size="small" value={minimum}
+        onChange={e => setMinimum(e.target.value)} error={correction.errors.minimum}
+        helperText="Choose 0 to 1. Zero exposure and rejected bins are always excluded." />
+      <Typography variant="body2">Scale counts and standard errors once. Values already corrected on FITS import keep their scale.</Typography>
+    </>}
+    {method === 'subtract_background' && <>
+      <TextField select label="Background source" size="small" value={source} onChange={e => setSource(e.target.value)}>
+        <MenuItem value="columns">Stored background columns</MenuItem>
+        <MenuItem value="curve">Separate light curve</MenuItem>
+      </TextField>
+      {correction.paired ? <TextField label="Background scale" size="small" value={scale}
+        onChange={e => setScale(e.target.value)} error={correction.errors.scale}
+        helperText="Multiply the independent background curve by this positive factor before subtraction." /> :
+        <Alert severity="info">Uses bg_counts and bg_ratio. Assumes independent Poisson background counts with the same live exposure as the source.</Alert>}
+    </>}
+    {method === 'baseline' && <>
+      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+        <TextField label="Smoothing" size="small" value={smoothing} onChange={e => setSmoothing(e.target.value)}
+          error={correction.errors.smoothing} helperText="Positive, up to 1e9" />
+        <TextField label="Asymmetry" size="small" value={asymmetry} onChange={e => setAsymmetry(e.target.value)}
+          error={correction.errors.asymmetry} helperText="Strictly between 0 and 1" />
+        <TextField label="Iterations" size="small" value={iterations} onChange={e => setIterations(e.target.value)}
+          error={correction.errors.iterations} helperText="Integer from 1 to 100" />
+      </Stack>
+      <Alert severity="warning">Fit each run of at least three bins separately. Errors exclude fit uncertainty and correlations introduced by detrending.</Alert>
+    </>}
+    {paired && <>
       <LightcurveSelector label="Other light curve" value={second} expectedResultId={secondId}
         onChange={(value, resultId) => { setSecond(value); setSecondId(resultId ?? ''); }} />
       <Alert severity={duplicate ? 'warning' : 'info'}>{duplicate ? 'Choose a different light curve.' :
+        correction.paired ? 'Both curves must have matching clocks, bin widths and observed bin centres.' :
         'Join disjoint observations with matching clocks, instruments, bin widths and errors. Gaps remain unfilled.'}</Alert>
     </>}
     <TextField label="Output curve name" size="small" value={output} onChange={e => setOutput(e.target.value)}

@@ -236,6 +236,21 @@ links to view or export each product.
 * **Change reference epoch** preserves physical times by adding
   (old MJDREF − new MJDREF) × 86,400 seconds to both centres and GTIs.
   The time system is unchanged. This does not perform a barycentric correction.
+* **Correct exposure** keeps bins at or above the chosen fraction of
+  live time. It excludes zero exposure, rejected input rows and bins
+  outside good times. A lower threshold cannot recover a rejected row.
+  Reload the file with a different threshold if you need that measurement.
+* **Subtract background** uses stored background counts and area ratios
+  or a second light curve. For a separate curve, choose the multiplier
+  that converts its counts to the source region. Check that the regions
+  are independent. Both curves need matching observed bins, clocks and
+  bin widths. Correct partial exposures first.
+* **Subtract baseline** fits an asymmetric least-squares baseline to
+  each uninterrupted run. Increase **Smoothing** to penalize curvature.
+  A small **Asymmetry** gives less weight to positive excursions. Each
+  run needs at least three bins. The limit is 1,024 runs and five million
+  bins times iterations. Inspect the fitted values in the export and
+  consider how detrending affects low-frequency variability.
 
 After computing a **Dynamical Power Spectrum**, scroll below the heatmap
 to **Dynamical diagnostics**. Choose time and frequency grouping factors,

@@ -27,6 +27,7 @@ import { checkLegacyProject } from './legacy-project.mjs';
 import { checkBusyNavigation, checkClear, checkConsole, checkKeyboard, checkPendingResult } from './navigation.mjs';
 import { checkCandidateHandoffs } from './candidate-handoffs.mjs';
 import { checkDashboard } from './dashboard.mjs';
+import { loadCorrectionCurves, checkCorrections } from './curve-corrections.mjs';
 import { checkCurveTransforms } from './curve-transforms.mjs';
 import { checkEventSplits } from './event-splits.mjs';
 import { checkGtiTable } from './gti-table.mjs';
@@ -55,6 +56,7 @@ const { values } = parseArgs({ options: {
   'correlation-workers': { type: 'boolean' },
   'colour-handoffs': { type: 'boolean' },
   'curve-segments': { type: 'boolean' },
+  'curve-corrections': { type: 'boolean' },
   'curve-transforms': { type: 'boolean' },
   'event-splits': { type: 'boolean' },
   'gti-table': { type: 'boolean' },
@@ -292,6 +294,11 @@ try {
     await checkRemoteIngestion({ page, responseAfter, poll, selectDialog, output });
     record('URL job refusal preserves newer edits and HEASARC rejects stale searches');
   }
+  let corrections;
+  if (values['curve-corrections']) {
+    execFileSync(python, [join(root, 'e2e/create_workspace_fixture.py'), output, '--corrections']);
+    corrections = await loadCorrectionCurves({ page, selectDialog, output, responseAfter });
+  }
   if (values.ingestion) {
     execFileSync(python, [join(root, 'e2e/create_workspace_fixture.py'), output, '--rates']);
     const ingestion = await checkIngestion({ page, selectDialog, responseAfter, fixture, output, poll });
@@ -316,6 +323,10 @@ try {
   assert.ok(lightcurve.data.warnings.length > 0);
   record('selected photons create a warning-preserving light curve', { result_id: lightcurve.data.result_id });
 
+  if (corrections) {
+    await checkCorrections({ page, choose, responseAfter }, corrections);
+    record('FITS exposure, separate background and baseline corrections preserve source IDs', { corrections });
+  }
   if (values['event-splits']) {
     const partitions = await checkEventSplits({ page, navigate, choose, responseAfter },
       lightcurve.data.inputs[0].dataset_id);
@@ -812,6 +823,13 @@ try {
   if (values['gti-table']) {
     await checkGtiTable({ page, navigate, choose, selectDialog, responseAfter, output });
     record('GTI results export identically after project reopen with the separate draft');
+  }
+  if (corrections) {
+    await navigate('/quicklook/light-curve', 'Light Curve');
+    await page.getByText('Result ID: ' + corrections.residual, { exact: true }).waitFor();
+    assert.equal(await page.getByLabel('Iterations', { exact: true }).inputValue(), '8');
+    record('baseline result reopens alongside independent iteration draft');
+    await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
   }
   if (lombId) {
     await navigate('/quicklook/lomb-scargle', 'Lomb–Scargle');
