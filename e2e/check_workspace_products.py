@@ -813,6 +813,56 @@ def check_transforms(directory, archive, manifest, ids):
     assert manifest["workspace"]["$dict"]["fields"]["$dict"]["QuickLook/LightCurve/transform:output"] == "unsubmitted_split"
 
 
+def restored_fractional_powers(directory, manifests, identity):
+    for manifest in manifests:
+        saved = manifest["state"]["$dict"]["spectrum_data"]["$dict"]["workflow_current"]["attributes"]["$dict"]
+        assert saved["result_identity"]["$dict"]["result_id"] == identity
+    events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
+    selected = (events["PI"] >= 200) & (events["PI"] < 600)
+    counts = np.histogram(events["TIME"][selected], np.arange(2049) / 16)[0].reshape(8, 256)
+    fft = np.fft.rfft(counts, axis=1)[:, 1:-1]
+    expected = 2 * np.mean(abs(fft) ** 2, axis=0) / (16 * 256 * counts.mean() ** 2)
+    return expected
+
+
+def check_xspec(directory, manifests, receipt):
+    expected = restored_fractional_powers(directory, manifests, receipt["id"])
+    with ZipFile(directory / "selected-power.zip") as bundle:
+        assert set(bundle.namelist()) == {"power.pha", "power.txt", "unity.rsp", "README.txt", "source.json"}
+        raw = bundle.read("source.json")
+        assert sha256(raw).hexdigest() == receipt["digest"]
+        table = json.loads(raw)
+        assert table["metadata"]["result_identity"]["result_id"] == receipt["id"]
+        assert table["column_units"]["power"] == "1 / Hz"
+        np.testing.assert_allclose(table["columns"]["power"], expected, rtol=1e-12, atol=1e-12)
+        edges = (np.arange(128) + 0.5) / 16
+        vectors = np.loadtxt(BytesIO(bundle.read("power.txt")))
+        np.testing.assert_allclose(vectors, np.column_stack((
+            edges[:-1], edges[1:], expected / 16, expected / (16 * np.sqrt(8)),
+        )), rtol=1e-12, atol=1e-12)
+        pha = bundle.read("power.pha")
+        with fits.open(BytesIO(pha)) as hdus:
+            header = hdus["SPECTRUM"].header
+            assert header["RESPFILE"] == "unity.rsp" and header["POISSERR"] is False
+            assert header["NAXIS1"] == 14 and header["NAXIS2"] == 127
+            offset = hdus["SPECTRUM"].fileinfo()["datLoc"]
+        # Decode each binary rate row directly, independently of FITS column access.
+        rows = np.frombuffer(pha, dtype=">i4,>f4,>f4,>i2", count=127, offset=offset)
+        np.testing.assert_array_equal(rows["f0"], np.arange(1, 128))
+        np.testing.assert_allclose(rows["f1"] * 16, expected, rtol=1e-7, atol=0)
+        np.testing.assert_allclose(rows["f2"] * 16, expected / np.sqrt(8), rtol=1e-7, atol=0)
+        assert not rows["f3"].any()
+        with fits.open(BytesIO(bundle.read(header["RESPFILE"]))) as hdus:
+            matrix, bounds = hdus["MATRIX"].data, hdus["EBOUNDS"].data
+            np.testing.assert_array_equal(matrix["F_CHAN"], rows["f0"])
+            np.testing.assert_array_equal(bounds["CHANNEL"], rows["f0"])
+            for key, bound, edge in (("ENERG_LO", "E_MIN", edges[:-1]), ("ENERG_HI", "E_MAX", edges[1:])):
+                np.testing.assert_array_equal(matrix[key], edge)
+                np.testing.assert_array_equal(bounds[bound], edge)
+            assert all(np.all(matrix[k] == 1) for k in ("MATRIX", "N_GRP", "N_CHAN"))
+    print("Verified 127 binary rates, errors, diagonal channels, text and JSON against a fresh FFT")
+
+
 def check_qdp(directory, manifests, identity):
     from base64 import b64decode
 
@@ -822,14 +872,7 @@ def check_qdp(directory, manifests, identity):
     assert meta["metadata"]["result_identity"]["result_id"] == identity
     assert meta["qdp_columns"] == ["freq", "half_width", "power", "power_err"]
     assert meta["column_units"]["freq"] == "Hz" and meta["column_units"]["power"] == "1 / Hz"
-    for manifest in manifests:
-        saved = manifest["state"]["$dict"]["spectrum_data"]["$dict"]["workflow_current"]["attributes"]["$dict"]
-        assert saved["result_identity"]["$dict"]["result_id"] == identity
-    events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
-    selected = (events["PI"] >= 200) & (events["PI"] < 600)
-    counts = np.histogram(events["TIME"][selected], np.arange(2049) / 16)[0].reshape(8, 256)
-    fft = np.fft.rfft(counts, axis=1)[:, 1:-1]
-    expected = 2 * np.mean(abs(fft) ** 2, axis=0) / (16 * 256 * counts.mean() ** 2)
+    expected = restored_fractional_powers(directory, manifests, identity)
     x, dx, y, dy = np.loadtxt([line for line in lines if not line.startswith(("!", "READ"))], unpack=True)
     np.testing.assert_array_equal(x, np.fft.rfftfreq(256, 1 / 16)[1:-1])
     np.testing.assert_array_equal(dx, np.full(127, 1 / 32))
@@ -1213,6 +1256,7 @@ def main(directory: Path):
     transformed = next((row["transformed"] for row in report["checks"] if "transformed" in row), None)
     selection = next((row["curveSelection"] for row in report["checks"] if "curveSelection" in row), None)
     bispectrum = next((row["bispectrum"] for row in report["checks"] if "bispectrum" in row), None)
+    xspec = next((row["xspec"] for row in report["checks"] if "xspec" in row), None)
     qdp = next((row["qdp"] for row in report["checks"] if "qdp" in row), None)
     verified = next((row["verifiedTable"] for row in report["checks"] if "verifiedTable" in row), None)
     gti_power = next((row["gtiPower"] for row in report["checks"] if "gtiPower" in row), None)
@@ -1258,6 +1302,8 @@ def main(directory: Path):
                 check_ingestion(directory, archive, manifests[-1], ingestion)
             if example:
                 check_bundled_example(directory, archive, manifests[-1], example)
+    if xspec:
+        check_xspec(directory, manifests, xspec)
     if qdp:
         check_qdp(directory, manifests, qdp)
     if verified:
@@ -1327,7 +1373,7 @@ def main(directory: Path):
         print("Verified original and response-calibrated energies, channel data and provenance in all three projects")
     if observations:
         print("Checked 63 pooled Leahy powers, errors, 13 segments, exposure and parent IDs in three projects")
-    if not any((qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
+    if not any((xspec, qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)

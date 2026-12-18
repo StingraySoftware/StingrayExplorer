@@ -174,3 +174,35 @@ Concatenate the text following ``! META64 `` in file order and decode
 it as base64 JSON to obtain the original column order, units, calculation
 record and auxiliary columns. These comments are limited to 4 MiB.
 Use JSON for read-only re-import.
+
+Exchanging spectra with XSPEC
+-----------------------------
+
+Choose **XSPEC** for an identified power, cross or energy spectrum with
+1 to 32,768 contiguous bins. Save to a fresh ZIP destination. Extract
+the archive into a new directory. From that directory, the XSPEC command
+``data power.pha`` selects a power spectrum. Use ``power_real.pha`` for the
+cospectrum or ``power_imag.pha`` for its imaginary counterpart. Energy
+measurements use ``spectrum.pha`` or separate counts, rms and lag files.
+
+Each `OGIP Type I spectrum <https://heasarc.gsfc.nasa.gov/docs/heasarc/ofwg/docs/spectra/ogip_92_007.pdf>`_
+references the same `diagonal response <https://heasarc.gsfc.nasa.gov/docs/heasarc/caldb/docs/memos/cal_gen_92_002/cal_gen_92_002.html>`_.
+It maps each input bin to its own channel with unit weight. No instrument
+calibration is applied. For Fourier data, read the numerical keV axis
+as Hz. Rates and errors equal the input values and uncertainties times
+the original bin widths, with nominal exposure of one second. FITS real
+columns use single precision. Use the original measurement units and
+an appropriate likelihood for the statistic being fitted. The rates
+are fitting coordinates and do not imply Poisson counting statistics.
+
+Exclude channels with ``QUALITY=1``. Their zeros stand for missing values
+or missing or zero uncertainties. Each fully usable component includes
+a four-column `ftflx2xsp <https://heasarc.gsfc.nasa.gov/docs/software/lheasoft/help/ftflx2xsp.html>`_
+text file with matching edges, integrated values and integrated errors.
+The app checks the FITS files and numerical contents before publication.
+Loading in XSPEC still awaits qualification.
+
+Keep the SHA-256 from the receipt to re-import the extracted
+``source.json`` as a read-only table. This file preserves the original
+tabular precision, units, identities and missing values. Its size limit
+is 8 MiB. The checksum applies only to this file.

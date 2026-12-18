@@ -70,6 +70,7 @@ const { values } = parseArgs({ options: {
   'gti-mask': { type: 'boolean' },
   'selection-removal': { type: 'boolean' },
   qdp: { type: 'boolean' },
+  xspec: { type: 'boolean' },
   'verified-table': { type: 'boolean' },
   'gti-periodogram': { type: 'boolean' },
   'curve-identity': { type: 'boolean' },
@@ -1109,6 +1110,27 @@ try {
     await workspaceSettled();
   }
 
+  if (values.xspec) {
+    await choose('Loaded object', /workflow_current \(spectrum\)/);
+    await choose('Format', 'XSPEC');
+    assert.equal(await page.getByLabel('Destination', { exact: true }).inputValue(), '');
+    await selectDialog('save', join(output, 'selected-power.zip'));
+    await page.getByRole('button', { name: 'Choose destination', exact: true }).click();
+    const receipt = await responseAfter('/api/utilities/io/export', () =>
+      page.getByRole('button', { name: 'Export', exact: true }).click());
+    assert.equal(receipt.data.result_id, current.data.result_id);
+    assert.equal(receipt.data.verification.schema, 'stingray-explorer.xspec.v1');
+    assert.equal(receipt.data.row_count, 127);
+    assert.match(receipt.data.source_sha256, /^[0-9a-f]{64}$/);
+    await page.getByText('source.json SHA-256 ' + receipt.data.source_sha256, { exact: true }).waitFor();
+    await choose('Loaded object', /workflow_lc \(lightcurve\)/);
+    await page.getByRole('combobox', { name: 'Format', exact: true }).click();
+    assert.equal(await page.getByRole('option', { name: 'XSPEC', exact: true }).count(), 0);
+    await page.keyboard.press('Escape');
+    record('XSPEC bundle exports the selected reopened spectrum with a fresh grant', {
+      xspec: { id: current.data.result_id, digest: receipt.data.source_sha256 },
+    });
+  }
   if (values.qdp) {
     await choose('Loaded object', /workflow_current \(spectrum\)/);
     await choose('Format', 'QDP');

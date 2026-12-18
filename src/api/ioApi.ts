@@ -114,7 +114,7 @@ export interface EventListConversionResult extends UtilityMetadata {
 }
 
 export type ExportableObjectType = 'event_list' | 'lightcurve' | 'analysis_result' | 'spectrum';
-export type UtilityExportFormat = 'fits' | 'csv' | 'ecsv' | 'json' | 'hdf5' | 'qdp';
+export type UtilityExportFormat = 'fits' | 'csv' | 'ecsv' | 'json' | 'hdf5' | 'qdp' | 'xspec';
 
 export interface ExportableObject {
   object_type: ExportableObjectType;
@@ -144,8 +144,8 @@ export interface FormatCapability {
 }
 
 // Older catalogues do not advertise the optional spectral formats.
-type FormatMatrix = Record<Exclude<UtilityExportFormat, 'qdp'>, FormatCapability>
-  & Partial<Record<'qdp', FormatCapability>>;
+type FormatMatrix = Record<Exclude<UtilityExportFormat, 'qdp' | 'xspec'>, FormatCapability>
+  & Partial<Record<'qdp' | 'xspec', FormatCapability>>;
 
 export interface ExportableObjectsResult {
   objects: ExportableObject[];
@@ -178,6 +178,7 @@ export interface VerifiedTable {
 
 export interface ExportResult extends UtilityMetadata {
   sha256?: string;
+  source_sha256?: string;
   path: string;
   bytes: number;
   format: UtilityExportFormat;

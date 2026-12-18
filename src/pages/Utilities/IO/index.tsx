@@ -70,6 +70,7 @@ const EXPORT_DESTINATION_EXTENSION: Record<UtilityExportFormat, string> = {
   json: 'json',
   hdf5: 'hdf5',
   qdp: 'qdp',
+  xspec: 'zip',
 };
 
 interface SummaryDatum {
@@ -1183,6 +1184,14 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
                   { label: 'Reopened / verified', value: exportRunner.result.verified ? 'Yes' : 'No' },
                 ]}
               />
+              {exportRunner.result.source_sha256 && <Stack spacing={1}>
+                <Typography component="code" sx={{ overflowWrap: 'anywhere' }}>
+                  source.json SHA-256 {exportRunner.result.source_sha256}
+                </Typography>
+                {currentReceipt && <Button onClick={() => selectExportDigest(exportRunner.result!.source_sha256!)}>
+                  Use checksum for extracted source.json
+                </Button>}
+              </Stack>}
               {exportRunner.result.sha256 && <Stack spacing={1}>
                 <Typography component="code" sx={{ overflowWrap: 'anywhere' }}>
                   SHA-256 {exportRunner.result.sha256}
