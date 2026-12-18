@@ -27,6 +27,7 @@ from services.spectrum_service import SpectrumService
 from services.pulsar_scan import ScanRequest, ScanService
 from services.pulsed_fraction import BandRequest, BandService
 from services.phase_dispersion import DispersionRequest, DispersionService
+from services.cross_delay import DelayRequest, DelayService
 from services.curve_likelihood import CurveLikelihood, LikelihoodRequest
 from services.fit_comparison import CompareRequest, CompareService
 from services.gti_periodogram import GtiPeriodogramRequest, GtiPeriodogramService
@@ -125,7 +126,7 @@ def _product_request(state, operation):
                     expected_lightcurve_ids=[state.get_lightcurve_identity(name) for name in names])
     if operation == "lightcurve_segments":
         return dict(name="sampled", expected_result_id=state.get_lightcurve_identity("sampled"), segment_size=8.0)
-    if operation not in {"dynamical_diagnostic", "cospectral_significance", "complex_covariance"}:
+    if operation not in {"cross_delay", "dynamical_diagnostic", "cospectral_significance", "complex_covariance"}:
         return {}
     dynamic = operation == "dynamical_diagnostic"
     name = "test_dynamic" if dynamic else "test_pair"
@@ -139,6 +140,8 @@ def _product_request(state, operation):
     identity = state.get_spectrum_data(name).result_identity["result_id"]
     if dynamic:
         return dict(spectrum_name=name, expected_result_id=identity, method="ridge", freq_min=0.1, freq_max=2.0)
+    if operation == "cross_delay":
+        return dict(name=name, expected_result_id=identity,minimum_frequency=0.1, maximum_frequency=4., maximum_delay=1.5)
     if operation == "cospectral_significance":
         return dict(name=name, expected_result_id=identity, independent_noise=True)
     return dict(name=name, expected_result_id=identity, reference_noise=0.0)
@@ -163,6 +166,12 @@ CASES = {
             **_product_request(s, "phase_dispersion"), **kw
         )),
         ("freq", "theta", "occupied_bins", "singleton_bins"),
+    ),
+    "cross_delay": (
+        lambda s, **kw: DelayService(s).run(DelayRequest(
+            **_product_request(s, "cross_delay"), **kw
+        )),
+        ("freq", "cross_real", "cross_imag", "model_real", "model_imag", "residual_real", "residual_imag"),
     ),
     "curve_likelihood": (
         lambda s, **kw: CurveLikelihood(s).run(LikelihoodRequest(
@@ -527,6 +536,7 @@ ROUTES = {
     "pulsar_scan": ("/api/pulsar/scan", {}),
     "pulsed_fraction": ("/api/pulsar/pulsed-fraction", {}),
     "phase_dispersion": ("/api/pulsar/phase-dispersion", {}),
+    "cross_delay": ("/api/modeling/cross-delay", {}),
     "curve_likelihood": ("/api/modeling/lightcurve", {}),
     "psd_comparison": ("/api/modeling/compare", {}),
     "gti_periodogram": ("/api/spectrum/gti-periodogram", {}),
