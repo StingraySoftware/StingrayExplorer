@@ -1,27 +1,10 @@
 import { Alert, Box, Chip, Paper, Stack, Typography } from '@mui/material';
-import type { Data } from 'plotly.js';
-import { panelLabels, type DashboardReport, type PanelData } from '@/api/dashboardApi';
+import CombinedFigure from './CombinedFigure';
+import { panelTrace } from './panelTrace';
+export { panelTrace } from './panelTrace';
+import { panelLabels, type DashboardReport } from '@/api/dashboardApi';
 import PlotlyChart from '@/components/plots/PlotlyChart';
 import { describeSelection } from '@/utils/eventSelection';
-
-export function panelTrace(data: PanelData): Data {
-  if (!data.time || !data.counts) {
-    return { type: 'scatter', mode: 'lines+markers', marker: { size: 3 },
-      x: data.freq?.slice(), y: data.power?.slice(), connectgaps: false };
-  }
-  // Do not draw a line through unobserved intervals. Keep the report arrays intact.
-  const x: number[] = [];
-  const y: (number | null)[] = [];
-  for (const [i, time] of data.time.entries()) {
-    if (i && time - data.time[i - 1] > 1.5 * data.dt) {
-      x.push(data.time[i - 1] + data.dt);
-      y.push(null);
-    }
-    x.push(time);
-    y.push(data.counts[i]);
-  }
-  return { type: 'scatter', mode: 'lines+markers', marker: { size: 3 }, x, y, connectgaps: false };
-}
 
 export default function Report({ report }: { report: DashboardReport }) {
   const { config } = report;
@@ -39,6 +22,8 @@ export default function Report({ report }: { report: DashboardReport }) {
           <Typography variant="h6" component="h3">{row.name}</Typography>
           <Typography variant="caption" sx={{ overflowWrap: 'anywhere' }}>Dataset ID: {row.dataset_id}</Typography>
           {row.error ? <Alert severity="error">{row.error}</Alert> : (
+            <>
+            <CombinedFigure report={report} row={row} />
             <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: {
               xs: '1fr', lg: `repeat(${config.layout.columns}, minmax(0, 1fr))`,
             } }}>
@@ -73,6 +58,7 @@ export default function Report({ report }: { report: DashboardReport }) {
                 );
               })}
             </Box>
+            </>
           )}
         </Stack>
       ))}

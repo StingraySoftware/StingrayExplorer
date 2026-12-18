@@ -563,7 +563,7 @@ try {
       const { dataApi } = await import('/src/api/dataApi.ts');
       return dataApi.listEventLists();
     }), result => result.data?.some(item => item.name === 'dashboard_counter'), 'dashboard observation');
-    const dashboard = await checkDashboard({ page, selectDialog, clickMenu, responseAfter, output });
+    const dashboard = await checkDashboard({ page, selectDialog, clickMenu, responseAfter, output, electronApp, poll });
     record('one dashboard configuration produces six panels for two files', { dashboard });
   }
 
@@ -994,6 +994,12 @@ try {
   if (values.dashboard) {
     await navigate('/quicklook/dashboard', 'QuickLook dashboard');
     assert.equal(await page.getByLabel('Time bin dt (s)', { exact: true }).inputValue(), '0.375');
+    const combined = page.getByRole('region', { name: 'Combined figure for workspace_observation' });
+    await combined.locator('.x3title').waitFor();
+    assert.ok(await page.getByLabel('Approximate averaged power errors (±1 SE)').isChecked());
+    await poll(() => combined.locator('.js-plotly-plot').evaluate(plot => plot.layout.xaxis3.range),
+      range => range && range[0] > 0.1 && range[1] < 3.9, 'restored third panel zoom', 10000);
+    record('combined figure restores the third panel zoom and uncertainty choice');
     const target = join(output, 'dashboard-reopened.json');
     await selectDialog('save', target);
     await responseAfter('/api/dashboard/save', () => page.getByRole('button', { name: 'Export report' }).click());

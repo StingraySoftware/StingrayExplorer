@@ -64,7 +64,7 @@ const PlotlyChart: React.FC<PlotlyChartProps> = ({ data, layout = {}, height = 4
     if (!workspaceKey) return;
     setView((previous) => {
       const next = { ...previous };
-      for (const axis of ['xaxis', 'yaxis', 'xaxis2', 'yaxis2']) {
+      for (const axis of ['xaxis', 'yaxis', 'xaxis2', 'yaxis2', 'xaxis3', 'yaxis3']) {
         if (event[`${axis}.autorange`] === true) next[axis] = { autorange: true };
         const low = event[`${axis}.range[0]`], high = event[`${axis}.range[1]`];
         if (typeof low === 'number' && typeof high === 'number' && Number.isFinite(low) && Number.isFinite(high)) next[axis] = { range: [low, high], autorange: false };
@@ -100,6 +100,8 @@ const PlotlyChart: React.FC<PlotlyChartProps> = ({ data, layout = {}, height = 4
     xaxis: { gridcolor: gridColor, zeroline: false, ...layout.xaxis, ...view.xaxis },
     ...(layout.xaxis2 && view.xaxis2 && { xaxis2: { ...layout.xaxis2, ...view.xaxis2 } }),
     ...(layout.yaxis2 && view.yaxis2 && { yaxis2: { ...layout.yaxis2, ...view.yaxis2 } }),
+    ...(layout.xaxis3 && view.xaxis3 && { xaxis3: { ...layout.xaxis3, ...view.xaxis3 } }),
+    ...(layout.yaxis3 && view.yaxis3 && { yaxis3: { ...layout.yaxis3, ...view.yaxis3 } }),
     yaxis: { gridcolor: gridColor, zeroline: false, ...layout.yaxis, ...view.yaxis },
   };
 

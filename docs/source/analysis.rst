@@ -99,6 +99,22 @@ continuous exposure. For data with gaps, choose one good interval or
 use the averaged spectrum. Unavailable panels show the reason alongside
 the results that did succeed.
 
+Choose **Combine panels** below an observation to put its panels
+into a single figure. The figure follows the report's panel order,
+photon selection and column count. Failed panels keep their positions
+and are labelled unavailable. Each axis can be zoomed independently
+of the original plots. Use the combined figure's toolbar to download
+its current view as SVG or PNG. Save the JSON report alongside the
+figure for full identities, selections and warnings.
+
+**Approximate averaged power errors** shows one estimated standard
+error above and below each power. The estimate divides the measured
+power by the square root of the number of segments. Use it for
+independent segments of a stationary process. A small segment count
+can give a very asymmetric sampling distribution. The bars are not
+confidence intervals or detection thresholds. This option requires
+at least two averaged segments and finite nonnegative powers.
+
 **Save configuration** writes a new JSON file containing portable choices.
 **Open configuration** reuses them with the current observation choices.
 For example, the following configuration requests three panels::
