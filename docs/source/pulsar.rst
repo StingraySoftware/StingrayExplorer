@@ -27,10 +27,10 @@ the result. The calculation uses the native time values, subtracts the origin
 before narrowing numerical precision, and rejects unsupported phase precision.
 It cannot recover precision already absent from the input data.
 
-This workflow performs no barycentric or binary-orbit correction and no time
-scale conversion. A declared time system, reference frame or ephemeris is input
-provenance; missing metadata remains unknown. Use an appropriate corrected
-event list before applying a physical pulsar ephemeris.
+Search, folding and phaseograms use the selected clock as supplied. A declared
+time system, reference frame or ephemeris is input provenance. Missing metadata
+remains unknown. Use an appropriate corrected event list before applying a
+physical pulsar ephemeris.
 
 Check the warnings when selecting the observation. They identify local and
 Earth-based references, missing or unfamiliar TIMEREF, time scales that need
@@ -38,6 +38,40 @@ checking against the timing solution, missing Solar System ephemerides for
 barycentric data and missing or zero MJDREF. TDB with a SOLARSYSTEM label
 alone cannot verify which corrections were applied. New results retain these
 warnings with their original source metadata.
+
+Timing corrections
+~~~~~~~~~~~~~~~~~~
+
+In **Period Search**, select an event list and open **Timing corrections**.
+Both methods require an explicit positive MJDREF and stored GTIs. Choose a
+new name, then **Correct photon times**. The cancellable calculation maps
+every distinct photon time and GTI edge once. Coincident photons, gaps,
+row order and aligned columns are preserved. The new list stores its parent
+identity, input clock, parameters, warnings and range of time changes.
+
+* **Geocentric TT to barycentric TDB** requires arrival times referenced
+  to Earth’s centre. Enter fixed ICRS right ascension and declination in
+  degrees. The calculation uses the TT to TDB scale offset and the
+  projection of the Earth's barycentric position from ERFA EPV00 along
+  that direction, divided by the speed of light. It omits proper motion
+  and gravitational propagation delays. Spacecraft-local and observatory
+  times require independent position and clock corrections first.
+* **Binary emission times** requires Solar System barycentric TDB. Supply
+  the projected semimajor axis in light seconds, orbital period in seconds,
+  periastron epoch in TDB seconds relative to MJDREF, eccentricity and
+  argument of periastron in degrees. The calculation solves for emission
+  time using the projected Keplerian delay at emission. It rejects solutions
+  without a guaranteed increasing time mapping. The output has TIMEREF
+  set to SOURCE. The model omits secular changes and relativistic delays.
+
+Choose **Use corrected event list** to change the search input. Check your
+timing solution and epoch before searching. The numeric MJDREF is retained
+in the output time scale. Avoid applying the same correction twice.
+The input clock resolution remains an instrument property. Paired analyses
+that cannot verify the output ephemeris or source clock reject these inputs.
+
+Spin derivatives and exposure
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 For nonzero derivatives, the instantaneous frequency must remain within
 1e-12 to 1e6 Hz across the observation, including gaps. Each good interval

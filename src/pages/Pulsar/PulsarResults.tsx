@@ -89,7 +89,7 @@ export default function PulsarResults({ operation, result, inputs, currentInputs
     {result.settings.effective.fdot || result.settings.effective.fddot ? <Typography variant="body2">
       Fixed spin derivatives at the reference epoch are {result.settings.effective.fdot ?? 0} Hz/s and {result.settings.effective.fddot ?? 0} Hz/s².
     </Typography> : null}
-    <Alert severity="info">These calculations use the recorded input clock and timing metadata. This workflow does not apply barycentric or binary-orbit corrections.</Alert>
+    <Alert severity="info">These calculations use the recorded input clock and timing metadata. Searching and folding apply no further barycentric or binary-orbit corrections.</Alert>
     {messages.map((message) => <Alert key={message} severity="warning">{message}</Alert>)}
 
     {result.kind === 'pulsar_search' ? <>

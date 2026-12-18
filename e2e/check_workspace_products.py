@@ -1146,6 +1146,59 @@ def check_streamed(directory, archive, manifest, result_id):
         np.testing.assert_allclose(_array(archive, data[key]), values, rtol=1e-12, atol=1e-12)
 
 
+def check_timing_corrections(directory, archive, manifest, identities):
+    from astropy import units as u
+    from astropy.coordinates import EarthLocation, SkyCoord
+    from astropy.time import Time, TimeDelta
+    from astropy.utils import iers
+    from scipy.optimize import brentq
+
+    events = fits.getdata(directory / "geocentric_input.evt", extname="EVENTS")
+    gti = fits.getdata(directory / "geocentric_input.evt", extname="GTI")
+    source = np.r_[events["TIME"], np.column_stack((gti["START"], gti["STOP"])).ravel()]
+    with iers.conf.set_temp("auto_download", False):
+        moment = Time(58000.125, format="mjd", scale="tt") + TimeDelta(source, format="sec")
+        solar = moment.tdb + moment.light_travel_time(
+            SkyCoord(84.3 * u.deg, -27.8 * u.deg),
+            location=EarthLocation.from_geocentric(0, 0, 0, unit=u.m),
+            ephemeris="builtin",
+        )
+        expected = (solar - Time(58000.125, format="mjd", scale="tdb")).sec
+    names = ["geocentric_input", "solar_tdb", "emission_tdb"]
+    fields = manifest["workspace"]["$dict"]["fields"]["$dict"]
+    assert fields["Pulsar/Corrections:output"] == "unsubmitted"
+    assert json.loads(fields["Pulsar/Search:draft"]["$dict"]["selectedSource"]) == [names[2], identities[2]]
+    assert len(set(identities)) == 3
+    assert [manifest["event_ids"][name] for name in names] == identities
+    rows = manifest["state"]["$dict"]["event_data"]["$dict"]
+    clocks = []
+    for index, name in enumerate(names):
+        item = rows[name]["attributes"]["$dict"]
+        np.testing.assert_array_equal(_array(archive, item["pi"]), events["PI"])
+        clocks.append(np.r_[_array(archive, item["_time"]), _array(archive, item["_gti"]).ravel()])
+        if index:
+            lineage = item["event_lineage"]["$dict"]
+            assert lineage["parents"][0]["$dict"]["dataset_id"] == identities[index - 1]
+            assert item["timesys"].lower() == "tdb"
+            assert item["timeref"].lower() == ("solarsystem" if index == 1 else "source")
+            if index == 2:
+                params = lineage["parameters"]["$dict"]["request"]["$dict"]
+                assert params["periastron_s"] == "24.12345678901234567"
+    np.testing.assert_array_equal(clocks[0], source)
+    np.testing.assert_allclose(clocks[1], expected, atol=1e-8, rtol=0)
+    # Forward-project emission to arrival using a separate Kepler solver.
+    mean = (clocks[2] - 24.12345678901234567) * (2 * np.pi / 670)
+    anomaly = np.array([
+        brentq(lambda x: x - 0.42 * np.sin(x) - m, m - 1, m + 1, xtol=1e-14)
+        for m in mean
+    ])
+    delay = 2.5 / np.sqrt(2) * (
+        np.cos(anomaly) - 0.42 + np.sqrt(1 - 0.42**2) * np.sin(anomaly)
+    )
+    np.testing.assert_allclose(clocks[2] + delay, clocks[1], atol=2e-12, rtol=0)
+    print("verified two timing corrections, 1000 photons, 4 GTI boundaries and parent IDs")
+
+
 def check_event_splits(directory, archive, manifest, summary):
     events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
     ids = manifest["event_ids"]
@@ -1442,6 +1495,7 @@ def main(directory: Path):
     calibration = next((row["calibration"] for row in report["checks"] if "calibration" in row), None)
     weighted = next((row["weighted"] for row in report["checks"] if "weighted" in row), None)
     corrections = next((row["corrections"] for row in report["checks"] if "corrections" in row), None)
+    timing = next((row["timingCorrections"] for row in report["checks"] if "timingCorrections" in row), None)
     splits = next((row["partitions"] for row in report["checks"] if "partitions" in row), None)
     table = next((row["gtiTable"] for row in report["checks"] if "gtiTable" in row), None)
     mask = next((row["gtiMask"] for row in report["checks"] if "gtiMask" in row), None)
@@ -1491,6 +1545,8 @@ def main(directory: Path):
                 check_curve_selection(directory, archive, manifests[-1], selection)
             if streamed:
                 check_streamed(directory, archive, manifests[-1], streamed)
+            if timing:
+                check_timing_corrections(directory, archive, manifests[-1], timing)
             if splits:
                 check_event_splits(directory, archive, manifests[-1], splits)
             if table:
@@ -1585,7 +1641,7 @@ def main(directory: Path):
         print("Verified original and response-calibrated energies, channel data and provenance in all three projects")
     if observations:
         print("Checked 63 pooled Leahy powers, errors, 13 segments, exposure and parent IDs in three projects")
-    if not any((dispersion, arrivals, null_id, exchange, presto, xspec, qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
+    if not any((timing, products, streamed, dispersion, arrivals, null_id, exchange, presto, xspec, qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)

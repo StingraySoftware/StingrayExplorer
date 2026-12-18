@@ -18,6 +18,7 @@ import type { PulsarView } from '@/types/pulsar';
 import { pulsarInputs } from './validation';
 import { samePulsarRequest, usePulsarAuthority } from './usePulsarAuthority';
 import PulsarResults from './PulsarResults';
+import TimingCorrections from './PeriodSearch/TimingCorrections';
 import PhaseDispersion from './PeriodSearch/PhaseDispersion';
 
 const TITLES = { search: 'Period Search', fold: 'Phase Folding', phaseogram: 'Phaseogram' };
@@ -113,6 +114,7 @@ export default function PulsarWorkbench({ operation }: { operation: PulsarOperat
         {catalog.error ? <Alert severity="error">{catalog.error instanceof Error ? catalog.error.message : 'The event-list catalog could not be loaded.'}</Alert> : null}
         {!catalog.isPending && sources.length === 0 ? <Alert severity="info">Load an event list in Data Ingestion, or generate native events in the Simulator, before running Pulsar analysis.</Alert> : null}
         {selected && !source ? <Alert severity="warning">The selected source is unavailable or its immutable identity changed. Choose a current event list explicitly.</Alert> : null}
+        {operation === 'search' && <TimingCorrections source={source} sources={sources} select={row => chooseSource(sourceValue(row))} />}
         {source?.pulsar_clock_warnings?.map((message) => <Alert key={message} severity="warning">{message}</Alert>)}
         {source?.gti_warnings?.map((message) => <Alert key={message} severity="warning">{message}</Alert>)}
         {source?.stingray_warnings?.map((message) => <Alert key={message} severity="warning">{message}</Alert>)}
@@ -146,7 +148,7 @@ export default function PulsarWorkbench({ operation }: { operation: PulsarOperat
         {field('nbin', 'Phase bins', '4–256 bins. Z²ₙ and H use individual event phases, phase bins describe the accompanying profiles.')}
         {operation === 'phaseogram' ? field('nt', 'Time bins', '1–512 bins across the elapsed observing window, including gaps.') : null}
         {operation === 'phaseogram' ? <FormControlLabel label="Measure pulse arrival times" control={<Checkbox checked={draft.text('measureArrivals') === 'on'} onChange={(_, checked) => draft.update('measureArrivals', checked ? 'on' : 'off')} />} /> : null}
-        <Alert severity="info">This workflow uses the complete selected EventList and explicit GTIs. Use Data Ingestion to create a filtered event list first. It performs no barycentric, orbital or clock correction.</Alert>
+        <Alert severity="info">This workflow uses the complete selected EventList and explicit GTIs. Use Data Ingestion to create a filtered event list first. Searching and folding use the selected clock without further correction.</Alert>
         {draft.malformed ? <Alert severity="warning">The saved Pulsar draft contains invalid fields. They remain preserved until you repair them.</Alert> : null}
         {parsed.error ? <Alert severity="warning">{parsed.error}</Alert> : null}
         {!runner.backendAvailable ? <Alert severity="info">Wait for the backend before running. Recorded Pulsar results remain visible.</Alert> : null}

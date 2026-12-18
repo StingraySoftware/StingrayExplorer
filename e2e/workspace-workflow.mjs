@@ -85,6 +85,7 @@ const { values } = parseArgs({ options: {
   'refine-peak': { type: 'boolean' },
   'h-test': { type: 'boolean' },
   'phase-dispersion': { type: 'boolean' },
+  'timing-corrections': { type: 'boolean' },
   'arrival-times': { type: 'boolean' },
   dashboard: { type: 'boolean' },
   'lomb-scargle': { type: 'boolean' },
@@ -593,6 +594,58 @@ try {
     await page.getByRole('heading', { name: 'Data Ingestion', exact: true }).waitFor();
     await page.getByRole('button', { name: 'Load Event List', exact: true }).click();
     await page.getByText('pulsar_observation', { exact: true }).first().waitFor();
+  }
+  if (values['timing-corrections']) {
+    const path = join(output, 'geocentric_input.evt');
+    execFileSync(python, [join(root, 'e2e/create_geocentric_fixture.py'), path]);
+    await selectDialog('open', path);
+    await clickMenu(['File', 'Open Data File...']);
+    await page.getByRole('heading', { name: 'Data Ingestion', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Load Event List', exact: true }).click();
+    await page.getByText('geocentric_input', { exact: true }).first().waitFor();
+    await navigate('/pulsar/search', 'Period Search');
+    await choose('Event list', /workspace_observation/);
+    const panel = page.getByRole('region', { name: 'Timing corrections' });
+    await panel.getByRole('button', { name: 'Timing corrections' }).click();
+    const fill = (name, value) => panel.getByLabel(name, { exact: true }).fill(value);
+    const submit = panel.getByRole('button', { name: 'Correct photon times' });
+    const outputField = 'Corrected event list name';
+    await fill('Right ascension (°)', '84.3');
+    await fill(outputField, 'solar_tdb');
+    assert.ok(await submit.isDisabled());
+    await fill('Declination (°)', '-27.8');
+    await submit.click();
+    await panel.getByText(/requires geocentric TT/).first().waitFor();
+    await choose('Event list', /geocentric_input/);
+    async function correct(frame) {
+      const [submission, delivered] = await Promise.all([
+        responseAfter('/api/pulsar/correct-times', () => submit.click()),
+        page.waitForResponse(item => /^\/api\/jobs\/[^/]+\/result$/.test(new URL(item.url()).pathname)),
+      ]);
+      assert.equal(new URL(delivered.url()).pathname, '/api/jobs/' + submission.data.job_id + '/result');
+      const product = await delivered.json();
+      assert.ok(product.success, product.message);
+      assert.equal(product.data.n_events, 1000);
+      assert.equal(product.data.timeref, frame);
+      await panel.getByRole('button', { name: 'Use corrected event list' }).click();
+      assert.ok(await submit.isDisabled());
+      return product.data;
+    }
+    const solar = await correct('solarsystem');
+    await choose('Timing correction', /Binary emission times/);
+    await fill('Projected semimajor axis (light seconds)', '2.5');
+    await fill('Orbital period (s)', '670');
+    await fill('Periastron since MJDREF (TDB s)', '24.12345678901234567');
+    await fill('Eccentricity', '.42');
+    await fill('Argument of periastron (°)', '45');
+    await fill(outputField, 'emission_tdb');
+    const emission = await correct('source');
+    assert.equal(emission.source_dataset_id, solar.dataset_id);
+    await page.getByText(/TIMEREF indicates source emission/).first().waitFor();
+    await fill(outputField, 'unsubmitted');
+    record('corrected photons and GTIs retain separate clocks and identities', {
+      timingCorrections: [solar.source_dataset_id, solar.dataset_id, emission.dataset_id],
+    });
   }
   if (values['arrival-times']) {
     await navigate('/pulsar/phaseogram', 'Phaseogram');
