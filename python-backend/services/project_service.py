@@ -69,7 +69,22 @@ def encode(value, depth=0, budget=None, arrays=None):
             "scalar": isinstance(value, np.generic),
         }
     if type(value).__name__ in CLASSES and type(value) is CLASSES[type(value).__name__]:
-        return {"$object": type(value).__name__, "attributes": child(vars(value))}
+        attributes = vars(value)
+        if isinstance(value, EventList) and callable(
+            attributes.get("_mission_specific_processing")
+        ):
+            # Stingray's FITS reader attaches its own decoder to RXTE events.
+            # The stored columns have already been decoded. Never serialize or
+            # reapply that function, and never drop other callable attributes.
+            from stingray.io import mission_specific_event_interpretation
+
+            mission = attributes.get("mission")
+            if isinstance(mission, str) and attributes[
+                "_mission_specific_processing"
+            ] is mission_specific_event_interpretation(mission):
+                attributes = attributes.copy()
+                del attributes["_mission_specific_processing"]
+        return {"$object": type(value).__name__, "attributes": child(attributes)}
     if isinstance(value, dict):
         if not all(isinstance(key, str) for key in value):
             raise ValueError("Project mappings require string keys")

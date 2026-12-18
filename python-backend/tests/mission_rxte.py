@@ -1,0 +1,56 @@
+"""Unmodified RXTE PCA GoodXenon observation excerpt shipped with Stingray."""
+
+import hashlib
+from pathlib import Path
+
+import numpy as np
+from astropy.io import fits
+from stingray import EventList
+
+from services.data_service import DataService
+from services.utility_helpers import GrantedReadFile
+
+OBSERVATION = Path(__file__).resolve().parents[2] / "files/data/xte_gx_test.evt.gz"
+SHA256 = "34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d"
+
+
+def checked_observation():
+    assert hashlib.sha256(OBSERVATION.read_bytes()).hexdigest() == SHA256
+    with fits.open(OBSERVATION) as hdus:
+        for hdu in hdus:
+            assert hdu.verify_checksum() == hdu.verify_datasum() == 1
+        events = hdus["XTE_SE"]
+        assert events.header["OBJECT"] == "M82_ULX"
+        assert events.header["DATAMODE"] == "GoodXenon_2s"
+        assert events.header["DATE-OBS"] == "2009-12-18T23:51:44"
+        assert events.header["TIMESYS"] == "TDB"
+        assert events.header["TIMEREF"] == "SOLARSYSTEM"
+        assert len(events.data) == 3518
+        # The two GTI extensions explicitly set TIMEZERO=0. Unlike event
+        # timestamps, these are interval bounds with no photon centering.
+        intervals = [hdu.data for hdu in hdus if hdu.name == "GTI"]
+        assert len(intervals) == 2 and all(len(table) == 1 for table in intervals)
+        assert all(h.header["TIMEZERO"] == 0 for h in hdus if h.name == "GTI")
+        start = max(table["START"][0] for table in intervals)
+        stop = min(table["STOP"][0] for table in intervals)
+        return np.array([[start, stop]], dtype=np.longdouble)
+
+
+def reference_events():
+    intervals = checked_observation()
+    events = EventList.read(str(OBSERVATION), fmt="ogip")
+    events.gti = intervals
+    return events
+
+
+def load_observation(state, name="m82"):
+    intervals = checked_observation()
+    with OBSERVATION.open("rb") as stream:
+        file = GrantedReadFile(OBSERVATION, stream, OBSERVATION.stat().st_size)
+        response = DataService(state).load_event_list(
+            str(OBSERVATION), name, _file_source=file
+        )
+    assert response["success"], response["message"]
+    events = state.get_event_data(name)
+    np.testing.assert_array_equal(events.gti, intervals)
+    return events
