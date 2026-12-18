@@ -85,6 +85,7 @@ export interface EventListInfo extends EventListSummary {
   instrument?: string;
   // Time statistics
   mean_count_rate?: number;
+  good_time_count_rate?: number;
   min_time_diff?: number;
   max_time_diff?: number;
   mean_time_diff?: number;
@@ -346,6 +347,7 @@ export type UrlDownloadStreamEvent =
   | UrlDownloadErrorEvent;
 
 export interface EventListFullPreview {
+  dataset_id?: string;
   name: string;
   // Core data
   times_preview: number[];
@@ -375,6 +377,7 @@ export interface EventListFullPreview {
   timesys: string | null;
   // Statistics
   mean_count_rate: number | null;
+  good_time_count_rate?: number;
   min_time_diff: number | null;
   max_time_diff: number | null;
   mean_time_diff?: number | null;
@@ -530,8 +533,9 @@ export const dataApi = {
   /**
    * Get information about an EventList
    */
-  async getEventListInfo(name: string): Promise<ApiResponse<EventListInfo>> {
-    return apiClient.get(`/api/data/${encodeURIComponent(name)}`);
+  async getEventListInfo(name: string, datasetId?: string): Promise<ApiResponse<EventListInfo>> {
+    const query = datasetId ? `?expected_dataset_id=${encodeURIComponent(datasetId)}` : '';
+    return apiClient.get(`/api/data/${encodeURIComponent(name)}${query}`);
   },
 
   /**
@@ -560,9 +564,13 @@ export const dataApi = {
    */
   async getEventListFullPreview(
     name: string,
-    timeLimit?: number
+    timeLimit?: number,
+    datasetId?: string
   ): Promise<ApiResponse<EventListFullPreview>> {
-    const params = timeLimit ? `?time_limit=${timeLimit}` : '';
+    const query = new URLSearchParams();
+    if (timeLimit) query.set('time_limit', String(timeLimit));
+    if (datasetId) query.set('expected_dataset_id', datasetId);
+    const params = query.size ? '?' + query.toString() : '';
     return apiClient.get(`/api/data/${encodeURIComponent(name)}/full-preview${params}`);
   },
 

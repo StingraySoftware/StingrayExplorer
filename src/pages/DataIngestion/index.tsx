@@ -306,6 +306,8 @@ const DataIngestionPage: React.FC = () => {
     severity: 'info',
   });
 
+  const detailsRequest = useRef(0);
+  const previewRequest = useRef(0);
   // Details dialog state
   const [detailsOpen, setDetailsOpen] = useState<boolean>(false);
   const [detailsLoading, setDetailsLoading] = useState<boolean>(false);
@@ -340,6 +342,12 @@ const DataIngestionPage: React.FC = () => {
   useEffect(() => {
     mounted.current = true;
     const invalidateTransfers = () => {
+      detailsRequest.current += 1;
+      previewRequest.current += 1;
+      setDetailsOpen(false);
+      setFullPreviewOpen(false);
+      setSelectedEventListDetails(null);
+      setFullPreviewData(null);
       urlRequest.current += 1;
       setIsLoadingUrl(false);
       saveFormatsRequestIdRef.current += 1;
@@ -1326,13 +1334,17 @@ const DataIngestionPage: React.FC = () => {
   };
 
   // Handle viewing event list details
-  const handleViewDetails = async (name: string): Promise<void> => {
+  const handleViewDetails = async (name: string, datasetId?: string): Promise<void> => {
+    const request = ++detailsRequest.current;
+    const current = () => mounted.current && request === detailsRequest.current;
     setDetailsLoading(true);
     setDetailsOpen(true);
 
     try {
       await apiClient.getPort();
-      const response = await dataApi.getEventListInfo(name);
+      if (!current()) return;
+      const response = await dataApi.getEventListInfo(name, datasetId);
+      if (!current()) return;
 
       if (response.success && response.data) {
         setSelectedEventListDetails(response.data);
@@ -1341,29 +1353,35 @@ const DataIngestionPage: React.FC = () => {
         setDetailsOpen(false);
       }
     } catch (error) {
+      if (!current()) return;
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
       showAlert(`Error: ${errorMessage}`, 'error', 'Details Error');
       setDetailsOpen(false);
     } finally {
-      setDetailsLoading(false);
+      if (current()) setDetailsLoading(false);
     }
   };
 
   // Close details dialog
   const handleCloseDetails = (): void => {
+    detailsRequest.current += 1;
     setDetailsOpen(false);
     setSelectedEventListDetails(null);
   };
 
   // Handle viewing full preview of event list
-  const handleViewFullPreview = async (name: string): Promise<void> => {
+  const handleViewFullPreview = async (name: string, datasetId?: string): Promise<void> => {
+    const request = ++previewRequest.current;
+    const current = () => mounted.current && request === previewRequest.current;
     setFullPreviewLoading(true);
     setFullPreviewOpen(true);
     setPreviewTabValue(0);
 
     try {
       await apiClient.getPort();
-      const response = await dataApi.getEventListFullPreview(name, 10);
+      if (!current()) return;
+      const response = await dataApi.getEventListFullPreview(name, 10, datasetId);
+      if (!current()) return;
 
       if (response.success && response.data) {
         setFullPreviewData(response.data);
@@ -1372,16 +1390,18 @@ const DataIngestionPage: React.FC = () => {
         setFullPreviewOpen(false);
       }
     } catch (error) {
+      if (!current()) return;
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
       showAlert(`Error: ${errorMessage}`, 'error', 'Preview Error');
       setFullPreviewOpen(false);
     } finally {
-      setFullPreviewLoading(false);
+      if (current()) setFullPreviewLoading(false);
     }
   };
 
   // Close full preview dialog
   const handleCloseFullPreview = (): void => {
+    previewRequest.current += 1;
     setFullPreviewOpen(false);
     setFullPreviewData(null);
     setPreviewTabValue(0);
@@ -2721,7 +2741,7 @@ const DataIngestionPage: React.FC = () => {
                       <IconButton
                         edge="end"
                         sx={{ mr: 0.5 }}
-                        onClick={() => handleViewDetails(eventList.name)}
+                        onClick={() => handleViewDetails(eventList.name, eventList.dataset_id)}
                       >
                         <InfoIcon />
                       </IconButton>
@@ -2730,7 +2750,7 @@ const DataIngestionPage: React.FC = () => {
                       <IconButton
                         edge="end"
                         sx={{ mr: 0.5 }}
-                        onClick={() => handleViewFullPreview(eventList.name)}
+                        onClick={() => handleViewFullPreview(eventList.name, eventList.dataset_id)}
                         color="secondary"
                       >
                         <VisibilityIcon />
@@ -2827,10 +2847,13 @@ const DataIngestionPage: React.FC = () => {
                     }}>
                     <Typography variant="caption" sx={{
                       color: "text.secondary"
-                    }}>Mean Count Rate</Typography>
+                    }}>Elapsed-time rate</Typography>
                     <Typography variant="body1">
                       {selectedEventListDetails.mean_count_rate?.toFixed(6) || 'N/A'} cts/s
                     </Typography>
+                    {selectedEventListDetails.good_time_count_rate !== undefined && (
+                      <Typography variant="body2">Good-time rate {selectedEventListDetails.good_time_count_rate.toFixed(6)} cts/s</Typography>
+                    )}
                   </Grid>
                   <Grid
                     size={{
@@ -3081,7 +3104,10 @@ const DataIngestionPage: React.FC = () => {
                         </Typography>
                         <Typography variant="caption" sx={{
                           color: "text.secondary"
-                        }}>Mean Count Rate (cts/s)</Typography>
+                        }}>Elapsed-time rate (cts/s)</Typography>
+                        {fullPreviewData.good_time_count_rate !== undefined && (
+                          <Typography variant="body2">Good-time rate {fullPreviewData.good_time_count_rate.toFixed(6)} cts/s</Typography>
+                        )}
                       </Paper>
                     </Grid>
                     <Grid

@@ -20,6 +20,12 @@ Times and references
 Good time intervals
 -------------------
 
+* Event List and Data Ingestion show the elapsed-time rate over the span
+  between the earliest and latest photons. The good-time rate counts only
+  photons inside ordered, nonoverlapping stored intervals, divided by their
+  combined duration. Each interval includes its start and excludes its stop.
+  Two adjacent intervals therefore count a boundary photon exactly once.
+  A missing interval table does not establish exposure.
 * GTI selections on a light curve are intersected with its own exposure, and
   only complete bins on the original grid are kept. Gaps are excluded from the
   stored product and from the mean rate.

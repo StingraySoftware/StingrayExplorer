@@ -53,7 +53,7 @@ from .event_gti_clock import (
     EventClock, gti_factors, gti_seconds, read_event_timing, same_time_reference,
 )
 from .event_selection import selection_mask
-from .scientific_compatibility import event_read_options
+from .scientific_compatibility import event_read_options, stored_gti
 from .remote_source import (
     GENERAL_HTTPS_POLICY,
     RemoteSourceCancelled,
@@ -742,6 +742,41 @@ def _import_gti_summary(events):
     if not isinstance(text, str) or not text or len(text) > MAX_PUBLIC_WARNING_CHARS:
         return {}
     return {"gti_warnings": text.splitlines()[:MAX_PUBLIC_SCIENTIFIC_WARNINGS]}
+
+
+def _inspection_rates(sorted_times, intervals):
+    """Count half-open GTIs on the same ordered times used for arrival statistics."""
+    if intervals is None or not len(intervals):
+        return {"gti_count": 0}
+    # Display inverted legacy bounds in chronological order without editing the
+    # source. Retain the supplied precision until after each boundary search.
+    bounds = np.sort(np.asarray(intervals), axis=1)
+    if bounds.ndim != 2 or bounds.shape[1] != 2 or not np.isfinite(bounds).all():
+        raise ValueError("Invalid good-time interval bounds")
+    positions = np.searchsorted(sorted_times, bounds, side="left")
+    counts = positions[:, 1] - positions[:, 0]
+    widths = bounds[:, 1] - bounds[:, 0]
+    total = np.sum(widths, dtype=np.longdouble)
+    rows = []
+    for (start, stop), count, width in zip(bounds, counts, widths):
+        rows.append({
+            "start": _to_python_float(start),
+            "stop": _to_python_float(stop),
+            "events": int(count),
+            "duration": float(width),
+            "rate": float(count / width) if width > 0 else 0,
+        })
+    result = {
+        "gti_count": len(rows),
+        "gti_list": [[row["start"], row["stop"]] for row in rows],
+        "total_gti_time": float(total),
+        "per_gti_rates": rows,
+    }
+    # Never present a doubly counted or malformed exposure as an aggregate.
+    original = np.asarray(intervals)
+    if np.all(original[:, 1] > original[:, 0]) and np.all(original[1:, 0] >= original[:-1, 1]):
+        result["good_time_count_rate"] = float(counts.sum() / total)
+    return result
 
 
 class DataService(BaseService):
@@ -1908,7 +1943,7 @@ class DataService(BaseService):
         except Exception as e:
             return self.handle_error(e, "Deleting event list", name=name)
 
-    def get_event_list_info(self, name: str) -> Dict[str, Any]:
+    def get_event_list_info(self, name: str, expected_dataset_id: Optional[str] = None) -> Dict[str, Any]:
         """
         Get information about an EventList.
 
@@ -1919,7 +1954,8 @@ class DataService(BaseService):
             Result dictionary with event list information
         """
         try:
-            if not self.state.has_event_data(name):
+            captured = self.state.copy_event_data_with_identity(name, expected_dataset_id=expected_dataset_id)
+            if captured is None:
                 return self.create_result(
                     success=False,
                     data=None,
@@ -1927,12 +1963,15 @@ class DataService(BaseService):
                     error=None,
                 )
 
-            event_list = self.state.get_event_data(name)
+            event_list, dataset_id = captured
+            intervals = stored_gti(event_list)
+            sorted_times = np.sort(event_list.time)
 
             # Basic info - use helper functions for numpy type conversion
             duration = _to_python_float(event_list.time.max() - event_list.time.min())
             info = {
                 "name": name,
+                "dataset_id": dataset_id,
                 "n_events": len(event_list.time),
                 "time_range": [
                     _to_python_float(event_list.time.min()),
@@ -1941,20 +1980,11 @@ class DataService(BaseService):
                 "duration": duration,
                 "has_energy": event_list.energy is not None,
                 "has_pi": event_list.pi is not None,
-                "gti_count": len(event_list.gti) if event_list.gti is not None else 0,
                 "mjdref": _to_python_float(event_list.mjdref),
                 **_import_gti_summary(event_list),
             }
 
-            # GTI details
-            if event_list.gti is not None and len(event_list.gti) > 0:
-                info["gti_list"] = [
-                    [_to_python_float(g[0]), _to_python_float(g[1])]
-                    for g in event_list.gti
-                ]
-                info["total_gti_time"] = _to_python_float(
-                    sum(g[1] - g[0] for g in event_list.gti)
-                )
+            info.update(_inspection_rates(sorted_times, intervals))
 
             # Energy/PI range
             if event_list.energy is not None:
@@ -1974,7 +2004,6 @@ class DataService(BaseService):
             # Time statistics
             if len(event_list.time) > 1:
                 # Sort times to get accurate time differences
-                sorted_times = np.sort(event_list.time)
                 time_diffs = sorted_times[1:] - sorted_times[:-1]
                 info["mean_count_rate"] = (
                     _to_python_float(len(event_list.time) / duration)
@@ -1986,25 +2015,6 @@ class DataService(BaseService):
                 info["mean_time_diff"] = _to_python_float(np.mean(time_diffs))
                 info["median_time_diff"] = _to_python_float(np.median(time_diffs))
                 info["std_time_diff"] = _to_python_float(np.std(time_diffs))
-
-            # Per-GTI rates
-            if event_list.gti is not None and len(event_list.gti) > 0:
-                per_gti_rates = []
-                for start, stop in event_list.gti:
-                    mask = (event_list.time >= start) & (event_list.time <= stop)
-                    gti_events = int(np.sum(mask))
-                    gti_duration = float(stop - start)
-                    rate = gti_events / gti_duration if gti_duration > 0 else 0
-                    per_gti_rates.append(
-                        {
-                            "start": _to_python_float(start),
-                            "stop": _to_python_float(stop),
-                            "events": gti_events,
-                            "duration": _to_python_float(gti_duration),
-                            "rate": _to_python_float(rate),
-                        }
-                    )
-                info["per_gti_rates"] = per_gti_rates
 
             # Notes
             info["notes"] = getattr(event_list, "notes", None) or None
@@ -2075,6 +2085,7 @@ class DataService(BaseService):
                     # A concurrent delete can remove a name after discovery.
                     continue
                 event_list, dataset_id = captured
+                intervals = stored_gti(event_list)
                 summaries.append(
                     {
                         "name": name,
@@ -2095,8 +2106,8 @@ class DataService(BaseService):
                             if getattr(event_list, "mission", None)
                             else None
                         ),
-                        "gti_count": len(event_list.gti)
-                        if event_list.gti is not None
+                        "gti_count": len(intervals)
+                        if intervals is not None
                         else 0,
                     }
                 )
@@ -2236,7 +2247,7 @@ class DataService(BaseService):
         return needed_ram < safe_limit
 
     def get_event_list_full_preview(
-        self, name: str, time_limit: int = 10
+        self, name: str, time_limit: int = 10, expected_dataset_id: Optional[str] = None
     ) -> Dict[str, Any]:
         """
         Get full preview of an EventList with all attributes.
@@ -2249,7 +2260,8 @@ class DataService(BaseService):
             Result dictionary with comprehensive preview data
         """
         try:
-            if not self.state.has_event_data(name):
+            captured = self.state.copy_event_data_with_identity(name, expected_dataset_id=expected_dataset_id)
+            if captured is None:
                 return self.create_result(
                     success=False,
                     data=None,
@@ -2257,12 +2269,15 @@ class DataService(BaseService):
                     error=None,
                 )
 
-            event_list = self.state.get_event_data(name)
+            event_list, dataset_id = captured
+            intervals = stored_gti(event_list)
+            sorted_times = np.sort(event_list.time)
 
             # Build comprehensive preview
             # Use helper functions to convert numpy types (including longdouble) to Python types
             preview = {
                 "name": name,
+                "dataset_id": dataset_id,
                 # Core data - use explicit float conversion for longdouble support
                 "times_preview": _to_python_float_list(event_list.time[:time_limit]),
                 "n_events": len(event_list.time),
@@ -2336,26 +2351,7 @@ class DataService(BaseService):
                 "max_time_diff": None,
             }
 
-            # Process GTI data - sort each interval to handle inverted GTIs from unsorted data
-            # When Stingray loads unsorted data without a GTI extension, it sets
-            # GTI to [time[0], time[-1]] which can have start > stop for unsorted times
-            valid_gti = None
-            if event_list.gti is not None and len(event_list.gti) > 0:
-                # Sort each GTI interval to ensure [start, stop] order (start <= stop)
-                valid_gti = [
-                    [
-                        _to_python_float(min(g[0], g[1])),
-                        _to_python_float(max(g[0], g[1])),
-                    ]
-                    for g in event_list.gti
-                ]
-            preview["gti_count"] = len(valid_gti) if valid_gti else 0
-            preview["gti_list"] = valid_gti
-            preview["total_gti_time"] = (
-                _to_python_float(sum(g[1] - g[0] for g in valid_gti))
-                if valid_gti
-                else None
-            )
+            preview.update(_inspection_rates(sorted_times, intervals))
 
             # Calculate time statistics
             duration = preview["duration"]
@@ -2365,7 +2361,6 @@ class DataService(BaseService):
                 )
 
             if len(event_list.time) > 1:
-                sorted_times = np.sort(event_list.time)
                 time_diffs = sorted_times[1:] - sorted_times[:-1]
                 preview["min_time_diff"] = _to_python_float(time_diffs.min())
                 preview["max_time_diff"] = _to_python_float(time_diffs.max())
@@ -2373,26 +2368,6 @@ class DataService(BaseService):
                 # Enhanced time statistics
                 preview["median_time_diff"] = _to_python_float(np.median(time_diffs))
                 preview["std_time_diff"] = _to_python_float(np.std(time_diffs))
-
-            # Per-GTI rates - use the validated/sorted GTI intervals
-            if valid_gti:
-                per_gti_rates = []
-                for gti_entry in valid_gti:
-                    start, stop = gti_entry[0], gti_entry[1]
-                    mask = (event_list.time >= start) & (event_list.time <= stop)
-                    gti_events = int(np.sum(mask))
-                    gti_duration = float(stop - start)
-                    rate = gti_events / gti_duration if gti_duration > 0 else 0
-                    per_gti_rates.append(
-                        {
-                            "start": _to_python_float(start),
-                            "stop": _to_python_float(stop),
-                            "events": gti_events,
-                            "duration": _to_python_float(gti_duration),
-                            "rate": _to_python_float(rate),
-                        }
-                    )
-                preview["per_gti_rates"] = per_gti_rates
 
             # Check for additional columns
             additional_cols = []

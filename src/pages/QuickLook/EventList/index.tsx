@@ -70,6 +70,7 @@ const InfoRow: React.FC<{ label: string; value: React.ReactNode }> = ({ label, v
 
 const EventListPage: React.FC = () => {
   const [selected, setSelected] = useWorkspaceState<string | null>(form.selected, null);
+  const [selectedId, setSelectedId] = useWorkspaceState('QuickLook/EventList:datasetId', '');
   const [tab, setTab] = useWorkspaceState(form.tab, 0);
   const [deleteTarget, setDeleteTarget] = React.useState<{ name: string; id?: string } | null>(null);
   const addNotification = useUIStore((s) => s.addNotification);
@@ -81,25 +82,30 @@ const EventListPage: React.FC = () => {
     if (previousGeneration.current === generation) return;
     previousGeneration.current = generation;
     setSelected(null);
+    setSelectedId('');
     setDeleteTarget(null);
-  }, [generation, setSelected]);
+  }, [generation, setSelected, setSelectedId]);
   const { data: eventLists, isLoading, isError, error, refetch, isFetching } = useEventLists();
 
+  const current = eventLists?.find(item => item.name === selected);
+  const matches = Boolean(current && (current.dataset_id ?? '') === selectedId);
+  const available = selected !== null && matches && backendAvailable;
   const infoQuery = useQuery({
-    queryKey: eventListInfoKey(selected ?? ''),
-    enabled: selected !== null && backendAvailable,
+    queryKey: [...eventListInfoKey(selected ?? ''), selectedId, generation],
+    enabled: available,
     queryFn: async (): Promise<EventListInfo> => {
-      const res = await dataApi.getEventListInfo(selected as string);
+      const res = selectedId ? await dataApi.getEventListInfo(selected as string, selectedId)
+        : await dataApi.getEventListInfo(selected as string);
       if (!res.success || !res.data) throw new Error(res.error || res.message);
       return res.data;
     },
   });
 
   const previewQuery = useQuery({
-    queryKey: eventListPreviewKey(selected ?? ''),
-    enabled: selected !== null && tab === 1 && backendAvailable,
+    queryKey: [...eventListPreviewKey(selected ?? ''), selectedId, generation],
+    enabled: available && tab === 1,
     queryFn: async (): Promise<EventListFullPreview> => {
-      const res = await dataApi.getEventListFullPreview(selected as string);
+      const res = await dataApi.getEventListFullPreview(selected as string, undefined, selectedId || undefined);
       if (!res.success || !res.data) throw new Error(res.error || res.message);
       return res.data;
     },
@@ -111,7 +117,7 @@ const EventListPage: React.FC = () => {
     const res = id ? await dataApi.deleteEventList(name, id) : await dataApi.deleteEventList(name);
     if (res.success) {
       addNotification({ type: 'success', title: 'Event List', message: `Deleted '${name}'` });
-      if (selected === name) setSelected(null);
+      if (selected === name && selectedId === (id ?? '')) { setSelected(null); setSelectedId(''); }
       queryClient.removeQueries({ queryKey: eventListInfoKey(name) });
       queryClient.removeQueries({ queryKey: eventListPreviewKey(name) });
       await queryClient.invalidateQueries({ queryKey: EVENT_LISTS_QUERY_KEY });
@@ -181,7 +187,10 @@ const EventListPage: React.FC = () => {
                       </IconButton>
                     }
                   >
-                    <ListItemButton selected={ev.name === selected} onClick={() => setSelected(ev.name)}>
+                    <ListItemButton selected={ev.name === selected && matches} onClick={() => {
+                      setSelected(ev.name);
+                      setSelectedId(ev.dataset_id ?? '');
+                    }}>
                       <ListItemText
                         primary={ev.name}
                         secondary={`${ev.n_events.toLocaleString()} events`}
@@ -214,7 +223,10 @@ const EventListPage: React.FC = () => {
                   </Typography>
                 </Box>
               )}
-              {selected && (
+              {selected && eventLists && !matches && (
+                <Alert severity="warning">The original observation is unavailable. Select a current event list.</Alert>
+              )}
+              {selected && available && (
                 <>
                   <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
                     <Typography variant="h6" sx={mono}>
@@ -249,7 +261,8 @@ const EventListPage: React.FC = () => {
                           value={`${formatNum(info.time_range?.[0])} – ${formatNum(info.time_range?.[1])}`}
                         />
                         <InfoRow label="MJDREF" value={formatNum(info.mjdref, 6)} />
-                        <InfoRow label="Mean rate (cts/s)" value={formatNum(info.mean_count_rate)} />
+                        <InfoRow label="Elapsed-time rate (cts/s)" value={formatNum(info.mean_count_rate)} />
+                        <InfoRow label="Good-time rate (cts/s)" value={formatNum(info.good_time_count_rate)} />
                         <InfoRow
                           label="Energy range (keV)"
                           value={
@@ -304,7 +317,7 @@ const EventListPage: React.FC = () => {
                                       <TableCell>{i + 1}</TableCell>
                                       <TableCell sx={mono}>{formatNum(g[0])}</TableCell>
                                       <TableCell sx={mono}>{formatNum(g[1])}</TableCell>
-                                      <TableCell sx={mono}>{formatNum(g[1] - g[0])}</TableCell>
+                                      <TableCell sx={mono}>{formatNum(rate?.duration ?? (g[1] - g[0]))}</TableCell>
                                       <TableCell sx={mono}>{formatNum(rate?.rate)}</TableCell>
                                     </TableRow>
                                   );

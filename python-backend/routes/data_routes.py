@@ -338,10 +338,11 @@ async def delete_event_list(
 @router.get("/{name}")
 async def get_event_list_info(
     name: NameText,
+    expected_dataset_id: Optional[str] = None,
     service: DataService = Depends(get_data_service),
 ):
     """Get information about an EventList."""
-    return service.get_event_list_info(name)
+    return await asyncio.to_thread(service.get_event_list_info, name, expected_dataset_id=expected_dataset_id)
 
 
 @router.get("/")
@@ -487,10 +488,14 @@ async def get_event_list_full_preview(
     name: NameText,
     # HTTP query values are text; FastAPI must parse them before enforcing bounds.
     time_limit: Annotated[int, Query(ge=1, le=10_000)] = 10,
+    expected_dataset_id: Optional[str] = None,
     service: DataService = Depends(get_data_service),
 ):
     """Get full preview of an EventList with all attributes."""
-    return service.get_event_list_full_preview(name=name, time_limit=time_limit)
+    return await asyncio.to_thread(
+        service.get_event_list_full_preview, name=name, time_limit=time_limit,
+        expected_dataset_id=expected_dataset_id,
+    )
 
 
 # =========================================================================
