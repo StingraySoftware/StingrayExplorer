@@ -83,6 +83,7 @@ const { values } = parseArgs({ options: {
   'spin-derivatives': { type: 'boolean' },
   'search-calibration': { type: 'boolean' },
   'refine-peak': { type: 'boolean' },
+  'arrival-times': { type: 'boolean' },
   dashboard: { type: 'boolean' },
   'lomb-scargle': { type: 'boolean' },
   'dynamical-diagnostics': { type: 'boolean' },
@@ -556,7 +557,7 @@ try {
     await page.getByRole('button', { name: 'Event list', exact: true }).click();
   }
 
-  if (values['search-calibration'] || values['refine-peak']) {
+  if (values['search-calibration'] || values['refine-peak'] || values['arrival-times']) {
     const path = join(output, 'pulsar_observation.evt');
     execFileSync(python, [join(root, 'e2e/create_pulsar_fixture.py'), path]);
     await selectDialog('open', path);
@@ -564,6 +565,27 @@ try {
     await page.getByRole('heading', { name: 'Data Ingestion', exact: true }).waitFor();
     await page.getByRole('button', { name: 'Load Event List', exact: true }).click();
     await page.getByText('pulsar_observation', { exact: true }).first().waitFor();
+  }
+  if (values['arrival-times']) {
+    await navigate('/pulsar/phaseogram', 'Phaseogram');
+    await choose('Event list', /pulsar_observation/);
+    await page.getByLabel('Frequency (Hz)', { exact: true }).fill('7.125');
+    await page.getByLabel('Time bins', { exact: true }).fill('16');
+    await page.getByRole('checkbox', { name: 'Measure pulse arrival times' }).check();
+    const [submission, delivered] = await Promise.all([
+      responseAfter('/api/pulsar/phaseogram', () => page.getByRole('button', { name: 'Create phaseogram', exact: true }).click()),
+      page.waitForResponse(item => /^\/api\/jobs\/[^/]+\/result$/.test(new URL(item.url()).pathname), { timeout: 90000 }),
+    ]);
+    assert.equal(new URL(delivered.url()).pathname, '/api/jobs/' + submission.data.job_id + '/result');
+    const product = await delivered.json();
+    assert.ok(product.success, product.message);
+    const table = page.getByRole('table', { name: 'Pulse arrival times' });
+    await table.getByText('No exposure', { exact: true }).waitFor();
+    assert.equal(await table.getByRole('row').count(), 17);
+    assert.equal(product.data.arrival_times.filter(row => row.status === 'measured').length, 15);
+    record('pulse arrivals and missing exposure remain distinct', { arrivalTimes: product.data.result_id });
+  }
+  if (values['search-calibration'] || values['refine-peak']) {
     await navigate('/pulsar/search', 'Period Search');
     await choose('Event list', /pulsar_observation/);
     const field = name => page.getByLabel(name, { exact: true });

@@ -59,7 +59,8 @@ export function pulsarInputs(operation: PulsarOperation, draft: ReturnType<typeo
     const nt = finite(draft.text('nt'));
     if (!integer(nt, 1, 512)) return { request: null, error: 'Choose 1–512 integer time bins.' };
     if (source?.gti_count && source.gti_count * nbin * nt > 50_000_000) return { request: null, error: 'Reduce time or phase bins to stay within the GTI exposure work budget.' };
-    return { request: { ...common, frequency, nt }, error: '' };
+    if (!['off', 'on'].includes(draft.text('measureArrivals'))) return { request: null, error: 'Choose a supported measurement setting.' };
+    return { request: { ...common, frequency, nt, ...(draft.text('measureArrivals') === 'on' ? { measure_arrivals: true } : {}) }, error: '' };
   }
   return { request: { ...common, frequency }, error: '' };
 }

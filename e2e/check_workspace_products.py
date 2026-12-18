@@ -537,6 +537,29 @@ def check_deadtime_jobs(directory, manifests, identities):
     print(f"Two detector identities and {expected.size} uncorrected powers verified")
 
 
+def check_arrival_times(directory, manifests, result_id):
+    time = fits.getdata(directory / "pulsar_observation.evt", extname="EVENTS")["TIME"] - 300000000
+    hist = np.histogram2d(time, time*7.125 % 1, bins=(np.arange(17)*16, np.arange(33)/32))[0]
+    def phase(profile):
+        return (-np.angle(np.fft.rfft(profile)[1]) / (2*np.pi) + 1/64) % 1
+    for manifest in manifests:
+        saved = manifest["renderer"]["$dict"]["Pulsar Phaseogram"]["$dict"]["result"]["$dict"]
+        assert saved["result_id"] == result_id
+        for i, (profile, encoded) in enumerate(zip(hist, saved["arrival_times"], strict=True)):
+            row = encoded["$dict"]
+            if i == 6:
+                assert row == {"status": "no_exposure"} and profile.sum() == 0
+                continue
+            assert row["status"] == "measured"
+            peak = phase(profile)
+            gradient = [(phase(profile+step)-phase(profile-step))/.02 for step in np.eye(32)*.01]
+            error = np.sqrt(np.dot(profile, np.square(gradient)))
+            np.testing.assert_allclose(row["phase"], peak, atol=1e-13, rtol=0)
+            np.testing.assert_allclose(row["time_offset"], (round((16*i+8)*7.125-peak)+peak)/7.125, atol=1e-12, rtol=0)
+            np.testing.assert_allclose(row["time_error"], error/7.125, rtol=1e-8)
+    print("Verified 15 pulse times, finite-difference errors and the 16 second gap in three projects")
+
+
 def check_null_search(directory, manifests, result_id):
     time = fits.getdata(directory / "pulsar_observation.evt", extname="EVENTS")["TIME"] - 300000000
     refined = "refinement" in manifests[0]["renderer"]["$dict"]["Pulsar Period Search"]["$dict"]["result"]["$dict"]
@@ -1501,6 +1524,9 @@ def main(directory: Path):
     candidate = next(
         (row["candidate"] for row in report["checks"] if "candidate" in row), None
     )
+    arrivals = next((row["arrivalTimes"] for row in report["checks"] if "arrivalTimes" in row), None)
+    if arrivals:
+        check_arrival_times(directory, manifests, arrivals)
     null_id = next((row["searchCalibration"] for row in report["checks"] if "searchCalibration" in row), None)
     if null_id:
         check_null_search(directory, manifests, null_id)
@@ -1520,7 +1546,7 @@ def main(directory: Path):
         print("Verified original and response-calibrated energies, channel data and provenance in all three projects")
     if observations:
         print("Checked 63 pooled Leahy powers, errors, 13 segments, exposure and parent IDs in three projects")
-    if not any((null_id, exchange, presto, xspec, qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
+    if not any((arrivals, null_id, exchange, presto, xspec, qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)

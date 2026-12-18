@@ -133,6 +133,24 @@ export default function PulsarResults({ operation, result, inputs, currentInputs
           x={result.arrays.phase_centers} y={result.arrays.time_centers} z={result.arrays.rate_matrix.map((row, i) => row.map((value, j) => result.arrays.valid_exposure_matrix[i][j] ? value : null))}
           xTitle="Pulse phase (cycles)" yTitle="Time relative to reference epoch (s)" zTitle="Count rate (counts/s)" height={440} /></Box>
         <Typography variant="caption">Phaseogram display: {result.display.displayed_shape?.join(' × ')} cells. Counts, exposure, rates, errors and exact bin edges are preserved in the full product. Cells without exposure remain missing.</Typography>
+        {result.arrival_times ? <>
+          <Typography variant="subtitle1">Pulse arrival times</Typography>
+          <Typography variant="body2">Times are offsets in seconds from the reference epoch. Cycle numbers follow the input timing solution.</Typography>
+          <Box sx={{ maxHeight: 320, overflow: 'auto' }}><Table size="small" stickyHeader aria-label="Pulse arrival times">
+            <TableHead><TableRow>{['Row', 'Cycle', 'Phase', 'Phase error', 'Offset (s)', 'Error (s)'].map(label => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead>
+            <TableBody>{result.arrival_times.map((row, i) => <TableRow key={i}>
+              <TableCell>{i+1}</TableCell>
+              {row.status === 'measured' ? <>
+                <TableCell>{row.cycle}</TableCell><TableCell>{number(row.phase)}</TableCell><TableCell>{number(row.phase_error)}</TableCell>
+                <TableCell>{row.time_offset}</TableCell><TableCell>{number(row.time_error)}</TableCell>
+              </> : <TableCell colSpan={5}>{{
+                no_exposure: 'No exposure', interrupted_window: 'Interrupted exposure', incomplete_phase: 'Missing phase coverage',
+                weak_fundamental: 'Weak fundamental', unresolved_error: 'Timing error below clock precision',
+                sparse_profile: 'Fewer than 50 photons', outside_row: 'Nearest cycle falls outside this interval',
+              }[row.status]}</TableCell>}
+            </TableRow>)}</TableBody>
+          </Table></Box>
+        </> : null}
         <Typography variant="subtitle1">Integrated pulse profile</Typography>
       </> : null}
       <FoldProfile arrays={result.arrays} workspaceKey={workspaceKey} />

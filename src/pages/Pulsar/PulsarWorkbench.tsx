@@ -143,6 +143,7 @@ export default function PulsarWorkbench({ operation }: { operation: PulsarOperat
         {field('fddot', 'Second derivative (Hz/s²)', 'Both derivatives stay fixed across a frequency search.')}
         {field('nbin', 'Phase bins', '4–256 bins. Z²ₙ uses individual event phases; phase bins describe the accompanying profiles.')}
         {operation === 'phaseogram' ? field('nt', 'Time bins', '1–512 bins across the elapsed observing window, including gaps.') : null}
+        {operation === 'phaseogram' ? <FormControlLabel label="Measure pulse arrival times" control={<Checkbox checked={draft.text('measureArrivals') === 'on'} onChange={(_, checked) => draft.update('measureArrivals', checked ? 'on' : 'off')} />} /> : null}
         <Alert severity="info">This workflow uses the complete selected EventList and explicit GTIs. Use Data Ingestion to create a filtered event list first. It performs no barycentric, orbital or clock correction.</Alert>
         {draft.malformed ? <Alert severity="warning">The saved Pulsar draft contains invalid fields. They remain preserved until you repair them.</Alert> : null}
         {parsed.error ? <Alert severity="warning">{parsed.error}</Alert> : null}

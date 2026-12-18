@@ -164,6 +164,32 @@ recorded full shape and display shape distinguish a visual summary from the full
 scientific matrix, which remains available for projects and exports. Display
 choices do not change the underlying counts or exposure.
 
+Pulse arrival times
+~~~~~~~~~~~~~~~~~~~
+
+Select **Measure pulse arrival times** to measure the phase of the first
+Fourier harmonic of each row's exposure-corrected rates. This convention
+locates the sinusoidal maximum, which can differ from the highest profile
+bin or the fiducial phase of a timing template. The reported cycle is the
+one closest in phase to the row centre. The calculation inverts the spin
+polynomial for that cycle. Times in the table are offsets from the recorded
+reference epoch in seconds on the input clock.
+
+The phase error propagates independent Poisson count variances through the
+argument of the complex first harmonic. Dividing by the instantaneous
+frequency gives the timing error. No measurement is reported for interrupted
+exposure, incomplete phase coverage, fewer than 50 events, an unresolved
+error or a nearest cycle outside the row. The first-harmonic magnitude must
+reach three times the square root of the summed rate variances. This is a
+quality screen. It does not establish a detection probability.
+
+The full export includes masked ``toa_time_offset``, ``toa_time_error``,
+``toa_phase``, ``toa_phase_error`` and ``toa_cycle`` columns and a reason
+for each withheld measurement in the product metadata. The errors exclude
+clock and binning systematics, pulse shape evolution and uncertainty in
+the spin model. These offsets are unsuitable for absolute timing without
+independent clock, orbital and barycentric checks.
+
 Jobs, projects and exports
 ----------------------------
 

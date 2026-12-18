@@ -56,3 +56,14 @@ it('applies refinement only to the unbinned search and preserves the original gr
   expect(parsed().request).not.toHaveProperty('refine_peak');
   expect(result.current.text('refinePeak')).toBe('on');
 });
+
+it('keeps arrival measurement opt-in for old phaseogram drafts', () => {
+  const older: Record<string, unknown> = { ...PULSAR_DEFAULTS.phaseogram };
+  delete older.measureArrivals;
+  restoreWorkspaceSession({ version: 1, fields: { [PULSAR_DRAFT_KEYS.phaseogram]: older } });
+  const { result } = renderHook(() => usePulsarDraft('phaseogram'));
+  const parsed = () => pulsarInputs('phaseogram', result.current, undefined);
+  expect(parsed().request).not.toHaveProperty('measure_arrivals');
+  act(() => result.current.update('measureArrivals', 'on'));
+  expect(parsed().request).toMatchObject({ measure_arrivals: true });
+});
