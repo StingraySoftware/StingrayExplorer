@@ -45,7 +45,9 @@ import PlotlyChart from '@/components/plots/PlotlyChart';
 import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
 import { useBackendContext } from '@/context/BackendContext';
 import { captureBackendEpoch, isBackendEpochCurrent } from '@/api/backendEpoch';
-import { EVENT_LISTS_QUERY_KEY } from '@/hooks/useEventLists';
+import EnergyCalibration from '@/components/analysis/EnergyCalibration';
+import { parseNumber } from '@/utils/numbers';
+import { EVENT_LISTS_QUERY_KEY, useEventLists } from '@/hooks/useEventLists';
 import { parseNumericArray, validateDerivedName } from '@/utils/utilityInputs';
 import {
   EventListConversionResult,
@@ -397,9 +399,17 @@ const RmfPanel: React.FC<RmfPanelProps> = ({
   const rmfInspection = useAnalysisRunner<RmfInspectionResult>('RMF inspection');
   const piConversion = useAnalysisRunner<PiConversionResult>('PI-to-energy conversion');
   const eventConversion = useAnalysisRunner<EventListConversionResult>('Derived EventList conversion');
+  const [lookupKind, setLookupKind] = useWorkspaceState('Utilities/IO:rmf:lookupKind', 'channel');
+  const [lookupText, setLookupText] = useWorkspaceState('Utilities/IO:rmf:lookupText', '');
+  const lookup = parseNumber(lookupText);
+  const lookupValid = !lookupText.trim() || (lookup !== null && lookup >= 0 &&
+    (lookupKind === 'energy_kev' || (lookupKind === 'channel' && Number.isSafeInteger(lookup))));
   const [piText, setPiText] = useWorkspaceState('Utilities/IO/index.tsx:piText:1', '');
   const [sourceId, setSourceId] = useWorkspaceState('Utilities/IO:rmf:sourceId', '');
   const [sourceEventList, setSourceEventList] = useWorkspaceState('Utilities/IO/index.tsx:sourceEventList:2', '');
+  const source = useEventLists().data?.find(item =>
+    item.name === sourceEventList && (!sourceId || item.dataset_id === sourceId)
+  );
   const [saveAs, setSaveAs] = useWorkspaceState('Utilities/IO/index.tsx:saveAs:3', '');
   const [piResultSignature, setPiResultSignature] = useState<string | null>(null);
   const [piRequestSignature, setPiRequestSignature] = useState<string | null>(null);
@@ -450,9 +460,12 @@ const RmfPanel: React.FC<RmfPanelProps> = ({
   };
 
   const inspectRmf = (): void => {
-    if (!rmfSelection) return;
+    if (!rmfSelection || !lookupValid) return;
     void rmfInspection.run(() =>
-      ioApi.inspectRmf({ rmf_path: rmfSelection.path, rmf_grant: rmfSelection.grant })
+      ioApi.inspectRmf({
+        rmf_path: rmfSelection.path, rmf_grant: rmfSelection.grant,
+        ...(lookup === null ? {} : lookupKind === 'channel' ? { channel: lookup } : { energy_kev: lookup }),
+      })
     );
   };
 
@@ -528,11 +541,24 @@ const RmfPanel: React.FC<RmfPanelProps> = ({
             onChange={changeRmfSelection}
             disabled={panelRunning}
           />
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+            <TextField select size="small" label="Response lookup" value={lookupKind}
+              disabled={panelRunning} onChange={event => { setLookupKind(event.target.value); setLookupText(''); }}
+              sx={{ minWidth: 200 }}>
+              <MenuItem value="channel">PI channel</MenuItem>
+              <MenuItem value="energy_kev">Energy (keV)</MenuItem>
+            </TextField>
+            <TextField size="small" label="Lookup value (optional)" value={lookupText} fullWidth
+              onChange={event => setLookupText(event.target.value)} disabled={panelRunning}
+              error={!lookupValid}
+              helperText={lookupKind === 'channel' ? 'Enter an exact nonnegative integer or leave blank for a preview.' :
+                'Find every interval with lower bound ≤ energy < upper bound. Leave blank for a preview.'} />
+          </Stack>
           <Box>
             <Button
               variant="outlined"
               startIcon={!rmfInspection.running ? <AssessmentOutlinedIcon /> : undefined}
-              disabled={!rmfSelection || panelRunning}
+              disabled={!rmfSelection || panelRunning || !lookupValid}
               onClick={inspectRmf}
             >
               <LoadingButtonContent loading={rmfInspection.running} idle="Inspect RMF" busy="Inspecting…" />
@@ -571,6 +597,19 @@ const RmfPanel: React.FC<RmfPanelProps> = ({
                   },
                 ]}
               />
+              {selectedRmfInspection.ebounds_sha256 && <Typography variant="caption" sx={{ overflowWrap: 'anywhere' }}>
+                EBOUNDS SHA-256 {selectedRmfInspection.ebounds_sha256}
+              </Typography>}
+              {(selectedRmfInspection.lookup?.channel !== undefined || selectedRmfInspection.lookup?.energy_kev !== undefined) &&
+                <Typography role="status">
+                  {selectedRmfInspection.lookup.channel !== undefined
+                    ? `PI channel ${selectedRmfInspection.lookup.channel}`
+                    : `Energy ${selectedRmfInspection.lookup.energy_kev} keV`}
+                  {' · '}{selectedRmfInspection.match_count} matching {selectedRmfInspection.match_count === 1 ? 'channel' : 'channels'}
+                </Typography>}
+              {selectedRmfInspection.preview_truncated && <Alert severity="info">
+                Showing the first {selectedRmfInspection.preview_rows.length} of {selectedRmfInspection.match_count ?? selectedRmfInspection.channel_count} rows.
+              </Alert>}
               {rmfRows(selectedRmfInspection).length > 0 ? (
                 <NumericResultTable
                   title="Channel bounds preview"
@@ -700,6 +739,7 @@ const RmfPanel: React.FC<RmfPanelProps> = ({
               requiredCapability="pi"
               disabled={panelRunning}
             />
+            <EnergyCalibration record={source?.calibration} compare={selectedRmfInspection?.ebounds_sha256} />
             <TextField
               size="small"
               label="Save as (new EventList name)"

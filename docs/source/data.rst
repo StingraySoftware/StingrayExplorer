@@ -118,6 +118,18 @@ Light Curve
    below the threshold as zeros on the original grid. Use **Correct exposure**
    on the Light Curve page to remove flagged bins and keep the gaps.
 
+Check the energy origin in **View details** or **Full preview → Energy & PI**.
+The app distinguishes energies read from a FITS file, reader estimates,
+explicit approximate conversion and response-based calibration. Older
+projects can lack the calibration record. Check each observation before
+joining event lists. See :doc:`utilities` for local response lookup.
+
+A selected RMF must cover every PI channel. Both energy bounds must have
+energy units. Each bound is converted to keV before taking the midpoint.
+For compatibility, the event importer also reads legacy tables where every
+lower and upper bound is identical. These point values are flagged and
+provide no channel widths.
+
 Files are always chosen through the operating system's file dialog. The
 renderer never sends a typed path to the scientific service; it sends a
 short-lived grant that names the file you chose.

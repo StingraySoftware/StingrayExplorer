@@ -167,16 +167,30 @@ def create_correction_fixtures(directory: Path) -> None:
         )
 
 
+def create_response_fixtures(directory: Path):
+    channels = np.arange(900, -1, -1)
+    for name, shift in (("calibration", 0), ("other_calibration", 1)):
+        table = fits.BinTableHDU.from_columns([
+            fits.Column(name="CHANNEL", format="J", array=channels),
+            fits.Column(name="E_MIN", format="D", unit="eV", array=125 * (channels + shift)),
+            fits.Column(name="E_MAX", format="D", unit="keV", array=(channels + shift + 1) / 8),
+        ], name="EBOUNDS")
+        table.writeto(directory / f"{name}.rmf", checksum=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
     parser.add_argument("--duration", type=float, default=128.0)
     parser.add_argument("--detector", type=int, choices=(1, 2))
+    parser.add_argument("--responses", action="store_true")
     parser.add_argument("--weighted", action="store_true")
     parser.add_argument("--rates", action="store_true")
     parser.add_argument("--corrections", action="store_true")
     arguments = parser.parse_args()
-    if arguments.corrections:
+    if arguments.responses:
+        create_response_fixtures(arguments.destination)
+    elif arguments.corrections:
         create_correction_fixtures(arguments.destination)
     elif arguments.rates:
         create_rate_fixtures(arguments.destination)

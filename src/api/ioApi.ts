@@ -62,6 +62,9 @@ export interface RmfChannelBound {
 }
 
 export interface RmfInspectionResult extends UtilityMetadata {
+  ebounds_sha256?: string | null;
+  lookup?: { channel?: number; energy_kev?: number };
+  match_count?: number;
   path: string;
   filename: string;
   size_bytes: number;
@@ -180,6 +183,8 @@ export const ioApi = {
   },
 
   inspectRmf(params: {
+    channel?: number;
+    energy_kev?: number;
     rmf_path: string;
     rmf_grant: string;
   }): Promise<ApiResponse<RmfInspectionResult>> {

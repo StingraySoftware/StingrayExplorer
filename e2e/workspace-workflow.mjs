@@ -29,6 +29,7 @@ import { checkCandidateHandoffs } from './candidate-handoffs.mjs';
 import { checkDashboard } from './dashboard.mjs';
 import { loadCorrectionCurves, checkCorrections } from './curve-corrections.mjs';
 import { checkCurveTransforms } from './curve-transforms.mjs';
+import { checkResponse } from './response-lookup.mjs';
 import { checkEventSplits } from './event-splits.mjs';
 import { checkGtiTable } from './gti-table.mjs';
 import { checkGtiMask } from './gti-mask.mjs';
@@ -56,6 +57,7 @@ const { values } = parseArgs({ options: {
   'correlation-workers': { type: 'boolean' },
   'colour-handoffs': { type: 'boolean' },
   'curve-segments': { type: 'boolean' },
+  'response-lookup': { type: 'boolean' },
   'weighted-events': { type: 'boolean' },
   'curve-corrections': { type: 'boolean' },
   'curve-transforms': { type: 'boolean' },
@@ -350,6 +352,12 @@ try {
   assert.ok(lightcurve.data.warnings.length > 0);
   record('selected photons create a warning-preserving light curve', { result_id: lightcurve.data.result_id });
 
+  if (values['response-lookup']) {
+    execFileSync(python, [join(root, 'e2e/create_workspace_fixture.py'), output, '--responses']);
+    const calibration = await checkResponse({ page, navigate, choose, responseAfter, selectDialog, output },
+      lightcurve.data.inputs[0].dataset_id);
+    record('exact response lookup and calibration compare normalized mappings', { calibration });
+  }
   if (corrections) {
     await checkCorrections({ page, choose, responseAfter }, corrections);
     record('FITS exposure, separate background and baseline corrections preserve source IDs', { corrections });
@@ -857,6 +865,10 @@ try {
     assert.equal(await page.getByLabel('Iterations', { exact: true }).inputValue(), '8');
     record('baseline result reopens alongside independent iteration draft');
     await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
+  }
+  if (values['response-lookup']) {
+    await checkResponse({ page, navigate, choose, responseAfter, selectDialog, output });
+    record('event details display the recorded response after reopen');
   }
   if (weighted) {
     await navigate('/quicklook/light-curve', 'Light Curve');

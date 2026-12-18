@@ -57,6 +57,21 @@ I/O Functionality
    conversion* writes stored products to files (see below). *Analysis
    projects* saves and reopens ``.srproj`` projects (see :doc:`projects`).
 
+   Under **RMF utilities**, choose a local response and leave **Lookup
+   value (optional)** empty to inspect the first 500 rows. Select **PI
+   channel** to find an exact channel, or **Energy (keV)** for all channels
+   whose lower bound includes the value and whose upper bound exceeds it.
+   Click **Inspect RMF**. Lookup searches the full EBOUNDS table, reports
+   the number of matches and displays up to 500. Overlaps can yield multiple
+   channels. Missing energy units disable energy lookup and conversion.
+
+   Select a **Source EventList** to compare its recorded response with the
+   inspected one. The SHA-256 fingerprint covers the integer channel numbers
+   and their energy bounds in keV, ordered by channel. Matching fingerprints
+   establish equal channel bounds. Check mission, instrument, calibration
+   epoch and response redistribution separately. The app does not download
+   or select a calibration file for you.
+
 Mission Specific I/O
    Read a mission's information and apply its event interpretation and rough
    PI-to-energy conversion.

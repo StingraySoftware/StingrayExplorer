@@ -528,6 +528,30 @@ def check_segments(directory, manifest, ids):
                     np.testing.assert_allclose(actual, np.sqrt(value) / divisor, rtol=1e-12, atol=1e-12)
 
 
+def check_calibration(directory, archive, manifest, result):
+    events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
+    ids = manifest["event_ids"]
+    assert ids["workspace_observation"] == result["source"]
+    assert ids["rmf_calibrated"] == result["derived"]
+    data = manifest["state"]["$dict"]["event_data"]["$dict"]
+    curve = data["rmf_calibrated"]["attributes"]["$dict"]
+    source = data["workspace_observation"]["attributes"]["$dict"]
+    assert source["energy_origin"] == "reader_derived"
+    assert curve["energy_origin"] == "rmf"
+    np.testing.assert_array_equal(_array(archive, curve["_time"]), events["TIME"])
+    np.testing.assert_array_equal(_array(archive, curve["pi"]), events["PI"])
+    np.testing.assert_allclose(_array(archive, source["energy"]), events["PI"] / 100)
+    np.testing.assert_array_equal(_array(archive, curve["energy"]), (events["PI"] + .5) / 8)
+    channels = np.arange(901, dtype="<i8")
+    digest = sha256(
+        b"stingray-explorer.ebounds.keV.v1\0" + channels.tobytes()
+        + (channels / 8).astype("<f8").tobytes() + ((channels + 1) / 8).astype("<f8").tobytes()
+    ).hexdigest()
+    provenance = curve["rmf_conversion_provenance"]["$dict"]
+    assert digest == result["digest"] == provenance["parameters"]["$dict"]["ebounds_sha256"]
+    assert provenance["input_source"]["$dict"]["dataset_id"] == result["source"]
+
+
 def check_weighted(directory, archive, manifest, result_id):
     events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
     keep = (events["PI"] >= 200) & (events["PI"] < 600)
@@ -971,6 +995,7 @@ def main(directory: Path):
     if legacy:
         check_legacy(directory, legacy)
     streamed = next((row["streamedId"] for row in report["checks"] if "streamedId" in row), None)
+    calibration = next((row["calibration"] for row in report["checks"] if "calibration" in row), None)
     weighted = next((row["weighted"] for row in report["checks"] if "weighted" in row), None)
     corrections = next((row["corrections"] for row in report["checks"] if "corrections" in row), None)
     splits = next((row["partitions"] for row in report["checks"] if "partitions" in row), None)
@@ -994,6 +1019,8 @@ def main(directory: Path):
                 check_bispectrum(directory, archive, manifests[-1], bispectrum)
             if segments:
                 check_segments(directory, manifests[-1], segments)
+            if calibration:
+                check_calibration(directory, archive, manifests[-1], calibration)
             if weighted:
                 check_weighted(directory, archive, manifests[-1], weighted)
             if corrections:
@@ -1073,7 +1100,9 @@ def main(directory: Path):
         print("Verified exposure, scaled background, baseline, uncertainty and gap in all three projects")
     if weighted:
         print("Verified 2,048 weighted sums, errors and ordinary counts in all three projects")
-    if not any((weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
+    if calibration:
+        print("Verified original and response-calibrated energies, channel data and provenance in all three projects")
+    if not any((calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)

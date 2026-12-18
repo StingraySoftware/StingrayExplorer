@@ -51,7 +51,14 @@ export interface FitsHeaderInfo {
   raw_header?: Record<string, string>;
 }
 
+export interface EnergyCalibrationRecord {
+  method: 'no_energy' | 'file_energy' | 'reader_derived' | 'rough_approximate' | 'rmf'
+    | 'legacy_rmf' | 'point_table' | 'joined' | 'unverified';
+  ebounds_sha256?: string;
+}
+
 export interface EventListSummary {
+  calibration?: EnergyCalibrationRecord;
   name: string;
   /** Stable identity of this loaded dataset, independent of its display name. */
   dataset_id?: string;
@@ -347,6 +354,7 @@ export type UrlDownloadStreamEvent =
   | UrlDownloadErrorEvent;
 
 export interface EventListFullPreview {
+  calibration?: EnergyCalibrationRecord;
   dataset_id?: string;
   name: string;
   // Core data

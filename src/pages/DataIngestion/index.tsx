@@ -87,6 +87,7 @@ import DerivedEventListsPanel, { describeLineage } from '@/components/analysis/D
 import type { GrantedFileSelection } from '@/components/utilities/GrantedFileField';
 import { batchFileOverLimit, exceedsEventLimit, exportRowWarning, recommendPartialLoading } from './sizeLimits';
 import HeasarcBrowserPanel from './HeasarcBrowserPanel';
+import EnergyCalibration from '@/components/analysis/EnergyCalibration';
 import LightcurveFilePanel from './LightcurveFilePanel';
 import ShowChartIcon from '@mui/icons-material/ShowChart';
 import { apiClient } from '@/api/client';
@@ -2960,6 +2961,7 @@ const DataIngestionPage: React.FC = () => {
                     />
                   )}
                 </Box>
+                <EnergyCalibration record={selectedEventListDetails.calibration} />
               </Box>
 
               {/* GTI Table */}
@@ -3329,6 +3331,7 @@ const DataIngestionPage: React.FC = () => {
               {/* Energy & PI Tab */}
               {previewTabValue === 2 && (
                 <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <EnergyCalibration record={fullPreviewData.calibration} />
                   {/* Energy Section */}
                   <Typography variant="subtitle2" color="primary">Energy Data</Typography>
                   {fullPreviewData.has_energy ? (
