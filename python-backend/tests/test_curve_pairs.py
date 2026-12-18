@@ -164,3 +164,74 @@ async def test_worker_refuses_changed_curve_at_publication(app, operation):
         job = await _wait(client, result["data"]["job_id"])
         assert job["status"] == "failed" and "replaced" in job["error"]
         assert not state.list_spectrum_names() and not state.list_analysis_result_names()
+
+
+def test_cross_instrument_epoch_alignment_and_delay_sign():
+    """A second-instrument delay of one bin must change sign on reversal."""
+    from services.curve_transforms import CurveTransformRequest, CurveTransformService
+
+    state = StateManager()
+    samples = np.random.default_rng(358).poisson(75, 512)
+    for i, (mission, instrument) in enumerate((("NICER", "XTI"), ("NuSTAR", "FPMA"))):
+        start = i * 86400
+        curve = Lightcurve(
+            start + (np.arange(512) + 0.5) / 64,
+            np.roll(samples, i),
+            dt=1 / 64,
+            gti=[[start, start + 8]],
+            mjdref=58000 - i,
+            mission=mission,
+            instr=instrument,
+            skip_checks=True,
+        )
+        curve.timesys = "TDB"
+        curve.timeref = "SOLARSYSTEM"
+        curve.ephem = "DE440"
+        state.add_lightcurve_data(mission, curve)
+    service = CurvePairService(state)
+
+    def lag(first, second, name):
+        return service.run(
+            CurvePairRequest(
+                operation="time_lags",
+                lightcurve_names=[first, second],
+                expected_lightcurve_ids=[
+                    state.get_lightcurve_identity(key) for key in (first, second)
+                ],
+                output_name=name,
+            )
+        )
+
+    mismatch = lag("NICER", "NuSTAR", "mismatch")
+    assert not mismatch["success"] and "MJDREF" in str(mismatch)
+    assert not state.get_analysis_result()
+    aligned = CurveTransformService(state).run(
+        CurveTransformRequest(
+            name="NuSTAR",
+            expected_result_id=state.get_lightcurve_identity("NuSTAR"),
+            method="epoch",
+            mjdref=58000,
+            output_name="aligned",
+        )
+    )
+    assert aligned["success"], aligned
+    for first, second, sign in (("NICER", "aligned", -1), ("aligned", "NICER", 1)):
+        response = lag(first, second, "lag_" + first)
+        assert response["success"], response
+        result = response["data"]
+        assert any("clock calibration" in w for w in result["warnings"])
+        np.testing.assert_allclose(result["time_lags"], sign / 64, atol=1e-13)
+        inputs = result["provenance"]["input_source"]["inputs"]
+        assert [row["timing"]["instr"] for row in inputs] == (
+            ["XTI", "FPMA"] if sign < 0 else ["FPMA", "XTI"]
+        )
+    assert state.get_lightcurve_data("NuSTAR").mjdref == 57999
+    assert state.get_lightcurve_data("NuSTAR").time[0] == 86400 + 1 / 128
+    for field, value in (("ephem", "DE430"), ("timesys", "TT"), ("timeref", None)):
+        curve = state.get_lightcurve_data("aligned")
+        original = getattr(curve, field)
+        setattr(curve, field, value)
+        refused = lag("NICER", "aligned", "incompatible")
+        assert not refused["success"] and field.upper() in str(refused)
+        assert state.get_analysis_result("incompatible") is None
+        setattr(curve, field, original)
