@@ -26,7 +26,7 @@ import stingray
 from .assessment_products import _equal
 from .fit_products import _text
 from .pulsar_clock import clock_warnings
-from . import pulsar_calibration, pulsar_refinement
+from . import pulsar_calibration, pulsar_refinement, pulsar_arrivals
 from .scientific_compatibility import stored_gti
 from .simulator_products import _preflight, _json_plain
 
@@ -412,6 +412,8 @@ def _header(record, *, view=False):
         for key in ("python", "stingray", "numpy", "scipy", "astropy")
     ):
         _fail("software versions")
+    if "arrival_times" in record and kind != "pulsar_phaseogram":
+        _fail("unexpected arrival times")
     if "refinement" in record and kind != "pulsar_search":
         _fail("unexpected refinement")
     return kind
@@ -693,6 +695,7 @@ def _validate_numerical_product(record, kind):
                 atol=1e-12,
             )
             rates(matrix, window, suffix="_matrix")
+            pulsar_arrivals.verify(record, matrix, window, edges, effective)
             expected_keys |= {
                 "time_edges",
                 "time_centers",
@@ -1233,6 +1236,7 @@ def _validate_view_structure(view):
                 atol=1e-12,
             )
             rates(matrix, window, "_matrix")
+            pulsar_arrivals.verify(view, matrix, window, time_edges, expected_settings)
             shape = [nt, nbin]
         if (
             display.get("original_shape") != shape
@@ -1487,6 +1491,18 @@ def pulsar_table(record, *, schema_only=False):
                 else u.ct / u.s
                 if key in {"rate", "rate_error", "rate_matrix", "rate_error_matrix"}
                 else u.dimensionless_unscaled
+            )
+    if "arrival_times" in record:
+        arrivals = record["arrival_times"][:stop]
+        for field in ("time_offset", "time_error", "phase", "phase_error", "cycle"):
+            key = "toa_" + field
+            table[key] = MaskedColumn(
+                [row.get(field, 0) for row in arrivals],
+                mask=[field not in row for row in arrivals],
+                dtype=float,
+            )
+            table[key].unit = (
+                u.s if field.startswith("time_") else u.dimensionless_unscaled
             )
     for key in ("local_p_values", "local_log_p_values"):
         probabilities = record["inference"][key]

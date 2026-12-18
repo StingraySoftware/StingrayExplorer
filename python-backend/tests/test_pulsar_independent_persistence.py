@@ -1011,3 +1011,32 @@ def test_spin_solution_and_conditional_search_draws_survive_export(
     assert record["refinement"]["status"] == "fitted"
     null = metadata["pulsar_product"]["inference"]["calibration"]
     assert len(null["maxima"]) == 99 and null["seed"] == 186
+
+
+@pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
+def test_arrival_export_preserves_masked_rows_and_offsets(tmp_path, format_name):
+    from services.pulsar_service import PulsarService
+
+    state = StateManager()
+    pulses = np.repeat([0.1875, 0.3125, 8.1875, 8.3125], 100)
+    state.add_event_data("source", EventList(time=pulses, gti=[[0, 4], [8, 12]]))
+    result = PulsarService(state).phaseogram({
+        "event_list_name": "source",
+        "expected_event_list_id": state.get_event_identity("source"),
+        "output_name": "pulse_times",
+        "frequency": 1.0, "nt": 3, "nbin": 8, "measure_arrivals": True,
+    })
+    assert result["success"], result["message"]
+    record = state.get_analysis_result("pulse_times")
+    path = tmp_path / f"pulse_times.{format_name}"
+    receipt = _export(state, "pulse_times", path, format_name)
+    assert receipt["success"], receipt
+    table, metadata = _read_export(path, format_name)
+    _assert_complete_export(record, table, metadata)
+    assert metadata["pulsar_product"]["arrival_times"] == record["arrival_times"]
+    for column in ("time_offset", "time_error", "phase", "phase_error", "cycle"):
+        values = np.ma.asarray(table["toa_" + column])
+        np.testing.assert_array_equal(np.ma.getmaskarray(values), [False, True, False])
+        np.testing.assert_array_equal(values.compressed(), [r[column] for r in record["arrival_times"] if column in r])
+    assert table["toa_time_error"].unit == u.s
+    np.testing.assert_allclose(table["toa_time_offset"][[0, 2]], [2.25, 10.25])

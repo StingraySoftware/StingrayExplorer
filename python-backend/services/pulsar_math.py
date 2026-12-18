@@ -23,7 +23,7 @@ from stingray.pulse.pulsar import (
     z_n_events,
 )
 
-from . import pulsar_spin, pulsar_calibration, pulsar_refinement
+from . import pulsar_spin, pulsar_calibration, pulsar_refinement, pulsar_arrivals
 from .analysis_helpers import collect_warnings
 from .psd_fit_math import FitCancelled
 
@@ -127,7 +127,7 @@ def validate_pulsar_settings(kind, settings, n_events=None, n_gtis=None):
         else {"frequency"}
     )
     if kind == "phaseogram":
-        allowed.add("nt")
+        allowed.update({"nt", "measure_arrivals"})
     if set(settings) - allowed:
         raise ValueError("Pulsar settings contain unsupported controls")
     result = {
@@ -195,6 +195,10 @@ def validate_pulsar_settings(kind, settings, n_events=None, n_gtis=None):
         result["frequency"] = _frequency(settings.get("frequency"))
         count, method, nharm = 1, "epoch_folding", 1
     if kind == "phaseogram":
+        if not isinstance(settings.get("measure_arrivals", False), bool):
+            raise ValueError("Measuring arrival times requires a boolean setting")
+        if settings.get("measure_arrivals"):
+            result["measure_arrivals"] = True
         result["nt"] = _integer(settings.get("nt", 32), "Time bins", 1, 512)
     if n_events is not None:
         n_events = _integer(n_events, "Input events", 0, PULSAR_LIMITS["max_events"])
@@ -809,7 +813,11 @@ def compute_pulsar_phaseogram(
 ):
     """Time-by-phase counts and exact window exposure, plus integrated profile."""
     data, effective = _start("phaseogram", times, gti, settings)
-    fold_settings = {key: value for key, value in effective.items() if key != "nt"}
+    fold_settings = {
+        key: value
+        for key, value in effective.items()
+        if key not in {"nt", "measure_arrivals"}
+    }
     result = compute_pulsar_fold(times, gti, fold_settings, cancel_check)
     result["kind"], result["settings"] = "phaseogram", effective
     nbin, frequency, nt = effective["nbin"], effective["frequency"], effective["nt"]
@@ -889,6 +897,12 @@ def compute_pulsar_phaseogram(
         rate_error_matrix=error,
         valid_exposure_matrix=valid,
     )
+    if effective.get("measure_arrivals"):
+        _cancel(cancel_check)
+        result["arrival_times"] = pulsar_arrivals.estimate(
+            matrix, exposure, edges, effective
+        )
+        result["warnings"].append(pulsar_arrivals.WARNING)
     return result
 
 

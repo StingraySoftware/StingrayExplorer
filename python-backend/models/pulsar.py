@@ -67,6 +67,9 @@ class PulsarFoldRequest(PulsarRequest):
 
 
 class PulsarPhaseogramRequest(PulsarRequest):
+    measure_arrivals: bool = Field(
+        default=False, strict=True, exclude_if=lambda value: not value
+    )
     frequency: PositiveFrequency
     nt: int = Field(default=32, ge=1, le=512, strict=True)
 
