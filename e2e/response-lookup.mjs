@@ -9,8 +9,16 @@ export async function checkResponse({ page, navigate, choose, responseAfter, sel
     const item = page.getByRole('listitem').filter({ hasText: 'rmf_calibrated' });
     await item.getByRole('button', { name: 'View details' }).click();
     await page.getByRole('dialog').getByText(/EBOUNDS SHA-256/).waitFor();
-    await page.keyboard.press('Escape');
-    await page.getByRole('dialog').waitFor({ state: 'hidden' });
+    const dialog = page.getByRole('dialog');
+    assert.equal(await dialog.locator('h2 :is(h1,h2,h3,h4,h5,h6)').count(), 0);
+    await button('Close event details').click();
+    await dialog.waitFor({ state: 'hidden' });
+    await item.getByRole('button', { name: 'Full preview with all attributes' }).click();
+    await dialog.getByRole('tab', { name: 'Energy & PI' }).click();
+    await dialog.getByText(/EBOUNDS SHA-256/).waitFor();
+    assert.equal(await dialog.locator('h2 :is(h1,h2,h3,h4,h5,h6)').count(), 0);
+    await button('Close full preview').click();
+    await dialog.waitFor({ state: 'hidden' });
     await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
     return;
   }

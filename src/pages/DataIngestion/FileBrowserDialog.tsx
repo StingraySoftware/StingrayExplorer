@@ -602,13 +602,14 @@ const FileBrowserDialog: React.FC<FileBrowserDialogProps> = ({
       }}
     >
       <DialogTitle>
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+        <Box component="span" sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
           <FolderOpenIcon color="primary" />
-          <Box>
-            <Typography variant="h6">
+          <Box component="span">
+            <Typography component="span" variant="h6">
               Browse Files: {mission} Observation {obsid}
             </Typography>
-            <Typography variant="body2" sx={{
+            <Typography component="span" variant="body2" sx={{
+              display: "block",
               color: "text.secondary"
             }}>
               Target: {targetName}

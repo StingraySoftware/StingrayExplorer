@@ -500,6 +500,8 @@ describe('Data Ingestion granted selections', () => {
     const secondRow = nameInputs[1].closest('.MuiListItem-root');
     expect(firstRow).not.toBeNull();
     expect(secondRow).not.toBeNull();
+    expect(screen.getByRole('button', { name: 'Remove file 1, shared.fits' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Remove file 2, shared.fits' })).toBeEnabled();
     expect(within(firstRow as HTMLElement).getByText('11.0 MB')).toBeInTheDocument();
     expect(within(secondRow as HTMLElement).getByText('33.0 MB')).toBeInTheDocument();
   });

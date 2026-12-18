@@ -1780,6 +1780,8 @@ const DataIngestionPage: React.FC = () => {
                                   {selectedFiles.length > 1 && !useSameSettings && (
                                     <IconButton
                                       size="small"
+                                      aria-label={`Settings for file ${index + 1}, ${fileName}`}
+                                      aria-expanded={isExpanded ?? false}
                                       onClick={() => toggleFileSettings(filePath)}
                                       color={isExpanded ? 'primary' : 'default'}
                                     >
@@ -1788,6 +1790,7 @@ const DataIngestionPage: React.FC = () => {
                                   )}
                                   <IconButton
                                     size="small"
+                                    aria-label={`Remove file ${index + 1}, ${fileName}`}
                                     onClick={() => handleRemoveFile(filePath)}
                                     color="error"
                                   >
@@ -1850,6 +1853,7 @@ const DataIngestionPage: React.FC = () => {
                                           {perFileRmfSelections[filePath] && (
                                             <IconButton
                                               size="small"
+                                              aria-label={`Clear response for file ${index + 1}, ${fileName}`}
                                               onClick={() => clearPerFileRmf(filePath)}
                                             >
                                               <CloseIcon sx={{ fontSize: '0.875rem' }} />
@@ -2111,7 +2115,7 @@ const DataIngestionPage: React.FC = () => {
                       Browse
                     </Button>
                     {rmfSelection && (
-                      <IconButton size="small" onClick={clearRmfSelection}>
+                      <IconButton aria-label="Clear selected response" size="small" onClick={clearRmfSelection}>
                         <CloseIcon fontSize="small" />
                       </IconButton>
                     )}
@@ -2128,6 +2132,7 @@ const DataIngestionPage: React.FC = () => {
                     Additional Columns
                   </Typography>
                   <TextField
+                    slotProps={{ htmlInput: { 'aria-label': 'Additional Columns' } }}
                     value={additionalColumns}
                     onChange={(e) => setAdditionalColumns(e.target.value)}
                     fullWidth
@@ -2606,7 +2611,8 @@ const DataIngestionPage: React.FC = () => {
             )}
             <Tooltip title="Refresh list">
               <IconButton onClick={fetchEventLists} disabled={isRefreshing} size="small">
-                <RefreshIcon sx={{ animation: isRefreshing ? 'spin 1s linear infinite' : 'none' }} />
+                <RefreshIcon sx={{ animation: isRefreshing ? 'spin 1s linear infinite' : 'none',
+                  '@media (prefers-reduced-motion: reduce)': { animation: 'none' } }} />
               </IconButton>
             </Tooltip>
           </Box>
@@ -2802,10 +2808,10 @@ const DataIngestionPage: React.FC = () => {
         fullWidth
       >
         <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <Typography variant="h6">
+          <Typography variant="h6" component="span">
             Event List Details: {selectedEventListDetails?.name || ''}
           </Typography>
-          <IconButton onClick={handleCloseDetails} size="small">
+          <IconButton aria-label="Close event details" onClick={handleCloseDetails} size="small">
             <CloseIcon />
           </IconButton>
         </DialogTitle>
@@ -3028,13 +3034,13 @@ const DataIngestionPage: React.FC = () => {
         fullWidth
       >
         <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+          <Box component="span" sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
             <VisibilityIcon color="secondary" />
-            <Typography variant="h6">
+            <Typography variant="h6" component="span">
               Full Preview: {fullPreviewData?.name || ''}
             </Typography>
           </Box>
-          <IconButton onClick={handleCloseFullPreview} size="small">
+          <IconButton aria-label="Close full preview" onClick={handleCloseFullPreview} size="small">
             <CloseIcon />
           </IconButton>
         </DialogTitle>
