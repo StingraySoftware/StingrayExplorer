@@ -215,6 +215,11 @@ class SpectrumService(BaseService):
             operation=operation,
             backend_session_id=self.state.session_id,
             inputs=inputs,
+            input_kind=(
+                "lightcurve"
+                if len(inputs) == 1 and inputs[0].get("kind") == "lightcurve"
+                else "event_lists"
+            ),
             parameters=parameters,
             warnings=warnings,
             parent=parent,

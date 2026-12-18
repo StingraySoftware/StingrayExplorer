@@ -153,6 +153,17 @@ def test_lightcurve_binning_warnings_survive_creation_of_a_spectrum(
     assert set(original_warnings) <= set(response["warnings"])
     assert set(original_warnings) <= set(response["data"]["warnings"])
     assert response["data"]["inputs"][0]["lineage"]["warnings"] == original_warnings
+    expected_source = {"kind": "lightcurve", "names": ["clock_lc"]}
+    assert response["data"]["provenance"]["input_source"] == expected_source
+    assert response["data"]["inputs"][0]["result_id"] == original_identity["result_id"]
+    rebinned = service.rebin_spectrum("ps", 2, output_name="coarse")
+    assert rebinned["success"], rebinned
+    from services.spectrum_products import spectrum_export_table
+
+    table = spectrum_export_table(_stored(state_manager, "coarse"))
+    provenance = table.meta["result_identity"]["provenance"]
+    assert provenance["input_source"] == expected_source
+    assert provenance["parent_provenance"]["input_source"] == expected_source
     assert set(original_warnings) <= set(
         _stored(state_manager, "ps").result_identity["warnings"]
     )
