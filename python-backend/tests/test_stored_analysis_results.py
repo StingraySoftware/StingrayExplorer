@@ -19,6 +19,7 @@ from services.color_service import ColorService
 from services.correlation_service import CorrelationService
 from services.deadtime_service import DeadtimeService
 from services.io_utility_service import IOUtilityService
+from services.lomb_scargle import LombScargleService
 from services.project_service import ProjectService
 from services.result_registry import kind_of
 from services.state_manager import StateManager
@@ -72,11 +73,16 @@ def _state(inputs):
     state = StateManager()
     for name, events in inputs.items():
         state.add_event_data(name, events)
+    state.add_lightcurve_data("sampled", inputs["mod"].to_lc(dt=0.125))
     return state
 
 
 # operation -> (call(state, **kw), columns that must be stored unchanged)
 CASES = {
+    "lomb_scargle": (
+        lambda s, **kw: LombScargleService(s).calculate("sampled", 0.1, 1.0, 25, **kw),
+        ("freq", "power"),
+    ),
     "varenergy_rms_spectrum": (
         lambda s, **kw: VarEnergyService(s).rms_spectrum(
             "mod", segment_size=8.0, **FREQ, **VARENERGY, **kw
@@ -381,6 +387,10 @@ def test_stored_results_export_their_columns_and_provenance(
 
 
 ROUTES = {
+    "lomb_scargle": (
+        "/api/spectrum/lomb-scargle",
+        {"lightcurve_name": "sampled", "freq_min": 0.1, "freq_max": 1.0, "n_freq": 25},
+    ),
     "varenergy_rms_spectrum": (
         "/api/varenergy/rms-spectrum",
         {"event_list_name": "mod", "segment_size": 8.0, **FREQ, **VARENERGY},

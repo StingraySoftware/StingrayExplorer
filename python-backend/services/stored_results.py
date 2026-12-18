@@ -36,6 +36,7 @@ from .utility_helpers import operation_provenance, validate_derived_name
 
 #: operation -> (registry key, label, default plot)
 STORED_OPERATIONS: Dict[str, tuple] = {
+    "lomb_scargle": ("lomb_scargle", "Lomb–Scargle periodogram", "spectrum"),
     "varenergy_rms_spectrum": (
         "rms_energy_spectrum",
         "Rms spectrum",

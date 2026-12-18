@@ -6,7 +6,7 @@ import asyncio
 from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, BeforeValidator, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 from models.event_selection import EventSelection
 
 from services.spectrum_service import SpectrumService
@@ -19,6 +19,36 @@ def get_spectrum_service(request: Request) -> SpectrumService:
     return SpectrumService(
         state_manager=request.app.state.state_manager,
         performance_monitor=request.app.state.performance_monitor,
+    )
+
+
+class LombScargleRequest(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
+    lightcurve_name: str = Field(min_length=1)
+    expected_lightcurve_id: str | None = None
+    freq_min: float = Field(gt=0)
+    freq_max: float = Field(gt=0)
+    n_freq: int = Field(ge=2, le=8192)
+    weighted: bool = False
+    output_name: str | None = None
+    background: bool = False
+
+    @model_validator(mode="after")
+    def check_range(self):
+        if self.freq_min >= self.freq_max:
+            raise ValueError("Minimum frequency must be below maximum")
+        return self
+
+
+@router.post("/lomb-scargle")
+async def lomb_scargle(request: LombScargleRequest, http_request: Request):
+    from services.lomb_scargle import LombScargleService
+
+    state = http_request.app.state
+    return await asyncio.to_thread(
+        LombScargleService(state.state_manager).calculate,
+        **request.model_dump(exclude={"background"}),
+        manager=state.job_manager if request.background else None,
     )
 
 
