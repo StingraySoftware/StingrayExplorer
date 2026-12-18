@@ -1,4 +1,5 @@
 import { quickLookFields } from '@/api/quickLookFields';
+import { useTimingSources } from '@/hooks/useTimingSources';
 import { useTimingJob } from '@/hooks/useTimingJob';
 import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
 import { StoreAsField, StoredResultNotice, storeAsError, storeAsParam } from '@/components/analysis/StoredResult';
@@ -69,10 +70,10 @@ function coherenceAxisRange(
 
 const CoherencePage: React.FC = () => {
   const [outputName, setOutputName] = useWorkspaceState('QuickLook/Coherence:outputName', '');
-  const [sourceIds, setSourceIds] = useWorkspaceState<string[]>('QuickLook/Coherence:sourceIds', []);
   const [eventList1, setEventList1] = useWorkspaceState(form.eventList1, '');
   const [eventList2, setEventList2] = useWorkspaceState(form.eventList2, '');
   const pair = usePairedSelection(form.prefix);
+  const sources = useTimingSources('Coherence', pair.twoBand);
   const effectiveEventList2 = pair.twoBand ? eventList1 : eventList2;
   const [dt, setDt] = useWorkspaceState(form.dt, '0.0625');
   const [segmentSize, setSegmentSize] = useWorkspaceState(form.segmentSize, '16');
@@ -89,13 +90,13 @@ const CoherencePage: React.FC = () => {
   const timingJob = useTimingJob<CoherenceData>('coherence', running, job);
   const dtNum = parsePositiveNumber(dt);
   const segNum = parsePositiveNumber(segmentSize);
-  const canRun = storeAsError(outputName) === null && pair.error === null && eventList1 !== '' && effectiveEventList2 !== '' && dtNum !== null && segNum !== null && !running && backendAvailable;
+  const canRun = sources.canSubmit && storeAsError(outputName) === null && pair.error === null && eventList1 !== '' && effectiveEventList2 !== '' && dtNum !== null && segNum !== null && !running && backendAvailable;
   const requestParams = {
     ...storeAsParam(outputName),
     event_list_1_name: eventList1,
     event_list_2_name: effectiveEventList2,
     ...pair.requestSelections,
-    ...(sourceIds.length === 2 ? { expected_dataset_ids: [sourceIds[0], sourceIds[1]] as [string, string] } : {}),
+    ...sources.request,
     dt: dtNum,
     segment_size: segNum,
     // Omitted at its default so results from before this option still match.
@@ -174,11 +175,15 @@ const CoherencePage: React.FC = () => {
                 <Typography variant="subtitle2">Parameters</Typography>
                 <PairedEventInputs
                   pair={pair}
+                  sourceIds={sources.sourceIds}
                   eventList1={eventList1}
-                  onEventList1={(name) => { setSourceIds([]); setEventList1(name); }}
+                  onEventList1={(name) => { sources.select(0, name); setEventList1(name); }}
                   eventList2={eventList2}
-                  onEventList2={(name) => { setSourceIds([]); setEventList2(name); }}
+                  onEventList2={(name) => { sources.select(1, name); setEventList2(name); }}
                 />
+                {!sources.canSubmit && (
+                  <Alert severity="warning">Reselect the missing observation to verify its dataset ID.</Alert>
+                )}
                 <TextField
                   label="Time bin dt (s)"
                   size="small"

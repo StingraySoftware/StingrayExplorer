@@ -188,4 +188,15 @@ describe('cross-spectrum handoffs', () => {
     expect(crossSpectrumSendTo(inputs, [sources[0], { ...sources[1], name: 'other' }])?.actions).toEqual([]);
     expect(crossSpectrumSendTo({ operation: 'rebin_spectrum' }, sources)).toBeNull();
   });
+
+  it('refuses contradictory dataset IDs for the same observation or submitted pair', () => {
+    const another = { name: 'obs', dataset_id: 'b' };
+    expect(crossSpectrumSendTo(inputs, [sources[0], another])?.actions).toEqual([]);
+    const pair = { ...inputs, event_list_2_name: 'other', expected_dataset_ids: ['a', 'b'] };
+    expect(crossSpectrumSendTo(pair, [sources[0], { name: 'other', dataset_id: 'c' }])?.actions).toEqual([]);
+    const sent = crossSpectrumSendTo(pair, [sources[0], { name: 'other', dataset_id: 'b' }]);
+    expect(sent?.actions).toHaveLength(2);
+    expect(sent?.actions[0].fields['QuickLook/TimeLags:sourceIds']).toEqual(['a', 'b']);
+    expect(sent?.actions[0].fields['QuickLook/TimeLags/index.tsx:twoBand']).toBe(false);
+  });
 });

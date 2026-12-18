@@ -6,6 +6,7 @@ import type { PairedSelection } from '@/hooks/usePairedSelection';
 
 interface PairedEventInputsProps {
   pair: PairedSelection;
+  sourceIds?: readonly string[];
   eventList1: string;
   onEventList1: (name: string) => void;
   eventList2: string;
@@ -15,6 +16,7 @@ interface PairedEventInputsProps {
 /** Two event lists, or one event list split into a subject and a reference band. */
 const PairedEventInputs: React.FC<PairedEventInputsProps> = ({
   pair,
+  sourceIds,
   eventList1,
   onEventList1,
   eventList2,
@@ -32,7 +34,7 @@ const PairedEventInputs: React.FC<PairedEventInputsProps> = ({
     />
     {pair.twoBand ? (
       <>
-        <EventListSelector label="Event list" value={eventList1} onChange={onEventList1} />
+        <EventListSelector label="Event list" value={eventList1} expectedDatasetId={sourceIds?.[0]} onChange={onEventList1} />
         <EventSelectionField
           label="Subject band"
           eventListName={eventList1}
@@ -55,14 +57,14 @@ const PairedEventInputs: React.FC<PairedEventInputsProps> = ({
       </>
     ) : (
       <>
-        <EventListSelector label="Event list 1" value={eventList1} onChange={onEventList1} />
+        <EventListSelector label="Event list 1" value={eventList1} expectedDatasetId={sourceIds?.[0]} onChange={onEventList1} />
         <EventSelectionField
           label="Event list 1 photons"
           eventListName={eventList1}
           value={pair.first.draft}
           onChange={pair.first.setDraft}
         />
-        <EventListSelector label="Event list 2" value={eventList2} onChange={onEventList2} />
+        <EventListSelector label="Event list 2" value={eventList2} expectedDatasetId={sourceIds?.[1]} onChange={onEventList2} />
         <EventSelectionField
           label="Event list 2 photons"
           eventListName={eventList2}

@@ -211,12 +211,16 @@ export function crossSpectrumSendTo(
   if (!inputs || (!averaged && inputs.operation !== 'cross_spectrum')) return null;
   const first = inputs.event_list_1_name;
   const second = inputs.event_list_2_name;
+  const expected = inputs.expected_dataset_ids;
   const ids = sources?.map((value, index) => {
     const source = value as { name?: unknown; dataset_id?: unknown } | null;
     return source && source.name === (index === 0 ? first : second) ? source.dataset_id : null;
   });
   if (typeof first !== 'string' || typeof second !== 'string' ||
       ids?.length !== 2 || !ids.every((id) => typeof id === 'string' && id.length > 0) ||
+      (first === second && ids[0] !== ids[1]) ||
+      (expected != null && (!Array.isArray(expected) || expected.length !== 2 ||
+        expected[0] !== ids[0] || expected[1] !== ids[1])) ||
       !Number.isFinite(inputs.dt) || (averaged && !Number.isFinite(inputs.segment_size))) {
     return { actions: [], unavailable: [{
       label: 'Timing analysis', reason: 'Recompute the cross spectrum to record both source identities and bin widths.',
