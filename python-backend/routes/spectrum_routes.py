@@ -12,6 +12,7 @@ from models.event_selection import EventSelection
 from services.spectrum_service import SpectrumService
 from services.dynamical_diagnostics import DiagnosticRequest, DiagnosticService
 from services.curve_pairs import CurvePairRequest, CurvePairService
+from services.observation_average import ObservationAverageRequest, ObservationAverageService
 
 router = APIRouter()
 
@@ -29,6 +30,16 @@ async def dynamical_diagnostic(request: DiagnosticRequest, http_request: Request
     state = http_request.app.state
     return await asyncio.to_thread(
         DiagnosticService(state.state_manager).run,
+        request,
+        getattr(state, "job_manager", None),
+    )
+
+
+@router.post("/observation-average")
+async def observation_average(request: ObservationAverageRequest, http_request: Request):
+    state = http_request.app.state
+    return await asyncio.to_thread(
+        ObservationAverageService(state.state_manager).run,
         request,
         getattr(state, "job_manager", None),
     )

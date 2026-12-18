@@ -1070,3 +1070,50 @@ def test_response_import_preserves_channel_mapping_through_export(tmp_path):
     assert record["parameters"]["ebounds_sha256"] == expected
     assert table.meta["energy_calibration"] == {"method": "rmf", "ebounds_sha256": expected}
     assert DataService(restored).get_event_list_info("source")["data"]["calibration"] == table.meta["energy_calibration"]
+
+
+@requires_posix_publication
+def test_observation_average_export_and_reopen(tmp_path):
+    import numpy as np
+    from astropy.table import Table
+
+    from services.io_utility_service import IOUtilityService
+    from services.observation_average import (
+        ObservationAverageRequest,
+        ObservationAverageService,
+    )
+    from services.project_service import ProjectService
+    from services.state_manager import StateManager
+    from tests.test_observation_average import install, reference
+
+    state = StateManager()
+    args, blocks = install(state)
+    response = ObservationAverageService(state).run(ObservationAverageRequest(**args))
+    assert response["success"], response
+    project = tmp_path / "pool.srproj"
+    saved = ProjectService(state).save(str(project), _write_grant(project), {})
+    assert saved["success"], saved
+    target = StateManager()
+    opened = ProjectService(target).reopen(
+        str(project), issue_file_grant(str(project), access="read").grant
+    )
+    assert opened["success"], opened
+    io = IOUtilityService(target)
+    catalogue = io.list_exportable_objects()["data"]["objects"]
+    entry, = [item for item in catalogue if item["name"] == "pooled"]
+    assert entry["result_id"] == response["data"]["result_id"]
+    path = tmp_path / "pooled.ecsv"
+    result = io.export_object(
+        "spectrum", "pooled", "ecsv", str(path), _write_grant(path),
+        expected_result_id=entry["result_id"],
+    )
+    assert result["success"], result
+    table = Table.read(path, format="ascii.ecsv")
+    expected = reference(blocks, "leahy")
+    np.testing.assert_allclose(table["power"], expected)
+    np.testing.assert_allclose(table["power_err"], expected / np.sqrt(6))
+    np.testing.assert_array_equal(table["n_averaged"], np.full(len(expected), 6))
+    np.testing.assert_array_equal(
+        np.array(table.meta["gti"], float), [[0, 4], [6.25, 10.25], [20, 28], [32, 40]]
+    )
+    assert [row["result_id"] for row in table.meta["inputs"]] == args["expected_lightcurve_ids"]

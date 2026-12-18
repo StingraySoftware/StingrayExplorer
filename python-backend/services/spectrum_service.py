@@ -215,6 +215,10 @@ class SpectrumService(BaseService):
         input_kind = "event_lists"
         if curves:
             input_kind = "lightcurve" if len(inputs) == 1 else "lightcurve_pair"
+            if parameters.get("observation_averaging") or (
+                parent and parent[0]["provenance"].get("input_source", {}).get("kind") == "lightcurve_collection"
+            ):
+                input_kind = "lightcurve_collection"
         identity = attach_spectrum_identity(
             spectrum,
             operation=operation,
