@@ -342,6 +342,7 @@ export const varenergyApi = {
    */
   async colorEvolution(params: {
     event_list_name: string;
+    expected_dataset_id?: string;
     selection?: EventSelection | null;
     /** Also store the result under this name (General I/O, projects). */
     output_name?: string | null;
@@ -356,6 +357,7 @@ export const varenergyApi = {
   }): Promise<ApiResponse<ColorEvolutionData>> {
     return apiClient.post('/api/varenergy/color-evolution', {
       event_list_name: params.event_list_name,
+      expected_dataset_id: params.expected_dataset_id,
       selection: params.selection ?? undefined,
       ...(params.output_name ? { output_name: params.output_name } : {}),
       color1_soft: params.color1_soft,

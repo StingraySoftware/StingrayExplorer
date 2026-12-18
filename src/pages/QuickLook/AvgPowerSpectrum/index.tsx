@@ -59,7 +59,7 @@ const AvgPowerSpectrumPage: React.FC = () => {
   const [datasetId, setDatasetId] = useWorkspaceState('QuickLook/AvgPowerSpectrum:datasetId', '');
   const eventIdentity = datasetId ? { expected_dataset_id: datasetId } : {};
   const selectEvents = React.useCallback((name: string) => {
-    setDatasetId('');
+    if (!name) setDatasetId('');
     setEventList(name);
   }, [setDatasetId, setEventList]);
   const { draft: selectionDraft, setDraft: setSelectionDraft, selection, error: selectionError } =
@@ -286,7 +286,13 @@ const AvgPowerSpectrumPage: React.FC = () => {
                   </>
                 ) : (
                   <>
-                    <EventListSelector label="Event list" value={eventList} expectedDatasetId={datasetId} onChange={selectEvents} />
+                    <EventListSelector
+                      label="Event list"
+                      value={eventList}
+                      expectedDatasetId={datasetId}
+                      onDatasetIdChange={setDatasetId}
+                      onChange={selectEvents}
+                    />
                     <EventSelectionField
                       eventListName={eventList}
                       value={selectionDraft}

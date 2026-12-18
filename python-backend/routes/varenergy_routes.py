@@ -46,6 +46,7 @@ class ColorEvolutionRequest(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     event_list_name: str
+    expected_dataset_id: Optional[str] = None
     selection: Optional[NonSpectralEventSelection] = None
     # Optional: also store the result under this name (General I/O, projects).
     background: bool = False
@@ -381,6 +382,7 @@ async def color_evolution(
     return await asyncio.to_thread(
         service.color_evolution,
         event_list_name=request.event_list_name,
+        expected_dataset_id=request.expected_dataset_id,
         selection=request.selection,
         output_name=request.output_name,
         color1_soft=request.color1_soft,

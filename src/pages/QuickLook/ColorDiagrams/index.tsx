@@ -79,6 +79,12 @@ const BandFields: React.FC<BandFieldsProps> = ({ label, unit, value, onChange })
 
 const ColorDiagramsPage: React.FC = () => {
   const [eventList, setEventList] = useWorkspaceState(form.eventList, '');
+  const [datasetId, setDatasetId] = useWorkspaceState('QuickLook/ColorDiagrams:datasetId', '');
+  const eventIdentity = datasetId ? { expected_dataset_id: datasetId } : {};
+  const selectEvents = React.useCallback((name: string) => {
+    if (!name) setDatasetId('');
+    setEventList(name);
+  }, [setDatasetId, setEventList]);
   const { draft: selectionDraft, setDraft: setSelectionDraft, selection, error: selectionError } =
     useEventSelection(form.selection, { spectral: false });
   const [usePi, setUsePi] = useWorkspaceState(form.usePi, false);
@@ -123,7 +129,7 @@ const ColorDiagramsPage: React.FC = () => {
 
   const requestParams = {
     ...storeAsParam(outputName),
-    event_list_name: eventList,
+    event_list_name: eventList, ...eventIdentity,
     ...(selection ? { selection } : {}),
     color1_soft: c1Soft.band as [number, number],
     color1_hard: c1Hard.band as [number, number],
@@ -249,7 +255,13 @@ const ColorDiagramsPage: React.FC = () => {
             <CardContent>
               <Stack spacing={2}>
                 <Typography variant="subtitle2">Parameters</Typography>
-                <EventListSelector label="Event list" value={eventList} onChange={setEventList} />
+                <EventListSelector
+                  label="Event list"
+                  value={eventList}
+                  expectedDatasetId={datasetId}
+                  onDatasetIdChange={setDatasetId}
+                  onChange={selectEvents}
+                />
                 <EventSelectionField
                   eventListName={eventList}
                   value={selectionDraft}

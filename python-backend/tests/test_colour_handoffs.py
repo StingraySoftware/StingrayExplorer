@@ -22,7 +22,9 @@ PARAMS = {
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("route,background", [(CURVE, False), (POWER, False), (POWER, True)])
+@pytest.mark.parametrize("route,background", [
+    (COLOUR, False), (COLOUR, True), (CURVE, False), (POWER, False), (POWER, True),
+])
 async def test_colour_destination_rejects_reused_observation_name(route, background):
     app = _empty_app()
     state = app.state.state_manager
@@ -78,7 +80,7 @@ async def test_colour_sources_and_selected_photons_survive_handoffs(background):
                     assert response["success"], response
                 return response["data"]
 
-            diagram = await submit(COLOUR, "diagram")
+            diagram = await submit(COLOUR, "diagram", expected_dataset_id=dataset_id)
             assert diagram["source_dataset_id"] == dataset_id
             source = state.get_analysis_result("diagram")["provenance"]["input_source"]
             assert source["dataset_id"] == dataset_id

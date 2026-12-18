@@ -287,7 +287,12 @@ try {
   await page.getByRole('textbox', { name: 'To (PI channel)', exact: true }).fill('600');
   await page.getByLabel('Time bin dt (s)', { exact: true }).fill('0.06');
   await page.getByLabel('Store as', { exact: true }).fill('workflow_lc');
-  const lightcurve = await responseAfter('/api/lightcurve/from-event-list', () => page.getByRole('button', { name: 'Generate', exact: true }).click());
+  const [curveRequest, lightcurve] = await Promise.all([
+    page.waitForRequest(item => item.method() === 'POST' && new URL(item.url()).pathname === '/api/lightcurve/from-event-list'),
+    responseAfter('/api/lightcurve/from-event-list', () => page.getByRole('button', { name: 'Generate', exact: true }).click()),
+  ]);
+  assert.ok(lightcurve.data.inputs[0].dataset_id);
+  assert.equal(curveRequest.postDataJSON().expected_dataset_id, lightcurve.data.inputs[0].dataset_id);
   assert.equal(lightcurve.data.dt, 0.0625);
   assert.ok(lightcurve.data.warnings.length > 0);
   record('selected photons create a warning-preserving light curve', { result_id: lightcurve.data.result_id });
@@ -382,7 +387,11 @@ try {
     await page.getByLabel('From (PI channel)', { exact: true }).fill('200');
     await page.getByLabel('To (PI channel)', { exact: true }).fill('600');
     await page.getByLabel('Time bin dt (s)', { exact: true }).fill('0.125');
-    const single = await compute('power-spectrum');
+    const [singleRequest, single] = await Promise.all([
+      page.waitForRequest(item => item.method() === 'POST' && new URL(item.url()).pathname === '/api/spectrum/power-spectrum'),
+      compute('power-spectrum'),
+    ]);
+    assert.equal(singleRequest.postDataJSON().expected_dataset_id, lightcurve.data.inputs[0].dataset_id);
     if (workers) {
       const run = () => checkSpectrumWorker({ page, responseAfter }, 'power-spectrum', single.data);
       if (values.navigation) {

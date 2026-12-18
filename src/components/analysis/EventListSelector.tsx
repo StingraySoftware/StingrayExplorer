@@ -24,6 +24,8 @@ interface EventListSelectorProps {
   value: string;
   /** Source captured by a previous calculation, even before this selector mounted. */
   expectedDatasetId?: string;
+  /** Persist the identity actually displayed when the user selects a row. */
+  onDatasetIdChange?: (datasetId: string) => void;
   onChange: (name: string) => void;
   requiredCapability?: 'pi' | 'energy';
   disabled?: boolean;
@@ -43,6 +45,7 @@ const EventListSelector: React.FC<EventListSelectorProps> = ({
   label,
   value,
   expectedDatasetId,
+  onDatasetIdChange,
   onChange,
   requiredCapability,
   disabled = false,
@@ -193,6 +196,7 @@ const EventListSelector: React.FC<EventListSelectorProps> = ({
               name,
               id: data?.find((eventList) => eventList.name === name)?.dataset_id ?? null,
             };
+            onDatasetIdChange?.(selectedDataset.current.id ?? '');
             onChange(name);
           }}
         >

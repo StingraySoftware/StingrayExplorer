@@ -56,6 +56,12 @@ const NORM_OPTIONS = ['leahy', 'frac', 'abs', 'none'];
 
 const PowerSpectrumPage: React.FC = () => {
   const [eventList, setEventList] = useWorkspaceState(form.eventList, '');
+  const [datasetId, setDatasetId] = useWorkspaceState('QuickLook/PowerSpectrum:datasetId', '');
+  const eventIdentity = datasetId ? { expected_dataset_id: datasetId } : {};
+  const selectEvents = React.useCallback((name: string) => {
+    if (!name) setDatasetId('');
+    setEventList(name);
+  }, [setDatasetId, setEventList]);
   const { draft: selectionDraft, setDraft: setSelectionDraft, selection, error: selectionError } =
     useEventSelection(form.selection);
   const [source, setSource] = useWorkspaceState<'event_list' | 'lightcurve'>(form.source, 'event_list');
@@ -123,7 +129,7 @@ const PowerSpectrumPage: React.FC = () => {
       output_name: outputName.trim() || undefined,
     }
     : {
-      event_list_name: eventList,
+      event_list_name: eventList, ...eventIdentity,
       ...(selection ? { selection } : {}),
       dt: dtNum,
       norm,
@@ -144,7 +150,7 @@ const PowerSpectrumPage: React.FC = () => {
     const params = fromLightcurve
       ? { lightcurve_name: lightcurveName, ...lightcurveIdentity, norm, output_name }
       : {
-        event_list_name: eventList,
+        event_list_name: eventList, ...eventIdentity,
         ...(selection ? { selection } : {}),
         dt: dtNum ?? undefined,
         norm,
@@ -273,7 +279,13 @@ const PowerSpectrumPage: React.FC = () => {
                   </>
                 ) : (
                   <>
-                    <EventListSelector label="Event list" value={eventList} onChange={setEventList} />
+                    <EventListSelector
+                      label="Event list"
+                      value={eventList}
+                      expectedDatasetId={datasetId}
+                      onDatasetIdChange={setDatasetId}
+                      onChange={selectEvents}
+                    />
                     <EventSelectionField
                       eventListName={eventList}
                       value={selectionDraft}

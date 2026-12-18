@@ -107,9 +107,13 @@ def _segment_edges(gti: np.ndarray, segment_size: Optional[float]):
 class ColorService(BaseService):
     """Service for colour and intensity evolution of an event list."""
 
-    def _resolve_event_list(self, event_list_name: str, selection, use_pi: bool):
+    def _resolve_event_list(
+        self, event_list_name: str, selection, use_pi: bool, expected_dataset_id=None
+    ):
         """Capture the selected photons and their dataset identity together."""
-        captured = self.state.copy_event_data_with_identity(event_list_name, selection)
+        captured = self.state.copy_event_data_with_identity(
+            event_list_name, selection, expected_dataset_id=expected_dataset_id
+        )
         if captured is None:
             return None, f"EventList '{event_list_name}' not found"
         event_list, dataset_id = captured
@@ -164,6 +168,7 @@ class ColorService(BaseService):
         use_pi: bool = False,
         selection: Optional[NonSpectralEventSelection] = None,
         output_name: Optional[str] = None,
+        expected_dataset_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Colours and intensity per segment for CCD and HID diagrams.
 
@@ -176,7 +181,7 @@ class ColorService(BaseService):
         """
         try:
             captured, error = self._resolve_event_list(
-                event_list_name, selection, use_pi
+                event_list_name, selection, use_pi, expected_dataset_id
             )
             error = error or output_name_error(self.state, output_name)
             if error:

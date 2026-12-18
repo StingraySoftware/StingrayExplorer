@@ -70,16 +70,22 @@ export async function checkColourHandoffs({ page, navigate, choose, responseAfte
   const button = name => page.getByRole('button', { name, exact: true });
   const colourPage = () => navigate('/quicklook/color-diagrams', 'Colour Diagrams');
   await colourPage();
-  if (!reuseWorker) {
-    await choose('Event list', /workspace_observation/);
-    await responseAfter('/api/varenergy/color-evolution', () => button('Compute').click());
-  }
   const id = await page.evaluate(async () => {
     const { dataApi } = await import('/src/api/dataApi.ts');
     const lists = await dataApi.listEventLists();
     return lists.data.find(item => item.name === 'workspace_observation').dataset_id;
   });
   assert.ok(id);
+  if (!reuseWorker) {
+    await choose('Event list', /workspace_observation/);
+    const endpoint = '/api/varenergy/color-evolution';
+    const [submitted, response] = await Promise.all([
+      page.waitForRequest(item => item.method() === 'POST' && new URL(item.url()).pathname === endpoint),
+      responseAfter(endpoint, () => button('Compute').click()),
+    ]);
+    assert.equal(submitted.postDataJSON().expected_dataset_id, id);
+    assert.equal(response.data.source_dataset_id, id);
+  }
   // Follow the completed result even after an unsent change.
   await field('Segment size (s)').fill('32');
   const send = async name => {
