@@ -1197,6 +1197,17 @@ class StateManager:
                 raise ValueError(
                     "The fit does not belong to the captured parent spectrum"
                 )
+            indices = fit["input_snapshot"]["frequency_indices"]
+            selected = slice(int(indices[0]), int(indices[-1]) + 1)
+            if (
+                parent.norm != fit["norm"]
+                or not np.array_equal(parent.m, fit["m"])
+                or not np.array_equal(parent.freq[selected], fit["freq"])
+                or not np.array_equal(parent.power[selected], fit["power"])
+            ):
+                raise ValueError(
+                    "The parent spectrum bins changed while fitting; the fit was not published"
+                )
             if name in self._analysis_results:
                 return False
             self._analysis_results[name] = copy.deepcopy(fit)

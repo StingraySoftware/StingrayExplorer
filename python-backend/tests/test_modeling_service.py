@@ -362,3 +362,20 @@ async def test_real_spawned_fit_worker_matches_direct_and_cancel_never_publishes
     while manager.memory_status()["reserved_bytes"] and time.monotonic() < deadline:
         await asyncio.sleep(0.05)
     assert manager.memory_status()["reserved_bytes"] == 0
+
+
+@pytest.mark.parametrize("change", ["request", "worker_power", "parent_power"])
+def test_fit_rejects_mismatched_worker_or_changed_parent_bins(state, change):
+    service = ModelingService(state)
+    payload = service._prepare(body(state))
+    worker = deepcopy(payload)
+    if change == "request":
+        worker["request"]["parameters"]["noise"]["upper"] = 20
+    elif change == "worker_power":
+        worker["power"][0] *= 2
+    outcome = compute_psd_fit(worker)
+    if change == "parent_power":
+        state.get_spectrum_data("parent").power[1] *= 2
+    with pytest.raises(ValueError, match="changed|captured"):
+        service._publish(payload, outcome)
+    assert state.get_analysis_result("fit") is None

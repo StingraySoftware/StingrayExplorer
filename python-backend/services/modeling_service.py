@@ -347,6 +347,31 @@ class ModelingService(BaseService):
         record = outcome["record"]
         request = payload["request"]
         projection = psd_fit_projection(record)
+        if (
+            record["model"] != request["model"]
+            or record["settings"]["requested"] != request
+            or record["norm"] != payload["norm"]
+            or record["m"] != payload["m"]
+            or not np.array_equal(
+                record["input_snapshot"]["frequency_indices"],
+                payload["frequency_indices"],
+            )
+            or any(
+                not np.array_equal(record[key], payload[key])
+                for key in ("freq", "power")
+            )
+            or any(
+                request["parameters"][row["name"]]
+                != dict(
+                    value=row["initial_value"],
+                    lower=row["lower"],
+                    upper=row["upper"],
+                    fixed=row["fixed"],
+                )
+                for row in record["parameters"]
+            )
+        ):
+            raise ValueError("The fit disagrees with the captured spectrum or request")
         if not self.state.publish_psd_fit_if_parent_current(
             request["output_name"],
             record,
