@@ -23,7 +23,7 @@ from stingray.pulse.pulsar import (
     z_n_events,
 )
 
-from . import pulsar_spin
+from . import pulsar_spin, pulsar_calibration
 from .analysis_helpers import collect_warnings
 from .psd_fit_math import FitCancelled
 
@@ -114,7 +114,14 @@ def validate_pulsar_settings(kind, settings, n_events=None, n_gtis=None):
     kind = _KINDS[kind]
     allowed = {"reference_time", "nbin", "fdot", "fddot"}
     allowed |= (
-        {"frequency_min", "frequency_max", "frequency_count", "method", "nharm"}
+        {
+            "frequency_min",
+            "frequency_max",
+            "frequency_count",
+            "method",
+            "nharm",
+            "calibration",
+        }
         if kind == "search"
         else {"frequency"}
     )
@@ -147,6 +154,20 @@ def validate_pulsar_settings(kind, settings, n_events=None, n_gtis=None):
         if method not in {"epoch_folding", "z2_n"}:
             raise ValueError("Search method must be epoch_folding or z2_n")
         nharm = _integer(settings.get("nharm", 2), "Harmonics", 1, 16)
+        if "calibration" in settings:
+            from models.pulsar import SearchCalibration
+
+            config = SearchCalibration.model_validate(settings["calibration"])
+            work = config.simulations * count
+            if work > 100_000 or (
+                n_events is not None
+                and work * n_events * (nharm if method == "z2_n" else 1)
+                > PULSAR_LIMITS["max_search_work"]
+            ):
+                raise ValueError(
+                    "Reduce simulations, grid or event count to stay within the calibration work budget"
+                )
+            result["calibration"] = config.model_dump()
         result.update(
             frequency_min=low,
             frequency_max=high,
@@ -427,6 +448,28 @@ def _window(data, frequency, nbin, clipped=None, cancel_check=None):
     return _exposure_fraction(data["gti"], frequency, nbin, data["reference_fraction"])
 
 
+def _phase_counts(data, frequency, phases, near, bins):
+    nbin = len(bins) - 1
+    corrected = np.histogram(phases, bins)[0]
+    # A rounded float phase can lie exactly on a bin edge. Determine those bin
+    # indices rationally rather than rounding the rational phase back to float.
+    for index in np.flatnonzero(near):
+        exact = _exact_phase(
+            data["times"][index],
+            frequency,
+            data["reference_fraction"],
+            data.get("derivatives", ()),
+        )
+        actual = min(nbin - 1, int(exact * nbin))
+        rounded = min(
+            nbin - 1, int(np.searchsorted(bins, phases[index], side="right") - 1)
+        )
+        if actual != rounded:
+            corrected[rounded] -= 1
+            corrected[actual] += 1
+    return corrected
+
+
 def _profile(data, frequency, nbin, *, native=True, cancel_check=None):
     phases, near = _phases(data, frequency, nbin)
     bins = np.linspace(0, 1, nbin + 1)
@@ -448,23 +491,7 @@ def _profile(data, frequency, nbin, *, native=True, cancel_check=None):
         calls.append("stingray.pulse.pulsar.fold_events")
     else:
         counts = np.histogram(phases, bins)[0]
-    corrected = np.histogram(phases, bins)[0]
-    # A rounded float phase can lie exactly on a bin edge. Determine those bin
-    # indices rationally rather than rounding the rational phase back to float.
-    for index in np.flatnonzero(near):
-        exact = _exact_phase(
-            data["times"][index],
-            frequency,
-            data["reference_fraction"],
-            data.get("derivatives", ()),
-        )
-        actual = min(nbin - 1, int(exact * nbin))
-        rounded = min(
-            nbin - 1, int(np.searchsorted(bins, phases[index], side="right") - 1)
-        )
-        if actual != rounded:
-            corrected[rounded] -= 1
-            corrected[actual] += 1
+    corrected = _phase_counts(data, frequency, phases, near, bins)
     if not np.array_equal(counts, corrected):
         counts = corrected
         messages.append(
@@ -691,6 +718,10 @@ def limitations(settings):
         notes[0] = (
             "Fixed frequency derivatives in the input clock. No barycentric, orbital or clock correction is performed."
         )
+    if "calibration" in settings:
+        notes[-1] = (
+            "Candidates are sampled grid maxima. Calibration applies only to the maximum over this prespecified grid."
+        )
     return notes
 
 
@@ -856,6 +887,7 @@ def compute_pulsar_search(
         effective["frequency_max"],
         effective["frequency_count"],
     )
+    simulations = effective.get("calibration", {}).get("simulations", 0)
     statistics = np.empty(len(frequencies))
     counts = np.empty((len(frequencies), nbin), dtype=np.int64)
     exposure = np.empty_like(counts, dtype=float)
@@ -896,7 +928,8 @@ def compute_pulsar_search(
         statuses.append(status)
         if progress_callback:
             progress_callback(
-                (index + 1) / len(frequencies), "Searching trial frequencies"
+                (index + 1) / (len(frequencies) * (1 + simulations)),
+                "Searching trial frequencies",
             )
     if not np.isfinite(statistics).all() or np.any(statistics < 0):
         raise ValueError("Search statistics must remain finite and nonnegative")
@@ -944,9 +977,39 @@ def compute_pulsar_search(
         result["warnings"].append(
             "Some linear local probabilities underflowed to 0.0; their finite natural-log probabilities are preserved."
         )
-    result["warnings"].append(
-        "No calibrated searched-range false-alarm probability is supplied; oversampled grid points are not assumed independent."
-    )
+    if simulations:
+        bins = np.linspace(0, 1, nbin + 1)
+
+        def evaluate(times, frequency):
+            synthetic = {
+                **data,
+                "times": times,
+                "time_offsets": times,
+                "reference_fraction": Fraction(0),
+            }
+            phases, near = _phases(synthetic, frequency, nbin)
+            if method == "z2_n":
+                return z_n_events(phases, nharm)
+            return pulsar_calibration.fold_statistic(
+                _phase_counts(synthetic, frequency, phases, near, bins)
+            )
+
+        null = pulsar_calibration.simulate(
+            data,
+            effective,
+            frequencies,
+            evaluate,
+            lambda: _cancel(cancel_check),
+            progress_callback,
+        )
+        result["inference"] = pulsar_calibration.calibrated(
+            result["inference"], effective, np.max(statistics), null, len(data["times"])
+        )
+        result["warnings"].append(pulsar_calibration.WARNING)
+    else:
+        result["warnings"].append(
+            "No calibrated searched-range false-alarm probability is supplied; oversampled grid points are not assumed independent."
+        )
     if not np.all(uniform):
         result["warnings"].append(
             "Some trial frequencies have uneven phase exposure; their raw statistics can contain observing-window structure."

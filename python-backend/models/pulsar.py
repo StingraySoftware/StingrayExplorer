@@ -71,7 +71,17 @@ class PulsarPhaseogramRequest(PulsarRequest):
     nt: int = Field(default=32, ge=1, le=512, strict=True)
 
 
+class SearchCalibration(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    null_model: Literal["conditional_homogeneous_poisson"]
+    simulations: int = Field(strict=True, ge=99, le=4095)
+    seed: int = Field(strict=True, ge=0, le=4294967295)
+
+
 class PulsarSearchRequest(PulsarRequest):
+    calibration: SearchCalibration | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     frequency_min: PositiveFrequency
     frequency_max: PositiveFrequency
     frequency_count: int = Field(default=257, ge=2, le=8192, strict=True)

@@ -15,9 +15,9 @@ PULSAR_REQUESTS = {
     "pulsar_search": PulsarSearchRequest,
 }
 PULSAR_TITLES = {
-    "pulsar_fold": "Constant-frequency phase folding",
-    "pulsar_phaseogram": "Constant-frequency phaseogram",
-    "pulsar_search": "Constant-frequency pulsation search",
+    "pulsar_fold": "Phase folding",
+    "pulsar_phaseogram": "Phaseogram",
+    "pulsar_search": "Pulsation search",
 }
 
 
@@ -137,7 +137,10 @@ class PulsarService(BaseService):
                         "nharm": 2,
                     },
                 },
-                "limits": {**deepcopy(PULSAR_LIMITS), "max_spin_crossings": MAX_CROSSINGS},
+                "limits": {
+                    **deepcopy(PULSAR_LIMITS),
+                    "max_spin_crossings": MAX_CROSSINGS,
+                },
                 "optional_derivatives": {"fdot": "Hz/s", "fddot": "Hz/s^2"},
                 "methods": ["epoch_folding", "z2_n"],
                 "limitations": [
@@ -145,7 +148,7 @@ class PulsarService(BaseService):
                     "Reference epochs are decimal seconds relative to the input MJD reference.",
                     "Explicit source good-time intervals are required; exposure is not inferred from photon arrivals.",
                     "No barycentric or binary correction is performed.",
-                    "Local asymptotic probabilities require the recorded exposure and count assumptions; a search-wide probability is not supplied.",
+                    "Search-wide calibration requires a prespecified grid and a continuous homogeneous Poisson null.",
                 ],
             },
             "Pulsar timing defaults, scientific scope and admission limits",
@@ -180,6 +183,13 @@ class PulsarService(BaseService):
                 kind=kind,
                 settings=_settings(values),
             )
+            if "calibration" in values:
+                from services.pulsar_products import _quantized_source
+
+                if _quantized_source(source):
+                    raise ValueError(
+                        "Continuous calibration is unavailable for quantized event times"
+                    )
             return {
                 "session_id": self.state.session_id,
                 "kind": kind,

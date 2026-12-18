@@ -26,6 +26,7 @@ import stingray
 from .assessment_products import _equal
 from .fit_products import _text
 from .pulsar_clock import clock_warnings
+from . import pulsar_calibration
 from .scientific_compatibility import stored_gti
 from .simulator_products import _preflight, _json_plain
 
@@ -300,6 +301,25 @@ def _source_inference_policy(inference, snapshot):
             "unavailable_quantized_event_times"
         ] * length
     return result
+
+
+def _search_inference(record, settings, inference, statistics):
+    if "calibration" not in settings:
+        return inference
+    if _quantized_source(record["input_snapshot"]):
+        _fail("calibration on quantized event times")
+    stored = record.get("inference")
+    if not isinstance(stored, dict) or not isinstance(stored.get("calibration"), dict):
+        _fail("missing calibration")
+    if pulsar_calibration.WARNING not in record["warnings"]:
+        _fail("calibration warnings")
+    return pulsar_calibration.calibrated(
+        inference,
+        settings,
+        np.max(statistics),
+        stored["calibration"].get("maxima"),
+        record["input_summary"]["selected_event_count"],
+    )
 
 
 def _expected_api_calls(kind, effective, selected_events):
@@ -753,8 +773,9 @@ def _validate_numerical_product(record, kind):
             continuous,
         )
         inference = _source_inference_policy(inference, snapshot)
+        inference = _search_inference(record, effective, inference, statistics)
         if not _equal(record.get("inference"), inference):
-            _fail("search local probabilities and unavailable global significance")
+            _fail("search local probabilities and global significance")
         maxima = [
             index
             for index in range(count)
@@ -798,7 +819,7 @@ def _validate_numerical_product(record, kind):
                 ]
                 close(cosine[index], expected_cosine, "unbinned cosine sums")
                 close(sine[index], expected_sine, "unbinned sine sums")
-        if (
+        if "calibration" not in effective and (
             "No calibrated searched-range false-alarm probability is supplied; oversampled grid points are not assumed independent."
             not in record["warnings"]
         ):
@@ -1254,10 +1275,13 @@ def _validate_view_structure(view):
             for key in keys
         ):
             _fail("display local probability arrays")
-        if inference != math._inference(
+        expected = math._inference(
             inference[keys[0]], inference[keys[1]], inference[keys[2]]
+        )
+        if inference != _search_inference(
+            view, expected_settings, expected, statistics
         ):
-            _fail("display unavailable global significance")
+            _fail("display global significance")
         method = expected_settings["method"]
         degrees = (
             nbin - 1 if method == "epoch_folding" else 2 * expected_settings["nharm"]
