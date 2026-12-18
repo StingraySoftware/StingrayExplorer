@@ -397,6 +397,7 @@ async def complex_covariance(request: CovarianceRequest, http_request: Request):
     return await asyncio.to_thread(
         CrossProductService(http_request.app.state.state_manager).complex_covariance,
         request,
+        getattr(http_request.app.state, "job_manager", None),
     )
 
 

@@ -18,6 +18,11 @@ from stingray import EventList
 from services.color_service import ColorService
 from services.correlation_service import CorrelationService
 from services.deadtime_service import DeadtimeService
+from services.cospectral_significance import CospectralRequest, CospectralService
+from services.cross_products import CovarianceRequest, CrossProductService
+from services.curve_segments import SegmentRequest, SegmentService
+from services.dynamical_diagnostics import DiagnosticRequest, DiagnosticService
+from services.spectrum_service import SpectrumService
 from services.io_utility_service import IOUtilityService
 from services.lomb_scargle import LombScargleService
 from services.project_service import ProjectService
@@ -77,8 +82,49 @@ def _state(inputs):
     return state
 
 
+def _product_request(state, operation):
+    """Build real parent products only for cases using their saved identities."""
+    if operation == "lightcurve_segments":
+        return dict(name="sampled", expected_result_id=state.get_lightcurve_identity("sampled"), segment_size=8.0)
+    if operation not in {"dynamical_diagnostic", "cospectral_significance", "complex_covariance"}:
+        return {}
+    dynamic = operation == "dynamical_diagnostic"
+    name = "test_dynamic" if dynamic else "test_pair"
+    if not state.has_spectrum_data(name):
+        spectra = SpectrumService(state)
+        if dynamic:
+            result = spectra.create_dynamical_power_spectrum("mod", 0.125, 8.0, output_name=name)
+        else:
+            result = spectra.create_averaged_cross_spectrum("mod", "mod2", 0.125, 8.0, output_name=name)
+        assert result["success"], result
+    identity = state.get_spectrum_data(name).result_identity["result_id"]
+    if dynamic:
+        return dict(spectrum_name=name, expected_result_id=identity, method="ridge", freq_min=0.1, freq_max=2.0)
+    if operation == "cospectral_significance":
+        return dict(name=name, expected_result_id=identity, independent_noise=True)
+    return dict(name=name, expected_result_id=identity, reference_noise=0.0)
+
+
 # operation -> (call(state, **kw), columns that must be stored unchanged)
 CASES = {
+    "lightcurve_segments": (
+        lambda s, **kw: SegmentService(s).run(SegmentRequest(**_product_request(s, "lightcurve_segments"), **kw)),
+        ("time", "start", "stop", "mean_rate", "sample_rms", "excess_variance", "fractional_variability"),
+    ),
+    "dynamical_diagnostic": (
+        lambda s, **kw: DiagnosticService(s).run(DiagnosticRequest(**_product_request(s, "dynamical_diagnostic"), **kw)),
+        ("time", "freq", "power"),
+    ),
+    "cospectral_significance": (
+        lambda s, **kw: CospectralService(s).run(CospectralRequest(**_product_request(s, "cospectral_significance"), **kw)),
+        ("freq", "cospectrum", "log10_p_local", "log10_p_bonferroni", "significant"),
+    ),
+    "complex_covariance": (
+        lambda s, **kw: CrossProductService(s).complex_covariance(CovarianceRequest(
+            **_product_request(s, "complex_covariance"), **kw
+        )),
+        ("freq", "reference_power", "covariance_real", "covariance_imag", "error_real", "error_imag", "defined"),
+    ),
     "lomb_scargle": (
         lambda s, **kw: LombScargleService(s).calculate("sampled", 0.1, 1.0, 25, **kw),
         ("freq", "power"),
@@ -135,7 +181,7 @@ CASES = {
         lambda s, **kw: DeadtimeService(s).calculate_pds_correction(
             "dead", dt=0.001, segment_size=20.0, dead_time=0.0025, **kw
         ),
-        ("freq", "power_uncorrected", "power_corrected"),
+        ("freq", "power_uncorrected", "power_corrected", "power_model"),
     ),
     "deadtime_fad_correction": (
         lambda s, **kw: DeadtimeService(s).calculate_fad_correction(
@@ -368,6 +414,10 @@ def test_stored_results_export_their_columns_and_provenance(
     elif export_format == "ecsv":
         table = Table.read(path, format="ascii.ecsv")
         for column in columns:
+            if isinstance(record[column][0], bool):
+                assert table[column].dtype.kind == "b"
+                assert table[column].tolist() == record[column]
+                continue
             _same(
                 np.ma.filled(table[column].astype(float), np.nan).tolist(),
                 record[column],
@@ -380,6 +430,9 @@ def test_stored_results_export_their_columns_and_provenance(
     else:
         table = Table.read(path, format="ascii.csv")
         for column in columns:
+            if isinstance(record[column][0], bool):
+                assert table[column].tolist() == [str(flag) for flag in record[column]]
+                continue
             _same(
                 np.ma.filled(table[column].astype(float), np.nan).tolist(),
                 record[column],
@@ -387,6 +440,10 @@ def test_stored_results_export_their_columns_and_provenance(
 
 
 ROUTES = {
+    "lightcurve_segments": ("/api/lightcurve/segments", {}),
+    "dynamical_diagnostic": ("/api/spectrum/dynamical-diagnostic", {}),
+    "cospectral_significance": ("/api/spectrum/cospectral-significance", {}),
+    "complex_covariance": ("/api/spectrum/complex-covariance", {}),
     "lomb_scargle": (
         "/api/spectrum/lomb-scargle",
         {"lightcurve_name": "sampled", "freq_min": 0.1, "freq_max": 1.0, "n_freq": 25},
@@ -531,6 +588,7 @@ async def test_every_route_accepts_an_optional_output_name(inputs):
         headers=TEST_BACKEND_AUTH_HEADERS,
     ) as client:
         for operation, (path, body) in ROUTES.items():
+            body = {**body, **_product_request(app.state.state_manager, operation)}
             plain = (await client.post(path, json=body)).json()
             named = (
                 await client.post(path, json={**body, "output_name": operation})
@@ -804,6 +862,7 @@ async def test_stored_event_worker_matches_direct(inputs, operation):
     jobs = app.state.job_manager = JobManager(state, None, max_workers=1)
     path, body = ROUTES[operation]
     try:
+        body = {**body, **_product_request(state, operation)}
         async with await _client(app) as client:
             direct = (await client.post(path, json={**body, "output_name": "direct"})).json()
             assert direct["success"], direct["message"]

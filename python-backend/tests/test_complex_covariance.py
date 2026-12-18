@@ -83,3 +83,27 @@ async def test_covariance_route_guards(app):
             assert response["success"] == (not extra and before is None), response
             if not response["success"]:
                 assert state.get_analysis_result("copy") is before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["delete", "cancel"])
+async def test_covariance_worker_protects_publication(app, action):
+    from tests.test_process_jobs import _wait
+
+    state = app.state.state_manager
+    args, _ = source(state)
+    request = CovarianceRequest(**args, output_name="candidate", background=True)
+    async with await _client(app) as client:
+        with state._lock:
+            submitted = CrossProductService(state).complex_covariance(
+                request, app.state.job_manager
+            )
+            assert submitted["success"], submitted
+            job_id = submitted["data"]["job_id"]
+            if action == "delete":
+                state.remove_spectrum_data("pair")
+        if action == "cancel":
+            assert (await client.post(f"/api/jobs/{job_id}/cancel")).json()["success"]
+        job = await _wait(client, job_id)
+        assert job["status"] == ("failed" if action == "delete" else "cancelled")
+        assert state.get_analysis_result("candidate") is None
