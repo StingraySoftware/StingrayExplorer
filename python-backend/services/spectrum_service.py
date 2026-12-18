@@ -210,16 +210,16 @@ class SpectrumService(BaseService):
             parameters["analysis_gti"] = (
                 np.asarray(spectrum.gti, dtype=np.longdouble).astype(str).tolist()
             )
+        curves = bool(inputs) and all(item.get("kind") == "lightcurve" for item in inputs)
+        input_kind = "event_lists"
+        if curves:
+            input_kind = "lightcurve" if len(inputs) == 1 else "lightcurve_pair"
         identity = attach_spectrum_identity(
             spectrum,
             operation=operation,
             backend_session_id=self.state.session_id,
             inputs=inputs,
-            input_kind=(
-                "lightcurve"
-                if len(inputs) == 1 and inputs[0].get("kind") == "lightcurve"
-                else "event_lists"
-            ),
+            input_kind=input_kind,
             parameters=parameters,
             warnings=warnings,
             parent=parent,
@@ -247,9 +247,14 @@ class SpectrumService(BaseService):
             # products can still be rebinned after their photons are removed.
             if operation in ("cross_spectrum", "averaged_cross_spectrum"):
                 for source in inputs:
-                    guards.enter_context(
-                        self.state.guard_event_source(source["name"], source["dataset_id"])
-                    )
+                    if curves:
+                        guards.enter_context(self.state._lock)
+                        if self.state.get_lightcurve_identity(source["name"]) != source["result_id"]:
+                            raise ValueError("The original light curve was deleted or replaced")
+                    else:
+                        guards.enter_context(
+                            self.state.guard_event_source(source["name"], source["dataset_id"])
+                        )
             if name is not None and not self.state.add_spectrum_data_if_absent(
                 name, spectrum
             ):

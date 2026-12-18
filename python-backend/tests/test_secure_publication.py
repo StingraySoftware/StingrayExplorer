@@ -518,3 +518,57 @@ def test_dashboard_report_verified_export_and_project_roundtrip(tmp_path):
     damaged["observations"][0]["panels"]["power"]["data"]["freq"].pop()
     with pytest.raises(ValidationError, match="Unaligned"):
         DashboardReport.model_validate(damaged)
+
+
+@requires_posix_publication
+def test_curve_pair_export_and_reopen(tmp_path):
+    import numpy as np
+    from astropy.table import Table
+
+    from services.curve_pairs import CurvePairRequest, CurvePairService
+    from services.io_utility_service import IOUtilityService
+    from services.project_service import ProjectService
+    from services.state_manager import StateManager
+    from tests.test_curve_pairs import install
+
+    state = StateManager()
+    args, _, _ = install(state)
+    service = CurvePairService(state)
+    for operation in ("averaged_cross_spectrum", "time_lags", "coherence"):
+        response = service.run(CurvePairRequest(
+            **args, operation=operation, segment_size=2, output_name=operation,
+        ))
+        assert response["success"], response
+    project = tmp_path / "pairs.srproj"
+    saved = ProjectService(state).save(str(project), _write_grant(project), {})
+    assert saved["success"], saved
+    target = StateManager()
+    opened = ProjectService(target).reopen(
+        str(project), issue_file_grant(str(project), access="read").grant
+    )
+    assert opened["success"], opened
+    for operation, column in (
+        ("averaged_cross_spectrum", "power_real"),
+        ("time_lags", "phase_lags"),
+        ("coherence", "coherence"),
+    ):
+        kind = "spectrum" if operation == "averaged_cross_spectrum" else "analysis_result"
+        path = tmp_path / f"{operation}.ecsv"
+        io = IOUtilityService(target)
+        catalogue = io.list_exportable_objects()["data"]["objects"]
+        entry, = [item for item in catalogue if item["name"] == operation]
+        result = io.export_object(
+            kind, operation, "ecsv", str(path), _write_grant(path),
+            expected_result_id=entry["result_id"],
+        )
+        assert result["success"], result
+        table = Table.read(path, format="ascii.ecsv")
+        if kind == "spectrum":
+            before = state.get_spectrum_data(operation)
+            expected = before.power.real
+            assert table.meta["result_id"] == before.result_identity["result_id"]
+        else:
+            before = state.get_analysis_result(operation)
+            expected = before[column]
+            assert target.get_analysis_result(operation)["provenance"] == before["provenance"]
+        np.testing.assert_array_equal(table[column], expected)
