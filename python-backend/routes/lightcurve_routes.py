@@ -13,6 +13,8 @@ from services.curve_segments import SegmentRequest, SegmentService
 from services.curve_transforms import CurveTransformRequest, CurveTransformService
 from services.lightcurve_service import DEFAULT_MAX_PLOT_POINTS, LightcurveService
 
+from services.weighted_events import WeightedRequest, WeightedService
+
 router = APIRouter()
 
 
@@ -140,6 +142,16 @@ async def measure_segments(request: SegmentRequest, http_request: Request):
     state = http_request.app.state
     return await asyncio.to_thread(
         SegmentService(state.state_manager).run,
+        request,
+        getattr(state, "job_manager", None),
+    )
+
+
+@router.post("/weighted")
+async def weighted_lightcurve(request: WeightedRequest, http_request: Request):
+    state = http_request.app.state
+    return await asyncio.to_thread(
+        WeightedService(state.state_manager).run,
         request,
         getattr(state, "job_manager", None),
     )
