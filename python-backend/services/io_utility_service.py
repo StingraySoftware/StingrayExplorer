@@ -33,7 +33,7 @@ from stingray.bispectrum import Bispectrum
 from stingray.io import high_precision_keyword_read, pi_to_energy, read_rmf
 
 from .result_registry import REGISTRY, kind_of
-from . import spectral_exchange, verified_table
+from . import spectral_exchange, verified_table, xspec_export
 from .fit_products import claims_psd_fit, fit_identity, fit_table, validate_psd_fit
 from .posterior_products import (
     claims_psd_posterior,
@@ -104,6 +104,7 @@ EXPORT_EXTENSIONS = {
     "fits": ".fits",
     "hdf5": ".hdf5",
     "qdp": ".qdp",
+    "xspec": ".zip",
 }
 EXPORT_OBJECT_TYPES = {kind.export_object_type for kind in REGISTRY}
 STORE_FOR_OBJECT_TYPE = {kind.export_object_type: kind.store for kind in REGISTRY}
@@ -3805,6 +3806,14 @@ class IOUtilityService(BaseService):
                 "notes": "Generic FITS binary table, not an OGIP/HEASoft event product.",
             },
             "hdf5": copy.deepcopy(hdf5_capability or _hdf5_capability()),
+            "xspec": {
+                "supported": object_type in {"spectrum", "analysis_result"},
+                "notes": (
+                    "ZIP with OGIP PHA, unity response and original JSON for 1 to 32,768 "
+                    "contiguous bins. Frequency in Hz uses a surrogate keV axis. "
+                    "Exclude QUALITY=1 channels. XSPEC loading still needs validation."
+                ),
+            },
             "qdp": {
                 "supported": object_type in {"spectrum", "analysis_result"},
                 "notes": (
@@ -3968,14 +3977,15 @@ class IOUtilityService(BaseService):
                             entry["backend_session_id"] = stored["backend_session_id"]
                     if (entry["exportable"] and entry.get("result_id")
                             and spectral_exchange.eligible(obj, object_type)):
-                        if 0 < row_count <= spectral_exchange.QDP_MAX_ROWS:
-                            entry["formats"].append("qdp")
+                        if 0 < row_count <= spectral_exchange.MAX_SPECTRAL_ROWS:
+                            entry["formats"].extend(("qdp", "xspec"))
                         else:
                             format_reasons["qdp"] = "QDP requires 1 to 32,768 bins"
+                            format_reasons["xspec"] = "XSPEC requires 1 to 32,768 bins"
                     objects.append(entry)
 
             if any("qdp" in entry["formats"] for entry in objects):
-                enabled_formats.append("qdp")
+                enabled_formats.extend(("qdp", "xspec"))
             matrix = {
                 object_type: self._format_capabilities(object_type, hdf5_capability)
                 for object_type in sorted(EXPORT_OBJECT_TYPES)
@@ -4185,11 +4195,11 @@ class IOUtilityService(BaseService):
                 raise ValueError(
                     f"Object has {row_count:,} rows; the export cap is {MAX_EXPORT_ROWS:,}"
                 )
-            if requested_format == "qdp" and (
+            if requested_format in ("qdp", "xspec") and (
                 not expected_result_id or not spectral_exchange.eligible(obj, object_type)
-                or not 0 < row_count <= spectral_exchange.QDP_MAX_ROWS
+                or not 0 < row_count <= spectral_exchange.MAX_SPECTRAL_ROWS
             ):
-                raise ValueError("QDP requires an identified one-dimensional power, cross or energy spectrum with 1 to 32,768 bins")
+                raise ValueError(f"{requested_format.upper()} requires an identified one-dimensional power, cross or energy spectrum with 1 to 32,768 bins")
             table = _export_table_for_object(
                 obj,
                 object_type,
@@ -4199,16 +4209,21 @@ class IOUtilityService(BaseService):
                 raise ValueError(
                     "Export table row count does not match the loaded object"
                 )
-            if requested_format == "qdp":
+            if requested_format in ("qdp", "xspec"):
                 payload = _json_export_payload(
                     table, object_type=object_type, object_name=object_name,
                     warnings_out=warning_messages,
                 )
-                receipt = spectral_exchange.export_qdp(
+                writer = (
+                    spectral_exchange.export_qdp
+                    if requested_format == "qdp"
+                    else xspec_export.export_xspec
+                )
+                receipt = writer(
                     publication, obj, payload, expected_result_id, warning_messages
                 )
                 return self.create_result(
-                    True, receipt, "Exported verified QDP spectrum",
+                    True, receipt, f"Exported verified {requested_format.upper()} spectrum",
                     warnings=warning_messages,
                 )
             hdf5_manifest: list[dict[str, Any]] | None = None

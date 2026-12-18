@@ -63,7 +63,7 @@ class ExportObjectRequest(BaseModel):
 
     object_type: Literal["event_list", "lightcurve", "analysis_result", "spectrum"]
     object_name: str = Field(min_length=1)
-    format: Literal["csv", "ecsv", "json", "fits", "hdf5", "qdp"]
+    format: Literal["csv", "ecsv", "json", "fits", "hdf5", "qdp", "xspec"]
     destination_path: str = Field(min_length=1, max_length=4_096)
     destination_grant: str = Field(min_length=1, max_length=512)
     expected_result_id: str | None = Field(default=None, min_length=1, max_length=128)

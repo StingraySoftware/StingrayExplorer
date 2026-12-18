@@ -10,7 +10,7 @@ from .spectrum_binning import frequency_bin_widths
 from .stored_results import stored_identity
 from .utility_helpers import operation_provenance
 
-QDP_MAX_ROWS = 32_768
+MAX_SPECTRAL_ROWS = 32_768
 ENERGY_OPERATIONS = {
     "varenergy_rms_spectrum",
     "varenergy_lag_spectrum",
@@ -168,7 +168,7 @@ def verify_qdp(raw, obj, payload):
         raise ValueError("QDP metadata, units or scientific columns changed")
 
 
-def export_qdp(publication, obj, payload, expected_id, warnings):
+def export_identity(obj, payload, expected_id, label):
     name = payload["object_name"]
     identity = (
         stored_identity(name, obj)
@@ -176,44 +176,66 @@ def export_qdp(publication, obj, payload, expected_id, warnings):
         else obj.result_identity
     )
     if not identity or not expected_id or expected_id != identity["result_id"]:
-        raise ValueError("Select the original spectrum by ID for QDP export")
+        raise ValueError(f"Select the original spectrum by ID for {label} export")
+    return identity
+
+
+def export_qdp(publication, obj, payload, expected_id, warnings):
+    identity = export_identity(obj, payload, expected_id, "QDP")
     raw = encode_qdp(obj, payload)
-    publication.reserve_staging(".qdp")
+    return publish_spectral_file(
+        publication,
+        payload,
+        identity,
+        warnings,
+        "qdp",
+        ".qdp",
+        raw,
+        lambda reopened: verify_qdp(reopened, obj, payload),
+        [
+            "Astropy QDP vectors, bin widths and uncertainties",
+            "Missing values, units, auxiliary columns and provenance",
+        ],
+    )
+
+
+def publish_spectral_file(
+    publication, payload, identity, warnings, fmt, suffix, raw, verify, checks
+):
+    """Verify bytes and semantics before granting exclusive visibility."""
+    publication.reserve_staging(suffix)
     with publication.open_writer("wb", encoding=None) as stream:
         stream.write(raw)
     with publication.open_reader("rb", encoding=None) as stream:
         reopened = stream.read(len(raw) + 1)
         if reopened != raw:
-            raise ValueError("Staged QDP file changed")
-        verify_qdp(reopened, obj, payload)
+            raise ValueError(f"Staged {fmt.upper()} file changed")
+        verify(reopened)
     if publication.verified_size() != len(raw):
-        raise ValueError("Staged QDP size changed")
+        raise ValueError(f"Staged {fmt.upper()} size changed")
     data = {
         "path": str(publication.path),
         "bytes": len(raw),
-        "format": "qdp",
+        "format": fmt,
         "row_count": payload["row_count"],
         "object_type": payload["object_type"],
-        "object_name": name,
+        "object_name": payload["object_name"],
         "verified": True,
-        "result_id": expected_id,
+        "result_id": identity["result_id"],
         "backend_session_id": identity["backend_session_id"],
         "result_identity": identity,
         "verification": {
-            "schema": "stingray-explorer.qdp.v1",
+            "schema": f"stingray-explorer.{fmt}.v1",
             "semantic_round_trip": True,
             "metadata_preserved": True,
-            "format": "qdp",
-            "checks": [
-                "Astropy QDP vectors, bin widths and uncertainties",
-                "Missing values, units, auxiliary columns and provenance",
-            ],
+            "format": fmt,
+            "checks": checks,
         },
         "provenance": operation_provenance(
             "export_loaded_object",
             input_source=identity,
             parameters={
-                "format": "qdp",
+                "format": fmt,
                 "exclusive_non_overwrite": True,
                 "reopen_verified": True,
             },
