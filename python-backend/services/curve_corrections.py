@@ -127,3 +127,59 @@ def subtract_baseline(curve, indices, breaks, output, request, warnings):
         "Baseline fitted separately within each observed run. Reported errors describe the input measurements only. "
         "They exclude fit uncertainty and correlations induced by detrending."
     )
+
+
+def rebin_corrections(source, output, factor, warnings):
+    """Use exactly the same GTI, tail and fractional-bin rules as the data."""
+    from copy import copy
+
+    from .curve_exposure import accepted_bins
+    from .scientific_compatibility import rebin_lightcurve_with_standard_errors
+
+    def aggregate(values, errors=None):
+        column = copy(source)
+        column.counts = np.asarray(values, dtype=np.longdouble)
+        if errors is None:
+            result = column.rebin(f=factor)
+        else:
+            column.counts_err = np.asarray(errors, dtype=np.longdouble)
+            result, _ = rebin_lightcurve_with_standard_errors(column, factor)
+        if not np.array_equal(result.time, output.time):
+            raise ValueError("Rebinned correction and count grids do not match")
+        return result
+
+    if getattr(source, "background_estimate", None) is not None:
+        background = aggregate(source.background_estimate, source.background_error)
+        output.background_estimate = background.counts
+        output.background_error = background.counts_err
+    if getattr(source, "baseline_counts", None) is not None:
+        output.baseline_counts = aggregate(source.baseline_counts).counts
+    if getattr(source, "exposure_accepted", None) is not None:
+        accepted = accepted_bins(source)
+        output.exposure_accepted = (
+            np.ones(len(output.time), dtype=bool)
+            if accepted.all()
+            else aggregate(~accepted).counts == 0
+        )
+        if not output.exposure_accepted.all():
+            warnings.append(
+                "Rebinned samples containing rejected input bins remain flagged. "
+                "Use Correct exposure to exclude them."
+            )
+    original = getattr(source, "input_frac_exp", None)
+    if original is not None:
+        # Keep the mean live fraction for thresholding. The variance of
+        # sum(N_i / f_i) depends on the individual f_i, not their mean.
+        original = np.asarray(original)
+        accepted = accepted_bins(source)
+        fractions = scaled_fractions(source, accepted)
+        safe = np.where(np.isfinite(original) & (original >= 0) & (original <= 1), original, 0)
+        output.input_frac_exp = np.clip(aggregate(safe).counts / factor, 0, 1)
+        if source.err_dist == "poisson" and np.any(fractions != 1):
+            errors = np.zeros(len(source.time), dtype=np.longdouble)
+            errors[accepted] = np.sqrt(measurement_variance(source, accepted))
+            output.counts_err = aggregate(source.counts, errors).counts_err
+            output.err_dist = "gauss"
+            warnings.append(
+                "Rebinned errors propagate the Poisson variance at each original live fraction."
+            )

@@ -50,7 +50,11 @@ fractions as ``input_frac_exp`` so corrections apply only once. The original
 grid can include zero placeholders for rejected FITS samples. The
 ``exposure_accepted`` flags distinguish them from measured zero counts.
 Use **Correct exposure** to produce a curve with explicit gaps before
-analyzing individual runs.
+analyzing individual runs. When rebinning, a flagged input invalidates
+the entire affected output bin. The new live fraction is the average
+over that bin. Error propagation uses each input fraction separately.
+Background and fitted baseline counts follow the same rebinning grid
+as the measurements.
 
 For an independent background B with scale a, the net count is S − aB
 and its variance is Var(S) + a² Var(B). The stored-column option uses

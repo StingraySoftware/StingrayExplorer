@@ -911,6 +911,10 @@ def test_curve_background_project_and_ecsv(tmp_path):
     state = StateManager()
     args = background_pair(state)
     product, = apply(state, args, "subtract_background", "net")
+    from services.lightcurve_service import LightcurveService
+
+    rebinned = LightcurveService(state).rebin_lightcurve("net", 2, "coarse")
+    assert rebinned["success"], rebinned
     project = tmp_path / "subtracted.srproj"
     saved = ProjectService(state).save(str(project), _write_grant(project), {})
     assert saved["success"], saved
@@ -932,6 +936,16 @@ def test_curve_background_project_and_ecsv(tmp_path):
     np.testing.assert_allclose(table["counts_err"], np.sqrt([10.5, 5.5, 3.25, 5.125]))
     np.testing.assert_array_equal(table["background_estimate"], [2, 6, 1, .5])
     np.testing.assert_allclose(table["background_error"], np.sqrt([8, 24, 4, 2]) * .25)
+    path = tmp_path / "coarse.ecsv"
+    exported = IOUtilityService(restored).export_object(
+        "lightcurve", "coarse", "ecsv", str(path), _write_grant(path),
+        expected_result_id=rebinned["data"]["result_id"],
+    )
+    assert exported["success"], exported
+    table = Table.read(path, format="ascii.ecsv")
+    np.testing.assert_array_equal(table["background_estimate"], [8, 1.5])
+    np.testing.assert_allclose(table["background_error"], np.sqrt([32, 6]) / 4)
+    np.testing.assert_allclose(table["counts_err"], np.sqrt([16, 8.375]))
 
 
 @requires_posix_publication

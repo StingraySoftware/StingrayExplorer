@@ -263,3 +263,84 @@ def test_baseline_parameter_limits(invalid):
             method="baseline",
             output_name="bad",
         )
+
+
+def test_rebin_preserves_subtracted_background_and_standard_error():
+    from services.lightcurve_service import LightcurveService
+
+    state = StateManager()
+    args = background_pair(state)
+    apply(state, args, "subtract_background", "net")
+    response = LightcurveService(state).rebin_lightcurve("net", 2, "coarse")
+    assert response["success"], response
+    curve = state.get_lightcurve_data("coarse")
+    np.testing.assert_allclose(curve.counts, [6, 6.5])
+    np.testing.assert_allclose(curve.background_estimate, [8, 1.5])
+    np.testing.assert_allclose(curve.background_error, np.sqrt([32, 6]) / 4)
+    np.testing.assert_allclose(curve.counts_err, np.sqrt([16, 8.375]))
+
+
+def test_rebin_cannot_erase_baseline_or_enable_second_fit():
+    from services.lightcurve_service import LightcurveService
+
+    state = StateManager()
+    args = baseline_source(state)
+    apply(state, args, "baseline", "residual")
+    response = LightcurveService(state).rebin_lightcurve("residual", 2, "coarse")
+    assert response["success"], response
+    request = CurveTransformRequest(
+        **{**args, "name": "coarse", "expected_result_id": response["data"]["result_id"]},
+        method="baseline", output_name="again",
+    )
+    retried = CurveTransformService(state).run(request)
+    assert not retried["success"]
+    assert not state.get_lightcurve_identity("again")
+    curve = state.get_lightcurve_data("coarse")
+    summed = np.array([9, 54, 9, 49, 66, 51])
+    np.testing.assert_allclose(curve.counts + curve.baseline_counts, summed)
+
+
+def test_rebin_keeps_invalid_exposure_flag_and_mean_fraction(tmp_path):
+    from services.lightcurve_service import LightcurveService
+
+    curve, _, _ = _read(nicer_like(tmp_path / "input.lc"))
+    state = StateManager()
+    state.add_lightcurve_data("input", curve)
+    result = LightcurveService(state).rebin_lightcurve("input", 2, "coarse")
+    assert result["success"], result
+    stored = state.get_lightcurve_data("coarse")
+    np.testing.assert_array_equal(np.flatnonzero(~stored.exposure_accepted), [5])
+    np.testing.assert_allclose(stored.input_frac_exp, curve.input_frac_exp.reshape(-1, 2).mean(axis=1))
+    args = dict(name="coarse", expected_result_id=result["data"]["result_id"])
+    apply(state, args, "exposure", "clean", min_exposure=0.1)
+    assert len(state.get_lightcurve_data("clean").time) == 49
+
+
+def test_rebin_propagates_individual_scaled_poisson_errors():
+    from services.lightcurve_service import LightcurveService
+
+    curve = Lightcurve([0.5, 1.5, 2.5, 3.5], [12, 16, 20, 15], dt=1, gti=[[0, 4]])
+    curve.input_frac_exp = np.array([0.5, 1, 0.25, 1])
+    curve.exposure_accepted = np.ones(4, dtype=bool)
+    state = StateManager()
+    state.add_lightcurve_data("input", curve)
+    result = LightcurveService(state).rebin_lightcurve("input", 2, "coarse")
+    assert result["success"], result
+    stored = state.get_lightcurve_data("coarse")
+    assert stored.err_dist == "gauss"
+    np.testing.assert_allclose(stored.counts_err, np.sqrt([40, 95]))
+    np.testing.assert_allclose(stored.input_frac_exp, [0.75, 0.625])
+    np.testing.assert_allclose(curve.counts, [12, 16, 20, 15])
+
+
+def test_fractional_rebin_preserves_background_contributions():
+    from services.lightcurve_service import LightcurveService
+
+    state = StateManager()
+    args = background_pair(state)
+    apply(state, args, "subtract_background", "net")
+    result = LightcurveService(state).rebin_lightcurve("net", 1.5, "coarse")
+    assert result["success"], result
+    stored = state.get_lightcurve_data("coarse")
+    np.testing.assert_allclose(stored.background_estimate, [2 + 6 / 2, 6 / 2 + 1])
+    np.testing.assert_allclose(stored.counts + stored.background_estimate, [12, 5])

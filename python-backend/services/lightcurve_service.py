@@ -19,6 +19,7 @@ from .analysis_helpers import collect_warnings, event_gtis
 from models.event_selection import EventSelection
 
 from .base_service import BaseService
+from .curve_corrections import rebin_corrections
 from .scientific_compatibility import (
     compatible_event_lightcurve,
     rebin_lightcurve_with_standard_errors,
@@ -424,6 +425,9 @@ class LightcurveService(BaseService):
             with collect_warnings(warning_messages):
                 rebinned_lc, uncertainty_workaround = (
                     rebin_lightcurve_with_standard_errors(lightcurve, rebin_factor)
+                )
+                rebin_corrections(
+                    lightcurve, rebinned_lc, rebin_factor, warning_messages
                 )
             # Stingray constructs a fresh object but does not carry these
             # scientific metadata fields across, and its GTIs retain fractional
