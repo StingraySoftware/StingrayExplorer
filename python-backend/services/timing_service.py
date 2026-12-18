@@ -432,17 +432,17 @@ class TimingService(BaseService):
             return result
 
     def _event_pair(self, first, second, selection_1, selection_2, expected_ids):
-        """Check the identities of the exact snapshots supplied to a timing handoff."""
-        if expected_ids is None:
-            return (
-                self.state.event_data_for_analysis(first, selection_1),
-                self.state.event_data_for_analysis(second, selection_2),
-            )
+        """Capture both inputs even for an older name-only request."""
         a = self.state.copy_event_data_with_identity(first, selection_1)
         b = self.state.copy_event_data_with_identity(second, selection_2)
-        if a is None or b is None or (a[1], b[1]) != tuple(expected_ids):
+        if a is None or b is None:
             return None
-        return a[0], b[0]
+        ids = (a[1], b[1])
+        if expected_ids is not None and ids != tuple(expected_ids):
+            return None
+        if first == second and ids[0] != ids[1]:
+            return None
+        return a[0], b[0], ids
 
     def calculate_time_lags(
         self,
@@ -540,7 +540,7 @@ class TimingService(BaseService):
                     False,
                     message="A source event list was deleted or replaced. Select the current inputs again.",
                 )
-            event_list_1, event_list_2 = pair
+            event_list_1, event_list_2, source_ids = pair
             band_warning = band_overlap_warning(
                 self.state.get_event_data(event_list_1_name),
                 event_list_1_name,
@@ -718,11 +718,7 @@ class TimingService(BaseService):
                     input_source={
                         "kind": "event_list_pair",
                         "names": [event_list_1_name, event_list_2_name],
-                        **(
-                            {"dataset_ids": list(expected_dataset_ids)}
-                            if expected_dataset_ids is not None
-                            else {}
-                        ),
+                        "dataset_ids": list(source_ids),
                         "selections": [
                             selection_record(event_list_1),
                             selection_record(event_list_2),
@@ -740,12 +736,16 @@ class TimingService(BaseService):
                 ),
             }
 
-            return self._timing_result(
-                output_name,
-                result_data,
-                "Time and phase lags calculated",
-                scientific_warnings,
-            )
+            with (
+                self.state.guard_event_source(event_list_1_name, source_ids[0]),
+                self.state.guard_event_source(event_list_2_name, source_ids[1]),
+            ):
+                return self._timing_result(
+                    output_name,
+                    result_data,
+                    "Time and phase lags calculated",
+                    scientific_warnings,
+                )
 
         except Exception as e:
             result = self.handle_error(
@@ -838,7 +838,7 @@ class TimingService(BaseService):
                     False,
                     message="A source event list was deleted or replaced. Select the current inputs again.",
                 )
-            event_list_1, event_list_2 = pair
+            event_list_1, event_list_2, source_ids = pair
             band_warning = band_overlap_warning(
                 self.state.get_event_data(event_list_1_name),
                 event_list_1_name,
@@ -985,11 +985,7 @@ class TimingService(BaseService):
                     input_source={
                         "kind": "event_list_pair",
                         "names": [event_list_1_name, event_list_2_name],
-                        **(
-                            {"dataset_ids": list(expected_dataset_ids)}
-                            if expected_dataset_ids is not None
-                            else {}
-                        ),
+                        "dataset_ids": list(source_ids),
                         "selections": [
                             selection_record(event_list_1),
                             selection_record(event_list_2),
@@ -1013,12 +1009,16 @@ class TimingService(BaseService):
                 ),
             }
 
-            return self._timing_result(
-                output_name,
-                result_data,
-                "Coherence calculated",
-                scientific_warnings,
-            )
+            with (
+                self.state.guard_event_source(event_list_1_name, source_ids[0]),
+                self.state.guard_event_source(event_list_2_name, source_ids[1]),
+            ):
+                return self._timing_result(
+                    output_name,
+                    result_data,
+                    "Coherence calculated",
+                    scientific_warnings,
+                )
 
         except Exception as e:
             result = self.handle_error(

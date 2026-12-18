@@ -585,6 +585,34 @@ def test_cross_spectrum_handoff_rejects_replaced_photons(loaded_state, operation
     assert calculate("ev1", "ev2", dt=0.0625, segment_size=8.0)["success"]
 
 
+@pytest.mark.parametrize("operation", ["calculate_time_lags", "calculate_coherence"])
+@pytest.mark.parametrize("pinned", [False, True])
+def test_timing_rechecks_sources_before_publication(loaded_state, operation, pinned):
+    import sys
+
+    calculate = getattr(TimingService(loaded_state), operation)
+    ids = tuple(loaded_state.get_event_identity(name) for name in ("ev1", "ev2"))
+
+    def replace_after_capture(frame, event, result):
+        if event == "return" and frame.f_code is TimingService._event_pair.__code__:
+            assert result is not None
+            loaded_state.add_event_data("ev2", loaded_state.get_event_data("ev1"))
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(replace_after_capture)
+        response = calculate(
+            "ev1", "ev2", dt=0.0625, segment_size=8.0, output_name="late",
+            expected_dataset_ids=ids if pinned else None,
+        )
+    finally:
+        sys.setprofile(previous)
+    assert loaded_state.get_event_identity("ev2") != ids[1]
+    assert not response["success"]
+    assert "replaced" in response["message"].lower()
+    assert not loaded_state.has_analysis_result("late")
+
+
 def test_timing_request_validation_preserves_supported_window_spelling():
     from pydantic import ValidationError
     from routes.timing_routes import CreateBispectrumRequest
