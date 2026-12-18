@@ -1,3 +1,4 @@
+import { useCurvePair } from '@/hooks/useCurvePair';
 import { useSpectrumJob } from '@/hooks/useTimingJob';
 import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
 import { quickLookFields } from '@/api/quickLookFields';
@@ -46,6 +47,7 @@ const NORM_OPTIONS = ['leahy', 'frac', 'abs', 'none'];
 const AvgCrossSpectrumPage: React.FC = () => {
   const [eventList1, setEventList1] = useWorkspaceState(form.eventList1, '');
   const [eventList2, setEventList2] = useWorkspaceState(form.eventList2, '');
+  const curves = useCurvePair('AvgCrossSpectrum');
   const pair = usePairedSelection(form.prefix);
   const sources = useTimingSources('AvgCrossSpectrum', pair.twoBand);
   const effectiveEventList2 = pair.twoBand ? eventList1 : eventList2;
@@ -96,7 +98,8 @@ const AvgCrossSpectrumPage: React.FC = () => {
   const dtNum = parsePositiveNumber(dt);
   const segNum = parsePositiveNumber(segmentSize);
   const rebinNum = parsePositiveNumber(rebinFactor);
-  const canRun = sources.canSubmit && pair.error === null && eventList1 !== '' && effectiveEventList2 !== '' && dtNum !== null && segNum !== null && !running && backendAvailable;
+  const canRunEvents = sources.canSubmit && pair.error === null && eventList1 !== '' && effectiveEventList2 !== '' && dtNum !== null && segNum !== null && !running && backendAvailable;
+  const canRun = curves.active ? curves.valid && !running && backendAvailable && segNum !== null : canRunEvents;
   const rebinValid = logRebin ? rebinNum !== null : rebinNum !== null && rebinNum > 1;
 
   const createParams = {
@@ -109,12 +112,18 @@ const AvgCrossSpectrumPage: React.FC = () => {
     norm,
     output_name: outputName.trim() || undefined,
   };
-  const creationInputs = { operation: 'averaged_cross_spectrum', ...createParams };
+  const creationInputs = curves.active
+    ? { operation: 'averaged_cross_spectrum', ...curves.request, norm, output_name: createParams.output_name, segment_size: segNum }
+    : { operation: 'averaged_cross_spectrum', ...createParams };
   const currentInputs = resultInputs?.operation === 'rebin_spectrum'
     ? { ...resultInputs, rebin_factor: rebinNum, log: logRebin, creation_inputs: creationInputs }
     : creationInputs;
 
   const handleRun = (): void => {
+    if (curves.active) {
+      if (canRun) void runWithProgress(spectrumJob.executeCurvePair(creationInputs), creationInputs);
+      return;
+    }
     if (!sources.canSubmit || !dtNum || !backendAvailable || !segNum) return;
     const params = { ...createParams, dt: dtNum, segment_size: segNum };
     void runWithProgress(spectrumJob.execute(params, () => spectrumApi.createAveragedCrossSpectrum(params)), { operation: 'averaged_cross_spectrum', ...params });
@@ -181,25 +190,28 @@ const AvgCrossSpectrumPage: React.FC = () => {
             <CardContent>
               <Stack spacing={2}>
                 <Typography variant="subtitle2">Parameters</Typography>
-                <PairedEventInputs
-                  pair={pair}
-                  sourceIds={sources.sourceIds}
-                  eventList1={eventList1}
-                  onEventList1={(name) => { sources.select(0, name); setEventList1(name); }}
-                  eventList2={eventList2}
-                  onEventList2={(name) => { sources.select(1, name); setEventList2(name); }}
-                />
-                {!sources.canSubmit && eventList1 && effectiveEventList2 && (
-                  <Alert severity="warning">Reselect the missing observation to verify its dataset ID.</Alert>
-                )}
-                <TextField
-                  label="Time bin dt (s)"
-                  size="small"
-                  value={dt}
-                  onChange={(e) => setDt(e.target.value)}
-                  error={dt !== '' && dtNum === null}
-                  helperText={dt !== '' && dtNum === null ? 'Must be a positive number' : ' '}
-                />
+                {curves.controls}
+                {!curves.active && <>
+                  <PairedEventInputs
+                    pair={pair}
+                    sourceIds={sources.sourceIds}
+                    eventList1={eventList1}
+                    onEventList1={(name) => { sources.select(0, name); setEventList1(name); }}
+                    eventList2={eventList2}
+                    onEventList2={(name) => { sources.select(1, name); setEventList2(name); }}
+                  />
+                  {!sources.canSubmit && eventList1 && effectiveEventList2 && (
+                    <Alert severity="warning">Reselect the missing observation to verify its dataset ID.</Alert>
+                  )}
+                  <TextField
+                    label="Time bin dt (s)"
+                    size="small"
+                    value={dt}
+                    onChange={(e) => setDt(e.target.value)}
+                    error={dt !== '' && dtNum === null}
+                    helperText={dt !== '' && dtNum === null ? 'Must be a positive number' : ' '}
+                  />
+                </>}
                 <TextField
                   label="Segment size (s)"
                   size="small"

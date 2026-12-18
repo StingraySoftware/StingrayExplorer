@@ -55,6 +55,7 @@ const { values } = parseArgs({ options: {
   'candidate-handoffs': { type: 'boolean' },
   dashboard: { type: 'boolean' },
   'lomb-scargle': { type: 'boolean' },
+  'curve-pair': { type: 'boolean' },
   'cross-handoffs': { type: 'boolean' },
   'plot-downloads': { type: 'boolean' },
   output: { type: 'string' },
@@ -437,6 +438,25 @@ try {
     record('cross-spectrum handoffs retain both bands, source IDs, frequency grid and phase', {
       transfers, editedTimingPair: Boolean(values.ingestion),
     });
+  }
+
+  if (values['curve-pair']) {
+    const curvePair = await page.evaluate(async datasetId => {
+      const { lightcurveApi } = await import('/src/api/lightcurveApi.ts');
+      const ids = [];
+      for (const [i, name] of ['curve_soft', 'curve_hard'].entries()) {
+        const response = await lightcurveApi.createFromEventList({
+          event_list_name: 'workspace_observation', expected_dataset_id: datasetId,
+          dt: 0.125, output_name: name, selection: { pi_range: [200 + i * 200, 400 + i * 200] },
+        });
+        if (!response.success || !response.data?.result_id) throw new Error(response.error || response.message);
+        ids.push(response.data.result_id);
+      }
+      return ids;
+    }, lightcurve.data.inputs[0].dataset_id);
+    assert.notEqual(curvePair[0], curvePair[1]);
+    await checkCrossHandoffs({ page, navigate, choose, responseAfter }, false, false, curvePair);
+    record('stored light curves keep both IDs through cross spectra, lags and coherence', { curvePair });
   }
 
   if (values['spectrum-handoffs'] || workers) {

@@ -224,37 +224,64 @@ export function crossSpectrumSendTo(
 ): { actions: SendAction[]; unavailable: UnavailableSendAction[] } | null {
   const averaged = inputs?.operation === 'averaged_cross_spectrum';
   if (!inputs || (!averaged && inputs.operation !== 'cross_spectrum')) return null;
-  const first = inputs.event_list_1_name;
-  const second = inputs.event_list_2_name;
-  const expected = inputs.expected_dataset_ids;
-  const ids = sources?.map((value, index) => {
-    const source = value as { name?: unknown; dataset_id?: unknown } | null;
-    return source && source.name === (index === 0 ? first : second) ? source.dataset_id : null;
-  });
-  if (typeof first !== 'string' || typeof second !== 'string' ||
-      ids?.length !== 2 || !ids.every((id) => typeof id === 'string' && id.length > 0) ||
-      (first === second && ids[0] !== ids[1]) ||
-      (expected != null && (!Array.isArray(expected) || expected.length !== 2 ||
-        expected[0] !== ids[0] || expected[1] !== ids[1])) ||
-      !Number.isFinite(inputs.dt) || (averaged && !Number.isFinite(inputs.segment_size))) {
-    return { actions: [], unavailable: [{
-      label: 'Timing analysis', reason: 'Recompute the cross spectrum to record both source identities and bin widths.',
-    }] };
-  }
-  const pair = (page: 'TimeLags' | 'Coherence') => {
-    const form = quickLookFields[page];
-    const key = form.prefix;
-    return {
-      [form.eventList1]: first,
-      [form.eventList2]: second,
-      [`QuickLook/${page}:sourceIds`]: ids,
-      [`${key}:twoBand`]: first === second && Boolean(inputs.selection_1 && inputs.selection_2),
-      [`${key}:selection1`]: selectionToDraft(inputs.selection_1 as EventSelection | undefined),
-      [`${key}:selection2`]: selectionToDraft(inputs.selection_2 as EventSelection | undefined),
-      [form.dt]: String(inputs.dt),
-      ...(averaged ? { [form.segmentSize]: String(inputs.segment_size) } : {}),
+  let pair: (page: 'TimeLags' | 'Coherence') => SendAction['fields'];
+  const names = inputs.lightcurve_names;
+  if (names != null) {
+    const ids = inputs.expected_lightcurve_ids;
+    const curves = sources as Array<{ kind?: unknown; name?: unknown; result_id?: unknown; dt?: unknown }> | undefined;
+    if (!Array.isArray(names) || names.length !== 2 || names[0] === names[1] ||
+        !Array.isArray(ids) || ids.length !== 2 || ids[0] === ids[1] ||
+        curves?.length !== 2 || !curves.every((curve, i) => curve?.kind === 'lightcurve' &&
+          typeof names[i] === 'string' && names[i] && names[i] === curve.name &&
+          typeof ids[i] === 'string' && ids[i] && ids[i] === curve.result_id &&
+          typeof curve.dt === 'number' && Number.isFinite(curve.dt) && curve.dt > 0 && curve.dt === curves[0].dt) ||
+        (averaged && !(typeof inputs.segment_size === 'number' && Number.isFinite(inputs.segment_size) && inputs.segment_size > 0))) {
+      return { actions: [], unavailable: [{
+        label: 'Timing analysis', reason: 'Recompute the cross spectrum to verify both light curves and bin widths.',
+      }] };
+    }
+    pair = page => ({
+      [`QuickLook/${page}:useCurves`]: true,
+      [`QuickLook/${page}:selected:curve1`]: names[0],
+      [`QuickLook/${page}:selected:curve1Id`]: ids[0],
+      [`QuickLook/${page}:selected:curve2`]: names[1],
+      [`QuickLook/${page}:selected:curve2Id`]: ids[1],
+      ...(averaged ? { [quickLookFields[page].segmentSize]: String(inputs.segment_size) } : {}),
+    });
+  } else {
+    const first = inputs.event_list_1_name;
+    const second = inputs.event_list_2_name;
+    const expected = inputs.expected_dataset_ids;
+    const ids = sources?.map((value, index) => {
+      const source = value as { name?: unknown; dataset_id?: unknown } | null;
+      return source && source.name === (index === 0 ? first : second) ? source.dataset_id : null;
+    });
+    if (typeof first !== 'string' || typeof second !== 'string' ||
+        ids?.length !== 2 || !ids.every((id) => typeof id === 'string' && id.length > 0) ||
+        (first === second && ids[0] !== ids[1]) ||
+        (expected != null && (!Array.isArray(expected) || expected.length !== 2 ||
+          expected[0] !== ids[0] || expected[1] !== ids[1])) ||
+        !Number.isFinite(inputs.dt) || (averaged && !Number.isFinite(inputs.segment_size))) {
+      return { actions: [], unavailable: [{
+        label: 'Timing analysis', reason: 'Recompute the cross spectrum to record both source identities and bin widths.',
+      }] };
+    }
+    pair = (page: 'TimeLags' | 'Coherence') => {
+      const form = quickLookFields[page];
+      const key = form.prefix;
+      return {
+        [`QuickLook/${page}:useCurves`]: false,
+        [form.eventList1]: first,
+        [form.eventList2]: second,
+        [`QuickLook/${page}:sourceIds`]: ids,
+        [`${key}:twoBand`]: first === second && Boolean(inputs.selection_1 && inputs.selection_2),
+        [`${key}:selection1`]: selectionToDraft(inputs.selection_1 as EventSelection | undefined),
+        [`${key}:selection2`]: selectionToDraft(inputs.selection_2 as EventSelection | undefined),
+        [form.dt]: String(inputs.dt),
+        ...(averaged ? { [form.segmentSize]: String(inputs.segment_size) } : {}),
+      };
     };
-  };
+  }
   const actions: SendAction[] = [{
     label: 'Time lags', route: '/quicklook/time-lags',
     fields: {

@@ -169,7 +169,15 @@ Lags and coherence
 
 The phase lag is the argument of the cross spectrum, in radians between -pi
 and pi, and the time lag is the phase lag divided by 2 pi f. Positive lags mean
-the first list lags the second.
+the first list or light curve lags the second.
+
+For a pair of stored Poisson light curves, the clocks, bin widths and bin
+grids must agree. Only full bins present in both curves inside their good
+times are used. Partial exposure requires correction first. No interpolation
+or gap filling is applied. A single cross spectrum needs one continuous run.
+Averaging takes whole segments of at least three bins from each common run
+and drops incomplete tails. Check the original selections for shared photons
+that can bias the cross spectrum and coherence.
 
 * For averaged spectra, Stingray gives the Bendat & Piersol uncertainty
   sqrt((1 - g²)/(2 g² m)), where g² is the raw coherence and m the number of

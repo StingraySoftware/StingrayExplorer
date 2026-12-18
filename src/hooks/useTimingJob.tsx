@@ -5,7 +5,7 @@ import { captureBackendEpoch, isBackendEpochCurrent } from '@/api/backendEpoch';
 import { runBackgroundAnalysis, startEventJob, type EventAnalysisPath } from '@/api/backgroundJobs';
 import { jobApi } from '@/api/jobApi';
 import { timingApi, type TimingOperation } from '@/api/timingApi';
-import type { ApiResponse } from '@/api/client';
+import { apiClient, type ApiResponse } from '@/api/client';
 import type { AnalysisProgress } from '@/api/projectResults';
 import { spectrumApi, type SpectrumOperation } from '@/api/spectrumApi';
 
@@ -28,11 +28,11 @@ function useQuickLookJob<T>(
 ) {
   const [background, setBackground] = useWorkspaceState(`QuickLook/${operation}:background`, false);
   const [cancelError, setCancelError] = useState<{ id: string; message: string } | null>(null);
-  function execute(params: Record<string, unknown>, direct: () => Promise<ApiResponse<T>>) {
+  function execute(params: Record<string, unknown>, direct: () => Promise<ApiResponse<T>>, submit = start) {
     return (onJob: (job: AnalysisProgress) => void) => {
       setCancelError(null);
       if (!background) return direct();
-      return runBackgroundAnalysis<T>(() => start(params), { onJob });
+      return runBackgroundAnalysis<T>(() => submit(params), { onJob });
     };
   }
 
@@ -59,5 +59,10 @@ function useQuickLookJob<T>(
       )}
     </>
   );
-  return { execute, controls };
+  function executeCurvePair(params: Record<string, unknown>) {
+    const endpoint = '/api/spectrum/lightcurve-pair';
+    return execute(params, () => apiClient.post<T>(endpoint, params),
+      body => apiClient.post<{ job_id: string }>(endpoint, { ...body, background: true }));
+  }
+  return { execute, executeCurvePair, controls };
 }

@@ -1,3 +1,4 @@
+import { useCurvePair } from '@/hooks/useCurvePair';
 import { quickLookFields } from '@/api/quickLookFields';
 import { useTimingSources } from '@/hooks/useTimingSources';
 import { useTimingJob } from '@/hooks/useTimingJob';
@@ -41,6 +42,7 @@ const TimeLagsPage: React.FC = () => {
   const [outputName, setOutputName] = useWorkspaceState('QuickLook/TimeLags:outputName', '');
   const [eventList1, setEventList1] = useWorkspaceState(form.eventList1, '');
   const [eventList2, setEventList2] = useWorkspaceState(form.eventList2, '');
+  const curves = useCurvePair('TimeLags');
   const pair = usePairedSelection(form.prefix);
   const sources = useTimingSources('TimeLags', pair.twoBand);
   const effectiveEventList2 = pair.twoBand ? eventList1 : eventList2;
@@ -74,7 +76,7 @@ const TimeLagsPage: React.FC = () => {
   const freqRangeValid =
     !freqMinInvalid && !freqMaxInvalid && !freqRangePartial && !freqRangeInverted;
   const single = spectrumType === 'single';
-  const canRun = sources.canSubmit && storeAsError(outputName) === null && pair.error === null &&
+  const canRunEvents = sources.canSubmit && storeAsError(outputName) === null && pair.error === null &&
     eventList1 !== '' &&
     effectiveEventList2 !== '' &&
     dtNum !== null &&
@@ -82,6 +84,7 @@ const TimeLagsPage: React.FC = () => {
     freqRangeValid &&
     !running &&
     backendAvailable;
+  const canRun = curves.active ? curves.valid && !running && backendAvailable && (single || segNum !== null) && freqRangeValid && storeAsError(outputName) === null : canRunEvents;
   // The averaged default is left out so results computed before the single
   // spectrum option existed still match their inputs.
   const requestParams = {
@@ -96,7 +99,9 @@ const TimeLagsPage: React.FC = () => {
     ...(single ? { spectrum_type: 'single' as const } : {}),
   };
 
-  const currentInputs = { operation: 'time_lags', ...requestParams };
+  const currentInputs = curves.active
+    ? { operation: 'time_lags', ...curves.request, ...storeAsParam(outputName), segment_size: requestParams.segment_size, freq_range: requestParams.freq_range }
+    : { operation: 'time_lags', ...requestParams };
   const freqHelperText = (raw: string, parsed: number | null): string => {
     if (raw !== '' && parsed === null) return 'Must be a positive number';
     if (freqRangePartial) return 'Fill both or leave both blank';
@@ -105,6 +110,10 @@ const TimeLagsPage: React.FC = () => {
   };
 
   const handleRun = (): void => {
+    if (curves.active) {
+      if (canRun) void runWithProgress(timingJob.executeCurvePair(currentInputs), currentInputs);
+      return;
+    }
     if (!canRun || dtNum === null || (!single && segNum === null)) return;
     const freq_range: [number, number] | undefined =
       fMin !== null && fMax !== null && fMax > fMin ? [fMin, fMax] : undefined;
@@ -168,25 +177,28 @@ const TimeLagsPage: React.FC = () => {
             <CardContent>
               <Stack spacing={2}>
                 <Typography variant="subtitle2">Parameters</Typography>
-                <PairedEventInputs
-                  pair={pair}
-                  sourceIds={sources.sourceIds}
-                  eventList1={eventList1}
-                  onEventList1={(name) => { sources.select(0, name); setEventList1(name); }}
-                  eventList2={eventList2}
-                  onEventList2={(name) => { sources.select(1, name); setEventList2(name); }}
-                />
-                {!sources.canSubmit && (
-                  <Alert severity="warning">Reselect the missing observation to verify its dataset ID.</Alert>
-                )}
-                <TextField
-                  label="Time bin dt (s)"
-                  size="small"
-                  value={dt}
-                  onChange={(e) => setDt(e.target.value)}
-                  error={dt !== '' && dtNum === null}
-                  helperText={dt !== '' && dtNum === null ? 'Must be a positive number' : ' '}
-                />
+                {curves.controls}
+                {!curves.active && <>
+                  <PairedEventInputs
+                    pair={pair}
+                    sourceIds={sources.sourceIds}
+                    eventList1={eventList1}
+                    onEventList1={(name) => { sources.select(0, name); setEventList1(name); }}
+                    eventList2={eventList2}
+                    onEventList2={(name) => { sources.select(1, name); setEventList2(name); }}
+                  />
+                  {!sources.canSubmit && (
+                    <Alert severity="warning">Reselect the missing observation to verify its dataset ID.</Alert>
+                  )}
+                  <TextField
+                    label="Time bin dt (s)"
+                    size="small"
+                    value={dt}
+                    onChange={(e) => setDt(e.target.value)}
+                    error={dt !== '' && dtNum === null}
+                    helperText={dt !== '' && dtNum === null ? 'Must be a positive number' : ' '}
+                  />
+                </>}
                 <TextField
                   select
                   label="Cross spectrum"

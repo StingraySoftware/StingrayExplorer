@@ -31,9 +31,11 @@ Pages
    * - Avg Power Spectrum
      - ``AveragedPowerspectrum.from_lightcurve`` over fixed-length segments.
    * - Cross Spectrum
-     - ``Crossspectrum.from_events`` between two event lists or two bands.
+     - ``Crossspectrum.from_events`` between two event lists or two bands,
+       or ``Crossspectrum.from_lightcurve`` for a stored pair.
    * - Avg Cross Spectrum
-     - ``AveragedCrossspectrum.from_events`` over fixed-length segments.
+     - ``AveragedCrossspectrum.from_events`` or
+       ``AveragedCrossspectrum.from_lightcurve`` over fixed-length segments.
    * - Dynamical Power Spectrum
      - ``DynamicalPowerspectrum``: power against frequency and time. Long
        calculations can run as a cancellable background job.
@@ -202,6 +204,12 @@ eligible stored power spectrum can be sent to fitting. A peak from an
 unfiltered event-based power spectrum can seed a pulsar search around the
 measured frequency in Hz. A cross spectrum passes both event selections and
 the bin width to time lags. An averaged cross spectrum can also seed coherence.
+
+On either cross-spectrum page, **Time Lags** or **Coherence**, turn on
+**Use stored light curves** to choose two distinct Poisson light curves.
+Choose the same bin width when creating the curves. **Send to** carries both
+curve IDs in their original order and the segment size for averaged results.
+If a curve has been replaced, select its new version explicitly.
 
 For an event list on **Averaged Power Spectrum**, **Stream segments** bins
 photons in chunks of 65,536 and passes complete segments to

@@ -93,7 +93,7 @@ def check_spectra(directory, manifests):
         )
 
 
-def check_cross_spectra(directory, manifests, *, edited_pair=False):
+def check_cross_spectra(directory, manifests, *, edited_pair=False, curve_pair=None):
     """Reconstruct complex cross powers from the two recorded PI selections."""
     events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
     bands = []
@@ -114,18 +114,41 @@ def check_cross_spectra(directory, manifests, *, edited_pair=False):
             snapshot = manifest["renderer"]["$dict"][kind]["$dict"]
             result = snapshot["result"]["$dict"]
             assert result["norm"] == "leahy"
-            observation = manifest["event_ids"]["workspace_observation"]
-            request = snapshot["resultInputs"]["$dict"]
-            assert request["expected_dataset_ids"] == [observation, observation]
-            page = "CrossSpectrum" if bins == 1024 else "AvgCrossSpectrum"
-            fields = manifest["workspace"]["$dict"]["fields"]["$dict"]
-            assert fields[f"QuickLook/{page}:sourceIds"] == [observation, ""]
-            for source, counts in zip(result["inputs"], bands, strict=True):
-                assert source["$dict"]["n_events"] == counts.sum()
-                assert (
-                    source["$dict"]["dataset_id"]
-                    == manifest["event_ids"]["workspace_observation"]
-                )
+            if curve_pair:
+                names = ["curve_soft", "curve_hard"]
+                assert [manifest["lightcurve_ids"][name] for name in names] == curve_pair
+                labels = [kind] if bins == 1024 else [kind, "Time Lags", "Coherence"]
+                for label in labels:
+                    saved = manifest["renderer"]["$dict"][label]["$dict"]
+                    request = saved["resultInputs"]["$dict"]
+                    assert request["lightcurve_names"] == names
+                    assert request["expected_lightcurve_ids"] == curve_pair
+                    output = saved["result"]["$dict"]
+                    if label == kind:
+                        sources = output["inputs"]
+                    else:
+                        pair = output["provenance"]["$dict"]["input_source"]["$dict"]
+                        assert pair["kind"] == "lightcurve_pair"
+                        assert pair["result_ids"] == curve_pair
+                        sources = pair["inputs"]
+                    for source, name, identity in zip(sources, names, curve_pair, strict=True):
+                        assert source["$dict"]["kind"] == "lightcurve"
+                        assert source["$dict"]["name"] == name
+                        assert source["$dict"]["result_id"] == identity
+                        assert source["$dict"]["dt"] == 0.125
+            else:
+                observation = manifest["event_ids"]["workspace_observation"]
+                request = snapshot["resultInputs"]["$dict"]
+                assert request["expected_dataset_ids"] == [observation, observation]
+                page = "CrossSpectrum" if bins == 1024 else "AvgCrossSpectrum"
+                fields = manifest["workspace"]["$dict"]["fields"]["$dict"]
+                assert fields[f"QuickLook/{page}:sourceIds"] == [observation, ""]
+                for source, counts in zip(result["inputs"], bands, strict=True):
+                    assert source["$dict"]["n_events"] == counts.sum()
+                    assert (
+                        source["$dict"]["dataset_id"]
+                        == manifest["event_ids"]["workspace_observation"]
+                    )
             np.testing.assert_array_equal(result["freq"], freq)
             actual = result["power"] * np.exp(1j * np.asarray(result["power_phase"]))
             np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
@@ -746,6 +769,7 @@ def main(directory: Path):
                 print("All exported event columns match after reopening the project")
     pairs = next((row["pairs"] for row in report["checks"] if "pairs" in row), None)
     handoffs = any("datasetId" in row for row in report["checks"])
+    curve_pair = next((row["curvePair"] for row in report["checks"] if "curvePair" in row), None)
     cross = any("transfers" in row for row in report["checks"])
     events = next((row["eventJobs"] for row in report["checks"] if "eventJobs" in row), None)
     colours = next((row["colours"] for row in report["checks"] if "colours" in row), None)
@@ -764,7 +788,7 @@ def main(directory: Path):
     )
     if candidate:
         check_candidate(directory, manifests, candidate)
-    if not any((pairs, handoffs, cross, events, deadtime, candidate, ingestion, example, legacy, colours, selection, bispectrum, dashboard, lomb)):
+    if not any((pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)
@@ -773,9 +797,9 @@ def main(directory: Path):
             check_simulation(directory, row["simulatedPSD"])
     if handoffs:
         check_spectra(directory, manifests)
-    if cross:
+    if cross or curve_pair:
         edited = any(row.get("editedTimingPair") for row in report["checks"])
-        check_cross_spectra(directory, manifests, edited_pair=edited)
+        check_cross_spectra(directory, manifests, edited_pair=edited and not curve_pair, curve_pair=curve_pair)
 
 
 if __name__ == "__main__":

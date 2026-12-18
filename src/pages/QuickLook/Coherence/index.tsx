@@ -1,3 +1,4 @@
+import { useCurvePair } from '@/hooks/useCurvePair';
 import { quickLookFields } from '@/api/quickLookFields';
 import { useTimingSources } from '@/hooks/useTimingSources';
 import { useTimingJob } from '@/hooks/useTimingJob';
@@ -72,6 +73,7 @@ const CoherencePage: React.FC = () => {
   const [outputName, setOutputName] = useWorkspaceState('QuickLook/Coherence:outputName', '');
   const [eventList1, setEventList1] = useWorkspaceState(form.eventList1, '');
   const [eventList2, setEventList2] = useWorkspaceState(form.eventList2, '');
+  const curves = useCurvePair('Coherence');
   const pair = usePairedSelection(form.prefix);
   const sources = useTimingSources('Coherence', pair.twoBand);
   const effectiveEventList2 = pair.twoBand ? eventList1 : eventList2;
@@ -90,7 +92,8 @@ const CoherencePage: React.FC = () => {
   const timingJob = useTimingJob<CoherenceData>('coherence', running, job);
   const dtNum = parsePositiveNumber(dt);
   const segNum = parsePositiveNumber(segmentSize);
-  const canRun = sources.canSubmit && storeAsError(outputName) === null && pair.error === null && eventList1 !== '' && effectiveEventList2 !== '' && dtNum !== null && segNum !== null && !running && backendAvailable;
+  const canRunEvents = sources.canSubmit && storeAsError(outputName) === null && pair.error === null && eventList1 !== '' && effectiveEventList2 !== '' && dtNum !== null && segNum !== null && !running && backendAvailable;
+  const canRun = curves.active ? curves.valid && !running && backendAvailable && segNum !== null && storeAsError(outputName) === null : canRunEvents;
   const requestParams = {
     ...storeAsParam(outputName),
     event_list_1_name: eventList1,
@@ -103,8 +106,14 @@ const CoherencePage: React.FC = () => {
     ...(adjustBias ? { intrinsic_adjust_bias: true } : {}),
   };
 
-  const currentInputs = { operation: 'coherence', ...requestParams };
+  const currentInputs = curves.active
+    ? { operation: 'coherence', ...curves.request, ...storeAsParam(outputName), segment_size: segNum, intrinsic_adjust_bias: adjustBias }
+    : { operation: 'coherence', ...requestParams };
   const handleRun = (): void => {
+    if (curves.active) {
+      if (canRun) void runWithProgress(timingJob.executeCurvePair(currentInputs), currentInputs);
+      return;
+    }
     if (!canRun || dtNum === null || segNum === null) return;
     const params = { ...requestParams, dt: dtNum, segment_size: segNum };
     void runWithProgress(timingJob.execute(params, () => timingApi.calculateCoherence(params)), { operation: 'coherence', ...params });
@@ -173,25 +182,28 @@ const CoherencePage: React.FC = () => {
             <CardContent>
               <Stack spacing={2}>
                 <Typography variant="subtitle2">Parameters</Typography>
-                <PairedEventInputs
-                  pair={pair}
-                  sourceIds={sources.sourceIds}
-                  eventList1={eventList1}
-                  onEventList1={(name) => { sources.select(0, name); setEventList1(name); }}
-                  eventList2={eventList2}
-                  onEventList2={(name) => { sources.select(1, name); setEventList2(name); }}
-                />
-                {!sources.canSubmit && (
-                  <Alert severity="warning">Reselect the missing observation to verify its dataset ID.</Alert>
-                )}
-                <TextField
-                  label="Time bin dt (s)"
-                  size="small"
-                  value={dt}
-                  onChange={(e) => setDt(e.target.value)}
-                  error={dt !== '' && dtNum === null}
-                  helperText={dt !== '' && dtNum === null ? 'Must be a positive number' : ' '}
-                />
+                {curves.controls}
+                {!curves.active && <>
+                  <PairedEventInputs
+                    pair={pair}
+                    sourceIds={sources.sourceIds}
+                    eventList1={eventList1}
+                    onEventList1={(name) => { sources.select(0, name); setEventList1(name); }}
+                    eventList2={eventList2}
+                    onEventList2={(name) => { sources.select(1, name); setEventList2(name); }}
+                  />
+                  {!sources.canSubmit && (
+                    <Alert severity="warning">Reselect the missing observation to verify its dataset ID.</Alert>
+                  )}
+                  <TextField
+                    label="Time bin dt (s)"
+                    size="small"
+                    value={dt}
+                    onChange={(e) => setDt(e.target.value)}
+                    error={dt !== '' && dtNum === null}
+                    helperText={dt !== '' && dtNum === null ? 'Must be a positive number' : ' '}
+                  />
+                </>}
                 <TextField
                   label="Segment size (s)"
                   size="small"

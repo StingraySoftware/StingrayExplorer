@@ -200,12 +200,33 @@ describe('cross-spectrum handoffs', () => {
     for (const [index, page] of ['TimeLags', 'Coherence'].entries()) {
       const fields = send!.actions[index].fields;
       const key = `QuickLook/${page}/index.tsx`;
+      expect(fields[`QuickLook/${page}:useCurves`]).toBe(false);
       expect(fields[`${key}:twoBand`]).toBe(true);
       expect(fields[`${key}:dt:3`]).toBe('0.015625');
       expect(fields[`${key}:segmentSize:4`]).toBe('16');
       expect(fields[`QuickLook/${page}:sourceIds`]).toEqual(['a', 'a']);
       expect(fields[`${key}:selection1`]).toMatchObject({ low: '1', high: '3' });
       expect(fields[`${key}:selection2`]).toMatchObject({ low: '3', high: '10' });
+    }
+  });
+
+  it('pins stored light curves in order and refuses inconsistent identities or widths', () => {
+    const curves = ['soft', 'hard'].map(name => ({ kind: 'lightcurve', name, result_id: name + '-id', dt: 1 }));
+    const request = { operation: 'averaged_cross_spectrum', segment_size: 16,
+      lightcurve_names: ['soft', 'hard'], expected_lightcurve_ids: ['soft-id', 'hard-id'] };
+    const sent = crossSpectrumSendTo(request, curves);
+    expect(sent?.actions).toHaveLength(2);
+    for (const [i, page] of ['TimeLags', 'Coherence'].entries()) {
+      const prefix = 'QuickLook/' + page;
+      expect(sent!.actions[i].fields).toMatchObject({
+        [prefix + ':useCurves']: true, [prefix + ':selected:curve1']: 'soft',
+        [prefix + ':selected:curve1Id']: 'soft-id', [prefix + ':selected:curve2']: 'hard',
+        [prefix + ':selected:curve2Id']: 'hard-id', [prefix + '/index.tsx:segmentSize:4']: '16',
+      });
+    }
+    expect(crossSpectrumSendTo({ ...request, operation: 'cross_spectrum' }, curves)?.actions).toHaveLength(1);
+    for (const override of [{ dt: 2 }, { name: 'soft' }, { result_id: 'changed' }, { kind: 'event' }]) {
+      expect(crossSpectrumSendTo(request, [curves[0], { ...curves[1], ...override }])?.actions).toEqual([]);
     }
   });
 
