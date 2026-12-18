@@ -56,7 +56,7 @@ const Header: React.FC<HeaderProps> = ({
   onOpenPreferences,
 }) => {
   const { darkMode, toggleDarkMode } = useContext(ThemeContext);
-  const { isReady, error } = useBackendContext();
+  const { isReady, error, phase } = useBackendContext();
   const searchOpen = useUIStore((state) => state.searchOpen);
   const searchQuery = useUIStore((state) => state.searchQuery);
   const { setSearchOpen, setSearchQuery } = useUIStore.getState();
@@ -392,7 +392,7 @@ const Header: React.FC<HeaderProps> = ({
                 }}
               />
             }
-            label={isReady ? 'Backend Ready' : error ? 'Error' : 'Starting...'}
+            label={isReady ? 'Backend Ready' : error ? 'Error' : phase === 'stopping' ? 'Stopping...' : 'Starting...'}
             size="small"
             variant="outlined"
             color={isReady ? 'success' : error ? 'error' : 'warning'}

@@ -1,4 +1,4 @@
-export type BackendPhase = 'starting' | 'ready' | 'error' | 'stopped';
+export type BackendPhase = 'starting' | 'ready' | 'error' | 'stopping' | 'stopped';
 
 export interface BackendStatus {
   revision: number;

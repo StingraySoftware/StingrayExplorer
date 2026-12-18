@@ -1,7 +1,24 @@
 import { describe, expect, it, vi } from 'vitest';
 import { BackendStatusStore } from '../../electron/backendStatus';
+import { backendStateFromStatus } from '@/hooks/useBackendStatus';
 
 describe('BackendStatusStore', () => {
+  it('withdraws the port during shutdown without declaring the process dead', () => {
+    const store = new BackendStatusStore(() => undefined);
+    const ready = store.publish({ phase: 'ready', port: 52123 });
+    const stopping = store.publish({ phase: 'stopping' });
+    expect(stopping).toEqual({
+      generation: ready.generation, revision: ready.revision + 1,
+      phase: 'stopping', port: null, error: null,
+    });
+    expect(backendStateFromStatus(stopping)).toEqual({
+      generation: ready.generation, phase: 'stopping', port: null, error: null, isReady: false,
+    });
+    expect(store.publish({ phase: 'error', error: 'Shutdown failed' })).toMatchObject({
+      generation: ready.generation, phase: 'error', error: 'Shutdown failed',
+    });
+  });
+
   it('owns an atomic, monotonically revisioned lifecycle snapshot', () => {
     const notify = vi.fn();
     const store = new BackendStatusStore(notify);

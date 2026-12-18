@@ -604,7 +604,14 @@ try {
   // Exercise explicit discard on application quit after one final unsaved edit.
   await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
   await page.getByLabel('Segment size (s)', { exact: true }).fill('32');
+  let quitFetchErrors = 0;
+  page.on('console', message => {
+    if (message.type() === 'error' && message.text().startsWith('[ApiClient] Fetch error:')) {
+      quitFetchErrors++;
+    }
+  });
   await electronApp.evaluate(({ app }) => { app.quit(); });
+  assert.equal((await backendStatus()).phase, 'ready');
   await guard.getByRole('button', { name: 'Discard changes and continue', exact: true }).click();
   const exit = await poll(async () => ({
     code: applicationProcess.exitCode, signal: applicationProcess.signalCode,
@@ -613,6 +620,7 @@ try {
   assert.equal(exit.signal, null);
   await poll(() => liveChildren(initialChildren), (remaining) => remaining.length === 0, 'child process shutdown', 20_000);
   successfulQuit = true;
+  assert.equal(quitFetchErrors, 0, 'Workspace checks continued after the backend closed');
   record('protected quit waits for backend and child process shutdown');
   assert.deepEqual(rendererErrors, [], 'Uncaught renderer errors during the desktop workflow');
   await writeFile(join(output, 'result.json'), JSON.stringify({ status: 'passed', checks, artifacts: { project, projectCopy, protectedProject, exported } }, null, 2));

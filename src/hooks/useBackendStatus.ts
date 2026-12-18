@@ -46,6 +46,7 @@ export function backendStateFromStatus(status: BackendStatus): BackendState {
         error: status.error ?? 'The Python backend failed to start.',
       };
     case 'starting':
+    case 'stopping':
     case 'stopped':
       return { ...initialBackendState, ...common };
   }

@@ -4,6 +4,7 @@ export type BackendStatusTransition =
   | { phase: 'starting'; newGeneration?: boolean }
   | { phase: 'ready'; port: number }
   | { phase: 'error'; error: string }
+  | { phase: 'stopping' }
   | { phase: 'stopped' };
 
 type BackendStatusListener = (status: BackendStatus) => void;
@@ -52,6 +53,7 @@ export class BackendStatusStore {
         };
         break;
       case 'starting':
+      case 'stopping':
       case 'stopped':
         this.status = {
           revision,

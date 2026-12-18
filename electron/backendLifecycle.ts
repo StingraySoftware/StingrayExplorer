@@ -93,6 +93,9 @@ export class BackendLifecycle<T extends ManagedBackend> {
     this.current = null;
     this.starting = null;
     const restarting = this.restarting;
+    // Withdraw readiness before signalling Python. Otherwise the renderer
+    // polls a closed port and keeps its event streams open during shutdown.
+    this.dependencies.publish({ phase: 'stopping' });
     const completion = Promise.all([
       ...[...this.retiring].map((backend) => this.stopManager(backend)), restarting,
     ]).then(() => {

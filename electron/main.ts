@@ -55,6 +55,7 @@ const backendStatusStore = new BackendStatusStore((status) => {
     case 'error':
       mainWindow.webContents.send('python:error', status.error);
       break;
+    case 'stopping':
     case 'stopped':
       break;
   }

@@ -64,12 +64,16 @@ describe('managed backend launch ownership', () => {
     const restart = lifecycle.restart();
     const quit = lifecycle.stop();
     expect(lifecycle.stop()).toBe(quit);
+    expect(publish).toHaveBeenLastCalledWith({ phase: 'stopping' });
     expect(publish).not.toHaveBeenCalledWith({ phase: 'stopped' });
     stopped.resolve();
     first.launch.resolve();
     await Promise.all([initial, restart, quit]);
     expect(create).toHaveBeenCalledOnce();
     expect(lifecycle.getManager()).toBeNull();
+    expect(publish.mock.calls.map(([state]) => state.phase)).toEqual([
+      'starting', 'starting', 'stopping', 'stopped',
+    ]);
     expect(publish).toHaveBeenLastCalledWith({ phase: 'stopped' });
   });
 
