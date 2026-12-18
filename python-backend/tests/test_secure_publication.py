@@ -489,6 +489,27 @@ def test_dashboard_report_verified_export_and_project_roundtrip(tmp_path):
     )
     assert opened["success"], opened
     assert opened["data"]["renderer"] == renderer
+
+    import subprocess
+    import sys
+    from pathlib import Path
+    from services.dashboard_files import write_replay_script
+    from services.dashboard_replay import replay
+
+    script = tmp_path / "replay.py"
+    write_replay_script(str(script), _write_grant(script), document)
+    assert source["dataset_id"] not in script.read_text()
+    with pytest.raises(FileExistsError):
+        write_replay_script(str(script), _write_grant(script), document)
+    with pytest.raises(ValueError, match="does not contain"):
+        replay(archive, "0" * 64)
+    run = subprocess.run(
+        [sys.executable, "-I", "-B", script, Path(__file__).resolve().parents[1], archive],
+        cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert run.returncode == 0, run.stderr
+    assert "Reproduced 3 panels" in run.stdout
+
     damaged = deepcopy(report)
     damaged["observations"][0]["dataset_id"] = "replacement"
     with pytest.raises(ValidationError, match="identity mismatch"):

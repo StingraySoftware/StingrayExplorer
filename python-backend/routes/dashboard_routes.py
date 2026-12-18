@@ -61,3 +61,26 @@ async def save_dashboard(target: DashboardExport):
         )
     except (OSError, ValueError) as exc:
         return UtilityResponse(success=False, data=None, message=str(exc), error=None)
+
+
+class ReplayExport(DashboardFile):
+    report: DashboardReport
+
+
+@router.post("/replay", response_model=UtilityResponse)
+async def save_replay(target: ReplayExport):
+    from services.dashboard_files import write_replay_script
+
+    try:
+        size, warnings = await asyncio.to_thread(
+            write_replay_script, target.path, target.grant, target.report
+        )
+        return UtilityResponse(
+            success=True,
+            data={"bytes": size},
+            message="Python replay saved and verified",
+            error=None,
+            warnings=warnings,
+        )
+    except (OSError, ValueError) as exc:
+        return UtilityResponse(success=False, data=None, message=str(exc), error=None)

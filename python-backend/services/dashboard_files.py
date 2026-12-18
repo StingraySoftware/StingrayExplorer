@@ -55,9 +55,13 @@ def write_dashboard(path, grant, document):
             if config
             else "Report exceeds 6 MiB"
         )
+    return _publish_bytes(path, grant, raw, ".json")
+
+
+def _publish_bytes(path, grant, raw, extension):
     with open_secure_publication(path, grant) as publication:
         publication.assert_destination_available()
-        publication.reserve_staging(".json")
+        publication.reserve_staging(extension)
         with publication.open_writer("wb", encoding=None) as stream:
             stream.write(raw)
         with publication.open_reader("rb", encoding=None) as stream:
@@ -67,3 +71,40 @@ def write_dashboard(path, grant, document):
             raise ValueError("Dashboard file size changed")
         warnings = publication.publish()
     return len(raw), warnings
+
+
+def write_replay_script(path, grant, report):
+    from .dashboard_replay import fingerprint
+
+    if Path(path).suffix.lower() != ".py":
+        raise ValueError("Choose a .py file for the Python replay")
+    if report.failures == len(report.observations) * len(report.config.panels):
+        raise ValueError("Run at least one successful panel before exporting a replay")
+    # Keep paths, object names, plot labels and all report content out of code.
+    script = f'''"""Recompute the dashboard in the matching saved Stingray Explorer project.
+
+Run with the project's Python interpreter and a trusted source checkout.
+python -I replay.py /path/to/StingrayExplorer/python-backend analysis.srproj
+"""
+import argparse
+from pathlib import Path
+import sys
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("backend", type=Path, help="Trusted python-backend source directory")
+    parser.add_argument("project", type=Path, help="Project containing the original dashboard")
+    args = parser.parse_args()
+    if not (args.backend / "services" / "dashboard_replay.py").is_file():
+        parser.error("Choose the matching Stingray Explorer python-backend directory")
+    sys.path.insert(0, str(args.backend.resolve()))
+    from services.dashboard_replay import replay
+
+    return replay(args.project, "{fingerprint(report)}")
+
+
+if __name__ == "__main__":
+    main()
+'''
+    return _publish_bytes(path, grant, script.encode("ascii"), ".py")

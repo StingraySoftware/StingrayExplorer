@@ -665,7 +665,13 @@ try {
     await responseAfter('/api/dashboard/save', () => page.getByRole('button', { name: 'Export report' }).click());
     assert.deepEqual(JSON.parse(await readFile(target, 'utf8')),
       JSON.parse(await readFile(join(output, 'dashboard-report.json'), 'utf8')));
-    record('dashboard report and independent draft survive project reopen');
+    const script = join(output, 'dashboard-replay.py');
+    await selectDialog('save', script);
+    await responseAfter('/api/dashboard/replay', () => page.getByRole('button', { name: 'Export Python replay' }).click());
+    const source = await readFile(script, 'utf8');
+    assert.match(source, /replay\(args\.project, "[0-9a-f]{64}"\)/);
+    assert.ok(!source.includes('workspace_observation') && !source.includes('dashboard_counter'));
+    record('dashboard report and independent draft survive project reopen and replay export');
     await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
   }
 

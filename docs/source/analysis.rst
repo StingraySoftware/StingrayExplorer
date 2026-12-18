@@ -119,6 +119,21 @@ uses private intermediate results, leaving the catalogue unchanged.
 To keep a standalone product for General I/O, run the individual
 analysis with a storage name.
 
+**Export Python replay** saves a Python script that identifies the displayed
+report by its SHA-256 digest. Keep a project snapshot containing that
+report and the original observations. Use a matching trusted checkout
+and its Python environment. For example, from the repository root::
+
+    python -I replay.py ./python-backend analysis.srproj
+
+The script checks the archive and report identity, recomputes successful
+panels from the saved photons, and compares counts, frequencies, time
+bins and powers with the report. Power comparisons use relative and
+absolute tolerances of 1e-12. Originally unavailable panels are listed
+separately. A missing or replaced source for a successful panel, a
+different report or a numerical mismatch stops verification. Replaying
+does not overwrite the project or contact the desktop application.
+
 Results
 -------
 

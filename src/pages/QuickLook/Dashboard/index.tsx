@@ -60,7 +60,7 @@ export default function Dashboard() {
     });
   };
 
-  async function fileAction(action: 'load' | 'save' | 'report') {
+  async function fileAction(action: 'load' | 'save' | 'report' | 'replay') {
     const epoch = captureBackendEpoch();
     const draftCurrent = captureDashboardDraft();
     setNotice(null);
@@ -83,6 +83,17 @@ export default function Dashboard() {
         setSegment(String(analysis.segment_size ?? 4));
         selection.setDraft(selectionToDraft(analysis.selection));
         setNotice({ message: 'Configuration loaded. Observation choices kept.', severity: 'success' });
+      } else if (action === 'replay') {
+        if (!runner.result) return;
+        const file = await window.electronAPI.saveGrantedFile({
+          title: 'Export Python replay', defaultPath: 'replay.py',
+          filters: [{ name: 'Python', extensions: ['py'] }],
+        });
+        if (!file || !isBackendEpochCurrent(epoch)) return;
+        const response = await dashboardApi.replay(file, runner.result);
+        if (!response.success) throw new Error(response.message);
+        setNotice({ message: [response.message, ...(response.warnings ?? [])].join(' '),
+          severity: response.warnings?.length ? 'warning' : 'success' });
       } else {
         const document = action === 'report' ? runner.result : config;
         if (!document) return;
@@ -188,7 +199,13 @@ export default function Dashboard() {
       {runner.result && <>
         {runner.resultStale && <Alert severity="info">This report is from an earlier backend session.</Alert>}
         {runner.resultStatus === 'previous' && <Alert severity="info">Showing the previous report.</Alert>}
-        <Box><Button variant="outlined" disabled={busy} onClick={() => void fileAction('report')}>Export report</Button></Box>
+        <Stack direction="row" spacing={1}>
+          <Button variant="outlined" disabled={busy} onClick={() => void fileAction('report')}>Export report</Button>
+          <Button disabled={busy || runner.result.failures === runner.result.observations.length * runner.result.config.panels.length}
+            onClick={() => void fileAction('replay')}>Export Python replay</Button>
+        </Stack>
+        <Typography variant="caption">Replay requires a saved project with this report and its original observations,
+          plus the matching Python backend source. The app never runs the exported script.</Typography>
         <Report report={runner.result} />
       </>}
     </Stack>

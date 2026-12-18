@@ -45,6 +45,8 @@ export const dashboardApi = {
   run: (config: DashboardConfig, observations: Observation[]) =>
     apiClient.post<{ job_id: string }>('/api/dashboard/run', { config, observations }),
   load: (file: FileChoice) => apiClient.post<DashboardConfig>('/api/dashboard/open', file),
+  replay: (file: FileChoice, report: DashboardReport) =>
+    apiClient.post<{ bytes: number }>('/api/dashboard/replay', { ...file, report }),
   save: (file: FileChoice, document: DashboardConfig | DashboardReport) =>
     apiClient.post<{ bytes: number }>('/api/dashboard/save', { ...file, document }),
 };
