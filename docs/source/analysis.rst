@@ -22,6 +22,9 @@ Pages
    * - Light Curve
      - A binned light curve from an event list (``EventList.to_lc``), with
        rebinning and GTI handling.
+   * - Lomb–Scargle
+     - A floating-mean periodogram of a stored light curve using its
+       observed bin centres. Supports irregular sampling and gaps.
    * - Power Spectrum
      - ``Powerspectrum`` of a light curve, in Leahy, fractional rms, absolute
        rms or no normalisation, with linear or logarithmic rebinning.
@@ -260,6 +263,21 @@ exports. Leaving the output name blank generates a unique stored name.
 Legacy projects keep their original full renderer snapshots. Their plot uses a
 bounded view, but reading and preserving those historical snapshots can still
 require memory proportional to the saved data.
+
+Lomb–Scargle periodogram
+-------------------------
+
+Choose **QuickLook → Lomb–Scargle** or use **Send to** on an identified
+light curve. Set the positive minimum and maximum frequencies in Hz and
+the number of equally spaced samples, including both endpoints. Choose
+a grid fine enough to sample the peaks of interest. The displayed peak
+is the largest sampled value. Its frequency is limited by the grid.
+
+Leave the weighting option off for an equal-weight fit. Enable it only
+for Gaussian measurements with known positive errors. An optional
+storage name makes the periodogram available in General I/O. Use
+**Cancel analysis** to stop a run. Settings, warnings, results and
+unfinished edits are saved in the project.
 
 Power-spectrum tools
 --------------------

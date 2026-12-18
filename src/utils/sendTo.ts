@@ -1,4 +1,4 @@
-import { quickLookFields } from '@/api/quickLookFields';
+import { lombScargleFields, quickLookFields } from '@/api/quickLookFields';
 import type { EventSelection } from '@/api/selectionApi';
 import { selectionToDraft, type SelectionDraft } from './eventSelection';
 
@@ -58,6 +58,11 @@ export function lightcurveToSpectra(
         } : {}),
       },
     },
+    ...(resultId ? [{
+      label: 'Lomb–Scargle',
+      route: '/quicklook/lomb-scargle',
+      fields: { [lombScargleFields.source]: lightcurveName, [lombScargleFields.identity]: resultId },
+    }] : []),
   ];
 }
 

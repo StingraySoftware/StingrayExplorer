@@ -28,6 +28,7 @@ import NotFoundPage from '@/pages/NotFound';
 // QuickLook Pages
 import DashboardPage from '@/pages/QuickLook/Dashboard';
 import EventListPage from '@/pages/QuickLook/EventList';
+import LombScarglePage from '@/pages/QuickLook/LombScargle';
 import LightCurvePage from '@/pages/QuickLook/LightCurve';
 import PowerSpectrumPage from '@/pages/QuickLook/PowerSpectrum';
 import AvgPowerSpectrumPage from '@/pages/QuickLook/AvgPowerSpectrum';
@@ -651,6 +652,7 @@ const router = createHashRouter([
       { path: 'quicklook/dashboard', element: <DashboardPage /> },
       { path: 'quicklook/event-list', element: <EventListPage /> },
       { path: 'quicklook/light-curve', element: <LightCurvePage /> },
+      { path: 'quicklook/lomb-scargle', element: <LombScarglePage /> },
       { path: 'quicklook/power-spectrum', element: <PowerSpectrumPage /> },
       { path: 'quicklook/avg-power-spectrum', element: <AvgPowerSpectrumPage /> },
       { path: 'quicklook/cross-spectrum', element: <CrossSpectrumPage /> },

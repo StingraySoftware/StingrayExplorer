@@ -44,6 +44,26 @@ Energy-resolved analyses sort times and every aligned photon attribute on a
 detached analysis copy. Reordering the same photons cannot change a spectrum,
 and the order and values in the loaded event list remain unchanged.
 
+Lomb–Scargle conventions
+-------------------------
+
+For each requested frequency, fit a constant, cosine and sine by
+least squares at the observed time centres. Times are offset by the
+first retained centre before fitting. With Gaussian weighting, divide
+each residual by its supplied standard error. The standard power is
+``1 - RSS(f) / RSS(constant)``, where RSS is the sum of squared residuals
+using the same weighting for both models. It is dimensionless. It does
+not use a Fourier noise level or give the probability of a detection.
+
+The input must have a fixed positive bin width, finite values and at
+least four nonoverlapping bins in increasing order. When there are GTIs,
+only complete bins within them enter the fit. Gaps remain on the time
+axis. Partial exposure, constant observations and degenerate fits are
+refused. The binned-data search is restricted to frequencies strictly
+below ``1 / (2 dt)``. This conservative application limit uses
+the bin width. Irregular sampling has no single universal Nyquist limit. At most 8,192 frequencies
+and 20 million sample-frequency pairs are evaluated per run.
+
 Power-spectrum binning and limits
 ---------------------------------
 

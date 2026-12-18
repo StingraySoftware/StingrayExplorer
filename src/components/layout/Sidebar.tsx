@@ -61,6 +61,7 @@ const Sidebar: React.FC<SidebarProps> = ({ open, onSubmenuStateChange }) => {
     'Multi-observation': ['QuickLook dashboard'],
     'Time Domain': ['Event List', 'Light Curve'],
     'Frequency Domain': [
+      'Lomb–Scargle',
       'Power Spectrum',
       'Avg Power Spectrum',
       'Cross Spectrum',

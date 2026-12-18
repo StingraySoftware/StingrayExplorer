@@ -18,6 +18,17 @@ describe('send to', () => {
     ]).toBe('id-two');
   });
 
+  it('binds Lomb–Scargle only to an identified light curve', () => {
+    expect(lightcurveToSpectra('legacy').some(item => item.route.endsWith('lomb-scargle'))).toBe(false);
+    expect(lightcurveToSpectra('gapped', 'lc-78')[2]).toMatchObject({
+      route: '/quicklook/lomb-scargle',
+      fields: {
+        'QuickLook/LombScargle:selected:lightcurve': 'gapped',
+        'QuickLook/LombScargle:selected:lightcurveId': 'lc-78',
+      },
+    });
+  });
+
   it('sends the simulated PSD settings only to the averaged light-curve calculation', () => {
     const [single, averaged] = lightcurveToSpectra('sim lc', 'sim-id', { segment_size: 8, norm: 'leahy' });
     expect(averaged.fields).toMatchObject({

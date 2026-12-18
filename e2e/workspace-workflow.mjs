@@ -54,6 +54,7 @@ const { values } = parseArgs({ options: {
   'spectrum-handoffs': { type: 'boolean' },
   'candidate-handoffs': { type: 'boolean' },
   dashboard: { type: 'boolean' },
+  'lomb-scargle': { type: 'boolean' },
   'cross-handoffs': { type: 'boolean' },
   'plot-downloads': { type: 'boolean' },
   output: { type: 'string' },
@@ -300,6 +301,40 @@ try {
   assert.equal(lightcurve.data.dt, 0.0625);
   assert.ok(lightcurve.data.warnings.length > 0);
   record('selected photons create a warning-preserving light curve', { result_id: lightcurve.data.result_id });
+
+  let lombId;
+  if (values['lomb-scargle']) {
+    await page.getByRole('button', { name: 'Send to', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Lomb–Scargle', exact: true }).click();
+    await page.getByRole('heading', { name: 'Lomb–Scargle', exact: true }).waitFor();
+    const count = page.getByLabel('Frequency samples', { exact: true });
+    const compute = page.getByRole('button', { name: 'Compute', exact: true });
+    await count.fill('8193');
+    assert.ok(await compute.isDisabled());
+    await count.fill('257');
+    await page.getByLabel('Store as (optional)', { exact: true }).fill('irregular_power');
+    const endpoint = '/api/spectrum/lomb-scargle';
+    const [submitted, started, completed] = await Promise.all([
+      page.waitForRequest(item => item.method() === 'POST' && new URL(item.url()).pathname === endpoint),
+      responseAfter(endpoint, () => compute.click()),
+      page.waitForResponse(item => /^\/api\/jobs\/[^/]+\/result$/.test(new URL(item.url()).pathname), { timeout: 90000 }),
+    ]);
+    assert.equal(submitted.postDataJSON().expected_lightcurve_id, lightcurve.data.result_id);
+    assert.equal(new URL(completed.url()).pathname, '/api/jobs/' + started.data.job_id + '/result');
+    const result = await completed.json();
+    assert.ok(result.success, result.message);
+    assert.equal(result.data.lightcurve_id, lightcurve.data.result_id);
+    assert.equal(result.data.power.length, 257);
+    assert.ok(lightcurve.data.warnings.every(warning => result.data.warnings.includes(warning)));
+    lombId = result.stored_result.result_id;
+    await page.getByText('Result ID: ' + lombId, { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Export result', exact: true }).waitFor();
+    await count.fill('123');
+    record('Lomb–Scargle job preserves curve identity, binning warnings and the stored result', {
+      lomb: { id: lombId, curve: lightcurve.data.result_id },
+    });
+    await navigate('/quicklook/light-curve', 'Light Curve');
+  }
 
   const workers = values['spectrum-workers'];
   const computeSelectedCurve = async method => {
@@ -656,6 +691,14 @@ try {
   assert.equal(await page.getByLabel('Significant powers result').innerText(), significanceText);
   assert.ok(reopened.data);
   record('native Open restores original result identities, diagnostic outputs and unsent drafts');
+  if (lombId) {
+    await navigate('/quicklook/lomb-scargle', 'Lomb–Scargle');
+    assert.equal(await page.getByLabel('Frequency samples', { exact: true }).inputValue(), '123');
+    await page.getByText('Result ID: ' + lombId, { exact: true }).waitFor();
+    await page.getByRole('heading', { name: /^Peak at/ }).waitFor();
+    record('Lomb–Scargle result reopens alongside the separate grid draft');
+    await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
+  }
 
   if (values.dashboard) {
     await navigate('/quicklook/dashboard', 'QuickLook dashboard');

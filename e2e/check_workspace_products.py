@@ -414,6 +414,32 @@ def _array(archive, reference):
     return np.load(BytesIO(archive.read(reference["$array_file"])), allow_pickle=False)
 
 
+def check_lomb_scargle(directory, manifest, ids):
+    from astropy.timeseries import LombScargle
+
+    events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
+    keep = (events["PI"] >= 200) & (events["PI"] < 600)
+    counts = np.histogram(events["TIME"][keep], np.arange(2049) / 16)[0]
+    freq = np.linspace(0.01, 1, 257)
+    expected = LombScargle(
+        (np.arange(2048) + 0.5) / 16, counts, normalization="standard", fit_mean=True
+    ).power(freq, method="chi2")
+    saved = manifest["renderer"]["$dict"]["Lomb–Scargle"]["$dict"]
+    data = saved["result"]["$dict"]
+    stored = manifest["state"]["$dict"]["analysis_results"]["$dict"]["irregular_power"]["$dict"]
+    provenance = stored["provenance"]["$dict"]
+    assert provenance["result_id"] == saved["resultIdentity"]["$dict"]["resultId"] == ids["id"]
+    assert provenance["input_source"]["$dict"]["result_id"] == ids["curve"]
+    assert saved["resultInputs"]["$dict"]["expected_lightcurve_id"] == ids["curve"]
+    assert saved["resultInputs"]["$dict"]["n_freq"] == 257
+    assert manifest["workspace"]["$dict"]["fields"]["$dict"]["QuickLook/LombScargle:nFreq"] == "123"
+    for record in (data, stored):
+        assert record["n_samples"] == len(counts) and not record["weighted"]
+        np.testing.assert_array_equal(record["freq"], freq)
+        np.testing.assert_allclose(record["power"], expected, rtol=1e-12, atol=1e-12)
+        assert record["peak_frequency"] == freq[np.argmax(expected)]
+
+
 def check_curve_selection(directory, archive, manifest, selection):
     events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
     keep = (events["PI"] >= 200) & (events["PI"] < 600)
@@ -425,6 +451,7 @@ def check_curve_selection(directory, archive, manifest, selection):
     for name, bins in (("manual_curve_periodogram", 2048), ("workflow_original", 256)):
         data = state["spectrum_data"]["$dict"][name]["attributes"]["$dict"]
         identity = data["result_identity"]["$dict"]
+        assert identity["provenance"]["$dict"]["input_source"]["$dict"]["kind"] == "lightcurve"
         if bins == 2048:
             assert identity["result_id"] == selection["single"]
         assert identity["inputs"][0]["$dict"]["result_id"] == selection["curve"]
@@ -675,11 +702,14 @@ def main(directory: Path):
     example = next((row["example"] for row in report["checks"] if "example" in row), None)
     selection = next((row["curveSelection"] for row in report["checks"] if "curveSelection" in row), None)
     bispectrum = next((row["bispectrum"] for row in report["checks"] if "bispectrum" in row), None)
+    lomb = next((row["lomb"] for row in report["checks"] if "lomb" in row), None)
     manifests = []
     for key in ("project", "projectCopy", "protectedProject"):
         with ZipFile(directory / Path(report["artifacts"][key]).name) as archive:
             assert archive.testzip() is None
             manifests.append(json.loads(archive.read("manifest.json")))
+            if lomb:
+                check_lomb_scargle(directory, manifests[-1], lomb)
             if bispectrum:
                 check_bispectrum(directory, archive, manifests[-1], bispectrum)
             if selection:
@@ -690,6 +720,8 @@ def main(directory: Path):
                 check_ingestion(directory, archive, manifests[-1], ingestion)
             if example:
                 check_bundled_example(directory, archive, manifests[-1], example)
+    if lomb:
+        print("Lomb–Scargle matched 257 Astropy powers and the peak in all three projects")
     dashboard = next((row["dashboard"] for row in report["checks"] if "dashboard" in row), None)
     if dashboard:
         check_dashboard(directory, manifests, dashboard)
@@ -732,7 +764,7 @@ def main(directory: Path):
     )
     if candidate:
         check_candidate(directory, manifests, candidate)
-    if not any((pairs, handoffs, cross, events, deadtime, candidate, ingestion, example, legacy, colours, selection, bispectrum, dashboard)):
+    if not any((pairs, handoffs, cross, events, deadtime, candidate, ingestion, example, legacy, colours, selection, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)

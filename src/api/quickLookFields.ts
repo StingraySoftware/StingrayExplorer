@@ -129,3 +129,13 @@ export const quickLookFields = {
     chart3: 'chart:3',
   }),
 } as const;
+
+export const lombScargleFields = {
+  source: 'QuickLook/LombScargle:selected:lightcurve',
+  identity: 'QuickLook/LombScargle:selected:lightcurveId',
+  freqMin: 'QuickLook/LombScargle:freqMin',
+  freqMax: 'QuickLook/LombScargle:freqMax',
+  count: 'QuickLook/LombScargle:nFreq',
+  weighted: 'QuickLook/LombScargle:weighted',
+  outputName: 'QuickLook/LombScargle:outputName',
+};
