@@ -6,6 +6,7 @@ operation, its parameters and each parent's name, dataset identity and size
 modified. Every operation used here exists in all supported Stingray releases.
 """
 
+from contextlib import ExitStack
 from copy import deepcopy
 from typing import Any, Dict, List, Optional
 
@@ -15,7 +16,7 @@ import stingray
 from models.event_selection import EventSelection
 
 from .base_service import BaseService
-from .event_selection import _PRESERVED_FIELDS
+from .event_selection import _PRESERVED_FIELDS, apply_event_selection
 from .spectrum_products import _public_lineage
 from .utility_helpers import validate_derived_name
 
@@ -45,8 +46,10 @@ def make_lineage(operation, parents, parameters):
 class DerivedEventService(BaseService):
     """Create filtered, joined, sorted and dead-time-applied EventLists."""
 
-    def _capture(self, name, selection=None):
-        captured = self.state.copy_event_data_with_identity(name, selection)
+    def _capture(self, name, expected_dataset_id=None):
+        captured = self.state.copy_event_data_with_identity(
+            name, expected_dataset_id=expected_dataset_id
+        )
         if captured is None:
             raise ValueError(f"EventList '{name}' not found")
         return captured
@@ -57,11 +60,17 @@ class DerivedEventService(BaseService):
         if hasattr(events, "event_selection"):
             del events.event_selection
         events.event_lineage = make_lineage(operation, parents, parameters)
-        if not self.state.add_event_data_if_absent(output_name, events):
-            raise ValueError(f"EventList name '{output_name}' already exists")
+        with ExitStack() as stack:
+            for parent in parents:
+                stack.enter_context(
+                    self.state.guard_event_source(parent["name"], parent["dataset_id"])
+                )
+            if not self.state.add_event_data_if_absent(output_name, events):
+                raise ValueError(f"EventList name '{output_name}' already exists")
+            output_id = self.state.get_event_identity(output_name)
         data = {
             "name": output_name,
-            "dataset_id": self.state.get_event_identity(output_name),
+            "dataset_id": output_id,
             "n_events": int(len(events.time)),
             "lineage": deepcopy(events.event_lineage),
         }
@@ -81,15 +90,16 @@ class DerivedEventService(BaseService):
             raise ValueError(problem)
 
     def derive_filtered(
-        self, event_list_name: str, selection: EventSelection, output_name: str
+        self, event_list_name: str, selection: EventSelection, output_name: str,
+        expected_dataset_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Store the photons a selection keeps as a new EventList."""
         try:
             self._check_name(output_name)
             if selection is None or selection.is_empty():
                 raise ValueError("Filtering needs a selection with at least one criterion")
-            parent, dataset_id = self._capture(event_list_name)
-            selected, _ = self._capture(event_list_name, selection)
+            parent, dataset_id = self._capture(event_list_name, expected_dataset_id)
+            selected = apply_event_selection(parent, selection)
             return self._publish(
                 output_name,
                 selected,
@@ -107,6 +117,7 @@ class DerivedEventService(BaseService):
         event_list_names: List[str],
         output_name: str,
         gti_strategy: str = "infer",
+        expected_dataset_ids: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """Join EventLists (e.g. NuSTAR FPMA and FPMB) into one time-ordered list."""
         try:
@@ -119,7 +130,12 @@ class DerivedEventService(BaseService):
                 raise ValueError(
                     "gti_strategy must be one of: " + ", ".join(GTI_STRATEGIES)
                 )
-            captured = [(name, *self._capture(name)) for name in event_list_names]
+            if expected_dataset_ids is not None and len(expected_dataset_ids) != len(event_list_names):
+                raise ValueError("Provide one dataset ID per joined event list")
+            captured = [
+                (name, *self._capture(name, expected_dataset_ids[i] if expected_dataset_ids else None))
+                for i, name in enumerate(event_list_names)
+            ]
             joined = captured[0][1]
             for _, events, _ in captured[1:]:
                 joined = joined.join(events, strategy=gti_strategy)
@@ -135,11 +151,13 @@ class DerivedEventService(BaseService):
                 error, "Joining EventLists", event_lists=", ".join(event_list_names)
             )
 
-    def derive_sorted(self, event_list_name: str, output_name: str) -> Dict[str, Any]:
+    def derive_sorted(
+        self, event_list_name: str, output_name: str, expected_dataset_id: Optional[str] = None
+    ) -> Dict[str, Any]:
         """Store a copy with photons in time order, keeping every column aligned."""
         try:
             self._check_name(output_name)
-            parent, dataset_id = self._capture(event_list_name)
+            parent, dataset_id = self._capture(event_list_name, expected_dataset_id)
             ordered = parent.sort(inplace=False)
             self._keep_metadata(parent, ordered)
             return self._publish(
@@ -161,13 +179,14 @@ class DerivedEventService(BaseService):
         output_name: str,
         paralyzable: bool = False,
         dt_sigma: Optional[float] = None,
+        expected_dataset_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Simulate detector dead time by removing photons inside dead windows."""
         try:
             self._check_name(output_name)
             if not np.isfinite(dead_time) or dead_time <= 0:
                 raise ValueError("dead_time must be finite and greater than zero")
-            parent, dataset_id = self._capture(event_list_name)
+            parent, dataset_id = self._capture(event_list_name, expected_dataset_id)
             if not np.all(np.diff(np.asarray(parent.time)) >= 0):
                 raise ValueError(
                     "Dead time needs time-ordered photons; sort the EventList first"

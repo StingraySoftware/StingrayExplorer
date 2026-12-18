@@ -287,3 +287,59 @@ def test_derived_lists_and_selected_results_survive_a_saved_project(
     assert joined_parents[0]["lineage"]["operation"] == "filter"
     identity = target.get_spectrum_data("soft pds").result_identity
     assert identity["inputs"][0]["selection"]["energy_range_kev"] == [0.5, 2.0]
+
+
+def test_filter_replacement_between_capture_and_selection(state, service):
+    import sys
+
+    original = state.get_event_identity("a")
+    replacement = EventList(time=[1.0], energy=[3.5], gti=[[0, 5]])
+
+    def replace_parent(frame, event, arg):
+        if (event == "return" and frame.f_code is DerivedEventService._capture.__code__
+                and state.get_event_identity("a") == original):
+            state.add_event_data("a", replacement)
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(replace_parent)
+        result = service.derive_filtered("a", EventSelection(energy_range=[2, 5]), "unsafe")
+    finally:
+        sys.setprofile(previous)
+    assert state.get_event_identity("a") != original
+    assert not result["success"], result
+    assert not state.has_event_data("unsafe")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["filter", "join", "sort", "deadtime", "preview"])
+async def test_selection_rejects_replaced_sources(app, state, operation):
+    before = state.get_event_identity("a")
+    args = {"event_list_name": "a", "expected_dataset_id": before}
+    if operation in ("filter", "preview"):
+        args["selection"] = {"energy_range": [2, 5]}
+    elif operation == "join":
+        args = {"event_list_names": ["b", "a"], "expected_dataset_ids": [state.get_event_identity("b"), before]}
+    elif operation == "deadtime":
+        args["dead_time"] = .01
+    if operation != "preview":
+        args["output_name"] = "output"
+    path = "/api/data/" + ("selection-preview" if operation == "preview" else "derived/" + operation)
+    state.add_event_data("a", make_event_list(3))
+    response = await _post(app, path, args)
+    assert response.status_code == 200, response.text
+    assert not response.json()["success"]
+    assert not state.has_event_data("output")
+    current = state.get_event_identity("a")
+    if operation == "join":
+        args["expected_dataset_ids"][1] = current
+    else:
+        args["expected_dataset_id"] = current
+    response = await _post(app, path, args)
+    assert response.status_code == 200, response.text
+    data = _ok(response.json())
+    if operation == "preview":
+        assert data["dataset_id"] == current
+    else:
+        assert data["lineage"]["parents"][-1]["dataset_id"] == current
+        assert data["dataset_id"] == state.get_event_identity("output")

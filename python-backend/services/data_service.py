@@ -2029,11 +2029,14 @@ class DataService(BaseService):
             return self.handle_error(e, "Getting event list info", name=name)
 
     def preview_event_selection(
-        self, event_list_name: str, selection: EventSelection
+        self, event_list_name: str, selection: EventSelection,
+        expected_dataset_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Count the photons a selection keeps without copying any photon arrays."""
         try:
-            captured = self.state.copy_event_data_with_identity(event_list_name)
+            captured = self.state.copy_event_data_with_identity(
+                event_list_name, expected_dataset_id=expected_dataset_id
+            )
             if captured is None:
                 return self.create_result(
                     success=False,
@@ -2041,7 +2044,7 @@ class DataService(BaseService):
                     message=f"EventList '{event_list_name}' not found",
                     error=None,
                 )
-            events, _ = captured
+            events, dataset_id = captured
             mask, gti = selection_mask(events, selection)
 
             def coverage(column, cast):
@@ -2054,6 +2057,7 @@ class DataService(BaseService):
             detectors = getattr(events, "detector_id", None)
             data = {
                 "event_list_name": event_list_name,
+                "dataset_id": dataset_id,
                 "n_events": int(np.count_nonzero(mask)),
                 "parent_n_events": int(mask.size),
                 "energy_coverage": coverage("energy", float),

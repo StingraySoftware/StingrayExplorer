@@ -357,6 +357,7 @@ class SelectionPreviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     event_list_name: str = Field(min_length=1)
+    expected_dataset_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
     selection: EventSelection
 
 
@@ -367,7 +368,8 @@ async def preview_event_selection(
 ):
     """Count the events and energy/PI coverage a selection keeps."""
     return await asyncio.to_thread(
-        service.preview_event_selection, request.event_list_name, request.selection
+        service.preview_event_selection, request.event_list_name, request.selection,
+        expected_dataset_id=request.expected_dataset_id,
     )
 
 
@@ -387,20 +389,24 @@ class _DerivedRequest(BaseModel):
 
 class DeriveFilteredRequest(_DerivedRequest):
     event_list_name: str = Field(min_length=1)
+    expected_dataset_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
     selection: EventSelection
 
 
 class DeriveJoinedRequest(_DerivedRequest):
     event_list_names: List[str] = Field(min_length=2)
+    expected_dataset_ids: Optional[List[str]] = Field(default=None, min_length=2)
     gti_strategy: Literal[GTI_STRATEGIES] = "infer"
 
 
 class DeriveSortedRequest(_DerivedRequest):
     event_list_name: str = Field(min_length=1)
+    expected_dataset_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
 
 
 class DeriveDeadtimeRequest(_DerivedRequest):
     event_list_name: str = Field(min_length=1)
+    expected_dataset_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
     dead_time: float = Field(gt=0)
     paralyzable: bool = False
     dt_sigma: Optional[float] = Field(default=None, ge=0)
@@ -417,6 +423,7 @@ async def derive_filtered(
         request.event_list_name,
         request.selection,
         request.output_name,
+        expected_dataset_id=request.expected_dataset_id,
     )
 
 
@@ -431,6 +438,7 @@ async def derive_joined(
         request.event_list_names,
         request.output_name,
         request.gti_strategy,
+        expected_dataset_ids=request.expected_dataset_ids,
     )
 
 
@@ -441,7 +449,8 @@ async def derive_sorted(
 ):
     """Store a time-ordered copy of an EventList."""
     return await asyncio.to_thread(
-        service.derive_sorted, request.event_list_name, request.output_name
+        service.derive_sorted, request.event_list_name, request.output_name,
+        expected_dataset_id=request.expected_dataset_id,
     )
 
 
@@ -458,6 +467,7 @@ async def derive_deadtime(
         request.output_name,
         request.paralyzable,
         request.dt_sigma,
+        expected_dataset_id=request.expected_dataset_id,
     )
 
 
