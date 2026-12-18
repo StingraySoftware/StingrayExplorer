@@ -1146,6 +1146,39 @@ def check_streamed(directory, archive, manifest, result_id):
         np.testing.assert_allclose(_array(archive, data[key]), values, rtol=1e-12, atol=1e-12)
 
 
+def check_spin_ephemeris(archive, manifest, identities):
+    from fractions import Fraction
+
+    events = manifest["state"]["$dict"]["event_data"]["$dict"]["emission_tdb"]["attributes"]["$dict"]
+    times = _array(archive, events["_time"])
+    gtis = _array(archive, events["_gti"])
+    epoch = Fraction(86400, 10**15)
+    phase = []
+    for time in times:
+        x = Fraction(*time.as_integer_ratio()) - epoch
+        cycles = Fraction(7, 4)*x - Fraction(4e-6)*x*x/2 + Fraction(1.7e-10)*x**3/6
+        phase.append(int((cycles % 1)*32))
+    scale = np.linspace(gtis[0, 0], gtis[-1, 1], 33)
+    histogram = np.histogram2d(times, phase, bins=(scale, np.arange(33)))[0]
+    assert histogram.sum() == len(times)
+    model = "UNITS TDB\nTIMEREF SOURCE\nEPHEM ERFA-EPV00\nPEPOCH 58000.125000000000001\nF0 1.75\nF1 -4D-6\nF2 1.7e-10"
+    for index, label in enumerate(["Pulsar Phase Folding", "Pulsar Phaseogram"]):
+        view = manifest["renderer"]["$dict"][label]["$dict"]["result"]["$dict"]
+        assert view["result_id"] == identities[index]
+        assert view["source_event_list"]["$dict"]["result_id"] == manifest["event_ids"]["emission_tdb"]
+        requested = view["settings"]["$dict"]["requested"]["$dict"]
+        assert requested["spin_ephemeris"] == model
+        assert Fraction(requested["reference_time"]) == epoch
+        arrays = view["arrays"]["$dict"]
+        np.testing.assert_array_equal(arrays["counts"], histogram.sum(axis=0))
+        if index:
+            np.testing.assert_array_equal(arrays["counts_matrix"], histogram)
+    fields = manifest["workspace"]["$dict"]["fields"]["$dict"]
+    draft = fields["Pulsar/Phaseogram:draft"]["$dict"]
+    assert draft["frequency"] == "1.77" and not draft["spinEphemeris"]
+    print("verified exact spin epoch, full fold, 1024 phaseogram bins and separate manual edit")
+
+
 def check_timing_corrections(directory, archive, manifest, identities):
     from astropy import units as u
     from astropy.coordinates import EarthLocation, SkyCoord
@@ -1495,6 +1528,7 @@ def main(directory: Path):
     calibration = next((row["calibration"] for row in report["checks"] if "calibration" in row), None)
     weighted = next((row["weighted"] for row in report["checks"] if "weighted" in row), None)
     corrections = next((row["corrections"] for row in report["checks"] if "corrections" in row), None)
+    spin_model = next((row["spinEphemeris"] for row in report["checks"] if "spinEphemeris" in row), None)
     timing = next((row["timingCorrections"] for row in report["checks"] if "timingCorrections" in row), None)
     splits = next((row["partitions"] for row in report["checks"] if "partitions" in row), None)
     table = next((row["gtiTable"] for row in report["checks"] if "gtiTable" in row), None)
@@ -1545,6 +1579,8 @@ def main(directory: Path):
                 check_curve_selection(directory, archive, manifests[-1], selection)
             if streamed:
                 check_streamed(directory, archive, manifests[-1], streamed)
+            if spin_model:
+                check_spin_ephemeris(archive, manifests[-1], spin_model)
             if timing:
                 check_timing_corrections(directory, archive, manifests[-1], timing)
             if splits:

@@ -53,6 +53,8 @@ export function pulsarInputs(operation: PulsarOperation, draft: ReturnType<typeo
     } else if (draft.text('calibration') !== 'off') return { request: null, error: 'Choose a supported calibration model.' };
     return { request: { ...common, ...(refine ? { refine_peak: true } : {}), ...(calibration ? { calibration } : {}), frequency_min: minimum, frequency_max: maximum, frequency_count: count, method: method as PulsarMethod, nharm }, error: '' };
   }
+  const rawModel = draft.text('spinEphemeris');
+  const model = rawModel ? { spin_ephemeris: rawModel } : {};
   const frequency = finite(draft.text('frequency'));
   if (frequency === null || frequency < 1e-12 || frequency > 1e6) return { request: null, error: 'Frequency must lie between 1e-12 and 1e6 Hz.' };
   if (operation === 'phaseogram') {
@@ -60,7 +62,7 @@ export function pulsarInputs(operation: PulsarOperation, draft: ReturnType<typeo
     if (!integer(nt, 1, 512)) return { request: null, error: 'Choose 1–512 integer time bins.' };
     if (source?.gti_count && source.gti_count * nbin * nt > 50_000_000) return { request: null, error: 'Reduce time or phase bins to stay within the GTI exposure work budget.' };
     if (!['off', 'on'].includes(draft.text('measureArrivals'))) return { request: null, error: 'Choose a supported measurement setting.' };
-    return { request: { ...common, frequency, nt, ...(draft.text('measureArrivals') === 'on' ? { measure_arrivals: true } : {}) }, error: '' };
+    return { request: { ...common, ...model, frequency, nt, ...(draft.text('measureArrivals') === 'on' ? { measure_arrivals: true } : {}) }, error: '' };
   }
-  return { request: { ...common, frequency }, error: '' };
+  return { request: { ...common, ...model, frequency }, error: '' };
 }

@@ -83,3 +83,16 @@ it('charges every H-test harmonic to both budgets and omits the fixed-order fit'
   act(() => result.current.update('frequencyCount', '500'));
   expect(parsed().error).toMatch(/event-frequency work budget/);
 });
+
+it('retains the checked spin model for bin edits and detaches it for source or timing edits', () => {
+  const { result } = renderHook(() => usePulsarDraft('fold'));
+  const parsed = () => pulsarInputs('fold', result.current, undefined);
+  const model = 'UNITS TDB\nTIMEREF SOURCE\nEPHEM DE440\nPEPOCH 58000\nF0 1';
+  for (const field of ['frequency', 'fdot', 'fddot', 'referenceTime', 'selectedSource'] as const) {
+    act(() => result.current.update('spinEphemeris', model));
+    act(() => result.current.update('nbin', '16'));
+    expect(parsed().request).toMatchObject({ spin_ephemeris: model, nbin: 16 });
+    act(() => result.current.update(field, '2'));
+    expect(parsed().request).not.toHaveProperty('spin_ephemeris');
+  }
+});

@@ -86,6 +86,12 @@ export default function PulsarResults({ operation, result, inputs, currentInputs
     </Stack>
     <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>Source ID: {result.source_event_list.result_id} · Reference epoch: {result.settings.effective.reference_time} seconds relative to the input MJD reference.</Typography>
     <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>Input time system: {metadata(result.input_snapshot.metadata.timesys)} · Time reference: {metadata(result.input_snapshot.metadata.timeref)} · MJD reference: {metadata(result.input_snapshot.metadata.mjdref)} · Ephemeris: {metadata(result.input_snapshot.metadata.ephem)}</Typography>
+    {'spin_ephemeris' in result.settings.requested && result.settings.requested.spin_ephemeris && <Box>
+      <Typography variant="subtitle2">Applied spin ephemeris</Typography>
+      <Typography component="pre" variant="body2" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+        {result.settings.requested.spin_ephemeris}
+      </Typography>
+    </Box>}
     {result.settings.effective.fdot || result.settings.effective.fddot ? <Typography variant="body2">
       Fixed spin derivatives at the reference epoch are {result.settings.effective.fdot ?? 0} Hz/s and {result.settings.effective.fddot ?? 0} Hz/s².
     </Typography> : null}

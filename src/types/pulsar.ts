@@ -10,7 +10,7 @@ export interface PulsarRequest {
   fddot?: number;
   nbin: number;
 }
-export interface PulsarFoldRequest extends PulsarRequest { frequency: number }
+export interface PulsarFoldRequest extends PulsarRequest { frequency: number; spin_ephemeris?: string }
 export interface PulsarPhaseogramRequest extends PulsarFoldRequest { nt: number; measure_arrivals?: boolean }
 export interface PulsarSearchRequest extends PulsarRequest {
   refine_peak?: boolean;

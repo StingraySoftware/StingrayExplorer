@@ -85,6 +85,7 @@ const { values } = parseArgs({ options: {
   'refine-peak': { type: 'boolean' },
   'h-test': { type: 'boolean' },
   'phase-dispersion': { type: 'boolean' },
+  'spin-ephemeris': { type: 'boolean' },
   'timing-corrections': { type: 'boolean' },
   'arrival-times': { type: 'boolean' },
   dashboard: { type: 'boolean' },
@@ -595,7 +596,7 @@ try {
     await page.getByRole('button', { name: 'Load Event List', exact: true }).click();
     await page.getByText('pulsar_observation', { exact: true }).first().waitFor();
   }
-  if (values['timing-corrections']) {
+  if (values['timing-corrections'] || values['spin-ephemeris']) {
     const path = join(output, 'geocentric_input.evt');
     execFileSync(python, [join(root, 'e2e/create_geocentric_fixture.py'), path]);
     await selectDialog('open', path);
@@ -646,6 +647,48 @@ try {
     record('corrected photons and GTIs retain separate clocks and identities', {
       timingCorrections: [solar.source_dataset_id, solar.dataset_id, emission.dataset_id],
     });
+  }
+  if (values['spin-ephemeris']) {
+    await navigate('/pulsar/folding', 'Phase Folding');
+    await choose('Event list', /emission_tdb/);
+    const panel = page.getByRole('region', { name: 'Spin ephemeris' });
+    await panel.getByRole('button', { name: 'Spin ephemeris' }).click();
+    const text = 'UNITS TDB\nTIMEREF SOURCE\nEPHEM ERFA-EPV00\nPEPOCH 58000.125000000000001\nF0 1.75\nF1 -4D-6\nF2 1.7e-10';
+    const input = panel.getByLabel('Spin parameters', { exact: true });
+    const check = panel.getByRole('button', { name: 'Check ephemeris' });
+    const apply = panel.getByRole('button', { name: 'Apply spin solution' });
+    await input.fill(text.replace('SOURCE', 'SOLARSYSTEM'));
+    await check.click();
+    await panel.getByText(/TIMEREF must match/).first().waitFor();
+    await input.fill(text);
+    await check.click();
+    await apply.waitFor();
+    await input.fill(text + '\nF3 0');
+    assert.equal(await apply.count(), 0);
+    await input.fill(text);
+    await check.click();
+    await apply.click();
+    assert.equal(await page.getByLabel('Reference epoch (s)', { exact: true }).inputValue(), '0.0000000000864');
+    const ids = [];
+    for (const [endpoint, button] of [['fold', 'Fold events'], ['phaseogram', 'Create phaseogram']]) {
+      if (endpoint === 'phaseogram') {
+        await page.getByRole('button', { name: 'Open phaseogram' }).click();
+        await page.getByRole('heading', { name: 'Phaseogram', exact: true }).waitFor();
+      }
+      const [submission, delivered] = await Promise.all([
+        responseAfter('/api/pulsar/' + endpoint, () => page.getByRole('button', { name: button, exact: true }).click()),
+        page.waitForResponse(item => /^\/api\/jobs\/[^/]+\/result$/.test(new URL(item.url()).pathname)),
+      ]);
+      assert.equal(new URL(delivered.url()).pathname, '/api/jobs/' + submission.data.job_id + '/result');
+      const product = await delivered.json();
+      assert.ok(product.success, product.message);
+      assert.equal(product.data.settings.requested.spin_ephemeris, text);
+      await page.getByText('Applied spin ephemeris', { exact: true }).waitFor();
+      ids.push(product.data.result_id);
+    }
+    await page.getByLabel('Frequency (Hz)', { exact: true }).fill('1.77');
+    assert.equal(await page.getByText(/A spin ephemeris is attached/).count(), 0);
+    record('clock-bound ephemeris survives folding and phaseogram handoff', { spinEphemeris: ids });
   }
   if (values['arrival-times']) {
     await navigate('/pulsar/phaseogram', 'Phaseogram');

@@ -70,6 +70,42 @@ in the output time scale. Avoid applying the same correction twice.
 The input clock resolution remains an instrument property. Paired analyses
 that cannot verify the output ephemeris or source clock reject these inputs.
 
+Spin ephemeris input
+~~~~~~~~~~~~~~~~~~~~~
+
+**Phase Folding** and **Phaseogram** accept a pasted spin solution for the
+selected TDB event list. Open **Spin ephemeris**, paste up to 2,048 ASCII
+characters and choose **Check ephemeris**. For example, an isolated
+synthetic source observed with the DE440 ephemeris could use
+
+.. code-block:: text
+
+   UNITS TDB
+   TIMEREF SOLARSYSTEM
+   EPHEM DE440
+   PEPOCH 58000.125000000000001
+   F0 1.75
+   F1 -4D-6
+   F2 1.7e-10
+
+PEPOCH is the absolute MJD of phase zero. The preview subtracts the source
+MJDREF in decimal arithmetic and converts days to seconds. F0 is the
+frequency in Hz. F1 and F2 are its first two derivatives in Hz/s and Hz/s².
+Omitted derivatives default to zero. UNITS, TIMEREF and EPHEM must match
+the observation. For the corrections above, use EPHEM ERFA-EPV00 and
+TIMEREF SOLARSYSTEM before binary correction, or SOURCE after correction.
+
+Only the listed fields are accepted, with one value per line. This is a
+spin-only input. Do not truncate a timing model that depends on other terms,
+such as glitches, variable propagation or an uncorrected orbit. Use an
+external timing package for those models.
+
+Check the preview and choose **Apply spin solution**. Search and manual
+timing controls remain available. Changing the selected source or a timing
+coefficient detaches the model. A change to binning keeps it attached.
+Recorded results retain the submitted text and the evaluated coefficients.
+Opening a phaseogram from a recorded fold carries both forward.
+
 Spin derivatives and exposure
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

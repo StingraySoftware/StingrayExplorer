@@ -18,6 +18,7 @@ import type { PulsarView } from '@/types/pulsar';
 import { pulsarInputs } from './validation';
 import { samePulsarRequest, usePulsarAuthority } from './usePulsarAuthority';
 import PulsarResults from './PulsarResults';
+import SpinEphemeris from './SpinEphemeris';
 import TimingCorrections from './PeriodSearch/TimingCorrections';
 import PhaseDispersion from './PeriodSearch/PhaseDispersion';
 
@@ -87,9 +88,13 @@ export default function PulsarWorkbench({ operation }: { operation: PulsarOperat
     if (!authority.capture() || !canHandoff || !result || !Number.isFinite(frequency) || frequency <= 0 ||
       analysisRuntimeState(PULSAR_LABELS[operation]).resultIdentity?.resultId !== result.result_id ||
       !liveSource(result.source_event_list.name, result.source_event_list.result_id)) return;
+    const requested = result.settings.requested;
+    const spinEphemeris = 'spin_ephemeris' in requested ? requested.spin_ephemeris ?? '' : '';
     prefillPulsarDraft(destination, {
+      spinEphemeris,
       selectedSource: JSON.stringify([result.source_event_list.name, result.source_event_list.result_id]),
-      frequency: String(frequency), referenceTime: result.settings.effective.reference_time,
+      frequency: String(frequency), referenceTime: spinEphemeris && requested.reference_time
+        ? requested.reference_time : result.settings.effective.reference_time,
       fdot: String(result.settings.effective.fdot ?? 0),
       fddot: String(result.settings.effective.fddot ?? 0),
       nbin: String(result.settings.effective.nbin),
@@ -119,6 +124,9 @@ export default function PulsarWorkbench({ operation }: { operation: PulsarOperat
         {source?.gti_warnings?.map((message) => <Alert key={message} severity="warning">{message}</Alert>)}
         {source?.stingray_warnings?.map((message) => <Alert key={message} severity="warning">{message}</Alert>)}
         {field('outputName', 'Store result as', 'Choose a unique name for this complete scientific product.')}
+        {operation !== 'search' && <SpinEphemeris operation={operation} source={source}
+          active={draft.text('spinEphemeris')} available={runner.backendAvailable && !runner.running}
+          canApply={() => Boolean(source?.dataset_id && liveSource(source.name, source.dataset_id) && authority.capture())} />}
         {field('referenceTime', 'Reference epoch (s)', 'Decimal seconds relative to the input MJD reference. Blank uses the first GTI start; the exact epoch is recorded.')}
         {operation === 'search' ? <>
           <Stack direction="row" spacing={1}>{field('frequencyMin', 'Minimum frequency (Hz)')}{field('frequencyMax', 'Maximum frequency (Hz)')}</Stack>
