@@ -2,7 +2,7 @@ Bayesian PSD inference
 ======================
 
 The **Modeling → MCMC Fitting** page samples the parameters of a stored PSD
-fit. It uses the same three model presets, frequency bins, normalization and
+fit. It uses the same preset or component combination, frequency bins, normalization and
 scalar temporal averaging factor as :doc:`modeling`. Fixed parameters keep
 their recorded values. At least one parameter must be free.
 
@@ -27,8 +27,11 @@ The initial workflow provides two proper, finite priors:
 * A **log-uniform** prior has density
   ``1 / (parameter * log(upper / lower))`` and requires positive bounds.
 
-Physical restrictions still apply: noise and Lorentzian width remain positive,
-and amplitudes and centroid frequency remain nonnegative. Priors are declared
+Noise, bend and cutoff frequencies and each Lorentzian width must be
+positive. Amplitudes, centroids and index increases must be nonnegative.
+Only the power-law index may be negative. Allow at least two walkers per
+free parameter, including 34 walkers for the largest 17-parameter model.
+Check for switching of peak labels across walkers. Priors are declared
 data, never executable expressions. Their units follow the physical parameter
 conventions of the parent fit.
 

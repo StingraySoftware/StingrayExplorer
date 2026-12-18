@@ -1,6 +1,7 @@
 import { apiClient, type ApiResponse } from './client';
 
-export type PSDModelPreset = 'constant' | 'power_law_constant' | 'power_law_lorentzian_constant';
+export type PSDModelPreset = 'constant' | 'power_law_constant' | 'power_law_lorentzian_constant'
+  | `components_${'flat' | 'power' | 'bend' | 'cutoff'}_${0 | 1 | 2 | 3 | 4}`;
 export interface PSDSource {
   name: string;
   result_id: string | null;

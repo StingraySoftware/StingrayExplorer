@@ -1,3 +1,4 @@
+import { extraLabel } from './psdComponents';
 import { useMemo } from 'react';
 import {
   Alert, Box, Card, CardContent, Chip, FormControl, InputLabel, MenuItem, Select,
@@ -19,7 +20,7 @@ const LABELS: Record<string, string> = {
   lorentzian_frequency: 'Lorentzian centroid (Hz)',
   lorentzian_fwhm: 'Lorentzian FWHM (Hz)',
 };
-export const posteriorParameterLabel = (name: string) => LABELS[name] ?? name;
+export const posteriorParameterLabel = (name: string) => LABELS[name] ?? extraLabel(name);
 export const posteriorNumber = (value: number | null | undefined): string =>
   typeof value === 'number' && Number.isFinite(value) ? value.toPrecision(6) : 'Unavailable';
 

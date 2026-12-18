@@ -24,9 +24,13 @@ import { BACKGROUND_CANCELLED_MESSAGE, runBackgroundAnalysis } from '@/api/backg
 import { jobApi } from '@/api/jobApi';
 import { useAnalysisRunner, type AnalysisResultIdentity as ResultIdentity, type AnalysisResultStatus } from '@/hooks/useAnalysisRunner';
 
+import {
+  builderParameters, componentDefinition, continua, counts, peakPrefix, requiresPositive,
+  type Continuum, type Count, type ParameterDefinition,
+} from './psdComponents';
+
 interface ParameterDraft { value: string; lower: string; upper: string; fixed: boolean }
 type ParameterDrafts = Record<string, ParameterDraft>;
-interface ParameterDefinition { name: string; label: string; value: string; lower: string; upper: string }
 const PARAMETERS: ParameterDefinition[] = [
   { name: 'noise', label: 'Noise level', value: '2', lower: '1e-12', upper: '1e12' },
   { name: 'continuum_amplitude', label: 'Continuum amplitude', value: '1', lower: '0', upper: '1e12' },
@@ -40,7 +44,9 @@ const MODELS: Array<{ value: PSDModelPreset; label: string; names: string[] }> =
   { value: 'power_law_constant', label: 'Power law + constant', names: ['noise', 'continuum_amplitude', 'continuum_index'] },
   { value: 'power_law_lorentzian_constant', label: 'Power law + Lorentzian + constant', names: PARAMETERS.map((parameter) => parameter.name) },
 ];
-const defaultParameters = (): ParameterDrafts => Object.fromEntries(PARAMETERS.map(({ name, value, lower, upper }) =>
+const BUILDER = builderParameters(PARAMETERS);
+const COMBINATIONS = continua.flatMap(({ code }) => counts.map((count) => componentDefinition(code, count)!));
+const defaultParameters = (definitions = PARAMETERS): ParameterDrafts => Object.fromEntries(definitions.map(({ name, value, lower, upper }) =>
   [name, { value, lower, upper, fixed: false }]));
 const key = (field: string) => `${PSD_FIT_WORKSPACE_KEY}:${field}`;
 const sourceValue = (source: PSDSource) => JSON.stringify([source.name, source.result_id, source.backend_session_id]);
@@ -90,7 +96,7 @@ export function PSDFitResults({
     <Typography>Parent spectrum: {result.parent.name}</Typography>
     <Typography sx={{ overflowWrap: 'anywhere' }}>Parent spectrum ID: {result.parent.result_id}</Typography>
     <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap' }}>
-      <Chip label={MODELS.find((item) => item.value === result.model)?.label ?? result.model} />
+      <Chip label={[...MODELS, ...COMBINATIONS].find((item) => item.value === result.model)?.label ?? result.model} />
       <Chip color={result.convergence.success ? 'success' : 'warning'} label={result.convergence.success ? 'Optimizer converged' : 'Optimizer did not converge'} />
       <Chip label={`${result.statistics.n_bins} fitted bins`} />
     </Stack>
@@ -103,7 +109,7 @@ export function PSDFitResults({
     <Box sx={{ overflowX: 'auto' }}><Table size="small" aria-label="Fitted parameters"><TableHead><TableRow>
       <TableCell>Parameter</TableCell><TableCell>Value</TableCell><TableCell>Local standard error</TableCell><TableCell>State</TableCell><TableCell>Bounds</TableCell>
     </TableRow></TableHead><TableBody>{result.parameters.map((parameter) => <TableRow key={parameter.name}>
-      <TableCell>{PARAMETERS.find((item) => item.name === parameter.name)?.label ?? parameter.name}</TableCell>
+      <TableCell>{[...PARAMETERS, ...BUILDER].find((item) => item.name === parameter.name)?.label ?? parameter.name}</TableCell>
       <TableCell>{format(parameter.value)}</TableCell><TableCell>{parameter.fixed ? 'Fixed' : format(parameter.standard_error)}</TableCell>
       <TableCell>{parameter.fixed ? 'Fixed' : parameter.at_bound ? 'At bound' : 'Free'}</TableCell>
       <TableCell>{format(parameter.lower)} … {format(parameter.upper)}</TableCell>
@@ -125,11 +131,16 @@ export default function PSDModelingWorkbench({
   description = 'Fit a stored power spectrum with an explicit exponential/Gamma likelihood',
 }: PSDModelingWorkbenchProps) {
   const [selected, setSelected] = useWorkspaceState(key('selected'), '');
-  const [model, setModel] = useWorkspaceState<PSDModelPreset>(key('model'), 'constant');
+  const [model, setModel] = useWorkspaceState<PSDModelPreset | 'builder'>(key('model'), 'constant');
+  const building = model === 'builder';
+  const [continuum, setContinuum] = useWorkspaceState<Continuum>(key('continuum'), 'power');
+  const [peakCount, setPeakCount] = useWorkspaceState<Count>(key('peakCount'), 2);
+  const shape = continua.find((item) => item.code === continuum);
+  const definitions = building ? BUILDER : PARAMETERS;
   const [minimum, setMinimum] = useWorkspaceState(key('minFreq'), '');
   const [maximum, setMaximum] = useWorkspaceState(key('maxFreq'), '');
   const [outputName, setOutputName] = useWorkspaceState(key('outputName'), 'psd_fit');
-  const [drafts, setDrafts] = useWorkspaceState<ParameterDrafts>(key('parameters'), defaultParameters);
+  const [drafts, setDrafts] = useWorkspaceState<ParameterDrafts>(key(building ? 'builderParameters' : 'parameters'), () => defaultParameters(definitions));
   const [iterations, setIterations] = useWorkspaceState(key('maxIterations'), '1000');
   const [starts, setStarts] = useWorkspaceState(key('starts'), '3');
   const runner = useAnalysisRunner<PSDFitResult>(PSD_FIT_ANALYSIS_LABEL);
@@ -157,9 +168,9 @@ export default function PSDModelingWorkbench({
     // changed. Only a completed catalog can invalidate that parent's lease.
     if (definitiveMissingSource) invalidateModelingSource();
   }, [authorityKey, definitiveMissingSource]);
-  const storedPreset = MODELS.find((candidate) => candidate.value === model);
+  const storedPreset = building ? componentDefinition(continuum, peakCount) : MODELS.find((candidate) => candidate.value === model);
   const preset = storedPreset ?? MODELS[0];
-  const activeParameters = PARAMETERS.filter((parameter) => preset.names.includes(parameter.name));
+  const activeParameters = definitions.filter((parameter) => preset.names.includes(parameter.name));
   const parameterInputs: Record<string, FitParameterInput> = {};
   let parameterError = '';
   for (const parameter of activeParameters) {
@@ -172,8 +183,8 @@ export default function PSDModelingWorkbench({
     if (!stored || typeof stored !== 'object' || typeof stored.fixed !== 'boolean' ||
       value === null || lower === null || upper === null || value < lower || value > upper ||
       lower > upper || (!fixed && lower === upper) ||
-      ((parameter.name === 'noise' || parameter.name === 'lorentzian_fwhm') && lower <= 0) ||
-      ((parameter.name === 'continuum_amplitude' || parameter.name === 'lorentzian_amplitude' || parameter.name === 'lorentzian_frequency') && lower < 0)) {
+      (requiresPositive(parameter.name) && lower <= 0) ||
+      (parameter.name !== 'continuum_index' && lower < 0)) {
       parameterError ||= `${parameter.label}: enter finite starting values and bounds, with the start inside the bounds.`;
     } else parameterInputs[parameter.name] = { value, lower, upper, fixed };
   }
@@ -201,18 +212,27 @@ export default function PSDModelingWorkbench({
     }
   };
   const useSourceDefaults = () => {
-    const next = defaultParameters();
+    const next = defaultParameters(definitions);
     if (source?.norm && source.norm !== 'leahy') next.noise.value = '1';
     if (source?.frequency_range) {
       const [low, high] = source.frequency_range;
       next.lorentzian_frequency = { value: String((low + high) / 2), lower: String(low), upper: String(high), fixed: false };
       next.lorentzian_fwhm.value = String((high - low) / 10);
+      if (building && storedPreset) {
+        next.bend_frequency.value = String(Math.sqrt(low * high));
+        next.cutoff_frequency.value = String(high);
+        for (let i = 1; i <= peakCount; i++) {
+          const prefix = peakPrefix(i);
+          next[prefix + '_frequency'] = { ...next.lorentzian_frequency, value: String(low + (high - low) * i / (peakCount + 1)) };
+          next[prefix + '_fwhm'].value = String((high - low) / (5 * (peakCount + 1)));
+        }
+      }
       setMinimum(String(low)); setMaximum(String(high));
     }
     setDrafts(next);
   };
   const changeParameter = (name: string, field: keyof ParameterDraft, value: string | boolean) => {
-    setDrafts((previous) => ({ ...previous, [name]: { ...defaultParameters()[name], ...previous[name], [field]: value } }));
+    setDrafts((previous) => ({ ...previous, [name]: { ...defaultParameters(definitions)[name], ...previous[name], [field]: value } }));
   };
   const fit = () => {
     if (!mounted.current || !canFit || !source?.result_id || minFrequency === null || maxFrequency === null || maxIterations === null || numberOfStarts === null) return;
@@ -270,11 +290,28 @@ export default function PSDModelingWorkbench({
           {source?.warnings.map((warning) => <Alert key={warning} severity="warning">Source spectrum: {warning}</Alert>)}
           {sources.filter((item) => !item.eligible).map((item) => <Alert key={sourceValue(item)} severity="info">{item.name}: {item.reason ?? 'This input is not supported for PSD fitting.'}</Alert>)}
           <FormControl size="small" fullWidth><InputLabel id="psd-model-label">Model preset</InputLabel>
-            <Select labelId="psd-model-label" label="Model preset" value={storedPreset?.value ?? ''} onChange={(event) => setModel(event.target.value as PSDModelPreset)}>
+            <Select labelId="psd-model-label" label="Model preset" value={building ? 'builder' : storedPreset?.value ?? ''} onChange={(event) => setModel(event.target.value as PSDModelPreset | 'builder')}>
               {!storedPreset ? <MenuItem value="" disabled>Choose a supported model</MenuItem> : null}
+              <MenuItem value="builder">Component builder</MenuItem>
               {MODELS.map((item) => <MenuItem key={item.value} value={item.value}>{item.label}</MenuItem>)}
             </Select>
           </FormControl>
+          {building ? <>
+            <FormControl size="small" fullWidth>
+              <InputLabel id="psd-shape-label">Continuum</InputLabel>
+              <Select labelId="psd-shape-label" label="Continuum" value={shape?.code ?? ''} onChange={(event) => setContinuum(event.target.value as Continuum)}>
+                {continua.map(({ code, label }) => <MenuItem key={code} value={code}>{label}</MenuItem>)}
+              </Select>
+            </FormControl>
+            <FormControl size="small" fullWidth>
+              <InputLabel id="psd-peaks-label">Lorentzian peaks</InputLabel>
+              <Select labelId="psd-peaks-label" label="Lorentzian peaks" value={counts.includes(peakCount) ? peakCount : ''} onChange={(event) => setPeakCount(Number(event.target.value) as Count)}>
+                {counts.map((count) => <MenuItem key={count} value={count}>{count}</MenuItem>)}
+              </Select>
+            </FormControl>
+            <Typography variant="body2">{shape?.formula} All models include constant noise. Frequencies are in Hz.</Typography>
+            {peakCount > 1 ? <Alert severity="info">Peaks can exchange labels. Set distinct centroid bounds when tracking specific features.</Alert> : null}
+          </> : null}
           {!storedPreset ? <Alert severity="warning">The saved model preset is unsupported. Choose a supported model before fitting.</Alert> : null}
           <Stack direction="row" spacing={1}>
             <TextField label="Minimum frequency (Hz)" value={minimum} onChange={(event) => setMinimum(event.target.value)} size="small" error={minimum !== '' && !bandValid} />
@@ -282,7 +319,7 @@ export default function PSDModelingWorkbench({
           </Stack>
           <TextField label="Store fit as" value={outputName} onChange={(event) => setOutputName(event.target.value)} size="small" helperText="Choose a new name. Existing fits are never overwritten." />
           <Button size="small" onClick={useSourceDefaults} disabled={!sourceAvailable}>Use source defaults</Button>
-          <Typography variant="body2" color="text.secondary">Power-law amplitude is defined at a fixed 1 Hz reference. Lorentzian amplitude is peak height; width is FWHM. A fitted component does not establish QPO significance.</Typography>
+          <Typography variant="body2" color="text.secondary">{building && continuum === 'cutoff' ? 'The continuum amplitude precedes the cutoff.' : 'Power-law amplitude is defined at a fixed 1 Hz reference.'} Lorentzian amplitude is peak height; width is FWHM. A fitted component does not establish QPO significance.</Typography>
           {activeParameters.map((parameter) => {
             const draft = parameterDraft(drafts[parameter.name]);
             return <Box key={parameter.name} sx={{ p: 1.5, border: 1, borderColor: 'divider', borderRadius: 1 }}>

@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+
+export async function checkComponents({ page, navigate, choose, responseAfter }, parent) {
+  await navigate('/modeling/builder', 'Model Builder');
+  const field = (name) => page.getByLabel(name, { exact: true });
+  const button = page.getByRole('button', { name: 'Fit PSD', exact: true });
+  const fit = async (name) => {
+    await field('Store fit as').fill(name);
+    const [submission, delivered] = await Promise.all([
+      responseAfter('/api/modeling/fit', () => button.click()),
+      page.waitForResponse((response) =>
+        /^\/api\/jobs\/[^/]+\/result$/.test(new URL(response.url()).pathname), { timeout: 180_000 }),
+    ]);
+    assert.ok(submission.data.job_id);
+    assert.equal(new URL(delivered.url()).pathname, '/api/jobs/' + submission.data.job_id + '/result');
+    const result = await delivered.json();
+    assert.equal(result.success, true, result.message);
+    await page.getByText('Result ID: ' + result.data.result_id, { exact: true }).waitFor();
+    assert.equal(result.data.parent.result_id, parent);
+    return result.data;
+  };
+  await choose('Stored power spectrum', /workflow_current/);
+  const simple = await fit('flat_noise');
+  await choose('Model preset', 'Component builder');
+  await choose('Continuum', 'Bending power law');
+  await choose('Lorentzian peaks', /^3$/);
+  await field('Lorentzian 3 centroid (Hz) starting value').fill('6.5');
+  await choose('Lorentzian peaks', /^2$/);
+  await field('Lorentzian 2 FWHM (Hz) lower bound').fill('0');
+  assert.equal(await button.isDisabled(), true);
+  await field('Lorentzian 2 FWHM (Hz) lower bound').fill('0.001');
+  await field('Noise level starting value').fill('0.002');
+  await field('Noise level upper bound').fill('1');
+  for (const [label, value] of Object.entries({
+    'Continuum amplitude': '0.0002', 'Continuum index': '0.35',
+    'Bend frequency (Hz)': '1.4', 'Index increase': '1.25',
+    'Lorentzian 1 peak height': '0.0005', 'Lorentzian 1 centroid (Hz)': '2.5', 'Lorentzian 1 FWHM (Hz)': '0.4',
+    'Lorentzian 2 peak height': '0.02', 'Lorentzian 2 centroid (Hz)': '5', 'Lorentzian 2 FWHM (Hz)': '0.25',
+  })) {
+    await field(label + ' starting value').fill(value);
+    await page.getByRole('checkbox', { name: 'Fix ' + label, exact: true }).check();
+  }
+  await choose('Model preset', 'Constant noise');
+  assert.equal(await field('Noise level starting value').inputValue(), '2');
+  await choose('Model preset', 'Component builder');
+  assert.equal(await field('Noise level starting value').inputValue(), '0.002');
+  const built = await fit('two_peaks');
+  assert.equal(built.model, 'components_bend_2');
+  assert.equal(built.statistics.n_free, 1);
+  assert.deepEqual(built.freq, simple.freq);
+  assert.deepEqual(built.power, simple.power);
+  assert.deepEqual(Object.keys(built.components).sort(), ['continuum', 'lorentzian', 'lorentzian_2', 'noise']);
+  await choose('Lorentzian peaks', /^3$/);
+  assert.equal(await field('Lorentzian 3 centroid (Hz) starting value').inputValue(), '6.5');
+  return { parent, simple: simple.result_id, built: built.result_id };
+}

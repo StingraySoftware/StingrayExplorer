@@ -1,3 +1,4 @@
+import { requiresPositive } from './psdComponents';
 import { useEffect, useInsertionEffect, useRef, useSyncExternalStore } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -80,8 +81,8 @@ export default function PSDMCMCWorkbench() {
     const draft = priorDraft(priors[parameter.name]);
     const lower = finiteNumber(draft.lower);
     const upper = finiteNumber(draft.upper);
-    const needsPositive = parameter.name === 'noise' || parameter.name === 'lorentzian_fwhm';
-    const needsNonnegative = ['continuum_amplitude', 'lorentzian_amplitude', 'lorentzian_frequency'].includes(parameter.name);
+    const needsPositive = requiresPositive(parameter.name);
+    const needsNonnegative = parameter.name !== 'continuum_index';
     if ((draft.kind !== 'uniform' && draft.kind !== 'log_uniform') || lower === null || upper === null || lower >= upper ||
       (needsPositive && lower <= 0) || (needsNonnegative && lower < 0) ||
       (draft.kind === 'log_uniform' && lower <= 0) || parameter.value < lower || parameter.value > upper) {

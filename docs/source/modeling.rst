@@ -46,6 +46,28 @@ Three presets are available:
   components, its centroid is in Hz, and its width is the full width at half
   maximum in Hz. The amplitude is not an integrated power or fractional rms.
 
+Select **Component builder** under **Model preset** to combine constant
+noise, a continuum and zero to four Lorentzians. The builder keeps its own
+parameter draft. You can hide peaks and restore their unfinished values.
+Only active parameters enter a fit. The simplest combinations use the three
+original preset identifiers.
+
+With frequency *f* in Hz, the continuum choices are
+
+* No additional continuum above the constant noise.
+* A power law as defined above.
+* A bending power law, ``A * f**(-index) * ((b + 1)/(b + f))**s``.
+  The positive bend scale *b* is in Hz and *s* is the nonnegative increase
+  in index. The amplitude at 1 Hz is *A*.
+* A cutoff power law, ``A * f**(-index) * exp(-f/c)``. The positive cutoff
+  *c* is in Hz. Here *A* is the amplitude at 1 Hz before attenuation.
+
+**Use source defaults** distributes the initial peak centroids across the
+available band. Review each height, width and centroid before fitting.
+Interchangeable peaks can swap labels. Use separate centroid bounds for
+specific features and inspect the curves and uncertainties. A coincident
+pair can leave individual heights undetermined even if the total fits well.
+
 All component powers use the normalization of the selected parent spectrum.
 The model describes the mean power at each bin center. This first workflow
 does not convolve the model with the observation window or integrate it over

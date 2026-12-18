@@ -1017,6 +1017,44 @@ def restored_fractional_powers(directory, manifests, identity):
     return expected
 
 
+def check_component_fits(directory, archive, manifest, ids):
+    from scipy.optimize import brentq
+    from scipy.stats import gamma
+
+    powers = restored_fractional_powers(directory, [manifest], ids["parent"])
+    frequency = np.arange(1, 128) / 16
+    analysis = manifest["state"]["$dict"]["analysis_results"]["$dict"]
+    base = 0.0002 * frequency**-0.35 * (2.4 / (frequency + 1.4))**1.25
+    first = 0.0005 * 0.2**2 / ((frequency - 2.5)**2 + 0.2**2)
+    second = 0.02 * 0.125**2 / ((frequency - 5)**2 + 0.125**2)
+    fixed = base + first + second
+    def score(noise):
+        return np.sum((powers - noise - fixed) / (noise + fixed)**2)
+    fitted = brentq(score, 1e-12, 1.0, xtol=1e-16)
+    for name, key, noise in (("flat_noise", "simple", powers.mean()), ("two_peaks", "built", fitted)):
+        record = analysis[name]["$dict"]
+        assert record["result_id"] == ids[key]
+        assert record["parent"]["$dict"]["result_id"] == ids["parent"]
+        assert record["m"] == 8
+        np.testing.assert_array_equal(_array(archive, record["freq"]), frequency)
+        np.testing.assert_allclose(_array(archive, record["power"]), powers, rtol=2e-12)
+        expected = {"noise": np.full_like(frequency, noise)}
+        if name == "two_peaks":
+            expected.update(continuum=base, lorentzian=first, lorentzian_2=second)
+        curves = record["components"]["$dict"]
+        assert set(expected) == set(curves)
+        for component, values in expected.items():
+            np.testing.assert_allclose(_array(archive, curves[component]), values, rtol=1e-6 if component == "noise" else 2e-14)
+        mean = sum(expected.values())
+        np.testing.assert_allclose(_array(archive, record["model_power"]), mean, rtol=1e-6)
+        reference = gamma.logpdf(powers, 8, scale=mean/8).sum()
+        np.testing.assert_allclose(record["statistics"]["$dict"]["log_likelihood"], reference, rtol=1e-11)
+    fields = manifest["workspace"]["$dict"]["fields"]["$dict"]
+    assert fields["Modeling/PSD Fitting:peakCount"] == 3
+    assert fields["Modeling/PSD Fitting:builderParameters"]["$dict"]["lorentzian_3_frequency"]["$dict"]["value"] == "6.5"
+    print("verified two 127-bin PSD fits, four components, likelihoods and separate draft")
+
+
 def check_event_exchange(directory, manifests, receipt):
     from stingray import EventList, Lightcurve
 
@@ -1636,6 +1674,7 @@ def main(directory: Path):
     calibration = next((row["calibration"] for row in report["checks"] if "calibration" in row), None)
     weighted = next((row["weighted"] for row in report["checks"] if "weighted" in row), None)
     corrections = next((row["corrections"] for row in report["checks"] if "corrections" in row), None)
+    psd_components = next((row["psdComponents"] for row in report["checks"] if "psdComponents" in row), None)
     spacecraft = next((row["spacecraft"] for row in report["checks"] if "spacecraft" in row), None)
     if spacecraft:
         reference = spacecraft_reference(directory)
@@ -1690,6 +1729,8 @@ def main(directory: Path):
                 check_curve_selection(directory, archive, manifests[-1], selection)
             if streamed:
                 check_streamed(directory, archive, manifests[-1], streamed)
+            if psd_components:
+                check_component_fits(directory, archive, manifests[-1], psd_components)
             if spacecraft:
                 check_spacecraft(directory, archive, manifests[-1], spacecraft, reference)
             if spin_model:
@@ -1796,7 +1837,7 @@ def main(directory: Path):
         print("Verified original and response-calibrated energies, channel data and provenance in all three projects")
     if observations:
         print("Checked 63 pooled Leahy powers, errors, 13 segments, exposure and parent IDs in three projects")
-    if not any((spacecraft, scan, pulse_bands, timing, products, streamed, dispersion, arrivals, null_id, exchange, presto, xspec, qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
+    if not any((psd_components, spacecraft, scan, pulse_bands, timing, products, streamed, dispersion, arrivals, null_id, exchange, presto, xspec, qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)
