@@ -62,3 +62,109 @@ def effective_averages(record):
     if group is None:
         return float(record["m"])
     return np.asarray(group["bin_counts"], dtype=float) * record["m"]
+
+
+def verify_source(state, spectrum, expected_original=None):
+    """Reconstruct every group against the identified unrebinned spectrum."""
+    from .modeling_service import (
+        eligible_psd,
+        _reject_correction_flags,
+        _require_float64_exact,
+    )
+    from .spectrum_binning import frequency_bin_widths
+    from .spectrum_products import spectrum_identity
+
+    identity = spectrum_identity(spectrum)
+    provenance = identity.get("provenance") or {}
+    parent = provenance.get("parent_result") or {}
+    if (
+        identity.get("schema") != "stingray-explorer.spectrum-result.v1"
+        or not identity.get("result_id")
+        or not identity.get("backend_session_id")
+        or provenance.get("operation") != "rebin_spectrum"
+        or not parent.get("name")
+        or not parent.get("result_id")
+        or parent.get("result_id") == identity["result_id"]
+        or expected_original is not None
+        and parent["result_id"] != expected_original
+    ):
+        raise ValueError("Select a single rebin of an identified original PSD")
+    original = state.get_spectrum_data(parent["name"])
+    if original is None:
+        raise ValueError("The original spectrum is no longer available")
+    root, freq, power, temporal = eligible_psd(original)
+    if any(
+        root.get(key) != parent.get(key) for key in ("result_id", "backend_session_id")
+    ):
+        raise ValueError("The original spectrum identity changed")
+    if (
+        type(spectrum) is not type(original)
+        or spectrum.norm != original.norm
+        or spectrum.err_dist != "poisson"
+        or spectrum.dt != original.dt
+        or spectrum.n != original.n
+    ):
+        raise ValueError("Grouped PSD metadata disagree with the original spectrum")
+    params = provenance.get("parameters") or {}
+    for value in (spectrum, provenance, params):
+        _reject_correction_flags(value)
+    resolution = float(original.df)
+    for values in (spectrum.freq, spectrum.power, spectrum.m, spectrum.k):
+        if np.ma.isMaskedArray(values):
+            raise ValueError("Grouped spectra cannot contain masked data")
+        _require_float64_exact(np.asarray(values), "group values")
+    frequency = np.asarray(spectrum.freq)
+    observed = np.asarray(spectrum.power)
+    if (
+        frequency.ndim != 1
+        or len(frequency) < 3
+        or frequency.shape != observed.shape
+        or np.any(observed <= 0)
+    ):
+        raise ValueError("Select at least three positive grouped PSD powers")
+    widths = frequency_bin_widths(spectrum) / resolution
+    if np.any(widths > len(freq)) or np.any(widths < 0.5):
+        raise ValueError("Invalid grouped spectrum widths")
+    counts = np.rint(widths).astype(np.int64)
+    factor = params.get("rebin_factor")
+    if (
+        not isinstance(factor, Real)
+        or isinstance(factor, bool)
+        or not np.isfinite(factor)
+        or factor <= 0
+    ):
+        raise ValueError("The rebin factor is invalid")
+    if params.get("log") is False:
+        if not float(factor).is_integer() or not np.all(counts == factor):
+            raise ValueError(
+                "Fractional rebinning shares Fourier powers across bins. Use a whole-number factor."
+            )
+    elif params.get("log") is not True:
+        raise ValueError("The rebin convention is missing")
+    if not np.allclose(widths, counts, rtol=0, atol=1.0e-7) or not np.array_equal(
+        np.broadcast_to(spectrum.m, frequency.shape), counts.astype(float) * temporal
+    ):
+        raise ValueError("Grouped spectrum widths and averaging disagree")
+    group = geometry(frequency, temporal, counts, resolution)
+    starts = np.cumsum(counts) - counts + group["first_fourier_bin"] - 1
+    end = int(starts[-1] + counts[-1])
+    if (
+        starts[0] != 0
+        or end > len(power)
+        or not np.allclose(
+            freq[:end] / resolution, np.arange(1, end + 1), atol=1e-6, rtol=0
+        )
+    ):
+        raise ValueError("The original PSD is missing Fourier bins")
+    independent = np.add.reduceat(power[:end].astype(float), starts) / counts
+    if not np.allclose(independent, observed, rtol=2e-12, atol=0):
+        raise ValueError("Rebinned powers differ from the original group means")
+    return (
+        identity,
+        frequency,
+        observed,
+        temporal,
+        counts,
+        resolution,
+        parent["result_id"],
+    )

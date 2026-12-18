@@ -83,3 +83,78 @@ def test_grouped_shapes_refuse_misaligned_or_nonphysical_counts(counts):
             bin_counts=counts,
             fourier_resolution=0.1,
         )
+
+
+def rebinned(state, factor=0.2, log=True):
+    from services.spectrum_service import SpectrumService
+
+    service = SpectrumService(state)
+    assert service.create_averaged_power_spectrum(
+        "ev1", 0.0625, 8, norm="leahy", output_name="parent"
+    )["success"]
+    original = state.get_spectrum_data("parent")
+    result = service.rebin_spectrum("parent", factor, log, "groups")
+    assert result["success"], result
+    child = state.get_spectrum_data("groups")
+    return dict(
+        name="groups",
+        expected_result_id=child.result_identity["result_id"],
+        grouped_parent_id=original.result_identity["result_id"],
+        model="constant",
+        parameters=noise(),
+        output_name="fit",
+        min_freq=0.2,
+        max_freq=7.8,
+        background=False,
+    )
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "fractional",
+        "missing",
+        "id",
+        "removed",
+        "mean",
+        "count",
+        "grid",
+        "late_original",
+        "late_counts",
+    ],
+)
+def test_grouped_fit_rejects_unverified_membership(loaded_state, bad):
+    from services.modeling_service import ModelingService, compute_psd_fit
+
+    request = (
+        rebinned(loaded_state, 1.5, False)
+        if bad == "fractional"
+        else rebinned(loaded_state)
+    )
+    child = loaded_state.get_spectrum_data("groups")
+    service = ModelingService(loaded_state)
+    if bad == "missing":
+        del request["grouped_parent_id"]
+    elif bad == "id":
+        request["grouped_parent_id"] = "stale"
+    elif bad == "removed":
+        loaded_state.remove_spectrum_data("parent")
+    elif bad == "mean":
+        child.power[3] *= 1.1
+    elif bad == "count":
+        child.m[3] += 1
+    elif bad == "grid":
+        child.freq[3] += 0.01
+    if bad.startswith("late"):
+        payload = service._prepare(request)
+        computed = compute_psd_fit(payload)
+        if bad == "late_counts":
+            child.m[3] += 1
+        else:
+            loaded_state.get_spectrum_data("parent").power[4] *= 1.2
+        with pytest.raises(ValueError):
+            service._publish(payload, computed)
+    else:
+        result = service.fit(request)
+        assert not result["success"], result
+    assert loaded_state.get_analysis_result("fit") is None

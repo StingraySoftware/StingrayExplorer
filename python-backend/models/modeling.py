@@ -54,6 +54,12 @@ class PsdFitRequest(BaseModel):
     expected_result_id: str = Field(min_length=1, max_length=256)
     output_name: str = Field(min_length=1, max_length=64)
     model: PsdModel
+    grouped_parent_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=256,
+        exclude_if=lambda value: value is None,
+    )
     parameters: dict[str, FitParameter]
     min_freq: FiniteNumber = Field(ge=0)
     max_freq: FiniteNumber = Field(gt=0)

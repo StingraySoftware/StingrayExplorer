@@ -821,3 +821,62 @@ def test_builder_fit_preserves_each_curve_and_request(
             broken[key][-1]["value"] *= 1.1
         with pytest.raises(ValueError):
             validate_psd_fit(broken)
+
+
+@pytest.mark.parametrize(
+    "factor,log,fmt", [(2, False, "json"), (0.2, True, "ecsv"), (0.13, True, "fits")]
+)
+def test_grouped_fit_reopens_and_exports_true_bin_shapes(
+    loaded_state, tmp_path, factor, log, fmt
+):
+    from services.modeling_service import ModelingService
+    from services.fit_products import validate_psd_fit
+    from tests.test_grouped_psd import rebinned
+
+    request = rebinned(loaded_state, factor, log)
+    original = loaded_state.get_spectrum_data("parent")
+    child = loaded_state.get_spectrum_data("groups")
+    service = ModelingService(loaded_state)
+    entry = next(
+        row for row in service.list_spectra()["data"] if row["name"] == "groups"
+    )
+    assert entry["grouped_parent_id"] == request["grouped_parent_id"]
+    result = service.fit(request)
+    assert result["success"], result
+    fit = loaded_state.get_analysis_result("fit")
+    indices = fit["input_snapshot"]["frequency_indices"]
+    counts = np.broadcast_to(child.m / original.m, child.freq.shape).astype(int)
+    starts = counts.cumsum() - counts
+    observed = np.array(
+        [original.power[a : a + n].mean() for a, n in zip(starts, counts)]
+    )[indices]
+    shapes = counts[indices] * original.m
+    mean = np.average(observed, weights=shapes)
+    expected = gamma.logpdf(observed, shapes, scale=mean / shapes).sum()
+    assert fit["statistics"]["log_likelihood"] == pytest.approx(expected, abs=1e-10)
+    assert fit["parameters"][0]["value"] == pytest.approx(mean)
+    assert fit["grouping"]["first_fourier_bin"] == starts[indices[0]] + 1
+    assert fit["grouping"]["bin_counts"] == counts[indices].tolist()
+    project = tmp_path / "groups.srproj"
+    saved = ProjectService(loaded_state).save(
+        str(project), make_grant(project, "write"), {}
+    )
+    assert saved["success"], saved
+    restored = StateManager()
+    opened = ProjectService(restored).reopen(str(project), make_grant(project, "read"))
+    assert opened["success"], opened
+    path = tmp_path / ("groups." + fmt)
+    output = _export(restored, path, fmt)
+    assert output["success"], output
+    table, metadata = _read_independently(path, fmt)
+    np.testing.assert_array_equal(table["m"], shapes)
+    np.testing.assert_array_equal(table["fourier_bins"], counts[indices])
+    np.testing.assert_allclose(table["power"], observed, rtol=2e-13)
+    assert (
+        metadata["settings"]["requested"]["grouped_parent_id"]
+        == request["grouped_parent_id"]
+    )
+    damaged = deepcopy(fit)
+    damaged["grouping"]["bin_counts"][1] += 1
+    with pytest.raises(ValueError):
+        validate_psd_fit(damaged)

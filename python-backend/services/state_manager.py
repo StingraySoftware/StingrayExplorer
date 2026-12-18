@@ -1162,13 +1162,25 @@ class StateManager:
                 return detached
             return copy.deepcopy(result) if result is not None else None
 
-    @staticmethod
-    def _check_fit_bins(spectrum, fit):
+    def _check_fit_bins(self, spectrum, fit):
         indices = fit["input_snapshot"]["frequency_indices"]
         selected = slice(int(indices[0]), int(indices[-1]) + 1)
+        averaging = spectrum.m
+        if "grouping" in fit:
+            from .psd_groups import verify_source
+
+            parent_id = fit["settings"]["requested"]["grouped_parent_id"]
+            _, _, _, averaging, counts, resolution, _ = verify_source(
+                self, spectrum, parent_id
+            )
+            if (
+                resolution != fit["grouping"]["fourier_resolution"]
+                or counts[selected].tolist() != fit["grouping"]["bin_counts"]
+            ):
+                raise ValueError("The Fourier group membership changed during fitting")
         if (
             spectrum.norm != fit["norm"]
-            or not np.array_equal(spectrum.m, fit["m"])
+            or not np.array_equal(averaging, fit["m"])
             or not np.array_equal(spectrum.freq[selected], fit["freq"])
             or not np.array_equal(spectrum.power[selected], fit["power"])
         ):

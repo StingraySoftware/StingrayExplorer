@@ -19,6 +19,7 @@ from scipy.special import gammaln
 import stingray
 
 from . import psd_components as builder
+from . import psd_groups
 from .spectrum_products import _plain, _public_lineage, _unit
 
 FIT_SCHEMA = "stingray-explorer.psd-fit.v1"
@@ -140,11 +141,13 @@ def _vector(value, field, count=None, *, positive=False):
 
 def _validate_model_components(record, frequency, parameters):
     """Check the declared v1 formulas without replacing historical curves."""
+    convention = {**PARAMETER_CONVENTION, **builder.conventions(record["model"])}
+    if "grouping" in record:
+        convention["frequency_evaluation"] = psd_groups.CONVENTION
     if (
         not _number(record.get("reference_frequency"))
         or record["reference_frequency"] != 1.0
-        or record.get("parameter_convention")
-        != {**PARAMETER_CONVENTION, **builder.conventions(record["model"])}
+        or record.get("parameter_convention") != convention
     ):
         raise ValueError("Invalid saved PSD fit parameter convention")
     values = {item["name"]: np.longdouble(item["value"]) for item in parameters}
@@ -474,7 +477,20 @@ def validate_psd_fit(record):
     # this does not optimize, update parameters, or replace historical data.
     observed = np.asarray(power, dtype=float)
     mean = np.asarray(modeled, dtype=float)
-    shape = float(record["m"])
+    if "grouping" in record:
+        geometry = _mapping(record["grouping"], "grouping")
+        counts = geometry.get("bin_counts")
+        if (
+            not isinstance(counts, list)
+            or len(counts) != count
+            or not _integer(geometry.get("first_fourier_bin"), 1)
+            or geometry
+            != psd_groups.geometry(
+                frequency, record["m"], counts, geometry.get("fourier_resolution")
+            )
+        ):
+            raise ValueError("Invalid grouped PSD bin geometry")
+    shape = psd_groups.effective_averages(record)
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
         relative = (observed - mean) / mean
         deviation = np.log(observed) - np.log(mean) - observed / mean + 1
@@ -486,9 +502,10 @@ def validate_psd_fit(record):
         for degree in range(16, 1, -1):
             series = (-1.0) ** (degree + 1) / degree + delta * series
         deviation[near] = delta**2 * series
-        if shape >= 1e4:
-            inverse = 1 / shape
-            normalizer = (
+        inverse = 1 / shape
+        normalizer = np.where(
+            shape >= 1e4,
+            (
                 0.5 * np.log(shape)
                 - 0.5 * np.log(2 * np.pi)
                 - inverse / 12
@@ -496,13 +513,13 @@ def validate_psd_fit(record):
                 - inverse**5 / 1260
                 + inverse**7 / 1680
                 - inverse**9 / 1188
-            )
-        else:
-            normalizer = shape * np.log(shape) - gammaln(shape) - shape
+            ),
+            shape * np.log(shape) - gammaln(shape) - shape,
+        )
         expected_likelihood = float(
             np.sum(normalizer - np.log(observed) + shape * deviation)
         )
-        expected_saturated = max(0.0, float(-2 * shape * np.sum(deviation)))
+        expected_saturated = max(0.0, float(-2 * np.sum(shape * deviation)))
     for key, expected in (
         ("log_likelihood", expected_likelihood),
         ("saturated_deviance", expected_saturated),
@@ -557,7 +574,21 @@ def validate_psd_fit(record):
         or provenance.get("parent_result") != parent
     ):
         raise ValueError("Invalid saved PSD fit provenance")
-    if model in builder.MODELS:
+    if ("grouping" in record) != ("grouped_parent_id" in settings["requested"]):
+        raise ValueError("Saved PSD grouping disagrees with the fit request")
+    if "grouping" in record:
+        lineage = _mapping(saved_parent.get("provenance"), "grouped parent lineage")
+        original = _mapping(lineage.get("parent_result"), "original spectrum")
+        if (
+            lineage.get("operation") != "rebin_spectrum"
+            or not _text(original.get("name"))
+            or original.get("result_id") != settings["requested"]["grouped_parent_id"]
+            or not _text(original.get("result_id"))
+            or not _text(original.get("backend_session_id"))
+            or psd_groups.LIMITATION not in warnings
+        ):
+            raise ValueError("Invalid original spectrum for grouped likelihood")
+    if model in builder.MODELS or "grouping" in record:
         from models.modeling import PsdFitRequest
 
         request = PsdFitRequest.model_validate(settings["requested"])
@@ -597,6 +628,14 @@ def _effective_settings(record, norm, m, indices):
         "model": record["model"],
         "norm": norm,
         "m": float(m),
+        **(
+            {
+                "averaging": "temporal m times fourier_bins",
+                "fourier_resolution": record["grouping"]["fourier_resolution"],
+            }
+            if "grouping" in record
+            else {}
+        ),
         "min_freq": float(record["freq"][0]),
         "max_freq": float(record["freq"][-1]),
         "n_bins": int(len(indices)),
@@ -720,7 +759,13 @@ def fit_table(record, *, schema_only=False):
     table = Table()
     for key in ("freq", "power", "model_power", "ratio"):
         table[key] = np.array(record[key][:stop], copy=True)
-    table["m"] = np.full(stop, record["m"], dtype=float)
+    if "grouping" in record:
+        table["m"] = psd_groups.effective_averages(record)[:stop]
+        table["fourier_bins"] = np.asarray(
+            record["grouping"]["bin_counts"], dtype=np.int64
+        )[:stop]
+    else:
+        table["m"] = np.full(stop, record["m"], dtype=float)
     for key, values in record["components"].items():
         table[f"component_{key}"] = np.array(values[:stop], copy=True)
     table["freq"].unit = u.Hz
@@ -728,7 +773,7 @@ def fit_table(record, *, schema_only=False):
         if key != "freq":
             table[key].unit = (
                 u.dimensionless_unscaled
-                if key in {"ratio", "m"}
+                if key in {"ratio", "m", "fourier_bins"}
                 else _unit(record["norm"])
             )
     curve_keys = {"freq", "power", "model_power", "ratio", "components"}

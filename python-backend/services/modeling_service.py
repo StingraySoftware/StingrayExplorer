@@ -6,6 +6,7 @@ import numpy as np
 from stingray import AveragedPowerspectrum, Powerspectrum
 
 from models.modeling import MODEL_PARAMETERS, PsdFitRequest
+from services import psd_groups
 from services.base_service import BaseService
 from services.fit_products import (
     MAX_FIT_BINS,
@@ -222,6 +223,7 @@ def compute_psd_fit(payload, emit=None):
         payload["m"],
         request["model"],
         request["parameters"],
+        **payload.get("grouping", {}),
         max_iterations=request["max_iterations"],
         starts=request["starts"],
     )
@@ -295,6 +297,25 @@ class ModelingService(BaseService):
                 )
             except (ValueError, TypeError, AttributeError) as error:
                 entry["reason"] = str(error)
+                provenance = identity.get("provenance")
+                if (
+                    isinstance(provenance, dict)
+                    and provenance.get("operation") == "rebin_spectrum"
+                ):
+                    try:
+                        with self.state._lock:
+                            _, frequency, _, averages, counts, _, original_id = (
+                                psd_groups.verify_source(self.state, spectrum)
+                            )
+                        entry.update(
+                            grouped_parent_id=original_id,
+                            averages=averages,
+                            group_range=[int(min(counts)), int(max(counts))],
+                            frequency_range=[float(frequency[0]), float(frequency[-1])],
+                            reason="Requires explicit grouped Gamma likelihood",
+                        )
+                    except (ValueError, TypeError, AttributeError) as reason:
+                        entry["reason"] = str(reason)
             entries.append(entry)
         return self.create_result(True, entries, "Stored PSD fitting inputs")
 
@@ -315,7 +336,15 @@ class ModelingService(BaseService):
             )
             if spectrum is None:
                 raise ValueError("The selected spectrum is no longer available")
-            identity, frequency, power, averages = eligible_psd(spectrum)
+            grouping = {}
+            if request.grouped_parent_id is not None:
+                identity, frequency, power, averages, counts, resolution, _ = (
+                    psd_groups.verify_source(
+                        self.state, spectrum, request.grouped_parent_id
+                    )
+                )
+            else:
+                identity, frequency, power, averages = eligible_psd(spectrum)
             start = int(np.searchsorted(frequency, request.min_freq, side="left"))
             stop = int(np.searchsorted(frequency, request.max_freq, side="right"))
             if not 3 <= stop - start <= MAX_FIT_BINS:
@@ -326,7 +355,12 @@ class ModelingService(BaseService):
                 raise ValueError(
                     "Select more frequency bins than free model parameters"
                 )
+            if request.grouped_parent_id is not None:
+                grouping = dict(
+                    bin_counts=counts[start:stop].copy(), fourier_resolution=resolution
+                )
             return {
+                "grouping": grouping,
                 "session_id": session_id,
                 "request": request.model_dump(exclude={"background"}),
                 "parent_identity": deepcopy(identity),
