@@ -4,9 +4,13 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from services import psd_components as builder
 from services.utility_helpers import validate_derived_name
 
-PsdModel = Literal["constant", "power_law_constant", "power_law_lorentzian_constant"]
+PsdModel = (
+    Literal["constant", "power_law_constant", "power_law_lorentzian_constant"]
+    | Annotated[str, Field(strict=True, pattern=builder.PATTERN)]
+)
 FiniteNumber = Annotated[float, Field(strict=True, allow_inf_nan=False)]
 MODEL_PARAMETERS = {
     "constant": ("noise",),
@@ -64,8 +68,13 @@ class PsdFitRequest(BaseModel):
             raise ValueError(problem)
         if self.min_freq >= self.max_freq:
             raise ValueError("The lower frequency must be below the upper frequency")
-        if set(self.parameters) != set(MODEL_PARAMETERS[self.model]):
+        names = builder.PARAMETERS.get(self.model) or MODEL_PARAMETERS[self.model]
+        if set(self.parameters) != set(names):
             raise ValueError("Parameters must exactly match the selected model preset")
+        if self.model in builder.MODELS:
+            builder.check_domain(
+                {key: row.lower for key, row in self.parameters.items()}
+            )
         for name, parameter in self.parameters.items():
             if name in {"noise", "lorentzian_fwhm"}:
                 if parameter.lower <= 0:

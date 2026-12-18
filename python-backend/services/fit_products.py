@@ -18,6 +18,7 @@ import scipy
 from scipy.special import gammaln
 import stingray
 
+from . import psd_components as builder
 from .spectrum_products import _plain, _public_lineage, _unit
 
 FIT_SCHEMA = "stingray-explorer.psd-fit.v1"
@@ -30,6 +31,7 @@ PARAMETER_CONVENTION = {
     "lorentzian_amplitude": "peak height in parent power units, not integrated rms",
 }
 MODEL_PARAMETERS = {
+    **builder.PARAMETERS,
     "constant": ("noise",),
     "power_law_constant": ("noise", "continuum_amplitude", "continuum_index"),
     "power_law_lorentzian_constant": (
@@ -141,7 +143,8 @@ def _validate_model_components(record, frequency, parameters):
     if (
         not _number(record.get("reference_frequency"))
         or record["reference_frequency"] != 1.0
-        or record.get("parameter_convention") != PARAMETER_CONVENTION
+        or record.get("parameter_convention")
+        != {**PARAMETER_CONVENTION, **builder.conventions(record["model"])}
     ):
         raise ValueError("Invalid saved PSD fit parameter convention")
     values = {item["name"]: np.longdouble(item["value"]) for item in parameters}
@@ -158,7 +161,32 @@ def _validate_model_components(record, frequency, parameters):
     frequencies = np.asarray(frequency, dtype=np.longdouble)
     expected = {"noise": np.full(frequencies.shape, values["noise"])}
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        if record["model"] != "constant":
+        if record["model"] in builder.MODELS:
+            family, peaks = builder.MODELS[record["model"]]
+            builder.check_domain(values)
+            builder.check_domain({row["name"]: row["lower"] for row in parameters})
+            if family != "flat":
+                exponent = -values["continuum_index"] * np.log(frequencies)
+                if family == "bend":
+                    bend = values["bend_frequency"]
+                    exponent += values["steepening"] * np.log(
+                        (1 + bend) / (frequencies + bend)
+                    )
+                if family == "cutoff":
+                    exponent -= frequencies / values["cutoff_frequency"]
+                amplitude = values["continuum_amplitude"]
+                expected["continuum"] = (
+                    amplitude * np.exp(exponent)
+                    if amplitude
+                    else np.zeros_like(frequencies)
+                )
+            for peak in peaks:
+                distance = frequencies - values[peak + "_frequency"]
+                half_width = values[peak + "_fwhm"] / 2
+                expected[peak] = values[peak + "_amplitude"] / (
+                    1 + (distance / half_width) ** 2
+                )
+        elif record["model"] != "constant":
             expected["continuum"] = (
                 np.zeros(frequencies.shape, dtype=np.longdouble)
                 if values["continuum_amplitude"] == 0
@@ -344,7 +372,12 @@ def validate_psd_fit(record):
         raise ValueError("Invalid saved PSD fit averaging factor")
     components = record.get("components")
     expected_components = {"noise"}
-    if model != "constant":
+    if model in builder.MODELS:
+        family, peaks = builder.MODELS[model]
+        expected_components.update(peaks)
+        if family != "flat":
+            expected_components.add("continuum")
+    elif model != "constant":
         expected_components.add("continuum")
     if model == "power_law_lorentzian_constant":
         expected_components.add("lorentzian")
@@ -524,12 +557,60 @@ def validate_psd_fit(record):
         or provenance.get("parent_result") != parent
     ):
         raise ValueError("Invalid saved PSD fit provenance")
+    if model in builder.MODELS:
+        from models.modeling import PsdFitRequest
+
+        request = PsdFitRequest.model_validate(settings["requested"])
+        effective = _effective_settings(record, record["norm"], record["m"], indices)
+        if (
+            request.name != parent["name"]
+            or request.expected_result_id != parent["result_id"]
+            or request.model != model
+            or request.output_name != record["name"]
+            or request.min_freq > frequency[0]
+            or request.max_freq < frequency[-1]
+            or settings["effective"] != effective
+            or provenance.get("parameters") != effective
+            or any(
+                request.parameters[row["name"]].model_dump()
+                != dict(
+                    value=row["initial_value"],
+                    lower=row["lower"],
+                    upper=row["upper"],
+                    fixed=row["fixed"],
+                )
+                or (row["fixed"] and row["value"] != row["initial_value"])
+                for row in parameters
+            )
+        ):
+            raise ValueError("Saved PSD fit settings disagree with its components")
     _mapping(provenance.get("versions"), "software versions")
     # Extra metadata must obey the same non-executable, finite declarative
     # contract as known fields. In particular, a project codec may understand
     # Stingray objects but a PSD-fit record must never contain one.
     _mapping(record, "record metadata")
     return record
+
+
+def _effective_settings(record, norm, m, indices):
+    return {
+        "model": record["model"],
+        "norm": norm,
+        "m": float(m),
+        "min_freq": float(record["freq"][0]),
+        "max_freq": float(record["freq"][-1]),
+        "n_bins": int(len(indices)),
+        "frequency_index_start": int(indices[0]),
+        "frequency_index_stop_exclusive": int(indices[-1]) + 1,
+        "reference_frequency": record.get("reference_frequency", 1.0),
+        "parameters": [
+            {
+                key: item[key]
+                for key in ("name", "initial_value", "lower", "upper", "fixed")
+            }
+            for item in record["parameters"]
+        ],
+    }
 
 
 def build_psd_fit_record(
@@ -566,24 +647,7 @@ def build_psd_fit_record(
     }
     requested = _public_lineage(deepcopy(request_dict))
     indices = np.array(frequency_indices, dtype=np.int64, copy=True)
-    effective = {
-        "model": record["model"],
-        "norm": norm,
-        "m": float(m),
-        "min_freq": float(record["freq"][0]),
-        "max_freq": float(record["freq"][-1]),
-        "n_bins": int(len(indices)),
-        "frequency_index_start": int(indices[0]),
-        "frequency_index_stop_exclusive": int(indices[-1]) + 1,
-        "reference_frequency": record.get("reference_frequency", 1.0),
-        "parameters": [
-            {
-                key: item[key]
-                for key in ("name", "initial_value", "lower", "upper", "fixed")
-            }
-            for item in record["parameters"]
-        ],
-    }
+    effective = _effective_settings(record, norm, m, indices)
     warning_messages = list(
         dict.fromkeys(
             [*parent_identity.get("warnings", []), *record.get("warnings", [])]

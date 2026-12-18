@@ -757,3 +757,67 @@ def test_checksum_valid_corrupt_fit_project_rejects_before_any_publication(
     assert target.list_analysis_result_names() == ["existing"]
     assert target.list_spectrum_names() == []
     assert target.list_event_names() == []
+
+
+@pytest.mark.parametrize(
+    "model,format_name",
+    [
+        ("components_flat_1", "json"),
+        ("components_bend_4", "ecsv"),
+        ("components_cutoff_2", "fits"),
+        ("components_power_2", "json"),
+        ("components_bend_0", "fits"),
+    ],
+)
+def test_builder_fit_preserves_each_curve_and_request(
+    loaded_state, tmp_path, model, format_name
+):
+    from services.fit_products import validate_psd_fit
+    from services.modeling_service import ModelingService
+    from tests.test_modeling_service import body
+    from tests.test_psd_components import oracle, parameters, truth
+
+    response = SpectrumService(loaded_state).create_averaged_power_spectrum(
+        "ev1", 0.0625, 8, norm="leahy", output_name="parent"
+    )
+    assert response["success"], response
+    params = parameters(model)
+    for row in params.values():
+        row["fixed"] = True
+    service = ModelingService(loaded_state)
+    request = body(loaded_state, model=model, parameters=params, max_freq=8.0)
+    result = service.fit(request)
+    assert result["success"], result
+    record = loaded_state.get_analysis_result("fit")
+    assert record["settings"]["requested"]["parameters"] == params
+    np.testing.assert_allclose(
+        record["model_power"], oracle(record["freq"], model, truth(model)), rtol=2e-14
+    )
+    project = tmp_path / "components.srproj"
+    saved = ProjectService(loaded_state).save(
+        str(project), make_grant(project, "write"), {}
+    )
+    assert saved["success"], saved
+    restored = StateManager()
+    opened = ProjectService(restored).reopen(str(project), make_grant(project, "read"))
+    assert opened["success"], opened
+    reopened = restored.get_analysis_result("fit")
+    assert reopened["result_id"] == record["result_id"]
+    assert reopened["parameters"] == record["parameters"]
+    path = tmp_path / f"components.{format_name}"
+    exported = _export(restored, path, format_name)
+    assert exported["success"], exported
+    table, metadata = _read_independently(path, format_name)
+    assert metadata["parameter_convention"] == record["parameter_convention"]
+    for key, curve in record["components"].items():
+        np.testing.assert_array_equal(table["component_" + key], curve)
+    for key in ("parameter_convention", "settings", "parameters"):
+        broken = deepcopy(reopened)
+        if key == "parameter_convention":
+            broken[key]["peak_components"] = ["unknown"]
+        elif key == "settings":
+            broken[key]["requested"]["parameters"]["noise"]["lower"] = 0.11
+        else:
+            broken[key][-1]["value"] *= 1.1
+        with pytest.raises(ValueError):
+            validate_psd_fit(broken)

@@ -379,3 +379,36 @@ def test_fit_rejects_mismatched_worker_or_changed_parent_bins(state, change):
     with pytest.raises(ValueError, match="changed|captured"):
         service._publish(payload, outcome)
     assert state.get_analysis_result("fit") is None
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "lorentzian_2_fwhm",
+        "lorentzian_3_frequency",
+        "bend_frequency",
+        "steepening",
+        "unknown",
+        "extra",
+        "missing",
+    ],
+)
+def test_component_request_requires_complete_physical_bounds(state, bad):
+    from models.modeling import PsdFitRequest
+    from tests.test_psd_components import parameters
+
+    model = "components_bend_3"
+    request = body(state, model=model, parameters=parameters(model))
+    PsdFitRequest.model_validate(request)
+    if bad == "unknown":
+        request["model"] = "components_bend_5"
+    elif bad == "missing":
+        del request["parameters"]["lorentzian_2_amplitude"]
+    elif bad == "extra":
+        request["parameters"]["function"] = request["parameters"]["noise"]
+    else:
+        request["parameters"][bad]["lower"] = (
+            0 if bad.endswith("fwhm") or bad.startswith("bend") else -1
+        )
+    with pytest.raises(ValueError):
+        PsdFitRequest.model_validate(request)
