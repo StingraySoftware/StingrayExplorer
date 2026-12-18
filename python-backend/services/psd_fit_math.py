@@ -16,6 +16,8 @@ import numpy as np
 from scipy.optimize import minimize
 from scipy.special import gammaln
 
+from . import psd_components as builder
+
 REFERENCE_FREQUENCY = 1.0
 MODEL_NAMES = (
     "constant",
@@ -80,6 +82,8 @@ class FitCancelled(RuntimeError):
 
 def parameter_definitions(model: str) -> list[dict[str, Any]]:
     """Return detached definitions in canonical parameter/covariance order."""
+    if isinstance(model, str) and model in builder.MODELS:
+        return builder.definitions(model, _PARAMETERS)
     if model not in MODEL_NAMES:
         raise ValueError("Unsupported PSD model preset")
     names = ["noise"]
@@ -122,6 +126,8 @@ def _model_values(model: str, values: Mapping[str, Any]) -> dict[str, float]:
     if not isinstance(values, Mapping) or set(values) != set(names):
         raise ValueError("PSD model parameters do not match the selected preset")
     result = {name: _real_number(values[name], name) for name in names}
+    if model in builder.MODELS:
+        builder.check_domain(result)
     for name in (
         "noise",
         "continuum_amplitude",
@@ -138,6 +144,8 @@ def _model_values(model: str, values: Mapping[str, Any]) -> dict[str, float]:
 
 
 def _components(frequency: np.ndarray, model: str, values: dict) -> dict:
+    if model in builder.MODELS:
+        return builder.evaluate(frequency, model, values)[0]
     components = {"noise": np.full(frequency.shape, values["noise"], dtype=float)}
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
         if model != "constant":
@@ -297,11 +305,23 @@ def _configured_parameters(model, parameters):
         if name == "noise" and model == "constant" and lower <= 0:
             raise ValueError("The constant-noise lower bound must be positive")
         configured[name] = dict(value=value, lower=lower, upper=upper, fixed=fixed)
+    if model in builder.MODELS:
+        builder.check_domain({key: row["lower"] for key, row in configured.items()})
     return names, configured
 
 
 def _derivatives(frequency, model, values, names, *, second=False):
     """Analytic model derivatives; second derivatives are sparse component pairs."""
+    if model in builder.MODELS:
+        curves, first, seconds = builder.evaluate(
+            frequency, model, values, derivatives=True, second=second
+        )
+        jacobian = (
+            np.column_stack([first[key] for key in names])
+            if names
+            else np.empty((len(frequency), 0))
+        )
+        return np.sum(list(curves.values()), axis=0), jacobian, seconds
     components = _components(frequency, model, values)
     mean = np.sum(list(components.values()), axis=0)
     first = {"noise": np.ones(frequency.shape)}
@@ -371,11 +391,11 @@ def _parameter_scales(frequency, power, configured):
         amplitude = typical_power
     result = {}
     for name, row in configured.items():
-        if name == "continuum_index":
+        if name in ("continuum_index", "steepening"):
             scale = max(1.0, abs(row["value"]))
         elif name == "continuum_amplitude":
             scale = amplitude
-        elif name in ("lorentzian_frequency", "lorentzian_fwhm"):
+        elif name.endswith(("_frequency", "_fwhm")):
             scale = typical_frequency
         else:
             scale = typical_power
@@ -407,7 +427,7 @@ def _starting_values(frequency, power, model, configured, starts):
     count = max(1, frequency.size // 4)
     noise = _positive_mean(power[-count:])
     guess["noise"] = noise
-    if model != "constant":
+    if "continuum_index" in original:
         index = original["continuum_index"]
         low_frequency = float(np.exp(np.mean(np.log(frequency[:count]))))
         excess = max(_positive_mean(power[:count]) - noise, noise * 0.1)
@@ -431,12 +451,14 @@ def _starting_values(frequency, power, model, configured, starts):
         guess["lorentzian_fwhm"] = max(
             original["lorentzian_fwhm"], float(np.median(np.diff(frequency)))
         )
+    if model in builder.MODELS:
+        builder.seed_peaks(frequency, power, model, guess, configured)
     for candidate_index in range(1, starts):
         candidate = dict(guess)
         if candidate_index > 1:
             direction = -1 if candidate_index % 2 == 0 else 1
             candidate["noise"] *= 0.7 if direction < 0 else 1.3
-            if model != "constant":
+            if "continuum_index" in candidate:
                 candidate["continuum_index"] += direction * 0.3
             if model == "power_law_lorentzian_constant":
                 candidate["lorentzian_fwhm"] *= 2 if direction < 0 else 0.5
@@ -520,9 +542,9 @@ def _uncertainty(
             "At least one free parameter is at a bound; unconstrained local errors are unavailable."
         )
         return result, {}, bounds, precision
-    if model == "power_law_lorentzian_constant" and (
-        frequency.size < 2
-        or values["lorentzian_fwhm"] < float(np.median(np.diff(frequency)))
+    if any(
+        frequency.size < 2 or values[key] < float(np.median(np.diff(frequency)))
+        for key in builder.width_names(model)
     ):
         result["limitations"].append(
             "The Lorentzian width is unresolved by the original frequency bins; the center-evaluated model has no finite-window convolution or bin integration, so local errors are unavailable."
@@ -863,8 +885,8 @@ def fit_psd(
         )
     if free and uncertainty["status"] != "available":
         warnings.extend(uncertainty["limitations"][1:])
-    if model == "power_law_lorentzian_constant":
-        if frequencies.size < 2 or values["lorentzian_fwhm"] < 2 * float(
+    if widths := builder.width_names(model):
+        if frequencies.size < 2 or min(values[key] for key in widths) < 2 * float(
             np.median(np.diff(frequencies))
         ):
             warnings.append(
@@ -890,6 +912,7 @@ def fit_psd(
         "model": model,
         "reference_frequency": REFERENCE_FREQUENCY,
         "parameter_convention": {
+            **builder.conventions(model),
             "frequency_evaluation": "Mean model evaluated at original Fourier-bin centers; no finite-window convolution or frequency-bin integration",
             "power_law": "A * (frequency / 1 Hz) ** (-index)",
             "lorentzian": "peak_height / (1 + 4 * ((frequency - centroid) / FWHM) ** 2)",
