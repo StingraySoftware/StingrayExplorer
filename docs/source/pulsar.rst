@@ -127,6 +127,31 @@ even under a homogeneous source. Descriptive statistics are still retained.
 Where a supported linear tail probability underflows to zero, its finite natural
 logarithm and an underflow warning preserve the numerical interpretation.
 
+Phase dispersion on a light curve
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+On **Period Search**, expand **Phase dispersion minimization** and select an
+identified stored light curve. Choose an increasing positive frequency grid
+at or below half the inverse bin width, with 2 to 8,192 frequencies and 2 to
+256 phase bins. The calculation accepts up to one million samples and twenty
+million sample-frequency pairs. It requires more observed samples than
+phase bins and positive sample variance.
+
+The reference is the centre of the first accepted light-curve bin. The
+calculation skips incomplete bins and rejected fractional exposures. Apply
+any required fractional exposure correction to raw counts first. Time gaps
+stay on the original clock. This is an unweighted measurement using observed
+counts and a common bin width.
+
+The statistic θ divides the pooled within-phase sample variance by the sample
+variance of the entire accepted series. With N observations and K occupied
+phase bins, the within-phase residual sum of squares is divided by N − K.
+An empty group consumes no degree of freedom. A singleton consumes one and
+adds no residual scatter. Single-group trials are excluded from ranking.
+Look for minima and inspect the occupied and singleton counts. A minimum
+can result from sparse coverage or aliases. It carries no detection
+probability. Give the result a name for full grid export through General I/O.
+
 Calibrating a prespecified search
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

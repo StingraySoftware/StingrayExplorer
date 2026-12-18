@@ -537,6 +537,32 @@ def check_deadtime_jobs(directory, manifests, identities):
     print(f"Two detector identities and {expected.size} uncorrected powers verified")
 
 
+def check_dispersion(directory, manifests, result_id):
+    events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
+    selected = (events["PI"] >= 200) & (events["PI"] < 600)
+    counts = np.histogram(events["TIME"][selected], np.arange(2049) / 16)[0]
+    freq = np.linspace(4.875, 5.125, 65)
+    expected, occupancy = [], []
+    for trial in freq:
+        phases = np.floor(np.arange(len(counts)) * trial % 16)
+        parts = [counts[phases == index] for index in np.unique(phases)]
+        sse = sum(np.dot(p-p.mean(), p-p.mean()) for p in parts)
+        expected.append(sse / (len(counts) - len(parts)) / counts.var(ddof=1))
+        occupancy.append(len(parts))
+    assert freq[np.argmin(expected)] == 5
+    for manifest in manifests:
+        saved = manifest["renderer"]["$dict"]["Phase dispersion minimization"]["$dict"]
+        stored = manifest["state"]["$dict"]["analysis_results"]["$dict"]["fold_variance"]["$dict"]
+        assert stored["provenance"]["$dict"]["result_id"] == saved["resultIdentity"]["$dict"]["resultId"] == result_id
+        for data in (stored, saved["result"]["$dict"]):
+            assert data["lightcurve_id"] == manifest["lightcurve_ids"]["workflow_lc"]
+            np.testing.assert_array_equal(data["freq"], freq)
+            np.testing.assert_array_equal(data["occupied_bins"], occupancy)
+            np.testing.assert_allclose(data["theta"], expected, rtol=1e-12)
+        assert manifest["workspace"]["$dict"]["fields"]["$dict"]["Pulsar/Dispersion:samples"] == "135"
+    print("Verified 65 phase dispersion values and occupancies for 2048 bins in three projects")
+
+
 def check_arrival_times(directory, manifests, result_id):
     time = fits.getdata(directory / "pulsar_observation.evt", extname="EVENTS")["TIME"] - 300000000
     hist = np.histogram2d(time, time*7.125 % 1, bins=(np.arange(17)*16, np.arange(33)/32))[0]
@@ -1534,6 +1560,9 @@ def main(directory: Path):
     candidate = next(
         (row["candidate"] for row in report["checks"] if "candidate" in row), None
     )
+    dispersion = next((row["dispersion"] for row in report["checks"] if "dispersion" in row), None)
+    if dispersion:
+        check_dispersion(directory, manifests, dispersion)
     arrivals = next((row["arrivalTimes"] for row in report["checks"] if "arrivalTimes" in row), None)
     if arrivals:
         check_arrival_times(directory, manifests, arrivals)
@@ -1556,7 +1585,7 @@ def main(directory: Path):
         print("Verified original and response-calibrated energies, channel data and provenance in all three projects")
     if observations:
         print("Checked 63 pooled Leahy powers, errors, 13 segments, exposure and parent IDs in three projects")
-    if not any((arrivals, null_id, exchange, presto, xspec, qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
+    if not any((dispersion, arrivals, null_id, exchange, presto, xspec, qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)

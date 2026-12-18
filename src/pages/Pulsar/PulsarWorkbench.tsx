@@ -18,6 +18,7 @@ import type { PulsarView } from '@/types/pulsar';
 import { pulsarInputs } from './validation';
 import { samePulsarRequest, usePulsarAuthority } from './usePulsarAuthority';
 import PulsarResults from './PulsarResults';
+import PhaseDispersion from './PeriodSearch/PhaseDispersion';
 
 const TITLES = { search: 'Period Search', fold: 'Phase Folding', phaseogram: 'Phaseogram' };
 const RUN_LABELS = { search: 'Search periods', fold: 'Fold events', phaseogram: 'Create phaseogram' };
@@ -97,6 +98,7 @@ export default function PulsarWorkbench({ operation }: { operation: PulsarOperat
   const field = (key: keyof PulsarDraft, label: string, helper?: string) => <TextField label={label} size="small" value={draft.text(key)} onChange={(event) => draft.update(key, event.target.value)} helperText={helper} />;
 
   return <PageTemplate title={TITLES[operation]} description={operation === 'search' ? 'Search a declared frequency grid and inspect coherent pulse candidates.' : operation === 'fold' ? 'Fold photon arrival times using a frequency and optional spin derivatives.' : 'Inspect pulse phase evolution with the recorded observing exposure.'} category="Pulsar Analysis" status="ready">
+    {operation === 'search' && <PhaseDispersion />}
     <Grid container spacing={3}>
       <Grid size={{ xs: 12, lg: 4 }}><Card variant="outlined"><CardContent><Stack spacing={2}>
         <Typography variant="h6">{operation === 'search' ? 'Frequency search' : 'Timing solution'}</Typography>

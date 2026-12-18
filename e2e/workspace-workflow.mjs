@@ -84,6 +84,7 @@ const { values } = parseArgs({ options: {
   'search-calibration': { type: 'boolean' },
   'refine-peak': { type: 'boolean' },
   'h-test': { type: 'boolean' },
+  'phase-dispersion': { type: 'boolean' },
   'arrival-times': { type: 'boolean' },
   dashboard: { type: 'boolean' },
   'lomb-scargle': { type: 'boolean' },
@@ -558,6 +559,32 @@ try {
     await page.getByRole('button', { name: 'Event list', exact: true }).click();
   }
 
+  if (values['phase-dispersion']) {
+    await navigate('/pulsar/search', 'Period Search');
+    const panel = page.getByRole('region', { name: 'Phase dispersion minimization' });
+    await panel.getByRole('button', { name: /Phase dispersion minimization/ }).click();
+    await choose('Light curve', /workflow_lc/);
+    const field = name => panel.getByLabel(name, { exact: true });
+    await field('Lower frequency (Hz)').fill('4.875');
+    const submit = panel.getByRole('button', { name: 'Search dispersion' });
+    assert.ok(await submit.isDisabled());
+    await field('Upper frequency (Hz)').fill('5.125');
+    await field('Dispersion trials').fill('65');
+    await field('Store as (optional)').fill('fold_variance');
+    const [submission, delivered] = await Promise.all([
+      responseAfter('/api/pulsar/phase-dispersion', () => submit.click()),
+      page.waitForResponse(item => /^\/api\/jobs\/[^/]+\/result$/.test(new URL(item.url()).pathname)),
+    ]);
+    assert.equal(new URL(delivered.url()).pathname, '/api/jobs/' + submission.data.job_id + '/result');
+    const response = await delivered.json();
+    assert.ok(response.success, response.message);
+    assert.equal(response.data.lightcurve_id, lightcurve.data.result_id);
+    assert.equal(response.data.best_frequency, 5);
+    await panel.getByText('Result ID: ' + response.stored_result.result_id, { exact: true }).waitFor();
+    await panel.getByRole('button', { name: 'Export result' }).waitFor();
+    await field('Dispersion trials').fill('135');
+    record('light curve phase dispersion retains original bins, grid and curve identity', { dispersion: response.stored_result.result_id });
+  }
   if (values['search-calibration'] || values['h-test'] || values['refine-peak'] || values['arrival-times']) {
     const path = join(output, 'pulsar_observation.evt');
     execFileSync(python, [join(root, 'e2e/create_pulsar_fixture.py'), path]);
