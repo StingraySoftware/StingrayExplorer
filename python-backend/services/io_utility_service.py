@@ -33,7 +33,7 @@ from stingray.bispectrum import Bispectrum
 from stingray.io import high_precision_keyword_read, pi_to_energy, read_rmf
 
 from .result_registry import REGISTRY, kind_of
-from . import spectral_exchange, verified_table, xspec_export
+from . import presto_export, spectral_exchange, verified_table, xspec_export
 from .fit_products import claims_psd_fit, fit_identity, fit_table, validate_psd_fit
 from .posterior_products import (
     claims_psd_posterior,
@@ -105,6 +105,7 @@ EXPORT_EXTENSIONS = {
     "hdf5": ".hdf5",
     "qdp": ".qdp",
     "xspec": ".zip",
+    "presto": ".zip",
 }
 EXPORT_OBJECT_TYPES = {kind.export_object_type for kind in REGISTRY}
 STORE_FOR_OBJECT_TYPE = {kind.export_object_type: kind.store for kind in REGISTRY}
@@ -3829,6 +3830,15 @@ class IOUtilityService(BaseService):
                 "notes": "Generic FITS binary table, not an OGIP/HEASoft event product.",
             },
             "hdf5": copy.deepcopy(hdf5_capability or _hdf5_capability()),
+            "presto": {
+                "supported": object_type == "lightcurve",
+                "notes": (
+                    "ZIP with little-endian float32 counts and observation fields. "
+                    "Requires 2 to 131,072 contiguous, fully exposed Poisson bins, even length, "
+                    "exact count conversion and source JSON up to 8 MiB. No clock correction is applied. "
+                    "External PRESTO loading awaits validation."
+                ),
+            },
             "xspec": {
                 "supported": object_type in {"spectrum", "analysis_result"},
                 "notes": (
@@ -4005,10 +4015,18 @@ class IOUtilityService(BaseService):
                         else:
                             format_reasons["qdp"] = "QDP requires 1 to 32,768 bins"
                             format_reasons["xspec"] = "XSPEC requires 1 to 32,768 bins"
+                    if object_type == "lightcurve" and entry["exportable"] and entry.get("result_id"):
+                        restriction = presto_export.reason(obj, row_count)
+                        if restriction:
+                            format_reasons["presto"] = restriction
+                        else:
+                            entry["formats"].append("presto")
                     objects.append(entry)
 
             if any("qdp" in entry["formats"] for entry in objects):
                 enabled_formats.extend(("qdp", "xspec"))
+            if any("presto" in entry["formats"] for entry in objects):
+                enabled_formats.append("presto")
             matrix = {
                 object_type: self._format_capabilities(object_type, hdf5_capability)
                 for object_type in sorted(EXPORT_OBJECT_TYPES)
@@ -4180,6 +4198,7 @@ class IOUtilityService(BaseService):
         destination_path: str,
         destination_grant: str,
         expected_result_id: str | None = None,
+        *, presto: presto_export.PrestoFields | dict | None = None,
     ) -> dict[str, Any]:
         context_stack = ExitStack()
         warning_messages: list[str] = []
@@ -4203,6 +4222,12 @@ class IOUtilityService(BaseService):
                 raise ValueError(
                     "format must be one of: " + ", ".join(EXPORT_EXTENSIONS)
                 )
+            if requested_format == "presto":
+                if object_type != "lightcurve" or not expected_result_id or presto is None:
+                    raise ValueError("PRESTO requires an identified light curve and observation fields")
+                presto = presto_export.PrestoFields.model_validate(presto)
+            elif presto is not None:
+                raise ValueError("Observation fields are only valid for PRESTO")
             expected_extension = EXPORT_EXTENSIONS[requested_format]
             if path.suffix.lower() != expected_extension:
                 raise ValueError(
@@ -4255,6 +4280,8 @@ class IOUtilityService(BaseService):
                 or not 0 < row_count <= spectral_exchange.MAX_SPECTRAL_ROWS
             ):
                 raise ValueError(f"{requested_format.upper()} requires an identified one-dimensional power, cross or energy spectrum with 1 to 32,768 bins")
+            if requested_format == "presto" and row_count > presto_export.MAX_BINS:
+                raise ValueError("PRESTO supports up to 131,072 bins")
             table = _export_table_for_object(
                 obj,
                 object_type,
@@ -4264,19 +4291,24 @@ class IOUtilityService(BaseService):
                 raise ValueError(
                     "Export table row count does not match the loaded object"
                 )
-            if requested_format in ("qdp", "xspec"):
+            if requested_format in ("qdp", "xspec", "presto"):
                 payload = _json_export_payload(
                     table, object_type=object_type, object_name=object_name,
                     warnings_out=warning_messages,
                 )
-                writer = (
-                    spectral_exchange.export_qdp
-                    if requested_format == "qdp"
-                    else xspec_export.export_xspec
-                )
-                receipt = writer(
-                    publication, obj, payload, expected_result_id, warning_messages
-                )
+                if requested_format == "presto":
+                    receipt = presto_export.export_presto(
+                        publication, obj, payload, expected_result_id, warning_messages, presto
+                    )
+                else:
+                    writer = (
+                        spectral_exchange.export_qdp
+                        if requested_format == "qdp"
+                        else xspec_export.export_xspec
+                    )
+                    receipt = writer(
+                        publication, obj, payload, expected_result_id, warning_messages
+                    )
                 return self.create_result(
                     True, receipt, f"Exported verified {requested_format.upper()} spectrum",
                     warnings=warning_messages,

@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from services.io_utility_service import IOUtilityService, MAX_EXACT_CHANNEL
 from routes.utility_models import UtilityResponse
+from services.presto_export import PrestoFields
 
 router = APIRouter()
 
@@ -63,7 +64,8 @@ class ExportObjectRequest(BaseModel):
 
     object_type: Literal["event_list", "lightcurve", "analysis_result", "spectrum"]
     object_name: str = Field(min_length=1)
-    format: Literal["csv", "ecsv", "json", "fits", "hdf5", "qdp", "xspec"]
+    format: Literal["csv", "ecsv", "json", "fits", "hdf5", "qdp", "xspec", "presto"]
+    presto: PrestoFields | None = None
     destination_path: str = Field(min_length=1, max_length=4_096)
     destination_grant: str = Field(min_length=1, max_length=512)
     expected_result_id: str | None = Field(default=None, min_length=1, max_length=128)
@@ -149,6 +151,7 @@ async def export_object(
         destination_path=request.destination_path,
         destination_grant=request.destination_grant,
         expected_result_id=request.expected_result_id,
+        **({"presto": request.presto} if request.presto is not None else {}),
     )
 
 

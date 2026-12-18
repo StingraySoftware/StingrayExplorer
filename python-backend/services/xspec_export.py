@@ -8,7 +8,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import numpy as np
 from astropy.io import fits
 
-from .spectral_exchange import export_identity, geometry, publish_spectral_file
+from .spectral_exchange import export_identity, geometry, publish_exchange_file
 
 _GUIDE = """Stingray Explorer XSPEC exchange v1
 
@@ -261,7 +261,7 @@ def export_xspec(publication, obj, payload, expected_id, warnings):
             np.savetxt(stream, values, fmt="%.17g")
             archive.writestr(name, stream.getvalue())
     digest = hashlib.sha256(source).hexdigest()
-    receipt = publish_spectral_file(
+    receipt = publish_exchange_file(
         publication,
         payload,
         identity,

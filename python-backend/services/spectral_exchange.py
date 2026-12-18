@@ -183,7 +183,7 @@ def export_identity(obj, payload, expected_id, label):
 def export_qdp(publication, obj, payload, expected_id, warnings):
     identity = export_identity(obj, payload, expected_id, "QDP")
     raw = encode_qdp(obj, payload)
-    return publish_spectral_file(
+    return publish_exchange_file(
         publication,
         payload,
         identity,
@@ -199,7 +199,7 @@ def export_qdp(publication, obj, payload, expected_id, warnings):
     )
 
 
-def publish_spectral_file(
+def publish_exchange_file(
     publication, payload, identity, warnings, fmt, suffix, raw, verify, checks
 ):
     """Verify bytes and semantics before granting exclusive visibility."""
