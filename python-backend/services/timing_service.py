@@ -4,6 +4,7 @@ Timing service for timing analysis operations.
 Handles bispectrum, power colors, and other timing analysis.
 """
 
+from copy import deepcopy
 from datetime import datetime, timezone
 from uuid import uuid4
 from typing import Any, Dict, Optional
@@ -610,134 +611,23 @@ class TimingService(BaseService):
                         gti=gti,
                     )
 
-            # AveragedCrossspectrum.time_lag()/phase_lag() return (lag, err);
-            # Crossspectrum.time_lag()/phase_lag() return the lag only.
-            with collect_warnings(scientific_warnings):
-                lag_result = cs.time_lag()
-                phase_result = cs.phase_lag()
-            if isinstance(lag_result, tuple):
-                time_lags, time_lags_err = lag_result
-            else:
-                time_lags, time_lags_err = lag_result, None
-            if isinstance(phase_result, tuple):
-                phase_lags, phase_lags_err = phase_result
-            else:
-                phase_lags, phase_lags_err = phase_result, None
-            if phase_lags_err is not None:
-                # Releases before 2.3.0 compute these differently; use the
-                # Stingray 2.3 values so every release gives the same errors.
-                backported = averaged_phase_lag_errors(cs)
-                if backported is not None:
-                    phase_lags_err = backported
-                    time_lags_err = backported / (
-                        2 * np.pi * np.asarray(cs.freq, dtype=float)
-                    )
-
-            freq = np.asarray(cs.freq, dtype=float)
-            time_lags = np.real(np.asarray(time_lags))
-            phase_lags = np.real(np.asarray(phase_lags))
-            if time_lags_err is not None:
-                time_lags_err = np.real(np.asarray(time_lags_err))
-            if phase_lags_err is not None:
-                phase_lags_err = np.real(np.asarray(phase_lags_err))
-
-            if time_lags.shape != freq.shape:
-                raise ValueError(
-                    f"Unexpected time_lag() result shape {time_lags.shape}"
-                )
-            if phase_lags.shape != freq.shape:
-                raise ValueError(
-                    f"Unexpected phase_lag() result shape {phase_lags.shape}"
-                )
-
-            if freq_range:
-                mask = (freq >= freq_range[0]) & (freq <= freq_range[1])
-                freq = freq[mask]
-                time_lags = time_lags[mask]
-                phase_lags = phase_lags[mask]
-                if time_lags_err is not None:
-                    time_lags_err = time_lags_err[mask]
-                if phase_lags_err is not None:
-                    phase_lags_err = phase_lags_err[mask]
-
-            if averaged:
-                undefined = ~np.isfinite(np.asarray(phase_lags_err, dtype=float))
-                if undefined.any():
-                    scientific_warnings.append(
-                        f"{int(undefined.sum())} of {undefined.size} lag "
-                        "uncertainties are undefined (zero or invalid raw "
-                        "coherence); those error bars are null."
-                    )
-            else:
-                scientific_warnings.append(
-                    "Lag uncertainties are unavailable for a single (non-averaged) "
-                    "cross spectrum: Stingray's Crossspectrum.phase_lag and "
-                    "time_lag return no errors. Average over segments for error bars."
-                )
-
-            lag_units = {"freq": "Hz", "time_lags": "s"}
-            if time_lags_err is not None:
-                lag_units["time_lags_err"] = "s"
-            lag_units["phase_lags"] = "rad"
-            if phase_lags_err is not None:
-                lag_units["phase_lags_err"] = "rad"
-            n_segments = int(np.max(cs.m)) if averaged else 1
-            effective_segment = float(cs.segment_size) if averaged else None
-            lag_error_method = (
-                averaged_lag_error_method()
-                if averaged
-                else "unavailable for a single cross spectrum"
-            )
-            result_data = {
-                "name": output_name,
-                "dt": float(cs.dt),
-                "segment_size": effective_segment,
-                "requested_segment_size": segment_size if averaged else None,
-                "spectrum_type": spectrum_type,
-                "n_segments": n_segments,
-                "warnings": scientific_warnings,
-                "selections": [
-                    selection_record(event_list_1),
-                    selection_record(event_list_2),
-                ],
-                "freq": freq.tolist(),
-                "time_lags": _finite_list(time_lags),
-                "time_lags_err": (
-                    _finite_list(time_lags_err) if time_lags_err is not None else None
-                ),
-                "phase_lags": _finite_list(phase_lags),
-                "phase_lags_err": (
-                    _finite_list(phase_lags_err) if phase_lags_err is not None else None
-                ),
-                "lag_error_method": lag_error_method,
-                "freq_range": freq_range,
-                "metadata": {
-                    "units": lag_units,
-                    "non_column_fields": ["freq_range"],
-                    "phase_lag_definition": "numpy.angle of the Stingray cross spectrum, radians on (-pi, pi]; time_lags = phase_lags / (2 pi freq)",
+            result_data = lag_product(
+                cs,
+                input_source={
+                    "kind": "event_list_pair",
+                    "names": [event_list_1_name, event_list_2_name],
+                    "dataset_ids": list(source_ids),
+                    "selections": [
+                        selection_record(event_list_1),
+                        selection_record(event_list_2),
+                    ],
                 },
-                "provenance": operation_provenance(
-                    "timing_time_lags",
-                    input_source={
-                        "kind": "event_list_pair",
-                        "names": [event_list_1_name, event_list_2_name],
-                        "dataset_ids": list(source_ids),
-                        "selections": [
-                            selection_record(event_list_1),
-                            selection_record(event_list_2),
-                        ],
-                    },
-                    parameters={
-                        "dt": float(cs.dt),
-                        "segment_size": effective_segment,
-                        "requested_segment_size": segment_size if averaged else None,
-                        "spectrum_type": spectrum_type,
-                        "freq_range": freq_range,
-                        "output_name": output_name,
-                    },
-                    lag_error_method=lag_error_method,
-                ),
-            }
+                output_name=output_name,
+                scientific_warnings=scientific_warnings,
+                segment_size=segment_size,
+                spectrum_type=spectrum_type,
+                freq_range=freq_range,
+            )
 
             with (
                 self.state.guard_event_source(event_list_1_name, source_ids[0]),
@@ -876,141 +766,22 @@ class TimingService(BaseService):
                     gti=common_gtis(event_list_1, event_list_2),
                 )
 
-            # Stingray's coherence() returns (coherence, uncertainty) for
-            # averaged cross spectra (Vaughan & Nowak 1997).
-            with collect_warnings(scientific_warnings):
-                coh_result = averaged_raw_coherence(cs)
-            if isinstance(coh_result, tuple):
-                coherence_vals, coherence_err = coh_result
-            else:
-                coherence_vals, coherence_err = coh_result, None
-
-            coherence_vals = np.real(np.asarray(coherence_vals))
-            if coherence_vals.shape != np.asarray(cs.freq).shape:
-                raise ValueError(
-                    f"Unexpected coherence() result shape {coherence_vals.shape}"
-                )
-
-            # g^2 is 0 where the noise bias exceeds the cross power, as in
-            # Stingray 2.3; any other invalid uncertainty becomes a null bar.
-            if coherence_err is not None:
-                coherence_err = np.asarray(coherence_err, dtype=float)
-                bad_error = ~np.isfinite(coherence_err) | (coherence_err < 0)
-                if bad_error.any():
-                    scientific_warnings.append(
-                        "Some coherence uncertainties are undefined; affected error bars are null."
-                    )
-                    coherence_err = np.where(bad_error, np.nan, coherence_err)
-            # Intrinsic coherence (VN97): undefined bins stay null, never
-            # clipped or filled, and unsupported releases say so explicitly.
-            with collect_warnings(scientific_warnings):
-                intrinsic = averaged_intrinsic_coherence(
-                    cs, adjust_bias=intrinsic_adjust_bias
-                )
-            n_averaged = int(np.max(cs.m))
-            intrinsic_vals = intrinsic_err = None
-            intrinsic_unavailable = None
-            if intrinsic is None:
-                intrinsic_unavailable = INTRINSIC_COHERENCE_UNAVAILABLE
-                scientific_warnings.append(INTRINSIC_COHERENCE_UNAVAILABLE)
-            else:
-                intrinsic_vals, intrinsic_err = intrinsic
-                if intrinsic_vals.shape != np.asarray(cs.freq).shape:
-                    raise ValueError(
-                        "Unexpected intrinsic_coherence() result shape "
-                        f"{intrinsic_vals.shape}"
-                    )
-                n_bins = intrinsic_vals.size
-                if n_averaged < 50:
-                    scientific_warnings.append(
-                        "Intrinsic coherence and its uncertainty assume Gaussian "
-                        "statistics from at least 50 averaged segments; only "
-                        f"{n_averaged} were averaged. Use more or shorter segments."
-                    )
-                low_power = np.isnan(intrinsic_vals)
-                if low_power.any():
-                    scientific_warnings.append(
-                        f"{int(low_power.sum())} of {n_bins} frequency bins have a "
-                        "power within 3 sigma of its Poisson level (too few counts "
-                        "or too little variability); intrinsic coherence is "
-                        "undefined there and left null."
-                    )
-                zero = ~low_power & (intrinsic_vals == 0)
-                if zero.any():
-                    scientific_warnings.append(
-                        f"{int(zero.sum())} of {n_bins} frequency bins have a noise "
-                        "bias larger than the squared cross-spectrum amplitude; "
-                        "intrinsic coherence is 0 there with an undefined "
-                        "uncertainty."
-                    )
-                bad_intrinsic_error = ~np.isfinite(intrinsic_err) | (intrinsic_err < 0)
-                intrinsic_err = np.where(bad_intrinsic_error, np.nan, intrinsic_err)
-            coherence_units = {"freq": "Hz", "coherence": "1"}
-            if coherence_err is not None:
-                coherence_units["coherence_err"] = "1"
-            if intrinsic is not None:
-                coherence_units["intrinsic_coherence"] = "1"
-                coherence_units["intrinsic_coherence_err"] = "1"
-            result_data = {
-                "name": output_name,
-                "dt": float(cs.dt),
-                "segment_size": float(cs.segment_size),
-                "requested_segment_size": segment_size,
-                "warnings": scientific_warnings,
-                "selections": [
-                    selection_record(event_list_1),
-                    selection_record(event_list_2),
-                ],
-                # The FITS clock can promote this axis to longdouble. Its
-                # tolist() retains NumPy scalars that FastAPI cannot encode.
-                # Match the lag and cross-spectrum JSON projections.
-                "freq": np.asarray(cs.freq, dtype=float).tolist(),
-                "coherence": _finite_list(coherence_vals),
-                "coherence_err": (
-                    _finite_list(coherence_err) if coherence_err is not None else None
-                ),
-                "n_segments": int(cs.m) if hasattr(cs, "m") else None,
-                "intrinsic_coherence": (
-                    _finite_list(intrinsic_vals) if intrinsic_vals is not None else None
-                ),
-                "intrinsic_coherence_err": (
-                    _finite_list(intrinsic_err) if intrinsic_err is not None else None
-                ),
-                "intrinsic_coherence_unavailable": intrinsic_unavailable,
-                "intrinsic_adjust_bias": bool(intrinsic_adjust_bias),
-                "metadata": {
-                    "units": coherence_units,
-                    "coherence_definition": "Ingram (2019) raw coherence max(|<C>|^2 - b^2, 0) / (<P1><P2>), b^2 the m-average noise bias, 0 above 500 averages, as Stingray 2.3 AveragedCrossspectrum.raw_coherence; 0 where the bias exceeds the cross power; uncertainty VN97 sqrt(2) g^2 (1 - g^2) / sqrt(g^2 m), at least 1/m",
-                    "intrinsic_coherence_definition": "Vaughan & Nowak (1997) (|<C>|^2 - b^2) / ((<P1> - N1)(<P2> - N2)) from stingray.fourier.intrinsic_coherence; b^2 from Ingram (2019), 0 above 500 averages; uncertainty VN97 eq. 8 (high powers, high coherence); null where a power is within 3 sigma of its Poisson level; not clipped to [0, 1]",
+            result_data = coherence_product(
+                cs,
+                input_source={
+                    "kind": "event_list_pair",
+                    "names": [event_list_1_name, event_list_2_name],
+                    "dataset_ids": list(source_ids),
+                    "selections": [
+                        selection_record(event_list_1),
+                        selection_record(event_list_2),
+                    ],
                 },
-                "provenance": operation_provenance(
-                    "timing_coherence",
-                    input_source={
-                        "kind": "event_list_pair",
-                        "names": [event_list_1_name, event_list_2_name],
-                        "dataset_ids": list(source_ids),
-                        "selections": [
-                            selection_record(event_list_1),
-                            selection_record(event_list_2),
-                        ],
-                    },
-                    parameters={
-                        "dt": float(cs.dt),
-                        "segment_size": float(cs.segment_size),
-                        "requested_segment_size": segment_size,
-                        "coherence_estimator": "raw_noise_bias_corrected_with_n_averaged",
-                        "intrinsic_coherence_estimator": (
-                            None
-                            if intrinsic is None
-                            else "vaughan_nowak_1997_adjusted_bias"
-                            if intrinsic_adjust_bias
-                            else "vaughan_nowak_1997"
-                        ),
-                        "intrinsic_adjust_bias": bool(intrinsic_adjust_bias),
-                        "output_name": output_name,
-                    },
-                ),
-            }
+                output_name=output_name,
+                scientific_warnings=scientific_warnings,
+                segment_size=segment_size,
+                intrinsic_adjust_bias=intrinsic_adjust_bias,
+            )
 
             with (
                 self.state.guard_event_source(event_list_1_name, source_ids[0]),
@@ -1034,3 +805,259 @@ class TimingService(BaseService):
             )
             result["warnings"] = scientific_warnings
             return result
+
+
+def lag_product(
+    cs,
+    *,
+    input_source,
+    output_name,
+    scientific_warnings,
+    segment_size,
+    spectrum_type,
+    freq_range,
+):
+    averaged = spectrum_type == "averaged"
+    # AveragedCrossspectrum.time_lag()/phase_lag() return (lag, err);
+    # Crossspectrum.time_lag()/phase_lag() return the lag only.
+    with collect_warnings(scientific_warnings):
+        lag_result = cs.time_lag()
+        phase_result = cs.phase_lag()
+    if isinstance(lag_result, tuple):
+        time_lags, time_lags_err = lag_result
+    else:
+        time_lags, time_lags_err = lag_result, None
+    if isinstance(phase_result, tuple):
+        phase_lags, phase_lags_err = phase_result
+    else:
+        phase_lags, phase_lags_err = phase_result, None
+    if phase_lags_err is not None:
+        # Releases before 2.3.0 compute these differently; use the
+        # Stingray 2.3 values so every release gives the same errors.
+        backported = averaged_phase_lag_errors(cs)
+        if backported is not None:
+            phase_lags_err = backported
+            time_lags_err = backported / (2 * np.pi * np.asarray(cs.freq, dtype=float))
+
+    freq = np.asarray(cs.freq, dtype=float)
+    time_lags = np.real(np.asarray(time_lags))
+    phase_lags = np.real(np.asarray(phase_lags))
+    if time_lags_err is not None:
+        time_lags_err = np.real(np.asarray(time_lags_err))
+    if phase_lags_err is not None:
+        phase_lags_err = np.real(np.asarray(phase_lags_err))
+
+    if time_lags.shape != freq.shape:
+        raise ValueError(f"Unexpected time_lag() result shape {time_lags.shape}")
+    if phase_lags.shape != freq.shape:
+        raise ValueError(f"Unexpected phase_lag() result shape {phase_lags.shape}")
+
+    if freq_range:
+        mask = (freq >= freq_range[0]) & (freq <= freq_range[1])
+        freq = freq[mask]
+        time_lags = time_lags[mask]
+        phase_lags = phase_lags[mask]
+        if time_lags_err is not None:
+            time_lags_err = time_lags_err[mask]
+        if phase_lags_err is not None:
+            phase_lags_err = phase_lags_err[mask]
+
+    if averaged:
+        undefined = ~np.isfinite(np.asarray(phase_lags_err, dtype=float))
+        if undefined.any():
+            scientific_warnings.append(
+                f"{int(undefined.sum())} of {undefined.size} lag "
+                "uncertainties are undefined (zero or invalid raw "
+                "coherence); those error bars are null."
+            )
+    else:
+        scientific_warnings.append(
+            "Lag uncertainties are unavailable for a single (non-averaged) "
+            "cross spectrum: Stingray's Crossspectrum.phase_lag and "
+            "time_lag return no errors. Average over segments for error bars."
+        )
+
+    lag_units = {"freq": "Hz", "time_lags": "s"}
+    if time_lags_err is not None:
+        lag_units["time_lags_err"] = "s"
+    lag_units["phase_lags"] = "rad"
+    if phase_lags_err is not None:
+        lag_units["phase_lags_err"] = "rad"
+    n_segments = int(np.max(cs.m)) if averaged else 1
+    effective_segment = float(cs.segment_size) if averaged else None
+    lag_error_method = (
+        averaged_lag_error_method()
+        if averaged
+        else "unavailable for a single cross spectrum"
+    )
+    result_data = {
+        "name": output_name,
+        "dt": float(cs.dt),
+        "segment_size": effective_segment,
+        "requested_segment_size": segment_size if averaged else None,
+        "spectrum_type": spectrum_type,
+        "n_segments": n_segments,
+        "warnings": scientific_warnings,
+        "selections": deepcopy(input_source["selections"]),
+        "freq": freq.tolist(),
+        "time_lags": _finite_list(time_lags),
+        "time_lags_err": (
+            _finite_list(time_lags_err) if time_lags_err is not None else None
+        ),
+        "phase_lags": _finite_list(phase_lags),
+        "phase_lags_err": (
+            _finite_list(phase_lags_err) if phase_lags_err is not None else None
+        ),
+        "lag_error_method": lag_error_method,
+        "freq_range": freq_range,
+        "metadata": {
+            "units": lag_units,
+            "non_column_fields": ["freq_range"],
+            "phase_lag_definition": "numpy.angle of the Stingray cross spectrum, radians on (-pi, pi]; time_lags = phase_lags / (2 pi freq)",
+        },
+        "provenance": operation_provenance(
+            "timing_time_lags",
+            input_source=input_source,
+            parameters={
+                "dt": float(cs.dt),
+                "segment_size": effective_segment,
+                "requested_segment_size": segment_size if averaged else None,
+                "spectrum_type": spectrum_type,
+                "freq_range": freq_range,
+                "output_name": output_name,
+            },
+            lag_error_method=lag_error_method,
+        ),
+    }
+    return result_data
+
+
+def coherence_product(
+    cs,
+    *,
+    input_source,
+    output_name,
+    scientific_warnings,
+    segment_size,
+    intrinsic_adjust_bias,
+):
+    # Stingray's coherence() returns (coherence, uncertainty) for
+    # averaged cross spectra (Vaughan & Nowak 1997).
+    with collect_warnings(scientific_warnings):
+        coh_result = averaged_raw_coherence(cs)
+    if isinstance(coh_result, tuple):
+        coherence_vals, coherence_err = coh_result
+    else:
+        coherence_vals, coherence_err = coh_result, None
+
+    coherence_vals = np.real(np.asarray(coherence_vals))
+    if coherence_vals.shape != np.asarray(cs.freq).shape:
+        raise ValueError(f"Unexpected coherence() result shape {coherence_vals.shape}")
+
+    # g^2 is 0 where the noise bias exceeds the cross power, as in
+    # Stingray 2.3; any other invalid uncertainty becomes a null bar.
+    if coherence_err is not None:
+        coherence_err = np.asarray(coherence_err, dtype=float)
+        bad_error = ~np.isfinite(coherence_err) | (coherence_err < 0)
+        if bad_error.any():
+            scientific_warnings.append(
+                "Some coherence uncertainties are undefined; affected error bars are null."
+            )
+            coherence_err = np.where(bad_error, np.nan, coherence_err)
+    # Intrinsic coherence (VN97): undefined bins stay null, never
+    # clipped or filled, and unsupported releases say so explicitly.
+    with collect_warnings(scientific_warnings):
+        intrinsic = averaged_intrinsic_coherence(cs, adjust_bias=intrinsic_adjust_bias)
+    n_averaged = int(np.max(cs.m))
+    intrinsic_vals = intrinsic_err = None
+    intrinsic_unavailable = None
+    if intrinsic is None:
+        intrinsic_unavailable = INTRINSIC_COHERENCE_UNAVAILABLE
+        scientific_warnings.append(INTRINSIC_COHERENCE_UNAVAILABLE)
+    else:
+        intrinsic_vals, intrinsic_err = intrinsic
+        if intrinsic_vals.shape != np.asarray(cs.freq).shape:
+            raise ValueError(
+                f"Unexpected intrinsic_coherence() result shape {intrinsic_vals.shape}"
+            )
+        n_bins = intrinsic_vals.size
+        if n_averaged < 50:
+            scientific_warnings.append(
+                "Intrinsic coherence and its uncertainty assume Gaussian "
+                "statistics from at least 50 averaged segments; only "
+                f"{n_averaged} were averaged. Use more or shorter segments."
+            )
+        low_power = np.isnan(intrinsic_vals)
+        if low_power.any():
+            scientific_warnings.append(
+                f"{int(low_power.sum())} of {n_bins} frequency bins have a "
+                "power within 3 sigma of its Poisson level (too few counts "
+                "or too little variability); intrinsic coherence is "
+                "undefined there and left null."
+            )
+        zero = ~low_power & (intrinsic_vals == 0)
+        if zero.any():
+            scientific_warnings.append(
+                f"{int(zero.sum())} of {n_bins} frequency bins have a noise "
+                "bias larger than the squared cross-spectrum amplitude; "
+                "intrinsic coherence is 0 there with an undefined "
+                "uncertainty."
+            )
+        bad_intrinsic_error = ~np.isfinite(intrinsic_err) | (intrinsic_err < 0)
+        intrinsic_err = np.where(bad_intrinsic_error, np.nan, intrinsic_err)
+    coherence_units = {"freq": "Hz", "coherence": "1"}
+    if coherence_err is not None:
+        coherence_units["coherence_err"] = "1"
+    if intrinsic is not None:
+        coherence_units["intrinsic_coherence"] = "1"
+        coherence_units["intrinsic_coherence_err"] = "1"
+    result_data = {
+        "name": output_name,
+        "dt": float(cs.dt),
+        "segment_size": float(cs.segment_size),
+        "requested_segment_size": segment_size,
+        "warnings": scientific_warnings,
+        "selections": deepcopy(input_source["selections"]),
+        # The FITS clock can promote this axis to longdouble. Its
+        # tolist() retains NumPy scalars that FastAPI cannot encode.
+        # Match the lag and cross-spectrum JSON projections.
+        "freq": np.asarray(cs.freq, dtype=float).tolist(),
+        "coherence": _finite_list(coherence_vals),
+        "coherence_err": (
+            _finite_list(coherence_err) if coherence_err is not None else None
+        ),
+        "n_segments": int(cs.m) if hasattr(cs, "m") else None,
+        "intrinsic_coherence": (
+            _finite_list(intrinsic_vals) if intrinsic_vals is not None else None
+        ),
+        "intrinsic_coherence_err": (
+            _finite_list(intrinsic_err) if intrinsic_err is not None else None
+        ),
+        "intrinsic_coherence_unavailable": intrinsic_unavailable,
+        "intrinsic_adjust_bias": bool(intrinsic_adjust_bias),
+        "metadata": {
+            "units": coherence_units,
+            "coherence_definition": "Ingram (2019) raw coherence max(|<C>|^2 - b^2, 0) / (<P1><P2>), b^2 the m-average noise bias, 0 above 500 averages, as Stingray 2.3 AveragedCrossspectrum.raw_coherence; 0 where the bias exceeds the cross power; uncertainty VN97 sqrt(2) g^2 (1 - g^2) / sqrt(g^2 m), at least 1/m",
+            "intrinsic_coherence_definition": "Vaughan & Nowak (1997) (|<C>|^2 - b^2) / ((<P1> - N1)(<P2> - N2)) from stingray.fourier.intrinsic_coherence; b^2 from Ingram (2019), 0 above 500 averages; uncertainty VN97 eq. 8 (high powers, high coherence); null where a power is within 3 sigma of its Poisson level; not clipped to [0, 1]",
+        },
+        "provenance": operation_provenance(
+            "timing_coherence",
+            input_source=input_source,
+            parameters={
+                "dt": float(cs.dt),
+                "segment_size": float(cs.segment_size),
+                "requested_segment_size": segment_size,
+                "coherence_estimator": "raw_noise_bias_corrected_with_n_averaged",
+                "intrinsic_coherence_estimator": (
+                    None
+                    if intrinsic is None
+                    else "vaughan_nowak_1997_adjusted_bias"
+                    if intrinsic_adjust_bias
+                    else "vaughan_nowak_1997"
+                ),
+                "intrinsic_adjust_bias": bool(intrinsic_adjust_bias),
+                "output_name": output_name,
+            },
+        ),
+    }
+    return result_data
