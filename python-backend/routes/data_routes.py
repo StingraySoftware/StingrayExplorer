@@ -113,6 +113,7 @@ class LoadByTimeRangeRequest(GrantedInputRequest):
     name: NameText
     start_time: TimeValue
     end_time: TimeValue
+    scan_all_times: bool = False
     fmt: InputEventFormat = "ogip"
     notes: Optional[NoteText] = None
 
@@ -152,6 +153,7 @@ class SingleFileConfig(OptionalRmfRequest):
     # Per-file partial loading (only used if use_same_settings=False)
     use_partial_loading: bool = False
     partial_mode: Literal["time_range", "event_count"] = "time_range"
+    scan_all_times: bool = False
     time_range_start: Optional[TimeValue] = None
     time_range_end: Optional[TimeValue] = None
     event_start_index: Optional[int] = Field(default=None, ge=0, le=100_000_000)
@@ -517,6 +519,7 @@ async def load_event_list_by_time_range(
         name=request.name,
         start_time=request.start_time,
         end_time=request.end_time,
+        scan_all_times=request.scan_all_times,
         fmt=request.fmt,
         notes=request.notes,
     )

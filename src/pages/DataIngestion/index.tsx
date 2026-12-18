@@ -278,6 +278,7 @@ const DataIngestionPage: React.FC = () => {
   const [trueLazyMode, setTrueLazyMode] = useWorkspaceState<'time_range' | 'event_count'>('DataIngestion/index.tsx:trueLazyMode:11', 'time_range');
   const [timeRangeStart, setTimeRangeStart] = useWorkspaceState<number>('DataIngestion/index.tsx:timeRangeStart:12', 0);
   const [timeRangeEnd, setTimeRangeEnd] = useWorkspaceState<number>('DataIngestion/index.tsx:timeRangeEnd:13', 100);
+  const [scanAllTimes, setScanAllTimes] = useWorkspaceState('DataIngestion:scanAllTimes', false);
   const [eventCountStart, setEventCountStart] = useWorkspaceState<number>('DataIngestion/index.tsx:eventCountStart:14', 0);
   const [eventCount, setEventCount] = useWorkspaceState<number>('DataIngestion/index.tsx:eventCount:15', 10000);
   const [fileMetadata, setFileMetadata] = useState<FileMetadata | null>(null);
@@ -543,8 +544,10 @@ const DataIngestionPage: React.FC = () => {
         setFileMetadata(response.data);
         // Auto-populate time range with full file duration
         if (response.data.time_range[0] !== null && response.data.time_range[1] !== null) {
-          setTimeRangeStart(0);
-          setTimeRangeEnd(Math.min(response.data.duration, 100));
+          // Without GTIs the backend takes absolute bounds, even below 1000 s.
+          const start = response.data.gti_count === 0 ? response.data.time_range[0] : 0;
+          setTimeRangeStart(start);
+          setTimeRangeEnd(start + Math.min(response.data.duration, 100));
         }
         // Auto-populate event count with recommendation
         if (response.data.recommended_loading.suggested_chunk_size) {
@@ -970,6 +973,7 @@ const DataIngestionPage: React.FC = () => {
           partial_mode: trueLazyMode,
           time_range_start: useTrueLazyLoading && trueLazyMode === 'time_range' ? timeRangeStart : undefined,
           time_range_end: useTrueLazyLoading && trueLazyMode === 'time_range' ? timeRangeEnd : undefined,
+          scan_all_times: useTrueLazyLoading && trueLazyMode === 'time_range' && scanAllTimes,
           event_start_index: useTrueLazyLoading && trueLazyMode === 'event_count' ? eventCountStart : undefined,
           event_count: useTrueLazyLoading && trueLazyMode === 'event_count' ? eventCount : undefined,
         };
@@ -1017,6 +1021,7 @@ const DataIngestionPage: React.FC = () => {
             partial_mode: useSameSettings ? trueLazyMode : (perFile.partial_mode || 'time_range'),
             time_range_start: useSameSettings ? timeRangeStart : perFile.time_range_start,
             time_range_end: useSameSettings ? timeRangeEnd : perFile.time_range_end,
+            scan_all_times: useSameSettings ? scanAllTimes : perFile.scan_all_times,
             event_start_index: useSameSettings ? eventCountStart : perFile.event_start_index,
             event_count: useSameSettings ? eventCount : perFile.event_count,
             notes: useSameSettings ? (eventNotes.trim() || undefined) : (perFile.notes?.trim() || undefined),
@@ -1101,6 +1106,7 @@ const DataIngestionPage: React.FC = () => {
     setSkipChecks(false);
     setTimeRangeStart(0);
     setTimeRangeEnd(100);
+    setScanAllTimes(false);
     setEventCountStart(0);
     setEventCount(10000);
     // Batch result cleared (job queue handles results)
@@ -1966,6 +1972,15 @@ const DataIngestionPage: React.FC = () => {
                                                   fullWidth
                                                 />
                                               </Grid>
+                                              <Grid size={12}>
+                                                <FormControlLabel
+                                                  control={<Checkbox
+                                                    checked={perFileConfigs[filePath]?.scan_all_times ?? false}
+                                                    onChange={(e) => handlePerFileConfigChange(filePath, { scan_all_times: e.target.checked })}
+                                                  />}
+                                                  label="Scan all photon times (for unsorted files)"
+                                                />
+                                              </Grid>
                                             </>
                                           ) : (
                                             <>
@@ -2342,6 +2357,12 @@ const DataIngestionPage: React.FC = () => {
 
                       {/* Time Range Mode */}
                       {trueLazyMode === 'time_range' && (
+                        <FormControlLabel
+                          control={<Checkbox checked={scanAllTimes} onChange={(e) => setScanAllTimes(e.target.checked)} />}
+                          label="Scan all photon times (for unsorted files)"
+                        />
+                      )}
+                      {trueLazyMode === 'time_range' && (
                         <Box sx={{ display: 'flex', gap: 1 }}>
                           <TextField
                             label="Start Time (s)"
@@ -2405,7 +2426,7 @@ const DataIngestionPage: React.FC = () => {
                         }}>
                         {trueLazyMode === 'time_range'
                           ? `Will load events from ${timeRangeStart}s to ${timeRangeEnd}s (${timeRangeEnd - timeRangeStart}s duration). ` +
-                            (timeRangeStart < 1000 && timeRangeEnd < 1000
+                            (fileMetadata?.gti_count !== 0 && timeRangeStart < 1000 && timeRangeEnd < 1000
                               ? 'With GTIs, both values below 1,000 s are offsets from the first GTI start.'
                               : 'These are absolute times on the event clock, including TIMEZERO.')
                           : `Will load ${eventCount.toLocaleString()} events starting from index ${eventCountStart.toLocaleString()}`}

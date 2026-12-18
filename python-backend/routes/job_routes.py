@@ -87,6 +87,7 @@ class SubmitLoadJobRequest(OptionalRmfRequest):
     partial_mode: Literal["time_range", "event_count"] = Field(
         default="time_range", description="Partial loading mode"
     )
+    scan_all_times: bool = False
     time_range_start: Optional[TimeValue] = Field(
         default=None, description="Start time for time range loading"
     )
@@ -129,6 +130,7 @@ class FileConfig(OptionalRmfRequest):
     skip_checks: Optional[bool] = None
     use_partial_loading: Optional[bool] = None
     partial_mode: Optional[Literal["time_range", "event_count"]] = None
+    scan_all_times: bool = False
     time_range_start: Optional[TimeValue] = None
     time_range_end: Optional[TimeValue] = None
     event_start_index: Optional[int] = Field(default=None, ge=0, le=100_000_000)
@@ -296,6 +298,7 @@ async def submit_load_job(request: Request, body: SubmitLoadJobRequest) -> ApiRe
             use_partial_loading=body.use_partial_loading,
             partial_mode=body.partial_mode,
             time_range_start=body.time_range_start,
+            scan_all_times=body.scan_all_times,
             time_range_end=body.time_range_end,
             event_start_index=body.event_start_index,
             event_count=body.event_count,

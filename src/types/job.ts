@@ -164,6 +164,7 @@ export type SubmitLoadJobParams = OptionalRmfGrant & {
   use_partial_loading?: boolean;
   partial_mode?: 'time_range' | 'event_count';
   time_range_start?: number;
+  scan_all_times?: boolean;
   time_range_end?: number;
   event_start_index?: number;
   event_count?: number;
@@ -183,6 +184,7 @@ export type BatchFileConfig = OptionalRmfGrant & {
   use_partial_loading?: boolean;
   partial_mode?: 'time_range' | 'event_count';
   time_range_start?: number;
+  scan_all_times?: boolean;
   time_range_end?: number;
   event_start_index?: number;
   event_count?: number;

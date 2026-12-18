@@ -115,6 +115,7 @@ export interface FileSizeInfo {
 
 // Lazy loading types
 export interface LazyLoadingInfo {
+  scanned_all_times?: boolean;
   method: 'time_range' | 'event_count';
   // For time_range method
   requested_range?: [number, number];
@@ -188,6 +189,7 @@ export type SingleFileConfig = GrantedEventFile & OptionalRmfGrant & {
   use_partial_loading?: boolean;
   partial_mode?: 'time_range' | 'event_count';
   time_range_start?: number;
+  scan_all_times?: boolean;
   time_range_end?: number;
   event_start_index?: number;
   event_count?: number;
@@ -576,6 +578,7 @@ export const dataApi = {
     name: string;
     start_time: number;
     end_time: number;
+    scan_all_times?: boolean;
     fmt?: EventInputFormat;
     notes?: string;
   }): Promise<ApiResponse<EventListLazyLoadedSummary>> {
@@ -585,6 +588,7 @@ export const dataApi = {
       name: params.name,
       start_time: params.start_time,
       end_time: params.end_time,
+      ...(params.scan_all_times ? { scan_all_times: true } : {}),
       fmt: params.fmt || 'ogip',
       notes: params.notes,
     });

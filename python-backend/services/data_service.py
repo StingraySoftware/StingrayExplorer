@@ -2460,6 +2460,7 @@ class DataService(BaseService):
         notes: Optional[str] = None,
         file_grant: str | None = None,
         *,
+        scan_all_times: bool = False,
         _file_source: GrantedReadFile | None = None,
         _cancellation_check=None,
     ) -> Dict[str, Any]:
@@ -2483,6 +2484,7 @@ class DataService(BaseService):
                 fmt,
                 notes,
                 _cancellation_check,
+                scan_all_times=scan_all_times,
             )
 
     def _load_event_list_by_time_range_from_stream(
@@ -2494,6 +2496,8 @@ class DataService(BaseService):
         fmt: str,
         notes: Optional[str],
         cancellation_check=None,
+        *,
+        scan_all_times=False,
     ) -> Dict[str, Any]:
         """
         Load events within a specific time range using true lazy loading.
@@ -2621,10 +2625,11 @@ class DataService(BaseService):
                 )
                 window = ([start_time, end_time] if absolute_clock
                           else [abs_start + offset, abs_end + offset])
-                unordered = (
+                scan_required = (
                     original_gti is not None and len(original_gti) > 0
-                    and _unordered_time_probes(reader, total_events, cancellation_check)
+                    and (scan_all_times or _unordered_time_probes(reader, total_events, cancellation_check))
                 )
+                scanned_all_times = original_gti is None
                 event_list = None
                 if original_gti is None:
                     event_list, total_duration = _scan_fits_time_range(
@@ -2636,7 +2641,7 @@ class DataService(BaseService):
                             "No GTI table was available. The selected window assumes "
                             "continuous exposure. Check for gaps before analysis."
                         )
-                elif not unordered and exact_slice:
+                elif not scan_required and exact_slice:
                     event_list = _exact_fits_time_slice(
                         reader,
                         [start_time, end_time] if absolute_clock else time_intervals[0],
@@ -2645,12 +2650,12 @@ class DataService(BaseService):
                         aligned_gtis=aligned_gtis,
                         clock=clock,
                     )
-                elif not unordered:
+                elif not scan_required:
                     for filtered_events in reader.filter_at_time_intervals(time_intervals):
                         event_list = filtered_events
                         break  # Only one interval
 
-                if unordered or (
+                if scan_required or (
                     original_gti is not None and event_list is not None
                     and _invalid_time_selection(event_list.time, window, cancellation_check)
                 ):
@@ -2662,10 +2667,12 @@ class DataService(BaseService):
                             cancellation_check, intervals=intervals,
                         )
                     exact_slice = True  # Intervals are already on the absolute clock.
-                    timing_notes.append(
-                        "Unordered photon times detected. Scanned the time column and "
-                        "kept the matching rows in file order. Sort before timing analysis."
-                    )
+                    scanned_all_times = True
+                    if not scan_all_times:
+                        timing_notes.append(
+                            "Unordered photon times detected. Scanned the time column and "
+                            "kept the matching rows in file order. Sort before timing analysis."
+                        )
 
                 if event_list is None or len(event_list.time) == 0:
                     return self.create_result(
@@ -2732,6 +2739,7 @@ class DataService(BaseService):
                 "notes": notes if notes else None,
                 "lazy_loading_info": {
                     "method": "time_range",
+                    "scanned_all_times": scanned_all_times,
                     "requested_range": [start_time, end_time],
                     "actual_range": [float(abs_start + offset), float(abs_end + offset)],
                     "loaded_duration": loaded_duration,
@@ -3539,6 +3547,7 @@ class DataService(BaseService):
                             range_end,
                             fmt,
                             notes,
+                            scan_all_times=item.get("scan_all_times", False),
                             _file_source=retained_files[index],
                             _cancellation_check=_cancellation_check,
                         )

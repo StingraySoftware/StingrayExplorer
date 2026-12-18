@@ -2348,3 +2348,48 @@ def test_split_observation_bounds_override_photon_fallback(tmp_path, mode):
     assert events.t_start == np.longdouble("12345.2495")
     assert events.t_stop == np.longdouble("12857.2505")
     assert not any("Missing TSTART" in note for note in result["data"]["gti_warnings"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["direct", "single", "shared", "individual"])
+async def test_scan_setting_reaches_each_ingestion_route(tmp_path, mode):
+    from services.job_manager import JobManager
+    from tests.test_process_jobs import _client, _wait
+    from tests.test_workspace_workflow import _empty_app
+
+    path = tmp_path / "scattered.evt"
+    times = _write_slice_observation(path)
+    with fits.open(path, mode="update") as hdus:
+        times[61801] = 146.0
+        hdus[1].data["TIME"] = times
+    app = _empty_app()
+    state = app.state.state_manager
+    jobs = app.state.job_manager = JobManager(state, DataService(state), max_workers=1)
+    item = dict(file_path=str(path), file_grant=_grant(path), name="selected", scan_all_times=True)
+    params = dict(use_partial_loading=True, partial_mode="time_range",
+                  time_range_start=128, time_range_end=160)
+    if mode == "direct":
+        endpoint = "/api/data/load-by-time-range"
+        body = dict(**item, start_time=128, end_time=160)
+    elif mode == "single":
+        endpoint = "/api/jobs/submit-load"
+        body = dict(**item, **params)
+    else:
+        endpoint = "/api/jobs/submit-batch"
+        if mode == "shared":
+            body = dict(files=[item], use_same_settings=True,
+                        **{f"shared_{key}": value for key, value in params.items()})
+        else:
+            body = dict(files=[dict(**item, **params)], use_same_settings=False)
+    try:
+        async with await _client(app) as client:
+            response = await client.post(endpoint, json=body)
+            assert response.status_code == 200
+            assert response.json()["success"]
+            if mode != "direct":
+                job = await _wait(client, response.json()["data"]["id"])
+                assert job["status"] == "completed"
+        events = state.get_event_data("selected")
+        np.testing.assert_array_equal(events.time, times[(times >= 128) & (times < 160)])
+    finally:
+        jobs.shutdown()

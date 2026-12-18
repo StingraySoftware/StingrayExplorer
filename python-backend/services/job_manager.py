@@ -534,6 +534,7 @@ class JobManager:
         event_count: Optional[int] = None,
         file_grant: str | None = None,
         rmf_grant: str | None = None,
+        scan_all_times: bool = False,
     ) -> Job:
         """Pin all local inputs before scheduling a single load."""
         fmt = require_input_event_format(fmt)
@@ -571,6 +572,7 @@ class JobManager:
                 "use_partial_loading": use_partial_loading,
                 "partial_mode": partial_mode,
                 "time_range_start": time_range_start,
+                "scan_all_times": scan_all_times,
                 "time_range_end": time_range_end,
                 "event_start_index": event_start_index,
                 "event_count": event_count,
@@ -911,6 +913,7 @@ class JobManager:
                         file_path=private["file_path"],
                         name=params["name"],
                         start_time=params["time_range_start"],
+                        scan_all_times=params.get("scan_all_times", False),
                         end_time=params["time_range_end"],
                         fmt=params["fmt"],
                         notes=params.get("notes"),
@@ -1011,6 +1014,7 @@ class JobManager:
                             file_path=file_config["file_path"],
                             name=name,
                             start_time=range_start,
+                            scan_all_times=file_config.get("scan_all_times", False),
                             end_time=range_end,
                             fmt=fmt,
                             notes=notes,

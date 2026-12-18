@@ -172,14 +172,22 @@ export async function checkIngestion({ page, selectDialog, responseAfter, fixtur
   await browse('by_time');
   await button('Advanced Options').click();
   await field('Partial loading').check();
+  const scanTimes = field('Scan all photon times (for unsorted files)');
+  assert.equal(await scanTimes.isChecked(), false);
+  await scanTimes.check();
   await field('Start Time (s)').fill('16');
   await field('End Time (s)').fill('32');
-  await button('Load Event List').click();
+  const [submitted] = await Promise.all([
+    page.waitForRequest(item => item.method() === 'POST' && new URL(item.url()).pathname === '/api/jobs/submit-load'),
+    button('Load Event List').click(),
+  ]);
+  assert.equal(submitted.postDataJSON().scan_all_times, true);
   const [inRange] = await waitForNames('by_time');
   assert.ok(inRange > 0 && inRange < whole);
   await selectDialog('open', join(output, 'by_offset.evt'));
   await responseAfter('/api/data/check-size', () => button('Browse Files').click());
   await field('Partial loading').check();
+  assert.equal(await scanTimes.isChecked(), false);
   await field('Start Time (s)').fill('12361.25');
   await field('End Time (s)').fill('12377.25');
   await page.getByText(/absolute times on the event clock/).waitFor();

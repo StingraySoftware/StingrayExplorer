@@ -153,3 +153,28 @@ def test_unordered_row_between_probes_cannot_escape_the_requested_interval(tmp_p
     np.testing.assert_array_equal(events.time, times[selected])
     np.testing.assert_array_equal(events.pi, pi[selected])
     np.testing.assert_array_equal(events.gti, [[128, 160]])
+
+
+def test_complete_scan_finds_an_isolated_extra_photon_in_a_distant_block(tmp_path):
+    from tests.test_secure_data_boundary import _write_slice_observation
+
+    path = tmp_path / "hidden.evt"
+    times = _write_slice_observation(path)
+    with fits.open(path, mode="update") as hdus:
+        times[61801] = 146.0
+        hdus[1].data["TIME"] = times
+        pi = hdus[1].data["PI"].copy()
+    state = StateManager()
+    with path.open("rb") as stream:
+        result = DataService(state).load_event_list_by_time_range(
+            str(path), "selected", start_time=128, end_time=160,
+            _file_source=GrantedReadFile(path, stream, path.stat().st_size), scan_all_times=True,
+        )
+    assert result["success"], result
+    events = state.get_event_data("selected")
+    mask = (times >= 128) & (times < 160)
+    assert mask.sum() == 8193
+    np.testing.assert_array_equal(events.time, times[mask])
+    np.testing.assert_array_equal(events.pi, pi[mask])
+    np.testing.assert_array_equal(events.gti, [[128, 160]])
+    assert result["data"]["lazy_loading_info"]["scanned_all_times"] is True

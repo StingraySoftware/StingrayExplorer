@@ -34,6 +34,7 @@ export const jobApi = {
       use_partial_loading: params.use_partial_loading || false,
       partial_mode: params.partial_mode || 'time_range',
       time_range_start: params.time_range_start,
+      ...(params.scan_all_times ? { scan_all_times: true } : {}),
       time_range_end: params.time_range_end,
       event_start_index: params.event_start_index,
       event_count: params.event_count,

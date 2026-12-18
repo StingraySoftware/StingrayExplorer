@@ -39,8 +39,12 @@ Local File
    probes the file and checks every returned row. If it detects disorder,
    it scans the time column and preserves the matching rows in file order.
    The probes cannot rule out isolated out-of-order photons elsewhere in a
-   large file. For a known unsorted file, load the whole observation and
-   sort it before applying a time selection.
+   large file. If the order is unknown, enable **Scan all photon times
+   (for unsorted files)**. It checks every timestamp in chunks and reads
+   the matching event rows in file order. This takes longer and scattered
+   matches require extra space for row indices. Sort the selection before
+   timing analysis. For a batch, choose this setting for all inputs or
+   separately for each file.
 
    The OGIP loader converts photon times and good time intervals (GTIs)
    to seconds. For each of TIME, START and STOP, the column unit takes
