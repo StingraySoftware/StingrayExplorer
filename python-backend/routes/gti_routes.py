@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
 from services.gti_service import GTIService
+from services.gti_tables import Condition, IntervalFilter, condition_intervals, filter_intervals
 from services.utility_helpers import MAX_GTI_ROWS
 from routes.utility_models import UtilityResponse
 
@@ -186,3 +187,21 @@ async def exposure_segments(
         new_interval_if_gti_sep=request.new_interval_if_gti_sep,
         time_reference=request.time_reference,
     )
+
+
+async def _table_operation(function, *args):
+    try:
+        data = await asyncio.to_thread(function, *args)
+        return UtilityResponse(success=True, data=data, message="GTI table ready", error=None)
+    except (ValueError, OSError) as exc:
+        return UtilityResponse(success=False, data=None, message=str(exc), error=None)
+
+
+@router.post("/condition", response_model=UtilityResponse)
+async def condition(request: Condition, service: GTIServiceDependency):
+    return await _table_operation(condition_intervals, service.state, request)
+
+
+@router.post("/filter", response_model=UtilityResponse)
+async def filter_gtis(request: IntervalFilter):
+    return await _table_operation(filter_intervals, request)
