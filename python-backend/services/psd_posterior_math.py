@@ -13,6 +13,7 @@ import warnings
 
 import numpy as np
 
+from . import psd_components as builder
 from .psd_fit_math import (
     FitCancelled,
     evaluate_model,
@@ -107,6 +108,8 @@ def _parameter_rows(model, parameters):
                 raise ValueError("Parameter boundary flags must be boolean")
             item["at_bound"] = row["at_bound"]
         result.append(item)
+    if model in builder.MODELS:
+        builder.check_domain({row["name"]: row["value"] for row in result})
     if not any(not row["fixed"] for row in result):
         raise ValueError("Posterior sampling requires at least one free parameter")
     return result
@@ -139,13 +142,9 @@ def validate_priors(model, parameters, priors):
             or np.nextafter(lower, upper) >= np.nextafter(upper, lower)
         ):
             raise ValueError(f"{name} prior needs a finite representable interval")
-        if name in {"noise", "lorentzian_fwhm"} and lower <= 0:
+        if builder.positive(name) and lower <= 0:
             raise ValueError(f"{name} prior lower bound must be positive")
-        if (
-            name
-            in {"continuum_amplitude", "lorentzian_amplitude", "lorentzian_frequency"}
-            and lower < 0
-        ):
+        if name != "continuum_index" and lower < 0:
             raise ValueError(f"{name} prior lower bound cannot be negative")
         if kind == "log_uniform" and (lower <= 0 or not _log_ratio(upper, lower) > 0):
             raise ValueError(f"{name} log-uniform prior requires positive log support")
@@ -246,7 +245,9 @@ def sampling_limits(
 ):
     """Validate work/storage bounds before an ensemble/backend allocates."""
     frequency_bins = _integer(frequency_bins, "Frequency bins", 1, MAX_FREQUENCY_BINS)
-    free_parameters = _integer(free_parameters, "Free parameters", 1, 6)
+    free_parameters = _integer(
+        free_parameters, "Free parameters", 1, builder.MAX_PARAMETERS
+    )
     walkers = _integer(walkers, "Walkers", max(4, 2 * free_parameters), MAX_WALKERS)
     if walkers % 2:
         raise ValueError("Use an even number of ensemble walkers")
@@ -463,9 +464,9 @@ def _initial_cloud(rows, priors, walkers, frequency, power, generator):
         standard_error = row.get("standard_error")
         if standard_error is not None and standard_error > 0:
             physical_scale = standard_error * 0.25
-        elif row["name"] == "continuum_index":
+        elif row["name"] in {"continuum_index", "steepening"}:
             physical_scale = min((upper - lower) * 0.05, max(abs(value), 1.0) * 0.05)
-        elif row["name"] in {"lorentzian_frequency", "lorentzian_fwhm"}:
+        elif row["name"].endswith(("_frequency", "_fwhm")):
             physical_scale = (
                 max(abs(value), float(np.median(np.diff(frequency)))) * 0.05
             )
@@ -735,14 +736,11 @@ def sample_psd_posterior(
     )
     check_cancelled()
     messages = list(diagnostics["warnings"])
-    if model == "power_law_lorentzian_constant":
-        width_index = (
-            names.index("lorentzian_fwhm") if "lorentzian_fwhm" in names else None
-        )
+    for width in builder.width_names(model):
         minimum_width = (
-            float(np.min(chain[:, :, width_index]))
-            if width_index is not None
-            else initial["lorentzian_fwhm"]
+            float(np.min(chain[:, :, names.index(width)]))
+            if width in names
+            else initial[width]
         )
         if len(frequencies) > 1 and minimum_width < float(
             np.median(np.diff(frequencies))
@@ -750,6 +748,7 @@ def sample_psd_posterior(
             messages.append(
                 "Posterior Lorentzian widths extend below the original frequency resolution; the bin-center model does not resolve their physical widths."
             )
+            break
     messages.append(
         "Posterior summaries and predictive bands are conditional on the declared priors and bin-center Gamma model; they are not calibrated QPO significance or finite-window confidence coverage."
     )

@@ -30,6 +30,7 @@ PARAMETERS = {
     )
     for model, (family, peaks) in MODELS.items()
 }
+MAX_PARAMETERS = max(map(len, PARAMETERS.values()))
 EXTRA = {
     "bend_frequency": dict(
         label="Bend frequency",

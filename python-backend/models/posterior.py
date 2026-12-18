@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from services import psd_components as builder
 from services.utility_helpers import validate_derived_name
 
 FiniteNumber = Annotated[float, Field(strict=True, allow_inf_nan=False)]
@@ -31,7 +32,7 @@ class PsdSampleRequest(BaseModel):
     fit_name: str = Field(min_length=1, max_length=256)
     expected_fit_id: str = Field(min_length=1, max_length=256)
     output_name: str = Field(min_length=1, max_length=64)
-    priors: dict[str, PsdPrior] = Field(min_length=1, max_length=6)
+    priors: dict[str, PsdPrior] = Field(min_length=1, max_length=builder.MAX_PARAMETERS)
     walkers: int = Field(default=32, ge=4, le=128, strict=True)
     warmup_steps: int = Field(default=500, ge=20, le=10_000, strict=True)
     sample_steps: int = Field(default=2000, ge=20, le=20_000, strict=True)
@@ -47,16 +48,8 @@ class PsdSampleRequest(BaseModel):
         if self.walkers % 2:
             raise ValueError("Use an even number of MCMC walkers")
         for name, prior in self.priors.items():
-            if name in {"noise", "lorentzian_fwhm"} and prior.lower <= 0:
+            if builder.positive(name) and prior.lower <= 0:
                 raise ValueError(f"{name} requires a positive prior lower bound")
-            if (
-                name
-                in {
-                    "continuum_amplitude",
-                    "lorentzian_amplitude",
-                    "lorentzian_frequency",
-                }
-                and prior.lower < 0
-            ):
+            if name != "continuum_index" and prior.lower < 0:
                 raise ValueError(f"{name} requires a nonnegative prior lower bound")
         return self

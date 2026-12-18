@@ -125,3 +125,31 @@ def test_repeated_peak_is_unidentified_and_width_domain_is_strict():
     params["lorentzian_2_fwhm"]["lower"] = 0
     with pytest.raises(ValueError):
         fit.fit_psd(f, power, 4, model, params)
+
+
+def test_component_sampling_limits_and_physical_prior_support():
+    from services.psd_posterior_math import sampling_limits, validate_priors
+
+    params = parameters("components_bend_4")
+    priors = {k: dict(kind="uniform", lower=0.01, upper=15) for k in params}
+    assert len(validate_priors("components_bend_4", params, priors)) == 17
+    for name in (
+        "bend_frequency",
+        "lorentzian_4_fwhm",
+        "lorentzian_2_frequency",
+        "steepening",
+    ):
+        bad = {
+            **priors,
+            name: dict(
+                kind="uniform",
+                lower=0 if name in {"bend_frequency", "lorentzian_4_fwhm"} else -1,
+                upper=15,
+            ),
+        }
+        with pytest.raises(ValueError):
+            validate_priors("components_bend_4", params, bad)
+    assert sampling_limits(35, 17, 34, 20, 20)["total_parameter_cells"] == 34 * 40 * 20
+    for n, walkers, steps in [(17, 32, 20), (18, 36, 20), (17, 40, 5200)]:
+        with pytest.raises(ValueError):
+            sampling_limits(35, n, walkers, 20, steps)

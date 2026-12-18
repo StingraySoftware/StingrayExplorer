@@ -812,3 +812,72 @@ def test_historic_view_without_full_product_still_rejects_malformed_metadata(
     assert not result["success"], result
     assert target.workspace_status() == before
     assert target.list_analysis_result_names() == ["existing"]
+
+
+def test_component_sampling_seven_free_parameters_and_export(loaded_state, tmp_path):
+    from services.modeling_service import ModelingService
+    from services.posterior_service import PosteriorService
+    from services.spectrum_service import SpectrumService
+    from tests.test_modeling_service import body as fit_request
+    from tests.test_posterior_service import body as sample_request
+    from tests.test_psd_components import parameters, oracle, truth
+
+    response = SpectrumService(loaded_state).create_averaged_power_spectrum(
+        "ev1", 0.0625, 8, norm="frac", output_name="parent"
+    )
+    assert response["success"], response
+    model = "components_bend_2"
+    params = parameters(model)
+    free = {
+        "noise",
+        "bend_frequency",
+        "steepening",
+        "lorentzian_frequency",
+        "lorentzian_fwhm",
+        "lorentzian_2_frequency",
+        "lorentzian_2_fwhm",
+    }
+    for key, row in params.items():
+        row["fixed"] = key not in free
+    fit = ModelingService(loaded_state).fit(
+        fit_request(loaded_state, model=model, parameters=params, max_freq=8.0)
+    )
+    assert fit["success"], fit
+    priors = {key: dict(kind="uniform", lower=0.01, upper=10.0) for key in sorted(free)}
+    sampler = PosteriorService(loaded_state)
+    request = sample_request(loaded_state, walkers=16, priors=priors)
+    sampled = sampler.sample(request)
+    assert sampled["success"], sampled
+    record = loaded_state.get_analysis_result("posterior")
+    project = tmp_path / "posterior.srproj"
+    saved = ProjectService(loaded_state).save(
+        str(project), make_grant(project, "write"), {}
+    )
+    assert saved["success"], saved
+    restored = StateManager()
+    opened = ProjectService(restored).reopen(str(project), make_grant(project, "read"))
+    assert opened["success"], opened
+    np.testing.assert_array_equal(
+        restored.get_analysis_result("posterior")["chain"], record["chain"]
+    )
+    path = tmp_path / "chain.ecsv"
+    exported = _export(restored, path, "ecsv")
+    assert exported["success"], exported
+    table, metadata = _read_independently(path, "ecsv")
+    assert metadata["psd_posterior"]["model"] == model
+    assert len(table) == 640
+    for i, key in enumerate(record["parameter_order"]):
+        col = table["param_" + key]
+        np.testing.assert_array_equal(col, record["chain"][:, :, i].ravel())
+        if key == "steepening":
+            assert col.unit is None or col.unit == u.dimensionless_unscaled
+        else:
+            assert col.unit == (u.Hz**-1 if key == "noise" else u.Hz)
+    for row in table:
+        values = {**truth(model), **{key: row["param_" + key] for key in free}}
+        mean = oracle(record["freq"], model, values)
+        loglike = gamma.logpdf(
+            record["power"], record["m"], scale=mean / record["m"]
+        ).sum()
+        assert row["log_likelihood"] == pytest.approx(loglike, rel=2e-13)
+        assert row["log_prior"] == pytest.approx(-7 * np.log(9.99))

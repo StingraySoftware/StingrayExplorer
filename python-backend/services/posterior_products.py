@@ -17,6 +17,7 @@ import scipy
 from scipy.special import gammaln
 import stingray
 
+from . import psd_components as builder
 from .fit_products import (
     MAX_FIT_BINS,
     MODEL_PARAMETERS,
@@ -205,10 +206,9 @@ def _parameter_rows(record):
         "none",
     }:
         _fail("model or normalization")
-    if (
-        record.get("reference_frequency") != 1.0
-        or record.get("parameter_convention") != PARAMETER_CONVENTION
-    ):
+    if record.get("reference_frequency") != 1.0 or record.get(
+        "parameter_convention"
+    ) != {**PARAMETER_CONVENTION, **builder.conventions(model)}:
         _fail("model conventions")
     rows = record.get("parameters")
     if not isinstance(rows, list) or [
@@ -238,8 +238,10 @@ def _parameter_rows(record):
             _fail("original fitted parameter error")
         if row["name"] != "continuum_index" and row["value"] < 0:
             _fail("physical parameter")
-        if row["name"] in {"noise", "lorentzian_fwhm"} and row["value"] <= 0:
+        if builder.positive(row["name"]) and row["value"] <= 0:
             _fail("positive parameter")
+    if model in builder.MODELS:
+        builder.check_domain({row["name"]: row["lower"] for row in rows})
     free = [row["name"] for row in rows if not row["fixed"]]
     if not free or record.get("parameter_order") != free:
         _fail("free parameter order")
@@ -275,7 +277,7 @@ def _parameter_rows(record):
         if (
             row["name"] != "continuum_index"
             and lower < 0
-            or row["name"] in {"noise", "lorentzian_fwhm"}
+            or builder.positive(row["name"])
             and lower <= 0
         ):
             _fail("physical prior support")
@@ -317,6 +319,9 @@ def _model_block(record, samples, frequency):
     for index, name in enumerate(record["parameter_order"]):
         values[name] = samples[:, index, None]
     freq = np.asarray(frequency)[None, :]
+    if record["model"] in builder.MODELS:
+        curves, _, _ = builder.evaluate(freq, record["model"], values)
+        return sum(curves.values())
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
         mean = np.broadcast_to(values["noise"], (len(samples), len(frequency))).copy()
         if record["model"] != "constant":
@@ -1147,9 +1152,9 @@ def posterior_table(record, *, schema_only=False):
         table[column] = np.array(flat[:stop, index], copy=True)
         table[column].unit = (
             u.Hz
-            if name in {"lorentzian_frequency", "lorentzian_fwhm"}
+            if name.endswith(("_frequency", "_fwhm"))
             else u.dimensionless_unscaled
-            if name == "continuum_index"
+            if name in {"continuum_index", "steepening"}
             else _unit(record["norm"])
         )
     for key in _DENSITIES:
