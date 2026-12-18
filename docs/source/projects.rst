@@ -37,6 +37,19 @@ A save acknowledges only the renderer edits and scientific state included in
 that snapshot. Work that changes while saving remains unsaved. Running
 calculations also remain pending until their final results have been accepted.
 
+If the application stops during a save, check the selected destination.
+On macOS and Linux the final name appears only after the archive has been
+written and verified. If it exists, reopen it to check the snapshot before
+making another copy. If it is absent, save again. Use a new name if another
+file already occupies the destination.
+
+An interruption can leave a private directory named
+``.stingray-export-…`` beside the destination. It may contain incomplete
+data. A cleanup warning after a successful save means the project was
+published but the app could not safely remove staging files. The app
+never deletes old directories by name. Check ownership and contents before
+removing anything, and leave directories alone while saves are in progress.
+
 Reopening recent projects
 -------------------------
 

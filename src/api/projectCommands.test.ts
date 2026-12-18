@@ -73,8 +73,13 @@ describe('shared project snapshot saving', () => {
     const saving = saveAnalysisProject();
     await vi.waitFor(() => expect(apiClient.post).toHaveBeenCalledOnce());
     markWorkspaceChanged('new edit during save');
-    pending.resolve(ok(receipt));
-    expect(await saving).toMatchObject({ status: 'saved', fullySaved: false });
+    const cleanupWarning = 'Private staging directory could not be removed safely.';
+    const saved = { ...receipt, warnings: [cleanupWarning] };
+    pending.resolve(ok(saved));
+    const result = await saving;
+    expect(result).toMatchObject({ status: 'saved', fullySaved: false });
+    expect(result.message).toContain('still unsaved');
+    expect(result.message).toContain(cleanupWarning);
     expect(getWorkspaceChanges().dirty).toBe(true);
   });
 

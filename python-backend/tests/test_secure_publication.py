@@ -305,3 +305,107 @@ def test_secure_publication_fails_closed_without_a_platform_adapter(
     with pytest.raises(NotImplementedError, match="not supported"):
         with open_secure_publication(str(destination), "unused"):
             pytest.fail("An unsupported platform must not yield a publication")
+
+
+def _interrupt_project_save(destination, checkpoint):
+    """Stop a real writer without unwinding its context managers."""
+    import sys
+
+    import numpy as np
+    from stingray import EventList
+    from services.project_service import ProjectService
+    from services.state_manager import StateManager
+
+    state = StateManager()
+    state.add_event_data("photons", EventList(time=np.arange(1024) + 0.125))
+    grant = _write_grant(destination)
+
+    def interrupt(frame, event, function):
+        if (
+            frame.f_code is publication_module.PosixSecurePublication.publish.__code__
+            and function is os.link
+            and event == checkpoint
+        ):
+            os._exit(73)
+
+    sys.setprofile(interrupt)
+    try:
+        ProjectService(state_manager=state).save(str(destination), grant, {})
+    finally:
+        sys.setprofile(None)
+    raise AssertionError("Atomic publication checkpoint was never reached")
+
+
+@requires_posix_publication
+@pytest.mark.parametrize("checkpoint", ["c_call", "c_return"], ids=["before", "after"])
+def test_project_abrupt_exit_at_atomic_link(tmp_path, checkpoint):
+    import multiprocessing
+
+    import numpy as np
+    from services.project_service import ProjectService
+    from services.state_manager import StateManager
+
+    destination = tmp_path / "session.srproj"
+    child = multiprocessing.get_context("spawn").Process(
+        target=_interrupt_project_save, args=(destination, checkpoint)
+    )
+    child.start()
+    try:
+        child.join(timeout=60)
+        assert child.exitcode == 73
+    finally:
+        if child.is_alive():
+            child.kill()
+            child.join()
+        child.close()
+
+    staging, = tmp_path.glob(".stingray-export-*")
+    assert staging.stat().st_mode & 0o077 == 0
+    state = StateManager()
+    service = ProjectService(state_manager=state)
+    if checkpoint == "c_call":
+        assert not destination.exists()
+        # A retry must use its own private staging area.
+        assert service.save(str(destination), _write_grant(destination), {})["success"]
+        assert staging.is_dir()
+    else:
+        grant = issue_file_grant(str(destination), access="read").grant
+        assert service.reopen(str(destination), grant)["success"]
+        np.testing.assert_array_equal(
+            state.get_event_data("photons").time, np.arange(1024) + 0.125
+        )
+        original = destination.read_bytes()
+        assert not service.save(str(destination), _write_grant(destination), {})["success"]
+        assert destination.read_bytes() == original
+
+
+@requires_posix_publication
+def test_project_save_reports_incomplete_cleanup_without_deleting_other_files(tmp_path):
+    import sys
+
+    from services.project_service import ProjectService
+    from services.state_manager import StateManager
+
+    destination = tmp_path / "session.srproj"
+    service = ProjectService(state_manager=StateManager())
+
+    def add_other_file(frame, event, function):
+        if (
+            frame.f_code is publication_module.PosixSecurePublication.publish.__code__
+            and event == "c_return"
+            and function is os.link
+        ):
+            staging, = tmp_path.glob(".stingray-export-*")
+            (staging / "unrelated").write_bytes(b"keep")
+
+    previous = sys.getprofile()
+    sys.setprofile(add_other_file)
+    try:
+        receipt = service.save(str(destination), _write_grant(destination), {})
+    finally:
+        sys.setprofile(previous)
+    staging, = tmp_path.glob(".stingray-export-*")
+    assert (staging / "unrelated").read_bytes() == b"keep"
+    assert receipt["success"] and destination.stat().st_size == receipt["data"]["bytes"]
+    assert "private staging" in receipt["message"]
+    assert receipt["data"]["warnings"][0] in receipt["message"]

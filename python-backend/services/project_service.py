@@ -680,15 +680,16 @@ class ProjectService(BaseService):
                         if verify(archive) != payload:
                             raise ValueError("Project manifest verification failed")
                 byte_size = publication.verified_size()
-                publication.publish()
+                warnings = publication.publish()
             return self.create_result(
                 success=True,
                 data={
                     "bytes": byte_size,
                     "backend_session_id": self.state.session_id,
                     "state_revision": snapshot_revision,
+                    **({"warnings": warnings} if warnings else {}),
                 },
-                message="Project saved",
+                message="Project saved" if not warnings else " ".join(["Project saved.", *warnings]),
             )
         except Exception as error:
             return self.handle_error(error, "Saving project")

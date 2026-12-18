@@ -26,6 +26,7 @@ export interface ProjectCommandResult {
 }
 
 interface ProjectReceipt {
+  warnings?: string[];
   backend_session_id: string;
   state_revision: number;
 }
@@ -126,7 +127,10 @@ export function saveAnalysisProject(): Promise<ProjectCommandResult> {
         status: 'saved', savedRevision: revision, fullySaved,
         message: fullySaved
           ? response.message || 'Project saved.'
-          : 'Project snapshot saved. Changes made while it was saving are still unsaved.',
+          : [
+            'Project snapshot saved. Changes made while it was saving are still unsaved.',
+            ...(response.data?.warnings ?? []),
+          ].join(' '),
       };
     } catch (error) {
       return isBackendEpochCurrent(epoch) ? failure(error) : staleResult();
