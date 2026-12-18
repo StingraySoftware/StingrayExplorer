@@ -32,6 +32,7 @@ from astropy.utils.masked import Masked
 from stingray.bispectrum import Bispectrum
 from stingray.io import high_precision_keyword_read, pi_to_energy, read_rmf
 
+from .ecsv_header import EcsvTextWriter
 from .result_registry import REGISTRY, kind_of
 from . import presto_export, spectral_exchange, verified_table, xspec_export
 from .fit_products import claims_psd_fit, fit_identity, fit_table, validate_psd_fit
@@ -4386,7 +4387,7 @@ class IOUtilityService(BaseService):
                     if requested_format == "csv":
                         table.write(stream, format="ascii.csv", overwrite=False)
                     elif requested_format == "ecsv":
-                        table.write(stream, format="ascii.ecsv", overwrite=False)
+                        table.write(EcsvTextWriter(stream), format="ascii.ecsv", overwrite=False)
                     elif requested_format == "fits":
                         with _fits_hdul_for_table(
                             table, object_type, obj, warning_messages

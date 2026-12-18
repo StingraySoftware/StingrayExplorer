@@ -2723,3 +2723,21 @@ def test_corrected_event_times_keep_active_clock_and_both_parent_ids(
     parent = meta["event_lineage"]["parents"][0]
     assert parent["dataset_id"] == first["data"]["dataset_id"]
     assert parent["lineage"]["parents"][0]["dataset_id"] == parent_id
+
+
+@pytest.mark.parametrize("text", [
+    "First line\nSecond line", "π\n\n# 'quoted' \"text\"\nEnd\n",
+    "never fold\r\nnext line", "  preserve\n leading indentation\n",
+])
+def test_multiline_provenance_round_trips_in_ecsv(service, io_state, tmp_path, text):
+    events = io_state.get_event_data("events")
+    events.event_lineage = {"operation": "custom", "parameters": {"notes": [text, text]}}
+    path = tmp_path / "multiline.ecsv"
+    result = service.export_object(
+        "event_list", "events", "ecsv", str(path), make_grant(path, "write"),
+        io_state.get_event_identity("events"),
+    )
+    assert result["success"], result
+    table = Table.read(path, format="ascii.ecsv")
+    assert table.meta["event_lineage"] == events.event_lineage
+    np.testing.assert_array_equal(table["time"], events.time)
