@@ -9,7 +9,7 @@ from stingray import Lightcurve
 
 from .analysis_helpers import collect_warnings, event_gtis, timing_reference_error
 from .base_service import BaseService
-from .curve_exposure import accepted_bins
+from .curve_exposure import accepted_bins, exposure_selection, normalize_exposure
 from .lightcurve_service import _result_identity
 from .scientific_compatibility import stored_gti
 from .spectrum_products import _decimal, _public_lineage, attach_spectrum_identity
@@ -18,7 +18,7 @@ from .utility_helpers import validate_derived_name
 
 class CurveTransformRequest(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
-    method: Literal["trim", "split", "shift", "epoch", "join"]
+    method: Literal["trim", "split", "shift", "epoch", "join", "exposure"]
     name: str = Field(min_length=1)
     expected_result_id: str = Field(min_length=1)
     output_name: str = Field(min_length=1, max_length=64)
@@ -28,6 +28,7 @@ class CurveTransformRequest(BaseModel):
     stop: float | None = None
     offset: float | None = None
     mjdref: float | None = None
+    min_exposure: float | None = Field(default=None, ge=0, le=1)
     background: bool = False
 
     @model_validator(mode="after")
@@ -35,6 +36,7 @@ class CurveTransformRequest(BaseModel):
         required = {
             "trim": {"start", "stop"},
             "split": set(),
+            "exposure": {"min_exposure"},
             "shift": {"offset"},
             "epoch": {"mjdref"},
             "join": {"second_name", "second_result_id"},
@@ -42,6 +44,7 @@ class CurveTransformRequest(BaseModel):
         provided = {
             key
             for key in (
+                "min_exposure",
                 "start",
                 "stop",
                 "offset",
@@ -222,6 +225,13 @@ def _parts(curves, request, warnings):
         return
 
     indices, edges = observed_runs(first, request.start, request.stop)
+    if request.method == "exposure":
+        pick, fractions, divide = exposure_selection(first, indices, request.min_exposure, warnings)
+        times = t[pick]
+        output = _build(curves, [pick], times, _edges(times, dt), epoch)
+        normalize_exposure(first, output, pick, fractions, divide, warnings)
+        yield request.output_name, output
+        return
     if request.method == "split":
         if len(edges) > 65:
             raise ValueError(

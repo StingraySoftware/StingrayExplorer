@@ -857,3 +857,41 @@ def test_split_event_project_and_columns(tmp_path):
         for key in ("time", "pi", "energy", "detector_id", "quality"):
             np.testing.assert_array_equal(table[key], getattr(original, key))
         assert table.meta["event_lineage"] == original.event_lineage
+
+
+@requires_posix_publication
+def test_exposure_correction_project_and_ecsv(tmp_path):
+    import numpy as np
+    from astropy.table import Table
+
+    from services.io_utility_service import IOUtilityService
+    from services.project_service import ProjectService
+    from services.state_manager import StateManager
+    from tests.test_curve_transforms import apply, install
+
+    state = StateManager()
+    args = install(state)
+    product, = apply(state, args, "exposure", "scaled", min_exposure=.75)
+    project = tmp_path / "corrected.srproj"
+    saved = ProjectService(state).save(str(project), _write_grant(project), {})
+    assert saved["success"], saved
+    restored = StateManager()
+    opened = ProjectService(restored).reopen(
+        str(project), issue_file_grant(str(project), access="read").grant
+    )
+    assert opened["success"], opened
+    curve = restored.get_lightcurve_data("scaled")
+    assert curve.result_identity == state.get_lightcurve_data("scaled").result_identity
+    np.testing.assert_array_equal(curve.gti, [[1, 2.5], [4, 6]])
+    path = tmp_path / "scaled.ecsv"
+    exported = IOUtilityService(restored).export_object(
+        "lightcurve", "scaled", "ecsv", str(path), _write_grant(path),
+        expected_result_id=product["result_id"],
+    )
+    assert exported["success"], exported
+    table = Table.read(path, format="ascii.ecsv")
+    pick = np.array([2, 3, 4, 8, 9, 10, 11])
+    fractions = .7 + pick * .3 / 11
+    np.testing.assert_allclose(table["counts"], (pick + 10) / fractions)
+    np.testing.assert_allclose(table["counts_err"], (pick + .25) / fractions)
+    np.testing.assert_allclose(table["input_frac_exp"], fractions)
