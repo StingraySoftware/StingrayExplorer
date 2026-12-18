@@ -151,7 +151,8 @@ def submit_event_job(service, job_manager, method, params):
             source = params.get(key)
             if source is None or source in captured:
                 continue
-            snapshot = service.state.copy_event_data_with_identity(source)
+            expected = params.get("expected_dataset_id") if key == "event_list_name" else None
+            snapshot = service.state.copy_event_data_with_identity(source, expected_dataset_id=expected)
             if snapshot is None:
                 return service.create_result(
                     False, message=f"EventList '{source}' not found"

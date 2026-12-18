@@ -115,6 +115,7 @@ class LightcurveService(BaseService):
         gti: Optional[List[List[float]]] = None,
         max_points: Optional[int] = DEFAULT_MAX_PLOT_POINTS,
         selection: Optional[EventSelection] = None,
+        expected_dataset_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Create a Lightcurve from an EventList.
@@ -134,7 +135,7 @@ class LightcurveService(BaseService):
         warning_messages: list[str] = []
         try:
             source = self.state.copy_event_data_with_identity(
-                event_list_name, selection
+                event_list_name, selection, expected_dataset_id=expected_dataset_id
             )
             if source is None:
                 return self.create_result(
@@ -264,10 +265,11 @@ class LightcurveService(BaseService):
             # Validate the complete result before publishing a stored product.
             # In particular, an empty selection must never leave a broken LC
             # behind when deriving time_range fails.
-            if not self.state.add_lightcurve_data_if_absent(output_name, lc):
-                raise ValueError(
-                    f"Lightcurve '{output_name}' already exists; choose a new output name"
-                )
+            with self.state.guard_event_source(event_list_name, expected_dataset_id):
+                if not self.state.add_lightcurve_data_if_absent(output_name, lc):
+                    raise ValueError(
+                        f"Lightcurve '{output_name}' already exists; choose a new output name"
+                    )
 
             return self.create_result(
                 success=True,

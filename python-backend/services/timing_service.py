@@ -223,6 +223,7 @@ class TimingService(BaseService):
         freq_ranges: Dict[str, tuple],
         output_name: Optional[str] = None,
         selection: Optional[EventSelection] = None,
+        expected_dataset_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Per-segment, integrated fractional variances and Heil C/A, B/D colours.
 
@@ -241,9 +242,16 @@ class TimingService(BaseService):
                     False, message=f"EventList '{event_list_name}' not found"
                 )
             bands = validate_power_color_inputs(dt, segment_size, freq_ranges)
-            event_list = analysis_event_copy(
-                self.state.event_data_for_analysis(event_list_name, selection)
-            )
+            if expected_dataset_id is None:
+                source = self.state.event_data_for_analysis(event_list_name, selection)
+            else:
+                captured = self.state.copy_event_data_with_identity(
+                    event_list_name, selection, expected_dataset_id=expected_dataset_id
+                )
+                if captured is None:
+                    return self.create_result(False, message="The original event list was deleted")
+                source = captured[0]
+            event_list = analysis_event_copy(source)
             binning_error = pair_binning_error(event_list, event_list, dt)
             if binning_error:
                 raise ValueError(binning_error)
@@ -385,6 +393,7 @@ class TimingService(BaseService):
                     input_source={
                         "kind": "event_list",
                         "name": event_list_name,
+                        **({"dataset_id": expected_dataset_id} if expected_dataset_id is not None else {}),
                         "selection": selection_record(event_list),
                     },
                     parameters={
@@ -398,12 +407,13 @@ class TimingService(BaseService):
                     reference="https://arxiv.org/html/1405.2024v2",
                 ),
             }
-            return self._timing_result(
-                output_name,
-                result_data,
-                f"Integrated power colours calculated for {len(segment_times)} segments",
-                scientific_warnings,
-            )
+            with self.state.guard_event_source(event_list_name, expected_dataset_id):
+                return self._timing_result(
+                    output_name,
+                    result_data,
+                    f"Integrated power colours calculated for {len(segment_times)} segments",
+                    scientific_warnings,
+                )
         except EventSelectionError:
             raise
         except ValueError as error:

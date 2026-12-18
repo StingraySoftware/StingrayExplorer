@@ -58,6 +58,7 @@ class CreateBispectrumRequest(BaseModel):
 
 class CalculatePowerColorsRequest(BaseModel):
     event_list_name: str
+    expected_dataset_id: Optional[str] = None
     selection: Optional[EventSelection] = None
     dt: float
     segment_size: float
@@ -139,6 +140,7 @@ async def calculate_power_colors(
     return await asyncio.to_thread(
         service.calculate_power_colors,
         event_list_name=request.event_list_name,
+        expected_dataset_id=request.expected_dataset_id,
         selection=request.selection,
         dt=request.dt,
         segment_size=request.segment_size,

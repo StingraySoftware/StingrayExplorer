@@ -25,6 +25,7 @@ def get_lightcurve_service(request: Request) -> LightcurveService:
 # Request Models
 class CreateLightcurveFromEventListRequest(BaseModel):
     event_list_name: str
+    expected_dataset_id: Optional[str] = None
     selection: Optional[EventSelection] = None
     dt: float
     output_name: str
@@ -76,6 +77,7 @@ async def create_lightcurve_from_event_list(
     return await asyncio.to_thread(
         service.create_lightcurve_from_event_list,
         event_list_name=request.event_list_name,
+        expected_dataset_id=request.expected_dataset_id,
         selection=request.selection,
         dt=request.dt,
         output_name=request.output_name,

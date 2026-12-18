@@ -108,10 +108,11 @@ class ColorService(BaseService):
     """Service for colour and intensity evolution of an event list."""
 
     def _resolve_event_list(self, event_list_name: str, selection, use_pi: bool):
-        """Return (event_list, error_message). Exactly one is not None."""
-        if not self.state.has_event_data(event_list_name):
+        """Capture the selected photons and their dataset identity together."""
+        captured = self.state.copy_event_data_with_identity(event_list_name, selection)
+        if captured is None:
             return None, f"EventList '{event_list_name}' not found"
-        event_list = self.state.event_data_for_analysis(event_list_name, selection)
+        event_list, dataset_id = captured
         if event_list.time is None or len(event_list.time) == 0:
             return None, f"EventList '{event_list_name}' contains no events"
         column = "pi" if use_pi else "energy"
@@ -130,7 +131,7 @@ class ColorService(BaseService):
                 None,
                 f"EventList '{event_list_name}' contains no photons within its GTIs",
             )
-        return working, None
+        return (working, dataset_id), None
 
     @staticmethod
     def _band_errors(bands: Dict[str, Optional[Band]], use_pi: bool) -> Optional[str]:
@@ -174,13 +175,14 @@ class ColorService(BaseService):
         hardness-intensity diagram uses.
         """
         try:
-            event_list, error = self._resolve_event_list(
+            captured, error = self._resolve_event_list(
                 event_list_name, selection, use_pi
             )
             error = error or output_name_error(self.state, output_name)
             if error:
                 return self.create_result(False, None, error, None)
 
+            event_list, dataset_id = captured
             if (color2_soft is None) != (color2_hard is None):
                 return self.create_result(
                     False,
@@ -349,6 +351,8 @@ class ColorService(BaseService):
 
             band_unit = "PI" if use_pi else "keV"
             data: Dict[str, Any] = {
+                "source_event_list_name": event_list_name,
+                "source_dataset_id": dataset_id,
                 "time": finite_list(0.5 * (starts + stops)),
                 "start": finite_list(starts),
                 "stop": finite_list(stops),
@@ -376,51 +380,53 @@ class ColorService(BaseService):
                 "warnings": warnings,
                 "selection": selection_record(event_list),
             }
-            stored_error = publish_record(
-                self.state,
-                output_name,
-                data,
-                operation=OPERATION,
-                input_source={
-                    "kind": "event_list",
-                    "name": event_list_name,
-                    "selection": selection_record(event_list),
-                },
-                parameters={
-                    "color1_bands": [
-                        _band_list(color1_soft),
-                        _band_list(color1_hard),
-                    ],
-                    "color2_bands": (
-                        [_band_list(color2_soft), _band_list(color2_hard)]
-                        if has_color2
-                        else None
+            with self.state.guard_event_source(event_list_name, dataset_id):
+                stored_error = publish_record(
+                    self.state,
+                    output_name,
+                    data,
+                    operation=OPERATION,
+                    input_source={
+                        "kind": "event_list",
+                        "name": event_list_name,
+                        "dataset_id": dataset_id,
+                        "selection": selection_record(event_list),
+                    },
+                    parameters={
+                        "color1_bands": [
+                            _band_list(color1_soft),
+                            _band_list(color1_hard),
+                        ],
+                        "color2_bands": (
+                            [_band_list(color2_soft), _band_list(color2_hard)]
+                            if has_color2
+                            else None
+                        ),
+                        "intensity_band": _band_list(intensity_band),
+                        "segment_size": size,
+                        "use_pi": bool(use_pi),
+                        "hid_color": hid_color,
+                        "segmentation": (
+                            "whole GTIs"
+                            if size is None
+                            else "time_intervals_from_gtis segments inside each GTI"
+                        ),
+                    },
+                    units={
+                        "time": "s",
+                        "start": "s",
+                        "stop": "s",
+                        "intensity": "ct / s",
+                        "intensity_error": "ct / s",
+                    },
+                    non_column_fields=(
+                        "color1_soft_band",
+                        "color1_hard_band",
+                        "color2_soft_band",
+                        "color2_hard_band",
+                        "intensity_band",
                     ),
-                    "intensity_band": _band_list(intensity_band),
-                    "segment_size": size,
-                    "use_pi": bool(use_pi),
-                    "hid_color": hid_color,
-                    "segmentation": (
-                        "whole GTIs"
-                        if size is None
-                        else "time_intervals_from_gtis segments inside each GTI"
-                    ),
-                },
-                units={
-                    "time": "s",
-                    "start": "s",
-                    "stop": "s",
-                    "intensity": "ct / s",
-                    "intensity_error": "ct / s",
-                },
-                non_column_fields=(
-                    "color1_soft_band",
-                    "color1_hard_band",
-                    "color2_soft_band",
-                    "color2_hard_band",
-                    "intensity_band",
-                ),
-            )
+                )
             if stored_error:
                 return self.create_result(False, None, stored_error, None)
             return self.create_result(

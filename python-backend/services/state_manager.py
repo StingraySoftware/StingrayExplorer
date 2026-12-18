@@ -9,6 +9,7 @@ import gc
 import logging
 import sys
 import threading
+from contextlib import contextmanager
 from itertools import chain
 from typing import Any, Callable, Dict, List, Optional
 from uuid import uuid4
@@ -949,6 +950,17 @@ class StateManager:
             self._analysis_results[name] = result
             self._workspace_changed_locked()
             return True
+
+    @contextmanager
+    def guard_event_source(self, name, expected_dataset_id):
+        """Keep a captured source current until its result has been published."""
+        if expected_dataset_id is None:
+            yield
+            return
+        with self._lock:
+            if self._event_identities.get(name) != expected_dataset_id:
+                raise ValueError("The original event list was deleted or replaced during the analysis")
+            yield
 
     def publish_timing_job(self, name, record, session_id, sources):
         """Check source leases and reserve a timing result under one lock."""
