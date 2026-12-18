@@ -250,3 +250,13 @@ Select the new JSON file in **Import table** and use its new digest.
 The read-only result keeps the original metadata under ``source``.
 The adapter refuses silent edits to the source identity. Checksums
 detect accidental changes but cannot establish who authored a result.
+
+The same Python module has an optional, in-memory
+`xarray Dataset <https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html>`_
+adapter. With xarray installed, use ``dataset = et.to_xarray(table)`` and
+``et.from_xarray(dataset)``. Data variables share a row dimension. Extra
+dimensions represent the elements of fixed-size array cells. Keep rows
+first and convert additional coordinates to columns before importing.
+For edited data supply the same three arguments as for pandas and
+match each variable's ``units`` attribute. The optional xarray runtime
+still awaits an end-to-end check.

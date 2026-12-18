@@ -239,3 +239,57 @@ def from_pandas(frame, *, name=None, units=None, operation=None):
         units=units,
         operation=operation,
     )
+
+
+def _variables(table):
+    """Provide one shared row dimension and separate axes for array cells."""
+    import numpy as np
+
+    columns, context = _context(table)
+    dimension = "row"
+    while any(key == dimension or key.startswith(dimension + "_") for key in columns):
+        dimension = "_" + dimension
+    variables = {}
+    for index, (key, values) in enumerate(columns.items()):
+        # Start with object arrays so nullable and mixed cells retain exact
+        # element types. Convert only homogeneous numerical arrays.
+        array = np.asarray(values, dtype=object)
+        kinds = {type(item) for item in array.flat}
+        if kinds == {float} or kinds == {bool}:
+            array = np.asarray(values)
+        elif kinds == {int} and all(-(2**63) <= item < 2**63 for item in array.flat):
+            array = array.astype(np.int64)
+        dims = [dimension] + [
+            f"{dimension}_{index}_{axis}" for axis in range(1, array.ndim)
+        ]
+        variables[key] = (dims, array, {"units": table["column_units"][key]})
+    return variables, {"stingray_explorer": context, "row_dimension": dimension}
+
+
+def to_xarray(table):
+    """Return an in-memory xarray Dataset with units and an explicit shared axis."""
+    from xarray import Dataset
+
+    variables, attributes = _variables(table)
+    return Dataset(data_vars=variables, attrs=attributes)
+
+
+def from_xarray(dataset, *, name=None, units=None, operation=None):
+    """Return a table from a Dataset with aligned, row-first data variables."""
+    if dataset.coords:
+        raise ValueError("Convert coordinates to columns before table import")
+    columns = {}
+    row = dataset.attrs.get("row_dimension")
+    context = dataset.attrs.get("stingray_explorer")
+    if not isinstance(context, dict) or not isinstance(row, str):
+        raise ValueError("Missing Stingray Explorer axes or source metadata")
+    expected = context["table"]["column_units"] if units is None else units
+    for key, variable in dataset.data_vars.items():
+        if not variable.dims or variable.dims[0] != row:
+            raise ValueError("All variables must have the same first row axis")
+        if key not in expected or variable.attrs.get("units") != expected[key]:
+            raise ValueError("Variable units must agree with the table")
+        columns[key] = variable.values.tolist()
+    return _restore(
+        context, columns, "xarray", name=name, units=units, operation=operation
+    )

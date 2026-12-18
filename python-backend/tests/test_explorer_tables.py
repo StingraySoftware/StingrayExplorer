@@ -112,3 +112,36 @@ def test_adapter_export_is_bundled_source_only_and_exclusive(tmp_path):
     assert result["data"]["sha256"] == sha256(target.read_bytes()).hexdigest()
     assert not service.export_table_adapter(str(target), grant)["success"]
     assert target.read_bytes() == Path(et.__file__).read_bytes()
+
+
+def test_xarray_variable_projection_preserves_cells_and_avoids_name_collisions():
+    table = example()
+    table["columns"]["row"] = [5.0, 3.0]
+    table["column_units"]["row"] = "ct"
+    variables, attrs = et._variables(table)
+    assert attrs["row_dimension"] == "_row"
+    assert variables["values"][0] == ["_row", "_row_0_1"]
+    assert variables["values"][1].shape == (2, 2)
+    assert variables["count"][1].dtype == np.dtype("int64")
+    for key, (dims, values, fields) in variables.items():
+        assert dims[0] == "_row"
+        assert fields["units"] == table["column_units"][key]
+        assert json.dumps(values.tolist()) == json.dumps(table["columns"][key])
+    columns = {key: value[1].tolist() for key, value in variables.items()}
+    assert et._restore(attrs["stingray_explorer"], columns, "xarray") == table
+
+
+def test_optional_xarray_in_memory_round_trip():
+    pytest.importorskip("xarray")
+    table = example()
+    dataset = et.to_xarray(table)
+    assert dataset.sizes["row"] == 2
+    assert dataset["time"].attrs["units"] == "s"
+    assert et.from_xarray(dataset) == table
+    dataset["count"] = dataset["count"] * 2
+    with pytest.raises(ValueError, match="Changed table"):
+        et.from_xarray(dataset)
+    derived = et.from_xarray(
+        dataset, name="double", units=table["column_units"], operation="Double counts"
+    )
+    assert derived["columns"]["count"] == [2, 4]
