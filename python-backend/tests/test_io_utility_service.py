@@ -2594,3 +2594,82 @@ def test_export_does_not_invent_clock_when_missing(service, tmp_path):
     with fits.open(path) as hdus:
         for hdu in hdus:
             assert all(key not in hdu.header for key in ("TIMESYS", "TIMEREF", "PLEPHEM"))
+
+
+@pytest.mark.parametrize("fmt", ["ecsv", "json", "fits", "hdf5"])
+def test_identified_event_file_retains_dataset_history(service, io_state, tmp_path, fmt):
+    import services.io_utility_service as io_module
+    from services.data_service import DataService
+
+    if fmt == "hdf5":
+        pytest.importorskip("h5py")
+    original_id = io_state.get_event_identity("events")
+    event = io_state.get_event_data("events")
+    event.timesys, event.timeref, event.ephem = "TDB", "SOLARSYSTEM", "DE430"
+    path = tmp_path / f"observation.{fmt}"
+    result = service.export_object(
+        "event_list", "events", fmt, str(path), make_grant(path, "write"), original_id
+    )
+    assert result["success"], result
+    expected = result["data"]["result_identity"]
+    assert expected["result_id"] == original_id
+    assert not hasattr(event, "event_export_history")
+    if fmt == "json":
+        meta = json.loads(path.read_bytes())["metadata"]
+    elif fmt == "fits":
+        with fits.open(path) as hdus:
+            meta = json.loads(hdus["METADATA"].data["JSON"][0])
+    elif fmt == "hdf5":
+        meta = Table.read(path, format="hdf5", path=io_module.HDF5_TABLE_PATH).meta
+    else:
+        meta = Table.read(path, format="ascii.ecsv").meta
+    assert meta["event_export_history"] == [expected]
+    if fmt == "ecsv":
+        loaded = DataService(io_state).load_event_list(
+            str(path), "copy", fmt="ascii.ecsv", file_grant=make_grant(path, "read")
+        )
+        assert loaded["success"], loaded
+        copy = io_state.get_event_data("copy")
+        assert copy.event_export_history == [expected]
+        assert copy.timesys == "TDB" and copy.timeref == "SOLARSYSTEM"
+        np.testing.assert_array_equal(copy.time, event.time)
+        np.testing.assert_array_equal(copy.gti, event.gti)
+        copy_id = io_state.get_event_identity("copy")
+        assert copy_id != original_id
+        again = tmp_path / "copy.json"
+        second = service.export_object(
+            "event_list", "copy", "json", str(again), make_grant(again, "write"), copy_id
+        )
+        assert second["success"], second
+        assert json.loads(again.read_bytes())["metadata"]["event_export_history"] == [
+            expected, second["data"]["result_identity"]
+        ]
+
+
+def test_ecsv_event_import_applies_pinned_response_and_keeps_all_columns(
+    service, io_state, tmp_path, rmf_path
+):
+    from services.data_service import DataService
+
+    events = io_state.get_event_data("events")
+    events.weight = np.array([3., 1., -2.])
+    path = tmp_path / "input.ecsv"
+    exported = service.export_object(
+        "event_list", "events", "ecsv", str(path), make_grant(path, "write")
+    )
+    assert exported["success"], exported
+    result = DataService(io_state).load_event_list(
+        str(path), "loaded", file_grant=make_grant(path, "read"),
+        rmf_file=str(rmf_path), rmf_grant=make_grant(rmf_path, "read"),
+        high_precision=True, additional_columns=["WEIGHT"]
+    )
+    assert result["success"], result
+    loaded = io_state.get_event_data("loaded")
+    assert loaded.high_precision and loaded.time.dtype == np.longdouble
+    np.testing.assert_array_equal(loaded.weight, events.weight)
+    np.testing.assert_array_equal(loaded.pi, events.pi)
+    with fits.open(rmf_path) as hdus:
+        bounds = hdus["EBOUNDS"].data
+        expected = (bounds["E_MIN"] + bounds["E_MAX"]) / 2
+    np.testing.assert_allclose(loaded.energy, expected[:3])
+    np.testing.assert_array_equal(events.energy, [9., 9., 9.])

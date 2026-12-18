@@ -519,6 +519,14 @@ def _event_columns_to_read(file_type_info, requested=None):
 
 
 def _read_scientific_events(source, fmt, options, *, prepare_epoch=False):
+    if fmt == "ascii.ecsv":
+        # EventList forwards unknown keywords to StingrayObject.read, which
+        # only accepts the source and format. ECSV already reads all columns.
+        events = EventList.read(source, fmt=fmt)
+        if options.get("high_precision") and events.time is not None:
+            events.high_precision = True
+            events.time = np.asarray(events.time, dtype=np.longdouble)
+        return events
     reader_options = {}
     if not prepare_epoch:
         try:
@@ -1552,7 +1560,7 @@ class DataService(BaseService):
                 additional_columns = _event_columns_to_read(file_type_info, additional_columns)
             stingray_warnings: List[str] = []
             bounds = None
-            if rmf_stream is not None and is_fits:
+            if rmf_stream is not None and (is_fits or fmt == "ascii.ecsv"):
                 from .io_utility_service import _load_valid_rmf
 
                 _raise_if_cancelled(cancellation_check)

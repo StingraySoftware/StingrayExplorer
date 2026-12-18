@@ -4287,6 +4287,25 @@ class IOUtilityService(BaseService):
                 object_type,
                 preserve_timing_precision=requested_format == "hdf5",
             )
+            event_identity = None
+            if object_type == "event_list" and expected_result_id is not None:
+                # The state manager validated the selected ID under its lock.
+                # Preserve the snapshot's identity as history, never as the
+                # active dataset ID when this file is loaded into a new session.
+                event_identity = {
+                    "name": object_name,
+                    "result_id": expected_result_id,
+                    "backend_session_id": self.state.session_id,
+                }
+                if requested_format != "csv":
+                    history = getattr(obj, "event_export_history", [])
+                    if not isinstance(history, list) or not all(
+                        isinstance(item, dict) and item.keys() == event_identity.keys()
+                        and all(isinstance(value, str) for value in item.values())
+                        for item in history
+                    ):
+                        raise ValueError("Invalid event export history")
+                    table.meta["event_export_history"] = [*copy.deepcopy(history), event_identity]
             if len(table) != row_count:
                 raise ValueError(
                     "Export table row count does not match the loaded object"
@@ -4587,14 +4606,8 @@ class IOUtilityService(BaseService):
                 if object_type == "analysis_result"
                 else getattr(obj, "result_identity", None)
             )
-            if object_type == "event_list" and expected_result_id is not None:
-                # The copy validated this dataset ID under the state lock.
-                # Never look the name up again after writing the file.
-                source_identity = {
-                    "name": object_name,
-                    "result_id": expected_result_id,
-                    "backend_session_id": self.state.session_id,
-                }
+            if event_identity is not None:
+                source_identity = event_identity
             if isinstance(source_identity, dict) and source_identity.get("result_id"):
                 identity = copy.deepcopy(source_identity)
                 data["result_id"] = identity["result_id"]
