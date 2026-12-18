@@ -3,7 +3,7 @@
 from decimal import Decimal, InvalidOperation
 
 
-def clock_warnings(source):
+def clock_warnings(source, *, policy="v2"):
     """Report declarations only. Never infer a correction from a clock label."""
 
     def value(key):
@@ -19,11 +19,22 @@ def clock_warnings(source):
         return "" if text in {"NONE", "UNKNOWN", "UNDEFINED", "N/A"} else text
 
     reference, scale = label("timeref"), label("timesys")
+    if policy == "v2":
+        reference = {
+            "SSB": "SOLARSYSTEM",
+            "BARYCENTRE": "BARYCENTER",
+            "GEOCENTRE": "GEOCENTER",
+            "TOPOCENTRE": "TOPOCENTER",
+        }.get(reference, reference)
     messages = []
     if reference in {"LOCAL", "TOPOCENTER", "GEOCENTER", "GEOCENTRIC"}:
         messages.append(
             "TIMEREF places times at the observer or Earth. Check barycentric "
             "delays before comparing with a Solar System ephemeris."
+        )
+    elif reference == "SOURCE" and policy == "v2":
+        messages.append(
+            "TIMEREF indicates source emission times. Verify the binary model and avoid applying the same orbital correction twice."
         )
     elif reference not in {"SOLARSYSTEM", "BARYCENTER", "BARYCENTRIC"}:
         messages.append(

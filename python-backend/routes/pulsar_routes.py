@@ -11,6 +11,7 @@ from models.pulsar import (
     PulsarSearchRequest,
 )
 from services.pulsar_service import PulsarService
+from services.pulsar_delays import DelayRequest, DelayService
 from services.phase_dispersion import DispersionRequest, DispersionService
 
 router = APIRouter()
@@ -89,6 +90,16 @@ async def phase_dispersion(request: DispersionRequest, http_request: Request):
     state = http_request.app.state
     return await asyncio.to_thread(
         DispersionService(state.state_manager).run,
+        request,
+        getattr(state, "job_manager", None),
+    )
+
+
+@router.post("/correct-times")
+async def correct_times(request: DelayRequest, http_request: Request):
+    state = http_request.app.state
+    return await asyncio.to_thread(
+        DelayService(state.state_manager).run,
         request,
         getattr(state, "job_manager", None),
     )

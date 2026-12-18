@@ -245,11 +245,15 @@ def _versions():
     }
 
 
-def pulsar_source_warnings(snapshot, *, clock_policy="v1"):
+def pulsar_source_warnings(snapshot, *, clock_policy="v2"):
     """Carry warnings only from the captured, declarative source provenance."""
-    if clock_policy not in (None, "v1"):
+    if clock_policy not in (None, "v1", "v2"):
         _fail("clock policy")
-    found = clock_warnings(snapshot["metadata"]) if clock_policy else []
+    found = (
+        clock_warnings(snapshot["metadata"], policy=clock_policy)
+        if clock_policy
+        else []
+    )
     pending = [snapshot.get("metadata", {})]
     while pending:
         value = pending.pop()
@@ -360,7 +364,7 @@ def build_pulsar_record(
         source_event_list=deepcopy(source_snapshot["identity"]),
         input_snapshot=deepcopy(source_snapshot),
         settings={"requested": deepcopy(request_dict), "effective": effective},
-        provenance={"operation": kind, "versions": _versions(), "clock_policy": "v1"},
+        provenance={"operation": kind, "versions": _versions(), "clock_policy": "v2"},
     )
     record["warnings"] = list(
         dict.fromkeys(

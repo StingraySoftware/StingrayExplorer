@@ -2673,3 +2673,53 @@ def test_ecsv_event_import_applies_pinned_response_and_keeps_all_columns(
         expected = (bounds["E_MIN"] + bounds["E_MAX"]) / 2
     np.testing.assert_allclose(loaded.energy, expected[:3])
     np.testing.assert_array_equal(events.energy, [9., 9., 9.])
+
+
+@pytest.mark.parametrize("fmt", ["ecsv", "fits"])
+def test_corrected_event_times_keep_active_clock_and_both_parent_ids(
+    service, io_state, tmp_path, fmt
+):
+    from services.pulsar_delays import DelayRequest, DelayService
+    from services.data_service import DataService
+
+    events = io_state.get_event_data("events")
+    events.timesys, events.timeref, events.mjdref = "tt", "geocenter", 58000.125
+    parent_id = io_state.get_event_identity("events")
+    first = DelayService(io_state).run(DelayRequest(
+        event_list_name="events", expected_dataset_id=parent_id, output_name="ssb",
+        method="geocentric", ra_deg=24., dec_deg=-45.,
+    ))
+    assert first["success"], first
+    second = DelayService(io_state).run(DelayRequest(
+        event_list_name="ssb", expected_dataset_id=first["data"]["dataset_id"],
+        output_name="emission", method="binary", period_s=2000., axis_light_s=2.,
+        omega_deg=0., eccentricity=.15, periastron_s="0",
+    ))
+    assert second["success"], second
+    path = tmp_path / f"emission.{fmt}"
+    result = service.export_object(
+        "event_list", "emission", fmt, str(path), make_grant(path, "write"), second["data"]["dataset_id"]
+    )
+    assert result["success"], result
+    expected = io_state.get_event_data("emission")
+    if fmt == "ecsv":
+        meta = Table.read(path, format="ascii.ecsv").meta
+        loaded = DataService(io_state).load_event_list(
+            str(path), "readback", fmt="ascii.ecsv", file_grant=make_grant(path, "read")
+        )
+        assert loaded["success"], loaded
+        copy = io_state.get_event_data("readback")
+        assert copy.timeref == "source" and copy.timesys == "tdb"
+        np.testing.assert_array_equal(copy.time, expected.time)
+        np.testing.assert_array_equal(copy.gti, expected.gti)
+    else:
+        with fits.open(path) as hdus:
+            meta = json.loads(hdus["METADATA"].data["JSON"][0])
+            for hdu in (hdus[1], hdus["GTI"]):
+                assert hdu.header["TIMESYS"] == "tdb"
+                assert hdu.header["TIMEREF"] == "source"
+                assert hdu.header["PLEPHEM"] == "erfa-epv00"
+            np.testing.assert_array_equal(hdus[1].data["TIME"], expected.time)
+    parent = meta["event_lineage"]["parents"][0]
+    assert parent["dataset_id"] == first["data"]["dataset_id"]
+    assert parent["lineage"]["parents"][0]["dataset_id"] == parent_id
