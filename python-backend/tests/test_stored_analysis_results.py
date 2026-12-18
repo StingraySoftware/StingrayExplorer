@@ -24,6 +24,7 @@ from services.curve_pairs import CurvePairRequest, CurvePairService
 from services.curve_segments import SegmentRequest, SegmentService
 from services.dynamical_diagnostics import DiagnosticRequest, DiagnosticService
 from services.spectrum_service import SpectrumService
+from services.pulsed_fraction import BandRequest, BandService
 from services.phase_dispersion import DispersionRequest, DispersionService
 from services.gti_periodogram import GtiPeriodogramRequest, GtiPeriodogramService
 from services.io_utility_service import IOUtilityService
@@ -87,6 +88,9 @@ def _state(inputs):
 
 def _product_request(state, operation):
     """Build real parent products only for cases using their saved identities."""
+    if operation == "pulsed_fraction":
+        return dict(event_list_name="mod", expected_event_list_id=state.get_event_identity("mod"),
+                    axis="energy", edges=[0.5, 2., 4., 10.], frequency=2., nbin=8, fixed_model=True)
     if operation == "phase_dispersion":
         return dict(name="sampled", expected_result_id=state.get_lightcurve_identity("sampled"),
                     frequency_min=0.9, frequency_max=1.1, frequency_count=11, nbin=8)
@@ -121,6 +125,12 @@ def _product_request(state, operation):
 
 # operation -> (call(state, **kw), columns that must be stored unchanged)
 CASES = {
+    "pulsed_fraction": (
+        lambda s, **kw: BandService(s).run(BandRequest(
+            **_product_request(s, "pulsed_fraction"), **kw
+        )),
+        ("band_low", "band_high", "photons", "pulsed_fraction", "upper_bound"),
+    ),
     "phase_dispersion": (
         lambda s, **kw: DispersionService(s).run(DispersionRequest(
             **_product_request(s, "phase_dispersion"), **kw
@@ -472,6 +482,7 @@ def test_stored_results_export_their_columns_and_provenance(
 
 
 ROUTES = {
+    "pulsed_fraction": ("/api/pulsar/pulsed-fraction", {}),
     "phase_dispersion": ("/api/pulsar/phase-dispersion", {}),
     "gti_periodogram": ("/api/spectrum/gti-periodogram", {}),
     "dynamical_cross_spectrum": ("/api/spectrum/lightcurve-pair", {}),

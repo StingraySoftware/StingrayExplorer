@@ -13,6 +13,7 @@ from models.pulsar import (
 )
 from services.pulsar_service import PulsarService
 from services.pulsar_delays import DelayRequest, DelayService
+from services.pulsed_fraction import BandRequest, BandService
 from services.phase_dispersion import DispersionRequest, DispersionService
 
 router = APIRouter()
@@ -108,6 +109,16 @@ async def correct_times(request: DelayRequest, http_request: Request):
     state = http_request.app.state
     return await asyncio.to_thread(
         DelayService(state.state_manager).run,
+        request,
+        getattr(state, "job_manager", None),
+    )
+
+
+@router.post("/pulsed-fraction")
+async def pulsed_fraction(request: BandRequest, http_request: Request):
+    state = http_request.app.state
+    return await asyncio.to_thread(
+        BandService(state.state_manager).run,
         request,
         getattr(state, "job_manager", None),
     )

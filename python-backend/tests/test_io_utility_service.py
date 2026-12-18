@@ -2741,3 +2741,28 @@ def test_multiline_provenance_round_trips_in_ecsv(service, io_state, tmp_path, t
     table = Table.read(path, format="ascii.ecsv")
     assert table.meta["event_lineage"] == events.event_lineage
     np.testing.assert_array_equal(table["time"], events.time)
+
+
+@pytest.mark.parametrize("fmt", ["ecsv", "json"])
+def test_missing_pulse_limits_stay_missing_on_export(service, io_state, tmp_path, fmt):
+    from tests.test_pulsed_fraction import install, run
+
+    request = install(io_state)
+    response = run(io_state, dict(request, fixed_model=False))
+    assert response["success"]
+    path = tmp_path / f"bands.{fmt}"
+    out = service.export_object(
+        "analysis_result", "profile", fmt, str(path), make_grant(path, "write"),
+        response["stored_result"]["result_id"],
+    )
+    assert out["success"], out
+    if fmt == "ecsv":
+        table = Table.read(path, format="ascii.ecsv")
+        assert np.all(np.ma.getmaskarray(table["upper_bound"]))
+        meta = table.meta
+    else:
+        payload = json.loads(path.read_text())
+        assert payload["columns"]["upper_bound"] == [None] * 3
+        meta = payload["metadata"]
+    assert meta["profiles"] == response["data"]["profiles"]
+    assert meta["exposure"] == response["data"]["exposure"]
