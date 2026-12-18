@@ -507,6 +507,10 @@ async def test_spectrum_worker_matches_direct(app, path, source, named):
         body.update(
             event_list_1_name="ev",
             event_list_2_name="ref" if source == "pair" else "ev",
+            expected_dataset_ids=[
+                state.get_event_identity("ev"),
+                state.get_event_identity("ref" if source == "pair" else "ev"),
+            ],
             selection_1={"energy_range": [1.0, 5.0]},
             selection_2={"energy_range": [4.0, 8.0]},
         )
@@ -675,3 +679,62 @@ async def test_bad_segment_in_spectrum_job_does_not_replace_previous_result(app)
         assert state.list_spectrum_names() == ["ok"]
         original = state.get_spectrum_data("ok")
         assert original.result_identity["result_id"] == previous["data"]["result_id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("background", [False, True])
+@pytest.mark.parametrize("case", ["first", "second", "bands"])
+async def test_cross_spectrum_rejects_replaced_input_before_work(app, case, background):
+    state = app.state.state_manager
+    state.add_event_data("other", make_event_list(9, length=256))
+    first, second = "ev", "ev" if case == "bands" else "other"
+    ids = [state.get_event_identity(first), state.get_event_identity(second)]
+    if case == "bands":
+        # A stale second ID must not be hidden by deduplication in the queue.
+        ids[1] = state.get_event_identity("other")
+    else:
+        state.add_event_data(first if case == "first" else second, make_event_list(3, length=256))
+    body = {
+        "event_list_1_name": first,
+        "event_list_2_name": second,
+        "expected_dataset_ids": ids,
+        "dt": 0.0625,
+        "background": background,
+        "output_name": "wrong_pair",
+    }
+    method = "cross-spectrum"
+    if case != "first":
+        body["segment_size"] = 4.0
+        method = "averaged-cross-spectrum"
+    async with await _client(app) as client:
+        response = (await client.post(f"/api/spectrum/{method}", json=body)).json()
+    assert not response["success"]
+    assert "replaced" in response["message"].lower()
+    assert not response.get("data")
+    assert not state.list_spectrum_names()
+
+
+def test_cross_spectrum_does_not_publish_a_pair_changed_during_analysis(app):
+    import sys
+
+    state = app.state.state_manager
+    state.add_event_data("other", make_event_list(9, length=256))
+    ids = (state.get_event_identity("ev"), state.get_event_identity("other"))
+    service = SpectrumService(state)
+
+    def replace_before_publication(frame, event, arg):
+        if event == "call" and frame.f_code is SpectrumService._complete.__code__:
+            state.add_event_data("other", make_event_list(7, length=256))
+
+    previous = sys.getprofile()
+    sys.setprofile(replace_before_publication)
+    try:
+        result = service.create_cross_spectrum(
+            "ev", "other", 0.0625, output_name="wrong_pair", expected_dataset_ids=ids
+        )
+    finally:
+        sys.setprofile(previous)
+    assert state.get_event_identity("other") != ids[1]
+    assert not result["success"]
+    assert "replaced" in result["message"].lower()
+    assert not state.list_spectrum_names()

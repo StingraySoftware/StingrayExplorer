@@ -77,6 +77,7 @@ class CreateAveragedPowerSpectrumRequest(_SingleSourceRequest):
 class CreateCrossSpectrumRequest(BaseModel):
     event_list_1_name: str
     event_list_2_name: str
+    expected_dataset_ids: Optional[tuple[str, str]] = None
     selection_1: Optional[EventSelection] = None
     selection_2: Optional[EventSelection] = None
     dt: float
@@ -88,6 +89,7 @@ class CreateCrossSpectrumRequest(BaseModel):
 class CreateAveragedCrossSpectrumRequest(BaseModel):
     event_list_1_name: str
     event_list_2_name: str
+    expected_dataset_ids: Optional[tuple[str, str]] = None
     selection_1: Optional[EventSelection] = None
     selection_2: Optional[EventSelection] = None
     dt: float
@@ -237,6 +239,7 @@ async def create_cross_spectrum(
         service.create_cross_spectrum,
         event_list_1_name=request.event_list_1_name,
         event_list_2_name=request.event_list_2_name,
+        expected_dataset_ids=request.expected_dataset_ids,
         selection_1=request.selection_1,
         selection_2=request.selection_2,
         dt=request.dt,
@@ -263,6 +266,7 @@ async def create_averaged_cross_spectrum(
         service.create_averaged_cross_spectrum,
         event_list_1_name=request.event_list_1_name,
         event_list_2_name=request.event_list_2_name,
+        expected_dataset_ids=request.expected_dataset_ids,
         selection_1=request.selection_1,
         selection_2=request.selection_2,
         dt=request.dt,

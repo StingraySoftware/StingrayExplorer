@@ -43,6 +43,15 @@ export function checkCrossSpectrumForm(
   expect(screen.getByLabelText('Store as (optional)')).toHaveValue('draft');
   expect(screen.getByRole('button', { name: 'Compute' })).toBeEnabled();
   reopened.unmount();
+  // A new project records both IDs. A replacement under an old name must
+  // invalidate only the corresponding selection when the page remounts.
+  const sourceKey = `QuickLook/${page}:sourceIds`;
+  restoreWorkspaceSession({ ...saved, fields: { ...saved.fields, [sourceKey]: ['a', 'former-b'] } });
+  const changed = mount();
+  expect(screen.getByRole('button', { name: 'Compute' })).toBeDisabled();
+  expect(workspaceSession().fields[sourceKey]).toEqual(['a', '']);
+  expect(screen.getByLabelText('Store as (optional)')).toHaveValue('draft');
+  changed.unmount();
   client.clear();
   restoreWorkspaceSession();
 }

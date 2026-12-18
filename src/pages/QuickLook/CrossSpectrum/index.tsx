@@ -31,6 +31,7 @@ import type { Data } from 'plotly.js';
 import PageTemplate from '@/components/common/PageTemplate';
 import PlotlyChart from '@/components/plots/PlotlyChart';
 import PairedEventInputs from '@/components/analysis/PairedEventInputs';
+import { useTimingSources } from '@/hooks/useTimingSources';
 import { usePairedSelection } from '@/hooks/usePairedSelection';
 import AnalysisResultIdentity from '@/components/analysis/AnalysisResultIdentity';
 import { UtilityWarnings } from '@/components/utilities/UtilityResult';
@@ -46,6 +47,7 @@ const CrossSpectrumPage: React.FC = () => {
   const [eventList1, setEventList1] = useWorkspaceState(form.eventList1, '');
   const [eventList2, setEventList2] = useWorkspaceState(form.eventList2, '');
   const pair = usePairedSelection(form.prefix);
+  const sources = useTimingSources('CrossSpectrum', pair.twoBand);
   const effectiveEventList2 = pair.twoBand ? eventList1 : eventList2;
   const [dt, setDt] = useWorkspaceState(form.dt, '0.0625');
   const [norm, setNorm] = useWorkspaceState(form.norm, 'leahy');
@@ -92,13 +94,14 @@ const CrossSpectrumPage: React.FC = () => {
 
   const dtNum = parsePositiveNumber(dt);
   const rebinNum = parsePositiveNumber(rebinFactor);
-  const canRun = pair.error === null && eventList1 !== '' && effectiveEventList2 !== '' && dtNum !== null && !running && backendAvailable;
+  const canRun = sources.canSubmit && pair.error === null && eventList1 !== '' && effectiveEventList2 !== '' && dtNum !== null && !running && backendAvailable;
   const rebinValid = logRebin ? rebinNum !== null : rebinNum !== null && rebinNum > 1;
 
   const createParams = {
     event_list_1_name: eventList1,
     event_list_2_name: effectiveEventList2,
     ...pair.requestSelections,
+    ...sources.request,
     dt: dtNum,
     norm,
     output_name: outputName.trim() || undefined,
@@ -109,7 +112,7 @@ const CrossSpectrumPage: React.FC = () => {
     : creationInputs;
 
   const handleRun = (): void => {
-    if (!dtNum || !backendAvailable) return;
+    if (!sources.canSubmit || !dtNum || !backendAvailable) return;
     const params = { ...createParams, dt: dtNum };
     void runWithProgress(spectrumJob.execute(params, () => spectrumApi.createCrossSpectrum(params)), { operation: 'cross_spectrum', ...params });
   };
@@ -177,11 +180,15 @@ const CrossSpectrumPage: React.FC = () => {
                 <Typography variant="subtitle2">Parameters</Typography>
                 <PairedEventInputs
                   pair={pair}
+                  sourceIds={sources.sourceIds}
                   eventList1={eventList1}
-                  onEventList1={setEventList1}
+                  onEventList1={(name) => { sources.select(0, name); setEventList1(name); }}
                   eventList2={eventList2}
-                  onEventList2={setEventList2}
+                  onEventList2={(name) => { sources.select(1, name); setEventList2(name); }}
                 />
+                {!sources.canSubmit && eventList1 && effectiveEventList2 && (
+                  <Alert severity="warning">Reselect the missing observation to verify its dataset ID.</Alert>
+                )}
                 <TextField
                   label="Time bin dt (s)"
                   size="small"

@@ -114,6 +114,12 @@ def check_cross_spectra(directory, manifests, *, edited_pair=False):
             snapshot = manifest["renderer"]["$dict"][kind]["$dict"]
             result = snapshot["result"]["$dict"]
             assert result["norm"] == "leahy"
+            observation = manifest["event_ids"]["workspace_observation"]
+            request = snapshot["resultInputs"]["$dict"]
+            assert request["expected_dataset_ids"] == [observation, observation]
+            page = "CrossSpectrum" if bins == 1024 else "AvgCrossSpectrum"
+            fields = manifest["workspace"]["$dict"]["fields"]["$dict"]
+            assert fields[f"QuickLook/{page}:sourceIds"] == [observation, ""]
             for source, counts in zip(result["inputs"], bands, strict=True):
                 assert source["$dict"]["n_events"] == counts.sum()
                 assert (

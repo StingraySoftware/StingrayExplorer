@@ -232,6 +232,7 @@ export const spectrumApi = {
   async createCrossSpectrum(params: {
     event_list_1_name: string;
     event_list_2_name: string;
+    expected_dataset_ids?: [string, string];
     selection_1?: EventSelection | null;
     selection_2?: EventSelection | null;
     dt: number;
@@ -241,6 +242,7 @@ export const spectrumApi = {
     return apiClient.post('/api/spectrum/cross-spectrum', {
       event_list_1_name: params.event_list_1_name,
       event_list_2_name: params.event_list_2_name,
+      expected_dataset_ids: params.expected_dataset_ids,
       selection_1: params.selection_1 ?? undefined,
       selection_2: params.selection_2 ?? undefined,
       dt: params.dt,
@@ -255,6 +257,7 @@ export const spectrumApi = {
   async createAveragedCrossSpectrum(params: {
     event_list_1_name: string;
     event_list_2_name: string;
+    expected_dataset_ids?: [string, string];
     selection_1?: EventSelection | null;
     selection_2?: EventSelection | null;
     dt: number;
@@ -265,6 +268,7 @@ export const spectrumApi = {
     return apiClient.post('/api/spectrum/averaged-cross-spectrum', {
       event_list_1_name: params.event_list_1_name,
       event_list_2_name: params.event_list_2_name,
+      expected_dataset_ids: params.expected_dataset_ids,
       selection_1: params.selection_1 ?? undefined,
       selection_2: params.selection_2 ?? undefined,
       dt: params.dt,

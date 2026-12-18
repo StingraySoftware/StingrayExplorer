@@ -22,7 +22,13 @@ export async function checkCrossHandoffs({ page, navigate, choose, responseAfter
     await field('Time bin dt (s)').fill('0.125');
     if (averaged) await field('Segment size (s)').fill('4');
     await field('Store as (optional)').fill(averaged ? 'workflow_avg_cross' : 'workflow_cross');
-    const direct = (await responseAfter('/api/spectrum/' + method, compute)).data;
+    const endpointPath = '/api/spectrum/' + method;
+    const [submission, created] = await Promise.all([
+      page.waitForRequest(item => item.method() === 'POST' && new URL(item.url()).pathname === endpointPath),
+      responseAfter(endpointPath, compute),
+    ]);
+    const direct = created.data;
+    assert.deepEqual(submission.postDataJSON().expected_dataset_ids, direct.inputs.map(input => input.dataset_id));
     const cross = workers ? await checkSpectrumWorker({ page, responseAfter }, method, direct) : direct;
     const ids = cross.inputs.map((source) => source.dataset_id);
     assert.ok(ids[0] && ids.length === 2 && ids[0] === ids[1]);

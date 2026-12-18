@@ -5,6 +5,7 @@ Handles power spectrum, cross spectrum, and dynamical power spectrum operations.
 """
 
 from typing import Any, Dict, Optional
+from contextlib import ExitStack
 from copy import deepcopy
 from uuid import uuid4
 
@@ -236,12 +237,20 @@ class SpectrumService(BaseService):
             data["n_segments"] = parameters["n_segments"]
         if averaging is not None:
             data["n_averaged"] = np.asarray(averaging).tolist()
-        if name is not None and not self.state.add_spectrum_data_if_absent(
-            name, spectrum
-        ):
-            raise ValueError(
-                f"Spectrum '{name}' already exists; choose a unique output name"
-            )
+        with ExitStack() as guards:
+            # Fresh pairs require both snapshots to remain current. Derived
+            # products can still be rebinned after their photons are removed.
+            if operation in ("cross_spectrum", "averaged_cross_spectrum"):
+                for source in inputs:
+                    guards.enter_context(
+                        self.state.guard_event_source(source["name"], source["dataset_id"])
+                    )
+            if name is not None and not self.state.add_spectrum_data_if_absent(
+                name, spectrum
+            ):
+                raise ValueError(
+                    f"Spectrum '{name}' already exists; choose a unique output name"
+                )
         return data
 
     def create_power_spectrum(
@@ -437,6 +446,7 @@ class SpectrumService(BaseService):
         output_name: Optional[str] = None,
         selection_1: Optional[EventSelection] = None,
         selection_2: Optional[EventSelection] = None,
+        expected_dataset_ids: Optional[tuple[str, str]] = None,
     ) -> Dict[str, Any]:
         """
         Create a cross spectrum from two EventLists.
@@ -468,8 +478,9 @@ class SpectrumService(BaseService):
                     error=None,
                 )
 
-            event_list_1, source_1 = self._source(event_list_1_name, selection_1)
-            event_list_2, source_2 = self._source(event_list_2_name, selection_2)
+            first_id, second_id = expected_dataset_ids or (None, None)
+            event_list_1, source_1 = self._source(event_list_1_name, selection_1, first_id)
+            event_list_2, source_2 = self._source(event_list_2_name, selection_2, second_id)
 
             overlap_error = _overlap_error(event_list_1, event_list_2)
             if overlap_error:
@@ -536,6 +547,7 @@ class SpectrumService(BaseService):
         output_name: Optional[str] = None,
         selection_1: Optional[EventSelection] = None,
         selection_2: Optional[EventSelection] = None,
+        expected_dataset_ids: Optional[tuple[str, str]] = None,
     ) -> Dict[str, Any]:
         """
         Create an averaged cross spectrum from two EventLists.
@@ -574,8 +586,9 @@ class SpectrumService(BaseService):
                     success=False, data=None, message=seg_error, error=None
                 )
 
-            event_list_1, source_1 = self._source(event_list_1_name, selection_1)
-            event_list_2, source_2 = self._source(event_list_2_name, selection_2)
+            first_id, second_id = expected_dataset_ids or (None, None)
+            event_list_1, source_1 = self._source(event_list_1_name, selection_1, first_id)
+            event_list_2, source_2 = self._source(event_list_2_name, selection_2, second_id)
 
             overlap_error = _overlap_error(
                 event_list_1, event_list_2, segment_size=segment_size
@@ -668,17 +681,24 @@ class SpectrumService(BaseService):
             # Two bands of the same observation need two ordered inputs but
             # only one captured event list. Apply selections in the worker.
             expected = []
-            for key in ("event_list_name", "event_list_1_name", "event_list_2_name"):
+            first_id, second_id = params.get("expected_dataset_ids") or (None, None)
+            for key, pinned in (
+                ("event_list_name", params.get("expected_dataset_id")),
+                ("event_list_1_name", first_id),
+                ("event_list_2_name", second_id),
+            ):
                 source = params.get(key)
                 if source is None:
                     continue
                 if source not in events:
                     captured = state.copy_event_data_with_identity(
-                        source, expected_dataset_id=params.get("expected_dataset_id")
+                        source, expected_dataset_id=pinned
                     )
                     if captured is None:
                         raise ValueError(f"EventList '{source}' not found")
                     events[source] = captured
+                elif pinned is not None and pinned != events[source][1]:
+                    raise ValueError("The original event list was replaced. Reselect both bands.")
                 expected.append((source, "dataset_id", events[source][1]))
             curve = params.get("lightcurve_name")
             if curve is not None:

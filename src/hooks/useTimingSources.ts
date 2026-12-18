@@ -2,7 +2,7 @@ import { useWorkspaceState } from '@/api/workspaceSession';
 import { useEventLists } from './useEventLists';
 
 /** Keep both cross-spectrum source IDs when the observer edits just one input. */
-export function useTimingSources(page: 'TimeLags' | 'Coherence' | 'CrossCorrelation', twoBand: boolean) {
+export function useTimingSources(page: 'TimeLags' | 'Coherence' | 'CrossCorrelation' | 'CrossSpectrum' | 'AvgCrossSpectrum', twoBand: boolean) {
   const [sourceIds, setSourceIds] = useWorkspaceState<string[]>(`QuickLook/${page}:sourceIds`, []);
   const { data } = useEventLists();
   const select = (index: 0 | 1, name: string) => {
