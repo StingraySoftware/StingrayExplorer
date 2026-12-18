@@ -49,6 +49,7 @@ from models.event_formats import (
 from models.event_selection import EventSelection
 
 from .base_service import BaseService
+from .event_gti_clock import ALIGNED_GTI_NOTE, aligned_event_gtis
 from .event_selection import selection_mask
 from .scientific_compatibility import event_read_options
 from .remote_source import (
@@ -469,6 +470,11 @@ def _fits_event_gtis(reader, interval=None):
     The reader searches unshifted file times and keeps its GTIs on that
     clock. Both event slices and time-only chunks include reader.timezero.
     """
+    aligned = aligned_event_gtis(reader.fname, reader)
+    if aligned is not None:
+        if interval is not None and len(aligned):
+            return cross_two_gtis(aligned, [np.asarray(interval) + reader.timezero])
+        return aligned
     intervals = reader.gti
     if intervals is None:
         return None
@@ -477,7 +483,9 @@ def _fits_event_gtis(reader, interval=None):
     return np.asarray(intervals) + reader.timezero
 
 
-def _exact_fits_time_slice(reader, interval, cancellation_check, *, absolute=False):
+def _exact_fits_time_slice(
+    reader, interval, cancellation_check, *, absolute=False, aligned_gtis=None
+):
     """Locate a half-open range on the reader's actual, sorted event clock.
 
     Stingray's time grid probes extension 1 and treats sub-millisecond
@@ -488,7 +496,11 @@ def _exact_fits_time_slice(reader, interval, cancellation_check, *, absolute=Fal
     """
     # Subtracting TIMEZERO from a requested absolute bound can round it
     # past a coincident photon. Compare on the same clock as the request.
-    gtis = np.asarray(reader.gti) + reader.timezero if absolute else reader.gti
+    if aligned_gtis is not None:
+        gtis = aligned_gtis
+        absolute = True
+    else:
+        gtis = np.asarray(reader.gti) + reader.timezero if absolute else reader.gti
     intervals = cross_two_gtis(gtis, [interval])
     if len(intervals) == 0:
         return None
@@ -565,6 +577,16 @@ def _detach_fits_columns(events, additional_columns=None):
         values = getattr(events, attr, None)
         if isinstance(values, np.ndarray) and not values.flags.owndata:
             setattr(events, attr, values.copy())
+
+
+def _import_gti_summary(events):
+    """Keep original import diagnostics off derived or selected products."""
+    if getattr(events, "event_lineage", None) is not None:
+        return {}
+    text = getattr(events, "_import_gti_warnings", None)
+    if not isinstance(text, str) or not text or len(text) > MAX_PUBLIC_WARNING_CHARS:
+        return {}
+    return {"gti_warnings": text.splitlines()[:MAX_PUBLIC_SCIENTIFIC_WARNINGS]}
 
 
 class DataService(BaseService):
@@ -1109,6 +1131,10 @@ class DataService(BaseService):
         self, name, event_list, summary, message, cancellation_check
     ) -> Dict[str, Any]:
         """Only publish a completed, validated import if its name is still free."""
+        if summary.get("gti_warnings"):
+            # A scalar stays metadata even when the number of warnings
+            # happens to equal the number of photons in a short selection.
+            event_list._import_gti_warnings = "\n".join(summary["gti_warnings"])
         if not self.state.add_event_data_if_absent(
             name, event_list, cancellation_check=cancellation_check
         ):
@@ -1254,6 +1280,7 @@ class DataService(BaseService):
 
             # Capture Stingray/library warnings during loading
             stingray_warnings: List[str] = []
+            aligned_gtis = None
             with warnings.catch_warnings(record=True) as caught_warnings:
                 warnings.simplefilter("always")  # Catch all warnings
 
@@ -1281,6 +1308,10 @@ class DataService(BaseService):
                                 skip_checks=skip_checks,
                             ),
                         )
+                        if fmt == "ogip":
+                            aligned_gtis = aligned_event_gtis(reader_source, event_list)
+                            if aligned_gtis is not None:
+                                event_list.gti = aligned_gtis
 
                 # Collect warning messages
                 for w in caught_warnings:
@@ -1308,6 +1339,8 @@ class DataService(BaseService):
 
             # Validate GTI and collect warnings
             gti_warnings = self._validate_gti(event_list)
+            if aligned_gtis is not None:
+                gti_warnings.insert(0, ALIGNED_GTI_NOTE)
 
             # Run comprehensive data quality validation
             validation_issues = self._validate_data_quality(event_list)
@@ -1720,6 +1753,7 @@ class DataService(BaseService):
                 "has_pi": event_list.pi is not None,
                 "gti_count": len(event_list.gti) if event_list.gti is not None else 0,
                 "mjdref": _to_python_float(event_list.mjdref),
+                **_import_gti_summary(event_list),
             }
 
             # GTI details
@@ -1865,6 +1899,7 @@ class DataService(BaseService):
                         "has_detector_id": getattr(event_list, "detector_id", None)
                         is not None,
                         "lineage": deepcopy(getattr(event_list, "event_lineage", None)),
+                        **_import_gti_summary(event_list),
                         "mission": (
                             str(event_list.mission)
                             if getattr(event_list, "mission", None)
@@ -2349,7 +2384,8 @@ class DataService(BaseService):
                 event_stream, output_class=EventList, data_kind="events"
             ) as reader:
                 # Get file metadata
-                original_gti = reader.gti
+                aligned_gtis = aligned_event_gtis(event_stream, reader)
+                original_gti = reader.gti if aligned_gtis is None else aligned_gtis
                 mjdref = getattr(reader, "mjdref", 0.0)
                 mission = getattr(reader, "mission", None)
                 instr = getattr(reader, "instr", None)
@@ -2359,7 +2395,13 @@ class DataService(BaseService):
 
                 # Calculate absolute times if relative times are provided
                 # If start_time is small (< 1000), treat as relative to GTI start
-                offset = reader.timezero
+                # Corrected intervals are already on the returned photon clock.
+                offset = reader.timezero if aligned_gtis is None else 0
+                if aligned_gtis is not None and len(aligned_gtis) == 0:
+                    return self.create_result(
+                        success=False, data=None, message="No common good time intervals",
+                        error="Empty time range",
+                    )
                 if original_gti is not None and len(original_gti) > 0:
                     gti_start = float(original_gti[0, 0])
                     gti_end = float(original_gti[-1, 1])
@@ -2398,7 +2440,8 @@ class DataService(BaseService):
                 )
                 absolute_clock = bool(offset) and not (start_time < 1000 and end_time < 1000)
                 exact_slice = original_gti is not None and len(original_gti) > 0 and (
-                    absolute_clock or later_extension or reader.time_column.upper() != "TIME"
+                    aligned_gtis is not None or absolute_clock or later_extension
+                    or reader.time_column.upper() != "TIME"
                     or (abs_start - gti_start < 1e-3 and gti_end - abs_end < 1e-3)
                 )
                 if exact_slice:
@@ -2407,6 +2450,7 @@ class DataService(BaseService):
                         [start_time, end_time] if absolute_clock else time_intervals[0],
                         cancellation_check,
                         absolute=absolute_clock,
+                        aligned_gtis=aligned_gtis,
                     )
                 else:
                     event_list = None
@@ -2447,6 +2491,8 @@ class DataService(BaseService):
 
             # Validate GTI and collect warnings
             gti_warnings = self._validate_gti(event_list)
+            if aligned_gtis is not None:
+                gti_warnings.insert(0, ALIGNED_GTI_NOTE)
             if gti_was_fixed:
                 gti_warnings.insert(
                     0, "GTI intervals were inverted and automatically fixed."
@@ -2621,7 +2667,8 @@ class DataService(BaseService):
                 event_stream, output_class=EventList, data_kind="events"
             ) as reader:
                 # Get file metadata
-                original_gti = reader.gti
+                aligned_gtis = aligned_event_gtis(event_stream, reader)
+                original_gti = reader.gti if aligned_gtis is None else aligned_gtis
                 mjdref = getattr(reader, "mjdref", 0.0)
                 mission = getattr(reader, "mission", None)
                 instr = getattr(reader, "instr", None)
@@ -2629,7 +2676,7 @@ class DataService(BaseService):
                 total_events = _event_row_count(reader)
                 _raise_if_cancelled(cancellation_check)
 
-                if original_gti is not None and len(original_gti) > 0:
+                if original_gti is not None and (len(original_gti) > 0 or aligned_gtis is not None):
                     total_duration = float(np.sum(original_gti[:, 1] - original_gti[:, 0]))
                 else:
                     total_duration = _duration_without_gtis(
@@ -2661,6 +2708,8 @@ class DataService(BaseService):
                         error="Empty event range",
                     )
 
+                if aligned_gtis is not None:
+                    event_list.gti = aligned_gtis
                 _detach_fits_columns(event_list)
 
             # Set metadata that might not be transferred
@@ -2681,6 +2730,8 @@ class DataService(BaseService):
 
             # Validate GTI and collect warnings
             gti_warnings = self._validate_gti(event_list)
+            if aligned_gtis is not None:
+                gti_warnings.insert(0, ALIGNED_GTI_NOTE)
             if gti_was_fixed:
                 gti_warnings.insert(
                     0, "GTI intervals were inverted and automatically fixed."

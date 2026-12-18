@@ -1695,8 +1695,11 @@ def test_time_scan_releases_mapped_rows_and_respects_cancellation(tmp_path):
                     next(scan)
 
 
-@pytest.mark.parametrize("offset", [0.0, 12345.25, -5.125])
-def test_fits_segment_scan_matches_loaded_observation_across_gti_gap(tmp_path, offset):
+@pytest.mark.parametrize("offset, gti_offset", [
+    (0.0, None), (12345.25, 12345.25), (-5.125, -5.125),
+    (12345.25, 0.0), (-5.125, 29.5),
+])
+def test_fits_segment_scan_matches_loaded_observation_across_gti_gap(tmp_path, offset, gti_offset):
     from stingray import AveragedPowerspectrum
     from services.spectrum_service import SpectrumService
     from services.streamed_spectrum import segment_counts
@@ -1707,12 +1710,17 @@ def test_fits_segment_scan_matches_loaded_observation_across_gti_gap(tmp_path, o
     times = np.sort(np.random.default_rng(20261217).uniform(0, 512, rows))
     with fits.open(path, mode="update") as hdus:
         hdus[1].data["TIME"] = times
-        if offset:
-            for hdu in hdus[1:]:
-                hdu.header.update(TIMEZERO=offset, TIMEUNIT="s")
+        if gti_offset is not None:
+            hdus[1].header.update(TIMEZERO=offset, TIMEUNIT="s")
+            hdus[2].header.update(TIMEZERO=gti_offset, TIMEUNIT="s")
+            for key in ("START", "STOP"):
+                hdus[2].data[key] += offset - gti_offset
     state = StateManager()
     loaded = _load_observation_slice(DataService(state), path, "full")
     assert loaded["success"], loaded
+    np.testing.assert_array_equal(
+        state.get_event_data("selected").gti, np.array([[0, 192], [224, 512]]) + offset
+    )
     dt, length = 0.125, 32
     result = SpectrumService(state).create_averaged_power_spectrum(
         event_list_name="selected",
@@ -1955,3 +1963,145 @@ def test_absolute_fits_slice_compares_to_the_returned_photon_clock(tmp_path, sta
     selected = (reference.time >= start_time) & (reference.time < end_time)
     np.testing.assert_array_equal(events.time, reference.time[selected])
     np.testing.assert_array_equal(events.pi, reference.pi[selected])
+
+
+@pytest.mark.parametrize("mode", ["full", "index", "time", "absolute"])
+@pytest.mark.parametrize("clock", ["explicit_zero", "split", "milliseconds", "inherited"])
+def test_independent_gti_clock_uses_event_seconds(tmp_path, mode, clock):
+    path = tmp_path / "independent.evt"
+    times = _write_slice_observation(path)
+    offset = 12345.25
+    with fits.open(path, mode="update") as hdus:
+        hdus[1].header["TIMEZERO"] = offset
+        gti = hdus[2]
+        if clock == "explicit_zero":
+            gti.header.update(TIMEZERO=0.0, TIMEUNIT="s")
+            for key in ("START", "STOP"):
+                gti.data[key] += offset
+        elif clock == "split":
+            gti.header.update(TIMEZERI=12300, TIMEZERF=0.125, TIMEUNIT="s")
+            for key in ("START", "STOP"):
+                gti.data[key] += 45.125
+        elif clock == "milliseconds":
+            gti.header.update(TIMEZERO=12300000, TIMEUNIT="ms")
+            gti.data["START"] = (gti.data["START"] + 45.25) * 1000
+            gti.data["STOP"] += 45.25
+            gti.columns["STOP"].unit = "s"
+    state = StateManager()
+    service = DataService(state)
+    if mode == "absolute":
+        result = service.load_event_list_by_time_range(
+            file_path=str(path), file_grant=_grant(path), name="selected",
+            start_time=offset + 128, end_time=offset + 160,
+        )
+    else:
+        result = _load_observation_slice(service, path, mode)
+    assert result["success"], result
+    assert any("GTI table's own" in note for note in result["data"]["gti_warnings"] or []) == (
+        clock != "inherited"
+    )
+    events = state.get_event_data("selected")
+    if mode in ("time", "absolute"):
+        selected = np.flatnonzero((times >= 128) & (times < 160))
+        expected_gti = np.array([[128, 160]]) + offset
+        np.testing.assert_array_equal(
+            result["data"]["lazy_loading_info"]["actual_range"], expected_gti[0]
+        )
+    else:
+        selected = np.arange(len(times)) if mode == "full" else np.arange(65534, 65637)
+        expected_gti = np.array([[0, 192], [224, 512]]) + offset
+    np.testing.assert_array_equal(events.gti, expected_gti)
+    np.testing.assert_array_equal(events.time, times[selected] + offset)
+    np.testing.assert_array_equal(events.pi, 100 + selected % 200)
+    if mode != "full":
+        assert result["data"]["lazy_loading_info"]["total_file_duration"] == 480
+
+
+@pytest.mark.parametrize("mode", ["full", "time", "index"])
+def test_detector_gtis_intersect_after_clock_alignment(tmp_path, mode):
+    path = tmp_path / "detectors.evt"
+    times = _write_slice_observation(path, with_gti=False)
+    with fits.open(path, mode="update") as hdus:
+        hdus[1] = fits.BinTableHDU.from_columns(
+            hdus[1].columns + fits.ColDefs([
+                fits.Column(name="CCDNR", format="J", array=np.arange(len(times)) % 2 + 1),
+            ]), header=hdus[1].header,
+        )
+        for hdu in hdus:
+            hdu.header.update(TELESCOP="XMM", INSTRUME="EPN")
+        hdus[1].header["TIMEZERO"] = 12345.25
+        for num, offset, start, stop in [
+            (1, 0, 0, 500), (2, 12345.25, 16, 512), (3, 0, 32, 48),
+        ]:
+            table = fits.BinTableHDU.from_columns([
+                fits.Column(name="START", format="D", array=[start + 12345.25 - offset]),
+                fits.Column(name="STOP", format="D", array=[stop + 12345.25 - offset]),
+            ], name=f"STDGTI{num:02d}")
+            table.header.update(TIMEZERO=offset, TIMEUNIT="s")
+            hdus.append(table)
+
+    state = StateManager()
+    result = _load_observation_slice(DataService(state), path, mode)
+    assert result["success"], result
+    events = state.get_event_data("selected")
+    if mode == "time":
+        selected = np.flatnonzero((times >= 144) & (times < 176))
+        expected_gti = [[144, 176]]
+    else:
+        selected = np.arange(len(times)) if mode == "full" else np.arange(65534, 65637)
+        expected_gti = [[16, 500]]
+    np.testing.assert_array_equal(events.gti, np.array(expected_gti) + 12345.25)
+    np.testing.assert_array_equal(events.time, times[selected] + 12345.25)
+    np.testing.assert_array_equal(events.detector_id, selected % 2 + 1)
+    if mode != "full":
+        assert result["data"]["lazy_loading_info"]["total_file_duration"] == 484
+
+
+def test_import_gti_warnings_stay_with_dataset_after_summary_and_roundtrip(tmp_path):
+    from services.project_service import decode, encode
+
+    path = tmp_path / "clock.evt"
+    _write_slice_observation(path)
+    with fits.open(path, mode="update") as hdus:
+        hdus[1].header["TIMEZERO"] = 15
+        hdus[2].header["TIMEZERO"] = 0
+    state = StateManager()
+    service = DataService(state)
+    result = _load_observation_slice(service, path, "full")
+    assert result["success"], result
+    expected = result["data"]["gti_warnings"]
+    assert len(expected) == 2
+    loaded = state.get_event_data("selected")
+    identity = state.get_event_identity("selected")
+    restored = StateManager()
+    restored.add_event_data_with_identity("selected", decode(encode(loaded)), identity)
+    for reader in (service, DataService(restored)):
+        item, = reader.list_event_lists()["data"]
+        assert item["dataset_id"] == identity
+        assert item["gti_warnings"] == expected
+        assert reader.get_event_list_info("selected")["data"]["gti_warnings"] == expected
+        item["gti_warnings"].clear()
+        assert reader.list_event_lists()["data"][0]["gti_warnings"] == expected
+    state.add_event_data("selected", EventList(time=[1, 2], gti=[[0, 3]]))
+    assert "gti_warnings" not in service.list_event_lists()["data"][0]
+
+
+@pytest.mark.parametrize("mode", ["full", "index", "time"])
+def test_disjoint_corrected_gtis_do_not_imply_continuous_exposure(tmp_path, mode):
+    path = tmp_path / "disjoint.evt"
+    _write_slice_observation(path)
+    with fits.open(path, mode="update") as hdus:
+        hdus.append(hdus[2].copy())
+        hdus[2].header["TIMEZERO"] = 0
+        hdus[3].header["TIMEZERO"] = 1024
+    state = StateManager()
+    result = _load_observation_slice(DataService(state), path, mode)
+    if mode == "time":
+        assert not result["success"]
+        assert not state.has_event_data("selected")
+        return
+    assert result["success"], result
+    assert state.get_event_data("selected").gti.shape == (0, 2)
+    assert result["data"]["gti_count"] == 0
+    if mode == "index":
+        assert result["data"]["lazy_loading_info"]["total_file_duration"] == 0

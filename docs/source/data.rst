@@ -27,7 +27,21 @@ Local File
    selects the same interval as 12,361.25 to 12,377.25. For time-ordered
    events the start is inclusive and the end is exclusive. A range spanning
    a gap retains the GTIs, so check those intervals before using the counts.
-   These instructions assume the photons and GTIs share a clock in seconds.
+
+   For OGIP photons in seconds, a good time interval (GTI) table can
+   specify its own ``TIMEZERO``, including zero. The loader applies that
+   offset to the table and converts its START and STOP columns to seconds
+   before intersecting the intervals. Column units override ``TIMEUNIT``
+   for that column. The offset uses ``TIMEUNIT``. Supported GTI units are
+   s, sec, ms, us, ns, ks and d. A missing GTI offset retains the event
+   offset. Check the GTI warning on the loaded event list when the loader
+   applies a correction.
+
+   This conversion assumes a common reference epoch, time system and
+   reference position. Check those headers and instrument-specific
+   detector selection before analysis. Reopening an older project keeps
+   its saved intervals. To apply a correction, import the original file
+   again under a fresh name.
 
 From URL
    A file downloaded from a URL you enter. Downloads go through a checked
