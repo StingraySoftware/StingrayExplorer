@@ -27,6 +27,7 @@ import { checkLegacyProject } from './legacy-project.mjs';
 import { checkBusyNavigation, checkClear, checkConsole, checkKeyboard, checkPendingResult } from './navigation.mjs';
 import { checkCandidateHandoffs } from './candidate-handoffs.mjs';
 import { checkDashboard } from './dashboard.mjs';
+import { checkCurveTransforms } from './curve-transforms.mjs';
 import { checkSelectionRemoval } from './selection-removal.mjs';
 import { checkDynamicalDiagnostics } from './dynamical-diagnostics.mjs';
 import { checkCrossHandoffs } from './cross-handoffs.mjs';
@@ -50,6 +51,7 @@ const { values } = parseArgs({ options: {
   'event-workers': { type: 'boolean' },
   'correlation-workers': { type: 'boolean' },
   'colour-handoffs': { type: 'boolean' },
+  'curve-transforms': { type: 'boolean' },
   'selection-removal': { type: 'boolean' },
   'curve-identity': { type: 'boolean' },
   'spectrum-workers': { type: 'boolean' },
@@ -344,6 +346,12 @@ try {
       lomb: { id: lombId, curve: lightcurve.data.result_id },
     });
     await navigate('/quicklook/light-curve', 'Light Curve');
+  }
+
+  let transformed;
+  if (values['curve-transforms']) {
+    transformed = await checkCurveTransforms({ page, choose, responseAfter }, lightcurve.data.result_id);
+    record('light curve transformations preserve independent source and output IDs', { transformed });
   }
 
   const workers = values['spectrum-workers'];
@@ -725,6 +733,13 @@ try {
   assert.equal(await page.getByLabel('Significant powers result').innerText(), significanceText);
   assert.ok(reopened.data);
   record('native Open restores original result identities, diagnostic outputs and unsent drafts');
+  if (transformed) {
+    await navigate('/quicklook/light-curve', 'Light Curve');
+    await page.getByText('Result ID: ' + transformed.run_01, { exact: true }).waitFor();
+    assert.equal(await page.getByLabel('Output curve name').inputValue(), 'unsubmitted_split');
+    record('reopened split retains output identity and separate draft');
+    await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
+  }
   if (diagnostics) {
     await navigate('/quicklook/dynamical-power-spectrum', 'Dynamical Power Spectrum');
     await page.getByText('Result ID: ' + diagnostics.band_rms, { exact: true }).waitFor();

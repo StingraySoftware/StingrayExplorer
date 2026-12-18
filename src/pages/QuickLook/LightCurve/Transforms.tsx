@@ -1,0 +1,167 @@
+import { useEffect, useState } from 'react';
+import { Alert, Button, Divider, LinearProgress, MenuItem, Stack, TextField, Typography } from '@mui/material';
+import { useQueryClient } from '@tanstack/react-query';
+import { useNavigate } from 'react-router';
+import { apiClient } from '@/api/client';
+import { captureBackendEpoch, isBackendEpochCurrent } from '@/api/backendEpoch';
+import { jobApi } from '@/api/jobApi';
+import { BACKGROUND_CANCELLED_MESSAGE, runBackgroundAnalysis } from '@/api/backgroundJobs';
+import { useWorkspaceState } from '@/api/workspaceSession';
+import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
+import AnalysisResultIdentity from '@/components/analysis/AnalysisResultIdentity';
+import LightcurveSelector from '@/components/analysis/LightcurveSelector';
+import type { LightcurveSummary } from '@/api/lightcurveApi';
+import { parseNumber } from '@/utils/numbers';
+import { nameError } from '@/utils/derivedName';
+import { selectForExport } from '@/utils/exportSelection';
+
+const methods = {
+  trim: 'Trim by time',
+  split: 'Split at gaps',
+  shift: 'Shift times',
+  epoch: 'Change reference epoch',
+  join: 'Join observations',
+};
+type Method = keyof typeof methods;
+interface Product {
+  name: string;
+  result_id: string;
+  n_bins: number;
+  start: string;
+  stop: string;
+  mjdref: string;
+  dt: number;
+}
+interface TransformResult {
+  products: Product[];
+  backend_session_id: string;
+  method: Method;
+  warnings: string[];
+}
+interface Props {
+  name: string;
+  id: string;
+  disabled: boolean;
+  curves?: LightcurveSummary[];
+  onView: (name: string, id: string) => void;
+}
+
+const key = 'QuickLook/LightCurve/transform:';
+
+export default function Transforms({ name, id, disabled, curves, onView }: Props) {
+  const navigate = useNavigate();
+  const client = useQueryClient();
+  const [method, setMethod] = useWorkspaceState<Method>(key + 'method', 'trim');
+  const [start, setStart] = useWorkspaceState(key + 'start', '');
+  const [stop, setStop] = useWorkspaceState(key + 'stop', '');
+  const [shift, setShift] = useWorkspaceState(key + 'shift', '');
+  const [epoch, setEpoch] = useWorkspaceState(key + 'epoch', '');
+  const [second, setSecond] = useWorkspaceState(key + 'selected:second', '');
+  const [secondId, setSecondId] = useWorkspaceState(key + 'selected:secondId', '');
+  const [output, setOutput] = useWorkspaceState(key + 'output', '');
+  const [cancelError, setCancelError] = useState('');
+  const { result, resultIdentity, resultStatus, resultInputs, resultStale, running, error,
+    runWithProgress, job, backendAvailable } = useAnalysisRunner<TransformResult>('Light curve transformation');
+  useEffect(() => {
+    if (result) void client.invalidateQueries({ queryKey: ['lightcurves'] });
+  }, [result, client]);
+
+  const low = parseNumber(start);
+  const high = parseNumber(stop);
+  const offset = parseNumber(shift);
+  const mjdref = parseNumber(epoch);
+  const badRange = low === null || high === null || high <= low;
+  const duplicate = second === name || secondId === id;
+  const valid = method === 'trim' ? !badRange : method === 'shift' ? offset !== null :
+    method === 'epoch' ? mjdref !== null : method === 'join' ? second && secondId && !duplicate : true;
+  const problem = nameError(output) || (method === 'split' && output.length > 61 ? 'Use at most 61 characters' : null);
+  const enabled = backendAvailable && !disabled && !running && valid && !problem;
+  const params = {
+    method, name, expected_result_id: id, output_name: output,
+    ...(method === 'trim' ? { start: low, stop: high } : {}),
+    ...(method === 'shift' ? { offset } : {}),
+    ...(method === 'epoch' ? { mjdref } : {}),
+    ...(method === 'join' ? { second_name: second, second_result_id: secondId } : {}),
+  };
+  const inputs = { operation: 'lightcurve_transform', ...params };
+  function compute() {
+    if (!enabled) return;
+    setCancelError('');
+    void runWithProgress(onJob => runBackgroundAnalysis<TransformResult>(
+      () => apiClient.post<{ job_id: string }>('/api/lightcurve/transform', { ...params, background: true }),
+      { onJob }
+    ), inputs);
+  }
+  async function cancel() {
+    if (!job) return;
+    const generation = captureBackendEpoch();
+    const response = await jobApi.cancelJob(job.id);
+    if (!response.success && isBackendEpochCurrent(generation)) setCancelError(response.message);
+  }
+
+  return <Stack component="section" aria-label="Transform light curve" spacing={2}>
+    <Divider />
+    <Typography variant="h6">Transform light curve</Typography>
+    <Typography variant="body2">Use the full stored curve {name}. The original stays unchanged.</Typography>
+    <TextField select label="Transformation" size="small" value={method} onChange={e => setMethod(e.target.value as Method)}>
+      {Object.entries(methods).map(([value, title]) => <MenuItem value={value} key={value}>{title}</MenuItem>)}
+    </TextField>
+    {method === 'trim' && <>
+      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+        <TextField label="Trim start (s)" size="small" value={start} onChange={e => setStart(e.target.value)}
+          error={start !== '' && low === null} />
+        <TextField label="Trim stop (s)" size="small" value={stop} onChange={e => setStop(e.target.value)}
+          error={stop !== '' && badRange} />
+      </Stack>
+      <Typography variant="body2">Keep only complete bins inside both the requested interval and the observed good times.</Typography>
+    </>}
+    {method === 'split' && <Alert severity="info">
+      Create one curve per continuous run of complete bins, up to 64. Names end in _01, _02 and so on.
+    </Alert>}
+    {method === 'shift' && <>
+      <TextField label="Time shift (s)" size="small" value={shift} onChange={e => setShift(e.target.value)}
+        error={shift !== '' && offset === null} />
+      <Alert severity="warning">This changes physical times. The reference epoch stays fixed.</Alert>
+    </>}
+    {method === 'epoch' && <TextField label="New MJD reference" size="small" value={epoch}
+      onChange={e => setEpoch(e.target.value)} error={epoch !== '' && mjdref === null}
+      helperText="Preserve physical times by shifting the bin centres and GTIs to the new origin. Time system stays fixed." />}
+    {method === 'join' && <>
+      <LightcurveSelector label="Other light curve" value={second} expectedResultId={secondId}
+        onChange={(value, resultId) => { setSecond(value); setSecondId(resultId ?? ''); }} />
+      <Alert severity={duplicate ? 'warning' : 'info'}>{duplicate ? 'Choose a different light curve.' :
+        'Join disjoint observations with matching clocks, instruments, bin widths and errors. Gaps remain unfilled.'}</Alert>
+    </>}
+    <TextField label="Output curve name" size="small" value={output} onChange={e => setOutput(e.target.value)}
+      error={Boolean(output && problem)} helperText={problem ?? 'Use a new name for each transformation.'} />
+    <Button variant="outlined" disabled={!enabled} onClick={compute}>Apply transformation</Button>
+    {running && <>
+      <LinearProgress aria-label="Light curve transformation progress" />
+      <Typography role="status">{job?.progress_message || 'Preparing light curves'}</Typography>
+      {job && <Button onClick={() => void cancel()}>Cancel transformation</Button>}
+      {cancelError && <Alert severity="warning">{cancelError}</Alert>}
+    </>}
+    {error && <Alert severity={error === BACKGROUND_CANCELLED_MESSAGE ? 'info' : 'error'}>{error}</Alert>}
+    <AnalysisResultIdentity inputs={resultInputs} currentInputs={inputs} identity={resultIdentity}
+      status={resultStatus} latestRequestCancelled={error === BACKGROUND_CANCELLED_MESSAGE} />
+    {result?.warnings.map((message, index) => <Alert key={index} severity="warning">{message}</Alert>)}
+    {result?.products.map(product => {
+      const current = backendAvailable && !resultStale &&
+        curves?.some(curve => curve.name === product.name && curve.result_id === product.result_id);
+      return <Stack key={product.result_id} direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+        <Typography variant="body2" sx={{ flex: 1, overflowWrap: 'anywhere' }}>
+          {product.name} · {product.n_bins.toLocaleString()} bins · centres {product.start} to {product.stop} s
+          · MJDREF {product.mjdref}
+        </Typography>
+        <Button size="small" disabled={!current || disabled || running} onClick={() => onView(product.name, product.result_id)}>
+          View {product.name}
+        </Button>
+        <Button size="small" disabled={!current} onClick={() => {
+          selectForExport({ object_type: 'lightcurve', name: product.name, result_id: product.result_id,
+            backend_session_id: result.backend_session_id });
+          navigate('/utilities/io');
+        }}>Export {product.name}</Button>
+      </Stack>;
+    })}
+  </Stack>;
+}

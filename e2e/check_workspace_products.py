@@ -498,6 +498,35 @@ def check_lomb_scargle(directory, manifest, ids):
         assert record["peak_frequency"] == freq[np.argmax(expected)]
 
 
+def check_transforms(directory, archive, manifest, ids):
+    events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
+    keep = (events["PI"] >= 200) & (events["PI"] < 600)
+    counts = np.histogram(events["TIME"][keep], np.arange(2049) / 16)[0]
+    time = (np.arange(2048) + 0.5) / 16
+    expected = {
+        "early": (counts[160:416], time[160:416], [[10, 26]]),
+        "new_epoch": (counts, time - 86400, [[-86400, -86272]]),
+        "later": (counts, time + 200, [[200, 328]]),
+        "joined_runs": (np.tile(counts, 2), np.r_[time, time + 200], [[0, 128], [200, 328]]),
+        "run_01": (counts, time, [[0, 128]]),
+        "run_02": (counts, time + 200, [[200, 328]]),
+    }
+    for name, (values, centres, gti) in expected.items():
+        curve = manifest["state"]["$dict"]["lightcurve_data"]["$dict"][name]["attributes"]["$dict"]
+        identity = curve["result_identity"]["$dict"]
+        assert identity["result_id"] == manifest["lightcurve_ids"][name] == ids[name]
+        parents = [ids["joined_runs"] if name.startswith("run_") else ids["workflow_lc"]]
+        if name == "joined_runs":
+            parents.append(ids["later"])
+        assert [item["$dict"]["result_id"] for item in identity["inputs"]] == parents
+        assert float(identity["parameters"]["$dict"]["effective_mjdref"]) == (58001 if name == "new_epoch" else 58000)
+        for key, wanted in (("_counts", values), ("_time", centres), ("_gti", gti)):
+            np.testing.assert_array_equal(_array(archive, curve[key]), wanted)
+    saved = manifest["renderer"]["$dict"]["Light curve transformation"]["$dict"]
+    assert saved["resultInputs"]["$dict"]["output_name"] == "run"
+    assert manifest["workspace"]["$dict"]["fields"]["$dict"]["QuickLook/LightCurve/transform:output"] == "unsubmitted_split"
+
+
 def check_curve_selection(directory, archive, manifest, selection):
     events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
     keep = (events["PI"] >= 200) & (events["PI"] < 600)
@@ -758,6 +787,7 @@ def main(directory: Path):
     streamed = next((row["streamedId"] for row in report["checks"] if "streamedId" in row), None)
     ingestion = next((row["ingestion"] for row in report["checks"] if "ingestion" in row), None)
     example = next((row["example"] for row in report["checks"] if "example" in row), None)
+    transformed = next((row["transformed"] for row in report["checks"] if "transformed" in row), None)
     selection = next((row["curveSelection"] for row in report["checks"] if "curveSelection" in row), None)
     bispectrum = next((row["bispectrum"] for row in report["checks"] if "bispectrum" in row), None)
     lomb = next((row["lomb"] for row in report["checks"] if "lomb" in row), None)
@@ -770,6 +800,8 @@ def main(directory: Path):
                 check_lomb_scargle(directory, manifests[-1], lomb)
             if bispectrum:
                 check_bispectrum(directory, archive, manifests[-1], bispectrum)
+            if transformed:
+                check_transforms(directory, archive, manifests[-1], transformed)
             if selection:
                 check_curve_selection(directory, archive, manifests[-1], selection)
             if streamed:
@@ -783,6 +815,8 @@ def main(directory: Path):
     dashboard = next((row["dashboard"] for row in report["checks"] if "dashboard" in row), None)
     if dashboard:
         check_dashboard(directory, manifests, dashboard)
+    if transformed:
+        print("Six transformed curves, identities, clocks and GTIs verified across all projects")
     if selection:
         print("Selected light curve: 2048 bins, 1023 single and 127 averaged powers and errors verified")
     if bispectrum:
@@ -823,7 +857,7 @@ def main(directory: Path):
     )
     if candidate:
         check_candidate(directory, manifests, candidate)
-    if not any((pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, bispectrum, dashboard, lomb)):
+    if not any((pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)

@@ -1,3 +1,5 @@
+import Transforms from './Transforms';
+import { plotSeries } from './plotSeries';
 import { quickLookFields } from '@/api/quickLookFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, { useEffect } from 'react';
@@ -188,8 +190,7 @@ const LightCurvePage: React.FC = () => {
   const plotData: Data[] = result
     ? [
         {
-          x: result.time,
-          y: result.counts,
+          ...plotSeries(result),
           type: 'scattergl',
           mode: 'lines',
           line: { color: '#00d4aa', width: 1 },
@@ -397,6 +398,15 @@ const LightCurvePage: React.FC = () => {
                     Generate a light curve or view a stored one.
                   </Typography>
                 </Box>
+              )}
+              {result?.name && result.result_id && (
+                <Transforms name={result.name} id={result.result_id} curves={existingQuery.data}
+                  disabled={running || !storedResultAvailable} onView={(name, id) => {
+                    setExistingSelection(name);
+                    setSelectedId(id);
+                    void run(() => lightcurveApi.getLightcurveData(name, undefined, id),
+                      { operation: 'view_lightcurve', name, expected_result_id: id });
+                  }} />
               )}
             </CardContent>
           </Card>

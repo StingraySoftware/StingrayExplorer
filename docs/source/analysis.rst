@@ -211,6 +211,25 @@ Choose the same bin width when creating the curves. **Send to** carries both
 curve IDs in their original order and the segment size for averaged results.
 If a curve has been replaced, select its new version explicitly.
 
+Generate a light curve or select an existing one and click **View**.
+Under **Transform light curve**, give each new curve a name. The original
+remains available. Transformations run as cancellable jobs, with direct
+links to view or export each product.
+
+* **Trim by time** keeps complete bins in the selected good times.
+* **Split at gaps** writes one curve per continuous run, up to 64 per
+  request. For example, the name ``orbit`` gives ``orbit_01`` and
+  ``orbit_02`` for two runs. A name conflict prevents the whole split.
+* **Join observations** requires disjoint observations with the same
+  reference, instrument, bin width and error model. Only complete bins
+  within good times are retained. The app preserves gaps and places
+  the earlier observation first.
+* **Shift times** adds seconds to the bin centres and GTIs while leaving
+  the reference epoch fixed. This changes physical times.
+* **Change reference epoch** preserves physical times by adding
+  (old MJDREF − new MJDREF) × 86,400 seconds to both centres and GTIs.
+  The time system is unchanged. This does not perform a barycentric correction.
+
 After computing a **Dynamical Power Spectrum**, scroll below the heatmap
 to **Dynamical diagnostics**. Choose time and frequency grouping factors,
 or enter a frequency band for tracking, shift-and-add or fractional rms.
