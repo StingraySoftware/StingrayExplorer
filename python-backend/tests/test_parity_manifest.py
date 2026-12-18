@@ -259,3 +259,35 @@ def test_methods_are_never_flagged_from_a_name_alone():
         )
         == []
     )
+
+
+def test_workflow_requires_real_route_and_implementation(tmp_path):
+    module = tmp_path / "services"
+    module.mkdir()
+    (module / "diagnostics.py").write_text(
+        "def compute():\n    def nested(): pass\n"
+    )
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "example.py").write_text("def example(): pass\n")
+    definitions = parity.workflow_functions(tmp_path)
+    assert definitions == {"services.diagnostics.compute"}
+    key = "stingray.powerspectrum.GtiCorrPowerspectrum"
+
+    def check(value, imports=frozenset()):
+        return parity.check(
+            {key: "class"},
+            (SETTINGS, {key: value}, {}, {}),
+            ROUTES,
+            BACKEND,
+            "2.3.2",
+            backend_references=imports,
+            workflows=definitions,
+        )
+
+    mapped = "workflow:quicklook/power-spectrum@services.diagnostics.compute"
+    assert not check(mapped)
+    assert "unknown route" in check(mapped.replace("quicklook", "removed"))[0]
+    assert "missing implementation" in check(mapped.replace("compute", "nested"))[0]
+    assert "invalid status" in check(mapped.split("@")[0])[0]
+    assert "invalid status" in check(mapped.replace("services.", "../"))[0]
+    assert "directly imported" in check(mapped, {key})[0]

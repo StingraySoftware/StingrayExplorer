@@ -1,7 +1,7 @@
 """Check parity_manifest.toml against the installed Stingray and the renderer.
 
 Every public Stingray class, function and method must map to how the app
-reaches it (a page, panel, option or export route) or say why it is not
+reaches it directly or through an independent workflow, or say why it is not
 user-facing. The check fails on an unmapped symbol, an unknown status, a route
 the renderer does not define, an exposed symbol the backend never references,
 a planned function or class the backend already imports, and, on the
@@ -177,6 +177,18 @@ def backend_references(installed, backend=BACKEND):
     return found
 
 
+def workflow_functions(backend=BACKEND):
+    """Qualified application functions, excluding comments and local names."""
+    functions = set()
+    for path in _backend_files(backend):
+        module = ".".join(path.relative_to(backend).with_suffix("").parts)
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                functions.add(f"{module}.{node.name}")
+    return functions
+
+
 def parse_status(status):
     """Split a manifest value into (kind, detail); kind is None when invalid."""
     kind, separator, detail = status.partition(":")
@@ -184,6 +196,10 @@ def parse_status(status):
         return None, status
     if kind in ROUTED_KINDS or kind == "not-exposed":
         return kind, detail.strip()
+    if kind == "workflow" and re.fullmatch(
+        r"[a-z0-9_/-]+@services\.[a-zA-Z_]\w*\.[a-zA-Z_]\w*", detail
+    ):
+        return kind, detail
     if kind == "planned" and PLANNED.fullmatch(detail):
         return kind, detail
     return None, status
@@ -196,6 +212,7 @@ def check(
     backend_source,
     installed_version,
     backend_references=frozenset(),
+    workflows=frozenset(),
 ):
     """Return a list of human-readable problems; empty means the manifest holds."""
     settings, symbols, older, newer = manifest
@@ -239,6 +256,16 @@ def check(
                 "route that reaches it, or to 'not-exposed:' with the internal use and "
                 "the planned feature"
             )
+        elif kind == "workflow":
+            route, function = detail.split("@")
+            if route not in routes:
+                problems.append(f"unknown route for {symbol}: {route!r}")
+            if function not in workflows:
+                problems.append(f"missing implementation for {symbol}: {function}")
+            if symbol in backend_references:
+                problems.append(
+                    f"{symbol} is directly imported. Document its direct use."
+                )
         elif kind in ROUTED_KINDS:
             if detail not in routes:
                 problems.append(f"unknown route for {symbol}: {detail!r}")
@@ -263,6 +290,7 @@ def run_check():
         _backend_source(),
         stingray.__version__,
         backend_references(installed),
+        workflows=workflow_functions(),
     )
     return (
         stingray.__version__,

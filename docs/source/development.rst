@@ -80,23 +80,33 @@ Stingray parity
 ---------------
 
 ``parity_manifest.toml`` maps every public Stingray class, function and method
-to how the app reaches it: ``page:``, ``panel:``, ``option:`` or ``export:``
-followed by a route, ``not-exposed:`` followed by the reason, or
-``planned:phase-N`` while the work is still scheduled. Symbols that only older
-supported releases define go in ``[older_releases]``.
+to a direct call, a related application workflow or a documented
+disposition. Direct access uses ``page:``, ``panel:``, ``option:`` or
+``export:`` followed by a renderer route.
 
-``python-backend/tests/test_parity_manifest.py`` walks the installed Stingray
-and fails on an unmapped symbol, an unknown status, a route the renderer does
-not define, an exposed symbol the backend never uses, or a planned function or
-class that the backend already imports. On the manifest's target release it
-also fails on entries Stingray no longer defines. The backend scan skips
-``tests``, ``dist`` and ``build``, so a local frozen build, which bundles
-Stingray, cannot satisfy it.
+Use ``workflow:<route>@services.<module>.<function>`` for a related
+calculation that the app implements separately. For example, the
+Coherence page computes raw coherence consistently across releases
+with ``services.scientific_compatibility.averaged_raw_coherence``.
+The app can support a narrower set of inputs than the library.
+These entries describe user workflows and do not claim identical
+Python APIs. Refer to :doc:`science` for the estimator and limits.
 
-A symbol the backend only uses internally, without offering it to the user, is
-``not-exposed:``. Its reason names the internal use and keeps the planned
-feature, for example ``not-exposed:used internally for light-curve GTIs read
-from FITS; GTIs from conditions are planned for phase-4``.
+Use ``not-exposed:`` with a reason for internal routines, such as a
+numerical kernel or a file reader used only within a validated import.
+Keep proposed work as ``planned:phase-N``. Track older-only symbols in
+``[older_releases]`` and upstream additions in ``[newer_releases]``
+until a supported release includes them. Changing the classification
+of an internal helper does not complete a scientific feature.
+
+``python-backend/tests/test_parity_manifest.py`` checks installed
+symbols, statuses, renderer routes and references to exposed methods.
+It verifies the qualified service function for each independent workflow
+and reports direct imports incorrectly marked as planned or independent.
+It rejects stale entries on the target release. The backend scan skips
+``tests``, ``dist`` and ``build`` so bundled copies cannot satisfy it.
+The check establishes that references exist. Numerical comparisons and
+desktop acceptance tests establish what each workflow does.
 
 When you expose a symbol, change its entry in the same commit. To see a
 summary, the lines to add after a Stingray upgrade, or the planned methods
