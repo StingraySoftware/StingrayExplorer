@@ -825,6 +825,34 @@ def restored_fractional_powers(directory, manifests, identity):
     return expected
 
 
+def check_presto(directory, manifests, receipt):
+    import struct
+
+    assert not (directory / "abandoned.zip").exists()
+    for manifest in manifests:
+        saved = manifest["state"]["$dict"]["lightcurve_data"]["$dict"]["workflow_lc"]["attributes"]["$dict"]
+        assert saved["result_identity"]["$dict"]["result_id"] == receipt["id"]
+    events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
+    selected = (events["PI"] >= 200) & (events["PI"] < 600)
+    expected = np.histogram(events["TIME"][selected], np.arange(2049) / 16)[0]
+    with ZipFile(directory / "selected-curve.zip") as bundle:
+        raw = bundle.read("source.json")
+        assert sha256(raw).hexdigest() == receipt["digest"]
+        table = json.loads(raw)
+        assert table["metadata"]["result_identity"]["result_id"] == receipt["id"]
+        assert table["metadata"]["timesys"].upper() == "TT"
+        np.testing.assert_array_equal(expected, table["columns"]["counts"])
+        np.testing.assert_array_equal(struct.unpack("<2048f", bundle.read("curve.dat")), expected)
+        info = bundle.read("curve.inf").decode("ascii").splitlines()
+        assert all(line[40] == "=" for line in info[:17])
+        values = [line[41:].strip() for line in info[:17]]
+        assert values[3:6] == ["Synthetic B", "13:01:30.000000", "-00:15:00.000000"]
+        assert values[7] == "58000.0000000000000000"
+        assert values[8:13] == ["0", "2048", "0.0625", "0", "X-ray"]
+        assert list(map(float, values[13:16])) == [100, 4, 4]
+    print("Verified 2048 PRESTO counts, TT epoch, coordinates, band and original curve identity")
+
+
 def check_xspec(directory, manifests, receipt):
     expected = restored_fractional_powers(directory, manifests, receipt["id"])
     with ZipFile(directory / "selected-power.zip") as bundle:
@@ -1270,6 +1298,7 @@ def main(directory: Path):
     transformed = next((row["transformed"] for row in report["checks"] if "transformed" in row), None)
     selection = next((row["curveSelection"] for row in report["checks"] if "curveSelection" in row), None)
     bispectrum = next((row["bispectrum"] for row in report["checks"] if "bispectrum" in row), None)
+    presto = next((row["presto"] for row in report["checks"] if "presto" in row), None)
     xspec = next((row["xspec"] for row in report["checks"] if "xspec" in row), None)
     qdp = next((row["qdp"] for row in report["checks"] if "qdp" in row), None)
     verified = next((row["verifiedTable"] for row in report["checks"] if "verifiedTable" in row), None)
@@ -1316,6 +1345,8 @@ def main(directory: Path):
                 check_ingestion(directory, archive, manifests[-1], ingestion)
             if example:
                 check_bundled_example(directory, archive, manifests[-1], example)
+    if presto:
+        check_presto(directory, manifests, presto)
     if xspec:
         check_xspec(directory, manifests, xspec)
     if qdp:
@@ -1387,7 +1418,7 @@ def main(directory: Path):
         print("Verified original and response-calibrated energies, channel data and provenance in all three projects")
     if observations:
         print("Checked 63 pooled Leahy powers, errors, 13 segments, exposure and parent IDs in three projects")
-    if not any((xspec, qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
+    if not any((presto, xspec, qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)

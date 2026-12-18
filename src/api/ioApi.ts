@@ -114,7 +114,7 @@ export interface EventListConversionResult extends UtilityMetadata {
 }
 
 export type ExportableObjectType = 'event_list' | 'lightcurve' | 'analysis_result' | 'spectrum';
-export type UtilityExportFormat = 'fits' | 'csv' | 'ecsv' | 'json' | 'hdf5' | 'qdp' | 'xspec';
+export type UtilityExportFormat = 'fits' | 'csv' | 'ecsv' | 'json' | 'hdf5' | 'qdp' | 'xspec' | 'presto';
 
 export interface ExportableObject {
   object_type: ExportableObjectType;
@@ -144,8 +144,8 @@ export interface FormatCapability {
 }
 
 // Older catalogues do not advertise the optional spectral formats.
-type FormatMatrix = Record<Exclude<UtilityExportFormat, 'qdp' | 'xspec'>, FormatCapability>
-  & Partial<Record<'qdp' | 'xspec', FormatCapability>>;
+type FormatMatrix = Record<Exclude<UtilityExportFormat, 'qdp' | 'xspec' | 'presto'>, FormatCapability>
+  & Partial<Record<'qdp' | 'xspec' | 'presto', FormatCapability>>;
 
 export interface ExportableObjectsResult {
   objects: ExportableObject[];
@@ -174,6 +174,15 @@ export interface VerifiedTable {
   column_count: number;
   columns: { name: string; unit: string | null; preview: string }[];
   metadata_preview: string;
+}
+
+export interface PrestoObservation {
+  target: string;
+  ra_deg: number;
+  dec_deg: number;
+  energy_min: number;
+  energy_max: number;
+  diameter_arcsec: number;
 }
 
 export interface ExportResult extends UtilityMetadata {
@@ -254,6 +263,7 @@ export const ioApi = {
     format: UtilityExportFormat;
     destination_path: string;
     destination_grant: string;
+    presto?: PrestoObservation;
     expected_result_id?: string;
   }): Promise<ApiResponse<ExportResult>> {
     return apiClient.post(`${IO_PREFIX}/export`, params);

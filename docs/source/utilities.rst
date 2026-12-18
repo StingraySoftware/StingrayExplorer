@@ -284,3 +284,30 @@ use the explicit pandas procedure above. The corresponding optional
 `Lightkurve <https://lightkurve.github.io/lightkurve/reference/api/lightkurve.LightCurve.html>`_
 functions are ``et.to_lightkurve(table)`` and ``et.from_lightkurve(curve)``.
 The Lightkurve round trip still needs testing in its own runtime.
+
+Exchanging an X-ray count stream with PRESTO
+--------------------------------------------
+
+In **Export / conversion** select an identified Poisson light curve and
+**PRESTO**. Enter the target name, J2000 coordinates in degrees, energy
+bounds in keV and field diameter in arcseconds. The fields describe the
+existing selection. They do not apply a new energy filter. Check the
+band against the original observation. The app supplies the recorded
+mission and instrument. Editing any field clears the destination.
+
+Use an even number of bins from 2 to 131,072, with a uniform grid and
+full exposure inside good times. Split at gaps and trim explicitly.
+Each nonnegative integer count must fit exactly in a float32 value.
+The first bin's left edge sets the start epoch. TT at the local observatory
+sets the barycentric flag to zero. TDB with a solar system barycentre
+reference sets it to one. The exporter requires a positive reference MJD
+and applies no timing correction.
+
+Extract the ZIP into a fresh directory. Keep the little-endian binary
+``curve.dat`` and its `PRESTO observation file <https://github.com/scottransom/presto/blob/master/src/ioinf.c>`_
+``curve.inf`` together. The first file contains one count per bin.
+``observation.json`` records the supplied fields, clock, label and source
+digest. Re-import the extracted ``source.json`` using the JSON receipt
+if needed. Its size limit is 8 MiB. The app verifies the observation
+fields, original JSON and complete count stream. Loading in PRESTO
+itself remains unqualified.

@@ -71,6 +71,7 @@ const { values } = parseArgs({ options: {
   'selection-removal': { type: 'boolean' },
   qdp: { type: 'boolean' },
   xspec: { type: 'boolean' },
+  presto: { type: 'boolean' },
   'verified-table': { type: 'boolean' },
   'gti-periodogram': { type: 'boolean' },
   'curve-identity': { type: 'boolean' },
@@ -1110,6 +1111,37 @@ try {
     await workspaceSettled();
   }
 
+  if (values.presto) {
+    await choose('Loaded object', /workflow_lc \(lightcurve\)/);
+    await choose('Format', 'PRESTO');
+    const form = page.getByRole('region', { name: 'PRESTO observation' });
+    const destination = page.getByRole('button', { name: 'Choose destination', exact: true });
+    const save = page.getByRole('button', { name: 'Export', exact: true });
+    assert.ok(await destination.isDisabled());
+    for (const [label, value] of [
+      ['Target name', 'Synthetic A'], ['J2000 right ascension (deg)', '195.375'],
+      ['J2000 declination (deg)', '-0.25'], ['Lower energy (keV)', '2'],
+      ['Upper energy (keV)', '6'], ['Field diameter (arcsec)', '100'],
+    ]) await form.getByLabel(label, { exact: true }).fill(value);
+    await selectDialog('save', join(output, 'abandoned.zip'));
+    await destination.click();
+    await form.getByLabel('Target name', { exact: true }).fill('Synthetic B');
+    assert.ok(await save.isDisabled());
+    assert.equal(await page.getByLabel('Destination', { exact: true }).inputValue(), '');
+    await choose('Format', 'JSON');
+    await choose('Format', 'PRESTO');
+    assert.equal(await form.getByLabel('Target name', { exact: true }).inputValue(), 'Synthetic B');
+    await selectDialog('save', join(output, 'selected-curve.zip'));
+    await destination.click();
+    const receipt = await responseAfter('/api/utilities/io/export', () => save.click());
+    assert.equal(receipt.data.result_id, lightcurve.data.result_id);
+    assert.equal(receipt.data.verification.schema, 'stingray-explorer.presto.v1');
+    assert.equal(receipt.data.row_count, 2048);
+    assert.equal(receipt.data.observation.barycentered, false);
+    record('PRESTO pins the restored curve and invalidates a prior destination on edits', {
+      presto: { id: lightcurve.data.result_id, digest: receipt.data.source_sha256 },
+    });
+  }
   if (values.xspec) {
     await choose('Loaded object', /workflow_current \(spectrum\)/);
     await choose('Format', 'XSPEC');

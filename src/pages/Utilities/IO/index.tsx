@@ -1,4 +1,5 @@
 import StoredResults from './StoredResults';
+import { observation, PrestoForm, type PrestoDraft } from './PrestoForm';
 import { TableImport, selectExportDigest } from './TableImport';
 import { getObjectKey, upgradeEventKey } from '@/utils/exportSelection';
 import { ioViewKeys, setExportView, useWorkspaceState } from '@/api/workspaceSession';
@@ -71,6 +72,7 @@ const EXPORT_DESTINATION_EXTENSION: Record<UtilityExportFormat, string> = {
   hdf5: 'hdf5',
   qdp: 'qdp',
   xspec: 'zip',
+  presto: 'zip',
 };
 
 interface SummaryDatum {
@@ -935,7 +937,12 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
     selectedObject && format && catalog
       ? catalog.capability_matrix[selectedObject.object_type]?.[format]
       : null;
-  const selectionKey = `${backendKey}:${selectedObject ? getObjectKey(selectedObject) : ''}:${format}`;
+  const [prestoDraft, setPrestoDraft] = useWorkspaceState<PrestoDraft>(
+    `GeneralIO/presto:${format === 'presto' ? selectedObject?.result_id ?? 'none' : 'none'}`, {}
+  );
+  const presto = format === 'presto' ? observation(prestoDraft) : null;
+  const incomplete = format === 'presto' && !presto;
+  const selectionKey = `${backendKey}:${selectedObject ? getObjectKey(selectedObject) : ''}:${format}:${JSON.stringify(presto)}`;
   const latestSelection = useRef(selectionKey);
   useInsertionEffect(() => {
     latestSelection.current = selectionKey;
@@ -958,7 +965,7 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
   };
 
   const chooseDestination = async (): Promise<void> => {
-    if (!backendAvailable || loadingObjects || !selectedObject || !format) return;
+    if (incomplete || !backendAvailable || loadingObjects || !selectedObject || !format) return;
     const requestedSelection = latestSelection.current;
     const requestedEpoch = captureBackendEpoch();
     const requestedDialogRevision = ++dialogRevision.current;
@@ -993,7 +1000,7 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
   };
 
   const exportData = (): void => {
-    if (!backendAvailable || loadingObjects || !selectedObject || !format || !destination) return;
+    if (incomplete || !backendAvailable || loadingObjects || !selectedObject || !format || !destination) return;
     const expectedIdentity = selectedObject.result_id
       ? { expected_result_id: selectedObject.result_id }
       : {};
@@ -1003,6 +1010,7 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
       format,
       destination_path: destination.path,
       ...expectedIdentity,
+      ...(presto && { presto }),
     };
     void exportRunner.run(() =>
       ioApi.exportObject({
@@ -1122,6 +1130,14 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
                 )
               )
             : null}
+          {format === 'presto' && selectedObject?.result_id && (
+            <PrestoForm draft={prestoDraft} disabled={exportRunner.running} onChange={next => {
+              dialogRevision.current += 1;
+              setDestination(null);
+              setDestinationError(null);
+              setPrestoDraft(next);
+            }} />
+          )}
           {selectedObject?.result_id ? (
             <Typography variant="caption" sx={{
               color: "text.secondary"
@@ -1144,7 +1160,7 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
               variant="outlined"
               startIcon={<SaveAltIcon />}
               onClick={() => void chooseDestination()}
-              disabled={!backendAvailable || loadingObjects || !selectedObject || !format || exportRunner.running}
+              disabled={incomplete || !backendAvailable || loadingObjects || !selectedObject || !format || exportRunner.running}
             >
               Choose destination
             </Button>
@@ -1153,7 +1169,7 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
           <Box>
             <Button
               variant="contained"
-              disabled={!backendAvailable || loadingObjects || !selectedObject || !format || !destination || exportRunner.running}
+              disabled={incomplete || !backendAvailable || loadingObjects || !selectedObject || !format || !destination || exportRunner.running}
               onClick={exportData}
             >
               <LoadingButtonContent loading={exportRunner.running} idle="Export" busy="Exporting…" />
