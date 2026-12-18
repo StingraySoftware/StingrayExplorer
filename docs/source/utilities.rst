@@ -311,3 +311,33 @@ digest. Re-import the extracted ``source.json`` using the JSON receipt
 if needed. Its size limit is 8 MiB. The app verifies the observation
 fields, original JSON and complete count stream. Loading in PRESTO
 itself remains unqualified.
+
+Exchanging events and light curves through ECSV
+-----------------------------------------------
+
+Use **General I/O → Export / conversion → ECSV** for the Astropy table
+path in `HENDRICS <https://github.com/StingraySoftware/HENDRICS/blob/main/hendrics/io.py>`_.
+Keep the ``.ecsv`` extension. For individual photons, use the event reader.
+For binned counts, use the light-curve reader. The app checks with
+Stingray's ECSV readers in the desktop acceptance test. HENDRICS itself
+still needs a separate runtime check. Avoid pickle.
+
+Keep the original ECSV file. Some light-curve readers discard the clock
+or other attributes while reconstructing a live object. Inspect the
+original metadata with ``astropy.table.Table.read(path, format="ascii.ecsv").meta``.
+Check the time scale, reference, epoch, good times and exposure flags
+before using the counts. Correct rejected bins before exporting. A
+consumer that reads only the main time column can lose precision when
+the source includes split residuals.
+
+To load an ECSV event table, choose **Data Ingestion → Local File**.
+The app reads all columns, converts time to seconds and energy to keV,
+and honours separate units for good times and time resolution. Missing
+units use the original seconds and keV conventions. If time is labelled,
+an unlabelled resolution or GTI inherits the time unit. Masked columns,
+conflicting units, binned light curves and extended-precision residuals
+are refused on this input path. Use the original project for split
+precision data. A fresh dataset ID is assigned on import. Identified
+exports retain prior IDs under ``event_export_history``. Treat that history
+as source metadata. Use a separate trusted JSON digest for integrity
+checks on read-only tables.

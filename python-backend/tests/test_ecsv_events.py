@@ -87,3 +87,34 @@ def test_ecsv_without_gti_keeps_unknown_exposure(tmp_path):
     assert result["success"], result
     assert stored_gti(event) is None
     assert result["data"]["gti_count"] == 0 and result["data"]["gti_warnings"]
+
+
+def test_optional_hendrics_ecsv_readers(tmp_path):
+    io = pytest.importorskip("hendrics.io")
+    from services.io_utility_service import IOUtilityService
+    from stingray import EventList, Lightcurve
+
+    state = StateManager()
+    photons = EventList(
+        time=[0.1, 0.3, 0.9, 1.5], pi=[2, 4, 8, 4], gti=[[0, 2]], mjdref=58000.0
+    )
+    state.add_event_data("input", photons)
+    curve = Lightcurve(
+        [0.25, 0.75, 1.25, 1.75], [2, 1, 0, 1], dt=0.5, gti=[[0, 2]], mjdref=58000.0
+    )
+    state.add_lightcurve_data("bins", curve)
+    service = IOUtilityService(state)
+    for name, kind, expected, key, read in [
+        ("input", "event_list", photons, "pi", io.load_events),
+        ("bins", "lightcurve", curve, "counts", io.load_lcurve),
+    ]:
+        path = tmp_path / (name + ".ecsv")
+        receipt = service.export_object(
+            kind, name, "ecsv", str(path), make_grant(path, "write")
+        )
+        assert receipt["success"], receipt
+        product = read(str(path))
+        np.testing.assert_array_equal(product.time, expected.time)
+        np.testing.assert_array_equal(product.gti, expected.gti)
+        np.testing.assert_array_equal(getattr(product, key), getattr(expected, key))
+        assert product.mjdref == expected.mjdref

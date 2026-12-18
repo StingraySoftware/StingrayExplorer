@@ -72,6 +72,7 @@ const { values } = parseArgs({ options: {
   qdp: { type: 'boolean' },
   xspec: { type: 'boolean' },
   presto: { type: 'boolean' },
+  'ecsv-events': { type: 'boolean' },
   'verified-table': { type: 'boolean' },
   'gti-periodogram': { type: 'boolean' },
   'curve-identity': { type: 'boolean' },
@@ -1111,6 +1112,38 @@ try {
     await workspaceSettled();
   }
 
+  if (values['ecsv-events']) {
+    const source = lightcurve.data.inputs[0].dataset_id;
+    const write = async (choice, name, id) => {
+      await choose('Loaded object', choice);
+      await choose('Format', 'ECSV');
+      assert.equal(await page.getByLabel('Destination', { exact: true }).inputValue(), '');
+      await selectDialog('save', join(output, name + '.ecsv'));
+      await page.getByRole('button', { name: 'Choose destination', exact: true }).click();
+      const receipt = await responseAfter('/api/utilities/io/export', () =>
+        page.getByRole('button', { name: 'Export', exact: true }).click());
+      assert.equal(receipt.data.result_id, id);
+      return receipt.data.row_count;
+    };
+    assert.equal(await write(/workflow_lc \(lightcurve\)/, 'timed_curve', lightcurve.data.result_id), 2048);
+    const count = await write(/workspace_observation \(event list\)/, 'photons', source);
+    await selectDialog('open', join(output, 'photons.ecsv'));
+    await clickMenu(['File', 'Open Data File...']);
+    await page.getByRole('heading', { name: 'Data Ingestion', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Load Event List', exact: true }).click();
+    const loaded = await poll(async () => page.evaluate(async () => {
+      const { dataApi } = await import('/src/api/dataApi.ts');
+      const lists = await dataApi.listEventLists();
+      return lists.data?.find(item => item.name === 'photons');
+    }), row => !!row?.dataset_id, 're-imported ECSV photons');
+    assert.equal(loaded.n_events, count);
+    assert.notEqual(loaded.dataset_id, source);
+    await openCatalog(page, loaded.dataset_id, () => clickMenu(['File', 'Export...']));
+    assert.equal(await write(/photons \(event list\)/, 'photons_again', loaded.dataset_id), count);
+    record('ECSV observation re-import uses a fresh ID with the original history', {
+      eventExchange: { source, copy: loaded.dataset_id, curve: lightcurve.data.result_id },
+    });
+  }
   if (values.presto) {
     await choose('Loaded object', /workflow_lc \(lightcurve\)/);
     await choose('Format', 'PRESTO');

@@ -825,6 +825,38 @@ def restored_fractional_powers(directory, manifests, identity):
     return expected
 
 
+def check_event_exchange(directory, manifests, receipt):
+    from stingray import EventList, Lightcurve
+
+    original = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
+    for manifest in manifests:
+        saved = manifest["state"]["$dict"]["lightcurve_data"]["$dict"]["workflow_lc"]["attributes"]["$dict"]
+        assert saved["result_identity"]["$dict"]["result_id"] == receipt["curve"]
+    ids = []
+    for stem, key in (("photons", "source"), ("photons_again", "copy")):
+        ids.append(receipt[key])
+        path = directory / (stem + ".ecsv")
+        table = Table.read(path, format="ascii.ecsv")
+        assert [item["result_id"] for item in table.meta["event_export_history"]] == ids
+        events = EventList.read(str(path), fmt="ascii.ecsv")
+        np.testing.assert_array_equal(events.time, original["TIME"])
+        np.testing.assert_array_equal(events.pi, original["PI"])
+        np.testing.assert_array_equal(events.gti, [[0., 128.]])
+        assert events.timesys.lower() == "tt" and events.timeref.lower() == "local"
+    path = directory / "timed_curve.ecsv"
+    table = Table.read(path, format="ascii.ecsv")
+    assert table.meta["result_identity"]["result_id"] == receipt["curve"]
+    assert table.meta["timesys"].lower() == "tt" and table.meta["timeref"].lower() == "local"
+    selected = (original["PI"] >= 200) & (original["PI"] < 600)
+    expected = np.histogram(original["TIME"][selected], np.arange(2049) / 16)[0]
+    curve = Lightcurve.read(str(path), fmt="ascii.ecsv", skip_checks=True)
+    np.testing.assert_array_equal(curve.time, (np.arange(2048) + 0.5) / 16)
+    np.testing.assert_array_equal(curve.counts, expected)
+    np.testing.assert_array_equal(curve.gti, [[0., 128.]])
+    assert curve.mjdref == 58000 and curve.dt == 0.0625
+    print(f"Verified {len(original)} photon times and PI, both IDs, GTIs and 2048 counts via Stingray ECSV readers")
+
+
 def check_presto(directory, manifests, receipt):
     import struct
 
@@ -1298,6 +1330,7 @@ def main(directory: Path):
     transformed = next((row["transformed"] for row in report["checks"] if "transformed" in row), None)
     selection = next((row["curveSelection"] for row in report["checks"] if "curveSelection" in row), None)
     bispectrum = next((row["bispectrum"] for row in report["checks"] if "bispectrum" in row), None)
+    exchange = next((row["eventExchange"] for row in report["checks"] if "eventExchange" in row), None)
     presto = next((row["presto"] for row in report["checks"] if "presto" in row), None)
     xspec = next((row["xspec"] for row in report["checks"] if "xspec" in row), None)
     qdp = next((row["qdp"] for row in report["checks"] if "qdp" in row), None)
@@ -1345,6 +1378,8 @@ def main(directory: Path):
                 check_ingestion(directory, archive, manifests[-1], ingestion)
             if example:
                 check_bundled_example(directory, archive, manifests[-1], example)
+    if exchange:
+        check_event_exchange(directory, manifests, exchange)
     if presto:
         check_presto(directory, manifests, presto)
     if xspec:
@@ -1418,7 +1453,7 @@ def main(directory: Path):
         print("Verified original and response-calibrated energies, channel data and provenance in all three projects")
     if observations:
         print("Checked 63 pooled Leahy powers, errors, 13 segments, exposure and parent IDs in three projects")
-    if not any((presto, xspec, qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
+    if not any((exchange, presto, xspec, qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)
