@@ -1,4 +1,4 @@
-"""Measure a generated FITS input from a pinned file through two Q5 paths.
+"""Measure FITS reads from a generated observation in a pinned file.
 
 Supply an existing scratch directory with room for two uncompressed files.
 Only the generated file is opened. Native grant issuance and desktop rendering
@@ -43,6 +43,7 @@ COUNTS = np.tile([48, 64, 80, 64], SECONDS * 4)
 ROWS = int(COUNTS.sum())
 RECORD = np.dtype([("TIME", ">f8"), ("PI", ">i4")])
 EVENT_OFFSET = 12345.25
+SPARSE_STRIDE = 4096
 
 
 def _events(indices):
@@ -55,7 +56,7 @@ def _events(indices):
     return data
 
 
-def _write_observation(stream, segments, independent_clock=False, microsecond_photons=False):
+def _write_observation(stream, segments, independent_clock=False, microsecond_photons=False, *, sparse=False):
     rows = segments * ROWS
     events = fits.BinTableHDU.from_columns(
         [
@@ -105,6 +106,9 @@ def _write_observation(stream, segments, independent_clock=False, microsecond_ph
     stream.write(events.header.tostring().encode("ascii"))
     for start in range(0, rows, 8 * ROWS):
         block = _events(np.arange(start, min(rows, start + 8 * ROWS)))
+        if sparse:
+            # Move one photon per stride into an otherwise empty half-bin.
+            block["TIME"][SPARSE_STRIDE - 1::SPARSE_STRIDE] = DT / 4
         if microsecond_photons:
             block["TIME"] *= 1_000_000
         stream.write(block.tobytes())
@@ -157,6 +161,25 @@ def _time_range(source, segments, offset):
     np.testing.assert_array_equal(selected.pi, expected["PI"])
     np.testing.assert_array_equal(selected.gti, bounds.reshape(2, 2))
     return {"selected_rows": len(selected.time), "gtis": len(selected.gti)}
+
+
+def _sparse_time_scan(source, segments, offset):
+    state = StateManager()
+    result = DataService(state).load_event_list_by_time_range(
+        str(source.path), "sparse", start_time=offset, end_time=offset + DT / 2,
+        scan_all_times=True, _file_source=source,
+    )
+    if not result["success"]:
+        raise RuntimeError(result["message"])
+    info = result["data"]["lazy_loading_info"]
+    assert info["scanned_all_times"]
+    np.testing.assert_equal(info["total_file_events"], segments * ROWS)
+    selected = state.get_event_data("sparse")
+    indices = np.arange(SPARSE_STRIDE - 1, segments * ROWS, SPARSE_STRIDE)
+    np.testing.assert_array_equal(selected.time, np.full(len(indices), offset + DT / 4))
+    np.testing.assert_array_equal(selected.pi, 100 + indices % 200)
+    np.testing.assert_array_equal(selected.gti, [[offset, offset + DT / 2]])
+    return {"selected_rows": len(indices), "stride": SPARSE_STRIDE}
 
 
 def _scan(source, segments, offset):
@@ -239,6 +262,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scratch", type=Path, required=True)
     parser.add_argument(
+        "--sparse-time-scan", action="store_true",
+        help="Measure only the complete time scan on disordered photons with sparse matches.",
+    )
+    parser.add_argument(
         "--independent-gti-clock", action="store_true",
         help="Use absolute GTIs in milliseconds and shifted photons in seconds. Also verify a time slice.",
     )
@@ -259,7 +286,10 @@ def main():
             tempfile.tempdir = directory
             with (root / "generated.evt").open("x+b") as stream:
                 independent = args.independent_gti_clock or args.microsecond_photons
-                source = _write_observation(stream, args.segments, independent, args.microsecond_photons)
+                source = _write_observation(
+                    stream, args.segments, independent, args.microsecond_photons,
+                    sparse=args.sparse_time_scan,
+                )
                 print(
                     json.dumps(
                         dict(rows=args.segments * ROWS, input_bytes=source.size_bytes)
@@ -267,6 +297,8 @@ def main():
                     flush=True,
                 )
                 operations = (_slice, _time_range, _scan) if independent else (_slice, _scan)
+                if args.sparse_time_scan:
+                    operations = (_sparse_time_scan,)
                 offset = EVENT_OFFSET if independent else 0
                 for operation in operations:
                     _measure(operation, source, args.segments, root, offset)

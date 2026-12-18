@@ -177,6 +177,13 @@ against an independent FFT of the known counts, including Leahy powers and
 uncertainties. The scan is a backend experiment. The desktop's **Stream
 segments** control still needs an event list in memory.
 
+Add ``--sparse-time-scan`` to measure the complete photon time search
+separately. The generator moves one photon per 4,096 rows into the first
+half of an otherwise empty time bin. At 5,500 segments the scan must
+recover 44,000 photons, their original PI channels and the exact exposure
+window. Combine it with ``--microsecond-photons`` to exercise mixed units
+and an independent GTI clock.
+
 The JSON lines report wall time in seconds, process RSS and logical snapshot
 size in bytes. Sampling every 100 ms can miss short peaks or a whole
 snapshot on small inputs. The input file size is reported separately. Both
