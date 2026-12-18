@@ -9,9 +9,9 @@ from scipy.stats import gamma, laplace
 from services.cospectral_significance import (
     CospectralRequest,
     CospectralService,
-    check_channels,
     log_survival,
 )
+from services.cross_products import check_channels
 from services.state_manager import StateManager
 from tests.test_cross_products import source
 from tests.test_process_jobs import _client, _wait, app as app

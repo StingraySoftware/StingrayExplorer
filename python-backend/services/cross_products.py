@@ -4,11 +4,13 @@ from typing import Literal
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
+from stingray.fourier import cross_to_covariance
 
 from .analysis_helpers import collect_warnings
 from .spectrum_binning import frequency_bin_widths
 from .spectrum_products import spectrum_identity
 from .spectrum_service import SpectrumService
+from .stored_results import output_name_error, publish_record, stored_result_field
 
 
 class CrossSource(BaseModel):
@@ -20,6 +22,38 @@ class CrossSource(BaseModel):
 
 class CrossNormalization(CrossSource):
     norm: Literal["leahy", "frac", "abs", "none"]
+
+
+class CovarianceRequest(CrossSource):
+    reference_noise: float | None = Field(default=None, ge=0)
+
+
+def _events(row):
+    if row.get("dataset_id"):
+        yield row
+    for parent in (row.get("lineage") or {}).get("inputs") or []:
+        if isinstance(parent, dict):
+            yield from _events(parent)
+
+
+def _disjoint(first, second):
+    a, b = [item.get("selection") or {} for item in (first, second)]
+    for key in ("pi_range", "energy_range_kev"):
+        if a.get(key) and b.get(key):
+            if a[key][1] <= b[key][0] or b[key][1] <= a[key][0]:
+                return True
+    left, right = a.get("detector_ids"), b.get("detector_ids")
+    return bool(left and right and set(left).isdisjoint(right))
+
+
+def check_channels(parent):
+    first, second = parent["inputs"]
+    for a in _events(first):
+        for b in _events(second):
+            if a["dataset_id"] == b["dataset_id"] and not _disjoint(a, b):
+                raise ValueError(
+                    "Select disjoint detector or energy bands to avoid shared photons"
+                )
 
 
 def cross_source(state, request):
@@ -110,3 +144,134 @@ class CrossProductService(SpectrumService):
             )
         except Exception as exc:
             return self.handle_error(exc, "Renormalizing cross spectrum")
+
+    def complex_covariance(self, request):
+        """Second channel is the reference. Preserve the saved cross phase."""
+        try:
+            name = request.output_name
+            issue = output_name_error(self.state, name)
+            if issue:
+                raise ValueError(issue)
+            spectrum, parent = cross_source(self.state, request)
+            check_channels(parent)
+            if len(spectrum.freq) > 65_536:
+                raise ValueError("Rebin to at most 65,536 frequency bins first")
+            warnings = list(parent.get("warnings") or [])
+            warnings.append(
+                "Input 2 is the reference. Retain the phase of conjugate(input 1) times input 2. "
+                "Check for shared photons and correlated noise. Errors are conditional on fixed reference power and noise."
+            )
+            widths = frequency_bin_widths(spectrum)
+            with collect_warnings(warnings):
+                absolute = (
+                    spectrum if spectrum.norm == "abs" else convert(spectrum, "abs")
+                )
+            reference = absolute.pds2
+            power = np.asarray(reference.power)
+            if (
+                reference.norm != "abs"
+                or not np.array_equal(reference.freq, spectrum.freq)
+                or power.shape != spectrum.freq.shape
+                or np.iscomplexobj(power)
+                or not np.isfinite(power).all()
+                or np.any(power < 0)
+                or not np.allclose(
+                    power,
+                    reference.unnorm_power * (2 / (spectrum.n * spectrum.dt)),
+                    rtol=1e-10,
+                    atol=0,
+                )
+            ):
+                raise ValueError(
+                    "The reference power spectrum is missing or misaligned"
+                )
+            noise = request.reference_noise
+            if noise is None:
+                noise = float(2 * spectrum.nphots2 / (spectrum.n * spectrum.dt))
+                warnings.append(
+                    "Poisson reference noise assumes no dead time or background corrections."
+                )
+            if not np.isfinite(noise):
+                raise ValueError("Invalid reference noise level")
+            valid = power > noise
+            invalid = int(len(power) - np.count_nonzero(valid))
+            if invalid:
+                warnings.append(
+                    f"Covariance is undefined in {invalid} bins with nonpositive reference excess."
+                )
+            if not valid.any():
+                raise ValueError("No reference power exceeds the selected noise level")
+            error = np.asarray(absolute.power_err)
+            if (
+                error.shape != power.shape
+                or not np.isfinite(error[valid]).all()
+                or not np.iscomplexobj(error)
+            ):
+                raise ValueError(
+                    "Separate real and imaginary cross-power errors are required"
+                )
+            covariance = cross_to_covariance(
+                absolute.power[valid], power[valid], noise, widths[valid]
+            )
+            uncertainty = error[valid] * np.sqrt(widths[valid] / (power[valid] - noise))
+            if not np.isfinite(covariance).all() or not np.isfinite(uncertainty).all():
+                raise ValueError("Covariance is outside the finite output range")
+
+            def aligned(column):
+                values = np.full(len(power), None, dtype=object)
+                values[valid] = np.asarray(column, dtype=float)
+                return values.tolist()
+
+            data = dict(
+                spectrum_name=request.name,
+                parent_result_id=request.expected_result_id,
+                freq=spectrum.freq.astype(float).tolist(),
+                frequency_width=widths.tolist(),
+                reference_power=power.astype(float).tolist(),
+                reference_noise=noise,
+                defined=valid.tolist(),
+                covariance_real=aligned(covariance.real),
+                covariance_imag=aligned(covariance.imag),
+                error_real=aligned(uncertainty.real),
+                error_imag=aligned(uncertainty.imag),
+                warnings=warnings,
+            )
+            with self.state.guard_spectrum_source(
+                request.name, request.expected_result_id
+            ):
+                error_message = publish_record(
+                    self.state,
+                    name,
+                    data,
+                    operation="complex_covariance",
+                    input_source={
+                        "kind": "cross_spectrum",
+                        "name": request.name,
+                        "result_id": request.expected_result_id,
+                        "lineage": parent,
+                    },
+                    parameters={
+                        **request.model_dump(),
+                        "normalization": "abs",
+                        "reference_input": 2,
+                        "effective_noise": noise,
+                        "conditional_errors": True,
+                    },
+                    units={
+                        "freq": "Hz",
+                        "frequency_width": "Hz",
+                        "reference_power": "ct2 / (s2 Hz)",
+                        "covariance_real": "ct / s",
+                        "covariance_imag": "ct / s",
+                        "error_real": "ct / s",
+                        "error_imag": "ct / s",
+                    },
+                )
+                if error_message:
+                    raise ValueError(error_message)
+                stored = stored_result_field(self.state, name)
+            return self.create_result(
+                True, data, "Complex covariance computed", warnings=warnings, **stored
+            )
+        except Exception as exc:
+            return self.handle_error(exc, "Computing complex covariance")

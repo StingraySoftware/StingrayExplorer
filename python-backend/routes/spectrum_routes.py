@@ -12,7 +12,7 @@ from models.event_selection import EventSelection
 from services.spectrum_service import SpectrumService
 from services.dynamical_diagnostics import DiagnosticRequest, DiagnosticService
 from services.cospectral_significance import CospectralRequest, CospectralService
-from services.cross_products import CrossNormalization, CrossProductService
+from services.cross_products import CovarianceRequest, CrossNormalization, CrossProductService
 from services.curve_pairs import CurvePairRequest, CurvePairService
 from services.observation_average import ObservationAverageRequest, ObservationAverageService
 
@@ -389,6 +389,14 @@ async def rebin_spectrum(
         log=request.log,
         output_name=request.output_name,
         expected_result_id=request.expected_result_id,
+    )
+
+
+@router.post("/complex-covariance")
+async def complex_covariance(request: CovarianceRequest, http_request: Request):
+    return await asyncio.to_thread(
+        CrossProductService(http_request.app.state.state_manager).complex_covariance,
+        request,
     )
 
 

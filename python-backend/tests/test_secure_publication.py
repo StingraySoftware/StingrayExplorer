@@ -1200,3 +1200,47 @@ def test_cospectral_table_reopen(tmp_path):
     for field in ("log10_p_local", "log10_p_bonferroni", "significant"):
         np.testing.assert_array_equal(table[field], response["data"][field])
     assert table.meta["provenance"]["input_source"]["result_id"] == args["expected_result_id"]
+
+
+@requires_posix_publication
+def test_complex_covariance_reopen(tmp_path):
+    import numpy as np
+    from astropy.table import Table
+
+    from services.cross_products import CovarianceRequest, CrossProductService
+    from services.io_utility_service import IOUtilityService
+    from services.project_service import ProjectService
+    from services.state_manager import StateManager
+    from tests.test_cross_products import source
+
+    state = StateManager()
+    args, _ = source(state)
+    response = CrossProductService(state).complex_covariance(CovarianceRequest(
+        **args, output_name="covariance",
+    ))
+    assert response["success"], response
+    project = tmp_path / "covariance.srproj"
+    saved = ProjectService(state).save(str(project), _write_grant(project), {})
+    assert saved["success"], saved
+    restored = StateManager()
+    opened = ProjectService(restored).reopen(
+        str(project), issue_file_grant(str(project), access="read").grant
+    )
+    assert opened["success"], opened
+    path = tmp_path / "covariance.ecsv"
+    result = IOUtilityService(restored).export_object(
+        "analysis_result", "covariance", "ecsv", str(path), _write_grant(path),
+        expected_result_id=response["stored_result"]["result_id"],
+    )
+    assert result["success"], result
+    table = Table.read(path, format="ascii.ecsv")
+    valid = np.array(response["data"]["defined"])
+    assert valid.any() and not valid.all()
+    for field in ("covariance_real", "covariance_imag", "error_real", "error_imag"):
+        np.testing.assert_array_equal(table[field].mask, ~valid)
+        np.testing.assert_allclose(table[field][valid], np.asarray(response["data"][field], float)[valid])
+        assert str(table[field].unit) == "ct / s"
+    assert table.meta["provenance"]["input_source"]["result_id"] == args["expected_result_id"]
+    computed = CrossProductService(restored).complex_covariance(CovarianceRequest(**args))
+    assert computed["success"], computed
+    assert computed["data"] == response["data"]

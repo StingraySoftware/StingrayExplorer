@@ -5,7 +5,7 @@ from pydantic import Field, model_validator
 from scipy.special import gammaln, logsumexp, xlogy
 
 from .base_service import BaseService
-from .cross_products import CrossSource, convert, cross_source
+from .cross_products import CrossSource, check_channels, convert, cross_source
 from .spectrum_binning import rebin_history
 from .stored_results import output_name_error, publish_record, stored_result_field
 
@@ -65,34 +65,6 @@ def log_survival(powers, m, emit=None):
     if not np.isfinite(logs).all() or np.any(logs > 0):
         raise ValueError("Cospectral probability outside the finite range")
     return logs
-
-
-def _events(row):
-    if row.get("dataset_id"):
-        yield row
-    for parent in (row.get("lineage") or {}).get("inputs") or []:
-        if isinstance(parent, dict):
-            yield from _events(parent)
-
-
-def _disjoint(first, second):
-    a, b = [item.get("selection") or {} for item in (first, second)]
-    for key in ("pi_range", "energy_range_kev"):
-        if a.get(key) and b.get(key):
-            if a[key][1] <= b[key][0] or b[key][1] <= a[key][0]:
-                return True
-    left, right = a.get("detector_ids"), b.get("detector_ids")
-    return bool(left and right and set(left).isdisjoint(right))
-
-
-def check_channels(parent):
-    first, second = parent["inputs"]
-    for a in _events(first):
-        for b in _events(second):
-            if a["dataset_id"] == b["dataset_id"] and not _disjoint(a, b):
-                raise ValueError(
-                    "Select disjoint detector or energy bands to avoid shared photons"
-                )
 
 
 def calculate(payload, emit=None):
