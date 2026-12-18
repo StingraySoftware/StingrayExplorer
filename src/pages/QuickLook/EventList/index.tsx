@@ -71,7 +71,7 @@ const InfoRow: React.FC<{ label: string; value: React.ReactNode }> = ({ label, v
 const EventListPage: React.FC = () => {
   const [selected, setSelected] = useWorkspaceState<string | null>(form.selected, null);
   const [tab, setTab] = useWorkspaceState(form.tab, 0);
-  const [deleteTarget, setDeleteTarget] = React.useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = React.useState<{ name: string; id?: string } | null>(null);
   const addNotification = useUIStore((s) => s.addNotification);
   const queryClient = useQueryClient();
   const { generation, isReady } = useBackendContext();
@@ -107,12 +107,13 @@ const EventListPage: React.FC = () => {
 
   const handleDelete = async (): Promise<void> => {
     if (!deleteTarget || !backendAvailable) return;
-    const res = await dataApi.deleteEventList(deleteTarget);
+    const { name, id } = deleteTarget;
+    const res = id ? await dataApi.deleteEventList(name, id) : await dataApi.deleteEventList(name);
     if (res.success) {
-      addNotification({ type: 'success', title: 'Event List', message: `Deleted '${deleteTarget}'` });
-      if (selected === deleteTarget) setSelected(null);
-      queryClient.removeQueries({ queryKey: eventListInfoKey(deleteTarget) });
-      queryClient.removeQueries({ queryKey: eventListPreviewKey(deleteTarget) });
+      addNotification({ type: 'success', title: 'Event List', message: `Deleted '${name}'` });
+      if (selected === name) setSelected(null);
+      queryClient.removeQueries({ queryKey: eventListInfoKey(name) });
+      queryClient.removeQueries({ queryKey: eventListPreviewKey(name) });
       await queryClient.invalidateQueries({ queryKey: EVENT_LISTS_QUERY_KEY });
     } else {
       addNotification({
@@ -147,7 +148,7 @@ const EventListPage: React.FC = () => {
                 <Typography variant="subtitle2">Loaded event lists</Typography>
                 <Tooltip title="Refresh">
                   <span>
-                    <IconButton size="small" onClick={() => refetch()} disabled={isFetching}>
+                    <IconButton aria-label="Refresh event lists" size="small" onClick={() => refetch()} disabled={isFetching}>
                       {isFetching ? <CircularProgress size={16} /> : <RefreshIcon fontSize="small" />}
                     </IconButton>
                   </span>
@@ -174,7 +175,7 @@ const EventListPage: React.FC = () => {
                         edge="end"
                         size="small"
                         aria-label={`Delete ${ev.name}`}
-                        onClick={() => setDeleteTarget(ev.name)}
+                        onClick={() => setDeleteTarget({ name: ev.name, id: ev.dataset_id })}
                       >
                         <DeleteIcon fontSize="small" />
                       </IconButton>
@@ -379,7 +380,7 @@ const EventListPage: React.FC = () => {
         <DialogTitle>Delete event list?</DialogTitle>
         <DialogContent>
           <Typography>
-            Remove '{deleteTarget}' from backend memory? This cannot be undone.
+            Remove '{deleteTarget?.name}' from backend memory? This cannot be undone.
           </Typography>
         </DialogContent>
         <DialogActions>

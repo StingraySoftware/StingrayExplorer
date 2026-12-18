@@ -420,8 +420,9 @@ export const spectrumApi = {
   /**
    * Delete a spectrum from state
    */
-  async deleteSpectrum(name: string): Promise<ApiResponse<{ name: string }>> {
-    return apiClient.delete(`/api/spectrum/${encodeURIComponent(name)}`);
+  async deleteSpectrum(name: string, expectedId?: string): Promise<ApiResponse<{ name: string }>> {
+    const query = expectedId ? `?expected_result_id=${encodeURIComponent(expectedId)}` : '';
+    return apiClient.delete(`/api/spectrum/${encodeURIComponent(name)}${query}`);
   },
 };
 

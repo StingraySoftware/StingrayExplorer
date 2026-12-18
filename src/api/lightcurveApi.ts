@@ -133,9 +133,13 @@ export const lightcurveApi = {
    */
   async getLightcurveData(
     name: string,
-    maxPoints?: number
+    maxPoints?: number,
+    expectedId?: string
   ): Promise<ApiResponse<LightcurveData>> {
-    const query = maxPoints ? `?max_points=${maxPoints}` : '';
+    const params = new URLSearchParams();
+    if (maxPoints !== undefined) params.set('max_points', String(maxPoints));
+    if (expectedId) params.set('expected_result_id', expectedId);
+    const query = params.size ? '?' + params.toString() : '';
     return apiClient.get(`/api/lightcurve/${encodeURIComponent(name)}${query}`);
   },
 
@@ -149,8 +153,9 @@ export const lightcurveApi = {
   /**
    * Delete a lightcurve from state
    */
-  async deleteLightcurve(name: string): Promise<ApiResponse<{ name: string }>> {
-    return apiClient.delete(`/api/lightcurve/${encodeURIComponent(name)}`);
+  async deleteLightcurve(name: string, expectedId?: string): Promise<ApiResponse<{ name: string }>> {
+    const query = expectedId ? `?expected_result_id=${encodeURIComponent(expectedId)}` : '';
+    return apiClient.delete(`/api/lightcurve/${encodeURIComponent(name)}${query}`);
   },
 };
 

@@ -482,7 +482,8 @@ async def list_spectra(
 @router.delete("/{name}")
 async def delete_spectrum(
     name: str,
+    expected_result_id: Optional[str] = None,
     service: SpectrumService = Depends(get_spectrum_service),
 ):
     """Delete a spectrum from state."""
-    return await asyncio.to_thread(service.delete_spectrum, name)
+    return await asyncio.to_thread(service.delete_spectrum, name, expected_result_id=expected_result_id)

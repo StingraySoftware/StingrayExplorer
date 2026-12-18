@@ -1116,10 +1116,10 @@ const DataIngestionPage: React.FC = () => {
   };
 
   // Handle deleting an event list
-  const handleDeleteEventList = async (name: string): Promise<void> => {
+  const handleDeleteEventList = async (name: string, datasetId?: string): Promise<void> => {
     try {
       await apiClient.getPort();
-      const response = await dataApi.deleteEventList(name);
+      const response = await dataApi.deleteEventList(name, datasetId);
 
       if (response.success) {
         showAlert(`Event List '${name}' deleted`, 'success', 'Data Deleted');
@@ -2754,7 +2754,7 @@ const DataIngestionPage: React.FC = () => {
                     <Tooltip title="Delete">
                       <IconButton
                         edge="end"
-                        onClick={() => handleDeleteEventList(eventList.name)}
+                        onClick={() => handleDeleteEventList(eventList.name, eventList.dataset_id)}
                         color="error"
                       >
                         <DeleteIcon />

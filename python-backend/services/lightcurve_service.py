@@ -512,7 +512,8 @@ class LightcurveService(BaseService):
             return result
 
     def get_lightcurve_data(
-        self, name: str, max_points: Optional[int] = DEFAULT_MAX_PLOT_POINTS
+        self, name: str, max_points: Optional[int] = DEFAULT_MAX_PLOT_POINTS,
+        expected_result_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Get lightcurve data for plotting.
@@ -525,7 +526,9 @@ class LightcurveService(BaseService):
             Result dictionary with lightcurve data
         """
         try:
-            source = self.state.copy_lightcurve_data_with_identity(name)
+            source = self.state.copy_lightcurve_data_with_identity(
+                name, expected_result_id=expected_result_id
+            )
             if source is None:
                 return self.create_result(
                     success=False,
@@ -720,18 +723,17 @@ class LightcurveService(BaseService):
         except Exception as e:
             return self.handle_error(e, "Listing lightcurves")
 
-    def delete_lightcurve(self, name: str) -> Dict[str, Any]:
+    def delete_lightcurve(self, name: str, expected_result_id: Optional[str] = None) -> Dict[str, Any]:
         """Delete a lightcurve from state."""
         try:
-            if not self.state.has_lightcurve_data(name):
-                return self.create_result(
-                    success=False,
-                    data=None,
-                    message=f"Lightcurve '{name}' not found",
-                    error=None,
-                )
-
-            self.state.remove_lightcurve_data(name)
+            with self.state.guard_lightcurve_source(name, expected_result_id):
+                if not self.state.remove_lightcurve_data(name):
+                    return self.create_result(
+                        success=False,
+                        data=None,
+                        message=f"Lightcurve '{name}' not found",
+                        error=None,
+                    )
 
             return self.create_result(
                 success=True,

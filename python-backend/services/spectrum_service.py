@@ -1582,18 +1582,17 @@ class SpectrumService(BaseService):
         except Exception as e:
             return self.handle_error(e, "Listing spectra")
 
-    def delete_spectrum(self, name: str) -> Dict[str, Any]:
+    def delete_spectrum(self, name: str, expected_result_id: Optional[str] = None) -> Dict[str, Any]:
         """Delete a spectrum from state."""
         try:
-            if not self.state.has_spectrum_data(name):
-                return self.create_result(
-                    success=False,
-                    data=None,
-                    message=f"Spectrum '{name}' not found",
-                    error=None,
-                )
-
-            self.state.remove_spectrum_data(name)
+            with self.state.guard_spectrum_source(name, expected_result_id):
+                if not self.state.remove_spectrum_data(name):
+                    return self.create_result(
+                        success=False,
+                        data=None,
+                        message=f"Spectrum '{name}' not found",
+                        error=None,
+                    )
 
             return self.create_result(
                 success=True,

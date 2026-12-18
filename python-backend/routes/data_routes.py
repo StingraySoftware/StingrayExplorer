@@ -328,10 +328,11 @@ async def load_event_list_from_url_stream(
 @router.delete("/{name}")
 async def delete_event_list(
     name: NameText,
+    expected_dataset_id: Optional[str] = None,
     service: DataService = Depends(get_data_service),
 ):
     """Delete an EventList from state."""
-    return service.delete_event_list(name)
+    return service.delete_event_list(name, expected_dataset_id=expected_dataset_id)
 
 
 @router.get("/{name}")

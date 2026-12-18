@@ -1887,18 +1887,17 @@ class DataService(BaseService):
         finally:
             cancellation_signal.set()
 
-    def delete_event_list(self, name: str) -> Dict[str, Any]:
+    def delete_event_list(self, name: str, expected_dataset_id: Optional[str] = None) -> Dict[str, Any]:
         """Delete an EventList from state."""
         try:
-            if not self.state.has_event_data(name):
-                return self.create_result(
-                    success=False,
-                    data=None,
-                    message=f"No event list found with name '{name}'",
-                    error=None,
-                )
-
-            self.state.remove_event_data(name)
+            with self.state.guard_event_source(name, expected_dataset_id):
+                if not self.state.remove_event_data(name):
+                    return self.create_result(
+                        success=False,
+                        data=None,
+                        message=f"No event list found with name '{name}'",
+                        error=None,
+                    )
 
             return self.create_result(
                 success=True,

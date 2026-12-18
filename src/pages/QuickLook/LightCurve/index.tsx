@@ -58,6 +58,7 @@ const LightCurvePage: React.FC = () => {
   const [dt, setDt] = useWorkspaceState(form.dt, '1.0');
   const [outputName, setOutputName] = useWorkspaceState(form.outputName, '');
   const [existingSelection, setExistingSelection] = useWorkspaceState('QuickLook/LightCurve:existingSelection', '');
+  const [selectedId, setSelectedId] = useWorkspaceState('QuickLook/LightCurve:existingSelection:resultId', '');
   const [rebinFactor, setRebinFactor] = useWorkspaceState(form.rebinFactor, '2');
   const addNotification = useUIStore((s) => s.addNotification);
   const queryClient = useQueryClient();
@@ -71,7 +72,8 @@ const LightCurvePage: React.FC = () => {
     if (selectionBackend.current === key) return;
     selectionBackend.current = key;
     setExistingSelection('');
-  }, [generation, backendAvailable, setExistingSelection]);
+    setSelectedId('');
+  }, [generation, backendAvailable, setExistingSelection, setSelectedId]);
 
   const existingQuery = useQuery({
     queryKey: LIGHTCURVES_QUERY_KEY,
@@ -89,6 +91,11 @@ const LightCurvePage: React.FC = () => {
     if (result) void queryClient.invalidateQueries({ queryKey: LIGHTCURVES_QUERY_KEY });
   }, [result, queryClient]);
 
+  const selectedAvailable = Boolean(existingSelection && existingQuery.data?.some(curve =>
+    curve.name === existingSelection && (curve.result_id ?? '') === selectedId
+  ));
+  const selectedIdentity = selectedId ? { expected_result_id: selectedId } : {};
+
   // Auto-clear a stored-curve selection that no longer exists in the list
   // (deleted elsewhere or backend restart) so we never act on stale names.
   useEffect(() => {
@@ -97,11 +104,12 @@ const LightCurvePage: React.FC = () => {
       !existingQuery.isFetching &&
       existingSelection !== '' &&
       existingQuery.data !== undefined &&
-      !existingQuery.data.some((lc) => lc.name === existingSelection)
+      !selectedAvailable
     ) {
       setExistingSelection('');
+      setSelectedId('');
     }
-  }, [existingQuery.data, existingQuery.isLoading, existingQuery.isFetching, existingSelection, setExistingSelection]);
+  }, [selectedAvailable, setSelectedId, existingQuery.data, existingQuery.isLoading, existingQuery.isFetching, existingSelection, setExistingSelection]);
 
   const dtNum = parsePositiveNumber(dt);
   const canRun = selectionError === null && eventList !== '' && dtNum !== null && !running && backendAvailable;
@@ -117,7 +125,7 @@ const LightCurvePage: React.FC = () => {
   const currentInputs = resultInputs?.operation === 'rebin_lightcurve'
     ? { ...resultInputs, rebin_factor: rebinNum, creation_inputs: creationInputs }
     : resultInputs?.operation === 'view_lightcurve'
-      ? { operation: 'view_lightcurve', name: existingSelection }
+      ? { operation: 'view_lightcurve', name: existingSelection, ...selectedIdentity }
       : creationInputs;
   const matchingStoredResult = existingQuery.data?.some((curve) =>
     curve.name === result?.name &&
@@ -140,10 +148,10 @@ const LightCurvePage: React.FC = () => {
   };
 
   const handleView = (): void => {
-    if (!existingSelection || !backendAvailable) return;
+    if (!selectedAvailable || !backendAvailable) return;
     const name = existingSelection;
-    void run(() => lightcurveApi.getLightcurveData(name), {
-      operation: 'view_lightcurve', name,
+    void run(() => lightcurveApi.getLightcurveData(name, undefined, selectedId || undefined), {
+      operation: 'view_lightcurve', name, ...selectedIdentity,
     });
   };
 
@@ -163,8 +171,8 @@ const LightCurvePage: React.FC = () => {
   };
 
   const handleDelete = async (name: string): Promise<void> => {
-    if (!backendAvailable) return;
-    const res = await lightcurveApi.deleteLightcurve(name);
+    if (!backendAvailable || !selectedAvailable) return;
+    const res = await lightcurveApi.deleteLightcurve(name, selectedId || undefined);
     if (res.success) {
       addNotification({ type: 'success', title: 'Light Curve', message: `Deleted '${name}'` });
       await queryClient.invalidateQueries({ queryKey: LIGHTCURVES_QUERY_KEY });
@@ -274,8 +282,11 @@ const LightCurvePage: React.FC = () => {
                   <Select
                     labelId="existing-lc-label"
                     label="Light curve"
-                    value={existingSelection}
-                    onChange={(e) => setExistingSelection(e.target.value)}
+                    value={selectedAvailable ? existingSelection : ''}
+                    onChange={(e) => {
+                      setExistingSelection(e.target.value);
+                      setSelectedId(existingQuery.data?.find(curve => curve.name === e.target.value)?.result_id ?? '');
+                    }}
                   >
                     {(existingQuery.data ?? []).map((lc) => (
                       <MenuItem key={lc.name} value={lc.name}>
@@ -289,7 +300,7 @@ const LightCurvePage: React.FC = () => {
                     size="small"
                     variant="outlined"
                     startIcon={<VisibilityIcon />}
-                    disabled={!existingSelection || running || !backendAvailable}
+                    disabled={!selectedAvailable || running || !backendAvailable}
                     onClick={handleView}
                   >
                     View
@@ -300,10 +311,11 @@ const LightCurvePage: React.FC = () => {
                         size="small"
                         color="error"
                         aria-label="Delete selected light curve"
-                        disabled={!existingSelection || !backendAvailable}
+                        disabled={!selectedAvailable || !backendAvailable}
                         onClick={() => {
                           void handleDelete(existingSelection);
                           setExistingSelection('');
+                          setSelectedId('');
                         }}
                       >
                         <DeleteIcon fontSize="small" />

@@ -522,8 +522,9 @@ export const dataApi = {
   /**
    * Delete an EventList from state
    */
-  async deleteEventList(name: string): Promise<ApiResponse<{ name: string }>> {
-    return apiClient.delete(`/api/data/${encodeURIComponent(name)}`);
+  async deleteEventList(name: string, expectedId?: string): Promise<ApiResponse<{ name: string }>> {
+    const query = expectedId ? `?expected_dataset_id=${encodeURIComponent(expectedId)}` : '';
+    return apiClient.delete(`/api/data/${encodeURIComponent(name)}${query}`);
   },
 
   /**

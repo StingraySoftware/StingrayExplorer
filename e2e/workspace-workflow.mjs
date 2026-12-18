@@ -27,6 +27,7 @@ import { checkLegacyProject } from './legacy-project.mjs';
 import { checkBusyNavigation, checkClear, checkConsole, checkKeyboard, checkPendingResult } from './navigation.mjs';
 import { checkCandidateHandoffs } from './candidate-handoffs.mjs';
 import { checkDashboard } from './dashboard.mjs';
+import { checkSelectionRemoval } from './selection-removal.mjs';
 import { checkDynamicalDiagnostics } from './dynamical-diagnostics.mjs';
 import { checkCrossHandoffs } from './cross-handoffs.mjs';
 import { checkPlotDownloads } from './plot-downloads.mjs';
@@ -49,6 +50,7 @@ const { values } = parseArgs({ options: {
   'event-workers': { type: 'boolean' },
   'correlation-workers': { type: 'boolean' },
   'colour-handoffs': { type: 'boolean' },
+  'selection-removal': { type: 'boolean' },
   'curve-identity': { type: 'boolean' },
   'spectrum-workers': { type: 'boolean' },
   'stored-results': { type: 'boolean' },
@@ -304,6 +306,11 @@ try {
   assert.equal(lightcurve.data.dt, 0.0625);
   assert.ok(lightcurve.data.warnings.length > 0);
   record('selected photons create a warning-preserving light curve', { result_id: lightcurve.data.result_id });
+
+  if (values['selection-removal']) {
+    await checkSelectionRemoval({ page, navigate, choose }, lightcurve.data.result_id);
+    record('stale event deletion is refused and curve view and deletion use selected IDs');
+  }
 
   let lombId;
   if (values['lomb-scargle']) {

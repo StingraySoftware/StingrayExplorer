@@ -151,11 +151,12 @@ async def rebin_lightcurve(
 async def get_lightcurve_data(
     name: str,
     max_points: int = Query(default=DEFAULT_MAX_PLOT_POINTS, ge=0),
+    expected_result_id: Optional[str] = None,
     service: LightcurveService = Depends(get_lightcurve_service),
 ):
     """Get lightcurve data for plotting."""
     return await asyncio.to_thread(
-        service.get_lightcurve_data, name, max_points=max_points
+        service.get_lightcurve_data, name, max_points=max_points, expected_result_id=expected_result_id
     )
 
 
@@ -170,7 +171,8 @@ async def list_lightcurves(
 @router.delete("/{name}")
 async def delete_lightcurve(
     name: str,
+    expected_result_id: Optional[str] = None,
     service: LightcurveService = Depends(get_lightcurve_service),
 ):
     """Delete a lightcurve from state."""
-    return await asyncio.to_thread(service.delete_lightcurve, name)
+    return await asyncio.to_thread(service.delete_lightcurve, name, expected_result_id=expected_result_id)
