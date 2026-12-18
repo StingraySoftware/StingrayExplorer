@@ -719,6 +719,9 @@ def validate_psd_posterior(record):
         not isinstance(settings.get(key), dict) for key in ("requested", "effective")
     ):
         _fail("settings")
+    for section in ("requested", "effective"):
+        if "priors" in settings[section] and settings[section]["priors"] != priors:
+            _fail("settings disagree with the sampled priors")
     snapshot = record.get("input_snapshot")
     if (
         not isinstance(snapshot, dict)

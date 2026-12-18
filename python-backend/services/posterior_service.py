@@ -217,6 +217,13 @@ class PosteriorService(BaseService):
         fit = payload["parent_fit"]
         request = payload["request"]
         projection = psd_posterior_projection(record)
+        if (
+            record["settings"]["requested"] != request
+            or record["priors"] != request["priors"]
+        ):
+            raise ValueError(
+                "The posterior disagrees with the captured sampling request"
+            )
         if not self.state.publish_psd_posterior_if_parents_current(
             request["output_name"],
             record,

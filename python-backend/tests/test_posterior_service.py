@@ -291,3 +291,23 @@ async def test_real_spawned_posterior_matches_direct_and_cancel_releases_every_l
         await asyncio.sleep(0.05)
     assert manager.memory_status()["reserved_bytes"] == 0
     assert all(worker_gone(child) for child in children)
+
+
+@pytest.mark.parametrize("change", ["late_power", "alternate_prior", "recorded_prior"])
+def test_posterior_requires_captured_bins_and_prior_at_publication(state, change):
+    from copy import deepcopy
+
+    service = PosteriorService(state)
+    payload = service._prepare(body(state))
+    worker = deepcopy(payload)
+    if change == "alternate_prior":
+        worker["request"]["priors"]["noise"]["upper"] = 20
+    outcome = compute_psd_posterior(worker)
+    assert outcome["success"], outcome
+    if change == "late_power":
+        state.get_spectrum_data("spectrum").power[2] *= 2
+    if change == "recorded_prior":
+        outcome["record"]["settings"]["effective"]["priors"]["noise"]["upper"] = 15
+    with pytest.raises(ValueError):
+        service._publish(payload, outcome)
+    assert state.get_analysis_result("posterior") is None
