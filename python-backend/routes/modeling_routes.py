@@ -6,6 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Request
 
 from models.modeling import PsdFitRequest
+from services.fit_comparison import CompareRequest, CompareService
 from services.modeling_service import ModelingService
 
 router = APIRouter()
@@ -53,3 +54,12 @@ async def fit_psd(
             service.submit_fit, request, http_request.app.state.job_manager
         )
     return await asyncio.to_thread(service.fit, request)
+
+
+@router.post("/compare")
+async def compare_psd_fits(request: CompareRequest, http_request: Request):
+    state = http_request.app.state
+    service = CompareService(state.state_manager)
+    return await asyncio.to_thread(
+        service.run, request, state.job_manager if request.background else None
+    )

@@ -27,6 +27,7 @@ from services.spectrum_service import SpectrumService
 from services.pulsar_scan import ScanRequest, ScanService
 from services.pulsed_fraction import BandRequest, BandService
 from services.phase_dispersion import DispersionRequest, DispersionService
+from services.fit_comparison import CompareRequest, CompareService
 from services.gti_periodogram import GtiPeriodogramRequest, GtiPeriodogramService
 from services.io_utility_service import IOUtilityService
 from services.lomb_scargle import LombScargleService
@@ -99,6 +100,18 @@ def _product_request(state, operation):
     if operation == "phase_dispersion":
         return dict(name="sampled", expected_result_id=state.get_lightcurve_identity("sampled"),
                     frequency_min=0.9, frequency_max=1.1, frequency_count=11, nbin=8)
+    if operation == "psd_comparison":
+        from tests.test_fit_comparison import make_fits
+
+        if not state.has_spectrum_data("parent"):
+            result = SpectrumService(state).create_averaged_power_spectrum(
+                "mod", dt=0.125, segment_size=8.0, norm="leahy", output_name="parent"
+            )
+            assert result["success"], result
+            return make_fits(state)
+        return dict(fit_names=["noise", "peak"], expected_fit_ids=[
+            state.get_analysis_result(name)["result_id"] for name in ("noise", "peak")
+        ])
     if operation == "gti_periodogram":
         return dict(name="sampled", expected_result_id=state.get_lightcurve_identity("sampled"))
     if operation == "dynamical_cross_spectrum":
@@ -147,6 +160,12 @@ CASES = {
             **_product_request(s, "phase_dispersion"), **kw
         )),
         ("freq", "theta", "occupied_bins", "singleton_bins"),
+    ),
+    "psd_comparison": (
+        lambda s, **kw: CompareService(s).run(CompareRequest(
+            **_product_request(s, "psd_comparison"), **kw
+        )),
+        ("fit_index", "n_free", "log_likelihood", "aic", "bic", "delta_log_likelihood", "delta_aic", "delta_bic"),
     ),
     "gti_periodogram": (
         lambda s, **kw: GtiPeriodogramService(s).run(GtiPeriodogramRequest(
@@ -367,10 +386,13 @@ def test_results_without_an_output_name_are_not_stored(inputs):
 def test_invalid_or_taken_names_fail_before_anything_is_stored(inputs, operation):
     state = _state(inputs)
     call = CASES[operation][0]
+    if operation == "psd_comparison":
+        _product_request(state, operation)
+    before = [(name, id(value)) for name, value in state.get_analysis_result()]
     rejected = call(state, output_name=" padded ")
     assert not rejected["success"]
     assert "whitespace" in rejected["message"]
-    assert state.get_analysis_result() == []
+    assert [(name, id(value)) for name, value in state.get_analysis_result()] == before
 
     state.add_analysis_result("taken", {"value": [1.0]})
     duplicate = call(state, output_name="taken")
@@ -496,6 +518,7 @@ ROUTES = {
     "pulsar_scan": ("/api/pulsar/scan", {}),
     "pulsed_fraction": ("/api/pulsar/pulsed-fraction", {}),
     "phase_dispersion": ("/api/pulsar/phase-dispersion", {}),
+    "psd_comparison": ("/api/modeling/compare", {}),
     "gti_periodogram": ("/api/spectrum/gti-periodogram", {}),
     "dynamical_cross_spectrum": ("/api/spectrum/lightcurve-pair", {}),
     "lightcurve_segments": ("/api/lightcurve/segments", {}),
@@ -660,7 +683,8 @@ async def test_every_route_accepts_an_optional_output_name(inputs):
                 == (record["provenance"]["result_id"])
             )
         listing = (await client.get("/api/results/stored")).json()
-    assert len(app.state.state_manager.get_analysis_result()) == len(ROUTES)
+    # The comparison requires the two saved fits as additional real inputs.
+    assert {name for name, _ in app.state.state_manager.get_analysis_result()} == set(ROUTES) | {"noise", "peak"}
     assert listing["success"]
     assert {entry["name"]: entry["kind"] for entry in listing["data"]} == {
         operation: STORED_OPERATIONS[operation][0] for operation in ROUTES
