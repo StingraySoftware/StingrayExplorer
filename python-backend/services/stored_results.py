@@ -40,6 +40,7 @@ STORED_OPERATIONS: Dict[str, tuple] = {
     "complex_covariance": ("complex_covariance", "Complex covariance", "spectrum"),
     "cospectral_significance": ("cospectral_significance", "Cospectral significance", "spectrum"),
     "dynamical_cross_spectrum": ("dynamical_cross_spectrum", "Dynamical cross spectrum", "image_2d"),
+    "gti_periodogram": ("gti_periodogram", "GTI-corrected periodogram", "spectrum"),
     "dynamical_diagnostic": ("dynamical_diagnostic", "Dynamical spectrum diagnostic", "spectrum"),
     "lomb_scargle": ("lomb_scargle", "Lomb–Scargle periodogram", "spectrum"),
     "varenergy_rms_spectrum": (

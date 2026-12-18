@@ -24,6 +24,7 @@ from services.curve_pairs import CurvePairRequest, CurvePairService
 from services.curve_segments import SegmentRequest, SegmentService
 from services.dynamical_diagnostics import DiagnosticRequest, DiagnosticService
 from services.spectrum_service import SpectrumService
+from services.gti_periodogram import GtiPeriodogramRequest, GtiPeriodogramService
 from services.io_utility_service import IOUtilityService
 from services.lomb_scargle import LombScargleService
 from services.project_service import ProjectService
@@ -85,6 +86,8 @@ def _state(inputs):
 
 def _product_request(state, operation):
     """Build real parent products only for cases using their saved identities."""
+    if operation == "gti_periodogram":
+        return dict(name="sampled", expected_result_id=state.get_lightcurve_identity("sampled"))
     if operation == "dynamical_cross_spectrum":
         if state.get_lightcurve_data("reference") is None:
             state.add_lightcurve_data("reference", state.get_event_data("mod2").to_lc(dt=0.125))
@@ -114,6 +117,12 @@ def _product_request(state, operation):
 
 # operation -> (call(state, **kw), columns that must be stored unchanged)
 CASES = {
+    "gti_periodogram": (
+        lambda s, **kw: GtiPeriodogramService(s).run(GtiPeriodogramRequest(
+            **_product_request(s, "gti_periodogram"), **kw
+        )),
+        ("freq", "power", "power_err", "window_leahy", "retained"),
+    ),
     "dynamical_cross_spectrum": (
         lambda s, **kw: CurvePairService(s).run(CurvePairRequest(
             **_product_request(s, "dynamical_cross_spectrum"), **kw
@@ -453,6 +462,7 @@ def test_stored_results_export_their_columns_and_provenance(
 
 
 ROUTES = {
+    "gti_periodogram": ("/api/spectrum/gti-periodogram", {}),
     "dynamical_cross_spectrum": ("/api/spectrum/lightcurve-pair", {}),
     "lightcurve_segments": ("/api/lightcurve/segments", {}),
     "dynamical_diagnostic": ("/api/spectrum/dynamical-diagnostic", {}),

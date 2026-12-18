@@ -13,6 +13,7 @@ from services.spectrum_service import SpectrumService
 from services.dynamical_diagnostics import DiagnosticRequest, DiagnosticService
 from services.cospectral_significance import CospectralRequest, CospectralService
 from services.cross_products import CovarianceRequest, CrossNormalization, CrossProductService
+from services.gti_periodogram import GtiPeriodogramRequest, GtiPeriodogramService
 from services.curve_pairs import CurvePairRequest, CurvePairService
 from services.observation_average import ObservationAverageRequest, ObservationAverageService
 
@@ -42,6 +43,16 @@ async def observation_average(request: ObservationAverageRequest, http_request: 
     state = http_request.app.state
     return await asyncio.to_thread(
         ObservationAverageService(state.state_manager).run,
+        request,
+        getattr(state, "job_manager", None),
+    )
+
+
+@router.post("/gti-periodogram")
+async def gti_periodogram(request: GtiPeriodogramRequest, http_request: Request):
+    state = http_request.app.state
+    return await asyncio.to_thread(
+        GtiPeriodogramService(state.state_manager).run,
         request,
         getattr(state, "job_manager", None),
     )
