@@ -172,14 +172,16 @@ describe('LightCurvePage', () => {
     await userEvent.click(await screen.findByRole('option', { name: /obs1/ }));
     await userEvent.click(screen.getByRole('button', { name: 'Generate' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Rebin' })).toBeEnabled());
-    await userEvent.click(screen.getByLabelText('Light curve'));
+    // During the closing transition the listbox shares the selector's label.
+    const curveSelector = () => screen.getByRole('combobox', { name: 'Light curve' });
+    await userEvent.click(curveSelector());
     await userEvent.click(screen.getByRole('option', { name: /obs1_lc/ }));
-    expect(screen.getByLabelText('Light curve')).toHaveTextContent('obs1_lc');
+    expect(curveSelector()).toHaveTextContent('obs1_lc');
     view.rerender(page(2));
     expect(await screen.findByText(/previous backend session and is read-only/)).toBeInTheDocument();
     expect(screen.getByTestId('chart')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Rebin' })).toBeDisabled();
-    expect(screen.getByLabelText('Light curve')).not.toHaveTextContent('obs1_lc');
+    expect(curveSelector()).not.toHaveTextContent('obs1_lc');
     expect(rebin).not.toHaveBeenCalled();
   });
 });
