@@ -140,6 +140,7 @@ def describe_lightcurve_hdus(hdul):
                 "rate_columns": columns,
                 "n_rows": int(header["NAXIS2"]),
                 "n_bands": bands[columns[0]],
+                **({"has_fracexp": True} if "FRACEXP" in hdu.columns.names else {}),
                 **({"bands_by_column": bands} if len(set(bands.values())) > 1 else {}),
                 "timeunit": header.get("TIMEUNIT"),
                 "has_mjdref": _header_number(header, "MJDREF") is not None,
@@ -328,6 +329,8 @@ def read_lightcurve_fits(
     fracexp_limit=0.9,
 ):
     """Return (Lightcurve, provenance, warnings) read from an open FITS stream."""
+    if isinstance(fracexp_limit, bool) or not 0 < fracexp_limit <= 1:
+        raise LightcurveFileError("Minimum exposure must be positive and at most one")
     stream.seek(0)
     with fits.open(stream, memmap=False) as hdul:
         candidate = _choose_hdu(hdul, hdu)
@@ -431,8 +434,8 @@ def read_lightcurve_fits(
             lightcurve.exposure_accepted = accepted
         if excluded:
             captured.append(
-                f"{excluded:,} bins failed exposure or value checks. Their zero placeholders "
-                "remain on the original grid. Use the exposure transform before analysis."
+                f"{excluded:,} {'bin' if excluded == 1 else 'bins'} failed exposure or value checks. "
+                "The original grid retains flagged zeros. Use Correct exposure before analysis."
             )
         span = np.asarray(lightcurve.gti, dtype=float)
         times = np.asarray(lightcurve.time, dtype=float)

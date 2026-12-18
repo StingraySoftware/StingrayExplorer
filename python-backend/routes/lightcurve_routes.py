@@ -51,6 +51,7 @@ class LoadLightcurveFileRequest(LightcurveFileRequest):
     rate_column: Optional[str] = None
     band: Optional[int] = Field(default=None, ge=0)
     mjdref: Optional[float] = None
+    fracexp_limit: float = Field(default=0.9, strict=True, gt=0, le=1)
     max_points: Optional[int] = Field(default=DEFAULT_MAX_PLOT_POINTS, ge=0)
 
 
@@ -114,6 +115,7 @@ async def load_lightcurve_file(
         rate_column=request.rate_column,
         band=request.band,
         mjdref=request.mjdref,
+        fracexp_limit=request.fracexp_limit,
         max_points=request.max_points,
     )
 

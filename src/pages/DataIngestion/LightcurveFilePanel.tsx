@@ -18,6 +18,7 @@ import GrantedFileField, { GrantedFileSelection } from '@/components/utilities/G
 import { lightcurveApi, LightcurveFileTable } from '@/api/lightcurveApi';
 import { captureBackendEpoch, isBackendEpochCurrent, subscribeBackendEpoch } from '@/api/backendEpoch';
 import { useBackendContext } from '@/context/BackendContext';
+import { parsePositiveNumber } from '@/utils/numbers';
 import { nameError } from '@/utils/derivedName';
 import { exportRowWarning } from './sizeLimits';
 
@@ -37,10 +38,11 @@ const LightcurveFilePanel: React.FC = () => {
   const [band, setBand] = React.useState<number | ''>('');
   // A typed epoch belongs to one table in this particular file selection.
   const [epochs, setEpochs] = React.useState<Record<number, string>>({});
+  const [thresholds, setThresholds] = React.useState<Record<number, string>>({});
   const [outputName, setOutputName] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [outcome, setOutcome] = React.useState<
-    { severity: 'success' | 'error'; message: string } | null
+    { severity: 'success' | 'error'; message: string; warnings?: string[] } | null
   >(null);
 
   const inspection = React.useRef(0);
@@ -50,6 +52,7 @@ const LightcurveFilePanel: React.FC = () => {
       inspection.current += 1;
       setFile(null);
       setEpochs({});
+      setThresholds({});
       setTables(null);
       setTableIndex('');
       setBusy(false);
@@ -71,12 +74,16 @@ const LightcurveFilePanel: React.FC = () => {
   const mjdref = table ? epochs[table.index] ?? '' : '';
   const mjdrefValue = Number(mjdref);
   const mjdrefValid = mjdref.trim() !== '' && Number.isFinite(mjdrefValue);
+  const threshold = table?.has_fracexp ? thresholds[table.index] ?? '0.9' : '0.9';
+  const limit = parsePositiveNumber(threshold);
+  const limitValid = limit !== null && limit <= 1;
   const outputProblem = nameError(outputName);
 
   const chooseFile = async (selection: GrantedFileSelection | null): Promise<void> => {
     const request = ++inspection.current;
     const epoch = captureBackendEpoch();
     setFile(selection);
+    setThresholds({});
     setEpochs({});
     setTables(null);
     setTableIndex('');
@@ -108,6 +115,7 @@ const LightcurveFilePanel: React.FC = () => {
     file !== null &&
     table !== null &&
     bandValid &&
+    limitValid &&
     outputProblem === null &&
     (!needsEpoch || mjdrefValid);
 
@@ -124,6 +132,7 @@ const LightcurveFilePanel: React.FC = () => {
       hdu: table.index,
       rate_column: rateColumn || undefined,
       ...(band === '' ? {} : { band }),
+      ...(table.has_fracexp && limitValid ? { fracexp_limit: limit } : {}),
       ...(needsEpoch ? { mjdref: mjdrefValue } : {}),
     });
     if (request !== inspection.current || !isBackendEpochCurrent(epoch)) return;
@@ -131,6 +140,7 @@ const LightcurveFilePanel: React.FC = () => {
     if (response.success && response.data) {
       setOutcome({
         severity: 'success',
+        warnings: response.data.warnings,
         message: `${response.message} It is available on every page that uses stored light curves.`,
       });
       void queryClient.invalidateQueries({ queryKey: ['lightcurves'] });
@@ -237,6 +247,19 @@ const LightcurveFilePanel: React.FC = () => {
                 </Select>
               </FormControl>
             )}
+            {table.has_fracexp && (
+              <TextField
+                label="Minimum FITS exposure fraction"
+                size="small"
+                value={threshold}
+                onChange={event => {
+                  const value = event.target.value;
+                  setThresholds(current => ({ ...current, [table.index]: value }));
+                }}
+                error={!limitValid}
+                helperText="Choose a positive fraction up to 1. Bins below this value become flagged zeros on the original grid."
+              />
+            )}
             {needsEpoch && (
               <TextField
                 label="Reference epoch MJDREF"
@@ -273,6 +296,7 @@ const LightcurveFilePanel: React.FC = () => {
             </Box>
           </>
         )}
+        {outcome?.warnings?.map((message, index) => <Alert key={index} severity="warning">{message}</Alert>)}
         {outcome && <Alert severity={outcome.severity}>{outcome.message}</Alert>}
       </Stack>
     </Box>

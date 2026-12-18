@@ -139,7 +139,7 @@ def create_correction_fixtures(directory: Path) -> None:
     """Two independent rates on a common grid with a low-exposure bin."""
     bins = np.arange(32)
     fractions = np.ones(32)
-    fractions[[0, 15]] = [0.9375, 0.5]
+    fractions[[0, 7, 15]] = [0.9375, 0.8125, 0.5]
     for name, rate in (
         ("raw_signal", 10 + bins % 7 + 4 * (bins > 15)),
         ("raw_sky", 5 + bins % 3),

@@ -8,10 +8,17 @@ export async function loadCorrectionCurves({ page, selectDialog, output, respons
     await selectDialog('open', join(output, name + '.fits'));
     await responseAfter('/api/lightcurve/inspect-file', () => page.getByRole('button', { name: 'Choose', exact: true }).click());
     await page.getByLabel('Store as', { exact: true }).fill(name);
+    const minimum = page.getByLabel('Minimum FITS exposure fraction', { exact: true });
+    assert.equal(await minimum.inputValue(), '0.9');
+    await minimum.fill('0');
+    assert.ok(await page.getByRole('button', { name: 'Load light curve', exact: true }).isDisabled());
+    await minimum.fill('0.75');
     const curve = await responseAfter('/api/lightcurve/from-file',
       () => page.getByRole('button', { name: 'Load light curve', exact: true }).click());
     assert.equal(curve.data.n_bins, 32);
     assert.ok(curve.data.result_id);
+    assert.equal(curve.data.inputs[0].fracexp_limit, 0.75);
+    await page.getByText(/1 bin failed exposure/).waitFor();
     ids[name] = curve.data.result_id;
   }
   return ids;
@@ -52,8 +59,8 @@ export async function checkCorrections({ page, choose, responseAfter }, ids) {
   await edit('Output curve name', 'clean');
   await edit('Minimum exposure fraction', '1.1');
   assert.ok(await button.isDisabled());
-  await edit('Minimum exposure fraction', '0.92');
-  assert.equal((await submit('clean', 'raw_signal')).min_exposure, 0.92);
+  await edit('Minimum exposure fraction', '0.8');
+  assert.equal((await submit('clean', 'raw_signal')).min_exposure, 0.8);
   await choose('Transformation', 'Subtract background');
   await choose('Background source', 'Separate light curve');
   await choose('Other light curve', /clean/);

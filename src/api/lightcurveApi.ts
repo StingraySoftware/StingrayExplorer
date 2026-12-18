@@ -47,6 +47,7 @@ export interface LightcurveFileTable {
   bands_by_column?: Record<string, number>;
   timeunit: string | null;
   has_mjdref: boolean;
+  has_fracexp?: boolean;
   telescope: string | null;
   instrument: string | null;
 }
@@ -70,6 +71,7 @@ export const lightcurveApi = {
     rate_column?: string;
     band?: number;
     mjdref?: number;
+    fracexp_limit?: number;
   }): Promise<ApiResponse<LightcurveData>> {
     return apiClient.post('/api/lightcurve/from-file', params);
   },

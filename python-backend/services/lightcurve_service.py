@@ -603,6 +603,7 @@ class LightcurveService(BaseService):
         band: Optional[int] = None,
         mjdref: Optional[float] = None,
         max_points: Optional[int] = DEFAULT_MAX_PLOT_POINTS,
+        fracexp_limit: float = 0.9,
     ) -> Dict[str, Any]:
         """Store a light curve read from a natively selected mission FITS file."""
         try:
@@ -632,6 +633,7 @@ class LightcurveService(BaseService):
                         rate_column=rate_column,
                         band=band,
                         mjdref=mjdref,
+                        fracexp_limit=fracexp_limit,
                     )
                 after = os.fstat(descriptor)
                 if (

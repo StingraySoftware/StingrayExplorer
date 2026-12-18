@@ -112,6 +112,12 @@ Light Curve
    asks you for the reference epoch. Each table keeps its own entry until
    you choose a different file.
 
+   For tables with ``FRACEXP``, **Minimum FITS exposure fraction** defaults
+   to 0.9. Bins exactly at the threshold are included. The reader divides
+   counts and standard errors by the live fraction once and flags bins
+   below the threshold as zeros on the original grid. Use **Correct exposure**
+   on the Light Curve page to remove flagged bins and keep the gaps.
+
 Files are always chosen through the operating system's file dialog. The
 renderer never sends a typed path to the scientific service; it sends a
 short-lived grant that names the file you chose.

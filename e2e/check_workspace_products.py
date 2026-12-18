@@ -533,7 +533,7 @@ def check_corrections(directory, archive, manifest, ids):
         fits.getdata(directory / f"{name}.fits", extname="RATE")
         for name in ("raw_signal", "raw_sky")
     ]
-    keep = source["FRACEXP"] >= 0.92
+    keep = source["FRACEXP"] >= 0.8
     assert np.count_nonzero(keep) == 31
 
     def scaled(table, key):

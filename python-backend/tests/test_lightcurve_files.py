@@ -680,3 +680,24 @@ def test_rejected_grid_values_do_not_form_samples_or_join_runs(tmp_path):
     curve.err_dist = "poisson"
     steps, _ = _observed_grid(curve, curve.time[0], curve.dt)
     np.testing.assert_array_equal(steps, expected)
+
+
+@pytest.mark.asyncio
+async def test_fraction_threshold_is_inclusive_and_recorded(app, tmp_path):
+    path = nicer_like(tmp_path / "source.lc")
+    source = {"file_path": str(path), "file_grant": make_grant(path, "read")}
+    info = await _post(app, "/api/lightcurve/inspect-file", source)
+    assert info.json()["data"]["tables"][0]["has_fracexp"]
+    body = {**source, "output_name": "inclusive", "fracexp_limit": 0.5}
+    for invalid in [0, -0.5, 1.01, True]:
+        failed = await _post(app, "/api/lightcurve/from-file", {**body, "fracexp_limit": invalid})
+        assert failed.status_code == 422
+    response = await _post(app, "/api/lightcurve/from-file", body)
+    assert response.json()["success"], response.json()
+    data = response.json()["data"]
+    assert data["counts"][10] == 40
+    assert data["inputs"][0]["fracexp_limit"] == 0.5
+    assert data["inputs"][0]["excluded_bins"] == 0
+    curve = app.state.state_manager.get_lightcurve_data("inclusive")
+    assert curve.counts_err[10] == 8
+    assert curve.exposure_accepted.all()
