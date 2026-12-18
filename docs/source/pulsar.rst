@@ -1,11 +1,11 @@
 Pulsar timing
 =============
 
-The three **Pulsar** pages form one constant-frequency timing workflow:
+The three **Pulsar** pages form one timing workflow:
 **Period Search → Phase Folding → Phaseogram**. Start with a native event list,
 including an event list produced by an existing photon selection or the
-Simulator. A selected search candidate carries its source identity, frequency
-and reference epoch into the other pages.
+Simulator. A selected search candidate carries its source identity, frequency,
+spin derivatives and reference epoch into the other pages.
 
 Timing solution and input provenance
 ------------------------------------
@@ -13,8 +13,13 @@ Timing solution and input provenance
 The timing solution consists of a positive frequency in Hz and a reference epoch
 in seconds relative to the input's MJD reference. The reference epoch is entered
 as a decimal string. Leaving it blank selects the effective default recorded in
-the result. All pages use the fractional phase of
-``frequency * (event_time - reference_epoch)``.
+the result. Let ``t`` be the event time minus that epoch in seconds.
+Each page takes the fractional part of
+``frequency * t + fdot * t² / 2 + fddot * t³ / 6``.
+The first and second frequency derivatives have units Hz/s and Hz/s².
+Both default to zero, including when you open older projects. A frequency
+search holds these derivatives fixed at all trials. A new search from a
+Fourier peak resets the derivatives to zero.
 
 The source event list is frozen by name, result ID, backend session and content
 digest. Timing metadata and any recorded photon-selection provenance travel with
@@ -34,9 +39,12 @@ barycentric data and missing or zero MJDREF. TDB with a SOLARSYSTEM label
 alone cannot verify which corrections were applied. New results retain these
 warnings with their original source metadata.
 
-The first delivery uses
-constant frequency, without frequency derivatives, acceleration searches, pulse
-arrival-time estimation or ephemeris fitting.
+For nonzero derivatives, the instantaneous frequency must remain within
+1e-12 to 1e6 Hz across the observation, including gaps. Each good interval
+is split at phase-bin crossings. The calculation inverts the phase polynomial
+to obtain elapsed seconds per bin. A conservative limit of four million
+crossings applies across the trial grid. If you exceed it, reduce the number
+of phase bins or trial frequencies, or select a shorter observation.
 
 Observing window
 ----------------
@@ -143,7 +151,7 @@ and gapped observations, large clock values, epoch translations and complete
 project/export round trips. The Simulator's damped stochastic oscillator is not
 an exact coherent-pulsar truth model.
 
-These products describe the declared constant-frequency rule on the recorded
+These products describe the declared timing solution on the recorded
 input and observing window. Instrumental dead time, background variability,
 binary motion and uncertain timing corrections require their own scientific
 models. Search-grid extent and resource budgets are finite and recorded.

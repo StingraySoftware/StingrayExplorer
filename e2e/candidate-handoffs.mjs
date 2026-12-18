@@ -1,7 +1,7 @@
 /** A full-band 5 Hz signal goes to fitting, search, folding and a phaseogram. */
 import assert from 'node:assert/strict';
 
-export async function checkCandidateHandoffs({ page, navigate, choose, responseAfter }) {
+export async function checkCandidateHandoffs({ page, navigate, choose, responseAfter, spin = false }) {
   const button = (name) => page.getByRole('button', { name, exact: true });
   const field = (name) => page.getByLabel(name, { exact: true });
   const heading = (name) => page.getByRole('heading', { name, exact: true }).waitFor();
@@ -51,6 +51,11 @@ export async function checkCandidateHandoffs({ page, navigate, choose, responseA
   await heading('Period Search');
   const observer = 'TIMEREF places times at the observer or Earth.';
   await page.getByText(observer, { exact: false }).first().waitFor();
+  const derivatives = spin ? { fdot: -0.000002, fddot: 3e-9 } : {};
+  if (spin) {
+    await field('Frequency derivative (Hz/s)').fill('-2e-6');
+    await field('Second derivative (Hz/s²)').fill('3e-9');
+  }
   const search = await run('/api/pulsar/search', 'Search periods');
   assert.equal(search.params.expected_event_list_id, eventId);
   assert.equal(search.params.frequency_count, 101);
@@ -58,6 +63,8 @@ export async function checkCandidateHandoffs({ page, navigate, choose, responseA
   assert.equal(search.params.frequency_max, 5 + spectrum.df / 2);
   assert.ok(search.result.warnings.some((message) => message.startsWith(observer)));
   assert.ok(search.result.warnings.some((message) => message.startsWith('TIMESYS differs')));
+  assert.equal(search.params.fdot, derivatives.fdot);
+  assert.equal(search.params.fddot, derivatives.fddot);
   const peak = search.result.candidates[0];
   assert.ok(Math.abs(peak.frequency - 5) <= spectrum.df / 2);
   const epoch = search.result.settings.effective.reference_time;
@@ -72,6 +79,8 @@ export async function checkCandidateHandoffs({ page, navigate, choose, responseA
     const product = await run('/api/pulsar/' + endpoint, label);
     assert.equal(product.params.expected_event_list_id, eventId);
     assert.ok(product.result.warnings.some((message) => message.startsWith(observer)));
+    assert.equal(product.params.fdot, derivatives.fdot);
+    assert.equal(product.params.fddot, derivatives.fddot);
     assert.equal(product.params.frequency, peak.frequency);
     assert.equal(product.params.nbin, search.params.nbin);
     assert.equal(product.result.source_event_list.result_id, eventId);
@@ -81,5 +90,5 @@ export async function checkCandidateHandoffs({ page, navigate, choose, responseA
   }
   await navigate('/quicklook/power-spectrum', 'Power Spectrum');
   await field('Store as (optional)').fill('');
-  return { ids, eventId, frequency: peak.frequency, epoch };
+  return { ids, eventId, frequency: peak.frequency, epoch, ...derivatives };
 }

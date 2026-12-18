@@ -80,6 +80,7 @@ const { values } = parseArgs({ options: {
   'stored-results': { type: 'boolean' },
   'spectrum-handoffs': { type: 'boolean' },
   'candidate-handoffs': { type: 'boolean' },
+  'spin-derivatives': { type: 'boolean' },
   dashboard: { type: 'boolean' },
   'lomb-scargle': { type: 'boolean' },
   'dynamical-diagnostics': { type: 'boolean' },
@@ -553,8 +554,8 @@ try {
     await page.getByRole('button', { name: 'Event list', exact: true }).click();
   }
 
-  if (values['candidate-handoffs']) {
-    const candidate = await checkCandidateHandoffs({ page, navigate, choose, responseAfter });
+  if (values['candidate-handoffs'] || values['spin-derivatives']) {
+    const candidate = await checkCandidateHandoffs({ page, navigate, choose, responseAfter, spin: values['spin-derivatives'] });
     record('spectrum to fit and peak to pulsar handoffs preserve source, epoch and units', { candidate });
   }
 

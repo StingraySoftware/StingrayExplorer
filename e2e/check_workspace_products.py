@@ -545,8 +545,23 @@ def check_candidate(directory, manifests, candidate):
     frequencies = np.fft.rfftfreq(2048, 1 / 16)[1:-1]
     assert frequencies[np.argmax(powers)] == 5
     frequency = candidate["frequency"]
-    phase = np.remainder((time - float(candidate["epoch"])) * frequency, 1)
+    offset = time - float(candidate["epoch"])
+    fdot, fddot = candidate.get("fdot", 0), candidate.get("fddot", 0)
+    phase = np.remainder(offset * (frequency + offset * (fdot / 2 + offset * fddot / 6)), 1)
     ids = candidate["ids"]
+    predicted = None
+    if fdot or fddot:
+        from scipy.optimize import brentq
+        def polynomial(x):
+            return frequency*x + fdot*x**2/2 + fddot*x**3/6
+        predicted = np.zeros((32, 32))
+        for row in range(32):
+            start, end = 4*row, 4*(row+1)
+            crossings = range(math.floor(polynomial(start)*32)+1, math.ceil(polynomial(end)*32))
+            edges = [start, *[brentq(lambda x: polynomial(x)-i/32, start, end, xtol=1e-14)
+                               for i in crossings], end]
+            mid = (np.array(edges[1:]) + edges[:-1])/2
+            np.add.at(predicted[row], np.floor(32*polynomial(mid)).astype(int) % 32, np.diff(edges))
     for manifest in manifests:
         assert manifest["event_ids"]["workspace_observation"] == candidate["eventId"]
         renderer = manifest["renderer"]["$dict"]
@@ -571,6 +586,9 @@ def check_candidate(directory, manifests, candidate):
         assert expected.sum() == len(time)
         np.testing.assert_array_equal(matrix["counts_matrix"], expected)
         np.testing.assert_array_equal(fold["counts"], expected.sum(axis=0))
+        if predicted is not None:
+            np.testing.assert_allclose(matrix["exposure_matrix"], predicted, rtol=0, atol=1e-12)
+            np.testing.assert_allclose(fold["exposure"], predicted.sum(axis=0), rtol=0, atol=3e-12)
     print(f"Candidate at {frequency} Hz: {len(time)} events and {expected.size} cells verified")
 
 

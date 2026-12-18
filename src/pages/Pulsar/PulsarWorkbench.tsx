@@ -88,13 +88,15 @@ export default function PulsarWorkbench({ operation }: { operation: PulsarOperat
     prefillPulsarDraft(destination, {
       selectedSource: JSON.stringify([result.source_event_list.name, result.source_event_list.result_id]),
       frequency: String(frequency), referenceTime: result.settings.effective.reference_time,
+      fdot: String(result.settings.effective.fdot ?? 0),
+      fddot: String(result.settings.effective.fddot ?? 0),
       nbin: String(result.settings.effective.nbin),
     });
     navigate(destination === 'fold' ? '/pulsar/folding' : '/pulsar/phaseogram');
   };
   const field = (key: keyof PulsarDraft, label: string, helper?: string) => <TextField label={label} size="small" value={draft.text(key)} onChange={(event) => draft.update(key, event.target.value)} helperText={helper} />;
 
-  return <PageTemplate title={TITLES[operation]} description={operation === 'search' ? 'Search a declared frequency grid and inspect coherent pulse candidates.' : operation === 'fold' ? 'Fold photon arrival times using one explicit constant-frequency timing solution.' : 'Inspect pulse phase evolution with the recorded observing exposure.'} category="Pulsar Analysis" status="ready">
+  return <PageTemplate title={TITLES[operation]} description={operation === 'search' ? 'Search a declared frequency grid and inspect coherent pulse candidates.' : operation === 'fold' ? 'Fold photon arrival times using a frequency and optional spin derivatives.' : 'Inspect pulse phase evolution with the recorded observing exposure.'} category="Pulsar Analysis" status="ready">
     <Grid container spacing={3}>
       <Grid size={{ xs: 12, lg: 4 }}><Card variant="outlined"><CardContent><Stack spacing={2}>
         <Typography variant="h6">{operation === 'search' ? 'Frequency search' : 'Timing solution'}</Typography>
@@ -122,7 +124,9 @@ export default function PulsarWorkbench({ operation }: { operation: PulsarOperat
             <MenuItem value="epoch_folding">Epoch folding</MenuItem><MenuItem value="z2_n">Z²ₙ (unbinned)</MenuItem>
           </Select></FormControl>
           {field('nharm', 'Harmonics', '1–16; used by the exact unbinned Z²ₙ statistic.')}
-        </> : field('frequency', 'Frequency (Hz)', 'Constant frequency in the input clock; 1e-12–1e6 Hz.')}
+        </> : field('frequency', 'Frequency (Hz)', 'Frequency at the reference epoch, from 1e-12 to 1e6 Hz.')}
+        {field('fdot', 'Frequency derivative (Hz/s)', 'At the reference epoch. Use zero for no drift.')}
+        {field('fddot', 'Second derivative (Hz/s²)', 'Both derivatives stay fixed across a frequency search.')}
         {field('nbin', 'Phase bins', '4–256 bins. Z²ₙ uses individual event phases; phase bins describe the accompanying profiles.')}
         {operation === 'phaseogram' ? field('nt', 'Time bins', '1–512 bins across the elapsed observing window, including gaps.') : null}
         <Alert severity="info">This workflow uses the complete selected EventList and explicit GTIs. Use Data Ingestion to create a filtered event list first. It performs no barycentric, orbital or clock correction.</Alert>

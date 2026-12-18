@@ -6,6 +6,8 @@ export interface PulsarRequest {
   output_name: string;
   /** Exact decimal seconds relative to the EventList reference MJD. */
   reference_time: string | null;
+  fdot?: number;
+  fddot?: number;
   nbin: number;
 }
 export interface PulsarFoldRequest extends PulsarRequest { frequency: number }
@@ -79,7 +81,7 @@ interface PulsarViewBase extends PulsarResultIdentity {
   input_snapshot: { identity: PulsarSourceIdentity; metadata: Record<string, unknown>; source_digest: string; event_count: number; gti_count: number };
   settings: {
     requested: PulsarAnalysisRequest;
-    effective: Record<string, unknown> & { reference_time: string; frequency?: number; nbin: number; nt?: number; method?: PulsarMethod; nharm?: number };
+    effective: Record<string, unknown> & { reference_time: string; frequency?: number; fdot?: number; fddot?: number; nbin: number; nt?: number; method?: PulsarMethod; nharm?: number };
   };
   input_summary: Record<string, unknown>;
   inference: Record<string, unknown>;

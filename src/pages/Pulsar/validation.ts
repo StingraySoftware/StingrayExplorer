@@ -15,7 +15,16 @@ export function pulsarInputs(operation: PulsarOperation, draft: ReturnType<typeo
   const nbin = finite(draft.text('nbin'));
   if (!integer(nbin, 4, 256)) return { request: null, error: 'Choose 4–256 integer phase bins.' };
   if (draft.malformed) return { request: null, error: 'Repair the saved draft before running an analysis.' };
-  const common = { event_list_name: source?.name ?? '', expected_event_list_id: source?.dataset_id ?? '', output_name: name, reference_time: reference || null, nbin };
+  const spin: { fdot?: number; fddot?: number } = {};
+  for (const key of ['fdot', 'fddot'] as const) {
+    const raw = draft.text(key).trim();
+    const value = finite(raw);
+    if (!decimal.test(raw) || value === null || (value === 0 && /[1-9]/.test(raw.split(/[eE]/)[0]))) {
+      return { request: null, error: 'Enter representable frequency derivatives, or use zero for constant frequency.' };
+    }
+    if (value !== 0) spin[key] = value;
+  }
+  const common = { ...spin, event_list_name: source?.name ?? '', expected_event_list_id: source?.dataset_id ?? '', output_name: name, reference_time: reference || null, nbin };
   if (operation === 'search') {
     const minimum = finite(draft.text('frequencyMin'));
     const maximum = finite(draft.text('frequencyMax'));
