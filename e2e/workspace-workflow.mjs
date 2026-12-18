@@ -28,6 +28,7 @@ import { checkBusyNavigation, checkClear, checkConsole, checkKeyboard, checkPend
 import { checkCandidateHandoffs } from './candidate-handoffs.mjs';
 import { checkDashboard } from './dashboard.mjs';
 import { checkCurveTransforms } from './curve-transforms.mjs';
+import { checkGtiMask } from './gti-mask.mjs';
 import { checkSelectionRemoval } from './selection-removal.mjs';
 import { checkDynamicalDiagnostics } from './dynamical-diagnostics.mjs';
 import { checkCrossHandoffs } from './cross-handoffs.mjs';
@@ -53,6 +54,7 @@ const { values } = parseArgs({ options: {
   'colour-handoffs': { type: 'boolean' },
   'curve-segments': { type: 'boolean' },
   'curve-transforms': { type: 'boolean' },
+  'gti-mask': { type: 'boolean' },
   'selection-removal': { type: 'boolean' },
   'curve-identity': { type: 'boolean' },
   'spectrum-workers': { type: 'boolean' },
@@ -309,6 +311,11 @@ try {
   assert.equal(lightcurve.data.dt, 0.0625);
   assert.ok(lightcurve.data.warnings.length > 0);
   record('selected photons create a warning-preserving light curve', { result_id: lightcurve.data.result_id });
+
+  if (values['gti-mask']) {
+    const gtiMask = await checkGtiMask({ page, navigate, choose }, lightcurve.data.inputs[0].dataset_id);
+    record('GTI masks reject replaced sources and save only the inspected selection', { gtiMask });
+  }
 
   if (values['selection-removal']) {
     await checkSelectionRemoval({ page, navigate, choose }, lightcurve.data.result_id);

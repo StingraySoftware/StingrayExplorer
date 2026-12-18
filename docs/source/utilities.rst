@@ -25,6 +25,14 @@ GTI Functionality
    intervals. Manual GTI inputs use 64-bit floating point on every platform, so
    results do not depend on the machine's extended precision.
 
+   In *Mask & save*, preview the requested intervals against the selected
+   observation before saving a filtered copy. The preview and save use the
+   same observation ID. If an observation is replaced under its old name,
+   select it again and preview the mask again. The copy records its parent,
+   requested intervals and retained exposure. A good interval with no
+   photons still contributes exposure. Masking follows Stingray's bin-edge
+   rule using the stored time resolution, or point timestamps if absent.
+
 I/O Functionality
    *File inspector* reads a file's structure and header. *RMF utilities* reads
    a response matrix and converts PI channels to energies. *Export /

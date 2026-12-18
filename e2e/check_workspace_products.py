@@ -602,6 +602,27 @@ def check_streamed(directory, archive, manifest, result_id):
         np.testing.assert_allclose(_array(archive, data[key]), values, rtol=1e-12, atol=1e-12)
 
 
+def check_gti_mask(directory, archive, manifest, summary):
+    path = directory / "workspace_observation.evt"
+    events = fits.getdata(path, extname="EVENTS")
+    limits = [[8, 24], [64, 96]]
+    # Stingray includes full bins with an endpoint tolerance of 0.001 dt.
+    margin = (0.5 - 0.001) * fits.getheader(path, extname="EVENTS")["TIMEDEL"]
+    selected = np.logical_or.reduce([
+        (events["TIME"] >= a + margin) & (events["TIME"] <= b - margin) for a, b in limits
+    ])
+    assert selected.sum() == summary["count"]
+    assert manifest["event_ids"]["native_mask"] == summary["child"]
+    assert manifest["event_ids"]["workspace_observation"] == summary["source"]
+    stored = manifest["state"]["$dict"]["event_data"]["$dict"]["native_mask"]["attributes"]["$dict"]
+    np.testing.assert_array_equal(_array(archive, stored["_time"]), events["TIME"][selected])
+    np.testing.assert_array_equal(_array(archive, stored["pi"]), events["PI"][selected])
+    np.testing.assert_array_equal(_array(archive, stored["_gti"]), limits)
+    lineage = stored["event_lineage"]["$dict"]
+    assert lineage["operation"] == "gti.save_masked"
+    assert lineage["parents"][0]["$dict"]["dataset_id"] == summary["source"]
+
+
 def check_ingestion(directory, archive, manifest, summary):
     state = manifest["state"]["$dict"]
     events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
@@ -815,6 +836,7 @@ def main(directory: Path):
     if legacy:
         check_legacy(directory, legacy)
     streamed = next((row["streamedId"] for row in report["checks"] if "streamedId" in row), None)
+    mask = next((row["gtiMask"] for row in report["checks"] if "gtiMask" in row), None)
     ingestion = next((row["ingestion"] for row in report["checks"] if "ingestion" in row), None)
     example = next((row["example"] for row in report["checks"] if "example" in row), None)
     segments = next((row["segments"] for row in report["checks"] if "segments" in row), None)
@@ -839,6 +861,8 @@ def main(directory: Path):
                 check_curve_selection(directory, archive, manifests[-1], selection)
             if streamed:
                 check_streamed(directory, archive, manifests[-1], streamed)
+            if mask:
+                check_gti_mask(directory, archive, manifests[-1], mask)
             if ingestion:
                 check_ingestion(directory, archive, manifests[-1], ingestion)
             if example:
@@ -892,7 +916,9 @@ def main(directory: Path):
     )
     if candidate:
         check_candidate(directory, manifests, candidate)
-    if not any((pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
+    if mask:
+        print(f"Verified {mask['count']} masked times and channels, GTIs and parent IDs in three projects")
+    if not any((mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)

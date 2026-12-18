@@ -21,28 +21,35 @@ interface InspectionPanelProps {
 
 const InspectionPanel: React.FC<InspectionPanelProps> = ({ onInspectedRowsChange }) => {
   const [eventListName, setEventListName] = useWorkspaceState('Utilities/GTI/InspectionPanel.tsx:eventListName:1', '');
+  const [datasetId, setDatasetId] = useWorkspaceState('Utilities/GTI/InspectionPanel:datasetId', '');
   const runner = useAnalysisRunner<GtiInspectionData>('Inspect GTIs');
   const onEventListChange = useCallback((name: string) => {
     runner.reset();
     onInspectedRowsChange(null);
+    if (!name) setDatasetId('');
     setEventListName(name);
-  }, [onInspectedRowsChange, runner, setEventListName]);
+  }, [onInspectedRowsChange, runner, setEventListName, setDatasetId]);
 
   const runInspection = (): void => {
     if (eventListName === '') return;
     const sourceName = eventListName;
     void runner.run(async () => {
-      const response = await gtiApi.inspect({ event_list_name: sourceName });
+      const response = await gtiApi.inspect({
+        event_list_name: sourceName,
+        ...(datasetId && { expected_dataset_id: datasetId }),
+      });
       if (response.success && response.data) {
         onInspectedRowsChange({
           rows: rowsToText(response.data.intervals),
           sourceName,
+          datasetId: response.data.source_dataset_id ?? datasetId,
         });
       }
       return response;
     });
   };
-  const result = runner.result?.event_list_name === eventListName ? runner.result : null;
+  const result = runner.result?.event_list_name === eventListName &&
+    (!datasetId || runner.result.source_dataset_id === datasetId) ? runner.result : null;
 
   return (
     <Stack spacing={2.5}>
@@ -62,6 +69,8 @@ const InspectionPanel: React.FC<InspectionPanelProps> = ({ onInspectedRowsChange
           <EventListSelector
             label="Event list to inspect"
             value={eventListName}
+            expectedDatasetId={datasetId}
+            onDatasetIdChange={setDatasetId}
             onChange={onEventListChange}
             disabled={runner.running}
           />

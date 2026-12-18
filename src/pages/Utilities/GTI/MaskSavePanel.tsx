@@ -35,28 +35,41 @@ const MaskSavePanel: React.FC<MaskSavePanelProps> = ({ inspectedRows, rows, onRo
   const queryClient = useQueryClient();
   const { data: eventLists } = useEventLists();
   const [eventListName, setEventListName] = useWorkspaceState('Utilities/GTI/MaskSavePanel.tsx:eventListName:1', '');
+  const [datasetId, setDatasetId] = useWorkspaceState('Utilities/GTI/MaskSavePanel:datasetId', '');
   const [destinationName, setDestinationName] = useWorkspaceState('Utilities/GTI/MaskSavePanel:destinationName', '');
   const [previewedSignature, setPreviewedSignature] = useState<string | null>(null);
   const parsed = useMemo(() => parseStrictGtis(rows, 'Mask GTIs'), [rows]);
-  const signature = `${eventListName}\u0000${rows}`;
+  const selectedId = eventLists?.find(item => item.name === eventListName)?.dataset_id;
+  const sourceId = datasetId || selectedId;
+  const signature = JSON.stringify([eventListName, sourceId, rows]);
   const previewRunner = useAnalysisRunner<GtiMaskPreviewData>('Preview GTI mask');
   const saveRunner = useAnalysisRunner<GtiMaskSaveData>('Save filtered EventList');
-  const onEventListChange = useCallback((name: string) => setEventListName(name), [setEventListName]);
+  const onEventListChange = useCallback((name: string) => {
+    setPreviewedSignature(null);
+    if (!name) setDatasetId('');
+    setEventListName(name);
+  }, [setEventListName, setDatasetId]);
   const destinationValidationError =
     destinationName === '' ? null : validateDerivedName(destinationName);
   const duplicateName =
     destinationName !== '' &&
     (eventLists ?? []).some((eventList) => eventList.name === destinationName);
-  const previewIsCurrent = previewedSignature === signature;
+  const previewId = previewRunner.result?.source_dataset_id;
+  const previewIsCurrent = previewedSignature === signature &&
+    previewRunner.resultStatus === 'current' && previewRunner.backendAvailable &&
+    (!sourceId || (previewId === sourceId && selectedId === sourceId));
   const inspectedRowsMatchSource =
-    inspectedRows !== null && inspectedRows.sourceName === eventListName;
+    inspectedRows !== null && inspectedRows.sourceName === eventListName &&
+    (inspectedRows.datasetId || undefined) === sourceId;
 
   const runPreview = (): void => {
     if (eventListName === '' || !parsed.rows) return;
     const requestSignature = signature;
+    setPreviewedSignature(null);
     void previewRunner.run(async () => {
       const response = await gtiApi.previewMask({
         event_list_name: eventListName,
+        ...(sourceId && { expected_dataset_id: sourceId }),
         gtis: parsed.rows as [number, number][],
       });
       if (response.success) setPreviewedSignature(requestSignature);
@@ -78,6 +91,7 @@ const MaskSavePanel: React.FC<MaskSavePanelProps> = ({ inspectedRows, rows, onRo
     void saveRunner.run(async () => {
       const response = await gtiApi.saveMask({
         event_list_name: eventListName,
+        ...(previewId && { expected_dataset_id: previewId }),
         gtis: parsed.rows as [number, number][],
         destination_name: destinationName,
       });
@@ -118,7 +132,10 @@ const MaskSavePanel: React.FC<MaskSavePanelProps> = ({ inspectedRows, rows, onRo
               </Alert>
               <EventListSelector
                 label="Source event list"
+                disabled={previewRunner.running || saveRunner.running}
                 value={eventListName}
+                expectedDatasetId={datasetId}
+                onDatasetIdChange={setDatasetId}
                 onChange={onEventListChange}
               />
               <GtiRowsField
@@ -139,7 +156,9 @@ const MaskSavePanel: React.FC<MaskSavePanelProps> = ({ inspectedRows, rows, onRo
               ) : null}
               {inspectedRows && eventListName !== '' && !inspectedRowsMatchSource ? (
                 <Alert severity="warning">
-                  Those inspected GTIs belong to {inspectedRows.sourceName}, not {eventListName}.
+                  {inspectedRows.sourceName === eventListName
+                    ? 'Those inspected GTIs belong to an earlier observation.'
+                    : <>Those inspected GTIs belong to {inspectedRows.sourceName}, not {eventListName}.</>}{' '}
                   Inspect {eventListName} before applying its effective GTIs.
                 </Alert>
               ) : null}

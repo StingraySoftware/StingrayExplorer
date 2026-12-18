@@ -44,6 +44,7 @@ interface TimedGtiResult extends GtiResultBase {
 
 export interface GtiInspectionData extends GtiIntervalPayload, TimedGtiResult {
   event_list_name: string;
+  source_dataset_id?: string;
   event_count: number;
   gti_status: 'available' | 'missing' | 'empty';
   gti_origin: 'effective_event_list_gti';
@@ -68,6 +69,7 @@ export interface GtiBadTimeData extends GtiIntervalPayload, TimedGtiResult {
 
 export interface GtiMaskPreviewData extends GtiResultBase {
   event_list_name: string;
+  source_dataset_id?: string;
   source_event_count: number;
   retained_event_count: number;
   rejected_event_count: number;
@@ -92,6 +94,8 @@ export interface GtiMaskPreviewData extends GtiResultBase {
 
 export interface GtiMaskSaveData extends TimedGtiResult {
   source_event_list_name: string;
+  source_dataset_id?: string;
+  destination_dataset_id?: string;
   destination_name: string;
   source_event_count: number;
   retained_event_count: number;
@@ -129,7 +133,7 @@ export interface GtiExposureSegmentsData extends TimedGtiResult {
 }
 
 export const gtiApi = {
-  inspect(params: { event_list_name: string }): Promise<ApiResponse<GtiInspectionData>> {
+  inspect(params: { event_list_name: string; expected_dataset_id?: string }): Promise<ApiResponse<GtiInspectionData>> {
     return apiClient.post('/api/utilities/gti/inspect', params);
   },
 
@@ -160,6 +164,7 @@ export const gtiApi = {
 
   previewMask(params: {
     event_list_name: string;
+    expected_dataset_id?: string;
     gtis: [number, number][];
   }): Promise<ApiResponse<GtiMaskPreviewData>> {
     return apiClient.post('/api/utilities/gti/mask/preview', params);
@@ -167,6 +172,7 @@ export const gtiApi = {
 
   saveMask(params: {
     event_list_name: string;
+    expected_dataset_id?: string;
     gtis: [number, number][];
     destination_name: string;
   }): Promise<ApiResponse<GtiMaskSaveData>> {

@@ -44,6 +44,7 @@ export interface ParsedGtis {
 export interface InspectedGtiRows {
   rows: string;
   sourceName: string;
+  datasetId?: string;
 }
 
 export const TIME_REFERENCE_LABELS: Record<GtiTimeReference, string> = {
