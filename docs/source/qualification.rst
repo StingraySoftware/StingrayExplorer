@@ -238,3 +238,35 @@ of the original table bounds before binning. The checker requires exact
 agreement for counts, time, frequency, Stingray powers and errors. The
 independent double-precision transforms allow absolute and relative errors
 of 10⁻¹² for roundoff in the order of summation and near Fourier nulls.
+
+Two-band timing with the same observation
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Continue with the reopened M82 project, following the
+`Stingray cross spectra guide <https://docs.stingray.science/en/stable/notebooks/Crossspectrum/Crossspectrum_tutorial.html>`_.
+In **Avg Cross Spectrum** choose **Two bands of one event list**.
+For ``xte_gx_test`` select PI channels [0, 64) and [64, 256) in that
+order. Use 0.125 s bins, 8 s segments and Leahy normalization.
+Save as ``m82_cross``. There are 31 positive frequencies across 12
+complete segments.
+
+For the complex delay fit use 0 to 4 Hz. With the default 0.5 s limit
+the maximum projection is negative throughout the interval, so the fit
+should report that no positive amplitude is resolved. Repeat with a 4 s
+limit and save as ``m82_delay``. This wider search illustrates the
+effect of the search interval. More than 93 percent of the measured
+power remains in the residuals. Do not interpret the fit as a detection.
+
+Use **Send to** on the same averaged spectrum twice, once for **Time Lags**
+and once for **Coherence**. Keep the inherited settings, leave iterative
+intrinsic bias correction off and save as ``m82_lags`` and
+``m82_coherence``. Save a new project and export each of the three named
+analysis results to ECSV using its default filename in a new directory.
+From ``python-backend``, run
+``python -m tests.check_rxte_cross PROJECT.srproj --exports DIRECTORY``.
+The checker compares the measured powers, phases, times, coherence and
+uncertainties to Stingray and independent Fourier sums. It also checks
+the fit with a separate Cartesian optimizer to 10⁻⁷ in delay and magnitude
+to account for finite-difference precision. Expect only 11 finite lag
+uncertainties and no defined intrinsic coherence. Twelve segments give
+poor Gaussian statistics. Retain the low-count and low-segment warnings.
