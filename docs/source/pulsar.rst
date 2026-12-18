@@ -87,9 +87,25 @@ the complete actual trial grid. The two search statistics are:
 
 The search retains every statistic and its candidate table. Selecting a
 candidate fills the corresponding frequency, exact epoch and source identity in
-the folding or phaseogram draft. Candidate frequency is a sampled-grid result;
-the page does not infer an unbiased frequency estimate or confidence interval
-from the width of a displayed peak.
+the folding or phaseogram draft. The table retains its sampled-grid values.
+
+For an unbinned search, **Refine strongest peak** fits the highest candidate
+between the adjacent trials. The fit seeks a stationary point of the harmonic
+power sum with negative curvature. It requires at least 50 selected photons,
+an interior candidate and a grid step no larger than half a cycle over the
+elapsed duration at the highest harmonic. Edge peaks and unresolved grids
+retain their original candidate table. **Fold refined peak** transfers the
+fitted frequency at full precision, including the original epoch and fixed
+derivatives.
+
+The approximate standard error treats arrivals as independent samples. It
+measures the first-order change in the fitted frequency when the individual
+photon weights change. It divides the sample standard deviation of each
+photon's influence on the slope by the square root of the count and the
+absolute local curvature. Zero or unresolved scatter yields no error estimate.
+The estimate is conditional on the chosen peak. It omits competing aliases,
+selection bias, clock uncertainty, source variability and other systematic
+effects. Grid probabilities describe the original grid only.
 
 Statistics and probabilities are different products. The result declares where
 its probability model is available and the assumptions it requires. Unequal

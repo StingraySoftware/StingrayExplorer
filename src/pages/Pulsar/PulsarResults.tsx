@@ -102,6 +102,16 @@ export default function PulsarResults({ operation, result, inputs, currentInputs
         {' '}{metadata(calibration.exceedances)} of {metadata(calibration.simulations)} simulations matched or exceeded it.
         {' '}Resolution {probability(recordedNumber(calibration.resolution))} with the plus-one estimate. Seed {metadata(calibration.seed)}.
       </Alert> : <Alert severity="warning">Search-wide false-alarm probability is not calibrated for this search. Local probabilities apply only under their recorded exposure and count assumptions. An oversampled frequency grid does not define that many independent trials.</Alert>}
+      {result.refinement?.status === 'fitted' ? <Stack spacing={1}>
+        <Typography variant="subtitle1">Refined peak</Typography>
+        <Typography variant="body2">Frequency {result.refinement.frequency} Hz. Conditional standard error {number(result.refinement.frequency_error)} Hz. Z²ₙ {number(result.refinement.statistic)}.</Typography>
+        <Button size="small" disabled={!canHandoff} onClick={() => result.refinement?.status === 'fitted' && handoff?.('fold', result.refinement.frequency)}>Fold refined peak</Button>
+      </Stack> : result.refinement ? <Alert severity="info">{{
+        grid_edge: 'The strongest peak is at the grid edge. Extend the frequency range before fitting.',
+        sparse_profile: 'Local fitting requires at least 50 selected photons.',
+        underresolved_grid: 'Increase the frequency sample count to resolve the highest harmonic.',
+        unbracketed: 'Neighboring frequencies do not bracket a local peak. Try a finer grid.',
+      }[result.refinement.status]}</Alert> : null}
       <Typography variant="subtitle1">Search candidates</Typography>
       <Box sx={{ overflowX: 'auto' }}><Table size="small" aria-label="Period search candidates"><TableHead><TableRow>
         <TableCell>Rank</TableCell><TableCell>Original grid index</TableCell><TableCell>Frequency (Hz)</TableCell><TableCell>Statistic</TableCell><TableCell>Local probability</TableCell><TableCell>Local ln(p)</TableCell><TableCell>Reference status</TableCell><TableCell>Inspect</TableCell>

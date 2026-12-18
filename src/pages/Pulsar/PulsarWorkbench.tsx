@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
-import { Alert, Button, Card, CardContent, CircularProgress, FormControl, Grid, InputLabel, LinearProgress, MenuItem, Select, Stack, TextField, Typography } from '@mui/material';
+import { Alert, Button, Card, CardContent, Checkbox, CircularProgress, FormControlLabel, FormControl, Grid, InputLabel, LinearProgress, MenuItem, Select, Stack, TextField, Typography } from '@mui/material';
 import PageTemplate from '@/components/common/PageTemplate';
 import { usePulsarDraft, prefillPulsarDraft, type PulsarDraft } from '@/api/pulsarDraft';
 import { pulsarApi } from '@/api/pulsarApi';
@@ -136,6 +136,7 @@ export default function PulsarWorkbench({ operation }: { operation: PulsarOperat
             {field('simulations', 'Null simulations', '99–4,095 independent observations with the same photon count.')}
             {field('seed', 'Simulation seed', 'Integer from 0 to 4,294,967,295.')}
           </> : null}
+          {draft.text('method') === 'z2_n' ? <FormControlLabel label="Refine strongest peak" control={<Checkbox checked={draft.text('refinePeak') === 'on'} onChange={(_, checked) => draft.update('refinePeak', checked ? 'on' : 'off')} />} /> : null}
           {field('nharm', 'Harmonics', '1–16; used by the exact unbinned Z²ₙ statistic.')}
         </> : field('frequency', 'Frequency (Hz)', 'Frequency at the reference epoch, from 1e-12 to 1e6 Hz.')}
         {field('fdot', 'Frequency derivative (Hz/s)', 'At the reference epoch. Use zero for no drift.')}

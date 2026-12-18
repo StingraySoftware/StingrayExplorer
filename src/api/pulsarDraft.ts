@@ -22,11 +22,12 @@ export interface PulsarDraft {
   frequencyCount: string;
   method: string;
   nharm: string;
+  refinePeak: string;
   calibration: string;
   simulations: string;
   seed: string;
 }
-const optionalControls = { fdot: '0', fddot: '0', calibration: 'off', simulations: '99', seed: '1' };
+const optionalControls = { fdot: '0', fddot: '0', calibration: 'off', refinePeak: 'off', simulations: '99', seed: '1' };
 export const PULSAR_DEFAULTS: Record<PulsarOperation, PulsarDraft> = {
   search: { selectedSource: '', outputName: 'pulsar_search', referenceTime: '', ...optionalControls, frequency: '1', nbin: '32', nt: '32', frequencyMin: '0.9', frequencyMax: '1.1', frequencyCount: '101', method: 'epoch_folding', nharm: '2' },
   fold: { selectedSource: '', outputName: 'pulsar_fold', referenceTime: '', ...optionalControls, frequency: '1', nbin: '32', nt: '32', frequencyMin: '0.9', frequencyMax: '1.1', frequencyCount: '101', method: 'epoch_folding', nharm: '2' },

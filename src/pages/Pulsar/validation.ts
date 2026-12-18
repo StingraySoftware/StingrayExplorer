@@ -37,6 +37,9 @@ export function pulsarInputs(operation: PulsarOperation, draft: ReturnType<typeo
     if (!integer(nharm, 1, 16)) return { request: null, error: 'Choose 1–16 integer harmonics.' };
     if (source && source.n_events * count * (method === 'z2_n' ? nharm : 1) > 100_000_000) return { request: null, error: 'Reduce frequency samples, harmonics or source photons to stay within the event-frequency work budget.' };
     if (source?.gti_count && count * source.gti_count * nbin > 50_000_000) return { request: null, error: 'Reduce frequency samples or phase bins to stay within the GTI exposure work budget.' };
+    if (!['off', 'on'].includes(draft.text('refinePeak'))) return { request: null, error: 'Choose a supported peak fit.' };
+    const refine = method === 'z2_n' && draft.text('refinePeak') === 'on';
+    if (refine && source && source.n_events * nharm * 70 > 100_000_000) return { request: null, error: 'Reduce events or harmonics to fit a peak.' };
     let calibration: PulsarSearchRequest['calibration'];
     if (draft.text('calibration') === 'poisson') {
       const simulations = finite(draft.text('simulations'));
@@ -48,7 +51,7 @@ export function pulsarInputs(operation: PulsarOperation, draft: ReturnType<typeo
       }
       calibration = { null_model: 'conditional_homogeneous_poisson', simulations, seed };
     } else if (draft.text('calibration') !== 'off') return { request: null, error: 'Choose a supported calibration model.' };
-    return { request: { ...common, ...(calibration ? { calibration } : {}), frequency_min: minimum, frequency_max: maximum, frequency_count: count, method: method as PulsarMethod, nharm }, error: '' };
+    return { request: { ...common, ...(refine ? { refine_peak: true } : {}), ...(calibration ? { calibration } : {}), frequency_min: minimum, frequency_max: maximum, frequency_count: count, method: method as PulsarMethod, nharm }, error: '' };
   }
   const frequency = finite(draft.text('frequency'));
   if (frequency === null || frequency < 1e-12 || frequency > 1e6) return { request: null, error: 'Frequency must lie between 1e-12 and 1e6 Hz.' };

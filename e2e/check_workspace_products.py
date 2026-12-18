@@ -539,10 +539,14 @@ def check_deadtime_jobs(directory, manifests, identities):
 
 def check_null_search(directory, manifests, result_id):
     time = fits.getdata(directory / "pulsar_observation.evt", extname="EVENTS")["TIME"] - 300000000
-    frequencies = np.linspace(7.12, 7.13, 5)
+    refined = "refinement" in manifests[0]["renderer"]["$dict"]["Pulsar Period Search"]["$dict"]["result"]["$dict"]
+    frequencies = np.linspace(7.12, 7.13, 9 if refined else 5)
     def statistics(t):
         values = []
         for f in frequencies:
+            if refined:
+                values.append(2*abs(np.exp(2j*np.pi*f*t).sum())**2/len(t))
+                continue
             profile = np.bincount(np.floor((t * f % 1) * 32).astype(int), minlength=32)
             values.append(np.sum((profile - profile.mean())**2 / profile.mean()))
         return values
@@ -556,15 +560,27 @@ def check_null_search(directory, manifests, result_id):
     for manifest in manifests:
         saved = manifest["renderer"]["$dict"]["Pulsar Period Search"]["$dict"]["result"]["$dict"]
         assert saved["result_id"] == result_id
-        np.testing.assert_allclose(saved["arrays"]["$dict"]["statistics"], observed, rtol=1e-12)
+        np.testing.assert_allclose(saved["arrays"]["$dict"]["statistics"], observed, rtol=1e-12, atol=1e-9 if refined else 0)
+        if refined:
+            from scipy.optimize import minimize_scalar
+            def objective(df):
+                return -2*abs(np.exp(2j*np.pi*(7.125+df)*time).sum())**2/len(time)
+            opt = minimize_scalar(objective, bounds=(-.00125, .00125), method="bounded", options={"xatol":1e-14})
+            fit = saved["refinement"]["$dict"]
+            assert fit["status"] == "fitted"
+            np.testing.assert_allclose(fit["frequency"], opt.x+7.125, rtol=0, atol=1e-10)
+            np.testing.assert_allclose(fit["statistic"], -opt.fun, rtol=1e-11)
+            assert abs(fit["frequency"]-7.125) < 4*fit["frequency_error"]
+            fold = manifest["workspace"]["$dict"]["fields"]["$dict"]["Pulsar/Folding:draft"]["$dict"]
+            assert float(fold["frequency"]) == fit["frequency"]
         inference = saved["inference"]["$dict"]
         assert inference["global_p_value"] == .01
         null = inference["calibration"]["$dict"]
         assert null["seed"] == 186 and null["exceedances"] == 0
-        np.testing.assert_allclose(null["maxima"], expected, rtol=1e-12)
+        np.testing.assert_allclose(null["maxima"], expected, rtol=1e-12, atol=1e-9 if refined else 0)
         draft = manifest["workspace"]["$dict"]["fields"]["$dict"]["Pulsar/Search:draft"]["$dict"]
         assert draft["seed"] == "42"
-    print(f"Verified five frequencies and all 99 simulated maxima for {len(time)} events in three projects")
+    print(f"Verified {len(frequencies)} frequencies and all 99 simulated maxima for {len(time)} events in three projects")
 
 
 def check_candidate(directory, manifests, candidate):

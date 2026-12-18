@@ -45,3 +45,14 @@ it('requires explicit calibration, validates the requested work and retains the 
   expect(parsed().request).not.toHaveProperty('calibration');
   expect(result.current.text('seed')).toBe('-1');
 });
+
+it('applies refinement only to the unbinned search and preserves the original grid', () => {
+  const { result } = renderHook(() => usePulsarDraft('search'));
+  const parsed = () => pulsarInputs('search', result.current, undefined);
+  act(() => result.current.update('method', 'z2_n'));
+  act(() => result.current.update('refinePeak', 'on'));
+  expect(parsed().request).toMatchObject({ refine_peak: true, frequency_count: 101, method: 'z2_n' });
+  act(() => result.current.update('method', 'epoch_folding'));
+  expect(parsed().request).not.toHaveProperty('refine_peak');
+  expect(result.current.text('refinePeak')).toBe('on');
+});

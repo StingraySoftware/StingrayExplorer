@@ -82,6 +82,7 @@ const { values } = parseArgs({ options: {
   'candidate-handoffs': { type: 'boolean' },
   'spin-derivatives': { type: 'boolean' },
   'search-calibration': { type: 'boolean' },
+  'refine-peak': { type: 'boolean' },
   dashboard: { type: 'boolean' },
   'lomb-scargle': { type: 'boolean' },
   'dynamical-diagnostics': { type: 'boolean' },
@@ -555,7 +556,7 @@ try {
     await page.getByRole('button', { name: 'Event list', exact: true }).click();
   }
 
-  if (values['search-calibration']) {
+  if (values['search-calibration'] || values['refine-peak']) {
     const path = join(output, 'pulsar_observation.evt');
     execFileSync(python, [join(root, 'e2e/create_pulsar_fixture.py'), path]);
     await selectDialog('open', path);
@@ -568,7 +569,12 @@ try {
     const field = name => page.getByLabel(name, { exact: true });
     await field('Minimum frequency (Hz)').fill('7.12');
     await field('Maximum frequency (Hz)').fill('7.13');
-    await field('Frequency samples').fill('5');
+    if (values['refine-peak']) {
+      await choose('Search method', /unbinned/);
+      await field('Harmonics').fill('1');
+      await page.getByRole('checkbox', { name: 'Refine strongest peak' }).check();
+    }
+    await field('Frequency samples').fill(values['refine-peak'] ? '9' : '5');
     await choose('Search-wide calibration', 'Conditional Poisson');
     await field('Simulation seed').fill('186');
     const run = page.getByRole('button', { name: 'Search periods', exact: true });
@@ -586,6 +592,14 @@ try {
     assert.equal(response.data.inference.global_p_value, 0.01);
     await page.getByText(/Search-wide false-alarm probability 0.010/).waitFor();
     await field('Simulation seed').fill('42');
+    if (values['refine-peak']) {
+      const fit = response.data.refinement;
+      assert.equal(fit.status, 'fitted');
+      assert.ok(fit.frequency_error > 0);
+      await page.getByRole('button', { name: 'Fold refined peak' }).click();
+      await page.getByRole('heading', { name: 'Phase Folding', exact: true }).waitFor();
+      assert.equal(Number(await field('Frequency (Hz)').inputValue()), fit.frequency);
+    }
     record('calibrated search preserves the complete conditional null distribution', { searchCalibration: response.data.result_id });
   }
   if (values['candidate-handoffs'] || values['spin-derivatives']) {

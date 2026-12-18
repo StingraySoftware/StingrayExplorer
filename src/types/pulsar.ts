@@ -13,6 +13,7 @@ export interface PulsarRequest {
 export interface PulsarFoldRequest extends PulsarRequest { frequency: number }
 export interface PulsarPhaseogramRequest extends PulsarFoldRequest { nt: number }
 export interface PulsarSearchRequest extends PulsarRequest {
+  refine_peak?: boolean;
   calibration?: { null_model: 'conditional_homogeneous_poisson'; simulations: number; seed: number };
   frequency_min: number;
   frequency_max: number;
@@ -95,5 +96,8 @@ interface PulsarViewBase extends PulsarResultIdentity {
 }
 export interface PulsarFoldView extends PulsarViewBase { kind: 'pulsar_fold'; arrays: PulsarFoldArrays }
 export interface PulsarPhaseogramView extends PulsarViewBase { kind: 'pulsar_phaseogram'; arrays: PulsarPhaseogramArrays }
-export interface PulsarSearchView extends PulsarViewBase { kind: 'pulsar_search'; arrays: PulsarSearchArrays; candidates: PulsarCandidate[] }
+export type PeakRefinement = {
+  status: 'fitted'; index: number; frequency: number; frequency_error: number | null; statistic: number;
+} | { status: 'grid_edge' | 'sparse_profile' | 'underresolved_grid' | 'unbracketed' };
+export interface PulsarSearchView extends PulsarViewBase { refinement?: PeakRefinement; kind: 'pulsar_search'; arrays: PulsarSearchArrays; candidates: PulsarCandidate[] }
 export type PulsarView = PulsarFoldView | PulsarPhaseogramView | PulsarSearchView;
