@@ -113,6 +113,12 @@ own Python child. It verifies the unsaved draft guard, restarts into an
 empty backend, reopens the saved snapshot and checks the result identity
 and diagnostic values before exporting. Use it with the source workflow.
 
+Use `--worker-recovery` to interrupt a running background spectrum job in
+the same isolated application. The check confirms worker activity before
+terminating the backend, waits for its descendants to exit and verifies
+that the preceding spectrum and draft survive. Both recovery options can
+run together to check idle and active sessions in sequence.
+
 Use `--event-workers` for direct and background runs of both correlations,
 all six energy spectra and Colour Diagrams. Use `--deadtime-workers` for
 model and FAD corrections. The latter generates two more FITS files from

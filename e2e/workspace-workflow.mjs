@@ -35,6 +35,7 @@ const { values } = parseArgs({ options: {
   'tools-dir': { type: 'string' },
   navigation: { type: 'boolean' },
   'backend-recovery': { type: 'boolean' },
+  'worker-recovery': { type: 'boolean' },
   'legacy-project': { type: 'boolean' },
   ingestion: { type: 'boolean' },
   'bundled-example': { type: 'boolean' },
@@ -203,6 +204,11 @@ try {
     if (frame === page.mainFrame()) rendererNavigations.push(frame.url());
   });
   page.on('pageerror', (error) => rendererErrors.push(String(error)));
+  page.on('console', message => {
+    if (values['colour-handoffs'] && message.text().includes('out-of-range value `workspace_observation`')) {
+      rendererErrors.push('Restored event selection was rendered before its catalogue entry');
+    }
+  });
   page.setDefaultTimeout(30_000);
   // firstWindow can point at the hidden about:blank before Vite has
   // loaded the renderer. Only probe the preload on the application page.
@@ -559,13 +565,17 @@ try {
     await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
   }
 
-  if (values['backend-recovery']) {
+  for (const mode of ['backend-recovery', 'worker-recovery']) {
+    if (!values[mode]) continue;
     initialChildren = [...initialChildren, ...await processChildren()];
-    await checkBackendRecovery({ page, python, root, applicationProcess, backendStatus, guard, poll,
+    const inFlight = mode === 'worker-recovery';
+    await checkBackendRecovery({ page, python, root, applicationProcess, backendStatus, guard, poll, choose, inFlight,
       workspaceSettled, clickMenu, selectDialog, responseAfter, project: protectedProject, productId: current.data.result_id });
     assert.equal(await page.getByLabel('Band rms result').innerText(), rmsText);
     assert.equal(await page.getByLabel('Significant powers result').innerText(), significanceText);
-    record('unexpected backend exit keeps draft protection and restores the saved diagnostics');
+    record(inFlight
+      ? 'backend loss during a spectrum job stops workers and preserves the previous result and diagnostics'
+      : 'unexpected backend exit keeps draft protection and restores the saved diagnostics');
   }
 
   if (pairs) {
