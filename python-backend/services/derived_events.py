@@ -139,6 +139,7 @@ class DerivedEventService(BaseService):
             joined = captured[0][1]
             for _, events, _ in captured[1:]:
                 joined = joined.join(events, strategy=gti_strategy)
+            joined.energy_origin = "joined"
             return self._publish(
                 output_name,
                 joined,

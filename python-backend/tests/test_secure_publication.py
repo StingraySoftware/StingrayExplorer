@@ -1068,3 +1068,5 @@ def test_response_import_preserves_channel_mapping_through_export(tmp_path):
         + np.array([.5, 2., 1.5, 4.], dtype="<f8").tobytes()
     ).hexdigest()
     assert record["parameters"]["ebounds_sha256"] == expected
+    assert table.meta["energy_calibration"] == {"method": "rmf", "ebounds_sha256": expected}
+    assert DataService(restored).get_event_list_info("source")["data"]["calibration"] == table.meta["energy_calibration"]

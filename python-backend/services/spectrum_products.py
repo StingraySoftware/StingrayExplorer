@@ -108,6 +108,10 @@ def input_snapshot(name, events, dataset_id):
         snapshot["selection"] = _public_lineage(events.event_selection)
     if getattr(events, "event_lineage", None) is not None:
         snapshot["lineage"] = _public_lineage(events.event_lineage)
+    if getattr(events, "energy_origin", None) is not None:
+        from .event_calibration import calibration_status
+
+        snapshot["calibration"] = calibration_status(events)
     calibration = getattr(events, "rmf_conversion_provenance", None)
     if calibration is not None:
         snapshot["rmf_conversion_provenance"] = _public_lineage(calibration)

@@ -1799,6 +1799,7 @@ class MissionIOService(BaseService):
             provenance_json = json.dumps(
                 json_safe(provenance, warnings), allow_nan=False, sort_keys=True
             )
+            source_event.energy_origin = "rough_approximate"
             source_event.mission_io_conversion_type = "rough_approximate"
             source_event.mission_io_source_name = event_list_name
             source_event.mission_io_mission = mission

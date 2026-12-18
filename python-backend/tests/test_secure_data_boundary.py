@@ -2330,6 +2330,7 @@ def test_missing_observation_bounds_preserve_times_and_energy(tmp_path, header_u
     np.testing.assert_array_equal(events.time, times[selected])
     np.testing.assert_array_equal(events.pi, 100 + selected % 200)
     np.testing.assert_allclose(events.energy, (100 + selected % 200) / 100, rtol=1e-14)
+    assert result["data"]["calibration"] == {"method": "reader_derived"}
     assert any("Missing TSTART" in note for note in result["data"]["gti_warnings"])
     assert events.t_start == times[0]
     assert events.t_stop == times[-1]

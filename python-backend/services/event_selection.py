@@ -27,6 +27,7 @@ _PRESERVED_FIELDS = (
     "header",
     "gti_selection",
     "event_lineage",
+    "energy_origin",
     "rmf_conversion_provenance",
     "mission_io_provenance_json",
 )

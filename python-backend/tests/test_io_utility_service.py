@@ -2454,3 +2454,50 @@ def test_rmf_refuses_superseded_selection(service, io_state, rmf_path):
     )
     assert not result["success"] and "replaced" in result["message"]
     assert io_state.list_event_names() == ["events"]
+
+
+def test_active_calibration_after_multiple_conversions_and_filter(service, io_state, rmf_path):
+    from models.event_selection import EventSelection
+    from services.data_service import DataService
+    from services.derived_events import DerivedEventService
+    from services.mission_io_service import MissionIOService
+    from services.spectrum_products import input_snapshot
+
+    data = DataService(io_state)
+    token = make_grant(rmf_path, "read")
+    response = service.inspect_rmf(str(rmf_path), token)
+    digest = response["data"]["ebounds_sha256"]
+    assert len(digest) == 64
+    status = {"method": "rmf", "ebounds_sha256": digest}
+    assert data.get_event_list_info("events")["data"]["calibration"] == {"method": "unverified"}
+    saved = service.convert_event_list("events", str(rmf_path), token, save_as="precise")
+    assert saved["success"], saved
+    assert data.get_event_list_info("precise")["data"]["calibration"] == status
+    rough = MissionIOService(io_state).convert_pi_to_energy(
+        event_list_name="precise", save_as="rough", mission_override="NICER",
+    )
+    assert rough["success"], rough
+    assert data.get_event_list_info("rough")["data"]["calibration"] == {"method": "rough_approximate"}
+    restored = service.convert_event_list("rough", str(rmf_path), token, save_as="again")
+    assert restored["success"], restored
+    filtered = DerivedEventService(io_state).derive_filtered("again", EventSelection(pi_range=[0, 2]), "filtered")
+    assert filtered["success"], filtered
+    assert data.get_event_list_full_preview("filtered")["data"]["calibration"] == status
+    assert data.list_event_lists()["data"][-1]["calibration"] == status
+    record = input_snapshot("filtered", io_state.get_event_data("filtered"), io_state.get_event_identity("filtered"))
+    assert record["calibration"] == status
+    assert str(rmf_path) not in json.dumps(record)
+
+
+def test_response_digest_normalizes_units_and_channel_order(service, tmp_path):
+    results = []
+    for i, (channels, low, high, unit) in enumerate((
+        ((2, 1), (250, 125), (500, 250), "eV"),
+        ((1, 2), (.125, .25), (.25, .5), "keV"),
+        ((1, 2), (.125, .25), (.25, .75), "keV"),
+    )):
+        path = tmp_path / f"response-{i}.rmf"
+        write_rmf(path, channels=channels, e_min=low, e_max=high, units=(unit, unit))
+        response = service.inspect_rmf(str(path), make_grant(path, "read"))
+        results.append(response["data"]["ebounds_sha256"])
+    assert results[0] == results[1] and results[0] != results[2]

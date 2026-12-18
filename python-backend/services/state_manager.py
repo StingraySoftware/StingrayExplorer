@@ -481,6 +481,7 @@ class StateManager:
                 "gti_selection",
                 "event_selection",
                 "event_lineage",
+                "energy_origin",
                 "rmf_conversion_provenance",
                 "mission_io_provenance_json",
             ):

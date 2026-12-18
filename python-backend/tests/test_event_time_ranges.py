@@ -33,6 +33,7 @@ def test_calibrated_nustar_range_without_gtis(suffix):
     mask = (time >= start) & (time < stop)
     response, events = _read(path, start, stop)
     assert response["success"], response
+    assert response["data"]["calibration"] == {"method": "file_energy"}
     assert response["data"]["n_events"] == 478
     np.testing.assert_array_equal(events.time, time[mask])
     np.testing.assert_array_equal(events.energy, rows["ENERGY"][mask])
@@ -67,6 +68,7 @@ def test_calibrated_nustar_keeps_pi_with_energy(mode):
     np.testing.assert_array_equal(events.energy, expected["ENERGY"])
     np.testing.assert_array_equal(events.pi, expected["PI"])
     assert result["data"]["has_pi"] and result["data"]["has_energy"]
+    assert result["data"]["calibration"] == {"method": "file_energy"}
 
 
 def test_no_gti_outside_time_window_does_not_publish():

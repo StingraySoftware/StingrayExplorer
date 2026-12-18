@@ -53,6 +53,7 @@ from .event_gti_clock import (
     EventClock, gti_factors, gti_seconds, read_event_timing, same_time_reference,
 )
 from .event_selection import selection_mask
+from .event_calibration import calibration_status, mark_import
 from .scientific_compatibility import event_read_options, stored_gti
 from .remote_source import (
     GENERAL_HTTPS_POLICY,
@@ -273,6 +274,7 @@ def _apply_import_response(events, bounds, cancellation_check):
         events.energy = energy
         messages.append("Used exact channel matches and independently normalized EBOUNDS midpoints in keV.")
     point_table = np.array_equal(lower, upper)
+    events.energy_origin = "point_table" if point_table else "rmf"
     events.rmf_conversion_provenance = operation_provenance(
         "import_rmf_pi_to_energy",
         input_source={"kind": "granted_response"},
@@ -1364,6 +1366,7 @@ class DataService(BaseService):
                         result["is_event_list"] = True
                         if isinstance(hdu, fits.BinTableHDU):
                             names = {name.upper(): name for name in hdu.columns.names}
+                            result["details"]["energy_column"] = "ENERGY" in names
                             if "ENERGY" in names and "PI" in names:
                                 pi = hdu.columns[names["PI"]]
                                 if not pi.dim and pi.format.dtype.kind in "iuf":
@@ -1396,6 +1399,7 @@ class DataService(BaseService):
         self, name, event_list, summary, message, cancellation_check
     ) -> Dict[str, Any]:
         """Only publish a completed, validated import if its name is still free."""
+        summary["calibration"] = calibration_status(event_list)
         if summary.get("gti_warnings"):
             # A scalar stays metadata even when the number of warnings
             # happens to equal the number of photons in a short selection.
@@ -1600,6 +1604,8 @@ class DataService(BaseService):
                             if file_type_info["details"].get("calibrated_pi"):
                                 _detach_fits_columns(event_list)
 
+                if is_fits and bounds is None:
+                    mark_import(event_list, file_type_info["details"])
                 if bounds is not None:
                     try:
                         _apply_import_response(event_list, bounds, cancellation_check)
@@ -2045,6 +2051,7 @@ class DataService(BaseService):
             duration = _arrival_span(event_list.time)
             info = {
                 "name": name,
+                "calibration": calibration_status(event_list),
                 "dataset_id": dataset_id,
                 "n_events": len(event_list.time),
                 "time_range": _arrival_range(event_list.time),
@@ -2164,6 +2171,7 @@ class DataService(BaseService):
                 summaries.append(
                     {
                         "name": name,
+                        "calibration": calibration_status(event_list),
                         "dataset_id": dataset_id,
                         "n_events": len(event_list.time),
                         "time_range": _arrival_range(event_list.time),
@@ -2349,6 +2357,7 @@ class DataService(BaseService):
             # Use helper functions to convert numpy types (including longdouble) to Python types
             preview = {
                 "name": name,
+                "calibration": calibration_status(event_list),
                 "dataset_id": dataset_id,
                 # Core data - use explicit float conversion for longdouble support
                 "times_preview": _to_python_float_list(event_list.time[:time_limit]),
@@ -2755,6 +2764,7 @@ class DataService(BaseService):
                     event_list.gti = np.asarray(intervals) + offset
                 _detach_fits_columns(event_list)
 
+            mark_import(event_list, file_type_info["details"])
             # Set metadata that might not be transferred
             event_list.mjdref = _to_python_float(mjdref) or 0.0
             if mission:
@@ -3003,6 +3013,7 @@ class DataService(BaseService):
                     event_list.gti = aligned_gtis
                 _detach_fits_columns(event_list)
 
+            mark_import(event_list, file_type_info["details"])
             # Set metadata that might not be transferred
             event_list.mjdref = _to_python_float(mjdref) or 0.0
             if mission:

@@ -818,7 +818,7 @@ def _calibrate_pi(
     rmf_stream: BinaryIO,
     *,
     maximum: int,
-) -> tuple[np.ndarray, np.ndarray, str, list[str]]:
+) -> tuple[np.ndarray, np.ndarray, str, list[str], str]:
     pis = _validate_pi_values(pi_values, maximum=maximum)
     channels, e_min, e_max, unit, warnings_out = _load_valid_rmf(
         rmf_stream, require_energy_unit=True
@@ -875,7 +875,7 @@ def _calibrate_pi(
     )
     energies = unique_energies[inverse]
     assert unit is not None
-    return pis, energies, unit, warnings_out
+    return pis, energies, unit, warnings_out, _ebounds_digest(channels, e_min, e_max)
 
 
 def _estimated_value_bytes(
@@ -2083,6 +2083,10 @@ def _table_for_object(
         else:
             table = obj.to_astropy_table()
         if object_type == "event_list":
+            if getattr(obj, "energy_origin", None) is not None:
+                from .event_calibration import calibration_status
+
+                table.meta["energy_calibration"] = calibration_status(obj)
             lineage = getattr(obj, "event_lineage", None)
             if isinstance(lineage, dict):
                 # Preserve only the known scientific lineage, not arbitrary
@@ -3558,6 +3562,7 @@ class IOUtilityService(BaseService):
                 "path": str(path),
                 "filename": path.name,
                 "size_bytes": file_size,
+                "ebounds_sha256": _ebounds_digest(channels, e_min, e_max) if unit else None,
                 "channel_count": len(channels),
                 "channel_min": int(np.min(channels)),
                 "channel_max": int(np.max(channels)),
@@ -3594,7 +3599,7 @@ class IOUtilityService(BaseService):
         try:
             with open_verified_read_grant(rmf_path, rmf_grant) as granted:
                 path = granted.path
-                pis, energies, unit, warning_messages = _calibrate_pi(
+                pis, energies, unit, warning_messages, digest = _calibrate_pi(
                     pi_values, granted.stream, maximum=MAX_ARRAY_INPUT
                 )
             rows = [
@@ -3610,7 +3615,7 @@ class IOUtilityService(BaseService):
                 "provenance": operation_provenance(
                     "rmf_pi_to_energy",
                     input_source={"kind": "pasted_pi", "count": len(pis)},
-                    parameters={"rmf_path": str(path)},
+                    parameters={"rmf_path": str(path), "ebounds_sha256": digest},
                     calibrated=True,
                     energy_unit=unit,
                 ),
@@ -3668,7 +3673,7 @@ class IOUtilityService(BaseService):
                         "EventList PI and time arrays must have the same length"
                     )
 
-                pis, energies, unit, warning_messages = _calibrate_pi(
+                pis, energies, unit, warning_messages, digest = _calibrate_pi(
                     source_pi, granted.stream, maximum=MAX_EXPORT_ROWS
                 )
             # ``source`` is already a StateManager deep copy.  Only this
@@ -3681,10 +3686,13 @@ class IOUtilityService(BaseService):
                 input_source={
                     "kind": "loaded_event_list", "name": event_list_name, "dataset_id": parent_id
                 },
-                parameters={"rmf_path": str(path), "save_as": save_as},
+                parameters={
+                    "rmf_path": str(path), "save_as": save_as, "ebounds_sha256": digest
+                },
                 calibrated=True,
                 energy_unit=unit,
             )
+            source.energy_origin = "rmf"
             source.rmf_conversion_provenance = provenance
             source.event_lineage = make_lineage(
                 "rmf_pi_to_energy",
@@ -3695,7 +3703,7 @@ class IOUtilityService(BaseService):
                         parent_id,
                     )
                 ],
-                {"energy_unit": unit},
+                {"energy_unit": unit, "ebounds_sha256": digest},
             )
 
             saved = save_as is not None
