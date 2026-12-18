@@ -42,6 +42,7 @@ SECONDS = 32
 COUNTS = np.tile([48, 64, 80, 64], SECONDS * 4)
 ROWS = int(COUNTS.sum())
 RECORD = np.dtype([("TIME", ">f8"), ("PI", ">i4")])
+EVENT_OFFSET = 12345.25
 
 
 def _events(indices):
@@ -54,7 +55,7 @@ def _events(indices):
     return data
 
 
-def _write_observation(stream, segments):
+def _write_observation(stream, segments, independent_clock=False):
     rows = segments * ROWS
     events = fits.BinTableHDU.from_columns(
         [
@@ -86,6 +87,11 @@ def _write_observation(stream, segments):
         ],
         name="GTI",
     )
+    if independent_clock:
+        events.header["TIMEZERO"] = EVENT_OFFSET
+        gti.header.update(TIMEZERO=0.0, TIMEUNIT="ms")
+        for key in ("START", "STOP"):
+            gti.data[key] = (gti.data[key] + EVENT_OFFSET) * 1000
     trailer = io.BytesIO()
     primary = fits.PrimaryHDU()
     fits.HDUList([primary, gti]).writeto(trailer)
@@ -100,7 +106,7 @@ def _write_observation(stream, segments):
     return GrantedReadFile(Path(stream.name), stream, stream.tell())
 
 
-def _slice(source, segments):
+def _slice(source, segments, offset):
     state = StateManager()
     start = segments * ROWS // 2 - 31
     count = min(4 * ROWS, segments * ROWS - start)
@@ -118,20 +124,47 @@ def _slice(source, segments):
     np.testing.assert_equal(info["total_file_duration"], (segments - 1) * SECONDS)
     selected = state.get_event_data("selected")
     expected = _events(np.arange(start, start + count))
-    np.testing.assert_array_equal(selected.time, expected["TIME"])
+    np.testing.assert_array_equal(selected.time, expected["TIME"] + offset)
     np.testing.assert_array_equal(selected.pi, expected["PI"])
     return {"selected_rows": count, "start_index": start}
 
 
-def _scan(source, segments):
+def _time_range(source, segments, offset):
+    """Keep photons in the middle gap but exclude it from the two GTIs."""
+    state = StateManager()
+    gap = segments // 2
+    bounds = offset + np.arange(gap - 1, gap + 3) * SECONDS
+    result = DataService(state).load_event_list_by_time_range(
+        str(source.path), "window", start_time=float(bounds[0]), end_time=float(bounds[-1]),
+        _file_source=source,
+    )
+    if not result["success"]:
+        raise RuntimeError(result["message"])
+    info = result["data"]["lazy_loading_info"]
+    np.testing.assert_equal(info["total_file_duration"], (segments - 1) * SECONDS)
+    np.testing.assert_array_equal(info["actual_range"], bounds[[0, -1]])
+    selected = state.get_event_data("window")
+    expected = _events(np.arange((gap - 1) * ROWS, (gap + 2) * ROWS))
+    np.testing.assert_array_equal(selected.time, expected["TIME"] + offset)
+    np.testing.assert_array_equal(selected.pi, expected["PI"])
+    np.testing.assert_array_equal(selected.gti, bounds.reshape(2, 2))
+    return {"selected_rows": len(selected.time), "gtis": len(selected.gti)}
+
+
+def _scan(source, segments, offset):
     with _partial_event_source(source, "ogip", None) as snapshot:
         with _partial_fits_reader(snapshot, data_kind="times") as reader:
             rows = _event_row_count(reader)
             np.testing.assert_equal(rows, segments * ROWS)
+            gap = segments // 2
+            gtis = _fits_event_gtis(reader)
+            np.testing.assert_array_equal(
+                gtis, offset + np.array([[0, gap], [gap + 1, segments]]) * SECONDS
+            )
             # Uneven chunks split bins and segments across read boundaries.
             chunks = _fits_time_chunks(reader, rows, None, chunk_size=65521)
             spectrum = AveragedPowerspectrum.from_lc_iterable(
-                segment_counts(chunks, _fits_event_gtis(reader), DT, SECONDS),
+                segment_counts(chunks, gtis, DT, SECONDS),
                 DT,
                 segment_size=SECONDS,
                 norm="leahy",
@@ -147,7 +180,7 @@ def _scan(source, segments):
     return {"used_segments": int(spectrum.m), "frequencies": len(expected)}
 
 
-def _measure(operation, source, segments, root):
+def _measure(operation, source, segments, root, offset):
     proc = psutil.Process()
     initial = proc.memory_info().rss
     peak = initial
@@ -174,7 +207,7 @@ def _measure(operation, source, segments, root):
     sampler.start()
     start = time.perf_counter()
     try:
-        details = operation(source, segments)
+        details = operation(source, segments, offset)
     finally:
         elapsed = time.perf_counter() - start
         done.set()
@@ -198,6 +231,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scratch", type=Path, required=True)
     parser.add_argument(
+        "--independent-gti-clock", action="store_true",
+        help="Use absolute GTIs in milliseconds and shifted photons in seconds. Also verify a time slice.",
+    )
+    parser.add_argument(
         "--segments", type=int, default=9, help="5500 for a 2.16 GB table"
     )
     args = parser.parse_args()
@@ -209,15 +246,17 @@ def main():
         try:
             tempfile.tempdir = directory
             with (root / "generated.evt").open("x+b") as stream:
-                source = _write_observation(stream, args.segments)
+                source = _write_observation(stream, args.segments, args.independent_gti_clock)
                 print(
                     json.dumps(
                         dict(rows=args.segments * ROWS, input_bytes=source.size_bytes)
                     ),
                     flush=True,
                 )
-                for operation in (_slice, _scan):
-                    _measure(operation, source, args.segments, root)
+                operations = (_slice, _time_range, _scan) if args.independent_gti_clock else (_slice, _scan)
+                offset = EVENT_OFFSET if args.independent_gti_clock else 0
+                for operation in operations:
+                    _measure(operation, source, args.segments, root, offset)
         finally:
             tempfile.tempdir = previous
 

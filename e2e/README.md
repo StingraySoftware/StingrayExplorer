@@ -60,10 +60,12 @@ phase in radians and the conversion to time lags in seconds.
 Add `--ingestion` to open two synthetic OGIP light curves in succession.
 The harness delays delivery of the first real inspection response until
 the second table is visible. It then verifies the selected name and loads
-that table. The same run checks a two-file batch and two partial FITS
-loads, by time and event index. The independent checker compares saved
-times, PI channels, rate bins and the source digest with the fixtures in
-all three project snapshots.
+that table. The same run checks a two-file batch, an event index range
+and relative and absolute FITS time ranges. One input stores absolute
+GTIs with a zero offset and relative photons with a nonzero offset.
+The test checks the warning on load and after reopen. The independent
+checker reads both clocks from the fixture and compares saved times,
+GTIs, PI channels, rate bins and the source digest in all three snapshots.
 
 Use `--spectrum-workers` to include both spectrum handoff options and run
 the single and averaged power and cross spectra in background processes.

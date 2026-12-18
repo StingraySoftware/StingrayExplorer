@@ -315,6 +315,19 @@ def check_ingestion(directory, archive, manifest, summary):
         np.testing.assert_array_equal(_array(archive, adjusted["_time"]), events["TIME"][within] + 12345.25)
         np.testing.assert_array_equal(_array(archive, adjusted["pi"]), events["PI"][within])
         np.testing.assert_array_equal(_array(archive, adjusted["_gti"]), [[12361.25, 12377.25]])
+    if "independentCount" in summary:
+        with fits.open(directory / "by_independent.evt") as hdus:
+            photons = hdus["EVENTS"].data
+            absolute = photons["TIME"] + hdus["EVENTS"].header["TIMEZERO"]
+            gtis = hdus["GTI"]
+            bounds = np.array([gtis.data["START"][0], gtis.data["STOP"][0]]) + gtis.header["TIMEZERO"]
+            mask = (absolute >= bounds[0]) & (absolute < bounds[1])
+            expected["independentCount"] = int(mask.sum())
+            stored = state["event_data"]["$dict"]["by_independent"]["attributes"]["$dict"]
+            np.testing.assert_array_equal(_array(archive, stored["_time"]), absolute[mask])
+            np.testing.assert_array_equal(_array(archive, stored["pi"]), photons["PI"][mask])
+            np.testing.assert_array_equal(_array(archive, stored["_gti"]), bounds[None, :])
+            assert manifest["event_ids"]["by_independent"] != manifest["event_ids"]["by_offset"]
     if "eventId" in summary:
         expected["eventId"] = manifest["event_ids"]["by_index"]
         exported = Table.read(directory / "by_index.ecsv", format="ascii.ecsv")

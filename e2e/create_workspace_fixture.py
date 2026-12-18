@@ -71,6 +71,12 @@ def create_rate_fixtures(directory: Path) -> None:
     with fits.open(directory / "by_offset.evt", mode="update", checksum=True) as hdus:
         for hdu in hdus[1:]:
             hdu.header.update(TIMEZERO=12345.25, TIMEUNIT="s")
+    create_fixture(directory / "by_independent.evt")
+    with fits.open(directory / "by_independent.evt", mode="update", checksum=True) as hdus:
+        hdus["EVENTS"].header["TIMEZERO"] = 12345.25
+        hdus["GTI"].header.update(TIMEZERO=0.0, TIMEUNIT="s")
+        hdus["GTI"].data["START"][0] = 12361.25
+        hdus["GTI"].data["STOP"][0] = 12377.25
     for name, length in (
         ("early_rate", 64), ("selected_rate", 128),
         ("epoch_first", 96), ("epoch_second", 112),

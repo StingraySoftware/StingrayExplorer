@@ -573,6 +573,14 @@ try {
 
   if (values.ingestion) {
     const { eventId, count } = checks.find(item => item.ingestion).ingestion;
+    const restored = await page.evaluate(async () => {
+      const { dataApi } = await import('/src/api/dataApi.ts');
+      const lists = await dataApi.listEventLists();
+      return lists.data.find(item => item.name === 'by_independent');
+    });
+    assert.equal(restored.gti_count, 1);
+    assert.match(restored.gti_warnings[0], /GTI table's own time offset/);
+    record('independently timed GTIs retain their import warning after reopening');
     await choose('Loaded object', /by_index \(event list\)/);
     await choose('Format', 'ECSV');
     const exportButton = page.getByRole('button', { name: 'Export', exact: true });
