@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from models.event_selection import EventSelection
 
+from services.curve_transforms import CurveTransformRequest, CurveTransformService
 from services.lightcurve_service import DEFAULT_MAX_PLOT_POINTS, LightcurveService
 
 router = APIRouter()
@@ -128,6 +129,16 @@ async def create_lightcurve_from_arrays(
         counts=request.counts,
         dt=request.dt,
         output_name=request.output_name,
+    )
+
+
+@router.post("/transform")
+async def transform_lightcurve(request: CurveTransformRequest, http_request: Request):
+    state = http_request.app.state
+    return await asyncio.to_thread(
+        CurveTransformService(state.state_manager).run,
+        request,
+        getattr(state, "job_manager", None),
     )
 
 

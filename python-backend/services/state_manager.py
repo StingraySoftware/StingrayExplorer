@@ -654,6 +654,26 @@ class StateManager:
             self._workspace_changed_locked()
             return True
 
+    def publish_lightcurve_group(self, products, session, sources):
+        """Reserve all split/derived names together under the same source check."""
+        identities = {}
+        for name, curve in products.items():
+            kind_of("lightcurve_data", curve)
+            identities[name] = curve.result_identity["result_id"]
+        if not identities or not all(identities.values()) or len(set(identities.values())) != len(identities):
+            raise ValueError("Each output curve must have its own result ID")
+        with self._lock:
+            if self.session_id != session or any(
+                self._lightcurve_identities.get(name) != expected
+                for name, expected in sources.items()
+            ):
+                raise ValueError("An input light curve was deleted or replaced during analysis")
+            if self._lightcurve_data.keys() & products.keys():
+                raise ValueError("An output light curve already exists. Choose a new name.")
+            self._lightcurve_data.update(products)
+            self._lightcurve_identities.update(identities)
+            self._workspace_changed_locked()
+
     def get_lightcurve_identity(self, name: str) -> Optional[str]:
         with self._lock:
             return self._lightcurve_identities.get(name)

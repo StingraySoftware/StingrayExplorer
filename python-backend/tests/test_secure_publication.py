@@ -627,3 +627,51 @@ def test_dynamical_diagnostics_reopen_and_export(tmp_path):
                 np.testing.assert_array_equal(np.ma.getmaskarray(table[key]), [v is None for v in expected])
             else:
                 np.testing.assert_array_equal(table[key], expected)
+
+
+@requires_posix_publication
+def test_curve_transforms_project_and_scientific_exports(tmp_path):
+    import numpy as np
+    from astropy.table import Table
+
+    from services.io_utility_service import IOUtilityService
+    from services.project_service import ProjectService
+    from services.state_manager import StateManager
+    from tests.test_curve_transforms import apply, install
+
+    state = StateManager()
+    args = install(state)
+    parts = apply(state, args, "split", "pieces")
+    apply(state, args, "trim", "trimmed", start=0.25, stop=5.75)
+    apply(state, args, "shift", "shifted", offset=4)
+    apply(state, args, "epoch", "epoch", mjdref=58001.5)
+    apply(state, dict(
+        name="pieces_01", expected_result_id=parts[0]["result_id"],
+        second_name="pieces_02", second_result_id=parts[1]["result_id"],
+    ), "join", "combined")
+    project = tmp_path / "curves.srproj"
+    saved = ProjectService(state).save(str(project), _write_grant(project), {})
+    assert saved["success"], saved
+    target = StateManager()
+    opened = ProjectService(target).reopen(
+        str(project), issue_file_grant(str(project), access="read").grant
+    )
+    assert opened["success"], opened
+    io = IOUtilityService(target)
+    for name in ("trimmed", "pieces_01", "pieces_02", "combined", "shifted", "epoch"):
+        original = state.get_lightcurve_data(name)
+        curve = target.get_lightcurve_data(name)
+        assert original.result_identity == curve.result_identity
+        np.testing.assert_array_equal(curve.gti, original.gti)
+        assert curve.mjdref == original.mjdref
+        path = tmp_path / f"{name}.ecsv"
+        result = io.export_object(
+            "lightcurve", name, "ecsv", str(path), _write_grant(path),
+            expected_result_id=original.result_identity["result_id"],
+        )
+        assert result["success"], result
+        table = Table.read(path, format="ascii.ecsv")
+        assert table.meta["result_identity"] == original.result_identity
+        for key in ("time", "counts", "counts_err", "frac_exp", "bg_counts", "bg_ratio"):
+            np.testing.assert_array_equal(getattr(curve, key), getattr(original, key))
+            np.testing.assert_array_equal(table[key], getattr(original, key))
