@@ -184,7 +184,44 @@ def check_cross_products(directory, archive, manifest, products):
 
 
 
-def check_cross_spectra(directory, manifests, *, edited_pair=False, curve_pair=None):
+def check_delay_fit(manifests, receipt, freq, expected):
+    """Minimize stacked Cartesian residuals from independently binned photons."""
+    from scipy.optimize import least_squares
+
+    def residual(pair):
+        amplitude, delay = pair
+        angle = 2 * np.pi * freq * delay
+        return np.r_[expected.real - amplitude * np.cos(angle),
+                     expected.imag - amplitude * np.sin(angle)]
+
+    def seed(delay):
+        basis = np.r_[np.cos(2 * np.pi * freq * delay), np.sin(2 * np.pi * freq * delay)]
+        a = np.linalg.lstsq(basis[:, None], np.r_[expected.real, expected.imag], rcond=None)[0]
+        return max(0, a[0]), delay
+
+    grid = (seed(d) for d in np.linspace(-0.85, 0.85, 2001))
+    start = min(grid, key=lambda pair: np.linalg.norm(residual(pair)))
+    fit = least_squares(residual, start, bounds=([0, -0.85], [np.inf, 0.85]),
+                        jac="3-point", ftol=None, xtol=1e-13, gtol=1e-12)
+    assert fit.success
+    ratio = fit.fun @ fit.fun / np.vdot(expected, expected).real
+    model = expected - (fit.fun[:len(freq)] + 1j * fit.fun[len(freq):])
+    for manifest in manifests:
+        saved = manifest["state"]["$dict"]["analysis_results"]["$dict"][receipt["name"]]["$dict"]
+        provenance = saved["provenance"]["$dict"]
+        assert provenance["result_id"] == receipt["id"]
+        assert provenance["input_source"]["$dict"]["result_id"] == receipt["source"]
+        assert provenance["parameters"]["$dict"]["maximum_delay"] == 0.85
+        np.testing.assert_array_equal(saved["freq"], freq)
+        np.testing.assert_allclose([saved["amplitude"], saved["delay"]], fit.x, atol=1e-7, rtol=1e-7)
+        np.testing.assert_allclose(saved["relative_residual_power"], ratio, atol=1e-12, rtol=1e-12)
+        for key, values in (("cross", expected), ("model", model), ("residual", expected-model)):
+            actual = np.asarray(saved[key+"_real"]) + 1j * np.asarray(saved[key+"_imag"])
+            np.testing.assert_allclose(actual, values, atol=1e-6, rtol=1e-6)
+    print(f"Checked {len(freq)} complex bins, delay {fit.x[1]:.9g} s, amplitude {fit.x[0]:.9g}")
+
+
+def check_cross_spectra(directory, manifests, *, edited_pair=False, curve_pair=None, delays=None):
     """Reconstruct complex cross powers from the two recorded PI selections."""
     events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
     bands = []
@@ -200,6 +237,8 @@ def check_cross_spectra(directory, manifests, *, edited_pair=False, curve_pair=N
         photons = np.sqrt(subject.sum(axis=1).mean() * reference.sum(axis=1).mean())
         expected = 2 * np.mean(np.conj(first) * second, axis=0) / photons
         freq = np.fft.rfftfreq(bins, 0.125)[1:-1]
+        if delays:
+            check_delay_fit(manifests, delays[int(bins == 32)], freq, expected)
         errors = []
         for manifest in manifests:
             snapshot = manifest["renderer"]["$dict"][kind]["$dict"]
@@ -1972,7 +2011,9 @@ def main(directory: Path):
         print("Checked 526 complex conversions and Laplace / gamma tail probabilities in three projects")
     if cross or curve_pair:
         edited = any(row.get("editedTimingPair") for row in report["checks"])
-        check_cross_spectra(directory, manifests, edited_pair=edited and not curve_pair, curve_pair=curve_pair)
+        delays = next((row["delays"] for row in report["checks"] if "delays" in row), None)
+        check_cross_spectra(directory, manifests, edited_pair=edited and not curve_pair,
+                            curve_pair=curve_pair, delays=delays)
 
 
 if __name__ == "__main__":

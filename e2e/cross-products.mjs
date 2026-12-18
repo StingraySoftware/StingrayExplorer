@@ -48,3 +48,35 @@ export async function checkCrossProducts({ page, navigate, responseAfter }, tran
   }
   return products;
 }
+
+export async function checkDelayFits({ page, navigate, responseAfter }, transfers) {
+  const delays = [];
+  for (const averaged of [false, true]) {
+    const method = averaged ? 'averaged-cross-spectrum' : 'cross-spectrum';
+    const source = transfers.find(row => row.method === method).result_id;
+    await navigate(averaged ? '/quicklook/avg-cross-spectrum' : '/quicklook/cross-spectrum',
+      averaged ? 'Averaged Cross Spectrum' : 'Cross Spectrum');
+    const panel = page.getByRole('region', { name: 'Cross-spectrum delay fit' });
+    const button = panel.getByRole('button', { name: 'Fit complex delay' });
+    const limit = panel.getByLabel('Delay limit (s)');
+    await limit.fill('-1');
+    assert.ok(await button.isDisabled());
+    await limit.fill('0.85');
+    const name = (averaged ? 'avg' : 'single') + '_delay';
+    await panel.getByLabel('Store delay fit as (optional)').fill(name);
+    const [submission, response] = await Promise.all([
+      responseAfter('/api/modeling/cross-delay', () => button.click()),
+      page.waitForResponse(item => /^\/api\/jobs\/[^/]+\/result$/.test(new URL(item.url()).pathname)),
+    ]);
+    assert.equal(new URL(response.url()).pathname, '/api/jobs/' + submission.data.job_id + '/result');
+    const fit = await response.json();
+    assert.ok(fit.success, fit.message);
+    assert.equal(fit.data.parent_result_id, source);
+    assert.equal(fit.data.freq.length, averaged ? 15 : 511);
+    const id = fit.stored_result.result_id;
+    await panel.getByText('Result ID: ' + id, { exact: true }).waitFor();
+    await limit.fill('0.37');
+    delays.push({ name, source, id });
+  }
+  return delays;
+}

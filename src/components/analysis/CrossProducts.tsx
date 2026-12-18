@@ -9,6 +9,7 @@ import { jobApi } from '@/api/jobApi';
 import { captureBackendEpoch, isBackendEpochCurrent } from '@/api/backendEpoch';
 import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
 import { parsePositiveNumber } from '@/utils/numbers';
+import CrossDelay from './CrossDelay';
 import ComplexCovariance from './ComplexCovariance';
 import AnalysisResultIdentity from './AnalysisResultIdentity';
 import { StoredResultNotice, storeAsError, storeAsParam } from './StoredResult';
@@ -180,5 +181,7 @@ export default function CrossProducts({ norm, catalog, ...source }: Props) {
     <Significance {...source} />
     <Divider />
     <ComplexCovariance {...source} />
+    <Divider />
+    <CrossDelay {...source} />
   </Stack>;
 }

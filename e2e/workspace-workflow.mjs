@@ -39,7 +39,7 @@ import { checkGtiTable } from './gti-table.mjs';
 import { checkGtiMask } from './gti-mask.mjs';
 import { checkSelectionRemoval } from './selection-removal.mjs';
 import { checkDynamicalDiagnostics } from './dynamical-diagnostics.mjs';
-import { checkCrossProducts } from './cross-products.mjs';
+import { checkCrossProducts, checkDelayFits } from './cross-products.mjs';
 import { checkCrossHandoffs } from './cross-handoffs.mjs';
 import { checkPlotDownloads } from './plot-downloads.mjs';
 import { openCatalog, makeStoredPairs, checkStoredPairs, checkSimulationHandoff } from './stored-results.mjs';
@@ -101,6 +101,7 @@ const { values } = parseArgs({ options: {
   'lomb-scargle': { type: 'boolean' },
   'dynamical-diagnostics': { type: 'boolean' },
   'curve-pair': { type: 'boolean' },
+  'cross-delay': { type: 'boolean' },
   'cross-products': { type: 'boolean' },
   'cross-handoffs': { type: 'boolean' },
   'plot-downloads': { type: 'boolean' },
@@ -937,12 +938,16 @@ try {
       : 'correlation, energy and colour workers match the direct analyses', { eventJobs, correlationsOnly });
   }
 
-  let crossProducts;
-  if (values['cross-handoffs'] || values['cross-products'] || workers) {
+  let crossProducts, delays;
+  if (values['cross-handoffs'] || values['cross-products'] || values['cross-delay'] || workers) {
     const transfers = await checkCrossHandoffs({ page, navigate, choose, responseAfter }, workers, values.ingestion);
     record('cross-spectrum handoffs retain both bands, source IDs, frequency grid and phase', {
       transfers, editedTimingPair: Boolean(values.ingestion),
     });
+    if (values['cross-delay']) {
+      delays = await checkDelayFits({ page, navigate, responseAfter }, transfers);
+      record('both spectra retain delay fits bound to the selected complex powers', { delays });
+    }
     if (values['cross-products']) {
       crossProducts = await checkCrossProducts({ page, navigate, responseAfter }, transfers);
       record('both cross spectra keep separate normalization and probability results', { crossProducts });
@@ -1324,6 +1329,14 @@ try {
     await map.getByText(/^Result ID: /).waitFor();
     assert.match(await map.getByRole('combobox', { name: 'Cross component' }).innerText(), /Phase/);
     record('dynamical cross spectrum reopens with its phase view and independent draft');
+    await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
+  }
+  if (delays) {
+    await navigate('/quicklook/avg-cross-spectrum', 'Averaged Cross Spectrum');
+    const panel = page.getByRole('region', { name: 'Cross-spectrum delay fit' });
+    await panel.getByText('Result ID: ' + delays[1].id, { exact: true }).waitFor();
+    assert.equal(await panel.getByLabel('Delay limit (s)').inputValue(), '0.37');
+    record('averaged delay fit and edited limit reopen separately');
     await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
   }
   if (crossProducts) {

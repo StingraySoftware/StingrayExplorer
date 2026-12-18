@@ -220,3 +220,29 @@ the correlation time approaches or falls below the integration time. Check
 the noise assumptions for derived or weighted curves. Do not compare the
 Poisson log probability of discrete counts directly to a Gaussian log density
 in rate units.
+
+Fitting a cross-spectrum delay
+-----------------------------
+
+On **Cross Spectrum** or **Averaged Cross Spectrum**, compute an original
+complex spectrum from distinct channels. Choose an inclusive frequency band
+and a positive delay limit under **Cross-spectrum delay fit**. Positive delay
+means that input 1 lags input 2. Reversing the inputs reverses the sign.
+
+**Fit complex delay** fits the real and imaginary powers together. At each
+trial delay *d*, it finds the nonnegative amplitude *A* that minimizes the
+sum of squared complex residuals from ``A exp(2π i f d)``. The scan covers
+both signs, with at least 32 intervals per cycle at the highest fitted
+frequency. It refines the strongest grid maximum where a stationary point
+is bracketed. The search extends at most half the Fourier segment on either
+side of zero. It accepts 3 to 65,536 original frequencies, at most 128 cycles
+per side and at most eight million frequency and delay combinations.
+
+Select **Residual** in either plot legend to inspect deviations from the fit.
+The residual power fraction divides the sum of squared residual magnitudes
+by the total squared magnitude of the measured cross powers. Save the fit
+under a new name to export both components of the measurements, predictions
+and residuals. Use the result as a descriptive summary. Bins receive equal
+weight, a frequency-dependent magnitude can distort the fit, and competing
+peaks or a boundary maximum may leave the delay ambiguous. This procedure
+gives no confidence interval or detection probability.
