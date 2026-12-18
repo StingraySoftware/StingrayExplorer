@@ -675,3 +675,43 @@ def test_curve_transforms_project_and_scientific_exports(tmp_path):
         for key in ("time", "counts", "counts_err", "frac_exp", "bg_counts", "bg_ratio"):
             np.testing.assert_array_equal(getattr(curve, key), getattr(original, key))
             np.testing.assert_array_equal(table[key], getattr(original, key))
+
+
+@requires_posix_publication
+def test_curve_segment_export_masks_after_reopen(tmp_path):
+    import numpy as np
+    from astropy.table import Table
+
+    from services.curve_segments import SegmentRequest, SegmentService
+    from services.io_utility_service import IOUtilityService
+    from services.project_service import ProjectService
+    from services.state_manager import StateManager
+    from tests.test_curve_segments import install
+
+    state = StateManager()
+    args = install(state)
+    result = SegmentService(state).run(SegmentRequest(**args, output_name="rates"))
+    assert result["success"], result
+    project = tmp_path / "variability.srproj"
+    saved = ProjectService(state).save(str(project), _write_grant(project), {})
+    assert saved["success"], saved
+    target = StateManager()
+    opened = ProjectService(target).reopen(
+        str(project), issue_file_grant(str(project), access="read").grant
+    )
+    assert opened["success"], opened
+    path = tmp_path / "rates.ecsv"
+    exported = IOUtilityService(target).export_object(
+        "analysis_result", "rates", "ecsv", str(path), _write_grant(path),
+        expected_result_id=result["stored_result"]["result_id"],
+    )
+    assert exported["success"], exported
+    original = state.get_analysis_result("rates")
+    assert target.get_analysis_result("rates")["provenance"] == original["provenance"]
+    assert original["provenance"]["input_source"]["result_id"] == args["expected_result_id"]
+    table = Table.read(path, format="ascii.ecsv")
+    for key in original["metadata"]["units"]:
+        values = original[key]
+        mask = np.array([v is None for v in values])
+        np.testing.assert_array_equal(np.ma.getmaskarray(table[key]), mask)
+        np.testing.assert_array_equal(table[key][~mask], [v for v in values if v is not None])
