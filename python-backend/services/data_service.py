@@ -65,6 +65,7 @@ from .utility_helpers import (
     MAX_RMF_BYTES,
     GrantedReadFile,
     open_verified_read_grant,
+    operation_provenance,
     validate_derived_name,
 )
 
@@ -245,6 +246,44 @@ def _validation_blocks(values, cancellation_check):
     for first in range(0, len(values), 65536):
         _raise_if_cancelled(cancellation_check)
         yield first, values[first : first + 65536]
+
+
+def _apply_import_response(events, bounds, cancellation_check):
+    """Verify every channel against the pinned, unit-normalized EBOUNDS table."""
+    from .io_utility_service import _ebounds_digest, _energy_midpoints
+
+    channels, lower, upper, unit, messages = bounds
+    pi = np.asarray(getattr(events, "pi", None))
+    if pi.ndim != 1 or pi.shape != events.time.shape or pi.dtype.kind not in "iuf":
+        raise ValueError("A scalar PI channel is required for every event")
+    order = np.argsort(channels)
+    sorted_channels = channels[order]
+    midpoints = _energy_midpoints(lower, upper)[order]
+    energy = np.empty(len(pi), dtype=float)
+    for first, block in _validation_blocks(pi, cancellation_check):
+        if block.dtype.kind == "f" and (
+            not np.isfinite(block).all() or np.any(block != np.floor(block))
+        ):
+            raise ValueError("Nonintegral PI channels")
+        positions = np.searchsorted(sorted_channels, block)
+        if np.any(positions == len(channels)) or np.any(sorted_channels[positions] != block):
+            raise ValueError("No exact EBOUNDS match for one or more PI channels")
+        energy[first : first + len(block)] = midpoints[positions]
+    if not np.array_equal(events.energy, energy):
+        events.energy = energy
+        messages.append("Used exact channel matches and independently normalized EBOUNDS midpoints in keV.")
+    point_table = np.array_equal(lower, upper)
+    events.rmf_conversion_provenance = operation_provenance(
+        "import_rmf_pi_to_energy",
+        input_source={"kind": "granted_response"},
+        parameters={
+            "ebounds_sha256": _ebounds_digest(channels, lower, upper),
+            "channel_count": len(channels),
+            "point_table": point_table,
+        },
+        calibrated=not point_table,
+        energy_unit=unit,
+    )
 
 
 def _count_outside_gtis(times, gti, ordered, cancellation_check):
@@ -1508,6 +1547,20 @@ class DataService(BaseService):
             if fmt == "ogip":
                 additional_columns = _event_columns_to_read(file_type_info, additional_columns)
             stingray_warnings: List[str] = []
+            bounds = None
+            if rmf_stream is not None and is_fits:
+                from .io_utility_service import _load_valid_rmf
+
+                _raise_if_cancelled(cancellation_check)
+                try:
+                    bounds = _load_valid_rmf(
+                        rmf_stream, require_energy_unit=True, allow_point_table=True
+                    )
+                except Exception:
+                    return self.create_result(
+                        success=False, data=None, error="invalid_response",
+                        message="Invalid response. Inspect the RMF in General I/O and check channel bounds, units and checksums.",
+                    )
             timing_notes = []
             with warnings.catch_warnings(record=True) as caught_warnings:
                 warnings.simplefilter("always")  # Catch all warnings
@@ -1546,6 +1599,16 @@ class DataService(BaseService):
                                 event_list.gti = aligned_gtis
                             if file_type_info["details"].get("calibrated_pi"):
                                 _detach_fits_columns(event_list)
+
+                if bounds is not None:
+                    try:
+                        _apply_import_response(event_list, bounds, cancellation_check)
+                    except ValueError:
+                        return self.create_result(
+                            success=False, data=None, error="response_channel_mismatch",
+                            message="Each PI value must have an exact channel match in the selected response.",
+                        )
+                    stingray_warnings.extend(bounds[-1])
 
                 # Collect warning messages
                 for w in caught_warnings:

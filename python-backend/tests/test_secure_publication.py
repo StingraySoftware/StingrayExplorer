@@ -1024,3 +1024,47 @@ def test_weighted_lightcurve_project_and_export(tmp_path):
     np.testing.assert_array_equal(table["counts"], [-1., .75, -1.5, 8, 0])
     np.testing.assert_allclose(table["counts_err"], np.sqrt([5, .3125, 2.25, 34, 0]))
     np.testing.assert_array_equal(table["time"], [.5, 1.5, 3.5, 4.5, 7.5])
+
+
+@requires_posix_publication
+def test_response_import_preserves_channel_mapping_through_export(tmp_path):
+    import hashlib
+    import numpy as np
+    from services.data_service import DataService
+    from services.state_manager import StateManager
+    from tests.test_secure_data_boundary import _grant, _write_event_fits
+    from astropy.table import Table
+    from services.io_utility_service import IOUtilityService
+    from services.project_service import ProjectService
+    from tests.test_io_utility_service import write_rmf
+
+    events = tmp_path / "input.evt"
+    response = tmp_path / "response.rmf"
+    _write_event_fits(events)
+    write_rmf(response, channels=(1, 0), e_min=(2000., 500.), e_max=(4., 1.5), units=("eV", "keV"))
+    state = StateManager()
+    result = DataService(state).load_event_list(
+        str(events), "source", fmt="ogip", rmf_file=str(response),
+        file_grant=_grant(events), rmf_grant=_grant(response)
+    )
+    assert result["success"], result
+    project = tmp_path / "source.srproj"
+    saved = ProjectService(state).save(str(project), _write_grant(project), {})
+    assert saved["success"], saved
+    restored = StateManager()
+    opened = ProjectService(restored).reopen(str(project), _grant(project))
+    assert opened["success"], opened
+    output = tmp_path / "source.ecsv"
+    exported = IOUtilityService(restored).export_object(
+        "event_list", "source", "ecsv", str(output), _write_grant(output)
+    )
+    assert exported["success"], exported
+    table = Table.read(output, format="ascii.ecsv")
+    np.testing.assert_array_equal(table["energy"], [1., 3.])
+    np.testing.assert_array_equal(table["pi"], [0, 1])
+    record = table.meta["rmf_conversion_provenance"]
+    expected = hashlib.sha256(
+        b"stingray-explorer.ebounds.keV.v1\0" + np.array([0, 1], dtype="<i8").tobytes()
+        + np.array([.5, 2., 1.5, 4.], dtype="<f8").tobytes()
+    ).hexdigest()
+    assert record["parameters"]["ebounds_sha256"] == expected

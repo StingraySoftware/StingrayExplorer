@@ -2393,3 +2393,32 @@ async def test_scan_setting_reaches_each_ingestion_route(tmp_path, mode):
         np.testing.assert_array_equal(events.time, times[(times >= 128) & (times < 160)])
     finally:
         jobs.shutdown()
+
+
+@pytest.mark.parametrize("kind", ["mixed", "missing", "unitless", "duplicate"])
+def test_ingestion_response_normalizes_bounds_and_checks_channels(tmp_path, kind):
+    from tests.test_io_utility_service import write_rmf
+
+    events = tmp_path / "input.evt"
+    response = tmp_path / "response.rmf"
+    _write_event_fits(events)
+    write_rmf(
+        response, channels={"missing": (0, 3), "duplicate": (0, 0)}.get(kind, (1, 0)),
+        e_min=(2000., 500.), e_max=(4., 1.5),
+        units=(None, None) if kind == "unitless" else ("eV", "keV"),
+    )
+    state = StateManager()
+    result = DataService(state).load_event_list(
+        str(events), "source", fmt="ogip", rmf_file=str(response),
+        file_grant=_grant(events), rmf_grant=_grant(response)
+    )
+    if kind == "mixed":
+        assert result["success"], result
+        data = state.get_event_data("source")
+        np.testing.assert_allclose(data.energy, [1., 3.])
+        np.testing.assert_array_equal(data.pi, [0, 1])
+        assert data.rmf_conversion_provenance["energy_unit"] == "keV"
+        assert str(tmp_path) not in repr(data.rmf_conversion_provenance)
+    else:
+        assert not result["success"]
+        assert not state.has_event_data("source")

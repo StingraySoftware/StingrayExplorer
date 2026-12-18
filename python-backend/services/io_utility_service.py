@@ -9,6 +9,7 @@ are already in state.
 from __future__ import annotations
 
 import copy
+import hashlib
 import importlib
 import json
 import math
@@ -596,8 +597,17 @@ def _energy_unit_scales(
     return (scale_min, scale_max), warnings_out
 
 
+def _ebounds_digest(channels, e_min, e_max):
+    """Fingerprint the exact channel-to-keV mapping, independent of row order."""
+    digest = hashlib.sha256(b"stingray-explorer.ebounds.keV.v1\0")
+    order = np.argsort(channels)
+    for values, dtype in ((channels, "<i8"), (e_min, "<f8"), (e_max, "<f8")):
+        digest.update(np.ascontiguousarray(values[order], dtype=dtype).tobytes())
+    return digest.hexdigest()
+
+
 def _load_valid_rmf(
-    stream: BinaryIO, *, require_energy_unit: bool
+    stream: BinaryIO, *, require_energy_unit: bool, allow_point_table: bool = False
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, str | None, list[str]]:
     """Load a bounded EBOUNDS table through public Stingray I/O and validate it."""
     validate_file_size(stream, MAX_RMF_BYTES, "RMF file")
@@ -683,7 +693,11 @@ def _load_valid_rmf(
             "photon energies with E_MAX > 0"
         )
     invalid_bounds = np.flatnonzero(e_min >= e_max)
-    if invalid_bounds.size:
+    if allow_point_table and np.array_equal(e_min, e_max):
+        warnings_out.append(
+            "Legacy point-energy table. Each channel has one energy and no finite response width."
+        )
+    elif invalid_bounds.size:
         index = int(invalid_bounds[0])
         raise ValueError(f"RMF energy bounds row {index} must satisfy E_MIN < E_MAX")
     if require_energy_unit and energy_scales is None:
