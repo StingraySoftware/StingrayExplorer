@@ -238,6 +238,32 @@ def _raise_if_cancelled(cancellation_check) -> None:
         raise InterruptedError("The data operation was cancelled")
 
 
+def _validation_blocks(values, cancellation_check):
+    """Keep transient masks bounded even when the observation fills memory."""
+    for first in range(0, len(values), 65536):
+        _raise_if_cancelled(cancellation_check)
+        yield first, values[first : first + 65536]
+
+
+def _count_outside_gtis(times, gti, ordered, cancellation_check):
+    outside = 0
+    for _, block in _validation_blocks(times, cancellation_check):
+        if ordered and len(gti) > 8:
+            # The last interval starting at or before each photon is its
+            # only possible match. Preserve inclusive stop times here.
+            index = np.searchsorted(gti[:, 0], block, side="right") - 1
+            inside = (index >= 0) & (block <= gti[index, 1])
+        else:
+            # Keep the union semantics for unsorted or overlapping GTIs.
+            inside = np.zeros(len(block), dtype=bool)
+            for i, (start, stop) in enumerate(gti):
+                if i and i % 256 == 0:
+                    _raise_if_cancelled(cancellation_check)
+                inside |= (block >= start) & (block <= stop)
+        outside += int(np.sum(~inside))
+    return outside
+
+
 @contextmanager
 def _decoded_event_stream(
     stream: BinaryIO,
@@ -596,7 +622,7 @@ class DataService(BaseService):
     Handles loading, saving, and managing event lists without any UI dependencies.
     """
 
-    def _fix_inverted_gti(self, event_list: EventList) -> bool:
+    def _fix_inverted_gti(self, event_list: EventList, *, cancellation_check=None) -> bool:
         """
         Fix inverted GTI intervals in an EventList (in-place).
 
@@ -615,23 +641,24 @@ class DataService(BaseService):
         if event_list.gti is None or len(event_list.gti) == 0:
             return False
 
-        fixed_any = False
-        fixed_gti = []
-        for g in event_list.gti:
-            start, stop = g[0], g[1]
-            if stop < start:
-                # Swap to fix inverted interval
-                fixed_gti.append([stop, start])
-                fixed_any = True
-            else:
-                fixed_gti.append([start, stop])
+        # Leave valid tables in place and publish repairs only after the
+        # last block. Never edit a borrowed array or leave half a repair.
+        original = np.asarray(event_list.gti)
+        fixed_gti = None
+        for first, block in _validation_blocks(original, cancellation_check):
+            inverted = np.flatnonzero(block[:, 1] < block[:, 0])
+            if inverted.size:
+                if fixed_gti is None:
+                    fixed_gti = original.copy()
+                fixed_gti[first + inverted, :2] = block[inverted, 1::-1]
 
-        if fixed_any:
-            event_list.gti = np.array(fixed_gti)
+        if fixed_gti is None:
+            return False
+        _raise_if_cancelled(cancellation_check)
+        event_list.gti = fixed_gti
+        return True
 
-        return fixed_any
-
-    def _validate_gti(self, event_list: EventList) -> List[str]:
+    def _validate_gti(self, event_list: EventList, *, cancellation_check=None) -> List[str]:
         """
         Validate GTI (Good Time Intervals) for an EventList.
 
@@ -657,26 +684,28 @@ class DataService(BaseService):
 
         # Check 2: Invalid GTI intervals (stop <= start)
         invalid_intervals = []
-        for i, (start, stop) in enumerate(event_list.gti):
+        invalid_count = 0
+        ordered = True
+        gti = np.asarray(event_list.gti)
+        for i, (start, stop) in enumerate(gti):
+            if i % 256 == 0:
+                _raise_if_cancelled(cancellation_check)
+            if not start < stop or (i and start < gti[i - 1, 1]):
+                ordered = False
             if stop <= start:
-                invalid_intervals.append(i)
+                invalid_count += 1
+                if invalid_count <= 5:
+                    invalid_intervals.append(i)
         if invalid_intervals:
             warnings.append(
-                f"Found {len(invalid_intervals)} invalid GTI interval(s) where stop <= start "
-                f"(indices: {invalid_intervals[:5]}{'...' if len(invalid_intervals) > 5 else ''})"
+                f"Found {invalid_count} invalid GTI interval(s) where stop <= start "
+                f"(indices: {invalid_intervals}{'...' if invalid_count > 5 else ''})"
             )
 
         # Check 3: Events outside GTI boundaries
         if event_list.time is not None and len(event_list.time) > 0:
             times = event_list.time
-            gti = event_list.gti
-
-            # Check if each event falls within at least one GTI
-            inside_gti = np.zeros(len(times), dtype=bool)
-            for start, stop in gti:
-                inside_gti |= (times >= start) & (times <= stop)
-
-            events_outside = np.sum(~inside_gti)
+            events_outside = _count_outside_gtis(times, gti, ordered, cancellation_check)
             if events_outside > 0:
                 total_events = len(times)
                 percent_outside = (events_outside / total_events) * 100
@@ -686,7 +715,9 @@ class DataService(BaseService):
 
         return warnings
 
-    def _validate_data_quality(self, event_list: EventList) -> List[Dict[str, Any]]:
+    def _validate_data_quality(
+        self, event_list: EventList, *, cancellation_check=None
+    ) -> List[Dict[str, Any]]:
         """
         Validate data quality beyond GTI checks.
 
@@ -705,7 +736,13 @@ class DataService(BaseService):
 
         # Check 1: NaN in time array
         if event_list.time is not None and len(event_list.time) > 0:
-            nan_count = int(np.sum(np.isnan(event_list.time)))
+            nan_count = disorder_count = 0
+            for first, block in _validation_blocks(event_list.time, cancellation_check):
+                nan_count += int(np.sum(np.isnan(block)))
+                # Count the pair across each block boundary exactly once.
+                if first:
+                    disorder_count += int(block[0] < event_list.time[first - 1])
+                disorder_count += int(np.sum(block[1:] < block[:-1]))
             validations.append(
                 {
                     "type": "nan_time",
@@ -722,8 +759,6 @@ class DataService(BaseService):
             )
 
             # Check 2: Time ordering (monotonically increasing)
-            time_diffs = np.diff(event_list.time)
-            disorder_count = int(np.sum(time_diffs < 0))
             validations.append(
                 {
                     "type": "time_ordering",
@@ -766,7 +801,10 @@ class DataService(BaseService):
 
         # Check 3: NaN in energy array
         if event_list.energy is not None and len(event_list.energy) > 0:
-            nan_energy = int(np.sum(np.isnan(event_list.energy)))
+            nan_energy = neg_energy = 0
+            for _, block in _validation_blocks(event_list.energy, cancellation_check):
+                nan_energy += int(np.sum(np.isnan(block)))
+                neg_energy += int(np.sum(block < 0))
             validations.append(
                 {
                     "type": "nan_energy",
@@ -783,7 +821,6 @@ class DataService(BaseService):
             )
 
             # Check 4: Negative energy values
-            neg_energy = int(np.sum(event_list.energy < 0))
             validations.append(
                 {
                     "type": "negative_energy",
@@ -826,7 +863,10 @@ class DataService(BaseService):
 
         # Check 5: Negative PI values
         if event_list.pi is not None and len(event_list.pi) > 0:
-            neg_pi = int(np.sum(event_list.pi < 0))
+            neg_pi = sum(
+                int(np.sum(block < 0))
+                for _, block in _validation_blocks(event_list.pi, cancellation_check)
+            )
             validations.append(
                 {
                     "type": "negative_pi",
@@ -857,7 +897,10 @@ class DataService(BaseService):
 
         # Check 6: GTI validity (start < stop for all intervals)
         if event_list.gti is not None and len(event_list.gti) > 0:
-            invalid_gti = sum(1 for g in event_list.gti if g[1] <= g[0])
+            invalid_gti = sum(
+                int(np.sum(block[:, 1] <= block[:, 0]))
+                for _, block in _validation_blocks(np.asarray(event_list.gti), cancellation_check)
+            )
             validations.append(
                 {
                     "type": "gti_validity",
@@ -1324,7 +1367,7 @@ class DataService(BaseService):
             # Fix inverted GTI intervals (common with unsorted data)
             # This must be done before storing, as Stingray's check_gtis
             # will fail on later operations if GTI has start > stop
-            gti_was_fixed = self._fix_inverted_gti(event_list)
+            gti_was_fixed = self._fix_inverted_gti(event_list, cancellation_check=cancellation_check)
             if gti_was_fixed:
                 stingray_warnings.append(
                     "GTI intervals were inverted (start > stop) and have been automatically fixed. "
@@ -1338,12 +1381,16 @@ class DataService(BaseService):
             _raise_if_cancelled(cancellation_check)
 
             # Validate GTI and collect warnings
-            gti_warnings = self._validate_gti(event_list)
+            gti_warnings = self._validate_gti(
+                event_list, cancellation_check=cancellation_check
+            )
             if aligned_gtis is not None:
                 gti_warnings.insert(0, ALIGNED_GTI_NOTE)
 
             # Run comprehensive data quality validation
-            validation_issues = self._validate_data_quality(event_list)
+            validation_issues = self._validate_data_quality(
+                event_list, cancellation_check=cancellation_check
+            )
 
             # Prepare serializable summary (use helper for numpy type conversion)
             summary = {
@@ -2485,12 +2532,14 @@ class DataService(BaseService):
                 event_list.notes = notes
 
             # Fix inverted GTI intervals (common with unsorted data)
-            gti_was_fixed = self._fix_inverted_gti(event_list)
+            gti_was_fixed = self._fix_inverted_gti(event_list, cancellation_check=cancellation_check)
 
             _raise_if_cancelled(cancellation_check)
 
             # Validate GTI and collect warnings
-            gti_warnings = self._validate_gti(event_list)
+            gti_warnings = self._validate_gti(
+                event_list, cancellation_check=cancellation_check
+            )
             if aligned_gtis is not None:
                 gti_warnings.insert(0, ALIGNED_GTI_NOTE)
             if gti_was_fixed:
@@ -2499,7 +2548,9 @@ class DataService(BaseService):
                 )
 
             # Run comprehensive data quality validation
-            validation_issues = self._validate_data_quality(event_list)
+            validation_issues = self._validate_data_quality(
+                event_list, cancellation_check=cancellation_check
+            )
 
             # Calculate loaded duration
             loaded_duration = abs_end - abs_start
@@ -2724,12 +2775,14 @@ class DataService(BaseService):
                 event_list.notes = notes
 
             # Fix inverted GTI intervals (common with unsorted data)
-            gti_was_fixed = self._fix_inverted_gti(event_list)
+            gti_was_fixed = self._fix_inverted_gti(event_list, cancellation_check=cancellation_check)
 
             _raise_if_cancelled(cancellation_check)
 
             # Validate GTI and collect warnings
-            gti_warnings = self._validate_gti(event_list)
+            gti_warnings = self._validate_gti(
+                event_list, cancellation_check=cancellation_check
+            )
             if aligned_gtis is not None:
                 gti_warnings.insert(0, ALIGNED_GTI_NOTE)
             if gti_was_fixed:
@@ -2738,7 +2791,9 @@ class DataService(BaseService):
                 )
 
             # Run comprehensive data quality validation
-            validation_issues = self._validate_data_quality(event_list)
+            validation_issues = self._validate_data_quality(
+                event_list, cancellation_check=cancellation_check
+            )
 
             summary = {
                 "name": name,
