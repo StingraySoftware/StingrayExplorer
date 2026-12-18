@@ -75,6 +75,21 @@ The workflow starts another averaged power spectrum on a stored
 light curve, leaves the page, returns and cancels it. Only the earlier
 successful result should remain in the catalogue and on screen.
 
+Use `--navigation` to measure three light curve and spectrum round trips
+before and after 102 real jobs rejected locally by the URL port policy.
+The check compares backend and sidebar history, exercises search and jobs
+with the keyboard, checks the console preference and clears history after
+saving. The revision must stay clean. Timings include two animation frames
+and are diagnostic. With `--spectrum-workers` it also holds the real result
+request during a clear, checks the retrieved bins against direct output
+and repeats cancellation after filling the job history.
+
+Use `--backend-recovery` to exercise an unexpected backend exit after
+opening a saved copy. This check ends only the isolated test application's
+own Python child. It verifies the unsaved draft guard, restarts into an
+empty backend, reopens the saved snapshot and checks the result identity
+and diagnostic values before exporting. Use it with the source workflow.
+
 Use `--event-workers` for direct and background runs of both correlations,
 all six energy spectra and Colour Diagrams. Use `--deadtime-workers` for
 model and FAD corrections. The latter generates two more FITS files from

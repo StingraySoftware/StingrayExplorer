@@ -22,6 +22,8 @@ import { parseArgs } from 'node:util';
 import { checkBundledExample, checkIngestion, checkRemoteIngestion } from './ingestion.mjs';
 import { checkEventWorkers, checkDeadtimeWorkers } from './event-workers.mjs';
 import { checkSpectrumWorker, cancelCurveWorker } from './spectrum-workers.mjs';
+import { checkBackendRecovery } from './backend-recovery.mjs';
+import { checkBusyNavigation, checkClear, checkConsole, checkKeyboard, checkPendingResult } from './navigation.mjs';
 import { checkCandidateHandoffs } from './candidate-handoffs.mjs';
 import { checkCrossHandoffs } from './cross-handoffs.mjs';
 import { checkPlotDownloads } from './plot-downloads.mjs';
@@ -30,6 +32,8 @@ import { replaceSpectrumWithPendingDiagnostic } from './workspace_observations.m
 
 const { values } = parseArgs({ options: {
   'tools-dir': { type: 'string' },
+  navigation: { type: 'boolean' },
+  'backend-recovery': { type: 'boolean' },
   ingestion: { type: 'boolean' },
   'bundled-example': { type: 'boolean' },
   'remote-ingestion': { type: 'boolean' },
@@ -197,7 +201,12 @@ try {
   });
   page.on('pageerror', (error) => rendererErrors.push(String(error)));
   page.setDefaultTimeout(30_000);
-  await page.waitForFunction(() => Boolean(window.electronAPI));
+  // firstWindow can point at the hidden about:blank before Vite has
+  // loaded the renderer. Only probe the preload on the application page.
+  await page.waitForURL(url => url.origin === 'http://localhost:5173', {
+    waitUntil: 'domcontentloaded', timeout: 120_000,
+  });
+  assert.equal(await page.evaluate(() => typeof window.electronAPI?.getBackendStatus), 'function');
   const ready = await poll(backendStatus, (status) => status.phase === 'ready', 'authenticated backend readiness', 240_000);
   initialChildren = await processChildren();
   await page.evaluate(() => {
@@ -217,6 +226,11 @@ try {
   await clickMenu(['View', 'Toggle Sidebar']);
   await page.getByRole('button', { name: 'toggle sidebar', exact: true }).getByTestId('MenuOpenIcon').waitFor();
   record('native Preferences and sidebar commands reach renderer controls');
+
+  if (values.navigation) {
+    await checkConsole({ page, clickMenu, applicationMenu });
+    record('Preferences and the console share one keyboard-accessible visibility state');
+  }
 
   const example = values['bundled-example'] && await checkBundledExample({
     page, selectDialog, clickMenu, choose, navigate, responseAfter, output, poll,
@@ -320,7 +334,13 @@ try {
     await page.getByLabel('Time bin dt (s)', { exact: true }).fill('0.125');
     const single = await compute('power-spectrum');
     if (workers) {
-      await checkSpectrumWorker({ page, responseAfter }, 'power-spectrum', single.data);
+      const run = () => checkSpectrumWorker({ page, responseAfter }, 'power-spectrum', single.data);
+      if (values.navigation) {
+        await checkPendingResult({ page, run, poll });
+        record('clearing finished jobs preserves a completed worker with an unread result');
+      } else {
+        await run();
+      }
       const peaks = await responseAfter('/api/spectrum/significant-powers', () =>
         page.getByRole('button', { name: 'Find significant powers', exact: true }).click());
       // Sampling at 8 Hz aliases the injected 5 Hz signal to 3 Hz.
@@ -418,6 +438,22 @@ try {
   await page.getByText(`Result ID: ${current.data.result_id}`, { exact: true }).waitFor();
   record('results and diagnostics survive route navigation', { parent_result_id: current.data.result_id, rms: rms.data.rms });
 
+  if (values.navigation) {
+    const metrics = await checkBusyNavigation({ page, navigate, poll,
+      curveId: lightcurve.data.result_id, spectrumId: current.data.result_id });
+    assert.equal(await page.getByLabel('Band rms result').innerText(), rmsText);
+    assert.equal(await page.getByLabel('Significant powers result').innerText(), significanceText);
+    record('navigation keeps both results with one hundred completed jobs', metrics);
+    await checkKeyboard({ page, clickMenu, spectrumId: current.data.result_id });
+    record('keyboard access to collapsed jobs, search dismissal and route selection');
+    if (workers) {
+      await cancelCurveWorker({ page, navigate, responseAfter }, current.data);
+      assert.equal(await page.getByLabel('Band rms result').innerText(), rmsText);
+      assert.equal(await page.getByLabel('Significant powers result').innerText(), significanceText);
+      record('cancellation after a full job history keeps the current spectrum and diagnostics');
+    }
+  }
+
   if (values['plot-downloads']) {
     const figures = await checkPlotDownloads({ electronApp, page, output, poll }, current.data.result_id);
     record('PNG and SVG downloads preserve the selected spectrum and displayed axes', { figures });
@@ -439,6 +475,10 @@ try {
   await workspaceSettled(true);
   const initialProjectDigest = createHash('sha256').update(await readFile(project)).digest('hex');
   record('native Save writes a real self-contained project');
+  if (values.navigation) {
+    await checkClear({ page, workspaceSettled });
+    record('clearing job history preserves the saved workspace revision');
+  }
   await selectDialog('save', projectCopy);
   await responseAfter('/api/projects/save', () => clickMenu(['File', 'Save As...']));
   await workspaceSettled(true);
@@ -486,6 +526,15 @@ try {
   assert.equal(await page.getByLabel('Significant powers result').innerText(), significanceText);
   assert.ok(reopened.data);
   record('native Open restores original result identities, diagnostic outputs and unsent drafts');
+
+  if (values['backend-recovery']) {
+    initialChildren = [...initialChildren, ...await processChildren()];
+    await checkBackendRecovery({ page, python, root, applicationProcess, backendStatus, guard, poll,
+      workspaceSettled, clickMenu, selectDialog, responseAfter, project: protectedProject, productId: current.data.result_id });
+    assert.equal(await page.getByLabel('Band rms result').innerText(), rmsText);
+    assert.equal(await page.getByLabel('Significant powers result').innerText(), significanceText);
+    record('unexpected backend exit keeps draft protection and restores the saved diagnostics');
+  }
 
   if (pairs) {
     await checkStoredPairs(historyTools, pairs, 'reopened');
@@ -565,7 +614,7 @@ try {
     openDialogCalls: globalThis.__acceptanceOpenDialogCalls ?? 0,
   })).catch(() => null) : null;
   const renderer = page && !page.isClosed() ? await page.evaluate(() => ({
-    url: location.href, routerState: history.state, menuCommands: window.__acceptanceMenuCommands,
+    url: location.href, hasBridge: !!window.electronAPI, routerState: history.state, menuCommands: window.__acceptanceMenuCommands,
   })).catch(() => null) : null;
   await writeFile(join(output, 'result.json'), JSON.stringify({ status: 'failed', checks, boundary, renderer, rendererNavigations, rendererErrors, error: String(error) }, null, 2));
   if (page && !page.isClosed()) await page.screenshot({ path: join(output, 'failure.png'), fullPage: true }).catch(() => {});
