@@ -1248,6 +1248,45 @@ def check_spin_ephemeris(archive, manifest, identities):
     print("verified exact spin epoch, full fold, 1024 phaseogram bins and separate manual edit")
 
 
+def spacecraft_reference(directory):
+    from astropy import units as u
+    from astropy.coordinates import get_body_barycentric_posvel, SkyCoord
+    from astropy.constants import c
+    from astropy.time import Time, TimeDelta
+
+    events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
+    raw = np.r_[events["TIME"],0,128]
+    samples = np.loadtxt(directory / "gcrs_observer.csv", skiprows=1, delimiter=",")
+    xyz = np.array([np.interp(raw,samples[:,1],column) for column in samples[:,2:].T])*u.km
+    tt = Time(58000,format="mjd",scale="tt") + TimeDelta(raw,format="sec")
+    earth, velocity = get_body_barycentric_posvel("earth",tt,ephemeris="builtin")
+    direction = SkyCoord(84.3*u.deg,-27.8*u.deg).cartesian.xyz
+    propagation = direction @ (earth.xyz+xyz)/c
+    clock = (xyz*velocity.xyz).sum(axis=0)/c**2
+    expected = (tt.tdb+propagation+clock-Time(58000,format="mjd",scale="tdb")).sec
+    return expected, events["PI"]
+
+
+def check_spacecraft(directory, archive, manifest, ids, reference):
+    original, corrected, digest = ids
+    assert manifest["event_ids"]["workspace_observation"] == original
+    assert manifest["event_ids"]["spacecraft_tdb"] == corrected != original
+    assert "gcrs_observer.csv" not in json.dumps(manifest)
+    assert sha256((directory / "gcrs_observer.csv").read_bytes()).hexdigest() == digest
+    events = manifest["state"]["$dict"]["event_data"]["$dict"]["spacecraft_tdb"]["attributes"]["$dict"]
+    lineage = events["event_lineage"]["$dict"]
+    assert lineage["parents"][0]["$dict"]["dataset_id"] == original
+    params = lineage["parameters"]["$dict"]
+    assert params["orbit_summary"]["$dict"]["sha256"] == digest
+    assert "orbit" not in params["request"]["$dict"]
+    assert events["timeref"] == "solarsystem" and events["timesys"] == "tdb"
+    expected, pi = reference
+    actual = np.r_[_array(archive,events["_time"]),_array(archive,events["_gti"]).ravel()]
+    np.testing.assert_array_equal(_array(archive,events["pi"]),pi)
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=2e-9)
+    print(f"verified {len(pi)} spacecraft photons and GTI, maximum error {np.max(abs(actual-expected)):.3g} s")
+
+
 def check_timing_corrections(directory, archive, manifest, identities):
     from astropy import units as u
     from astropy.coordinates import EarthLocation, SkyCoord
@@ -1597,6 +1636,9 @@ def main(directory: Path):
     calibration = next((row["calibration"] for row in report["checks"] if "calibration" in row), None)
     weighted = next((row["weighted"] for row in report["checks"] if "weighted" in row), None)
     corrections = next((row["corrections"] for row in report["checks"] if "corrections" in row), None)
+    spacecraft = next((row["spacecraft"] for row in report["checks"] if "spacecraft" in row), None)
+    if spacecraft:
+        reference = spacecraft_reference(directory)
     spin_model = next((row["spinEphemeris"] for row in report["checks"] if "spinEphemeris" in row), None)
     timing = next((row["timingCorrections"] for row in report["checks"] if "timingCorrections" in row), None)
     splits = next((row["partitions"] for row in report["checks"] if "partitions" in row), None)
@@ -1648,6 +1690,8 @@ def main(directory: Path):
                 check_curve_selection(directory, archive, manifests[-1], selection)
             if streamed:
                 check_streamed(directory, archive, manifests[-1], streamed)
+            if spacecraft:
+                check_spacecraft(directory, archive, manifests[-1], spacecraft, reference)
             if spin_model:
                 check_spin_ephemeris(archive, manifests[-1], spin_model)
             if timing:
@@ -1752,7 +1796,7 @@ def main(directory: Path):
         print("Verified original and response-calibrated energies, channel data and provenance in all three projects")
     if observations:
         print("Checked 63 pooled Leahy powers, errors, 13 segments, exposure and parent IDs in three projects")
-    if not any((scan, pulse_bands, timing, products, streamed, dispersion, arrivals, null_id, exchange, presto, xspec, qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
+    if not any((spacecraft, scan, pulse_bands, timing, products, streamed, dispersion, arrivals, null_id, exchange, presto, xspec, qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)

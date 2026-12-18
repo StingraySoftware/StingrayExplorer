@@ -86,6 +86,7 @@ const { values } = parseArgs({ options: {
   'h-test': { type: 'boolean' },
   'phase-dispersion': { type: 'boolean' },
   'spin-ephemeris': { type: 'boolean' },
+  'spacecraft': { type: 'boolean' },
   'timing-corrections': { type: 'boolean' },
   'pulsar-scan': { type: 'boolean' },
   'pulsed-fraction': { type: 'boolean' },
@@ -597,6 +598,47 @@ try {
     await page.getByRole('heading', { name: 'Data Ingestion', exact: true }).waitFor();
     await page.getByRole('button', { name: 'Load Event List', exact: true }).click();
     await page.getByText('pulsar_observation', { exact: true }).first().waitFor();
+  }
+  if (values.spacecraft) {
+    const path = join(output, 'gcrs_observer.csv');
+    const rows = ['MJDREF_TT,TIME_S,GCRS_X_KM,GCRS_Y_KM,GCRS_Z_KM'];
+    for (let t = 0; t <= 128; t += 2) rows.push([58000, t, 7000 - .004*t*t, 7*t, 140].join(','));
+    const bytes = rows.join('\n');
+    const digest = createHash('sha256').update(bytes).digest('hex');
+    await writeFile(path, bytes, { flag: 'wx' });
+    await navigate('/pulsar/search', 'Period Search');
+    await choose('Event list', /workspace_observation/);
+    const panel = page.getByRole('region', { name: 'Timing corrections' });
+    await panel.getByRole('button', { name: 'Timing corrections' }).click();
+    await choose('Timing correction', /Spacecraft TT to barycentric/);
+    const fill = (name, value) => panel.getByLabel(name, { exact: true }).fill(value);
+    const submit = panel.getByRole('button', { name: 'Choose orbit and correct times' });
+    await fill('Right ascension (°)', '84.3');
+    await fill('Declination (°)', '-27.8');
+    await fill('Corrected event list name', 'spacecraft_tdb');
+    await fill('Maximum orbit gap (s)', '0');
+    assert.ok(await submit.isDisabled());
+    await fill('Maximum orbit gap (s)', '1');
+    await selectDialog('open', path);
+    await submit.click();
+    await panel.getByText(/Orbit sampling exceeds/).first().waitFor();
+    await fill('Maximum orbit gap (s)', '2');
+    await selectDialog('open', path);
+    const [submission, delivered] = await Promise.all([
+      responseAfter('/api/pulsar/correct-times', () => submit.click()),
+      page.waitForResponse(item => /^\/api\/jobs\/[^/]+\/result$/.test(new URL(item.url()).pathname)),
+    ]);
+    assert.equal(new URL(delivered.url()).pathname, '/api/jobs/' + submission.data.job_id + '/result');
+    const product = await delivered.json();
+    assert.ok(product.success, product.message);
+    assert.equal(product.data.orbit_summary.sha256, digest);
+    assert.equal(product.data.timeref, 'solarsystem');
+    assert.ok(!JSON.stringify(product.data).includes('gcrs_observer.csv'));
+    await panel.getByText(new RegExp(digest)).first().waitFor();
+    await panel.getByRole('button', { name: 'Use corrected event list' }).click();
+    record('granted spacecraft positions correct local TT after explicit cadence check', {
+      spacecraft: [product.data.source_dataset_id, product.data.dataset_id, digest],
+    });
   }
   if (values['timing-corrections'] || values['spin-ephemeris']) {
     const path = join(output, 'geocentric_input.evt');

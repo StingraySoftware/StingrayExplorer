@@ -56,6 +56,11 @@ identity, input clock, parameters, warnings and range of time changes.
   that direction, divided by the speed of light. It omits proper motion
   and gravitational propagation delays. Spacecraft-local and observatory
   times require independent position and clock corrections first.
+* **Spacecraft TT to barycentric TDB** requires clock-corrected TT with
+  TIMEREF LOCAL. Enter the fixed ICRS coordinates and the maximum acceptable
+  spacing in seconds. Use **Choose orbit and correct times** to select a
+  position table. Apply any mission clock corrections before this step.
+  The orbit method and limitations are described below.
 * **Binary emission times** requires Solar System barycentric TDB. Supply
   the projected semimajor axis in light seconds, orbital period in seconds,
   periastron epoch in TDB seconds relative to MJDREF, eccentricity and
@@ -69,6 +74,39 @@ timing solution and epoch before searching. The numeric MJDREF is retained
 in the output time scale. Avoid applying the same correction twice.
 The input clock resolution remains an instrument property. Paired analyses
 that cannot verify the output ephemeris or source clock reject these inputs.
+
+Spacecraft orbit format
+~~~~~~~~~~~~~~~~~~~~~~~
+
+The input is an ASCII CSV up to 8 MiB with 2–100,000 samples in strictly
+increasing time order. Use this exact header and numeric values. The
+following synthetic rows illustrate the units only.
+
+.. code-block:: text
+
+   MJDREF_TT,TIME_S,GCRS_X_KM,GCRS_Y_KM,GCRS_Z_KM
+   58000.125,0,7000,0,20
+   58000.125,2,6999.984,14,20
+
+Use the same MJDREF as the event list on every row. TIME_S is elapsed TT
+seconds from that reference. Positions are inertial geocentric GCRS
+coordinates in kilometres within 100,000 km of Earth’s centre. Earth-fixed
+vectors must be transformed first. Include all photon times and GTI
+boundaries. Interpolation is linear and never extrapolates. Gaps larger
+than the selected limit cannot intersect an observing interval or contain
+a photon. The orbit digest, cadence limit and frame travel with the result.
+Retain the original CSV separately for reproduction.
+
+The spacecraft position adds a geometric projection and the first-order
+time-scale term :math:`\boldsymbol{r}_{sc}\cdot\boldsymbol{v}_{Earth}/c^2`,
+using the barycentric velocity of Earth as in
+`PINT's satellite observer <https://nanograv-pint.readthedocs.io/en/latest/_modules/pint/observatory/satellite_obs.html>`_.
+Interpolation, astrometry and clock quality limit the accuracy. Evaluate
+the position error against the timing precision you need. A 1 km error
+along the source direction produces about 3.34 microseconds of delay.
+There is no gravitational propagation or proper-motion model. For mission
+clock files and precision relativistic corrections see
+`HEASoft barycorr <https://heasarc.gsfc.nasa.gov/docs/software/lheasoft/help/barycorr.html>`_.
 
 Spin ephemeris input
 ~~~~~~~~~~~~~~~~~~~~~
