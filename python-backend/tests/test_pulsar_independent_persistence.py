@@ -995,7 +995,7 @@ def test_spin_solution_and_conditional_search_draws_survive_export(
         "expected_event_list_id": state.get_event_identity("coherent"),
         "output_name": "calibrated",
         "frequency_min": 1.99, "frequency_max": 2.01, "frequency_count": 5,
-        "fdot": -1e-5, "fddot": 2e-8, "method": "z2_n",
+        "fdot": -1e-5, "fddot": 2e-8, "method": "z2_n", "refine_peak": True,
         "calibration": {
             "null_model": "conditional_homogeneous_poisson", "simulations": 99, "seed": 186,
         },
@@ -1007,5 +1007,7 @@ def test_spin_solution_and_conditional_search_draws_survive_export(
     assert receipt["success"], receipt
     table, metadata = _read_export(path, format_name)
     _assert_complete_export(record, table, metadata)
+    assert metadata["pulsar_product"]["refinement"] == record["refinement"]
+    assert record["refinement"]["status"] == "fitted"
     null = metadata["pulsar_product"]["inference"]["calibration"]
     assert len(null["maxima"]) == 99 and null["seed"] == 186

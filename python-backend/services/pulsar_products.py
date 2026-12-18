@@ -26,7 +26,7 @@ import stingray
 from .assessment_products import _equal
 from .fit_products import _text
 from .pulsar_clock import clock_warnings
-from . import pulsar_calibration
+from . import pulsar_calibration, pulsar_refinement
 from .scientific_compatibility import stored_gti
 from .simulator_products import _preflight, _json_plain
 
@@ -412,6 +412,8 @@ def _header(record, *, view=False):
         for key in ("python", "stingray", "numpy", "scipy", "astropy")
     ):
         _fail("software versions")
+    if "refinement" in record and kind != "pulsar_search":
+        _fail("unexpected refinement")
     return kind
 
 
@@ -798,6 +800,27 @@ def _validate_numerical_product(record, kind):
         ]
         if record.get("candidates") != candidates:
             _fail("ranked sampled-grid candidates")
+        _validate_refinement(record, effective, candidates)
+        if effective.get("refine_peak"):
+            candidate = candidates[0]
+            phases, _ = math._phases(data, candidate["frequency"], nbin)
+            expected = pulsar_refinement.refine(
+                effective,
+                data,
+                candidate,
+                phases,
+                lambda: None,
+                saved=record["refinement"],
+            )
+            for key, value in expected.items():
+                stored = record["refinement"].get(key)
+                if isinstance(value, float):
+                    if stored is None or not np.isclose(
+                        stored, value, rtol=2e-12, atol=0
+                    ):
+                        _fail("peak refinement")
+                elif stored != value:
+                    _fail("peak refinement")
         # This is deterministic verification of the saved sufficient statistics,
         # not a new native search or scientific worker. Verify every row once;
         # the bounded value-only cache avoids repeating this on each GET/export.
@@ -824,6 +847,17 @@ def _validate_numerical_product(record, kind):
             not in record["warnings"]
         ):
             _fail("searched-range significance warning")
+
+
+def _validate_refinement(record, settings, candidates):
+    if settings.get("refine_peak"):
+        if pulsar_refinement.WARNING not in record["warnings"]:
+            _fail("peak refinement warning")
+        pulsar_refinement.validate_projection(
+            record.get("refinement"), settings, candidates[0], record["input_summary"]
+        )
+    elif "refinement" in record:
+        _fail("unexpected refinement")
 
 
 def _projection(record):
@@ -1231,6 +1265,7 @@ def _validate_view_structure(view):
             ):
                 _fail("display candidate rows")
             candidate_indices.append(row["index"])
+        _validate_refinement(view, expected_settings, candidates)
         if len(set(candidate_indices)) != len(candidate_indices):
             _fail("display duplicate candidates")
         indices = np.asarray(display.get("frequency_indices"))

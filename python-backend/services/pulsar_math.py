@@ -23,7 +23,7 @@ from stingray.pulse.pulsar import (
     z_n_events,
 )
 
-from . import pulsar_spin, pulsar_calibration
+from . import pulsar_spin, pulsar_calibration, pulsar_refinement
 from .analysis_helpers import collect_warnings
 from .psd_fit_math import FitCancelled
 
@@ -121,6 +121,7 @@ def validate_pulsar_settings(kind, settings, n_events=None, n_gtis=None):
             "method",
             "nharm",
             "calibration",
+            "refine_peak",
         }
         if kind == "search"
         else {"frequency"}
@@ -154,6 +155,21 @@ def validate_pulsar_settings(kind, settings, n_events=None, n_gtis=None):
         if method not in {"epoch_folding", "z2_n"}:
             raise ValueError("Search method must be epoch_folding or z2_n")
         nharm = _integer(settings.get("nharm", 2), "Harmonics", 1, 16)
+        if not isinstance(settings.get("refine_peak", False), bool):
+            raise ValueError("Peak refinement requires a boolean setting")
+        if settings.get("refine_peak"):
+            if method != "z2_n":
+                raise ValueError(
+                    "Peak refinement requires the unbinned Z squared n statistic"
+                )
+            if (
+                n_events is not None
+                and n_events * nharm * 70 > PULSAR_LIMITS["max_search_work"]
+            ):
+                raise ValueError(
+                    "Reduce harmonics or events to stay within the refinement budget"
+                )
+            result["refine_peak"] = True
         if "calibration" in settings:
             from models.pulsar import SearchCalibration
 
@@ -722,6 +738,10 @@ def limitations(settings):
         notes[-1] = (
             "Candidates are sampled grid maxima. Calibration applies only to the maximum over this prespecified grid."
         )
+    if settings.get("refine_peak"):
+        notes[-1] = (
+            "The candidate table retains the sampled grid. The separate fit is local to the highest peak."
+        )
     return notes
 
 
@@ -977,6 +997,13 @@ def compute_pulsar_search(
         result["warnings"].append(
             "Some linear local probabilities underflowed to 0.0; their finite natural-log probabilities are preserved."
         )
+    if effective.get("refine_peak"):
+        candidate = result["candidates"][0]
+        phases, _ = _phases(data, candidate["frequency"], nbin)
+        result["refinement"] = pulsar_refinement.refine(
+            effective, data, candidate, phases, lambda: _cancel(cancel_check)
+        )
+        result["warnings"].append(pulsar_refinement.WARNING)
     if simulations:
         bins = np.linspace(0, 1, nbin + 1)
 

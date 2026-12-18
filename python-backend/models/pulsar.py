@@ -79,6 +79,9 @@ class SearchCalibration(BaseModel):
 
 
 class PulsarSearchRequest(PulsarRequest):
+    refine_peak: bool = Field(
+        default=False, strict=True, exclude_if=lambda value: not value
+    )
     calibration: SearchCalibration | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
