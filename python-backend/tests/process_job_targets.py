@@ -65,3 +65,11 @@ def runaway(payload, emit):
         # np.ones writes every page, so resident memory really grows.
         blocks.append(np.ones(4 * 1024 * 1024))
         time.sleep(0.01)
+
+
+def hold_input_pipe(receiver, writing):
+    """Report the first bytes and leave the pipe full until the test stops us."""
+    with receiver:
+        if receiver.poll(30):
+            writing.set()
+            time.sleep(30)

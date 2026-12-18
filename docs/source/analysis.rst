@@ -284,6 +284,12 @@ started, and the job is shown as *cancelled*, not as failed. Each worker runs
 under a memory limit, so a calculation that grows too large is stopped instead
 of exhausting the machine.
 
+Cancellation and worker memory checks continue while the backend prepares
+and sends the analysis input. A large array may still take time to finish
+serializing. The backend keeps the input memory reserved until the sender
+has stopped. If the backend exits unexpectedly, the worker watches for
+that loss and stops its child processes before exiting.
+
 Spawned analysis workers also share a memory allowance. Admission reserves each
 worker's complete cap and accounts for retained input allocations, counting
 shared arrays once. Jobs wait before spawning when their allowance cannot fit;

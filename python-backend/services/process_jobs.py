@@ -16,6 +16,7 @@ address-space limit inside the worker.
 import multiprocessing
 import os
 import queue as queue_module
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from typing import Any, Callable, List, Optional
 
@@ -77,14 +78,59 @@ def _kill_tree(process):
             member.terminate()
         except psutil.NoSuchProcess:
             pass
-    _, alive = psutil.wait_procs(members, timeout=3)
+    # multiprocessing must reap its own child. On POSIX, letting psutil
+    # consume the worker's exit status leaves Process.is_alive() true.
+    process.join(timeout=3)
+    if process.is_alive() and members:
+        try:
+            members[0].kill()
+        except psutil.NoSuchProcess:
+            pass
+        process.join(timeout=3)
+    _, alive = psutil.wait_procs(members[1:], timeout=3)
     for member in alive:
         try:
             member.kill()
         except psutil.NoSuchProcess:
             pass
     psutil.wait_procs(alive, timeout=3)
-    process.join(timeout=3)
+
+
+def _stop_if_needed(worker, should_cancel, cap):
+    if should_cancel():
+        _kill_tree(worker)
+        return ProcessJobOutcome("cancelled", error="Cancelled")
+    if cap and _resident_bytes(worker.pid) > cap:
+        _kill_tree(worker)
+        return ProcessJobOutcome(
+            "memory_exceeded",
+            error=(
+                f"The analysis exceeded the {cap / 1024**2:.0f} MB memory cap "
+                "and was stopped; use a coarser time bin, a shorter segment "
+                "or a smaller input"
+            ),
+        )
+    return None
+
+
+def _transfer_input(worker, sender, payload, should_cancel, cap):
+    """Keep the caller polling while multiprocessing pickles and writes the input."""
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="analysis-input") as pool:
+        transfer = pool.submit(sender.send, payload)
+        try:
+            while not transfer.done():
+                wait([transfer], timeout=POLL_SECONDS)
+                if not transfer.done():
+                    outcome = _stop_if_needed(worker, should_cancel, cap)
+                    if outcome is not None:
+                        # Killing the reader unblocks a full pipe. Join the sender
+                        # before closing it or releasing the job's input budget.
+                        return outcome
+            transfer.result()  # Propagate the original serialization or pipe error.
+        finally:
+            if not transfer.done() and worker.is_alive():
+                _kill_tree(worker)
+    return None
 
 
 def run_process_job(
@@ -141,24 +187,12 @@ def run_process_job(
                 outcome = ProcessJobOutcome("failed", error=data)
             if outcome is not None:
                 break
-            if should_cancel():
-                _kill_tree(worker)
-                outcome = ProcessJobOutcome("cancelled", error="Cancelled")
-            elif cap and _resident_bytes(worker.pid) > cap:
-                _kill_tree(worker)
-                outcome = ProcessJobOutcome(
-                    "memory_exceeded",
-                    error=(
-                        f"The analysis exceeded the {cap / 1024**2:.0f} MB memory cap "
-                        "and was stopped; use a coarser time bin, a shorter segment "
-                        "or a smaller input"
-                    ),
-                )
-            elif kind == "ready":
-                # Keep the existing multiprocessing serialization semantics.
-                # A failed send closes the pipe before we join the worker.
+            outcome = _stop_if_needed(worker, should_cancel, cap)
+            if outcome is not None:
+                break
+            if kind == "ready":
                 with sender:
-                    sender.send(payload)
+                    outcome = _transfer_input(worker, sender, payload, should_cancel, cap)
             elif not worker.is_alive() and messages.empty():
                 outcome = ProcessJobOutcome(
                     "failed",
