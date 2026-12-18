@@ -37,6 +37,7 @@ const { values } = parseArgs({ options: {
   'backend-recovery': { type: 'boolean' },
   'worker-recovery': { type: 'boolean' },
   'macos-project-open': { type: 'boolean' },
+  'renderer-recovery': { type: 'boolean' },
   'legacy-project': { type: 'boolean' },
   ingestion: { type: 'boolean' },
   'bundled-example': { type: 'boolean' },
@@ -686,18 +687,82 @@ try {
   }
 
   initialChildren = [...initialChildren, ...await processChildren()];
-  // Exercise explicit discard on application quit after one final unsaved edit.
-  await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
-  await page.getByLabel('Segment size (s)', { exact: true }).fill('32');
   let quitFetchErrors = 0;
   page.on('console', message => {
     if (message.type() === 'error' && message.text().startsWith('[ApiClient] Fetch error:')) {
       quitFetchErrors++;
     }
   });
-  await electronApp.evaluate(({ app }) => { app.quit(); });
-  assert.equal((await backendStatus()).phase, 'ready');
-  await guard.getByRole('button', { name: 'Discard changes and continue', exact: true }).click();
+  if (values['renderer-recovery']) {
+    if ((await workspaceSettled()).dirty) {
+      await selectDialog('save', join(output, 'before-renderer-reload.srproj'));
+      await responseAfter('/api/projects/save', () => clickMenu(['File', 'Save As...']));
+      await workspaceSettled(true);
+    }
+    // A Playwright page remains marked as crashed after Chromium has
+    // replaced the process. Inspect the new document via its Electron owner.
+    const evaluate = fn => electronApp.evaluate(({ BrowserWindow }, source) => {
+      const [window] = BrowserWindow.getAllWindows();
+      if (new URL(window.webContents.getURL()).origin !== 'http://localhost:5173') {
+        throw new Error('Expected the local test renderer');
+      }
+      return window.webContents.executeJavaScript(source);
+    }, '(' + fn.toString() + ')()');
+    const snapshot = () => evaluate(async () => {
+      const { refreshWorkspaceBackendState } = await import('/src/api/workspaceBackendState.ts');
+      const { spectrumApi } = await import('/src/api/spectrumApi.ts');
+      const state = await refreshWorkspaceBackendState();
+      const results = await spectrumApi.listSpectra();
+      if (!results.success) throw new Error('Unable to verify the retained spectra');
+      return { session: state.backend_session_id, revision: state.state_revision,
+        ids: results.data.map(item => item.result_id).sort() };
+    });
+    const before = await snapshot();
+    assert.ok(before.ids.includes(current.data.result_id));
+    const generation = (await backendStatus()).generation;
+    await electronApp.evaluate(async ({ BrowserWindow }) => {
+      const windows = BrowserWindow.getAllWindows();
+      if (windows.length !== 1 || new URL(windows[0].webContents.getURL()).origin !== 'http://localhost:5173') {
+        throw new Error('Expected only the isolated test renderer');
+      }
+      const contents = windows[0].webContents;
+      const gone = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('Renderer did not exit')), 20_000);
+        contents.once('render-process-gone', () => { clearTimeout(timer); resolve(); });
+      });
+      contents.forcefullyCrashRenderer();
+      await gone;
+    });
+    await clickMenu(['View', 'Reload']);
+    await poll(() => electronApp.evaluate(({ BrowserWindow }) => {
+      const contents = BrowserWindow.getAllWindows()[0].webContents;
+      return !contents.isCrashed() && !contents.isLoadingMainFrame();
+    }), Boolean, 'renderer recovery');
+    await poll(() => evaluate(() => document.body?.innerText.includes('Backend Ready')),
+      Boolean, 'backend in replacement renderer');
+    const status = () => evaluate(() => window.electronAPI.getBackendStatus());
+    assert.equal((await status()).generation, generation);
+    assert.deepEqual(await snapshot(), before);
+    record('renderer reload after a crash retains the backend revision and all spectrum identities');
+    await electronApp.evaluate(({ app }) => { app.quit(); });
+    await poll(() => evaluate(() =>
+      document.querySelector('[role="dialog"]')?.innerText.includes('Unsaved analysis work')),
+    Boolean, 'reloaded workspace quit guard');
+    assert.equal((await status()).phase, 'ready');
+    await evaluate(() => {
+      const buttons = document.querySelectorAll('[role="dialog"] button');
+      const discard = [...buttons].find(button => button.textContent === 'Discard changes and continue');
+      if (!discard || discard.disabled) throw new Error('Expected the discard control after reload');
+      discard.click();
+    });
+  } else {
+    // Exercise explicit discard on application quit after one final unsaved edit.
+    await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
+    await page.getByLabel('Segment size (s)', { exact: true }).fill('32');
+    await electronApp.evaluate(({ app }) => { app.quit(); });
+    assert.equal((await backendStatus()).phase, 'ready');
+    await guard.getByRole('button', { name: 'Discard changes and continue', exact: true }).click();
+  }
   const exit = await poll(async () => ({
     code: applicationProcess.exitCode, signal: applicationProcess.signalCode,
   }), (status) => status.code !== null || status.signal !== null, 'graceful application exit');

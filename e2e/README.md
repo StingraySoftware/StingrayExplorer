@@ -126,6 +126,13 @@ selects a different snapshot from the one suggested by the event. Only
 the picker selection should be granted and restored. This exercises the
 running application without changing Launch Services registration.
 
+Use `--renderer-recovery` to check a renderer crash while the backend
+remains healthy. The workflow saves any outstanding edits before forcing
+the isolated window's renderer to exit. It reloads through the View menu,
+compares the backend session, revision and spectrum IDs and checks the
+quit guard on the replacement document. This tests recovery of backend
+data. It does not establish recovery of unsaved renderer edits.
+
 Use `--event-workers` for direct and background runs of both correlations,
 all six energy spectra and Colour Diagrams. Use `--deadtime-workers` for
 model and FAD corrections. The latter generates two more FITS files from
