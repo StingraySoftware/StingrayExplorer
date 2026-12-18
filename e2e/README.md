@@ -119,6 +119,13 @@ terminating the backend, waits for its descendants to exit and verifies
 that the preceding spectrum and draft survive. Both recovery options can
 run together to check idle and active sessions in sequence.
 
+On macOS, `--macos-project-open` uses Swift to send an Open Documents
+event to the workflow's own Electron process. It checks that both the
+event and Open Recent respect unsaved edits. After restart the picker
+selects a different snapshot from the one suggested by the event. Only
+the picker selection should be granted and restored. This exercises the
+running application without changing Launch Services registration.
+
 Use `--event-workers` for direct and background runs of both correlations,
 all six energy spectra and Colour Diagrams. Use `--deadtime-workers` for
 model and FAD corrections. The latter generates two more FITS files from

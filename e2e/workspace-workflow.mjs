@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -36,6 +36,7 @@ const { values } = parseArgs({ options: {
   navigation: { type: 'boolean' },
   'backend-recovery': { type: 'boolean' },
   'worker-recovery': { type: 'boolean' },
+  'macos-project-open': { type: 'boolean' },
   'legacy-project': { type: 'boolean' },
   ingestion: { type: 'boolean' },
   'bundled-example': { type: 'boolean' },
@@ -53,6 +54,7 @@ const { values } = parseArgs({ options: {
   root: { type: 'string' },
 } });
 const root = values.root ? resolve(values.root) : resolve(dirname(fileURLToPath(import.meta.url)), '..');
+if (values['macos-project-open']) assert.equal(process.platform, 'darwin');
 const requireProject = createRequire(join(root, 'package.json'));
 const requireTools = values['tools-dir']
   ? createRequire(join(resolve(values['tools-dir']), 'package.json')) : requireProject;
@@ -148,8 +150,9 @@ async function responseAfter(endpoint, action, timeout = 30_000) {
 async function selectDialog(kind, path) {
   await electronApp.evaluate(({ dialog }, selection) => {
     if (selection.kind === 'open') {
-      dialog.showOpenDialogSync = () => {
+      dialog.showOpenDialogSync = (...args) => {
         globalThis.__acceptanceOpenDialogCalls = (globalThis.__acceptanceOpenDialogCalls ?? 0) + 1;
+        globalThis.__acceptanceOpenHint = args.at(-1)?.defaultPath;
         return [selection.path];
       };
       dialog.showOpenDialog = async () => {
@@ -162,6 +165,15 @@ async function selectDialog(kind, path) {
         ? ({ canceled: false, filePath: selection.path }) : ({ canceled: true });
     }
   }, { kind, path });
+}
+
+function deliverOpenDocuments(file) {
+  assert.equal(applicationProcess.exitCode, null);
+  assert.equal(applicationProcess.signalCode, null);
+  execFileSync('/usr/bin/swift', [
+    '-module-cache-path', join(output, 'swift-modules'), join(root, 'e2e/open-project-macos.swift'),
+    String(applicationProcess.pid), file,
+  ], { stdio: 'pipe', timeout: 90_000 });
 }
 
 async function backendStatus() {
@@ -513,6 +525,26 @@ try {
   assert.equal(await page.getByLabel('Segment size (s)', { exact: true }).inputValue(), '24');
   record('Cancel protects the current result and unsaved draft from native reload');
 
+  if (values['macos-project-open']) {
+    const calls = () => electronApp.evaluate(() => globalThis.__acceptanceOpenDialogCalls);
+    const before = await calls();
+    const cancelOpen = async () => {
+      await guard.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await guard.waitFor({ state: 'hidden' });
+      assert.equal(await calls(), before);
+      assert.equal(await page.getByLabel('Segment size (s)', { exact: true }).inputValue(), '24');
+      assert.equal((await workspaceSettled()).dirty, true);
+      await page.getByText(`Result ID: ${current.data.result_id}`, { exact: true }).waitFor();
+    };
+    deliverOpenDocuments(project);
+    await cancelOpen();
+    await clickMenu(['File', 'Open Recent']);
+    const recent = page.getByRole('dialog', { name: 'Open recent project' });
+    await recent.getByRole('button', { name: await realpath(projectCopy), exact: true }).click();
+    await cancelOpen();
+    record('Open Documents and Open Recent protect unsaved edits before issuing any new file grant');
+  }
+
   await page.getByRole('button', { name: 'Restart Python backend', exact: true }).click();
   await guard.waitFor();
   await guard.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -547,7 +579,14 @@ try {
   }
 
   await selectDialog('open', protectedProject);
-  const reopened = await responseAfter('/api/projects/open', () => clickMenu(['File', 'Open Project...']));
+  const reopened = await responseAfter('/api/projects/open', () =>
+    values['macos-project-open'] ? deliverOpenDocuments(project) : clickMenu(['File', 'Open Project...']));
+  if (values['macos-project-open']) {
+    // The association points at the earlier snapshot. The picker chose the
+    // protected copy, the only one with a 24-second draft.
+    const hint = await electronApp.evaluate(() => globalThis.__acceptanceOpenHint);
+    assert.equal(await realpath(hint), await realpath(project));
+  }
   await page.getByRole('heading', { name: 'Averaged Power Spectrum', exact: true }).waitFor();
   await page.getByText(`Result ID: ${current.data.result_id}`, { exact: true }).waitFor();
   assert.equal(await page.getByLabel('Segment size (s)', { exact: true }).inputValue(), '24');
