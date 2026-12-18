@@ -12,6 +12,8 @@ export interface PSDSource {
   frequency_range: [number, number] | null;
   averages: number | null;
   eligible: boolean;
+  grouped_parent_id?: string;
+  group_range?: [number, number];
   reason: string | null;
   warnings: string[];
 }
@@ -24,6 +26,7 @@ export interface FitParameterInput {
 export interface PSDFitRequest {
   name: string;
   expected_result_id: string;
+  grouped_parent_id?: string;
   output_name: string;
   model: PSDModelPreset;
   parameters: Record<string, FitParameterInput>;
@@ -57,6 +60,7 @@ export interface PSDFitResult {
   freq: number[];
   power: number[];
   m: number[] | number;
+  grouping?: { bin_counts: number[]; first_fourier_bin: number; fourier_resolution: number };
   model_power: number[];
   ratio: Array<number | null>;
   components: Record<string, number[]>;

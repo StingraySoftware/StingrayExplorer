@@ -94,6 +94,7 @@ export function PSDFitResults({
       currentInputs={currentInputs} result={result} latestRequestCancelled={latestRequestCancelled} />
     {status === 'stale' ? <Alert severity="info">Read-only fit snapshot. Recorded values are preserved; a new fit creates a new result.</Alert> : null}
     <Typography>Parent spectrum: {result.parent.name}</Typography>
+    {result.grouping && <Typography>Grouped Gamma likelihood · {result.grouping.bin_counts.reduce((sum, n) => sum + n, 0)} original frequency bins · {result.grouping.fourier_resolution} Hz original spacing · {result.m} temporal averages</Typography>}
     <Typography sx={{ overflowWrap: 'anywhere' }}>Parent spectrum ID: {result.parent.result_id}</Typography>
     <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap' }}>
       <Chip label={[...MODELS, ...COMBINATIONS].find((item) => item.value === result.model)?.label ?? result.model} />
@@ -131,6 +132,7 @@ export default function PSDModelingWorkbench({
   description = 'Fit a stored power spectrum with an explicit exponential/Gamma likelihood',
 }: PSDModelingWorkbenchProps) {
   const [selected, setSelected] = useWorkspaceState(key('selected'), '');
+  const [acceptedGroup, setAcceptedGroup] = useWorkspaceState(key('groupedLikelihood'), '');
   const [model, setModel] = useWorkspaceState<PSDModelPreset | 'builder'>(key('model'), 'constant');
   const building = model === 'builder';
   const [continuum, setContinuum] = useWorkspaceState<Continuum>(key('continuum'), 'power');
@@ -157,7 +159,10 @@ export default function PSDModelingWorkbench({
   });
   const sources = catalog.data?.success ? catalog.data.data ?? [] : [];
   const source = sources.find((candidate) => sourceValue(candidate) === selected);
-  const sourceAvailable = runner.backendAvailable && Boolean(source?.eligible && source.result_id);
+  const sourceAvailable = runner.backendAvailable && Boolean((source?.eligible || source?.grouped_parent_id) && source.result_id);
+  const groupKey = source?.grouped_parent_id ? JSON.stringify([selected, source.grouped_parent_id]) : '';
+  const grouped = groupKey !== '' && groupKey === acceptedGroup;
+  const grouping = grouped ? { grouped_parent_id: source?.grouped_parent_id } : {};
   const authorityKey = JSON.stringify([epoch.version, selected]);
   const definitiveMissingSource = catalog.isSuccess && catalog.data?.success === true && selected !== '' && !sourceAvailable;
   // This runs at commit, before a promise callback can observe a replacement
@@ -195,9 +200,9 @@ export default function PSDModelingWorkbench({
   const bandValid = minFrequency !== null && maxFrequency !== null && minFrequency > 0 && minFrequency < maxFrequency;
   const optimizerValid = maxIterations !== null && Number.isInteger(maxIterations) && maxIterations >= 20 && maxIterations <= 3000 &&
     numberOfStarts !== null && Number.isInteger(numberOfStarts) && numberOfStarts >= 1 && numberOfStarts <= 5;
-  const canFit = sourceAvailable && Boolean(storedPreset) && bandValid && optimizerValid && !parameterError && outputName.trim() !== '' && !runner.running;
+  const canFit = sourceAvailable && (!groupKey || grouped) && Boolean(storedPreset) && bandValid && optimizerValid && !parameterError && outputName.trim() !== '' && !runner.running;
   const currentInputs = {
-    operation: 'psd_fit', name: source?.name ?? '', expected_result_id: source?.result_id ?? '',
+    operation: 'psd_fit', ...grouping, name: source?.name ?? '', expected_result_id: source?.result_id ?? '',
     output_name: outputName.trim(), model: preset.value, parameters: parameterInputs,
     min_freq: minFrequency, max_freq: maxFrequency, max_iterations: maxIterations, starts: numberOfStarts,
   };
@@ -205,6 +210,7 @@ export default function PSDModelingWorkbench({
   const chooseSource = (value: string) => {
     const next = sources.find((candidate) => sourceValue(candidate) === value);
     selectModelingSource(JSON.stringify([epoch.version, value]));
+    if (value !== selected) setAcceptedGroup('');
     setSelected(value);
     if (next?.frequency_range) {
       setMinimum(String(next.frequency_range[0]));
@@ -237,7 +243,7 @@ export default function PSDModelingWorkbench({
   const fit = () => {
     if (!mounted.current || !canFit || !source?.result_id || minFrequency === null || maxFrequency === null || maxIterations === null || numberOfStarts === null) return;
     const submitted: Omit<PSDFitRequest, 'background'> = {
-      name: source.name, expected_result_id: source.result_id, output_name: outputName.trim(), model: preset.value,
+      ...grouping, name: source.name, expected_result_id: source.result_id, output_name: outputName.trim(), model: preset.value,
       parameters: parameterInputs, min_freq: minFrequency, max_freq: maxFrequency,
       max_iterations: maxIterations, starts: numberOfStarts,
     };
@@ -253,7 +259,8 @@ export default function PSDModelingWorkbench({
         return { success: false, data: null, message: 'The source spectrum changed while fitting. The response was not attached to the current selection.', error: 'The source spectrum changed while fitting. The response was not attached to the current selection.' };
       }
       if (response.success && response.data && (response.data.parent.name !== submitted.name || response.data.parent.result_id !== submitted.expected_result_id ||
-        (source.backend_session_id !== null && response.data.parent.backend_session_id !== source.backend_session_id))) {
+        (source.backend_session_id !== null && response.data.parent.backend_session_id !== source.backend_session_id) ||
+        (submitted.grouped_parent_id && response.data.settings.requested.grouped_parent_id !== submitted.grouped_parent_id))) {
         return { success: false, data: null, message: 'The returned fit belongs to a different spectrum. The displayed fit was kept.', error: 'The returned fit belongs to a different spectrum. The displayed fit was kept.' };
       }
       if (response.success && response.data && !response.data.convergence.success) {
@@ -277,7 +284,7 @@ export default function PSDModelingWorkbench({
             <Select labelId="psd-fit-source-label" label="Stored power spectrum" value={selected} onChange={(event) => chooseSource(event.target.value)} disabled={!runner.backendAvailable || catalog.isPending}>
               <MenuItem value="">Select a spectrum</MenuItem>
               {selected && !source ? <MenuItem value={selected} disabled>Saved source unavailable in the current backend</MenuItem> : null}
-              {sources.map((item) => <MenuItem key={sourceValue(item)} value={sourceValue(item)} disabled={!item.eligible || !item.result_id}>
+              {sources.map((item) => <MenuItem key={sourceValue(item)} value={sourceValue(item)} disabled={(!item.eligible && !item.grouped_parent_id) || !item.result_id}>
                 {item.name} ({item.kind}, {item.norm ?? 'unknown normalization'}){!item.eligible ? ` — ${item.reason ?? 'unsupported input'}` : ''}
               </MenuItem>)}
             </Select>
@@ -286,9 +293,14 @@ export default function PSDModelingWorkbench({
           {catalog.error || (catalog.data && !catalog.data.success) ? <Alert severity="error">{catalog.error instanceof Error ? catalog.error.message : catalog.data?.message || 'The spectrum catalog could not be loaded.'}</Alert> : null}
           {!runner.backendAvailable ? <Alert severity="info">Wait for the backend before selecting an input or fitting. Recorded fits remain visible.</Alert> : null}
           {sources.length === 0 && !catalog.isPending && runner.backendAvailable ? <Alert severity="info">Store an original single or averaged power spectrum in QuickLook before fitting.</Alert> : null}
-          {source ? <Typography variant="body2">{source.n_bins.toLocaleString()} bins; {source.averages ?? 'unknown'} averaged powers per bin. Parent ID: {source.result_id ?? 'unavailable'}</Typography> : null}
+          {source?.grouped_parent_id ? <>
+            <Alert severity="warning">Each group contains {source.group_range?.join('–')} original Fourier bins. The Gamma model assumes a common mean within each group. Narrow features and curved continua can violate this assumption. Use original bins for MCMC and QPO assessment.</Alert>
+            <FormControlLabel control={<Checkbox checked={grouped} onChange={(event) => setAcceptedGroup(event.target.checked ? groupKey : '')} />} label="Use grouped Gamma likelihood" />
+            <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>{source.averages} temporal averages · Original spectrum ID {source.grouped_parent_id}</Typography>
+          </> : null}
+          {source && !source.grouped_parent_id ? <Typography variant="body2">{source.n_bins.toLocaleString()} bins; {source.averages ?? 'unknown'} averaged powers per bin. Parent ID: {source.result_id ?? 'unavailable'}</Typography> : null}
           {source?.warnings.map((warning) => <Alert key={warning} severity="warning">Source spectrum: {warning}</Alert>)}
-          {sources.filter((item) => !item.eligible).map((item) => <Alert key={sourceValue(item)} severity="info">{item.name}: {item.reason ?? 'This input is not supported for PSD fitting.'}</Alert>)}
+          {sources.filter((item) => !item.eligible && !item.grouped_parent_id).map((item) => <Alert key={sourceValue(item)} severity="info">{item.name}: {item.reason ?? 'This input is not supported for PSD fitting.'}</Alert>)}
           <FormControl size="small" fullWidth><InputLabel id="psd-model-label">Model preset</InputLabel>
             <Select labelId="psd-model-label" label="Model preset" value={building ? 'builder' : storedPreset?.value ?? ''} onChange={(event) => setModel(event.target.value as PSDModelPreset | 'builder')}>
               {!storedPreset ? <MenuItem value="" disabled>Choose a supported model</MenuItem> : null}

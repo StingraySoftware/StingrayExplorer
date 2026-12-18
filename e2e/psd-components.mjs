@@ -123,3 +123,44 @@ export async function checkPrior({ page, navigate, choose, responseAfter }, pare
   await field('Noise level prior scale').fill('0.06');
   return { parent, fit: fit.result_id, posterior: data.result_id };
 }
+
+export async function checkGroupedFit({ page, navigate, choose, responseAfter }) {
+  const button = name => page.getByRole('button', { name, exact: true });
+  const field = name => page.getByLabel(name, { exact: true });
+  const identity = id => page.getByText('Result ID: ' + id, { exact: true }).waitFor();
+  await navigate('/quicklook/power-spectrum', 'Power Spectrum');
+  await choose('Event list', /workspace_observation/);
+  await field('Time bin dt (s)').fill('0.0625');
+  await field('Store as (optional)').fill('group_source');
+  const spectrum = (await responseAfter('/api/spectrum/power-spectrum', () => button('Compute').click())).data;
+  await identity(spectrum.result_id);
+  await field('Log rebin fraction f').fill('0.1');
+  await field('Store rebinned as').fill('grouped_source');
+  const grouped = (await responseAfter('/api/spectrum/rebin', () => button('Rebin').click())).data;
+  await identity(grouped.result_id);
+  await button('Send to').click();
+  await page.getByRole('menuitem', { name: 'Fit a model', exact: true }).click();
+  await page.getByRole('heading', { name: 'Maximum Likelihood Fitting' }).waitFor();
+  const consent = page.getByRole('checkbox', { name: 'Use grouped Gamma likelihood' });
+  await consent.waitFor();
+  assert.equal(await button('Fit PSD').isDisabled(), true);
+  await consent.check();
+  await field('Store fit as').fill('grouped_fit');
+  const [submitted, completed] = await Promise.all([
+    responseAfter('/api/modeling/fit', () => button('Fit PSD').click()),
+    page.waitForResponse((response) =>
+      /^\/api\/jobs\/[^/]+\/result$/.test(new URL(response.url()).pathname), { timeout: 180_000 }),
+  ]);
+  assert.equal(new URL(completed.url()).pathname, '/api/jobs/' + submitted.data.job_id + '/result');
+  const outcome = await completed.json();
+  assert.equal(outcome.success, true, outcome.message);
+  const fit = outcome.data;
+  await identity(fit.result_id);
+  assert.equal(fit.parent.result_id, grouped.result_id);
+  assert.equal(fit.settings.requested.grouped_parent_id, spectrum.result_id);
+  assert.equal(fit.grouping.bin_counts.length, grouped.freq.length);
+  assert.ok(new Set(fit.grouping.bin_counts).size > 1);
+  await consent.uncheck();
+  assert.equal(await button('Fit PSD').isDisabled(), true);
+  return { parent: spectrum.result_id, grouped: grouped.result_id, fit: fit.result_id };
+}

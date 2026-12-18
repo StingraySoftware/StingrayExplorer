@@ -15,12 +15,12 @@ the source identity still matches. A fit never replaces its parent spectrum.
 Supported inputs
 ----------------
 
-The initial workflow accepts original, uniformly spaced, positive-frequency
+The default likelihood accepts original, uniformly spaced, positive-frequency
 power spectra with positive powers, Poisson error provenance and validated
 averaging information. The frequency interval selects actual stored bins; it
 does not interpolate or rebin them.
 
-Frequency-rebinned, noise-subtracted, dead-time-corrected, complex, dynamical and
+Noise-subtracted, dead-time-corrected, complex, dynamical and
 unsupported legacy products are refused with an explanation. Transformation
 ancestry is checked as well as current attributes: renormalising an unsupported
 ancestor does not make it eligible. Invalid or uncertain sampling information
@@ -31,6 +31,35 @@ unnormalized powers. The optimizer uses float64 arithmetic. A stored frequency
 or power that cannot be represented exactly in float64 is refused rather than
 silently rounded; accepted input snapshots retain their stored dtypes. Each fit
 is limited to 100,000 selected bins.
+
+Grouped Gamma likelihood
+------------------------
+
+To fit a single frequency rebin, retain the original spectrum and its
+rebinned result. Use **Send to → Fit a model** on the rebinned spectrum,
+or select the product in Model Builder. Review the group sizes and enable
+**Use grouped Gamma likelihood**. Changing the source requires a new choice.
+
+The backend reconstructs each group from consecutive positive-frequency
+Fourier powers. It checks frequency centers, bin widths, arithmetic means,
+normalization, source IDs and averaging before fitting and again before
+storing. A whole-number linear factor may omit a final incomplete group.
+Logarithmic grouping can retain a different count in every group. Fractional
+linear factors share powers across groups and are refused. Rebinning twice
+or renormalizing after grouping is outside this model.
+
+For *m* temporal averages and *k* Fourier bins in a group, the conditional
+Gamma shape is *m k* and the scale is the model mean divided by *m k*.
+This assumes a common mean throughout that group. A continuum that changes
+rapidly or a narrow peak can violate the assumption. Check the original
+spectrum in these cases. The fitted constant level weights each group by
+its count. Fitting the unweighted mean of the grouped powers would give
+the smallest groups excessive influence.
+
+The record keeps *m* as the temporal averaging count. In the exported table
+``fourier_bins`` gives *k* and the column ``m`` gives the effective shape
+for each row. Descriptive comparison requires identical group membership.
+Use original Fourier bins for posterior sampling and calibrated assessment.
 
 Model conventions
 -----------------

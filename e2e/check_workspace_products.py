@@ -1017,6 +1017,35 @@ def restored_fractional_powers(directory, manifests, identity):
     return expected
 
 
+def check_grouped_fit(directory, archive, manifest, ids):
+    from scipy.stats import gamma
+
+    times = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")["TIME"]
+    counts = np.histogram(times, np.arange(2049) / 16)[0]
+    powers = 2 * abs(np.fft.rfft(counts)[1:-1])**2 / counts.sum()
+    state = manifest["state"]["$dict"]
+    for name,key in (("group_source","parent"),("grouped_source","grouped")):
+        saved = state["spectrum_data"]["$dict"][name]["attributes"]["$dict"]
+        assert saved["result_identity"]["$dict"]["result_id"] == ids[key]
+    fit = state["analysis_results"]["$dict"]["grouped_fit"]["$dict"]
+    assert fit["result_id"] == ids["fit"]
+    assert fit["parent"]["$dict"]["result_id"] == ids["grouped"]
+    assert fit["settings"]["$dict"]["requested"]["$dict"]["grouped_parent_id"] == ids["parent"]
+    group = fit["grouping"]["$dict"]
+    sizes = np.asarray(group["bin_counts"])
+    assert group["first_fourier_bin"] == 1 and group["fourier_resolution"] == 1/128
+    assert sizes.sum() == len(powers)
+    starts = np.cumsum(sizes)-sizes
+    means = np.array([powers[a:a+n].mean() for a,n in zip(starts,sizes)])
+    np.testing.assert_array_equal(_array(archive,fit["freq"]), (starts+(sizes+1)/2)/128)
+    np.testing.assert_allclose(_array(archive,fit["power"]), means, rtol=2e-12)
+    np.testing.assert_allclose(_array(archive,fit["model_power"]), powers.mean(), rtol=1e-12)
+    reference = gamma.logpdf(means,sizes,scale=powers.mean()/sizes).sum()
+    np.testing.assert_allclose(fit["statistics"]["$dict"]["log_likelihood"],reference,rtol=1e-11)
+    assert manifest["workspace"]["$dict"]["fields"]["$dict"]["Modeling/PSD Fitting:groupedLikelihood"] == ""
+    print(f"verified {len(powers)} Fourier powers, {len(sizes)} group means, weighted MLE and likelihood")
+
+
 def check_prior_fit(directory, archive, manifest, ids):
     from scipy.stats import cauchy, gamma
 
@@ -1710,6 +1739,7 @@ def main(directory: Path):
     calibration = next((row["calibration"] for row in report["checks"] if "calibration" in row), None)
     weighted = next((row["weighted"] for row in report["checks"] if "weighted" in row), None)
     corrections = next((row["corrections"] for row in report["checks"] if "corrections" in row), None)
+    psd_groups = next((row["psdGroups"] for row in report["checks"] if "psdGroups" in row), None)
     psd_prior = next((row["psdPrior"] for row in report["checks"] if "psdPrior" in row), None)
     psd_components = next((row["psdComponents"] for row in report["checks"] if "psdComponents" in row), None)
     spacecraft = next((row["spacecraft"] for row in report["checks"] if "spacecraft" in row), None)
@@ -1766,6 +1796,8 @@ def main(directory: Path):
                 check_curve_selection(directory, archive, manifests[-1], selection)
             if streamed:
                 check_streamed(directory, archive, manifests[-1], streamed)
+            if psd_groups:
+                check_grouped_fit(directory, archive, manifests[-1], psd_groups)
             if psd_prior:
                 check_prior_fit(directory, archive, manifests[-1], psd_prior)
             if psd_components:
@@ -1876,7 +1908,7 @@ def main(directory: Path):
         print("Verified original and response-calibrated energies, channel data and provenance in all three projects")
     if observations:
         print("Checked 63 pooled Leahy powers, errors, 13 segments, exposure and parent IDs in three projects")
-    if not any((psd_prior, psd_components, spacecraft, scan, pulse_bands, timing, products, streamed, dispersion, arrivals, null_id, exchange, presto, xspec, qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
+    if not any((psd_groups, psd_prior, psd_components, spacecraft, scan, pulse_bands, timing, products, streamed, dispersion, arrivals, null_id, exchange, presto, xspec, qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)

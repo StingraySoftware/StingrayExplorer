@@ -32,6 +32,7 @@ interface Comparison {
   norm: string;
   m: number;
   nested: boolean;
+  grouping?: { bin_counts: number[] };
   warnings: string[];
 }
 
@@ -119,7 +120,7 @@ function ComparisonPanel() {
     <AnalysisResultIdentity inputs={runner.resultInputs} currentInputs={inputs} identity={resultIdentity}
       status={runner.resultStatus} latestRequestCancelled={error === BACKGROUND_CANCELLED_MESSAGE} />
     {result && <>
-      <Typography>{result.spectrum.name} · {result.n_bins} common bins · {result.min_freq}–{result.max_freq} Hz · {result.norm} · {result.m} averages</Typography>
+      <Typography>{result.spectrum.name} · {result.n_bins} common bins · {result.min_freq}–{result.max_freq} Hz · {result.norm} · {result.m} temporal averages{result.grouping ? " · grouped Gamma likelihood" : ""}</Typography>
       <TableContainer><Table size="small" aria-label="Fit comparison statistics">
         <TableHead><TableRow>{['Fit', 'Free', 'Log likelihood', 'AIC', 'BIC', 'Δ log likelihood', 'Δ AIC', 'Δ BIC'].map((label) => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead>
         <TableBody>{[0, 1].map((i) => {

@@ -33,7 +33,7 @@ const SendToMenu: React.FC<SendToMenuProps> = ({ actions, unavailable = [], spec
     ? catalog.data.data?.find((row) => row.name === spectrum.name && row.result_id === spectrum.result_id &&
       row.backend_session_id === spectrum.backend_session_id)
     : undefined;
-  const fit = source?.eligible && source.frequency_range ? {
+  const fit = (source?.eligible || source?.grouped_parent_id) && source.frequency_range ? {
     label: 'Fit a model',
     route: '/modeling/mle',
     fields: {
