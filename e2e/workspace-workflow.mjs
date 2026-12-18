@@ -51,6 +51,7 @@ const { values } = parseArgs({ options: {
   'event-workers': { type: 'boolean' },
   'correlation-workers': { type: 'boolean' },
   'colour-handoffs': { type: 'boolean' },
+  'curve-segments': { type: 'boolean' },
   'curve-transforms': { type: 'boolean' },
   'selection-removal': { type: 'boolean' },
   'curve-identity': { type: 'boolean' },
@@ -346,6 +347,32 @@ try {
       lomb: { id: lombId, curve: lightcurve.data.result_id },
     });
     await navigate('/quicklook/light-curve', 'Light Curve');
+  }
+
+  let segments;
+  if (values['curve-segments']) {
+    const panel = page.getByRole('region', { name: 'Segment variability' });
+    const length = panel.getByLabel('Variability segment (s)');
+    const measure = panel.getByRole('button', { name: 'Measure segments' });
+    await length.fill('0.075');
+    assert.ok(await measure.isDisabled());
+    await length.fill('8');
+    await panel.getByLabel('Store segment table as (optional)').fill('native_variability');
+    const [submission, response] = await Promise.all([
+      responseAfter('/api/lightcurve/segments', () => measure.click()),
+      page.waitForResponse(item => /^\/api\/jobs\/[^/]+\/result$/.test(new URL(item.url()).pathname)),
+    ]);
+    assert.equal(new URL(response.url()).pathname, '/api/jobs/' + submission.data.job_id + '/result');
+    const table = await response.json();
+    assert.ok(table.success, table.message);
+    assert.equal(table.data.lightcurve_id, lightcurve.data.result_id);
+    assert.equal(table.data.n_segments, 16);
+    segments = { id: table.stored_result.result_id, source: table.data.lightcurve_id };
+    await panel.getByText('Result ID: ' + segments.id, { exact: true }).waitFor();
+    await panel.getByRole('button', { name: 'Export result' }).waitFor();
+    await choose('Segment quantity', 'Fractional variability');
+    await length.fill('4');
+    record('segment worker retains the selected light curve and signed variance table', { segments });
   }
 
   let transformed;
@@ -733,6 +760,14 @@ try {
   assert.equal(await page.getByLabel('Significant powers result').innerText(), significanceText);
   assert.ok(reopened.data);
   record('native Open restores original result identities, diagnostic outputs and unsent drafts');
+  if (segments) {
+    await navigate('/quicklook/light-curve', 'Light Curve');
+    await page.getByText('Result ID: ' + segments.id, { exact: true }).waitFor();
+    assert.equal(await page.getByLabel('Variability segment (s)').inputValue(), '4');
+    assert.match(await page.getByRole('combobox', { name: 'Segment quantity' }).innerText(), /Fractional variability/);
+    record('segment table reopens alongside independent length and plot selection');
+    await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
+  }
   if (transformed) {
     await navigate('/quicklook/light-curve', 'Light Curve');
     await page.getByText('Result ID: ' + transformed.run_01, { exact: true }).waitFor();

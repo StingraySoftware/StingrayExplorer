@@ -1,3 +1,4 @@
+import Segments from './Segments';
 import Transforms from './Transforms';
 import { plotSeries } from './plotSeries';
 import { quickLookFields } from '@/api/quickLookFields';
@@ -398,6 +399,10 @@ const LightCurvePage: React.FC = () => {
                     Generate a light curve or view a stored one.
                   </Typography>
                 </Box>
+              )}
+              {result?.name && result.result_id && (
+                <Segments name={result.name} id={result.result_id} dt={result.dt}
+                  disabled={running || !storedResultAvailable} />
               )}
               {result?.name && result.result_id && (
                 <Transforms name={result.name} id={result.result_id} curves={existingQuery.data}

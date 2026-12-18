@@ -39,6 +39,26 @@ Good time intervals
   spectrum. Photons outside GTIs, short GTIs, and incomplete segment tails do
   not contribute to that rate.
 
+Light curve segment variability
+-------------------------------
+
+Consecutive groups restart at gaps. The calculation drops incomplete
+tails and bins crossing GTI edges, and refuses retained bins with partial
+exposure. All measurements use count rates in counts per second.
+
+The sample rms is the square root of the sample variance (divisor N − 1).
+For Poisson counts the noise variance is the mean count per bin divided by
+the squared bin duration. For Gaussian errors it is the mean squared
+supplied rate uncertainty. The standard error on the mean rate is
+``sqrt(noise variance / N)``. It describes independent measurement
+errors only.
+
+Excess variance is the sample variance minus the noise variance. Its
+square root gives intrinsic rms. Fractional variability divides that rms
+by the mean rate. Negative excess variance stays signed and its rms is
+undefined. A nonpositive mean also makes fractional variability undefined.
+Background and detector dead time require separate treatment.
+
 Photon selections
 -----------------
 

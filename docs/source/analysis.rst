@@ -212,6 +212,13 @@ curve IDs in their original order and the segment size for averaged results.
 If a curve has been replaced, select its new version explicitly.
 
 Generate a light curve or select an existing one and click **View**.
+Under **Segment variability**, enter a whole number of bins in seconds.
+Each segment must have at least two bins. A job can return up to 65,536
+segments. The quantity selector switches between the rate, sample rms,
+signed excess variance, intrinsic rms and fractional variability from one
+calculation. Name the table to export all columns. See :doc:`science` for
+the noise model and treatment of gaps.
+
 Under **Transform light curve**, give each new curve a name. The original
 remains available. Transformations run as cancellable jobs, with direct
 links to view or export each product.

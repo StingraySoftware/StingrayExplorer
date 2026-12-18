@@ -498,6 +498,36 @@ def check_lomb_scargle(directory, manifest, ids):
         assert record["peak_frequency"] == freq[np.argmax(expected)]
 
 
+def check_segments(directory, manifest, ids):
+    events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
+    selected = (events["PI"] >= 200) & (events["PI"] < 600)
+    bins = np.histogram(events["TIME"][selected], np.arange(2049) / 16)[0].reshape(16, 128)
+    rates = bins * 16.0
+    mean = rates.sum(axis=1) / 128
+    variance = ((rates - mean[:, None]) ** 2).sum(axis=1) / 127
+    noise = mean * 16
+    excess = variance - noise
+    stored = manifest["state"]["$dict"]["analysis_results"]["$dict"]["native_variability"]["$dict"]
+    saved = manifest["renderer"]["$dict"]["Light curve segment variability"]["$dict"]
+    assert stored["provenance"]["$dict"]["result_id"] == saved["resultIdentity"]["$dict"]["resultId"] == ids["id"]
+    assert stored["lightcurve_id"] == manifest["lightcurve_ids"]["workflow_lc"] == ids["source"]
+    assert saved["resultInputs"]["$dict"]["segment_size"] == 8
+    assert manifest["workspace"]["$dict"]["fields"]["$dict"]["QuickLook/LightCurve/segments:length"] == "4"
+    for record in (stored, saved["result"]["$dict"]):
+        assert record["n_segments"] == 16 and record["samples_per_segment"] == 128
+        for key, values in {
+            "time": np.arange(4,128,8), "mean_rate": mean, "mean_rate_error": np.sqrt(noise / 128),
+            "sample_rms": np.sqrt(variance), "noise_variance": noise, "excess_variance": excess,
+        }.items():
+            np.testing.assert_allclose(record[key], values, rtol=1e-12, atol=1e-12)
+        for key, scale in (("intrinsic_rms", np.ones(16)), ("fractional_variability", mean)):
+            for value, actual, divisor in zip(excess, record[key], scale, strict=True):
+                if value < 0:
+                    assert actual is None
+                else:
+                    np.testing.assert_allclose(actual, np.sqrt(value) / divisor, rtol=1e-12, atol=1e-12)
+
+
 def check_transforms(directory, archive, manifest, ids):
     events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
     keep = (events["PI"] >= 200) & (events["PI"] < 600)
@@ -787,6 +817,7 @@ def main(directory: Path):
     streamed = next((row["streamedId"] for row in report["checks"] if "streamedId" in row), None)
     ingestion = next((row["ingestion"] for row in report["checks"] if "ingestion" in row), None)
     example = next((row["example"] for row in report["checks"] if "example" in row), None)
+    segments = next((row["segments"] for row in report["checks"] if "segments" in row), None)
     transformed = next((row["transformed"] for row in report["checks"] if "transformed" in row), None)
     selection = next((row["curveSelection"] for row in report["checks"] if "curveSelection" in row), None)
     bispectrum = next((row["bispectrum"] for row in report["checks"] if "bispectrum" in row), None)
@@ -800,6 +831,8 @@ def main(directory: Path):
                 check_lomb_scargle(directory, manifests[-1], lomb)
             if bispectrum:
                 check_bispectrum(directory, archive, manifests[-1], bispectrum)
+            if segments:
+                check_segments(directory, manifests[-1], segments)
             if transformed:
                 check_transforms(directory, archive, manifests[-1], transformed)
             if selection:
@@ -815,6 +848,8 @@ def main(directory: Path):
     dashboard = next((row["dashboard"] for row in report["checks"] if "dashboard" in row), None)
     if dashboard:
         check_dashboard(directory, manifests, dashboard)
+    if segments:
+        print("Verified 16 rates, errors, variance, rms and fractional variability in all three projects")
     if transformed:
         print("Six transformed curves, identities, clocks and GTIs verified across all projects")
     if selection:
@@ -857,7 +892,7 @@ def main(directory: Path):
     )
     if candidate:
         check_candidate(directory, manifests, candidate)
-    if not any((pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, bispectrum, dashboard, lomb)):
+    if not any((pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)
