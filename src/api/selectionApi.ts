@@ -27,6 +27,7 @@ export interface AppliedSelection {
 }
 
 export interface SelectionPreview {
+  dataset_id?: string;
   event_list_name: string;
   n_events: number;
   parent_n_events: number;
@@ -63,16 +64,19 @@ export const selectionApi = {
   /** Count the events a selection keeps, without copying or storing anything. */
   previewSelection(
     eventListName: string,
-    selection: EventSelection
+    selection: EventSelection,
+    expectedDatasetId?: string
   ): Promise<ApiResponse<SelectionPreview>> {
     return apiClient.post('/api/data/selection-preview', {
       event_list_name: eventListName,
+      ...(expectedDatasetId && { expected_dataset_id: expectedDatasetId }),
       selection,
     });
   },
 
   deriveFiltered(params: {
     event_list_name: string;
+    expected_dataset_id?: string;
     selection: EventSelection;
     output_name: string;
   }): Promise<ApiResponse<DerivedEventList>> {
@@ -81,6 +85,7 @@ export const selectionApi = {
 
   deriveJoined(params: {
     event_list_names: string[];
+    expected_dataset_ids?: string[];
     gti_strategy: GtiStrategy;
     output_name: string;
   }): Promise<ApiResponse<DerivedEventList>> {
@@ -89,6 +94,7 @@ export const selectionApi = {
 
   deriveSorted(params: {
     event_list_name: string;
+    expected_dataset_id?: string;
     output_name: string;
   }): Promise<ApiResponse<DerivedEventList>> {
     return apiClient.post('/api/data/derived/sort', params);
@@ -96,6 +102,7 @@ export const selectionApi = {
 
   deriveDeadtime(params: {
     event_list_name: string;
+    expected_dataset_id?: string;
     dead_time: number;
     paralyzable: boolean;
     dt_sigma?: number | null;

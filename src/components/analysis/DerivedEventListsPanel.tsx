@@ -32,6 +32,8 @@ import { useEventSelection } from '@/hooks/useEventSelection';
 import { useBackendContext } from '@/context/BackendContext';
 import EventListSelector from './EventListSelector';
 import EventSelectionField from './EventSelectionField';
+import { captureBackendEpoch } from '@/api/backendEpoch';
+import { joinSourceIds, joinSourcesCurrent } from './joinSources';
 import { nameError } from '@/utils/derivedName';
 
 const KEY = 'DataIngestion/DerivedEventLists';
@@ -75,6 +77,8 @@ const DerivedEventListsPanel: React.FC<DerivedEventListsPanelProps> = ({
   // backend restarts, so a stale name cannot select a different dataset.
   const [tab, setTab] = useWorkspaceState(`${KEY}:tab`, 0);
   const [source, setSource] = useWorkspaceState(`${KEY}:eventList`, '');
+  const [datasetId, setDatasetId] = useWorkspaceState(`${KEY}:datasetId`, '');
+  const [joinIds, setJoinIds] = useWorkspaceState<string[]>(`${KEY}:join:sourceIds`, []);
   const [joinNames, setJoinNames] = useWorkspaceState<string[]>(`${KEY}:join:eventListName`, []);
   const [gtiStrategy, setGtiStrategy] = useWorkspaceState<GtiStrategy>(`${KEY}:gtiStrategy`, 'infer');
   const [deadTime, setDeadTime] = useWorkspaceState(`${KEY}:deadTime`, '0.0025');
@@ -93,9 +97,13 @@ const DerivedEventListsPanel: React.FC<DerivedEventListsPanelProps> = ({
   const operations = ['filter', 'join', 'sort', 'deadtime', 'calibrate'] as const;
   const operation = operations[tab] ?? 'filter';
 
+  const sourceId = datasetId || eventLists.find(item => item.name === source)?.dataset_id;
+  const pinnedSource = { event_list_name: source, ...(sourceId && { expected_dataset_id: sourceId }) };
+  const staleJoin = !joinSourcesCurrent(joinNames, eventLists, joinIds);
   let inputProblem: string | null = null;
   if (operation === 'join') {
-    if (joinNames.length < 2) inputProblem = 'Choose at least two event lists to join';
+    if (staleJoin) inputProblem = 'A joined observation was removed or replaced. Reselect the intended observations.';
+    else if (joinNames.length < 2) inputProblem = 'Choose at least two event lists to join';
   } else if (operation !== 'calibrate' && source === '') {
     inputProblem = 'Choose an event list';
   }
@@ -112,37 +120,40 @@ const DerivedEventListsPanel: React.FC<DerivedEventListsPanelProps> = ({
     if (!canCreate) return;
     setBusy(true);
     setOutcome(null);
+    const epoch = captureBackendEpoch();
     const name = outputName;
     let response: ApiResponse<DerivedEventList>;
     if (operation === 'filter' && filter.selection) {
       response = await selectionApi.deriveFiltered({
-        event_list_name: source,
+        ...pinnedSource,
         selection: filter.selection,
         output_name: name,
       });
     } else if (operation === 'join') {
       response = await selectionApi.deriveJoined({
         event_list_names: joinNames,
+        ...(joinIds.every(Boolean) && joinIds.length > 0 && { expected_dataset_ids: joinIds }),
         gti_strategy: gtiStrategy,
         output_name: name,
       });
     } else if (operation === 'sort') {
-      response = await selectionApi.deriveSorted({ event_list_name: source, output_name: name });
+      response = await selectionApi.deriveSorted({ ...pinnedSource, output_name: name });
     } else {
       response = await selectionApi.deriveDeadtime({
-        event_list_name: source,
+        ...pinnedSource,
         dead_time: deadTimeValue,
         paralyzable,
         output_name: name,
       });
     }
     setBusy(false);
+    if (epoch.version !== captureBackendEpoch().version) return;
     if (response.success && response.data) {
       setOutcome({
         severity: 'success',
         message: `Created '${response.data.name}' (${response.data.n_events.toLocaleString()} events), ${describeLineage(response.data.lineage)}.`,
       });
-      setOutputName('');
+      setOutputName(current => current === name ? '' : current);
       void queryClient.invalidateQueries({ queryKey: EVENT_LISTS_QUERY_KEY });
       onCreated?.();
     } else {
@@ -194,7 +205,9 @@ const DerivedEventListsPanel: React.FC<DerivedEventListsPanelProps> = ({
       </Tabs>
       <Stack spacing={2} sx={{ maxWidth: 560 }}>
         {(operation === 'filter' || operation === 'sort' || operation === 'deadtime') && (
-          <EventListSelector label="Source event list" value={source} onChange={setSource} />
+          <EventListSelector label="Source event list" value={source} disabled={busy}
+            expectedDatasetId={datasetId} onDatasetIdChange={setDatasetId}
+            onChange={value => { setSource(value); if (!value) setDatasetId(''); }} />
         )}
         {operation === 'filter' && (
           <EventSelectionField
@@ -214,7 +227,9 @@ const DerivedEventListsPanel: React.FC<DerivedEventListsPanelProps> = ({
                 value={joinNames}
                 onChange={(event) => {
                   const value = event.target.value;
-                  setJoinNames(typeof value === 'string' ? value.split(',') : value);
+                  const names = typeof value === 'string' ? value.split(',') : value;
+                  setJoinIds(joinSourceIds(names, eventLists, joinNames, joinIds));
+                  setJoinNames(names);
                 }}
                 input={<OutlinedInput label="Event lists to join" />}
                 renderValue={(selected) => (
@@ -232,6 +247,9 @@ const DerivedEventListsPanel: React.FC<DerivedEventListsPanelProps> = ({
                 ))}
               </Select>
             </FormControl>
+            {staleJoin && <Alert severity="warning" action={
+              <Button onClick={() => { setJoinNames([]); setJoinIds([]); }}>Clear selection</Button>
+            }>{inputProblem}</Alert>}
             <FormControl size="small">
               <InputLabel id="derived-gti-label">GTI handling</InputLabel>
               <Select

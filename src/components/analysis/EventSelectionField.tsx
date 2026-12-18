@@ -81,15 +81,15 @@ const EventSelectionField: React.FC<EventSelectionFieldProps> = ({
   const requestKey = parsed.selection ? JSON.stringify(parsed.selection) : null;
   const debouncedKey = useDebouncedValue(requestKey, 400);
   const preview = useQuery({
-    queryKey: ['selection-preview', generation, epoch, eventListName, debouncedKey],
-    enabled: backendAvailable && eventListName !== '' && debouncedKey !== null,
+    queryKey: ['selection-preview', generation, epoch, eventListName, summary?.dataset_id, debouncedKey],
+    enabled: backendAvailable && !!summary && debouncedKey !== null,
     retry: false,
     staleTime: 30_000,
     queryFn: async () => {
-      const response = await selectionApi.previewSelection(
-        eventListName,
-        JSON.parse(debouncedKey as string)
-      );
+      const selection = JSON.parse(debouncedKey as string);
+      const response = summary?.dataset_id
+        ? await selectionApi.previewSelection(eventListName, selection, summary.dataset_id)
+        : await selectionApi.previewSelection(eventListName, selection);
       if (!response.success || !response.data) {
         throw new Error(response.message || response.error || 'Selection preview failed');
       }
