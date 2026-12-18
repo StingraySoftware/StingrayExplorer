@@ -1,4 +1,4 @@
-"""Partial event imports without GTI extensions must keep paired photon columns."""
+"""Partial event imports must keep paired photon columns and exposure intervals."""
 
 from pathlib import Path
 
@@ -114,3 +114,42 @@ def test_no_gti_cancel_after_a_time_chunk_leaves_no_events(tmp_path):
     assert cancelled
     assert not response["success"]
     assert state.list_event_names() == []
+
+
+@pytest.mark.parametrize("relative", [True, False])
+def test_unordered_calibrated_rows_respect_explicit_gtis(tmp_path, relative):
+    path = tmp_path / "unordered.evt"
+    with fits.open(DATA / "monol_testA_calib_unsrt.evt") as hdus:
+        gti = fits.BinTableHDU.from_columns([
+            fits.Column(name="START", format="D", array=[80_000_000, 80_000_350]),
+            fits.Column(name="STOP", format="D", array=[80_000_300, 80_001_025]),
+        ], name="GTI")
+        hdus.append(gti)
+        hdus.writeto(path)
+    rows = fits.getdata(path, "EVENTS")
+    start, stop = 80_000_128, 80_000_622
+    response, events = _read(path, 128, 622) if relative else _read(path, start, stop)
+    assert response["success"], response
+    mask = (rows["TIME"] >= start) & (rows["TIME"] < stop)
+    np.testing.assert_array_equal(events.time, rows["TIME"][mask])
+    np.testing.assert_array_equal(events.energy, rows["ENERGY"][mask])
+    np.testing.assert_array_equal(events.gti, [[start, 80_000_300], [80_000_350, stop]])
+    assert response["data"]["lazy_loading_info"]["total_file_duration"] == 975
+    assert not any("no gti" in s.lower() for s in response["data"]["gti_warnings"] or [])
+
+
+def test_unordered_row_between_probes_cannot_escape_the_requested_interval(tmp_path):
+    from tests.test_secure_data_boundary import _write_slice_observation
+
+    path = tmp_path / "displaced.evt"
+    times = _write_slice_observation(path)
+    with fits.open(path, mode="update") as hdus:
+        times[[35901, 61801]] = times[[61801, 35901]]
+        hdus[1].data["TIME"] = times
+        pi = hdus[1].data["PI"].copy()
+    response, events = _read(path, 128, 160)
+    assert response["success"]
+    selected = (times >= 128) & (times < 160)
+    np.testing.assert_array_equal(events.time, times[selected])
+    np.testing.assert_array_equal(events.pi, pi[selected])
+    np.testing.assert_array_equal(events.gti, [[128, 160]])

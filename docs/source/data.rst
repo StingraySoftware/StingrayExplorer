@@ -35,6 +35,13 @@ Local File
    events the start is inclusive and the end is exclusive. A range spanning
    a gap retains the GTIs, so check those intervals before using the counts.
 
+   With GTIs the fast range search assumes time-ordered input. The loader
+   probes the file and checks every returned row. If it detects disorder,
+   it scans the time column and preserves the matching rows in file order.
+   The probes cannot rule out isolated out-of-order photons elsewhere in a
+   large file. For a known unsorted file, load the whole observation and
+   sort it before applying a time selection.
+
    The OGIP loader converts photon times and good time intervals (GTIs)
    to seconds. For each of TIME, START and STOP, the column unit takes
    precedence over the table's ``TIMEUNIT``. Header values such as

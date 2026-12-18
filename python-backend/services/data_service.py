@@ -620,8 +620,45 @@ def _duration_without_gtis(source, total_events, cancellation_check):
     return float(high - low)
 
 
-def _time_range_without_gtis(source, reader, clock, start, stop, cancellation_check):
-    """Scan on the photon clock when no GTI table can guide the reader.
+def _unordered_time_probes(reader, total, cancellation_check):
+    """Detect disorder before asking the mission reader to search a sorted grid.
+
+    Check small tables in full. Keep probes bounded for large files, where
+    loading a narrow interval must not require reading the entire table.
+    """
+    if total < 2:
+        return False
+    width = min(total, 1024, max(1, (1 << 20) // reader.data_hdu.header["NAXIS1"]))
+    previous = None
+    blocks = (total + width - 1) // width
+    for block in np.linspace(0, blocks - 1, min(16, blocks), dtype=int):
+        _raise_if_cancelled(cancellation_check)
+        first = block * width
+        values = reader.data_hdu.data[first:first + width][reader.time_column]
+        if np.any(values[1:] < values[:-1]):
+            return True
+        if previous is not None and values[0] < previous:
+            return True
+        previous = values[-1]
+    return False
+
+
+def _invalid_time_selection(times, window, cancellation_check):
+    """Check every returned row, including those between order probes."""
+    previous = None
+    for _, block in _validation_blocks(times, cancellation_check):
+        if not (block[0] >= window[0] and block[-1] < window[1]):
+            return True
+        if previous is not None and block[0] < previous:
+            return True
+        if not np.all(block[1:] >= block[:-1]):
+            return True
+        previous = block[-1]
+    return False
+
+
+def _scan_fits_time_range(source, reader, clock, start, stop, cancellation_check, *, intervals=None):
+    """Scan on the photon clock when a sorted GTI search is unavailable.
 
     The events need not be sorted. Keep contiguous selections as slices
     and only gather row indices for disjoint matches, in original order.
@@ -662,6 +699,9 @@ def _time_range_without_gtis(source, reader, clock, start, stop, cancellation_ch
     if clock is not None:
         clock.apply(selected, reader.data_hdu, rows.start if isinstance(rows, slice) else rows,
                     cancellation_check)
+    if intervals is not None:
+        selected.gti = intervals
+        return selected, float(high - low)
     # The requested window is not evidence of exposure beyond the file.
     # Use header bounds only if consistent with the photon clock.
     header = reader.data_hdu.header
@@ -2579,8 +2619,15 @@ class DataService(BaseService):
                     or reader.time_column.upper() != "TIME"
                     or (abs_start - gti_start < 1e-3 and gti_end - abs_end < 1e-3)
                 )
+                window = ([start_time, end_time] if absolute_clock
+                          else [abs_start + offset, abs_end + offset])
+                unordered = (
+                    original_gti is not None and len(original_gti) > 0
+                    and _unordered_time_probes(reader, total_events, cancellation_check)
+                )
+                event_list = None
                 if original_gti is None:
-                    event_list, total_duration = _time_range_without_gtis(
+                    event_list, total_duration = _scan_fits_time_range(
                         event_stream, reader, clock, abs_start, abs_end, cancellation_check
                     )
                     if event_list is not None:
@@ -2589,7 +2636,7 @@ class DataService(BaseService):
                             "No GTI table was available. The selected window assumes "
                             "continuous exposure. Check for gaps before analysis."
                         )
-                elif exact_slice:
+                elif not unordered and exact_slice:
                     event_list = _exact_fits_time_slice(
                         reader,
                         [start_time, end_time] if absolute_clock else time_intervals[0],
@@ -2598,11 +2645,27 @@ class DataService(BaseService):
                         aligned_gtis=aligned_gtis,
                         clock=clock,
                     )
-                else:
-                    event_list = None
+                elif not unordered:
                     for filtered_events in reader.filter_at_time_intervals(time_intervals):
                         event_list = filtered_events
                         break  # Only one interval
+
+                if unordered or (
+                    original_gti is not None and event_list is not None
+                    and _invalid_time_selection(event_list.time, window, cancellation_check)
+                ):
+                    intervals = cross_two_gtis(np.asarray(original_gti) + offset, [window])
+                    event_list = None
+                    if len(intervals):
+                        event_list, _ = _scan_fits_time_range(
+                            event_stream, reader, clock, intervals[0, 0], intervals[-1, 1],
+                            cancellation_check, intervals=intervals,
+                        )
+                    exact_slice = True  # Intervals are already on the absolute clock.
+                    timing_notes.append(
+                        "Unordered photon times detected. Scanned the time column and "
+                        "kept the matching rows in file order. Sort before timing analysis."
+                    )
 
                 if event_list is None or len(event_list.time) == 0:
                     return self.create_result(
