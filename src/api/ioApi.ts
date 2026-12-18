@@ -97,6 +97,8 @@ export interface PiConversionResult extends UtilityMetadata {
 }
 
 export interface EventListConversionResult extends UtilityMetadata {
+  source_dataset_id?: string;
+  saved_dataset_id?: string;
   source_name: string;
   saved: boolean;
   saved_name: string | null;
@@ -193,6 +195,7 @@ export const ioApi = {
   },
 
   convertEventList(params: {
+    expected_dataset_id?: string;
     event_list_name: string;
     rmf_path: string;
     rmf_grant: string;

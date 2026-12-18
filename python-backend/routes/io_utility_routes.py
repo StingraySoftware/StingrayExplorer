@@ -43,6 +43,7 @@ class ConvertEventListRequest(RmfInputRequest):
     # has no length cap.  Do not make a valid selectable object unusable here;
     # the global request-body cap still bounds the HTTP payload.
     event_list_name: str = Field(min_length=1)
+    expected_dataset_id: str | None = Field(default=None, min_length=1)
     save_as: str | None = Field(default=None, max_length=64)
 
 
@@ -106,6 +107,7 @@ async def convert_event_list(
     return await asyncio.to_thread(
         service.convert_event_list,
         event_list_name=request.event_list_name,
+        expected_dataset_id=request.expected_dataset_id,
         rmf_path=request.rmf_path,
         rmf_grant=request.rmf_grant,
         save_as=request.save_as,

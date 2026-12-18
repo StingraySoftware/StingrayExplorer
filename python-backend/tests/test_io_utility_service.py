@@ -1338,6 +1338,7 @@ def test_event_list_conversion_preview_and_save_are_immutable(
     assert preview["success"], preview
     json.dumps(preview, allow_nan=False)
     assert preview["data"]["saved"] is False
+    assert preview["data"]["source_dataset_id"] == io_state.get_event_identity("events")
     assert io_state.list_event_names() == ["events"]
 
     saved = service.convert_event_list(
@@ -1345,6 +1346,7 @@ def test_event_list_conversion_preview_and_save_are_immutable(
     )
     assert saved["success"], saved
     json.dumps(saved, allow_nan=False)
+    assert saved["data"]["saved_dataset_id"] == io_state.get_event_identity("events calibrated")
     derived = io_state.get_event_data("events calibrated")
     np.testing.assert_array_equal(derived.pi, before["pi"])
     assert derived.pi.dtype == before["pi"].dtype
@@ -2414,3 +2416,41 @@ def test_event_export_rejects_reuse_of_selected_name(service, io_state, tmp_path
     assert data["backend_session_id"] == entry["backend_session_id"]
     assert data["provenance"]["input_source"]["result_id"] == entry["result_id"]
     np.testing.assert_array_equal(Table.read(path)["time"], replacement.time)
+
+
+@pytest.mark.parametrize("destination", [None, "calibrated"])
+def test_rmf_replacement_after_calibration_rejects_preview_and_save(
+    service, io_state, rmf_path, destination
+):
+    import sys
+    from services.io_utility_service import _calibrate_pi
+
+    parent = io_state.get_event_identity("events")
+
+    def replace_parent(frame, event, result):
+        if event == "return" and frame.f_code is _calibrate_pi.__code__ and result is not None:
+            io_state.add_event_data("events", EventList(time=[1., 2.], pi=[0, 0]))
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(replace_parent)
+        response = service.convert_event_list(
+            "events", str(rmf_path), make_grant(rmf_path, "read"), save_as=destination
+        )
+    finally:
+        sys.setprofile(previous)
+    assert io_state.get_event_identity("events") != parent
+    assert not response["success"]
+    assert "replaced" in response["message"]
+    assert io_state.list_event_names() == ["events"]
+
+
+def test_rmf_refuses_superseded_selection(service, io_state, rmf_path):
+    parent = io_state.get_event_identity("events")
+    io_state.add_event_data("events", EventList(time=[1., 2.], pi=[0, 0]))
+    result = service.convert_event_list(
+        "events", str(rmf_path), make_grant(rmf_path, "read"),
+        save_as="derived", expected_dataset_id=parent,
+    )
+    assert not result["success"] and "replaced" in result["message"]
+    assert io_state.list_event_names() == ["events"]

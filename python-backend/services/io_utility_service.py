@@ -3618,6 +3618,7 @@ class IOUtilityService(BaseService):
         rmf_path: str,
         rmf_grant: str,
         save_as: str | None = None,
+        expected_dataset_id: str | None = None,
     ) -> dict[str, Any]:
         try:
             with open_verified_read_grant(rmf_path, rmf_grant) as granted:
@@ -3626,8 +3627,14 @@ class IOUtilityService(BaseService):
                     name_error = validate_derived_name(save_as)
                     if name_error:
                         raise ValueError(name_error)
+                parent_id = self.state.get_event_identity(event_list_name)
+                if parent_id is None:
+                    raise ValueError(f"EventList '{event_list_name}' not found")
+                if expected_dataset_id is not None and expected_dataset_id != parent_id:
+                    raise ValueError("The original event list was replaced. Select it again.")
                 source = self.state.copy_event_data(
                     event_list_name,
+                    expected_dataset_id=parent_id,
                     max_events=MAX_EXPORT_ROWS,
                     max_columns=MAX_EXPORT_COLUMNS,
                     max_cells=MAX_EXPORT_CELLS,
@@ -3657,7 +3664,9 @@ class IOUtilityService(BaseService):
             source.energy = np.array(energies, copy=True)
             provenance = operation_provenance(
                 "rmf_event_list_pi_to_energy",
-                input_source={"kind": "loaded_event_list", "name": event_list_name},
+                input_source={
+                    "kind": "loaded_event_list", "name": event_list_name, "dataset_id": parent_id
+                },
                 parameters={"rmf_path": str(path), "save_as": save_as},
                 calibrated=True,
                 energy_unit=unit,
@@ -3669,17 +3678,13 @@ class IOUtilityService(BaseService):
                     parent_record(
                         event_list_name,
                         source,
-                        self.state.get_event_identity(event_list_name),
+                        parent_id,
                     )
                 ],
                 {"energy_unit": unit},
             )
 
-            saved = False
-            if save_as is not None:
-                if not self.state.add_event_data_if_absent(save_as, source):
-                    raise ValueError(f"EventList name '{save_as}' already exists")
-                saved = True
+            saved = save_as is not None
 
             preview_count = min(len(pis), MAX_EVENT_PREVIEW_ROWS)
             preview_rows = [
@@ -3692,6 +3697,7 @@ class IOUtilityService(BaseService):
             ]
             data = {
                 "source_name": event_list_name,
+                "source_dataset_id": parent_id,
                 "saved": saved,
                 "saved_name": save_as if saved else None,
                 "event_count": len(pis),
@@ -3704,6 +3710,11 @@ class IOUtilityService(BaseService):
                 "provenance": provenance,
             }
             action = f"saved as '{save_as}'" if saved else "previewed without saving"
+            with self.state.guard_event_source(event_list_name, parent_id):
+                if save_as is not None:
+                    if not self.state.add_event_data_if_absent(save_as, source):
+                        raise ValueError(f"EventList name '{save_as}' already exists")
+                    data["saved_dataset_id"] = self.state.get_event_identity(save_as)
             return self.create_result(
                 success=True,
                 data=data,

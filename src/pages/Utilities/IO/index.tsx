@@ -398,6 +398,7 @@ const RmfPanel: React.FC<RmfPanelProps> = ({
   const piConversion = useAnalysisRunner<PiConversionResult>('PI-to-energy conversion');
   const eventConversion = useAnalysisRunner<EventListConversionResult>('Derived EventList conversion');
   const [piText, setPiText] = useWorkspaceState('Utilities/IO/index.tsx:piText:1', '');
+  const [sourceId, setSourceId] = useWorkspaceState('Utilities/IO:rmf:sourceId', '');
   const [sourceEventList, setSourceEventList] = useWorkspaceState('Utilities/IO/index.tsx:sourceEventList:2', '');
   const [saveAs, setSaveAs] = useWorkspaceState('Utilities/IO/index.tsx:saveAs:3', '');
   const [piResultSignature, setPiResultSignature] = useState<string | null>(null);
@@ -406,7 +407,7 @@ const RmfPanel: React.FC<RmfPanelProps> = ({
   const [eventRequestSignature, setEventRequestSignature] = useState<string | null>(null);
 
   const piInputSignature = JSON.stringify({ rmfSelection, piText });
-  const eventInputSignature = JSON.stringify({ rmfSelection, sourceEventList, saveAs });
+  const eventInputSignature = JSON.stringify({ rmfSelection, sourceEventList, sourceId, saveAs });
   const panelRunning =
     rmfInspection.running || piConversion.running || eventConversion.running;
 
@@ -482,6 +483,7 @@ const RmfPanel: React.FC<RmfPanelProps> = ({
     void eventConversion.run(async () => {
       const response = await ioApi.convertEventList({
         event_list_name: sourceEventList,
+        ...(sourceId ? { expected_dataset_id: sourceId } : {}),
         rmf_path: rmfSelection.path,
         rmf_grant: rmfSelection.grant,
         save_as: save ? saveAs : null,
@@ -688,7 +690,10 @@ const RmfPanel: React.FC<RmfPanelProps> = ({
             <EventListSelector
               label="Source EventList"
               value={sourceEventList}
+              expectedDatasetId={sourceId}
+              onDatasetIdChange={setSourceId}
               onChange={(name) => {
+                if (!name) setSourceId('');
                 setSourceEventList(name);
                 setSaveAs('');
               }}
