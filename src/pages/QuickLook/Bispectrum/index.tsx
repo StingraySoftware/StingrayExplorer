@@ -1,5 +1,6 @@
 import { quickLookFields } from '@/api/quickLookFields';
 import { useTimingJob } from '@/hooks/useTimingJob';
+import { useEventListInput } from '@/hooks/useEventListInput';
 import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
 import { StoredResultNotice } from '@/components/analysis/StoredResult';
 import { useWorkspaceState } from '@/api/workspaceSession';
@@ -45,7 +46,7 @@ const WINDOW_OPTIONS = ['uniform', 'parzen', 'hamming', 'hanning', 'triangular',
 const MAXLAG_CAP = 500;
 
 const BispectrumPage: React.FC = () => {
-  const [eventList, setEventList] = useWorkspaceState(form.eventList, '');
+  const { eventList, selector, identity } = useEventListInput(form);
   const { draft: selectionDraft, setDraft: setSelectionDraft, selection, error: selectionError } =
     useEventSelection(form.selection);
   const [dt, setDt] = useWorkspaceState(form.dt, '0.1');
@@ -68,6 +69,7 @@ const BispectrumPage: React.FC = () => {
   const canRun = selectionError === null && eventList !== '' && dtNum !== null && maxlagValid && !running && backendAvailable;
   const requestParams = {
     event_list_name: eventList,
+    ...identity,
     ...(selection ? { selection } : {}),
     dt: dtNum,
     maxlag: maxlagInt,
@@ -131,7 +133,7 @@ const BispectrumPage: React.FC = () => {
             <CardContent>
               <Stack spacing={2}>
                 <Typography variant="subtitle2">Parameters</Typography>
-                <EventListSelector label="Event list" value={eventList} onChange={setEventList} />
+                <EventListSelector label="Event list" {...selector} />
                 <EventSelectionField
                   eventListName={eventList}
                   value={selectionDraft}

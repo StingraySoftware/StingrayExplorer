@@ -113,6 +113,7 @@ export const timingApi = {
    */
   async createBispectrum(params: {
     event_list_name: string;
+    expected_dataset_id?: string;
     selection?: EventSelection | null;
     dt: number;
     maxlag?: number;
@@ -122,6 +123,7 @@ export const timingApi = {
   }): Promise<ApiResponse<BispectrumData>> {
     return apiClient.post('/api/timing/bispectrum', {
       event_list_name: params.event_list_name,
+      ...(params.expected_dataset_id ? { expected_dataset_id: params.expected_dataset_id } : {}),
       selection: params.selection ?? undefined,
       dt: params.dt,
       maxlag: params.maxlag || 25,

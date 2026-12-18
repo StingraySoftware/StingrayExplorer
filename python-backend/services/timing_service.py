@@ -112,6 +112,7 @@ class TimingService(BaseService):
         window: str = "uniform",
         output_name: Optional[str] = None,
         selection: Optional[EventSelection] = None,
+        expected_dataset_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Create a bispectrum from an EventList.
@@ -135,7 +136,10 @@ class TimingService(BaseService):
         if problem:
             return self.create_result(False, message=problem)
         try:
-            if not self.state.has_event_data(event_list_name):
+            captured = self.state.copy_event_data_with_identity(
+                event_list_name, selection, expected_dataset_id=expected_dataset_id
+            )
+            if captured is None:
                 return self.create_result(
                     success=False,
                     data=None,
@@ -143,7 +147,7 @@ class TimingService(BaseService):
                     error=None,
                 )
 
-            event_list = self.state.event_data_for_analysis(event_list_name, selection)
+            event_list, dataset_id = captured
             with collect_warnings(scientific_warnings):
                 lc = continuous_event_lightcurve(
                     event_list,
@@ -159,6 +163,7 @@ class TimingService(BaseService):
                 input_source={
                     "kind": "event_list",
                     "name": event_list_name,
+                    "dataset_id": dataset_id,
                     "selection": selection_record(event_list),
                 },
                 parameters={
@@ -196,13 +201,14 @@ class TimingService(BaseService):
                 "provenance": provenance,
             }
 
-            return self._timing_result(
-                output_name,
-                bs_data,
-                f"Bispectrum created (maxlag={maxlag})",
-                scientific_warnings,
-                native=bs,
-            )
+            with self.state.guard_event_source(event_list_name, dataset_id):
+                return self._timing_result(
+                    output_name,
+                    bs_data,
+                    f"Bispectrum created (maxlag={maxlag})",
+                    scientific_warnings,
+                    native=bs,
+                )
 
         except Exception as e:
             result = self.handle_error(
@@ -242,15 +248,12 @@ class TimingService(BaseService):
                     False, message=f"EventList '{event_list_name}' not found"
                 )
             bands = validate_power_color_inputs(dt, segment_size, freq_ranges)
-            if expected_dataset_id is None:
-                source = self.state.event_data_for_analysis(event_list_name, selection)
-            else:
-                captured = self.state.copy_event_data_with_identity(
-                    event_list_name, selection, expected_dataset_id=expected_dataset_id
-                )
-                if captured is None:
-                    return self.create_result(False, message="The original event list was deleted")
-                source = captured[0]
+            captured = self.state.copy_event_data_with_identity(
+                event_list_name, selection, expected_dataset_id=expected_dataset_id
+            )
+            if captured is None:
+                return self.create_result(False, message="The original event list was deleted")
+            source, dataset_id = captured
             event_list = analysis_event_copy(source)
             binning_error = pair_binning_error(event_list, event_list, dt)
             if binning_error:
@@ -393,7 +396,7 @@ class TimingService(BaseService):
                     input_source={
                         "kind": "event_list",
                         "name": event_list_name,
-                        **({"dataset_id": expected_dataset_id} if expected_dataset_id is not None else {}),
+                        "dataset_id": dataset_id,
                         "selection": selection_record(event_list),
                     },
                     parameters={
@@ -407,7 +410,7 @@ class TimingService(BaseService):
                     reference="https://arxiv.org/html/1405.2024v2",
                 ),
             }
-            with self.state.guard_event_source(event_list_name, expected_dataset_id):
+            with self.state.guard_event_source(event_list_name, dataset_id):
                 return self._timing_result(
                     output_name,
                     result_data,

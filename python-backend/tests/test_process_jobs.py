@@ -385,13 +385,35 @@ TIMING_REQUESTS = {
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("background", [False, True])
+async def test_bispectrum_refuses_replaced_observation(app, background):
+    state = app.state.state_manager
+    dataset_id = state.get_event_identity("ev")
+    state.add_event_data("ev", state.get_event_data("ev"))
+    assert state.get_event_identity("ev") != dataset_id
+    async with await _client(app) as client:
+        body = dict(TIMING_REQUESTS["bispectrum"], dt=0.0625, background=background,
+                    expected_dataset_id=dataset_id, output_name="stale")
+        response = (await client.post("/api/timing/bispectrum", json=body)).json()
+        assert not response["success"]
+        assert "replaced" in response["message"].lower()
+        assert not state.has_analysis_result("stale")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("operation", TIMING_REQUESTS)
 async def test_timing_process_preserves_science_and_identity(app, operation):
     url = f"/api/timing/{operation}"
     body = {**TIMING_REQUESTS[operation], "dt": 0.0625}
+    dataset_id = app.state.state_manager.get_event_identity("ev")
+    pair = "event_list_1_name" in body
+    key = "dataset_ids" if pair else "dataset_id"
+    expected = [dataset_id, dataset_id] if pair else dataset_id
     async with await _client(app) as client:
         direct = (await client.post(url, json=body)).json()
         assert direct["success"], direct
+        assert direct["data"]["provenance"]["input_source"][key] == expected
+        body["expected_" + key] = expected
         submitted = (
             await client.post(
                 url, json={**body, "background": True, "output_name": "first"}
@@ -402,6 +424,7 @@ async def test_timing_process_preserves_science_and_identity(app, operation):
         assert job["status"] == "completed", job
         result = (await client.get(f"/api/jobs/{job['id']}/result")).json()
         assert result["success"], result
+        assert result["data"]["provenance"]["input_source"][key] == expected
         assert result["stored_result"]["result_id"] == job["result"]["result_id"]
         assert (
             result["stored_result"]["backend_session_id"]

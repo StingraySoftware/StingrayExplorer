@@ -194,6 +194,22 @@ def test_bispectrum_uses_only_complete_half_open_observed_bins(state_manager):
     lightcurve = state_manager.get_analysis_result("binned").lc
     expected_counts = np.histogram(inside, bins=np.arange(4.0, 12.5, 0.5))[0]
     np.testing.assert_array_equal(lightcurve.counts, expected_counts)
+    # Independent third moments over the common support of each lag pair.
+    # The uniform Stingray window retains |k + l| strictly below maxlag.
+    centered = expected_counts - expected_counts.mean()
+    lags = np.arange(-4, 5)
+    cumulant = np.empty((len(lags), len(lags)))
+    for i, k in enumerate(lags):
+        for j, lag in enumerate(lags):
+            valid = np.arange(-min(0, k, lag), len(centered) - max(0, k, lag))
+            cumulant[i, j] = np.mean(centered[valid] * centered[valid + k] * centered[valid + lag])
+    stored = state_manager.get_analysis_result("binned")
+    assert stored.provenance["input_source"]["dataset_id"] == state_manager.get_event_identity("extra")
+    np.testing.assert_allclose(stored.cum3, cumulant, rtol=1e-12, atol=1e-12)
+    windowed = cumulant * (np.abs(np.add.outer(lags, lags)) < 4)
+    expected = np.fft.fftshift(np.fft.fft2(np.fft.ifftshift(windowed)))
+    actual = second["data"]["bispec_mag"] * np.exp(1j * np.asarray(second["data"]["bispec_phase"]))
+    np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
     np.testing.assert_array_equal(lightcurve.gti, [[4.0, 12.0]])
     assert lightcurve.n == 16
     np.testing.assert_array_equal(changed.time, original_times)

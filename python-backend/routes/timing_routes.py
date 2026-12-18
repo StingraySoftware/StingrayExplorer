@@ -25,6 +25,7 @@ def get_timing_service(request: Request) -> TimingService:
 # Request Models
 class CreateBispectrumRequest(BaseModel):
     event_list_name: str
+    expected_dataset_id: Optional[str] = None
     selection: Optional[EventSelection] = None
     dt: float
     maxlag: int = 25
@@ -114,6 +115,7 @@ async def create_bispectrum(
     return await asyncio.to_thread(
         service.create_bispectrum,
         event_list_name=request.event_list_name,
+        expected_dataset_id=request.expected_dataset_id,
         selection=request.selection,
         dt=request.dt,
         maxlag=request.maxlag,
