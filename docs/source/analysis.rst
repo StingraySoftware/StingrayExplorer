@@ -211,8 +211,8 @@ Choose the same bin width when creating the curves. **Send to** carries both
 curve IDs in their original order and the segment size for averaged results.
 If a curve has been replaced, select its new version explicitly.
 
-Give a cross spectrum a name to access **Cross normalization** and
-**Cospectral significance** below its plots. Choose a different target
+Give a cross spectrum a name to access **Cross normalization**,
+**Cospectral significance** and **Complex covariance** below its plots. Choose a different target
 normalization and enter a new name to retain a converted copy. The
 conversion leaves the original spectrum and its follow-up actions in place.
 
@@ -223,6 +223,13 @@ The results show the strongest bin and mark bins passing the corrected
 threshold with diamonds. Give the table a name to export all bins. The
 noise confirmation applies only to the selected source. See :doc:`science`
 for the model and limits.
+
+Use **Complex covariance** to measure the variability of the first
+channel correlated with the second. Leave the reference noise blank for
+the ideal Poisson estimate, enter a measured noise density in absolute rms
+units, or enter zero to keep all reference power. The real and imaginary
+points have separate conditional error bars. Name the table to retain
+the frequency grid, reference powers, gaps and both components for export.
 
 Generate a light curve or select an existing one and click **View**.
 For a weighted light curve, import an event file with the desired column

@@ -896,9 +896,10 @@ try {
   }
   if (crossProducts) {
     await navigate('/quicklook/avg-cross-spectrum', 'Averaged Cross Spectrum');
-    for (const id of [crossProducts[1].source, crossProducts[1].copy, crossProducts[1].peaks]) {
+    for (const id of [crossProducts[1].source, crossProducts[1].copy, crossProducts[1].peaks, crossProducts[1].covariance]) {
       await page.getByText('Result ID: ' + id, { exact: true }).waitFor();
     }
+    assert.equal(await page.getByLabel('Reference noise').inputValue(), '0');
     assert.equal(await page.getByLabel('Family-wise probability').inputValue(), '0.025');
     assert.ok(!await page.getByLabel('Both channels have independent white Poisson noise').isChecked());
     record('cross-spectrum IDs and distinct probability draft reopen without silently affirming independence');

@@ -164,6 +164,23 @@ def check_cross_products(directory, archive, manifest, products):
         np.testing.assert_allclose(record["log10_p_local"], np.log10(p), atol=1e-11, rtol=1e-11)
         np.testing.assert_allclose(record["log10_p_bonferroni"], np.log10(np.minimum(1, p*len(p))), atol=1e-11)
         np.testing.assert_array_equal(record["significant"], p*len(p) <= 0.01)
+        if "covariance" in item:
+            cov = state["analysis_results"]["$dict"][prefix + "_covariance"]["$dict"]
+            assert cov["parent_result_id"] == item["source"]
+            assert cov["provenance"]["$dict"]["result_id"] == item["covariance"]
+            duration = bins / 8
+            noise = 2 * curves[1].sum(axis=1).mean() / duration
+            ref = 2 * np.mean(abs(y)**2, axis=0) / duration
+            valid = ref > noise
+            assert cov["reference_noise"] == noise
+            np.testing.assert_allclose(cov["reference_power"], ref, rtol=1e-12)
+            np.testing.assert_array_equal(cov["defined"], valid)
+            expected = 2 * raw[valid] / duration / np.sqrt(duration * (ref[valid] - noise))
+            for field, part in (("covariance_real", expected.real), ("covariance_imag", expected.imag)):
+                observed = np.asarray(cov[field], float)
+                assert np.isnan(observed[~valid]).all()
+                np.testing.assert_allclose(observed[valid], part, rtol=1e-11, atol=1e-11)
+
 
 
 def check_cross_spectra(directory, manifests, *, edited_pair=False, curve_pair=None):

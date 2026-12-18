@@ -31,7 +31,20 @@ export async function checkCrossProducts({ page, navigate, responseAfter }, tran
     assert.equal(peaks.data.n_trials, averaged ? 15 : 511);
     await panel.getByText('Result ID: ' + peaks.stored_result.result_id, { exact: true }).waitFor();
     await panel.getByLabel('Family-wise probability').fill('0.025');
-    products.push({ prefix, source, copy: result.data.result_id, peaks: peaks.stored_result.result_id });
+    const cov = page.getByRole('region', { name: 'Complex covariance' });
+    const calculate = cov.getByRole('button', { name: 'Compute complex covariance' });
+    await cov.getByLabel('Reference noise').fill('-1');
+    assert.ok(await calculate.isDisabled());
+    await cov.getByLabel('Reference noise').fill('');
+    await cov.getByLabel('Store covariance as (optional)').fill(prefix + '_covariance');
+    const product = await responseAfter('/api/spectrum/complex-covariance', () => calculate.click());
+    assert.equal(product.data.parent_result_id, source);
+    assert.ok(product.data.defined.some(Boolean));
+    assert.ok(product.data.defined.some(value => !value));
+    const covariance = product.stored_result.result_id;
+    await cov.getByText('Result ID: ' + covariance, { exact: true }).waitFor();
+    await cov.getByLabel('Reference noise').fill('0');
+    products.push({ prefix, source, copy: result.data.result_id, peaks: peaks.stored_result.result_id, covariance });
   }
   return products;
 }

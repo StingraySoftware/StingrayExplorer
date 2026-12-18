@@ -9,6 +9,7 @@ import { jobApi } from '@/api/jobApi';
 import { captureBackendEpoch, isBackendEpochCurrent } from '@/api/backendEpoch';
 import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
 import { parsePositiveNumber } from '@/utils/numbers';
+import ComplexCovariance from './ComplexCovariance';
 import AnalysisResultIdentity from './AnalysisResultIdentity';
 import { StoredResultNotice, storeAsError, storeAsParam } from './StoredResult';
 import PlotlyChart from '@/components/plots/PlotlyChart';
@@ -177,5 +178,7 @@ export default function CrossProducts({ norm, catalog, ...source }: Props) {
     </Stack>
     <Divider />
     <Significance {...source} />
+    <Divider />
+    <ComplexCovariance {...source} />
   </Stack>;
 }

@@ -159,6 +159,25 @@ invalidate the null. Check the count statistics and channel independence
 before interpreting any peak. The test requires the original Fourier grid,
 up to 65,536 bins, 8,192 segments and 20 million bin-segment pairs.
 
+Complex covariance
+------------------
+
+The reference is the second input. For each bin of width ``df``, use
+absolute rms normalization for the cross spectrum ``C`` and the reference
+power density ``P2``. Multiply ``C`` by ``sqrt(df / (P2 - N2))`` to obtain
+the complex covariance in counts per second. The phase follows the stored
+product of the conjugate of the first Fourier amplitude and the second.
+The default noise density ``N2`` is twice the reference count rate.
+Check for shared photons, background corrections and dead time.
+A measured reference noise density can be supplied explicitly.
+
+The error bars scale the real and imaginary cross-power errors separately.
+They condition on the measured reference power and the chosen noise level.
+They omit the uncertainty of the denominator and its correlation with
+the numerator. A nonpositive reference excess leaves a gap in both
+components. At least one defined bin is required. The table supports up
+to 65,536 frequency bins, including linear and logarithmic groups.
+
 Averaging several observations
 ------------------------------
 
