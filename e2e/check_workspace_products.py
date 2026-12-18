@@ -428,6 +428,12 @@ def check_ingestion(directory, archive, manifest, summary):
                 column = name.lstrip("_").upper()
                 np.testing.assert_array_equal(_array(archive, stored[name]), photons[column][mask])
             np.testing.assert_array_equal(_array(archive, stored["_gti"]), [[start, start + 100]])
+    if "endpointCount" in summary:
+        photons = fits.getdata(directory / "endpoints.evt", extname="EVENTS")
+        expected["endpointCount"] = len(photons)
+        stored = state["event_data"]["$dict"]["endpoints"]["attributes"]["$dict"]
+        np.testing.assert_array_equal(_array(archive, stored["_time"]), photons["TIME"])
+        np.testing.assert_array_equal(_array(archive, stored["pi"]), photons["PI"])
     if "eventId" in summary:
         expected["eventId"] = manifest["event_ids"]["by_index"]
         exported = Table.read(directory / "by_index.ecsv", format="ascii.ecsv")

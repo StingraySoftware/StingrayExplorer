@@ -542,8 +542,11 @@ const DataIngestionPage: React.FC = () => {
       if (!current()) return;
       if (response.success && response.data) {
         setFileMetadata(response.data);
-        // Auto-populate time range with full file duration
-        if (response.data.time_range[0] !== null && response.data.time_range[1] !== null) {
+        // A sampled last photon needs an exclusive upper bound.
+        if (response.data.suggested_time_range) {
+          setTimeRangeStart(response.data.suggested_time_range[0]);
+          setTimeRangeEnd(response.data.suggested_time_range[1]);
+        } else if (response.data.time_range[0] !== null && response.data.time_range[1] !== null) {
           // Without GTIs the backend takes absolute bounds, even below 1000 s.
           const start = response.data.gti_count === 0 ? response.data.time_range[0] : 0;
           setTimeRangeStart(start);
@@ -2294,8 +2297,14 @@ const DataIngestionPage: React.FC = () => {
                               color: "text.secondary",
                               display: 'block'
                             }}>
-                            <strong>Duration:</strong> {fileMetadata.duration.toFixed(2)}s
+                            <strong>{fileMetadata.time_range_from_rows ? 'Endpoint span' : 'Duration'}:</strong> {fileMetadata.duration.toFixed(2)}s
                           </Typography>
+                          {fileMetadata.time_range_from_rows && (
+                            <Typography variant="caption" component="p" color="warning.main">
+                              Only the first and last photon times were sampled. Other photons may lie outside
+                              this range. Check the exposure before timing analysis.
+                            </Typography>
+                          )}
                           <Typography
                             variant="caption"
                             sx={{

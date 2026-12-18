@@ -153,6 +153,8 @@ export interface FileMetadata {
   risk_level: 'safe' | 'caution' | 'risky' | 'critical';
   total_events: number;
   time_range: [number | null, number | null];
+  time_range_from_rows?: boolean;
+  suggested_time_range?: [number, number];
   duration: number;
   gti_count: number;
   total_gti_time: number | null;

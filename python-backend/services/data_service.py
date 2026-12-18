@@ -3109,6 +3109,7 @@ class DataService(BaseService):
             total_events = 0
             time_min = None
             time_max = None
+            time_range_from_rows = False
             available_columns = []
             mjdref = 0.0
             mission = None
@@ -3164,8 +3165,8 @@ class DataService(BaseService):
                         last = events_hdu.data[-1:]["TIME"]
                         if clock is not None:
                             first, last = clock.seconds(first), clock.seconds(last)
-                        time_min = float(first[0])
-                        time_max = float(last[0])
+                        time_min, time_max = sorted((float(first[0]), float(last[0])))
+                        time_range_from_rows = True
 
                 # Read GTI extension (usually small, OK to load fully)
                 gti_hdu = None
@@ -3225,6 +3226,7 @@ class DataService(BaseService):
                 "risk_level": risk_level,
                 "total_events": total_events,
                 "time_range": [time_min, time_max],
+                "time_range_from_rows": time_range_from_rows,
                 "duration": duration,
                 "gti_count": gti_count,
                 "total_gti_time": total_gti_time,
@@ -3245,6 +3247,12 @@ class DataService(BaseService):
                 ),
             }
 
+            if time_range_from_rows and gti_count == 0:
+                # Row times are inclusive samples. Only the suggested half-open
+                # selection needs a successor, not the reported span or GTIs.
+                metadata["suggested_time_range"] = [
+                    time_min, min(time_min + 100, float(np.nextafter(time_max, np.inf))),
+                ]
             return self.create_result(
                 success=True,
                 data=metadata,

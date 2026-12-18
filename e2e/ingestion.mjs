@@ -232,6 +232,18 @@ export async function checkIngestion({ page, selectDialog, responseAfter, fixtur
   const noGti = page.getByRole('listitem').filter({ has: page.getByText('no_gti', { exact: true }) });
   await noGti.getByText('1 GTI warning', { exact: true }).waitFor();
 
+  await selectDialog('open', join(output, 'endpoints.evt'));
+  await responseAfter('/api/data/check-size', () => button('Browse Files').click());
+  await field('Partial loading').check();
+  const estimated = await responseAfter('/api/data/metadata', () => button('Get File Metadata').click());
+  assert.deepEqual(estimated.data.time_range, [10, 12]);
+  await page.getByText(/Only the first and last photon times were sampled/).waitFor();
+  assert.equal(Number(await field('Start Time (s)').inputValue()), 10);
+  assert.ok(Number(await field('End Time (s)').inputValue()) > 12);
+  await button('Load Event List').click();
+  const [endpointCount] = await waitForNames('endpoints');
+  assert.equal(endpointCount, 3);
+
   await browse('by_index');
   await field('Partial loading').check();
   await page.getByText('Load by Time Range', { exact: true }).click();
@@ -252,7 +264,7 @@ export async function checkIngestion({ page, selectDialog, responseAfter, fixtur
   assert.equal(receipt.data.provenance.input_source.result_id, receipt.data.result_id);
   return {
     whole, inRange, count, manualId: manual.data.result_id, bandId: multi.data.result_id,
-    eventId: receipt.data.result_id, offsetCount, independentCount, unitCount, noGtiCount,
+    eventId: receipt.data.result_id, offsetCount, independentCount, unitCount, noGtiCount, endpointCount,
   };
 }
 

@@ -75,6 +75,30 @@ def test_no_gti_outside_time_window_does_not_publish():
     assert "No events found" in result["message"]
 
 
+@pytest.mark.parametrize("times", [[10, 11, 12], [12, 11, 10], [10, 10, 10]])
+def test_preview_without_header_bounds_keeps_endpoint_photons(tmp_path, times):
+    path = tmp_path / "endpoints.evt"
+    table = fits.BinTableHDU.from_columns([
+        fits.Column(name="TIME", format="D", unit="s", array=times),
+        fits.Column(name="PI", format="J", array=[10, 20, 30]),
+    ], name="EVENTS")
+    table.header.update(TELESCOP="NICER", INSTRUME="XTI", MJDREFI=58000, MJDREFF=0.0)
+    table.writeto(path)
+    with path.open("rb") as stream:
+        source = GrantedReadFile(path, stream, path.stat().st_size)
+        metadata = DataService(StateManager()).get_file_metadata(str(path), _file_source=source)
+    assert metadata["success"], metadata
+    meta = metadata["data"]
+    assert meta["time_range"] == [min(times), max(times)]
+    assert meta["duration"] == max(times) - min(times)
+    low, high = meta.get("suggested_time_range", meta["time_range"])
+    result, events = _read(path, low, high)
+    assert result["success"], result
+    np.testing.assert_array_equal(events.time, times)
+    np.testing.assert_array_equal(events.pi, [10, 20, 30])
+    assert meta["time_range_from_rows"]
+
+
 def test_no_gti_mixed_clock_keeps_coincident_photons_across_chunk_boundary(tmp_path):
     path = tmp_path / "clock.evt"
     raw = np.arange(65540, dtype=np.int64) * 125

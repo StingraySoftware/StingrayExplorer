@@ -67,6 +67,12 @@ def create_fixture(
 
 def create_rate_fixtures(directory: Path) -> None:
     """Distinct OGIP inputs for grant-backed inspections and manual epochs."""
+    endpoints = fits.BinTableHDU.from_columns([
+        fits.Column(name="TIME", format="D", unit="s", array=[12, 11, 10]),
+        fits.Column(name="PI", format="J", array=[10, 20, 30]),
+    ], name="EVENTS")
+    endpoints.header.update(TELESCOP="NICER", INSTRUME="XTI", MJDREFI=58000, MJDREFF=0.0)
+    endpoints.writeto(directory / "endpoints.evt", checksum=True)
     create_fixture(directory / "by_offset.evt")
     with fits.open(directory / "by_offset.evt", mode="update", checksum=True) as hdus:
         for hdu in hdus[1:]:

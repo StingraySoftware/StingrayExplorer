@@ -27,6 +27,14 @@ Local File
    within the observation bounds. Check for gaps and sort unordered
    events before timing analysis.
 
+   If the file lacks observation bounds, **Get File Metadata** estimates
+   the span from the first and last photon rows. Other rows may fall
+   outside that span. With no GTIs the suggested range covers up to
+   100 seconds starting at the earlier sampled time. For shorter spans
+   the end is just above the later photon time so that photon is included.
+   The endpoint span cannot establish exposure, especially when both
+   times coincide. Use an event count or load the full file if needed.
+
    For a time range with GTIs, if both values are below 1,000 seconds,
    the loader treats them as offsets from the first GTI start. Otherwise
    enter times on the event clock, including ``TIMEZERO``. For example,
