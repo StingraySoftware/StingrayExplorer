@@ -8,6 +8,7 @@ from stingray import AveragedCrossspectrum, Crossspectrum, Lightcurve
 
 from .analysis_helpers import collect_warnings, event_gtis, timing_reference_error
 from .base_service import BaseService
+from . import dynamical_cross
 from .curve_exposure import accepted_bins, scaled_fractions
 from .scientific_compatibility import stored_gti
 from .spectrum_service import SpectrumService
@@ -22,7 +23,11 @@ SPECTRA = ("cross_spectrum", "averaged_cross_spectrum")
 class CurvePairRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     operation: Literal[
-        "cross_spectrum", "averaged_cross_spectrum", "time_lags", "coherence"
+        "cross_spectrum",
+        "averaged_cross_spectrum",
+        "time_lags",
+        "coherence",
+        "dynamical_cross_spectrum",
     ]
     lightcurve_names: tuple[str, str]
     expected_lightcurve_ids: tuple[str, str]
@@ -39,13 +44,17 @@ class CurvePairRequest(BaseModel):
             if not all(pair) or pair[0] == pair[1]:
                 raise ValueError("Select two distinct stored light curves")
         if (
-            self.operation in ("averaged_cross_spectrum", "coherence")
+            self.operation
+            in ("averaged_cross_spectrum", "coherence", dynamical_cross.OPERATION)
             and self.segment_size is None
         ):
             raise ValueError("A segment size is required")
         if self.operation == "cross_spectrum" and self.segment_size is not None:
             raise ValueError("Single spectra use the complete common interval")
-        if self.operation not in SPECTRA and self.norm != "leahy":
+        if (
+            self.operation not in (*SPECTRA, dynamical_cross.OPERATION)
+            and self.norm != "leahy"
+        ):
             raise ValueError("Timing calculations use Leahy normalization")
         if self.freq_range is not None:
             low, high = self.freq_range
@@ -161,6 +170,10 @@ def aligned_cross(curves, request, warnings):
     warnings.append(
         "Shared photons can bias cross spectra, lags and coherence. Check the two input selections."
     )
+    if request.operation == dynamical_cross.OPERATION:
+        return dynamical_cross.calculate(
+            centres, (a[ia], b[ib]), starts, stops, n, dt, request.norm, warnings
+        )
     with collect_warnings(warnings):
         pair = [
             Lightcurve(
@@ -197,15 +210,28 @@ def compute_curve_pair(payload, emit=None):
             name, payload["curves"][name], result_id
         )
         curve, source = spectra._lightcurve_source(name, None, None, result_id)
+        source["timing"] = {
+            field: getattr(curve, field, None)
+            for field in ("timesys", "timeref", "ephem", "mission", "instr")
+        }
         curves.append(curve)
         inputs.append(source)
         warnings.extend(source["lineage"].get("warnings") or [])
     if emit:
         emit("progress", (0.25, "Aligning complete observed bins"))
+    if any(
+        getattr(curves[0], attr, None) != getattr(curves[1], attr, None)
+        for attr in ("mission", "instr")
+    ):
+        warnings.append(
+            "Different instruments or missions. Check absolute clock calibration, barycentric corrections and residual offsets before interpreting phase."
+        )
     cs = aligned_cross(curves, request, warnings)
     if emit:
         emit("progress", (0.8, "Checking the paired spectrum"))
     name = request.output_name
+    if request.operation == dynamical_cross.OPERATION:
+        return {"data": cs, "inputs": inputs}
     if request.operation in SPECTRA:
         parameters = {"dt": float(cs.dt), "norm": request.norm, "output_name": name}
         if request.segment_size is not None:
@@ -266,6 +292,13 @@ class CurvePairService(BaseService):
                 )
                 if captured is None:
                     raise ValueError(f"Original light curve '{key}' was deleted")
+                if (
+                    request.operation == dynamical_cross.OPERATION
+                    and len(captured[0].time) > 4_000_000
+                ):
+                    raise ValueError(
+                        "Choose curves with at most four million bins each"
+                    )
                 curves[key] = captured[0]
             payload = {
                 "session": session,
@@ -290,6 +323,10 @@ class CurvePairService(BaseService):
                         )
                     ):
                         raise ValueError("Spectrum identity changed")
+                elif request.operation == dynamical_cross.OPERATION:
+                    inputs = result["inputs"]
+                    if data["norm"] != request.norm:
+                        raise ValueError("Cross normalization changed")
                 else:
                     provenance = data["provenance"]
                     inputs = provenance["input_source"]["inputs"]
@@ -315,9 +352,14 @@ class CurvePairService(BaseService):
                             raise ValueError(
                                 "A light curve was deleted or replaced during the calculation"
                             )
-                        response = TimingService(self.state)._timing_result(
-                            name, data, "Paired timing analysis complete", warnings
-                        )
+                        if request.operation == dynamical_cross.OPERATION:
+                            response = dynamical_cross.publish(
+                                self, request, inputs, data
+                            )
+                        else:
+                            response = TimingService(self.state)._timing_result(
+                                name, data, "Paired timing analysis complete", warnings
+                            )
                         if not response["success"]:
                             raise ValueError(response["message"])
                         identity = response.get("stored_result", {}).get(

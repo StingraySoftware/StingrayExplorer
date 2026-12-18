@@ -20,6 +20,7 @@ from services.correlation_service import CorrelationService
 from services.deadtime_service import DeadtimeService
 from services.cospectral_significance import CospectralRequest, CospectralService
 from services.cross_products import CovarianceRequest, CrossProductService
+from services.curve_pairs import CurvePairRequest, CurvePairService
 from services.curve_segments import SegmentRequest, SegmentService
 from services.dynamical_diagnostics import DiagnosticRequest, DiagnosticService
 from services.spectrum_service import SpectrumService
@@ -84,6 +85,12 @@ def _state(inputs):
 
 def _product_request(state, operation):
     """Build real parent products only for cases using their saved identities."""
+    if operation == "dynamical_cross_spectrum":
+        if state.get_lightcurve_data("reference") is None:
+            state.add_lightcurve_data("reference", state.get_event_data("mod2").to_lc(dt=0.125))
+        names = ["sampled", "reference"]
+        return dict(operation=operation, lightcurve_names=names, segment_size=8.0,
+                    expected_lightcurve_ids=[state.get_lightcurve_identity(name) for name in names])
     if operation == "lightcurve_segments":
         return dict(name="sampled", expected_result_id=state.get_lightcurve_identity("sampled"), segment_size=8.0)
     if operation not in {"dynamical_diagnostic", "cospectral_significance", "complex_covariance"}:
@@ -107,6 +114,12 @@ def _product_request(state, operation):
 
 # operation -> (call(state, **kw), columns that must be stored unchanged)
 CASES = {
+    "dynamical_cross_spectrum": (
+        lambda s, **kw: CurvePairService(s).run(CurvePairRequest(
+            **_product_request(s, "dynamical_cross_spectrum"), **kw
+        )),
+        ("time", "freq", "power_real", "power_imag", "phase"),
+    ),
     "lightcurve_segments": (
         lambda s, **kw: SegmentService(s).run(SegmentRequest(**_product_request(s, "lightcurve_segments"), **kw)),
         ("time", "start", "stop", "mean_rate", "sample_rms", "excess_variance", "fractional_variability"),
@@ -440,6 +453,7 @@ def test_stored_results_export_their_columns_and_provenance(
 
 
 ROUTES = {
+    "dynamical_cross_spectrum": ("/api/spectrum/lightcurve-pair", {}),
     "lightcurve_segments": ("/api/lightcurve/segments", {}),
     "dynamical_diagnostic": ("/api/spectrum/dynamical-diagnostic", {}),
     "cospectral_significance": ("/api/spectrum/cospectral-significance", {}),
