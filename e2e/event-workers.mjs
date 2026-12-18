@@ -34,6 +34,12 @@ async function runNamedWorker(page, compute, direct, name, path) {
 
 export async function checkEventWorkers({ page, navigate, choose, responseAfter }) {
   const identities = {};
+  const datasetId = await page.evaluate(async () => {
+    const { dataApi } = await import('/src/api/dataApi.ts');
+    const lists = await dataApi.listEventLists();
+    return lists.data.find(item => item.name === 'workspace_observation').dataset_id;
+  });
+  assert.ok(datasetId);
   const field = (name) => page.getByLabel(name, { exact: true });
   for (const [route, heading, path] of workflows) {
     await navigate('/quicklook/' + route, heading);
@@ -51,8 +57,17 @@ export async function checkEventWorkers({ page, navigate, choose, responseAfter 
     }
     const background = field('Run as a cancellable background job');
     assert.equal(await background.isChecked(), false);
-    const compute = () => responseAfter('/api/' + path,
-      () => page.getByRole('button', { name: 'Compute', exact: true }).click());
+    const compute = async () => {
+      const endpoint = '/api/' + path;
+      const click = () => page.getByRole('button', { name: 'Compute', exact: true }).click();
+      if (!path.startsWith('varenergy/')) return responseAfter(endpoint, click);
+      const [request, result] = await Promise.all([
+        page.waitForRequest(item => item.method() === 'POST' && new URL(item.url()).pathname === endpoint),
+        responseAfter(endpoint, click),
+      ]);
+      assert.equal(request.postDataJSON().expected_dataset_id, datasetId, path);
+      return result;
+    };
     const direct = await compute();
     assert.ok(!direct.stored_result);
     const name = 'queued_' + route;

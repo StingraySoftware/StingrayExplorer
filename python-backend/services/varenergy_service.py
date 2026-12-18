@@ -266,11 +266,14 @@ class VarEnergyService(BaseService):
     # shared validation
     # ------------------------------------------------------------------
 
-    def _resolve_event_list(self, event_list_name: str, selection=None):
-        """Return (event_list, error_message). Exactly one is not None."""
-        if not self.state.has_event_data(event_list_name):
+    def _resolve_event_list(self, event_list_name: str, selection=None, expected_dataset_id=None):
+        """Keep the original dataset identity with the selected photons."""
+        captured = self.state.copy_event_data_with_identity(
+            event_list_name, selection, expected_dataset_id=expected_dataset_id
+        )
+        if captured is None:
             return None, f"EventList '{event_list_name}' not found"
-        event_list = self.state.event_data_for_analysis(event_list_name, selection)
+        event_list, dataset_id = captured
         if event_list.time is None or len(event_list.time) == 0:
             return None, f"EventList '{event_list_name}' contains no events"
         if getattr(event_list, "energy", None) is None:
@@ -288,7 +291,7 @@ class VarEnergyService(BaseService):
                 None,
                 f"EventList '{event_list_name}' contains no photons within its GTIs",
             )
-        return working, None
+        return (working, dataset_id), None
 
     def _energy_spec_error(
         self, energy_min: float, energy_max: float, n_bands: int, log_bands: bool
@@ -531,6 +534,7 @@ class VarEnergyService(BaseService):
         data: Dict[str, Any],
         operation: str,
         event_list_name: str,
+        dataset_id: str,
         event_list,
         parameters: Dict[str, Any],
         units: Dict[str, str],
@@ -538,21 +542,23 @@ class VarEnergyService(BaseService):
         columns: Optional[Dict[str, Any]] = None,
     ) -> Optional[str]:
         """Store the result under ``output_name`` (see ``stored_results``)."""
-        return publish_record(
-            self.state,
-            output_name,
-            data,
-            operation=operation,
-            input_source={
-                "kind": "event_list",
-                "name": event_list_name,
-                "selection": selection_record(event_list),
-            },
-            parameters=parameters,
-            units=units,
-            non_column_fields=non_column_fields,
-            columns=columns,
-        )
+        with self.state.guard_event_source(event_list_name, dataset_id):
+            return publish_record(
+                self.state,
+                output_name,
+                data,
+                operation=operation,
+                input_source={
+                    "kind": "event_list",
+                    "name": event_list_name,
+                    "dataset_id": dataset_id,
+                    "selection": selection_record(event_list),
+                },
+                parameters=parameters,
+                units=units,
+                non_column_fields=non_column_fields,
+                columns=columns,
+            )
 
     # ------------------------------------------------------------------
     # rms-spectrum
@@ -572,6 +578,7 @@ class VarEnergyService(BaseService):
         norm: str = "frac",
         selection: Optional[NonSpectralEventSelection] = None,
         output_name: Optional[str] = None,
+        expected_dataset_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Fractional (or absolute) rms as a function of energy.
 
@@ -580,10 +587,13 @@ class VarEnergyService(BaseService):
         expose a control that would do nothing.
         """
         try:
-            event_list, error = self._resolve_event_list(event_list_name, selection)
+            captured, error = self._resolve_event_list(
+                event_list_name, selection, expected_dataset_id
+            )
             error = error or output_name_error(self.state, output_name)
             if error:
                 return self.create_result(False, None, error, None)
+            event_list, dataset_id = captured
 
             requested_segment_size = float(segment_size)
             segment_size, notes, timing_error = self._validate_timing(
@@ -633,6 +643,7 @@ class VarEnergyService(BaseService):
                 data,
                 "varenergy_rms_spectrum",
                 event_list_name,
+                dataset_id,
                 event_list,
                 {
                     "bin_time": float(bin_time),
@@ -681,13 +692,17 @@ class VarEnergyService(BaseService):
         ref_max: Optional[float] = None,
         selection: Optional[NonSpectralEventSelection] = None,
         output_name: Optional[str] = None,
+        expected_dataset_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Time lag (seconds) as a function of energy."""
         try:
-            event_list, error = self._resolve_event_list(event_list_name, selection)
+            captured, error = self._resolve_event_list(
+                event_list_name, selection, expected_dataset_id
+            )
             error = error or output_name_error(self.state, output_name)
             if error:
                 return self.create_result(False, None, error, None)
+            event_list, dataset_id = captured
 
             ref_band, ref_error = self._ref_band(ref_min, ref_max)
             requested_segment_size = float(segment_size)
@@ -739,6 +754,7 @@ class VarEnergyService(BaseService):
                 data,
                 "varenergy_lag_spectrum",
                 event_list_name,
+                dataset_id,
                 event_list,
                 {
                     "bin_time": float(bin_time),
@@ -784,6 +800,7 @@ class VarEnergyService(BaseService):
         normalization: str = "fvar",
         selection: Optional[NonSpectralEventSelection] = None,
         output_name: Optional[str] = None,
+        expected_dataset_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Excess variance (F_var or unnormalized) as a function of energy.
 
@@ -795,10 +812,13 @@ class VarEnergyService(BaseService):
         ``_GtiAwareExcessVarianceSpectrum`` rather than stingray's class.
         """
         try:
-            event_list, error = self._resolve_event_list(event_list_name, selection)
+            captured, error = self._resolve_event_list(
+                event_list_name, selection, expected_dataset_id
+            )
             error = error or output_name_error(self.state, output_name)
             if error:
                 return self.create_result(False, None, error, None)
+            event_list, dataset_id = captured
 
             if normalization not in VALID_EXCESS_VARIANCE_NORMALIZATIONS:
                 return self.create_result(
@@ -852,6 +872,7 @@ class VarEnergyService(BaseService):
                 data,
                 "varenergy_excess_variance_spectrum",
                 event_list_name,
+                dataset_id,
                 event_list,
                 {
                     "bin_time": float(bin_time),
@@ -895,13 +916,17 @@ class VarEnergyService(BaseService):
         ref_max: Optional[float] = None,
         selection: Optional[NonSpectralEventSelection] = None,
         output_name: Optional[str] = None,
+        expected_dataset_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Counts, fractional rms and lag versus energy from one set of params."""
         try:
-            event_list, error = self._resolve_event_list(event_list_name, selection)
+            captured, error = self._resolve_event_list(
+                event_list_name, selection, expected_dataset_id
+            )
             error = error or output_name_error(self.state, output_name)
             if error:
                 return self.create_result(False, None, error, None)
+            event_list, dataset_id = captured
 
             ref_band, ref_error = self._ref_band(ref_min, ref_max)
             requested_segment_size = float(segment_size)
@@ -979,6 +1004,7 @@ class VarEnergyService(BaseService):
                 data,
                 "varenergy_variable_energy_spectrum",
                 event_list_name,
+                dataset_id,
                 event_list,
                 {
                     "bin_time": float(bin_time),
@@ -1035,6 +1061,7 @@ class VarEnergyService(BaseService):
         norm: str = "abs",
         selection: Optional[NonSpectralEventSelection] = None,
         output_name: Optional[str] = None,
+        expected_dataset_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Covariance spectrum over the whole observation (a single segment).
 
@@ -1063,10 +1090,13 @@ class VarEnergyService(BaseService):
         ``avg_covariance_spectrum`` is the endpoint for choosing it explicitly.)
         """
         try:
-            event_list, error = self._resolve_event_list(event_list_name, selection)
+            captured, error = self._resolve_event_list(
+                event_list_name, selection, expected_dataset_id
+            )
             error = error or output_name_error(self.state, output_name)
             if error:
                 return self.create_result(False, None, error, None)
+            event_list, dataset_id = captured
             segment_size = _longest_gti(event_list)
             if not segment_size or segment_size <= 0:
                 return self.create_result(
@@ -1081,6 +1111,7 @@ class VarEnergyService(BaseService):
             )
         return self._covariance(
             event_list_name=event_list_name,
+            dataset_id=dataset_id,
             event_list=event_list,
             bin_time=bin_time,
             segment_size=float(segment_size),
@@ -1114,19 +1145,24 @@ class VarEnergyService(BaseService):
         norm: str = "abs",
         selection: Optional[NonSpectralEventSelection] = None,
         output_name: Optional[str] = None,
+        expected_dataset_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Covariance spectrum averaged over segments of ``segment_size``."""
         try:
-            event_list, error = self._resolve_event_list(event_list_name, selection)
+            captured, error = self._resolve_event_list(
+                event_list_name, selection, expected_dataset_id
+            )
             error = error or output_name_error(self.state, output_name)
             if error:
                 return self.create_result(False, None, error, None)
+            event_list, dataset_id = captured
         except Exception as exc:
             return self.handle_error(
                 exc, "Calculating covariance spectrum", event_list=event_list_name
             )
         return self._covariance(
             event_list_name=event_list_name,
+            dataset_id=dataset_id,
             event_list=event_list,
             bin_time=bin_time,
             segment_size=segment_size,
@@ -1146,6 +1182,7 @@ class VarEnergyService(BaseService):
     def _covariance(
         self,
         event_list_name: str,
+        dataset_id: str,
         event_list,
         bin_time: float,
         segment_size: float,
@@ -1219,6 +1256,7 @@ class VarEnergyService(BaseService):
                 data,
                 operation,
                 event_list_name,
+                dataset_id,
                 event_list,
                 {
                     "bin_time": float(bin_time),

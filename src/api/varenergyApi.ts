@@ -126,6 +126,7 @@ export const varenergyApi = {
    */
   async rmsSpectrum(params: {
     event_list_name: string;
+    expected_dataset_id?: string;
     selection?: EventSelection | null;
     /** Also store the result under this name (General I/O, projects). */
     output_name?: string | null;
@@ -141,6 +142,7 @@ export const varenergyApi = {
   }): Promise<ApiResponse<RmsSpectrumData>> {
     return apiClient.post('/api/varenergy/rms-spectrum', {
       event_list_name: params.event_list_name,
+      ...(params.expected_dataset_id ? { expected_dataset_id: params.expected_dataset_id } : {}),
       selection: params.selection ?? undefined,
       ...(params.output_name ? { output_name: params.output_name } : {}),
       bin_time: params.bin_time,
@@ -161,6 +163,7 @@ export const varenergyApi = {
    */
   async lagSpectrum(params: {
     event_list_name: string;
+    expected_dataset_id?: string;
     selection?: EventSelection | null;
     /** Also store the result under this name (General I/O, projects). */
     output_name?: string | null;
@@ -177,6 +180,7 @@ export const varenergyApi = {
   }): Promise<ApiResponse<LagSpectrumData>> {
     return apiClient.post('/api/varenergy/lag-spectrum', {
       event_list_name: params.event_list_name,
+      ...(params.expected_dataset_id ? { expected_dataset_id: params.expected_dataset_id } : {}),
       selection: params.selection ?? undefined,
       ...(params.output_name ? { output_name: params.output_name } : {}),
       bin_time: params.bin_time,
@@ -198,6 +202,7 @@ export const varenergyApi = {
    */
   async excessVariance(params: {
     event_list_name: string;
+    expected_dataset_id?: string;
     selection?: EventSelection | null;
     /** Also store the result under this name (General I/O, projects). */
     output_name?: string | null;
@@ -210,6 +215,7 @@ export const varenergyApi = {
   }): Promise<ApiResponse<ExcessVarianceData>> {
     return apiClient.post('/api/varenergy/excess-variance', {
       event_list_name: params.event_list_name,
+      ...(params.expected_dataset_id ? { expected_dataset_id: params.expected_dataset_id } : {}),
       selection: params.selection ?? undefined,
       ...(params.output_name ? { output_name: params.output_name } : {}),
       bin_time: params.bin_time,
@@ -228,6 +234,7 @@ export const varenergyApi = {
    */
   async variableEnergySpectrum(params: {
     event_list_name: string;
+    expected_dataset_id?: string;
     selection?: EventSelection | null;
     /** Also store the result under this name (General I/O, projects). */
     output_name?: string | null;
@@ -244,6 +251,7 @@ export const varenergyApi = {
   }): Promise<ApiResponse<VariableEnergySpectrumData>> {
     return apiClient.post('/api/varenergy/variable-energy-spectrum', {
       event_list_name: params.event_list_name,
+      ...(params.expected_dataset_id ? { expected_dataset_id: params.expected_dataset_id } : {}),
       selection: params.selection ?? undefined,
       ...(params.output_name ? { output_name: params.output_name } : {}),
       bin_time: params.bin_time,
@@ -266,6 +274,7 @@ export const varenergyApi = {
    */
   async covarianceSpectrum(params: {
     event_list_name: string;
+    expected_dataset_id?: string;
     selection?: EventSelection | null;
     /** Also store the result under this name (General I/O, projects). */
     output_name?: string | null;
@@ -282,6 +291,7 @@ export const varenergyApi = {
   }): Promise<ApiResponse<CovarianceSpectrumData>> {
     return apiClient.post('/api/varenergy/covariance-spectrum', {
       event_list_name: params.event_list_name,
+      ...(params.expected_dataset_id ? { expected_dataset_id: params.expected_dataset_id } : {}),
       selection: params.selection ?? undefined,
       ...(params.output_name ? { output_name: params.output_name } : {}),
       bin_time: params.bin_time,
@@ -303,6 +313,7 @@ export const varenergyApi = {
    */
   async avgCovarianceSpectrum(params: {
     event_list_name: string;
+    expected_dataset_id?: string;
     selection?: EventSelection | null;
     /** Also store the result under this name (General I/O, projects). */
     output_name?: string | null;
@@ -320,6 +331,7 @@ export const varenergyApi = {
   }): Promise<ApiResponse<CovarianceSpectrumData>> {
     return apiClient.post('/api/varenergy/avg-covariance-spectrum', {
       event_list_name: params.event_list_name,
+      ...(params.expected_dataset_id ? { expected_dataset_id: params.expected_dataset_id } : {}),
       selection: params.selection ?? undefined,
       ...(params.output_name ? { output_name: params.output_name } : {}),
       bin_time: params.bin_time,

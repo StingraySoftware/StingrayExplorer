@@ -222,6 +222,7 @@ def test_provenance_records_inputs_and_effective_settings(stored):
     assert lag["input_source"] == {
         "kind": "event_list",
         "name": "mod",
+        "dataset_id": state.get_event_identity("mod"),
         "selection": None,
     }
     assert lag["parameters"]["ref_band"] == [0.5, 3.0]

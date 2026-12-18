@@ -217,6 +217,33 @@ def check_colour_handoffs(directory, manifests, identities):
     print("Colour handoffs retained the source ID, eight intensity bins, 32 variances and errors")
 
 
+def check_excess_variance(events, result):
+    """Rebuild fractional variability from counts and central Poisson limits."""
+    from scipy.special import chdtri, ndtr
+
+    edges = np.linspace(0.5, 10, 6)
+    energy = events["PI"] * 0.01
+    expected, errors = [], []
+    for low, high in zip(edges[:-1], edges[1:]):
+        photons = events["TIME"][(energy >= low) & (energy < high)]
+        counts = np.histogram(photons, np.arange(2049) / 16)[0]
+        lower = np.where(counts > 0, chdtri(2 * counts, ndtr(1)) / 2, 0)
+        upper = chdtri(2 * (counts + 1), ndtr(-1)) / 2
+        noise = np.mean(((upper - lower) / 2) ** 2)
+        excess = counts.var() - noise
+        if excess <= 0:
+            expected.append(np.nan)
+            errors.append(np.nan)
+            continue
+        expected.append(np.sqrt(excess) / counts.mean())
+        errors.append(np.sqrt(noise * (1 + noise / (2 * excess)) / len(counts)) / counts.mean())
+    assert result["normalization"] == "fvar"
+    np.testing.assert_allclose(result["energy"], (edges[1:] + edges[:-1]) / 2)
+    for key, values in (("spectrum", expected), ("spectrum_error", errors)):
+        actual = np.asarray(result[key], dtype=float)
+        np.testing.assert_allclose(actual, values, rtol=1e-12, atol=1e-12, equal_nan=True)
+
+
 def check_event_jobs(directory, manifests, identities):
     """Check all worker identities, and rebuild correlations and colours from FITS."""
     events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
@@ -232,6 +259,16 @@ def check_event_jobs(directory, manifests, identities):
         for page, identity in identities.items():
             snapshot = renderer[page]["$dict"]
             assert snapshot["resultIdentity"]["$dict"]["resultId"] == identity
+            if "Spectrum" in page:
+                dataset_id = manifest["event_ids"]["workspace_observation"]
+                assert snapshot["resultInputs"]["$dict"]["expected_dataset_id"] == dataset_id
+                stored = manifest["state"]["$dict"]["analysis_results"]["$dict"]
+                provenance = next(
+                    row["$dict"]["provenance"]["$dict"] for row in stored.values()
+                    if row["$dict"]["provenance"]["$dict"]["result_id"] == identity
+                )
+                assert provenance["input_source"]["$dict"]["dataset_id"] == dataset_id
+        check_excess_variance(events, renderer["Excess Variance Spectrum"]["$dict"]["result"]["$dict"])
         for page, bands in [
             ("Auto Correlation", [(100, 900), (100, 900)]),
             ("Cross Correlation", [(200, 400), (400, 600)]),

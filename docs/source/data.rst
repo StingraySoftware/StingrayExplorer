@@ -184,7 +184,11 @@ Where selections are restricted
 * Power colours use a single band.
 * The energy-resolved spectra (rms, lag, covariance, excess variance and
   variable-energy) set their own energy bins, so they accept detector, time and
-  GTI cuts but refuse an energy cut.
+  GTI cuts but refuse an energy cut. A new selection records the observation
+  ID. If someone deletes the observation and loads another under the same
+  name, select the intended observation again before computing. Results
+  stored with **Store as** retain the original input ID. Older projects can
+  still contain selections identified only by name.
 * The Fourier Amplitude Difference (FAD) dead-time correction needs two
   independent detectors, each with its own selection. Two bands from one
   detector are refused, because they share that detector's dead time.

@@ -28,6 +28,7 @@ import PageTemplate from '@/components/common/PageTemplate';
 import PlotlyChart from '@/components/plots/PlotlyChart';
 import EventListSelector from '@/components/analysis/EventListSelector';
 import EventSelectionField from '@/components/analysis/EventSelectionField';
+import { useEventListInput } from '@/hooks/useEventListInput';
 import { useEventSelection } from '@/hooks/useEventSelection';
 import AnalysisResultIdentity from '@/components/analysis/AnalysisResultIdentity';
 import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
@@ -40,7 +41,7 @@ const form = quickLookFields.CovarianceSpectrum;
 type CovarianceNorm = 'abs' | 'frac';
 
 const CovarianceSpectrumPage: React.FC = () => {
-  const [eventList, setEventList] = useWorkspaceState(form.eventList, '');
+  const { eventList, selector, identity } = useEventListInput(form);
   const { draft: selectionDraft, setDraft: setSelectionDraft, selection, error: selectionError } =
     useEventSelection(form.selection, { spectral: false });
   const [binTime, setBinTime] = useWorkspaceState(form.binTime, '0.1');
@@ -108,7 +109,7 @@ const CovarianceSpectrumPage: React.FC = () => {
   const currentInputs = {
     ...storeAsParam(outputName),
     operation: 'covariance_spectrum',
-    event_list_name: eventList,
+    event_list_name: eventList, ...identity,
     ...(selection ? { selection } : {}),
     bin_time: binTimeNum,
     freq_min: freqMinNum,
@@ -166,7 +167,7 @@ const CovarianceSpectrumPage: React.FC = () => {
     }
     const parameters = {
       ...storeAsParam(outputName),
-      event_list_name: eventList,
+      event_list_name: eventList, ...identity,
       ...(selection ? { selection } : {}),
       bin_time: binTimeNum,
       freq_min: freqMinNum,
@@ -220,7 +221,7 @@ const CovarianceSpectrumPage: React.FC = () => {
             <CardContent>
               <Stack spacing={2}>
                 <Typography variant="subtitle2">Parameters</Typography>
-                <EventListSelector label="Event list" value={eventList} onChange={setEventList} />
+                <EventListSelector label="Event list" {...selector} />
                 <EventSelectionField
                   eventListName={eventList}
                   value={selectionDraft}

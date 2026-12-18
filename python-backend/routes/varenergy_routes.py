@@ -84,6 +84,7 @@ class RmsSpectrumRequest(BaseModel):
     # No reference band: stingray's RmsSpectrum ignores ref_band for a single
     # event list, so exposing one would be a control that does nothing.
     event_list_name: str
+    expected_dataset_id: Optional[str] = None
     selection: Optional[NonSpectralEventSelection] = None
     # Optional: also store the result under this name (General I/O, projects).
     background: bool = False
@@ -101,6 +102,7 @@ class RmsSpectrumRequest(BaseModel):
 
 class LagSpectrumRequest(BaseModel):
     event_list_name: str
+    expected_dataset_id: Optional[str] = None
     selection: Optional[NonSpectralEventSelection] = None
     # Optional: also store the result under this name (General I/O, projects).
     background: bool = False
@@ -122,6 +124,7 @@ class ExcessVarianceRequest(BaseModel):
     # ExcessVarianceSpectrum never reads freq_interval and ignores
     # segment_size entirely.
     event_list_name: str
+    expected_dataset_id: Optional[str] = None
     selection: Optional[NonSpectralEventSelection] = None
     # Optional: also store the result under this name (General I/O, projects).
     background: bool = False
@@ -136,6 +139,7 @@ class ExcessVarianceRequest(BaseModel):
 
 class VariableEnergySpectrumRequest(BaseModel):
     event_list_name: str
+    expected_dataset_id: Optional[str] = None
     selection: Optional[NonSpectralEventSelection] = None
     # Optional: also store the result under this name (General I/O, projects).
     background: bool = False
@@ -156,6 +160,7 @@ class CovarianceSpectrumRequest(BaseModel):
     # Unsegmented page: the single segment spans the longest good-time
     # interval, so there is no segment_size field here.
     event_list_name: str
+    expected_dataset_id: Optional[str] = None
     selection: Optional[NonSpectralEventSelection] = None
     # Optional: also store the result under this name (General I/O, projects).
     background: bool = False
@@ -174,6 +179,7 @@ class CovarianceSpectrumRequest(BaseModel):
 
 class AvgCovarianceSpectrumRequest(BaseModel):
     event_list_name: str
+    expected_dataset_id: Optional[str] = None
     selection: Optional[NonSpectralEventSelection] = None
     # Optional: also store the result under this name (General I/O, projects).
     background: bool = False
@@ -206,6 +212,7 @@ async def rms_spectrum(
     return await asyncio.to_thread(
         service.rms_spectrum,
         event_list_name=request.event_list_name,
+        expected_dataset_id=request.expected_dataset_id,
         selection=request.selection,
         output_name=request.output_name,
         bin_time=request.bin_time,
@@ -235,6 +242,7 @@ async def lag_spectrum(
     return await asyncio.to_thread(
         service.lag_spectrum,
         event_list_name=request.event_list_name,
+        expected_dataset_id=request.expected_dataset_id,
         selection=request.selection,
         output_name=request.output_name,
         bin_time=request.bin_time,
@@ -265,6 +273,7 @@ async def excess_variance(
     return await asyncio.to_thread(
         service.excess_variance_spectrum,
         event_list_name=request.event_list_name,
+        expected_dataset_id=request.expected_dataset_id,
         selection=request.selection,
         output_name=request.output_name,
         bin_time=request.bin_time,
@@ -291,6 +300,7 @@ async def variable_energy_spectrum(
     return await asyncio.to_thread(
         service.variable_energy_spectrum,
         event_list_name=request.event_list_name,
+        expected_dataset_id=request.expected_dataset_id,
         selection=request.selection,
         output_name=request.output_name,
         bin_time=request.bin_time,
@@ -321,6 +331,7 @@ async def covariance_spectrum(
     return await asyncio.to_thread(
         service.covariance_spectrum,
         event_list_name=request.event_list_name,
+        expected_dataset_id=request.expected_dataset_id,
         selection=request.selection,
         output_name=request.output_name,
         bin_time=request.bin_time,
@@ -351,6 +362,7 @@ async def avg_covariance_spectrum(
     return await asyncio.to_thread(
         service.avg_covariance_spectrum,
         event_list_name=request.event_list_name,
+        expected_dataset_id=request.expected_dataset_id,
         selection=request.selection,
         output_name=request.output_name,
         bin_time=request.bin_time,
