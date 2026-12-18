@@ -87,6 +87,7 @@ const { values } = parseArgs({ options: {
   'phase-dispersion': { type: 'boolean' },
   'spin-ephemeris': { type: 'boolean' },
   'timing-corrections': { type: 'boolean' },
+  'pulsar-scan': { type: 'boolean' },
   'pulsed-fraction': { type: 'boolean' },
   'arrival-times': { type: 'boolean' },
   dashboard: { type: 'boolean' },
@@ -588,7 +589,7 @@ try {
     await field('Dispersion trials').fill('135');
     record('light curve phase dispersion retains original bins, grid and curve identity', { dispersion: response.stored_result.result_id });
   }
-  if (values['search-calibration'] || values['h-test'] || values['refine-peak'] || values['arrival-times'] || values['pulsed-fraction']) {
+  if (values['search-calibration'] || values['h-test'] || values['refine-peak'] || values['arrival-times'] || values['pulsed-fraction'] || values['pulsar-scan']) {
     const path = join(output, 'pulsar_observation.evt');
     execFileSync(python, [join(root, 'e2e/create_pulsar_fixture.py'), path]);
     await selectDialog('open', path);
@@ -690,6 +691,51 @@ try {
     await page.getByLabel('Frequency (Hz)', { exact: true }).fill('1.77');
     assert.equal(await page.getByText(/A spin ephemeris is attached/).count(), 0);
     record('clock-bound ephemeris survives folding and phaseogram handoff', { spinEphemeris: ids });
+  }
+  if (values['pulsar-scan']) {
+    await navigate('/pulsar/search', 'Period Search');
+    await choose('Event list', /pulsar_observation/);
+    const field = name => page.getByLabel(name, { exact: true });
+    const panel = page.getByRole('region', { name: 'Acceleration and transient searches' });
+    await field('Minimum frequency (Hz)').fill('7.12');
+    await field('Maximum frequency (Hz)').fill('7.13');
+    await field('Frequency samples').fill('5');
+    await field('Harmonics').fill('2');
+    await field('Reference epoch (s)').fill('300000000.000000001');
+    await panel.getByRole('button', { name: 'Acceleration and transient searches' }).click();
+    const ids = [];
+    async function grid(name) {
+      await panel.getByLabel('Store as (optional)', { exact: true }).fill(name);
+      const [submission, delivered] = await Promise.all([
+        responseAfter('/api/pulsar/scan', () => panel.getByRole('button', { name: 'Search pulsation grid' }).click()),
+        page.waitForResponse(item => /^\/api\/jobs\/[^/]+\/result$/.test(new URL(item.url()).pathname)),
+      ]);
+      assert.equal(new URL(delivered.url()).pathname, '/api/jobs/' + submission.data.job_id + '/result');
+      const product = await delivered.json();
+      assert.ok(product.success, product.message);
+      await panel.getByText('Result ID: ' + product.stored_result.result_id, { exact: true }).waitFor();
+      await panel.getByRole('img', { name: 'Harmonic power grid' }).waitFor();
+      ids.push(product.stored_result.result_id);
+      return product.data;
+    }
+    await choose('Grid type', /Transient pulsations/);
+    await field('Transient window (s)').fill('16');
+    const transient = await grid('local_pulses');
+    assert.equal(transient.windows.length, 15);
+    assert.equal(transient.statistic.length, 75);
+    await choose('Grid type', /Constant acceleration/);
+    await field('Minimum acceleration (m/s²)').fill('6');
+    await field('Maximum acceleration (m/s²)').fill('54');
+    await field('Acceleration trials').fill('5');
+    const drift = await grid('pulse_drift');
+    assert.equal(drift.statistic.length, 25);
+    await field('Acceleration trials').fill('7');
+    await panel.getByRole('button', { name: 'Fold acceleration candidate' }).click();
+    await page.getByRole('heading', { name: 'Phase Folding', exact: true }).waitFor();
+    assert.equal(Number(await field('Frequency (Hz)').inputValue()), drift.freq[drift.best_index]);
+    assert.equal(Number(await field('Frequency derivative (Hz/s)').inputValue()), drift.fdot[drift.best_index]);
+    assert.equal(await field('Reference epoch (s)').inputValue(), '300000000.000000001');
+    record('transient and acceleration scans retain window edges and transfer the captured drift candidate', { pulsarScan: ids });
   }
   if (values['pulsed-fraction']) {
     await navigate('/pulsar/folding', 'Phase Folding');

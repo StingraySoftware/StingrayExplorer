@@ -21,6 +21,7 @@ import PulsarResults from './PulsarResults';
 import PulsedFraction from './PulsedFraction';
 import SpinEphemeris from './SpinEphemeris';
 import TimingCorrections from './PeriodSearch/TimingCorrections';
+import PulsarScan from './PeriodSearch/PulsarScan';
 import PhaseDispersion from './PeriodSearch/PhaseDispersion';
 
 const TITLES = { search: 'Period Search', fold: 'Phase Folding', phaseogram: 'Phaseogram' };
@@ -165,6 +166,8 @@ export default function PulsarWorkbench({ operation }: { operation: PulsarOperat
         <Typography variant="caption">The worker checks photon, frequency, harmonic and phase-exposure budgets before allocation. Sparse or unevenly exposed data can have descriptive statistics without a supported probability reference.</Typography>
       </Stack></CardContent></Card></Grid>
       <Grid size={{ xs: 12, lg: 8 }}><Stack spacing={2}>
+        {operation === 'search' && <PulsarScan source={source} draft={draft}
+          isCurrent={() => Boolean(source?.dataset_id && liveSource(source.name, source.dataset_id) && authority.capture())} />}
         {operation === 'fold' && <PulsedFraction source={source}
           draft={parsed.request && 'frequency' in parsed.request ? parsed.request : null}
           isCurrent={() => Boolean(source?.dataset_id && liveSource(source.name, source.dataset_id) && authority.capture())} />}

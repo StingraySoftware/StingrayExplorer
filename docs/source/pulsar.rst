@@ -234,6 +234,36 @@ even under a homogeneous source. Descriptive statistics are still retained.
 Where a supported linear tail probability underflows to zero, its finite natural
 logarithm and an underflow warning preserve the numerical interpretation.
 
+Acceleration and transient searches
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In **Period Search**, choose an event list, trial-frequency bounds,
+sample count and harmonic count. Open **Acceleration and transient searches**.
+These searches use unbinned :math:`Z^2_n` at each trial, independent of the
+other search method, spin derivatives, refinement and calibration controls.
+
+* **Constant acceleration** evaluates a linear frequency drift over the
+  selected GTIs. Enter the acceleration range in m/s² and 2–256 trials.
+  At each frequency :math:`f` the derivative is :math:`-af/c`, with
+  positive acceleration away from the observer. The reference epoch
+  defaults to the first GTI start. This is a first-order Doppler model.
+  Intrinsic spin evolution and orbital curvature can also cause apparent
+  drift. **Fold acceleration candidate** transfers the strongest trial,
+  its epoch, derivative and original event identity into Phase Folding.
+* **Transient pulsations** divides each uninterrupted observing interval
+  into complete windows of the chosen duration. The phase origin resets
+  at each window start. Windows include their start and exclude their stop.
+  Partial tails are discarded. Windows with fewer than two photons remain
+  in the grid with no statistic. Expand **Window times from MJDREF** to
+  check the exact bounds of each numbered row.
+
+Choose **Search pulsation grid**. The map shows the sampled statistic and
+the strongest trial. Sparse counts, incomplete phase coverage and clock
+quantization can produce misleading peaks. These searches give no calibrated
+detection probability. Each grid is limited to 65,536 cells, 256 rows and
+100 million photon–trial–harmonic evaluations. Use a storage name to export
+the grid. ECSV, JSON and FITS include timing and window metadata.
+
 Phase dispersion on a light curve
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

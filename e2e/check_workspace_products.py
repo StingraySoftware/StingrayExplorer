@@ -563,6 +563,44 @@ def check_dispersion(directory, manifests, result_id):
     print("Verified 65 phase dispersion values and occupancies for 2048 bins in three projects")
 
 
+def check_pulsar_scan(directory, manifests, ids):
+    times = fits.getdata(directory / "pulsar_observation.evt", extname="EVENTS")["TIME"] - 300000000
+    frequencies = np.linspace(7.12, 7.13, 5)
+    starts = [*range(0, 96, 16), *range(112, 256, 16)]
+    def score(x, f, a):
+        cycles = f * (x - (a / 599584916) * x**2)
+        return sum(2 * abs(np.exp(2j*np.pi*k*cycles).sum())**2 / len(x) for k in (1, 2))
+    transient, counts = [], []
+    for left in starts:
+        take = times[(times >= left) & (times < left + 16)] - left
+        counts.append(len(take))
+        transient.extend(score(take, f, 0) for f in frequencies)
+    acc = np.linspace(6,54,5)
+    drift = [score(times - 1e-9, f, a) for a in acc for f in frequencies]
+    for manifest in manifests:
+        saved = manifest["state"]["$dict"]["analysis_results"]["$dict"]
+        source = manifest["event_ids"]["pulsar_observation"]
+        for k, (name, expected) in enumerate([("local_pulses",transient), ("pulse_drift",drift)]):
+            product = saved[name]["$dict"]
+            assert product["provenance"]["$dict"]["result_id"] == ids[k]
+            assert product["dataset_id"] == source
+            np.testing.assert_allclose(product["statistic"], expected, rtol=2e-10, atol=1e-8)
+            assert product["best_index"] == np.argmax(expected)
+            if k == 0:
+                np.testing.assert_array_equal(product["photons"][::5], counts)
+                np.testing.assert_array_equal(np.array(product["windows"],float)-300000000,
+                                              [[i,i+16] for i in starts])
+        ui = manifest["workspace"]["$dict"]["fields"]["$dict"]
+        assert ui["Pulsar/Scan:count"] == "7"
+        draft = ui["Pulsar/Folding:draft"]["$dict"]
+        assert json.loads(draft["selectedSource"]) == ["pulsar_observation",source]
+        assert draft["referenceTime"] == "300000000.000000001"
+        i,j = divmod(int(np.argmax(drift)),5)
+        assert float(draft["frequency"]) == frequencies[j]
+        assert math.isclose(float(draft["fdot"]), -frequencies[j]*acc[i]/299792458, rel_tol=1e-15)
+    print("verified 75 transient and 25 acceleration scores, original windows and fold candidate in three archives")
+
+
 def check_pulse_bands(directory, manifests, result_id):
     from scipy.optimize import brentq
     from scipy.stats import binom
@@ -1686,6 +1724,9 @@ def main(directory: Path):
     dispersion = next((row["dispersion"] for row in report["checks"] if "dispersion" in row), None)
     if dispersion:
         check_dispersion(directory, manifests, dispersion)
+    scan = next((row["pulsarScan"] for row in report["checks"] if "pulsarScan" in row), None)
+    if scan:
+        check_pulsar_scan(directory, manifests, scan)
     pulse_bands = next((row["pulseBands"] for row in report["checks"] if "pulseBands" in row), None)
     if pulse_bands:
         check_pulse_bands(directory, manifests, pulse_bands)
@@ -1711,7 +1752,7 @@ def main(directory: Path):
         print("Verified original and response-calibrated energies, channel data and provenance in all three projects")
     if observations:
         print("Checked 63 pooled Leahy powers, errors, 13 segments, exposure and parent IDs in three projects")
-    if not any((pulse_bands, timing, products, streamed, dispersion, arrivals, null_id, exchange, presto, xspec, qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
+    if not any((scan, pulse_bands, timing, products, streamed, dispersion, arrivals, null_id, exchange, presto, xspec, qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)
