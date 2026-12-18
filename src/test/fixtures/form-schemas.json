@@ -144,6 +144,18 @@
         "title": "Event List Name",
         "type": "string"
       },
+      "expected_dataset_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Expected Dataset Id"
+      },
       "mode": {
         "default": "same",
         "description": "'same' keeps the input length; 'full' keeps every overlap",
@@ -344,6 +356,28 @@
       "event_list_2_name": {
         "title": "Event List 2 Name",
         "type": "string"
+      },
+      "expected_dataset_ids": {
+        "anyOf": [
+          {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Expected Dataset Ids"
       },
       "mode": {
         "default": "same",
