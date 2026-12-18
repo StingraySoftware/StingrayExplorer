@@ -49,7 +49,9 @@ from models.event_formats import (
 from models.event_selection import EventSelection
 
 from .base_service import BaseService
-from .event_gti_clock import ALIGNED_GTI_NOTE, aligned_event_gtis
+from .event_gti_clock import (
+    EventClock, gti_factors, gti_seconds, read_event_timing, same_time_reference,
+)
 from .event_selection import selection_mask
 from .scientific_compatibility import event_read_options
 from .remote_source import (
@@ -443,6 +445,12 @@ def _partial_fits_reader(source, **options):
             raise
         reader = FITSTimeseriesReader(source, force_hduname="EVENTS", **options)
     try:
+        # Stingray needs TSTART in seconds for the PI calibration epoch
+        # before it can return any photons, even from a later index slice.
+        if reader.data_kind == "events":
+            clock = EventClock.from_hdu(reader.data_hdu, reader.time_column)
+            if clock is not None and (reader.t_start is None or clock.header_scale != (1, 1)):
+                reader.t_start = clock.observation_bound(reader.data_hdu, "TSTART")
         yield reader
     finally:
         hdus = getattr(reader, "data_hdus", None)
@@ -460,18 +468,22 @@ def _partial_fits_reader(source, **options):
                     info["file"].close()
 
 
-def _read_scientific_events(source, fmt, options):
-    try:
-        return EventList.read(source, fmt=fmt, **options)
-    except KeyError as error:
-        if fmt != "ogip" or not _event_extension_has_mission(source, error):
-            raise
+def _read_scientific_events(source, fmt, options, *, prepare_epoch=False):
+    reader_options = {}
+    if not prepare_epoch:
+        try:
+            return EventList.read(source, fmt=fmt, **options)
+        except KeyError as error:
+            if fmt != "ogip" or not _event_extension_has_mission(source, error):
+                raise
+            # Early EventList.read ignores force_hduname.
+            reader_options["force_hduname"] = "EVENTS"
 
-    # Early EventList.read ignores force_hduname. Use the same upstream
-    # reader and calibration sequence, explicitly selecting the EVENTS HDU.
+    # Use the same upstream reader and calibration sequence for files
+    # requiring an explicit HDU or a corrected calibration epoch.
     columns = options.get("additional_columns")
     with _partial_fits_reader(
-        source, force_hduname="EVENTS", output_class=EventList, additional_columns=columns
+        source, output_class=EventList, additional_columns=columns, **reader_options
     ) as reader:
         events = reader[:]
         _detach_fits_columns(events, columns)
@@ -496,10 +508,12 @@ def _fits_event_gtis(reader, interval=None):
     The reader searches unshifted file times and keeps its GTIs on that
     clock. Both event slices and time-only chunks include reader.timezero.
     """
-    aligned = aligned_event_gtis(reader.fname, reader)
+    clock, aligned, _ = read_event_timing(reader.fname, reader)
+    if clock is None:
+        raise ValueError("Check FITS time units and reference frames before a segmented scan")
     if aligned is not None:
         if interval is not None and len(aligned):
-            return cross_two_gtis(aligned, [np.asarray(interval) + reader.timezero])
+            return cross_two_gtis(aligned, [clock.seconds(interval)])
         return aligned
     intervals = reader.gti
     if intervals is None:
@@ -510,7 +524,7 @@ def _fits_event_gtis(reader, interval=None):
 
 
 def _exact_fits_time_slice(
-    reader, interval, cancellation_check, *, absolute=False, aligned_gtis=None
+    reader, interval, cancellation_check, *, absolute=False, aligned_gtis=None, clock=None
 ):
     """Locate a half-open range on the reader's actual, sorted event clock.
 
@@ -525,9 +539,12 @@ def _exact_fits_time_slice(
     if aligned_gtis is not None:
         gtis = aligned_gtis
         absolute = True
+    elif clock is not None and clock.changed and reader.gti is None:
+        gtis = None
+        absolute = True
     else:
         gtis = np.asarray(reader.gti) + reader.timezero if absolute else reader.gti
-    intervals = cross_two_gtis(gtis, [interval])
+    intervals = np.asarray([interval]) if gtis is None else cross_two_gtis(gtis, [interval])
     if len(intervals) == 0:
         return None
 
@@ -537,7 +554,9 @@ def _exact_fits_time_slice(
             _raise_if_cancelled(cancellation_check)
             mid = (low + high) // 2
             values = reader.data_hdu.data[mid : mid + 1][reader.time_column]
-            if absolute:
+            if clock is not None and clock.changed:
+                values = clock.seconds(values)
+            elif absolute:
                 values = values + reader.timezero
             if values[0] < bound:
                 low = mid + 1
@@ -551,6 +570,8 @@ def _exact_fits_time_slice(
         return None
     _raise_if_cancelled(cancellation_check)
     selected = reader[start:stop]
+    if clock is not None:
+        clock.apply(selected, reader.data_hdu, start, cancellation_check)
     selected.gti = intervals if absolute else np.asarray(intervals) + reader.timezero
     return selected
 
@@ -567,6 +588,7 @@ def _fits_time_chunks(
     if reader.data_kind != "times":
         raise ValueError("A time-only FITS reader is required")
     hdu = reader.data_hdu
+    clock = EventClock.from_hdu(hdu, reader.time_column)
     row_bytes = max(1, int(hdu.header["NAXIS1"]))
     batch = min(chunk_size, max(1, window_bytes // row_bytes))
     mapped_bytes = 0
@@ -579,7 +601,10 @@ def _fits_time_chunks(
         if fits.conf.use_memmap and mapped_bytes and mapped_bytes + size > window_bytes:
             del hdu.data
             mapped_bytes = 0
-        yield reader[first:stop]
+        if clock is not None and clock.changed:
+            yield clock.seconds(hdu.data[first:stop][reader.time_column])
+        else:
+            yield reader[first:stop]
         mapped_bytes += size
 
 
@@ -1129,6 +1154,8 @@ class DataService(BaseService):
                         "hduclas1": hduclas1,
                         "extension_name": hdu.name,
                         "extension_index": hdu_index,
+                        "prepare_epoch": header.get("TSTART") is None
+                        or header.get("TIMEUNIT", "s") not in ("s", "sec"),
                     }
 
                     # Check for Light Curve
@@ -1323,7 +1350,7 @@ class DataService(BaseService):
 
             # Capture Stingray/library warnings during loading
             stingray_warnings: List[str] = []
-            aligned_gtis = None
+            timing_notes = []
             with warnings.catch_warnings(record=True) as caught_warnings:
                 warnings.simplefilter("always")  # Catch all warnings
 
@@ -1350,9 +1377,13 @@ class DataService(BaseService):
                                 high_precision=high_precision,
                                 skip_checks=skip_checks,
                             ),
+                            prepare_epoch=fmt == "ogip" and file_type_info["details"].get("prepare_epoch", False),
                         )
                         if fmt == "ogip":
-                            aligned_gtis = aligned_event_gtis(reader_source, event_list)
+                            _, aligned_gtis, timing_notes = read_event_timing(
+                                reader_source, event_list, full_events=event_list,
+                                cancellation_check=cancellation_check,
+                            )
                             if aligned_gtis is not None:
                                 event_list.gti = aligned_gtis
 
@@ -1384,8 +1415,7 @@ class DataService(BaseService):
             gti_warnings = self._validate_gti(
                 event_list, cancellation_check=cancellation_check
             )
-            if aligned_gtis is not None:
-                gti_warnings.insert(0, ALIGNED_GTI_NOTE)
+            gti_warnings[:0] = timing_notes
 
             # Run comprehensive data quality validation
             validation_issues = self._validate_data_quality(
@@ -2431,7 +2461,9 @@ class DataService(BaseService):
                 event_stream, output_class=EventList, data_kind="events"
             ) as reader:
                 # Get file metadata
-                aligned_gtis = aligned_event_gtis(event_stream, reader)
+                clock, aligned_gtis, timing_notes = read_event_timing(
+                    event_stream, reader, cancellation_check=cancellation_check
+                )
                 original_gti = reader.gti if aligned_gtis is None else aligned_gtis
                 mjdref = getattr(reader, "mjdref", 0.0)
                 mission = getattr(reader, "mission", None)
@@ -2443,7 +2475,8 @@ class DataService(BaseService):
                 # Calculate absolute times if relative times are provided
                 # If start_time is small (< 1000), treat as relative to GTI start
                 # Corrected intervals are already on the returned photon clock.
-                offset = reader.timezero if aligned_gtis is None else 0
+                converted = clock is not None and clock.changed
+                offset = 0 if converted or aligned_gtis is not None else reader.timezero
                 if aligned_gtis is not None and len(aligned_gtis) == 0:
                     return self.create_result(
                         success=False, data=None, message="No common good time intervals",
@@ -2486,7 +2519,7 @@ class DataService(BaseService):
                     else file_type_info["details"].get("extension_index", 1) != 1
                 )
                 absolute_clock = bool(offset) and not (start_time < 1000 and end_time < 1000)
-                exact_slice = original_gti is not None and len(original_gti) > 0 and (
+                exact_slice = converted or original_gti is not None and len(original_gti) > 0 and (
                     aligned_gtis is not None or absolute_clock or later_extension
                     or reader.time_column.upper() != "TIME"
                     or (abs_start - gti_start < 1e-3 and gti_end - abs_end < 1e-3)
@@ -2498,6 +2531,7 @@ class DataService(BaseService):
                         cancellation_check,
                         absolute=absolute_clock,
                         aligned_gtis=aligned_gtis,
+                        clock=clock,
                     )
                 else:
                     event_list = None
@@ -2517,7 +2551,8 @@ class DataService(BaseService):
                     # A partial filter writes raw GTIs back onto shifted
                     # photons. A whole-file filter already shifted both.
                     # Re-derive from the original to avoid a double shift.
-                    event_list.gti = _fits_event_gtis(reader, time_intervals[0])
+                    intervals = cross_two_gtis(original_gti, time_intervals)
+                    event_list.gti = np.asarray(intervals) + offset
                 _detach_fits_columns(event_list)
 
             # Set metadata that might not be transferred
@@ -2540,8 +2575,7 @@ class DataService(BaseService):
             gti_warnings = self._validate_gti(
                 event_list, cancellation_check=cancellation_check
             )
-            if aligned_gtis is not None:
-                gti_warnings.insert(0, ALIGNED_GTI_NOTE)
+            gti_warnings[:0] = timing_notes
             if gti_was_fixed:
                 gti_warnings.insert(
                     0, "GTI intervals were inverted and automatically fixed."
@@ -2718,7 +2752,9 @@ class DataService(BaseService):
                 event_stream, output_class=EventList, data_kind="events"
             ) as reader:
                 # Get file metadata
-                aligned_gtis = aligned_event_gtis(event_stream, reader)
+                clock, aligned_gtis, timing_notes = read_event_timing(
+                    event_stream, reader, cancellation_check=cancellation_check
+                )
                 original_gti = reader.gti if aligned_gtis is None else aligned_gtis
                 mjdref = getattr(reader, "mjdref", 0.0)
                 mission = getattr(reader, "mission", None)
@@ -2759,6 +2795,8 @@ class DataService(BaseService):
                         error="Empty event range",
                     )
 
+                if clock is not None:
+                    clock.apply(event_list, reader.data_hdu, start_index, cancellation_check)
                 if aligned_gtis is not None:
                     event_list.gti = aligned_gtis
                 _detach_fits_columns(event_list)
@@ -2783,8 +2821,7 @@ class DataService(BaseService):
             gti_warnings = self._validate_gti(
                 event_list, cancellation_check=cancellation_check
             )
-            if aligned_gtis is not None:
-                gti_warnings.insert(0, ALIGNED_GTI_NOTE)
+            gti_warnings[:0] = timing_notes
             if gti_was_fixed:
                 gti_warnings.insert(
                     0, "GTI intervals were inverted and automatically fixed."
@@ -2920,6 +2957,7 @@ class DataService(BaseService):
             mission = None
             instr = None
             original_gti = None
+            clock = None
 
             if not isinstance(file_stream, str):
                 _rewind(file_stream)
@@ -2953,6 +2991,11 @@ class DataService(BaseService):
                     # Get time range from header keywords if available (fast!)
                     tstart = events_hdu.header.get("TSTART", None)
                     tstop = events_hdu.header.get("TSTOP", None)
+                    if "TIME" in available_columns:
+                        clock = EventClock.from_hdu(events_hdu)
+                        if clock is not None:
+                            tstart = clock.keyword_seconds(events_hdu.header, "TSTART")
+                            tstop = clock.keyword_seconds(events_hdu.header, "TSTOP")
 
                     if tstart is not None and tstop is not None:
                         time_min = float(tstart)
@@ -2960,8 +3003,12 @@ class DataService(BaseService):
                     elif total_events > 0:
                         # Slice the rows first. Extracting a scaled TIME column
                         # before slicing can convert the entire table in memory.
-                        time_min = float(events_hdu.data[:1]["TIME"][0])
-                        time_max = float(events_hdu.data[-1:]["TIME"][0])
+                        first = events_hdu.data[:1]["TIME"]
+                        last = events_hdu.data[-1:]["TIME"]
+                        if clock is not None:
+                            first, last = clock.seconds(first), clock.seconds(last)
+                        time_min = float(first[0])
+                        time_max = float(last[0])
 
                 # Read GTI extension (usually small, OK to load fully)
                 gti_hdu = None
@@ -2982,7 +3029,15 @@ class DataService(BaseService):
                         else None
                     )
                     if start_col is not None and stop_col is not None:
-                        original_gti = np.column_stack([start_col, stop_col])
+                        conversion = None
+                        if clock is not None and same_time_reference(events_hdu.header, gti_hdu.header):
+                            conversion = gti_factors(
+                                gti_hdu, events_hdu.header.get("TIMEUNIT", "s"), clock.offset
+                            )
+                        if conversion is None:
+                            original_gti = np.column_stack([start_col, stop_col])
+                        else:
+                            original_gti = gti_seconds(gti_hdu, *conversion)
 
             # Calculate duration
             duration = (

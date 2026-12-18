@@ -28,19 +28,28 @@ Local File
    events the start is inclusive and the end is exclusive. A range spanning
    a gap retains the GTIs, so check those intervals before using the counts.
 
-   For OGIP photons in seconds, a good time interval (GTI) table can
-   specify its own ``TIMEZERO``, including zero. The loader applies that
-   offset to the table and converts its START and STOP columns to seconds
-   before intersecting the intervals. Column units override ``TIMEUNIT``
-   for that column. The offset uses ``TIMEUNIT``. Supported GTI units are
-   s, sec, ms, us, ns, ks and d. A missing GTI offset retains the event
-   offset. Check the GTI warning on the loaded event list when the loader
-   applies a correction.
+   The OGIP loader converts photon times and good time intervals (GTIs)
+   to seconds. For each of TIME, START and STOP, the column unit takes
+   precedence over the table's ``TIMEUNIT``. Header values such as
+   ``TIMEZERO`` and ``TIMEDEL`` use ``TIMEUNIT``. Supported units are
+   s, sec, ms, us, ns, ks and d. A GTI table can specify its own
+   ``TIMEZERO``, including zero. A missing GTI offset inherits the photon
+   offset. The loader applies these offsets before intersecting intervals.
+   When a file has detector-specific GTIs, the loader may scan detector
+   IDs beyond the first 100 rows even for partial loads.
 
-   This conversion assumes a common reference epoch, time system and
-   reference position. Check those headers and instrument-specific
-   detector selection before analysis. Reopening an older project keeps
-   its saved intervals. To apply a correction, import the original file
+   If ``TSTART`` is missing, the loader checks for split keywords and
+   otherwise uses the first photon time for the calibration epoch. Check
+   that the photons are in time order and that this epoch is appropriate
+   for your instrument. A partial selection uses the observation's first
+   photon even if the selected range starts later.
+
+   Check the warnings on the loaded event list. If the units are unknown
+   or the reference epochs, time systems or reference positions disagree,
+   the loader retains the original reader values. Verify the clocks and
+   detector selection before using those values for analysis. The saved
+   FITS header keeps its original units. Older projects retain their saved
+   times and intervals. To apply a correction, import the original file
    again under a fresh name.
 
 From URL
