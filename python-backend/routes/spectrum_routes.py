@@ -11,6 +11,7 @@ from models.event_selection import EventSelection
 
 from services.spectrum_service import SpectrumService
 from services.dynamical_diagnostics import DiagnosticRequest, DiagnosticService
+from services.cospectral_significance import CospectralRequest, CospectralService
 from services.cross_products import CrossNormalization, CrossProductService
 from services.curve_pairs import CurvePairRequest, CurvePairService
 from services.observation_average import ObservationAverageRequest, ObservationAverageService
@@ -388,6 +389,16 @@ async def rebin_spectrum(
         log=request.log,
         output_name=request.output_name,
         expected_result_id=request.expected_result_id,
+    )
+
+
+@router.post("/cospectral-significance")
+async def cospectral_significance(request: CospectralRequest, http_request: Request):
+    state = http_request.app.state
+    return await asyncio.to_thread(
+        CospectralService(state.state_manager).run,
+        request,
+        getattr(state, "job_manager", None),
     )
 
 

@@ -1162,3 +1162,41 @@ def test_normalized_cross_reopen_and_export(tmp_path):
     ))
     assert derived["success"], derived
     np.testing.assert_allclose(restored.get_spectrum_data("absolute").power, powers["abs"])
+
+
+@requires_posix_publication
+def test_cospectral_table_reopen(tmp_path):
+    import numpy as np
+    from astropy.table import Table
+
+    from services.cospectral_significance import CospectralRequest, CospectralService
+    from services.io_utility_service import IOUtilityService
+    from services.project_service import ProjectService
+    from services.state_manager import StateManager
+    from tests.test_cross_products import source
+
+    state = StateManager()
+    args, powers = source(state, averaged=False)
+    response = CospectralService(state).run(CospectralRequest(
+        **args, independent_noise=True, output_name="peaks", alpha=0.1,
+    ))
+    assert response["success"], response
+    project = tmp_path / "peaks.srproj"
+    saved = ProjectService(state).save(str(project), _write_grant(project), {})
+    assert saved["success"], saved
+    restored = StateManager()
+    opened = ProjectService(restored).reopen(
+        str(project), issue_file_grant(str(project), access="read").grant
+    )
+    assert opened["success"], opened
+    path = tmp_path / "peaks.ecsv"
+    result = IOUtilityService(restored).export_object(
+        "analysis_result", "peaks", "ecsv", str(path), _write_grant(path),
+        expected_result_id=response["stored_result"]["result_id"],
+    )
+    assert result["success"], result
+    table = Table.read(path, format="ascii.ecsv")
+    np.testing.assert_allclose(table["cospectrum"], powers["leahy"].real)
+    for field in ("log10_p_local", "log10_p_bonferroni", "significant"):
+        np.testing.assert_array_equal(table[field], response["data"][field])
+    assert table.meta["provenance"]["input_source"]["result_id"] == args["expected_result_id"]
