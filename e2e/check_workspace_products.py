@@ -207,6 +207,24 @@ def check_cross_spectra(directory, manifests, *, edited_pair=False, curve_pair=N
             if curve_pair:
                 names = ["curve_soft", "curve_hard"]
                 assert [manifest["lightcurve_ids"][name] for name in names] == curve_pair
+                if bins == 32 and "Dynamical cross spectrum" in manifest["renderer"]["$dict"]:
+                    saved = manifest["renderer"]["$dict"]["Dynamical cross spectrum"]["$dict"]
+                    product = manifest["state"]["$dict"]["analysis_results"]["$dict"]["dynamic_pair"]["$dict"]
+                    provenance = product["provenance"]["$dict"]
+                    assert provenance["result_id"] == saved["resultIdentity"]["$dict"]["resultId"]
+                    assert provenance["input_source"]["$dict"]["result_ids"] == curve_pair
+                    assert saved["resultInputs"]["$dict"]["output_name"] == "dynamic_pair"
+                    assert saved["resultInputs"]["$dict"]["expected_lightcurve_ids"] == curve_pair
+                    expected_cells = 2 * first.conj() * second / photons
+                    np.testing.assert_array_equal(product["time"], np.repeat(np.arange(2, 128, 4), 15))
+                    np.testing.assert_array_equal(product["freq"], np.tile(freq, 32))
+                    cells = np.array(product["power_real"]) + 1j * np.asarray(product["power_imag"])
+                    np.testing.assert_allclose(cells, expected_cells.ravel(), rtol=1e-12, atol=1e-12)
+                    phase = np.asarray(product["phase"], float)
+                    valid = abs(expected_cells.ravel()) > 0
+                    np.testing.assert_allclose(np.exp(1j * phase[valid]), np.exp(1j * np.angle(expected_cells.ravel()[valid])),
+                                               rtol=1e-12, atol=1e-12)
+                    assert np.isnan(phase[~valid]).all()
                 labels = [kind] if bins == 1024 else [kind, "Time Lags", "Coherence"]
                 for label in labels:
                     saved = manifest["renderer"]["$dict"][label]["$dict"]

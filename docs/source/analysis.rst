@@ -228,6 +228,15 @@ Choose the same bin width when creating the curves. **Send to** carries both
 curve IDs in their original order and the segment size for averaged results.
 If a curve has been replaced, select its new version explicitly.
 
+On **Averaged Cross Spectrum**, select **Use stored light curves**,
+choose the two curves and set a segment duration and normalization.
+**Compute cross map** runs a cancellable dynamical analysis independently
+of **Compute**. Use **Cross component** to switch between real, imaginary,
+magnitude and phase views. Blank time intervals separate observing runs.
+A zero magnitude has undefined phase. Set **Store cross map as** to keep
+the full table for export. The map accepts up to four million samples
+per input and 65,536 time-frequency cells.
+
 Give a cross spectrum a name to access **Cross normalization**,
 **Cospectral significance** and **Complex covariance** below its plots. Choose a different target
 normalization and enter a new name to retain a converted copy. The

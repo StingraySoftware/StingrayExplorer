@@ -1,3 +1,4 @@
+import DynamicCross from './DynamicCross';
 import CrossProducts from '@/components/analysis/CrossProducts';
 import { useCurvePair } from '@/hooks/useCurvePair';
 import { useSpectrumJob } from '@/hooks/useTimingJob';
@@ -309,6 +310,7 @@ const AvgCrossSpectrumPage: React.FC = () => {
             md: 8,
             lg: 9
           }}>
+          {curves.active && <DynamicCross pair={curves.request} duration={segNum} norm={norm} enabled={canRun} />}
           <Card variant="outlined">
             <CardContent>
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mb: 1 }}>

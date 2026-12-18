@@ -46,6 +46,23 @@ export async function checkCrossHandoffs({ page, navigate, choose, responseAfter
     const ids = cross.inputs.map((source) => source.dataset_id);
     if (!curvePair) assert.ok(ids[0] && ids.length === 2 && ids[0] === ids[1]);
     await page.getByText('Result ID: ' + cross.result_id, { exact: true }).waitFor();
+    if (curvePair && averaged) {
+      const map = page.getByRole('region', { name: 'Dynamical cross spectrum' });
+      await map.getByLabel('Store cross map as (optional)').fill('dynamic_pair');
+      const [submission, delivered] = await Promise.all([
+        responseAfter(endpointPath, () => map.getByRole('button', { name: 'Compute cross map' }).click()),
+        page.waitForResponse(item => /^\/api\/jobs\/[^/]+\/result$/.test(new URL(item.url()).pathname)),
+      ]);
+      assert.equal(new URL(delivered.url()).pathname, '/api/jobs/' + submission.data.job_id + '/result');
+      const measured = await delivered.json();
+      assert.ok(measured.success, measured.message);
+      await map.getByText('Result ID: ' + measured.stored_result.result_id, { exact: true }).waitFor();
+      assert.equal(measured.data.n_segments, 32);
+      assert.equal(measured.data.n_freq, 15);
+      await choose('Cross component', 'Phase (rad)');
+      await map.locator('.heatmaplayer image').first().waitFor();
+      await map.getByLabel('Store cross map as (optional)').fill('pending_map');
+    }
     // A draft change must not alter either follow-up calculation.
     if (curvePair) await choose('Light curve 2', /curve_soft/);
     else await field('Time bin dt (s)').fill('0.25');

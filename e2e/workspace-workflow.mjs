@@ -894,6 +894,15 @@ try {
     record('reopened weighted curve keeps the source label and separate unweighted draft');
     await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
   }
+  if (values['curve-pair']) {
+    await navigate('/quicklook/avg-cross-spectrum', 'Averaged Cross Spectrum');
+    const map = page.getByRole('region', { name: 'Dynamical cross spectrum' });
+    assert.equal(await map.getByLabel('Store cross map as (optional)').inputValue(), 'pending_map');
+    await map.getByText(/^Result ID: /).waitFor();
+    assert.match(await map.getByRole('combobox', { name: 'Cross component' }).innerText(), /Phase/);
+    record('dynamical cross spectrum reopens with its phase view and independent draft');
+    await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
+  }
   if (crossProducts) {
     await navigate('/quicklook/avg-cross-spectrum', 'Averaged Cross Spectrum');
     for (const id of [crossProducts[1].source, crossProducts[1].copy, crossProducts[1].peaks, crossProducts[1].covariance]) {

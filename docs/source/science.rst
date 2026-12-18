@@ -137,6 +137,25 @@ below ``1 / (2 dt)``. This conservative application limit uses
 the bin width. Irregular sampling has no single universal Nyquist limit. At most 8,192 frequencies
 and 20 million sample-frequency pairs are evaluated per run.
 
+Dynamical cross spectra and timing across instruments
+-----------------------------------------------------
+
+Use aligned Poisson light curves with the same bin width and time
+reference. For different instruments, verify the absolute clock calibration,
+reference frames, ephemeris and barycentric corrections before interpreting
+a lag. The app checks recorded clock metadata and sample alignment.
+It cannot establish the accuracy of instrument clocks or correct an
+unknown delay. Use the light-curve epoch and shift operations for known
+offsets and record the reason for the adjustment.
+
+The map uses complete common segments within uninterrupted observing
+runs. It excludes incomplete tails and segments with an empty channel.
+Each row of the exported table identifies a segment centre and a positive
+Fourier frequency below Nyquist. The complex product is the conjugate
+of the first amplitude times the second. All retained segments use the
+same mean counts for normalization. Average complex components before
+taking the phase. Each cell has only one Fourier estimate.
+
 Cross normalization and cospectral probabilities
 -------------------------------------------------
 
