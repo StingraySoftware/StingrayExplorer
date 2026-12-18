@@ -5,10 +5,10 @@ Implemented per docs/superpowers/plans/2026-07-29-quicklook-remaining-pages.md.
 """
 
 import asyncio
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 from services.analysis_jobs import submit_event_job
 from models.event_selection import EventSelection
 
@@ -27,6 +27,7 @@ def get_deadtime_service(request: Request) -> DeadtimeService:
 
 # Request Models
 class PdsCorrectionRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
     # No `norm` field: deadtime_correct() assumes the Leahy white-noise level
     # of 2, so the service always builds the spectrum with norm="leahy".
     # No `paralyzable` field: stingray raises NotImplementedError for it.
@@ -34,28 +35,29 @@ class PdsCorrectionRequest(BaseModel):
     expected_dataset_id: Optional[str] = None
     selection: Optional[EventSelection] = None
     # Optional: also store the result under this name (General I/O, projects).
-    background: bool = False
+    background: bool = Field(default=False, strict=True)
     output_name: Optional[str] = None
-    dt: float
-    segment_size: float
-    dead_time: float
-    background_rate: float = 0.0
-    limit_k: int = 200
+    dt: float = Field(strict=True, gt=0)
+    segment_size: float = Field(strict=True, gt=0)
+    dead_time: float = Field(strict=True, gt=0)
+    background_rate: float = Field(default=0.0, strict=True, ge=0)
+    limit_k: int = Field(default=200, strict=True, gt=0)
 
 
 class FadCorrectionRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
     event_list_1_name: str
     event_list_2_name: str
     expected_dataset_ids: Optional[tuple[Optional[str], Optional[str]]] = None
     selection_1: Optional[EventSelection] = None
     selection_2: Optional[EventSelection] = None
     # Optional: also store the result under this name (General I/O, projects).
-    background: bool = False
+    background: bool = Field(default=False, strict=True)
     output_name: Optional[str] = None
-    dt: float
-    segment_size: float
-    norm: str = "frac"
-    smoothing_length: Optional[float] = None
+    dt: float = Field(strict=True, gt=0)
+    segment_size: float = Field(strict=True, gt=0)
+    norm: Literal["leahy", "frac", "abs", "none"] = "frac"
+    smoothing_length: Optional[float] = Field(default=None, strict=True, gt=0)
 
 
 # Routes

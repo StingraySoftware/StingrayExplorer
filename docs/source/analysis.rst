@@ -178,6 +178,14 @@ uses the actual rate from accepted Fourier segments. The export includes
 without this column keep their original two curves. Recalculate under
 a new name to include the model.
 
+For **FAD correction**, choose two independent, simultaneous detectors
+and a bin width compatible with both time resolutions. A fractional
+number of time bins per segment is rounded to the nearest whole count
+(ties to even). The histogram and Fourier grid use the same effective
+duration. The original request remains in the record. A supplied
+smoothing length is a Gaussian width in frequency bins. Leave it blank
+to use the default width of 3 Hz.
+
 When a plot offers **Export result**, it opens General I/O with the
 displayed result selected. Editing a calculation form does not change
 which result the button exports. Check the result ID before saving.

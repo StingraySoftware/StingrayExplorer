@@ -20,6 +20,7 @@ from .analysis_helpers import (
     collect_warnings,
     finite_list,
     overlap_error,
+    pair_binning_error,
     segment_size_error,
 )
 from .base_service import BaseService
@@ -121,7 +122,11 @@ class DeadtimeService(BaseService):
                 return self.create_result(
                     success=False, data=None, message=name_error, error=None
                 )
-            if dead_time <= 0:
+            if isinstance(limit_k, bool) or not isinstance(limit_k, (int, np.integer)) or limit_k <= 0:
+                raise ValueError("limit_k must be a positive integer")
+            if not np.isfinite(background_rate) or background_rate < 0:
+                raise ValueError("background_rate must be finite and nonnegative")
+            if not np.isfinite(dead_time) or dead_time <= 0:
                 return self.create_result(
                     success=False,
                     data=None,
@@ -431,6 +436,13 @@ class DeadtimeService(BaseService):
                     success=False, data=None, message=seg_error, error=None
                 )
 
+            if norm not in ("leahy", "frac", "abs", "none"):
+                raise ValueError("Unknown FAD normalization")
+            if smoothing_length is not None and (
+                not np.isfinite(smoothing_length) or smoothing_length <= 0
+            ):
+                raise ValueError("The smoothing length must be finite and positive")
+
             if event_list_1_name == event_list_2_name and (
                 selection_1 is not None or selection_2 is not None
             ):
@@ -495,13 +507,24 @@ class DeadtimeService(BaseService):
                         error=None,
                     )
 
-            ovl_error = overlap_error(events1, events2, segment_size)
+            # FAD rounds the number of bins for its FFT but uses the supplied
+            # duration for each event histogram. Give both the identical grid.
+            requested_segment_size = float(segment_size)
+            segment_size = float(np.rint(segment_size / dt) * dt)
+            ovl_error = pair_binning_error(events1, events2, dt) or overlap_error(
+                events1, events2, segment_size
+            )
             if ovl_error:
                 return self.create_result(
                     success=False, data=None, message=ovl_error, error=None
                 )
 
             warning_messages: List[str] = []
+            if not np.isclose(requested_segment_size, segment_size, rtol=1e-12, atol=0):
+                warning_messages.append(
+                    f"FAD segment_size was rounded from {requested_segment_size:g}s to "
+                    f"{segment_size:g}s to contain whole time bins."
+                )
             with collect_warnings(warning_messages):
                 # strict=False (stingray's default): a non-compliant FAD
                 # diagnostic must degrade to a warning, never a RuntimeError.
@@ -563,6 +586,7 @@ class DeadtimeService(BaseService):
                 "cs_real": finite_list(cs.real),
                 "n_segments": n_segments,
                 "dt": _finite_or_none(results.meta["dt"]),
+                "requested_segment_size": requested_segment_size,
                 "segment_size": float(segment_size),
                 "norm": str(results.meta["norm"]),
                 "smoothing_length": _finite_or_none(results.meta["smoothing_length"]),
@@ -595,6 +619,7 @@ class DeadtimeService(BaseService):
                     parameters={
                         "dt": result_data["dt"],
                         "requested_dt": float(dt),
+                        "requested_segment_size": requested_segment_size,
                         "segment_size": float(segment_size),
                         "norm": norm,
                         "requested_smoothing_length": (
