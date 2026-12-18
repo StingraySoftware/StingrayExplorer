@@ -6,6 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Request
 
 from models.modeling import PsdFitRequest
+from services.curve_likelihood import CurveLikelihood, LikelihoodRequest
 from services.fit_comparison import CompareRequest, CompareService
 from services.modeling_service import ModelingService
 
@@ -60,6 +61,15 @@ async def fit_psd(
 async def compare_psd_fits(request: CompareRequest, http_request: Request):
     state = http_request.app.state
     service = CompareService(state.state_manager)
+    return await asyncio.to_thread(
+        service.run, request, state.job_manager if request.background else None
+    )
+
+
+@router.post("/lightcurve")
+async def fit_lightcurve(request: LikelihoodRequest, http_request: Request):
+    state = http_request.app.state
+    service = CurveLikelihood(state.state_manager)
     return await asyncio.to_thread(
         service.run, request, state.job_manager if request.background else None
     )

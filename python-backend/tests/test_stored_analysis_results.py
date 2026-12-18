@@ -27,6 +27,7 @@ from services.spectrum_service import SpectrumService
 from services.pulsar_scan import ScanRequest, ScanService
 from services.pulsed_fraction import BandRequest, BandService
 from services.phase_dispersion import DispersionRequest, DispersionService
+from services.curve_likelihood import CurveLikelihood, LikelihoodRequest
 from services.fit_comparison import CompareRequest, CompareService
 from services.gti_periodogram import GtiPeriodogramRequest, GtiPeriodogramService
 from services.io_utility_service import IOUtilityService
@@ -100,6 +101,8 @@ def _product_request(state, operation):
     if operation == "phase_dispersion":
         return dict(name="sampled", expected_result_id=state.get_lightcurve_identity("sampled"),
                     frequency_min=0.9, frequency_max=1.1, frequency_count=11, nbin=8)
+    if operation == "curve_likelihood":
+        return dict(name="sampled", expected_result_id=state.get_lightcurve_identity("sampled"), method="poisson")
     if operation == "psd_comparison":
         from tests.test_fit_comparison import make_fits
 
@@ -160,6 +163,12 @@ CASES = {
             **_product_request(s, "phase_dispersion"), **kw
         )),
         ("freq", "theta", "occupied_bins", "singleton_bins"),
+    ),
+    "curve_likelihood": (
+        lambda s, **kw: CurveLikelihood(s).run(LikelihoodRequest(
+            **_product_request(s, "curve_likelihood"), **kw
+        )),
+        ("bin_index", "offset", "exposure", "rate", "predicted_rate", "residual", "log_density"),
     ),
     "psd_comparison": (
         lambda s, **kw: CompareService(s).run(CompareRequest(
@@ -518,6 +527,7 @@ ROUTES = {
     "pulsar_scan": ("/api/pulsar/scan", {}),
     "pulsed_fraction": ("/api/pulsar/pulsed-fraction", {}),
     "phase_dispersion": ("/api/pulsar/phase-dispersion", {}),
+    "curve_likelihood": ("/api/modeling/lightcurve", {}),
     "psd_comparison": ("/api/modeling/compare", {}),
     "gti_periodogram": ("/api/spectrum/gti-periodogram", {}),
     "dynamical_cross_spectrum": ("/api/spectrum/lightcurve-pair", {}),

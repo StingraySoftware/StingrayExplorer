@@ -43,6 +43,7 @@ STORED_OPERATIONS: Dict[str, tuple] = {
     "pulsar_scan": ("pulsar_scan", "Pulsation grid search", "spectrum"),
     "pulsed_fraction": ("pulsed_fraction", "Pulsed fractions by band", "spectrum"),
     "phase_dispersion": ("phase_dispersion", "Phase dispersion minimization", "spectrum"),
+    "curve_likelihood": ("curve_likelihood", "Light curve likelihood", "table"),
     "psd_comparison": ("psd_comparison", "PSD fit comparison", "table"),
     "gti_periodogram": ("gti_periodogram", "GTI-corrected periodogram", "spectrum"),
     "dynamical_diagnostic": ("dynamical_diagnostic", "Dynamical spectrum diagnostic", "spectrum"),
