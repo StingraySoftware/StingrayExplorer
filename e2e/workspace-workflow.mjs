@@ -69,6 +69,7 @@ const { values } = parseArgs({ options: {
   'gti-table': { type: 'boolean' },
   'gti-mask': { type: 'boolean' },
   'selection-removal': { type: 'boolean' },
+  qdp: { type: 'boolean' },
   'verified-table': { type: 'boolean' },
   'gti-periodogram': { type: 'boolean' },
   'curve-identity': { type: 'boolean' },
@@ -1108,6 +1109,23 @@ try {
     await workspaceSettled();
   }
 
+  if (values.qdp) {
+    await choose('Loaded object', /workflow_current \(spectrum\)/);
+    await choose('Format', 'QDP');
+    assert.equal(await page.getByLabel('Destination', { exact: true }).inputValue(), '');
+    await selectDialog('save', join(output, 'selected-power.qdp'));
+    await page.getByRole('button', { name: 'Choose destination', exact: true }).click();
+    const receipt = await responseAfter('/api/utilities/io/export', () =>
+      page.getByRole('button', { name: 'Export', exact: true }).click());
+    assert.equal(receipt.data.result_id, current.data.result_id);
+    assert.equal(receipt.data.verification.schema, 'stingray-explorer.qdp.v1');
+    assert.equal(receipt.data.row_count, 127);
+    await choose('Loaded object', /workflow_lc \(lightcurve\)/);
+    await page.getByRole('combobox', { name: 'Format', exact: true }).click();
+    assert.equal(await page.getByRole('option', { name: 'QDP', exact: true }).count(), 0);
+    await page.keyboard.press('Escape');
+    record('verified QDP uses only eligible restored spectra with fresh destinations', { qdp: current.data.result_id });
+  }
   if (verifiedTable) {
     await recoverTable(historyTools, verifiedTable);
     record('read-only table reopens by ID and exports identical bytes with a fresh grant');

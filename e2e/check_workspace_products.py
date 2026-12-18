@@ -813,6 +813,31 @@ def check_transforms(directory, archive, manifest, ids):
     assert manifest["workspace"]["$dict"]["fields"]["$dict"]["QuickLook/LightCurve/transform:output"] == "unsubmitted_split"
 
 
+def check_qdp(directory, manifests, identity):
+    from base64 import b64decode
+
+    lines = (directory / "selected-power.qdp").read_text(encoding="ascii").splitlines()
+    assert [line for line in lines if line.startswith("READ")] == ["READ SERR 1 2"]
+    meta = json.loads(b64decode("".join(line[9:] for line in lines if line.startswith("! META64 "))))
+    assert meta["metadata"]["result_identity"]["result_id"] == identity
+    assert meta["qdp_columns"] == ["freq", "half_width", "power", "power_err"]
+    assert meta["column_units"]["freq"] == "Hz" and meta["column_units"]["power"] == "1 / Hz"
+    for manifest in manifests:
+        saved = manifest["state"]["$dict"]["spectrum_data"]["$dict"]["workflow_current"]["attributes"]["$dict"]
+        assert saved["result_identity"]["$dict"]["result_id"] == identity
+    events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
+    selected = (events["PI"] >= 200) & (events["PI"] < 600)
+    counts = np.histogram(events["TIME"][selected], np.arange(2049) / 16)[0].reshape(8, 256)
+    fft = np.fft.rfft(counts, axis=1)[:, 1:-1]
+    expected = 2 * np.mean(abs(fft) ** 2, axis=0) / (16 * 256 * counts.mean() ** 2)
+    x, dx, y, dy = np.loadtxt([line for line in lines if not line.startswith(("!", "READ"))], unpack=True)
+    np.testing.assert_array_equal(x, np.fft.rfftfreq(256, 1 / 16)[1:-1])
+    np.testing.assert_array_equal(dx, np.full(127, 1 / 32))
+    np.testing.assert_allclose(y, expected, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(dy, expected / np.sqrt(8), rtol=1e-12, atol=1e-12)
+    print("Verified 127 QDP frequencies, half widths, powers, errors and matching saved IDs")
+
+
 def check_verified_table(directory, manifest, ids):
     source = (directory / "selected-power.json").read_bytes()
     assert sha256(source).hexdigest() == ids["digest"]
@@ -1188,6 +1213,7 @@ def main(directory: Path):
     transformed = next((row["transformed"] for row in report["checks"] if "transformed" in row), None)
     selection = next((row["curveSelection"] for row in report["checks"] if "curveSelection" in row), None)
     bispectrum = next((row["bispectrum"] for row in report["checks"] if "bispectrum" in row), None)
+    qdp = next((row["qdp"] for row in report["checks"] if "qdp" in row), None)
     verified = next((row["verifiedTable"] for row in report["checks"] if "verifiedTable" in row), None)
     gti_power = next((row["gtiPower"] for row in report["checks"] if "gtiPower" in row), None)
     lomb = next((row["lomb"] for row in report["checks"] if "lomb" in row), None)
@@ -1232,6 +1258,8 @@ def main(directory: Path):
                 check_ingestion(directory, archive, manifests[-1], ingestion)
             if example:
                 check_bundled_example(directory, archive, manifests[-1], example)
+    if qdp:
+        check_qdp(directory, manifests, qdp)
     if verified:
         print("Verified byte-identical JSON, source ID, import ID, 127 powers and errors in all three projects")
     if gti_power:
@@ -1299,7 +1327,7 @@ def main(directory: Path):
         print("Verified original and response-calibrated energies, channel data and provenance in all three projects")
     if observations:
         print("Checked 63 pooled Leahy powers, errors, 13 segments, exposure and parent IDs in three projects")
-    if not any((verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
+    if not any((qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)

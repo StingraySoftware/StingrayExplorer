@@ -154,3 +154,23 @@ Use **Stored results** to select the imported table by ID after reopening
 a project. **Export selected result** writes an identical JSON copy to
 a new destination. The import identity belongs to the project and
 receipt. The copied file keeps its original identity.
+
+Plotting a spectrum in QDP
+---------------------------
+
+Choose an identified one-dimensional power, cross or energy spectrum in
+**Export / conversion**. Select **QDP** and a new ``.qdp`` destination.
+QDP is available for 1 to 32,768 bins. The app uses Astropy to read back
+the vectors and check the values, masks and uncertainties.
+
+The first vector gives the frequency in Hz or the energy in keV.
+Its symmetric error is the bin half width. For cross spectra, the next
+two vectors are real and imaginary power. The real vector is the
+cospectrum. For the variable-energy overview, the vectors are counts,
+fractional rms and lag, in that order. ``READ SERR`` pairs the values
+with their recorded uncertainties. ``NO`` denotes missing data.
+
+Concatenate the text following ``! META64 `` in file order and decode
+it as base64 JSON to obtain the original column order, units, calculation
+record and auxiliary columns. These comments are limited to 4 MiB.
+Use JSON for read-only re-import.

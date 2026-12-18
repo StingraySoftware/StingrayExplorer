@@ -69,6 +69,7 @@ const EXPORT_DESTINATION_EXTENSION: Record<UtilityExportFormat, string> = {
   ecsv: 'ecsv',
   json: 'json',
   hdf5: 'hdf5',
+  qdp: 'qdp',
 };
 
 interface SummaryDatum {
