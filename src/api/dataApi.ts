@@ -71,6 +71,7 @@ export interface EventListSummary {
   lineage?: EventLineage | null;
   /** MISSION keyword, used to offer that mission's energy-band presets. */
   mission?: string | null;
+  pulsar_clock_warnings?: string[];
   gti_count?: number;
   gti_warnings?: string[] | null;
   stingray_warnings?: string[] | null;

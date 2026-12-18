@@ -25,7 +25,16 @@ It cannot recover precision already absent from the input data.
 This workflow performs no barycentric or binary-orbit correction and no time
 scale conversion. A declared time system, reference frame or ephemeris is input
 provenance; missing metadata remains unknown. Use an appropriate corrected
-event list before applying a physical pulsar ephemeris. The first delivery uses
+event list before applying a physical pulsar ephemeris.
+
+Check the warnings when selecting the observation. They identify local and
+Earth-based references, missing or unfamiliar TIMEREF, time scales that need
+checking against the timing solution, missing Solar System ephemerides for
+barycentric data and missing or zero MJDREF. TDB with a SOLARSYSTEM label
+alone cannot verify which corrections were applied. New results retain these
+warnings with their original source metadata.
+
+The first delivery uses
 constant frequency, without frequency derivatives, acceleration searches, pulse
 arrival-time estimation or ephemeris fitting.
 

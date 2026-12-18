@@ -109,6 +109,7 @@ export default function PulsarWorkbench({ operation }: { operation: PulsarOperat
         {catalog.error ? <Alert severity="error">{catalog.error instanceof Error ? catalog.error.message : 'The event-list catalog could not be loaded.'}</Alert> : null}
         {!catalog.isPending && sources.length === 0 ? <Alert severity="info">Load an event list in Data Ingestion, or generate native events in the Simulator, before running Pulsar analysis.</Alert> : null}
         {selected && !source ? <Alert severity="warning">The selected source is unavailable or its immutable identity changed. Choose a current event list explicitly.</Alert> : null}
+        {source?.pulsar_clock_warnings?.map((message) => <Alert key={message} severity="warning">{message}</Alert>)}
         {source?.gti_warnings?.map((message) => <Alert key={message} severity="warning">{message}</Alert>)}
         {source?.stingray_warnings?.map((message) => <Alert key={message} severity="warning">{message}</Alert>)}
         {field('outputName', 'Store result as', 'Choose a unique name for this complete scientific product.')}

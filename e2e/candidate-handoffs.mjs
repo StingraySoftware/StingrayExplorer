@@ -49,11 +49,15 @@ export async function checkCandidateHandoffs({ page, navigate, choose, responseA
   await responseAfter('/api/spectrum/significant-powers', () => button('Find significant powers').click());
   await button('Search around 5 Hz').click();
   await heading('Period Search');
+  const observer = 'TIMEREF places times at the observer or Earth.';
+  await page.getByText(observer, { exact: false }).first().waitFor();
   const search = await run('/api/pulsar/search', 'Search periods');
   assert.equal(search.params.expected_event_list_id, eventId);
   assert.equal(search.params.frequency_count, 101);
   assert.equal(search.params.frequency_min, 5 - spectrum.df / 2);
   assert.equal(search.params.frequency_max, 5 + spectrum.df / 2);
+  assert.ok(search.result.warnings.some((message) => message.startsWith(observer)));
+  assert.ok(search.result.warnings.some((message) => message.startsWith('TIMESYS differs')));
   const peak = search.result.candidates[0];
   assert.ok(Math.abs(peak.frequency - 5) <= spectrum.df / 2);
   const epoch = search.result.settings.effective.reference_time;
@@ -67,6 +71,7 @@ export async function checkCandidateHandoffs({ page, navigate, choose, responseA
     assert.equal(Number(await field('Frequency (Hz)').inputValue()), peak.frequency);
     const product = await run('/api/pulsar/' + endpoint, label);
     assert.equal(product.params.expected_event_list_id, eventId);
+    assert.ok(product.result.warnings.some((message) => message.startsWith(observer)));
     assert.equal(product.params.frequency, peak.frequency);
     assert.equal(product.params.nbin, search.params.nbin);
     assert.equal(product.result.source_event_list.result_id, eventId);
