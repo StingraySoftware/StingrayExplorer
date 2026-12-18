@@ -176,7 +176,7 @@ interface MissionOverrideParams {
 }
 
 export type IdentifyMissionParams = MissionOverrideParams & (
-  | { event_list_name: string; file_path?: never; file_grant?: never }
+  | { event_list_name: string; expected_dataset_id?: string; file_path?: never; file_grant?: never }
   | { event_list_name?: never; file_path: string; file_grant: string }
 );
 
@@ -187,7 +187,7 @@ interface ConvertPiCommonParams extends MissionOverrideParams {
 
 export type ConvertPiParams = ConvertPiCommonParams & (
   | { pi_values: number[]; event_list_name?: never; save_as?: never }
-  | { pi_values?: never; event_list_name: string; save_as?: string }
+  | { pi_values?: never; event_list_name: string; expected_dataset_id?: string; save_as?: string }
 );
 
 export interface InterpretMissionParams {

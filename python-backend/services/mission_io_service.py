@@ -30,6 +30,7 @@ from stingray.mission_support import (
 )
 
 from services.base_service import BaseService
+from services.derived_events import make_lineage, parent_record
 from services.scientific_compatibility import stored_gti
 from services.utility_helpers import (
     MAX_ARRAY_INPUT,
@@ -644,13 +645,20 @@ class MissionIOService(BaseService):
         name: str,
         *,
         max_events: int,
+        expected_dataset_id: Optional[str] = None,
         mission_override: Any = None,
         instrument_override: Any = None,
         mode_override: Any = None,
     ) -> tuple[Optional[Any], Optional[dict[str, Any]], list[str], Optional[str]]:
         try:
+            identity = self.state.get_event_identity(name)
+            if identity is None:
+                return None, None, [], f"EventList '{name}' was not found"
+            if expected_dataset_id is not None and expected_dataset_id != identity:
+                return None, None, [], "The original event list was replaced. Select it again."
             event_list = self.state.copy_event_data(
                 name,
+                expected_dataset_id=identity,
                 max_events=max_events,
                 max_cells=MAX_STATE_SNAPSHOT_CELLS,
                 max_bytes=MAX_STATE_SNAPSHOT_BYTES,
@@ -667,6 +675,7 @@ class MissionIOService(BaseService):
                     "type": "loaded_event_list",
                     "name": name,
                     "event_count": int(len(event_list.time)),
+                    "dataset_id": identity,
                 },
                 header_sources=header_sources,
                 mission_attribute=getattr(event_list, "mission", None),
@@ -1166,6 +1175,7 @@ class MissionIOService(BaseService):
         self,
         *,
         event_list_name: Optional[str] = None,
+        expected_dataset_id: Optional[str] = None,
         file_path: Optional[str] = None,
         file_grant: Optional[str] = None,
         mission_override: Optional[str] = None,
@@ -1181,6 +1191,7 @@ class MissionIOService(BaseService):
             if event_list_name:
                 _, identified, warnings, error = self._identify_event_list(
                     event_list_name,
+                    expected_dataset_id=expected_dataset_id,
                     max_events=MAX_EXPORT_ROWS,
                     mission_override=mission_override,
                     instrument_override=instrument_override,
@@ -1222,6 +1233,8 @@ class MissionIOService(BaseService):
                 read_only=True,
                 source_modified=False,
             )
+            if event_list_name and self.state.get_event_identity(event_list_name) != identified["source"]["dataset_id"]:
+                return self._failure("The original event list was deleted or replaced during identification.")
             safe_data = json_safe(identified, warnings)
             safe_data["warnings"] = list(warnings)
             return self.create_result(
@@ -1473,6 +1486,7 @@ class MissionIOService(BaseService):
         *,
         pi_values: Optional[Sequence[float]] = None,
         event_list_name: Optional[str] = None,
+        expected_dataset_id: Optional[str] = None,
         mission_override: Optional[str] = None,
         instrument_override: Optional[str] = None,
         mode_override: Optional[str] = None,
@@ -1499,12 +1513,14 @@ class MissionIOService(BaseService):
             "RMF-calibrated energy conversion. Use RMF calibration in General I/O for "
             "precise energies."
         ]
+        source_id = None
         source_event = None
         identified: dict[str, Any]
         if event_list_name is not None:
             source_event, identified, identify_warnings, error = (
                 self._identify_event_list(
                     event_list_name,
+                    expected_dataset_id=expected_dataset_id,
                     max_events=MAX_ARRAY_INPUT,
                     mission_override=mission_override,
                     instrument_override=instrument_override,
@@ -1514,6 +1530,7 @@ class MissionIOService(BaseService):
             if error:
                 return self._failure(error, warnings=warnings)
             assert source_event is not None and identified is not None
+            source_id = identified["source"]["dataset_id"]
             warnings.extend(identify_warnings)
             raw_pi = getattr(source_event, "pi", None)
             if raw_pi is None:
@@ -1756,6 +1773,7 @@ class MissionIOService(BaseService):
                 "requested_epoch_mjd": requested_epoch,
                 "detector_ids": detector_parameters,
             },
+            **({"source_dataset_id": source_id} if source_id else {}),
             conversion_type="rough_approximate",
             approximate=True,
             energy_unit="keV",
@@ -1793,11 +1811,11 @@ class MissionIOService(BaseService):
             )
             old_notes = _clean_text(getattr(source_event, "notes", None))
             source_event.notes = f"{old_notes}\n{note}" if old_notes else note
-            if not self.state.add_event_data_if_absent(save_as, source_event):
-                return self._failure(
-                    f"Destination EventList name '{save_as}' already exists; choose a unique name",
-                    warnings=warnings,
-                )
+            source_event.event_lineage = make_lineage(
+                "rough_pi_to_energy",
+                [parent_record(event_list_name, source_event, source_id)],
+                {"energy_unit": "keV", "approximate": True, "mission": mission},
+            )
             saved_name = save_as
 
         preview_count = min(pi_array.size, PREVIEW_ROWS)
@@ -1857,6 +1875,18 @@ class MissionIOService(BaseService):
         }
         safe_data = json_safe(data, warnings)
         safe_data["warnings"] = list(warnings)
+        if event_list_name is not None:
+            try:
+                with self.state.guard_event_source(event_list_name, source_id):
+                    if saved_name is not None:
+                        if not self.state.add_event_data_if_absent(saved_name, source_event):
+                            return self._failure(
+                                f"Destination EventList name '{saved_name}' already exists; choose a unique name",
+                                warnings=warnings,
+                            )
+                        safe_data["saved_dataset_id"] = self.state.get_event_identity(saved_name)
+            except ValueError as exc:
+                return self._failure(str(exc), warnings=warnings)
         return self.create_result(
             success=True,
             data=safe_data,

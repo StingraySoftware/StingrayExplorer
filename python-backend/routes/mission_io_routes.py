@@ -40,6 +40,7 @@ class MissionIdentifyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False, strict=True)
 
     event_list_name: Optional[str] = Field(default=None, min_length=1)
+    expected_dataset_id: Optional[str] = Field(default=None, min_length=1)
     file_path: Optional[str] = Field(default=None, min_length=1, max_length=4096)
     file_grant: Optional[str] = Field(default=None, min_length=1, max_length=512)
     mission_override: Optional[str] = Field(default=None, min_length=1, max_length=128)
@@ -50,6 +51,8 @@ class MissionIdentifyRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_source(self) -> "MissionIdentifyRequest":
+        if self.expected_dataset_id is not None and self.event_list_name is None:
+            raise ValueError("Only a loaded EventList has a dataset ID")
         if (self.event_list_name is None) == (self.file_path is None):
             raise ValueError(
                 "Select exactly one source: event_list_name or file_path with file_grant"
@@ -72,6 +75,7 @@ class RoughPiConversionRequest(BaseModel):
         max_length=MAX_ARRAY_INPUT,
     )
     event_list_name: Optional[str] = Field(default=None, min_length=1)
+    expected_dataset_id: Optional[str] = Field(default=None, min_length=1)
     mission_override: Optional[str] = Field(default=None, min_length=1, max_length=128)
     instrument_override: Optional[str] = Field(
         default=None, min_length=1, max_length=128
@@ -87,6 +91,8 @@ class RoughPiConversionRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_source(self) -> "RoughPiConversionRequest":
+        if self.expected_dataset_id is not None and self.event_list_name is None:
+            raise ValueError("Only a loaded EventList has a dataset ID")
         if (self.pi_values is None) == (self.event_list_name is None):
             raise ValueError("Provide exactly one of pi_values or event_list_name")
         if self.save_as is not None and self.event_list_name is None:
@@ -139,6 +145,7 @@ async def identify_mission_source(
     return await asyncio.to_thread(
         service.identify_source,
         event_list_name=request.event_list_name,
+        expected_dataset_id=request.expected_dataset_id,
         file_path=request.file_path,
         file_grant=request.file_grant,
         mission_override=request.mission_override,
@@ -157,6 +164,7 @@ async def convert_pi_to_energy(
         service.convert_pi_to_energy,
         pi_values=request.pi_values,
         event_list_name=request.event_list_name,
+        expected_dataset_id=request.expected_dataset_id,
         mission_override=request.mission_override,
         instrument_override=request.instrument_override,
         mode_override=request.mode_override,

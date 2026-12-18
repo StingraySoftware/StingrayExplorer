@@ -568,6 +568,9 @@ def test_derived_event_is_atomic_immutable_and_carries_serializable_provenance(
     attached = json.loads(derived.mission_io_provenance_json)
     assert attached["input_source"] == {"type": "loaded_event_list", "name": "source"}
     assert attached["conversion_type"] == "rough_approximate"
+    assert attached["source_dataset_id"] == state_manager.get_event_identity("source")
+    assert result["data"]["saved_dataset_id"] == state_manager.get_event_identity("derived")
+    assert derived.event_lineage["parents"][0]["dataset_id"] == state_manager.get_event_identity("source")
     assert "APPROXIMATE" in derived.notes
     json.dumps(result, allow_nan=False)
 
@@ -1274,3 +1277,49 @@ async def test_conversion_route_offloads_blocking_service_call(monkeypatch):
     assert calls[0] == "offloaded"
     assert calls[1]["pi_values"] == [1.0, 2.0]
     assert calls[1]["mission_override"] == "NICER"
+
+
+@pytest.mark.parametrize("operation", ["inspect", "preview", "save"])
+def test_mission_source_replaced_after_identification(service, state_manager, operation):
+    import sys
+
+    def replace():
+        state_manager.add_event_data("input", EventList(
+            time=[1., 2.], pi=[10, 20], mission="NICER", instr="XTI"
+        ))
+
+    replace()
+    parent_id = state_manager.get_event_identity("input")
+
+    def change_after_snapshot(frame, event, result):
+        if event == "return" and frame.f_code is MissionIOService._identify_event_list.__code__:
+            replace()
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(change_after_snapshot)
+        if operation == "inspect":
+            result = service.identify_source(event_list_name="input")
+        else:
+            result = service.convert_pi_to_energy(
+                event_list_name="input", save_as="output" if operation == "save" else None
+            )
+    finally:
+        sys.setprofile(previous)
+    assert state_manager.get_event_identity("input") != parent_id
+    assert not result["success"]
+    assert "replaced" in result["message"]
+    assert not state_manager.get_event_identity("output")
+
+
+def test_mission_conversion_refuses_superseded_source_id(service, state_manager):
+    state_manager.add_event_data("input", EventList(time=[1., 2.], pi=[10, 20], mission="NICER"))
+    params = dict(event_list_name="input", expected_dataset_id="previous")
+    for result in (service.identify_source(**params), service.convert_pi_to_energy(**params, save_as="copy")):
+        assert not result["success"]
+        assert "replaced" in result["message"]
+    assert not state_manager.get_event_identity("copy")
+    with pytest.raises(ValidationError, match="dataset ID"):
+        RoughPiConversionRequest(pi_values=[1.0], expected_dataset_id="bad")
+    with pytest.raises(ValidationError, match="dataset ID"):
+        MissionIdentifyRequest(file_path="input", file_grant="test", expected_dataset_id="bad")

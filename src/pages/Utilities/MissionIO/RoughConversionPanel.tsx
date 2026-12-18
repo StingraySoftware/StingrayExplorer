@@ -100,6 +100,7 @@ const RoughConversionPanel: React.FC = () => {
   const eventLists = useEventLists();
   const [sourceType, setSourceType] = useWorkspaceState<'pasted' | 'event_list'>('Utilities/MissionIO/RoughConversionPanel.tsx:sourceType:1', 'pasted');
   const [piText, setPiText] = useWorkspaceState('Utilities/MissionIO/RoughConversionPanel.tsx:piText:2', '');
+  const [datasetId, setDatasetId] = useWorkspaceState('Utilities/MissionIO/RoughConversionPanel:datasetId', '');
   const [eventListName, setEventListName] = useWorkspaceState('Utilities/MissionIO/RoughConversionPanel.tsx:eventListName:3', '');
   const [overrides, setOverrides] = useWorkspaceState<OverrideValues>('Utilities/MissionIO/RoughConversionPanel.tsx:overrides:4', EMPTY_OVERRIDES);
   const [epochMjd, setEpochMjd] = useWorkspaceState('Utilities/MissionIO/RoughConversionPanel.tsx:epochMjd:5', '');
@@ -120,6 +121,7 @@ const RoughConversionPanel: React.FC = () => {
     sourceType,
     piText,
     eventListName,
+    datasetId,
     overrides,
     epochMjd,
     detectorText,
@@ -243,6 +245,7 @@ const RoughConversionPanel: React.FC = () => {
       params = {
         ...commonParams,
         event_list_name: eventListName,
+        ...(datasetId ? { expected_dataset_id: datasetId } : {}),
         ...(saveDerived ? { save_as: saveAs } : {}),
       };
     }
@@ -318,7 +321,12 @@ const RoughConversionPanel: React.FC = () => {
               <EventListSelector
                 label="EventList with PI channels"
                 value={eventListName}
-                onChange={setEventListName}
+                expectedDatasetId={datasetId}
+                onDatasetIdChange={setDatasetId}
+                onChange={name => {
+                  if (!name) setDatasetId('');
+                  setEventListName(name);
+                }}
                 requiredCapability="pi"
                 disabled={running}
               />

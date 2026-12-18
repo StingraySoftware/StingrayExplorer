@@ -43,6 +43,7 @@ const EMPTY_OVERRIDES: OverrideValues = { mission: '', instrument: '', mode: '' 
 
 const IdentificationPanel: React.FC = () => {
   const [sourceType, setSourceType] = useWorkspaceState<'event_list' | 'fits'>('Utilities/MissionIO/IdentificationPanel.tsx:sourceType:1', 'event_list');
+  const [datasetId, setDatasetId] = useWorkspaceState('Utilities/MissionIO/IdentificationPanel:datasetId', '');
   const [eventListName, setEventListName] = useWorkspaceState('Utilities/MissionIO/IdentificationPanel.tsx:eventListName:2', '');
   const [fitsFile, setFitsFile] = React.useState<GrantedFileSelection | null>(null);
   const [overrides, setOverrides] = useWorkspaceState<OverrideValues>('Utilities/MissionIO/IdentificationPanel.tsx:overrides:3', EMPTY_OVERRIDES);
@@ -56,7 +57,7 @@ const IdentificationPanel: React.FC = () => {
   const [resultSignature, setResultSignature] = React.useState<string | null>(null);
   const [requestSignature, setRequestSignature] = React.useState<string | null>(null);
 
-  const inputSignature = JSON.stringify({ sourceType, eventListName, fitsFile, overrides });
+  const inputSignature = JSON.stringify({ sourceType, eventListName, datasetId, fitsFile, overrides });
   const result = resultSignature === inputSignature ? runnerResult : null;
   const feedbackIsCurrent = requestSignature === inputSignature;
 
@@ -78,7 +79,7 @@ const IdentificationPanel: React.FC = () => {
     if (mode) overrideParams.mode_override = mode;
     let params: IdentifyMissionParams;
     if (sourceType === 'event_list') {
-      params = { event_list_name: eventListName, ...overrideParams };
+      params = { event_list_name: eventListName, ...(datasetId ? { expected_dataset_id: datasetId } : {}), ...overrideParams };
     } else {
       if (!fitsFile) return;
       params = {
@@ -124,7 +125,12 @@ const IdentificationPanel: React.FC = () => {
               <EventListSelector
                 label="EventList to identify"
                 value={eventListName}
-                onChange={setEventListName}
+                expectedDatasetId={datasetId}
+                onDatasetIdChange={setDatasetId}
+                onChange={name => {
+                  if (!name) setDatasetId('');
+                  setEventListName(name);
+                }}
                 disabled={running}
               />
             ) : (
