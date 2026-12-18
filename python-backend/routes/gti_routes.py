@@ -35,6 +35,7 @@ class _RequestModel(BaseModel):
 
 class InspectRequest(_RequestModel):
     event_list_name: str = Field(min_length=1)
+    expected_dataset_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class ValidateRequest(_RequestModel):
@@ -56,8 +57,7 @@ class BadTimeIntervalsRequest(_RequestModel):
     time_reference: TimeReference = "absolute_mission_time"
 
 
-class MaskPreviewRequest(_RequestModel):
-    event_list_name: str = Field(min_length=1)
+class MaskPreviewRequest(InspectRequest):
     gtis: list[GtiRow] = Field(max_length=MAX_GTI_ROWS)
 
 
@@ -84,7 +84,7 @@ async def inspect(
     service: GTIServiceDependency,
 ):
     """Inspect the effective GTIs on one loaded EventList."""
-    return await asyncio.to_thread(service.inspect, request.event_list_name)
+    return await asyncio.to_thread(service.inspect, **request.model_dump(exclude_none=True))
 
 
 @router.post("/validate", response_model=UtilityResponse)
@@ -139,6 +139,7 @@ async def mask_preview(
     return await asyncio.to_thread(
         service.mask_preview,
         event_list_name=request.event_list_name,
+        expected_dataset_id=request.expected_dataset_id,
         gtis=request.gtis,
     )
 
@@ -152,6 +153,7 @@ async def mask_save(
     return await asyncio.to_thread(
         service.save_masked,
         event_list_name=request.event_list_name,
+        expected_dataset_id=request.expected_dataset_id,
         gtis=request.gtis,
         destination_name=request.destination_name,
     )

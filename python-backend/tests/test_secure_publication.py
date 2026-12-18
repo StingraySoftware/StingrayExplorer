@@ -715,3 +715,41 @@ def test_curve_segment_export_masks_after_reopen(tmp_path):
         mask = np.array([v is None for v in values])
         np.testing.assert_array_equal(np.ma.getmaskarray(table[key]), mask)
         np.testing.assert_array_equal(table[key][~mask], [v for v in values if v is not None])
+
+
+@requires_posix_publication
+def test_gti_mask_history_and_export_after_reopen(tmp_path):
+    import numpy as np
+    from astropy.table import Table
+
+    from services.gti_service import GTIService
+    from services.io_utility_service import IOUtilityService
+    from services.project_service import ProjectService
+    from services.state_manager import StateManager
+    from tests.test_gti_service import _state_with_events
+
+    state, _ = _state_with_events()
+    result = GTIService(state).save_masked("source", [[2, 8]], "filtered")
+    assert result["success"], result
+    project = tmp_path / "masked.srproj"
+    saved = ProjectService(state).save(str(project), _write_grant(project), {})
+    assert saved["success"], saved
+    target = StateManager()
+    opened = ProjectService(target).reopen(
+        str(project), issue_file_grant(str(project), access="read").grant
+    )
+    assert opened["success"], opened
+    filtered = target.get_event_data("filtered")
+    assert filtered.event_lineage == state.get_event_data("filtered").event_lineage
+    assert filtered.event_lineage["parents"][0]["dataset_id"] == target.get_event_identity("source")
+    np.testing.assert_array_equal(filtered.gti, [[2, 4], [6, 8]])
+    path = tmp_path / "filtered.ecsv"
+    exported = IOUtilityService(target).export_object(
+        "event_list", "filtered", "ecsv", str(path), _write_grant(path),
+        expected_result_id=result["data"]["destination_dataset_id"],
+    )
+    assert exported["success"], exported
+    table = Table.read(path, format="ascii.ecsv")
+    np.testing.assert_array_equal(table["time"], [2.5, 3.5, 6.5, 7.5])
+    np.testing.assert_array_equal(table["pi"], [2, 3, 6, 7])
+    np.testing.assert_array_equal(table["energy"], [3, 4, 7, 8])

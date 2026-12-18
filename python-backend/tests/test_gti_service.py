@@ -848,3 +848,72 @@ def test_every_route_uses_asyncio_to_thread():
     assert all(
         "asyncio.to_thread" in inspect.getsource(route) for route in route_functions
     )
+
+
+@pytest.mark.asyncio
+async def test_gti_source_identity_through_mask_routes():
+    app = _route_app()
+    state, _ = _state_with_events()
+    app.state.state_manager = state
+    original = state.get_event_identity("source")
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        for route in ["inspect", "mask/preview", "mask/save"]:
+            params = {"event_list_name": "source", "expected_dataset_id": original}
+            if route != "inspect":
+                params["gtis"] = [[2, 8]]
+            if route == "mask/save":
+                params["destination_name"] = "filtered"
+            response = await client.post(f"/api/utilities/gti/{route}", json=params)
+            assert response.status_code == 200, response.text
+            data = response.json()["data"]
+            assert data["source_dataset_id"] == original
+            assert data["provenance"]["input_source"]["dataset_id"] == original
+        assert data["destination_dataset_id"] == state.get_event_identity("filtered")
+        state.add_event_data("source", EventList(time=[4.5], gti=[[0, 10]]))
+        params["destination_name"] = "stale"
+        for route in ["mask/save", "mask/preview", "inspect"]:
+            result = (await client.post(f"/api/utilities/gti/{route}", json=params)).json()
+            assert not result["success"] and "replaced" in result["message"], result
+            params.pop("destination_name" if route == "mask/save" else "gtis", None)
+        assert not state.has_event_data("stale")
+
+
+def test_gti_replacement_during_mask_cannot_publish():
+    import sys
+
+    state, _ = _state_with_events()
+    original = state.get_event_identity("source")
+
+    def replace_after_mask(frame, event, arg):
+        if event == "return" and frame.f_code is GTIService._prepare_mask.__code__:
+            state.add_event_data("source", EventList(time=[4.5], gti=[[0, 10]]))
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(replace_after_mask)
+        result = GTIService(state).save_masked("source", [[2, 8]], "filtered")
+    finally:
+        sys.setprofile(previous)
+    assert state.get_event_identity("source") != original
+    assert not result["success"] and "replaced" in result["message"], result
+    assert not state.has_event_data("filtered")
+
+
+def test_gti_mask_records_parent_and_preserves_history():
+    state, events = _state_with_events()
+    events.event_lineage = {"operation": "earlier"}
+    events.gti_selection = {"extension": "GTI"}
+    result = GTIService(state).save_masked("source", [[2, 8]], "filtered")
+    assert result["success"], result
+    derived = state.get_event_data("filtered")
+    np.testing.assert_array_equal(derived.time, [2.5, 3.5, 6.5, 7.5])
+    np.testing.assert_array_equal(derived.gti, [[2, 4], [6, 8]])
+    assert derived.gti_selection == events.gti_selection
+    assert derived.event_lineage["operation"] == "gti.save_masked"
+    assert derived.event_lineage["parents"] == [{
+        "name": "source", "dataset_id": state.get_event_identity("source"),
+        "n_events": 10, "lineage": {"operation": "earlier"},
+    }]
+    assert derived.event_lineage["parameters"]["requested_gtis"] == [[2, 8]]
+    assert events.event_lineage == {"operation": "earlier"}

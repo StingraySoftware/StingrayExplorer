@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sized
+from copy import deepcopy
 from decimal import Decimal, InvalidOperation
 from itertools import islice
 from typing import Any
@@ -37,6 +38,8 @@ from stingray.gti import (
 
 from .analysis_helpers import collect_warnings
 from .base_service import BaseService
+from .derived_events import make_lineage, parent_record
+from .event_selection import _PRESERVED_FIELDS
 from .scientific_compatibility import stored_gti
 from .utility_helpers import (
     MAX_EXACT_OUTPUT,
@@ -572,15 +575,26 @@ def _safe_data(data: dict[str, Any], warning_messages: list[str]) -> dict[str, A
 class GTIService(BaseService):
     """Service implementing the Utilities GTI workbench."""
 
-    def inspect(self, event_list_name: str) -> dict[str, Any]:
+    def _snapshot(self, name: str, expected_dataset_id: str | None):
+        """Keep pre-copy memory limits and bind the copy to its catalog entry."""
+        source_id = expected_dataset_id or self.state.get_event_identity(name)
+        if source_id is None:
+            return None, None
+        events = self.state.copy_event_data(
+            name,
+            max_events=MAX_MASK_EVENTS,
+            max_cells=MAX_STATE_SNAPSHOT_CELLS,
+            max_bytes=MAX_STATE_SNAPSHOT_BYTES,
+            expected_dataset_id=source_id,
+        )
+        return events, source_id
+
+    def inspect(
+        self, event_list_name: str, expected_dataset_id: str | None = None
+    ) -> dict[str, Any]:
         """Inspect the effective GTIs of a detached loaded EventList snapshot."""
         try:
-            event_list = self.state.copy_event_data(
-                event_list_name,
-                max_events=MAX_MASK_EVENTS,
-                max_cells=MAX_STATE_SNAPSHOT_CELLS,
-                max_bytes=MAX_STATE_SNAPSHOT_BYTES,
-            )
+            event_list, source_id = self._snapshot(event_list_name, expected_dataset_id)
             if event_list is None:
                 return self.create_result(
                     success=False,
@@ -624,6 +638,7 @@ class GTIService(BaseService):
             )
             data = {
                 "event_list_name": event_list_name,
+                "source_dataset_id": source_id,
                 "event_count": event_count,
                 "gti_status": gti_status,
                 "gti_origin": "effective_event_list_gti",
@@ -633,7 +648,7 @@ class GTIService(BaseService):
                 **_interval_payload(gtis),
                 "provenance": operation_provenance(
                     "gti.inspect",
-                    input_source={"type": "event_list", "name": event_list_name},
+                    input_source={"type": "event_list", "name": event_list_name, "dataset_id": source_id},
                     parameters={},
                 ),
             }
@@ -645,6 +660,8 @@ class GTIService(BaseService):
                     f"for EventList '{event_list_name}'"
                 ),
             )
+        except ValueError as exc:
+            return self.create_result(success=False, message=str(exc), error=None)
         except Exception as exc:  # pragma: no cover - ErrorHandler integration
             return self.handle_error(
                 exc, "Inspecting EventList GTIs", event_list=event_list_name
@@ -909,15 +926,9 @@ class GTIService(BaseService):
             return self.handle_error(exc, "Generating bad-time intervals")
 
     def _prepare_mask(
-        self, event_list_name: str, gtis: Any
+        self, event_list_name: str, gtis: Any, event_list: Any
     ) -> tuple[Any, np.ndarray | None, np.ndarray | None, list[str], str | None]:
-        """Snapshot an EventList and compute a scientifically bounded GTI mask."""
-        event_list = self.state.copy_event_data(
-            event_list_name,
-            max_events=MAX_MASK_EVENTS,
-            max_cells=MAX_STATE_SNAPSHOT_CELLS,
-            max_bytes=MAX_STATE_SNAPSHOT_BYTES,
-        )
+        """Compute a scientifically bounded GTI mask on a detached snapshot."""
         if event_list is None:
             return None, None, None, [], f"EventList '{event_list_name}' not found"
 
@@ -1077,11 +1088,14 @@ class GTIService(BaseService):
 
         return event_list, applied, mask, warning_messages, None
 
-    def mask_preview(self, event_list_name: str, gtis: Any) -> dict[str, Any]:
+    def mask_preview(
+        self, event_list_name: str, gtis: Any, expected_dataset_id: str | None = None
+    ) -> dict[str, Any]:
         """Preview a GTI filter without changing application state."""
         try:
+            snapshot, source_id = self._snapshot(event_list_name, expected_dataset_id)
             event_list, applied, mask, warning_messages, preparation_error = (
-                self._prepare_mask(event_list_name, gtis)
+                self._prepare_mask(event_list_name, gtis, snapshot)
             )
             if preparation_error:
                 return self.create_result(
@@ -1097,6 +1111,7 @@ class GTIService(BaseService):
             )
             data = {
                 "event_list_name": event_list_name,
+                "source_dataset_id": source_id,
                 "source_event_count": len(time),
                 "retained_event_count": retained_count,
                 "rejected_event_count": int(len(time) - retained_count),
@@ -1119,7 +1134,7 @@ class GTIService(BaseService):
                 },
                 "provenance": operation_provenance(
                     "gti.mask_preview",
-                    input_source={"type": "event_list", "name": event_list_name},
+                    input_source={"type": "event_list", "name": event_list_name, "dataset_id": source_id},
                     parameters={"requested_gtis": gtis},
                 ),
             }
@@ -1130,6 +1145,8 @@ class GTIService(BaseService):
                     f"GTI mask preview retains {retained_count:,} of {len(time):,} events"
                 ),
             )
+        except ValueError as exc:
+            return self.create_result(success=False, message=str(exc), error=None)
         except Exception as exc:  # pragma: no cover - ErrorHandler integration
             return self.handle_error(
                 exc, "Previewing a GTI mask", event_list=event_list_name
@@ -1140,6 +1157,7 @@ class GTIService(BaseService):
         event_list_name: str,
         gtis: Any,
         destination_name: str,
+        expected_dataset_id: str | None = None,
     ) -> dict[str, Any]:
         """Save a detached GTI-filtered EventList under a unique state name."""
         try:
@@ -1153,8 +1171,9 @@ class GTIService(BaseService):
                     error=None,
                 )
 
+            snapshot, source_id = self._snapshot(event_list_name, expected_dataset_id)
             event_list, applied, mask, warning_messages, preparation_error = (
-                self._prepare_mask(event_list_name, gtis)
+                self._prepare_mask(event_list_name, gtis, snapshot)
             )
             if preparation_error:
                 return self.create_result(
@@ -1169,20 +1188,19 @@ class GTIService(BaseService):
             derived = event_list.apply_mask(mask, inplace=False)
             derived.gti = np.array(applied, dtype=np.float64, copy=True)
 
-            if not self.state.add_event_data_if_absent(destination_name, derived):
-                return self.create_result(
-                    success=False,
-                    message=(
-                        f"EventList '{destination_name}' was created concurrently; "
-                        "choose a unique name"
-                    ),
-                    error=None,
-                )
+            for field in _PRESERVED_FIELDS:
+                if field != "event_lineage" and hasattr(event_list, field):
+                    setattr(derived, field, deepcopy(getattr(event_list, field)))
+            derived.event_lineage = make_lineage(
+                "gti.save_masked",
+                [parent_record(event_list_name, event_list, source_id)],
+                {"requested_gtis": gtis, "effective_gtis": applied.tolist()},
+            )
 
             retained_count = 0 if derived.time is None else len(derived.time)
             provenance = operation_provenance(
                 "gti.save_masked",
-                input_source={"type": "event_list", "name": event_list_name},
+                input_source={"type": "event_list", "name": event_list_name, "dataset_id": source_id},
                 parameters={
                     "destination_name": destination_name,
                     "requested_gtis": gtis,
@@ -1191,6 +1209,7 @@ class GTIService(BaseService):
             )
             data = {
                 "source_event_list_name": event_list_name,
+                "source_dataset_id": source_id,
                 "destination_name": destination_name,
                 "time_unit": "s",
                 "time_reference": "absolute_mission_time",
@@ -1205,14 +1224,28 @@ class GTIService(BaseService):
                 "applied_gtis": _interval_payload(applied),
                 "provenance": provenance,
             }
+            safe = _safe_data(data, warning_messages)
+            with self.state.guard_event_source(event_list_name, source_id):
+                if not self.state.add_event_data_if_absent(destination_name, derived):
+                    return self.create_result(
+                        success=False,
+                        message=(
+                            f"EventList '{destination_name}' was created concurrently; "
+                            "choose a unique name"
+                        ),
+                        error=None,
+                    )
+                safe["destination_dataset_id"] = self.state.get_event_identity(destination_name)
             return self.create_result(
                 success=True,
-                data=_safe_data(data, warning_messages),
+                data=safe,
                 message=(
                     f"Saved filtered EventList '{destination_name}' with "
                     f"{retained_count:,} event(s)"
                 ),
             )
+        except ValueError as exc:
+            return self.create_result(success=False, message=str(exc), error=None)
         except Exception as exc:  # pragma: no cover - ErrorHandler integration
             return self.handle_error(
                 exc,
