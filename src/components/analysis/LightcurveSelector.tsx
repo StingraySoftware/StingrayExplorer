@@ -8,11 +8,14 @@ import { captureBackendEpoch } from '@/api/backendEpoch';
 interface LightcurveSelectorProps {
   label: string;
   value: string;
-  onChange: (name: string) => void;
+  expectedResultId?: string;
+  onChange: (name: string, resultId?: string) => void;
 }
 
 /** Dropdown of light curves stored in the backend (computed or loaded from files). */
-const LightcurveSelector: React.FC<LightcurveSelectorProps> = ({ label, value, onChange }) => {
+const LightcurveSelector: React.FC<LightcurveSelectorProps> = ({
+  label, value, expectedResultId, onChange,
+}) => {
   const { generation, isReady } = useBackendContext();
   const epoch = captureBackendEpoch().version;
   const labelId = `lightcurve-selector-${React.useId()}`;
@@ -34,14 +37,19 @@ const LightcurveSelector: React.FC<LightcurveSelectorProps> = ({ label, value, o
       </Alert>
     );
   }
+  const selected = data?.find(curve => curve.name === value);
+  const stale = Boolean(data && value && expectedResultId && selected?.result_id !== expectedResultId);
   return (
     <FormControl size="small" fullWidth>
       <InputLabel id={labelId}>{label}</InputLabel>
       <Select
         labelId={labelId}
         label={label}
-        value={data?.some((curve) => curve.name === value) ? value : ''}
-        onChange={(event) => onChange(event.target.value)}
+        value={selected && !stale ? value : ''}
+        onChange={(event) => {
+          const name = event.target.value;
+          onChange(name, data?.find(curve => curve.name === name)?.result_id);
+        }}
       >
         {(data ?? []).map((curve) => (
           <MenuItem key={curve.name} value={curve.name}>
@@ -49,6 +57,7 @@ const LightcurveSelector: React.FC<LightcurveSelectorProps> = ({ label, value, o
           </MenuItem>
         ))}
       </Select>
+      {stale && <Alert severity="warning">The original light curve is unavailable. Select a light curve to continue.</Alert>}
     </FormControl>
   );
 };

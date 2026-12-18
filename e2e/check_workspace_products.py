@@ -322,6 +322,29 @@ def _array(archive, reference):
     return np.load(BytesIO(archive.read(reference["$array_file"])), allow_pickle=False)
 
 
+def check_curve_selection(directory, archive, manifest, selection):
+    events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
+    keep = (events["PI"] >= 200) & (events["PI"] < 600)
+    counts = np.histogram(events["TIME"][keep], np.arange(2049) / 16)[0]
+    state = manifest["state"]["$dict"]
+    curve = state["lightcurve_data"]["$dict"]["workflow_lc"]["attributes"]["$dict"]
+    assert curve["result_identity"]["$dict"]["result_id"] == selection["curve"]
+    np.testing.assert_array_equal(_array(archive, curve["_counts"]), counts)
+    for name, bins in (("manual_curve_periodogram", 2048), ("workflow_original", 256)):
+        data = state["spectrum_data"]["$dict"][name]["attributes"]["$dict"]
+        identity = data["result_identity"]["$dict"]
+        if bins == 2048:
+            assert identity["result_id"] == selection["single"]
+        assert identity["inputs"][0]["$dict"]["result_id"] == selection["curve"]
+        blocks = counts.reshape(-1, bins)
+        assert data["norm"] == "leahy"
+        fourier = np.fft.rfft(blocks, axis=1)[:, 1:-1]
+        power = 2 * np.mean(abs(fourier) ** 2, axis=0) / blocks.sum(axis=1).mean()
+        np.testing.assert_array_equal(_array(archive, data["freq"]), np.fft.rfftfreq(bins, 1 / 16)[1:-1])
+        for key, values in (("power", power), ("power_err", power / np.sqrt(len(blocks)))):
+            np.testing.assert_allclose(_array(archive, data[key]), values, rtol=1e-12, atol=1e-12)
+
+
 def check_streamed(directory, archive, manifest, result_id):
     events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
     selected = (events["PI"] >= 200) & (events["PI"] < 600)
@@ -510,17 +533,22 @@ def main(directory: Path):
     streamed = next((row["streamedId"] for row in report["checks"] if "streamedId" in row), None)
     ingestion = next((row["ingestion"] for row in report["checks"] if "ingestion" in row), None)
     example = next((row["example"] for row in report["checks"] if "example" in row), None)
+    selection = next((row["curveSelection"] for row in report["checks"] if "curveSelection" in row), None)
     manifests = []
     for key in ("project", "projectCopy", "protectedProject"):
         with ZipFile(directory / Path(report["artifacts"][key]).name) as archive:
             assert archive.testzip() is None
             manifests.append(json.loads(archive.read("manifest.json")))
+            if selection:
+                check_curve_selection(directory, archive, manifests[-1], selection)
             if streamed:
                 check_streamed(directory, archive, manifests[-1], streamed)
             if ingestion:
                 check_ingestion(directory, archive, manifests[-1], ingestion)
             if example:
                 check_bundled_example(directory, archive, manifests[-1], example)
+    if selection:
+        print("Selected light curve: 2048 bins, 1023 single and 127 averaged powers and errors verified")
     if example:
         print("Bundled example matches the FITS histogram and independent FFT in all projects and ECSV")
     if streamed:
@@ -555,7 +583,7 @@ def main(directory: Path):
     )
     if candidate:
         check_candidate(directory, manifests, candidate)
-    if not any((pairs, handoffs, cross, events, deadtime, candidate, ingestion, example, legacy, colours)):
+    if not any((pairs, handoffs, cross, events, deadtime, candidate, ingestion, example, legacy, colours, selection)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)

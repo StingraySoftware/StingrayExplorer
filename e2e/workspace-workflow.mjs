@@ -45,6 +45,7 @@ const { values } = parseArgs({ options: {
   'deadtime-workers': { type: 'boolean' },
   'event-workers': { type: 'boolean' },
   'colour-handoffs': { type: 'boolean' },
+  'curve-identity': { type: 'boolean' },
   'spectrum-workers': { type: 'boolean' },
   'stored-results': { type: 'boolean' },
   'spectrum-handoffs': { type: 'boolean' },
@@ -292,14 +293,39 @@ try {
   record('selected photons create a warning-preserving light curve', { result_id: lightcurve.data.result_id });
 
   const workers = values['spectrum-workers'];
+  const computeSelectedCurve = async method => {
+    const path = '/api/spectrum/' + method;
+    const [request, result] = await Promise.all([
+      page.waitForRequest(item => item.method() === 'POST' && new URL(item.url()).pathname === path),
+      responseAfter(path, () => page.getByRole('button', { name: 'Compute', exact: true }).click()),
+    ]);
+    assert.ok(lightcurve.data.result_id);
+    assert.equal(request.postDataJSON().lightcurve_name, 'workflow_lc');
+    assert.equal(request.postDataJSON().expected_lightcurve_id, lightcurve.data.result_id);
+    assert.equal(result.data.inputs[0].result_id, lightcurve.data.result_id);
+    return result;
+  };
+  if (values['curve-identity']) {
+    await navigate('/quicklook/power-spectrum', 'Power Spectrum');
+    await page.getByRole('button', { name: 'Light curve', exact: true }).click();
+    await choose('Light curve', /workflow_lc/);
+    await page.getByLabel('Store as (optional)', { exact: true }).fill('manual_curve_periodogram');
+    const single = await computeSelectedCurve('power-spectrum');
+    assert.equal(single.data.dt, lightcurve.data.dt);
+    assert.equal(single.data.freq.length, 1023);
+    await page.getByLabel('Store as (optional)', { exact: true }).fill('');
+    await page.getByRole('button', { name: 'Event list', exact: true }).click();
+    record('manual light curve selection preserves the exact result and bin width for a single spectrum', {
+      curveSelection: { curve: lightcurve.data.result_id, single: single.data.result_id },
+    });
+  }
   const computeCurveSpectrum = async (name) => {
     await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
     await page.getByRole('button', { name: 'Light curve', exact: true }).click();
     await choose('Light curve', /workflow_lc/);
     await page.getByLabel('Segment size (s)', { exact: true }).fill('16');
     await page.getByLabel('Store as (optional)', { exact: true }).fill(name);
-    return responseAfter('/api/spectrum/averaged-power-spectrum', () =>
-      page.getByRole('button', { name: 'Compute', exact: true }).click());
+    return computeSelectedCurve('averaged-power-spectrum');
   };
   if (workers) {
     // Exercise cancellation before the many large result views are mounted.

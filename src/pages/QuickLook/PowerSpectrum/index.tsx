@@ -263,7 +263,8 @@ const PowerSpectrumPage: React.FC = () => {
                     <LightcurveSelector
                       label="Light curve"
                       value={lightcurveName}
-                      onChange={(name) => { setLightcurveId(''); setLightcurveName(name); }}
+                      expectedResultId={lightcurveId}
+                      onChange={(name, id) => { setLightcurveId(id ?? ''); setLightcurveName(name); }}
                     />
                     <Typography variant="caption" sx={{ color: 'text.secondary' }}>
                       Uses the light curve&apos;s own bins; rebin it on the Light Curve page to

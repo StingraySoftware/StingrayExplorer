@@ -60,6 +60,11 @@ frequency and power columns. Include
 `python-backend/tests/fixtures/pre_registry_project.srproj` in the
 source tree when testing from an isolated build.
 
+Use `--curve-identity` to select the same stored light curve manually for
+single and averaged spectra. The workflow compares the requested and
+returned source IDs. The independent reader rebuilds the photon histogram,
+frequencies, Leahy powers and errors in all three saved projects.
+
 Use `--colour-handoffs` to follow a colour diagram to the intensity-band
 light curve and power colours. This can follow a direct calculation or
 the background result from `--event-workers`. The test changes the
