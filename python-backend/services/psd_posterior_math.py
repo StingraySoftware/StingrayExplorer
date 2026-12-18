@@ -13,6 +13,7 @@ import warnings
 
 import numpy as np
 
+from . import bounded_priors
 from . import psd_components as builder
 from .psd_fit_math import (
     FitCancelled,
@@ -127,11 +128,8 @@ def validate_priors(model, parameters, priors):
         if row["fixed"]:
             continue
         prior = priors[name]
-        if not isinstance(prior, Mapping) or set(prior) != {"kind", "lower", "upper"}:
-            raise ValueError(f"Invalid prior declaration for {name}")
+        bounded_priors.validate_shape(prior)
         kind = prior["kind"]
-        if kind not in {"uniform", "log_uniform"}:
-            raise ValueError("Supported priors are uniform and log_uniform")
         lower = _number(prior["lower"], f"{name} prior lower bound")
         upper = _number(prior["upper"], f"{name} prior upper bound")
         with np.errstate(over="ignore", invalid="ignore"):
@@ -151,6 +149,10 @@ def validate_priors(model, parameters, priors):
         if not lower <= row["value"] <= upper:
             raise ValueError(f"The fitted {name} value is outside its explicit prior")
         result[name] = {"kind": kind, "lower": lower, "upper": upper}
+        if kind in bounded_priors.KINDS:
+            result[name].update(
+                location=float(prior["location"]), scale=float(prior["scale"])
+            )
     return result
 
 
@@ -180,7 +182,9 @@ def prior_transform(unit_coordinates, priors, parameter_order=None):
             prior = priors[name]
             lower, upper = prior["lower"], prior["upper"]
             unit = coordinates[..., index]
-            if prior["kind"] == "uniform":
+            if prior["kind"] in bounded_priors.KINDS:
+                values = bounded_priors.quantile(prior, unit)
+            elif prior["kind"] == "uniform":
                 values = lower * (1 - unit) + upper * unit
             elif prior["kind"] == "log_uniform":
                 span = float(_log_ratio(upper, lower))
@@ -209,7 +213,9 @@ def inverse_prior_transform(physical_coordinates, priors, parameter_order=None):
         value = values[..., index]
         if np.any(value < lower) or np.any(value > upper):
             raise ValueError("Physical coordinates are outside their prior support")
-        if prior["kind"] == "uniform":
+        if prior["kind"] in bounded_priors.KINDS:
+            result[..., index] = bounded_priors.cdf(prior, value)
+        elif prior["kind"] == "uniform":
             result[..., index] = (value - lower) / (upper - lower)
         elif prior["kind"] == "log_uniform":
             result[..., index] = _log_ratio(value, lower) / _log_ratio(upper, lower)
@@ -228,7 +234,9 @@ def log_prior(physical_coordinates, priors, parameter_order=None):
         value = values[..., index]
         lower, upper = prior["lower"], prior["upper"]
         supported &= (value >= lower) & (value <= upper)
-        if prior["kind"] == "uniform":
+        if prior["kind"] in bounded_priors.KINDS:
+            result += bounded_priors.log_density(prior, value)
+        elif prior["kind"] == "uniform":
             result -= np.log(upper - lower)
         elif prior["kind"] == "log_uniform":
             supported &= value > 0

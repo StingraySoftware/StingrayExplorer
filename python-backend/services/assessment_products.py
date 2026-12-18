@@ -21,6 +21,7 @@ import scipy
 from scipy.stats import beta
 import stingray
 
+from . import bounded_priors
 from .fit_products import (
     MODEL_PARAMETERS,
     _integer,
@@ -606,10 +607,9 @@ def _validate_snapshot(record):
         if row["fixed"]:
             continue
         prior = priors[row["name"]]
+        bounded_priors.validate_shape(prior)
         if (
             not isinstance(prior, dict)
-            or set(prior) != {"kind", "lower", "upper"}
-            or prior["kind"] not in {"uniform", "log_uniform"}
             or any(not _number(prior.get(key)) for key in ("lower", "upper"))
             or not row["lower"] <= prior["lower"] < prior["upper"] <= row["upper"]
             or prior["kind"] == "log_uniform"

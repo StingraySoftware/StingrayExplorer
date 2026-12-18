@@ -15,6 +15,7 @@ from numbers import Real
 import numpy as np
 from scipy.stats import beta
 
+from . import bounded_priors
 from .psd_fit_math import (
     FitCancelled,
     _configured_parameters,
@@ -300,13 +301,7 @@ def validate_assessment_inputs(null_fit, alternative_fit, posterior):
         )
     for name in free:
         prior = priors[name]
-        if not isinstance(prior, Mapping) or prior.get("kind") not in {
-            "uniform",
-            "log_uniform",
-        }:
-            raise ValueError(
-                "Assessment requires proper uniform or log-uniform continuum priors"
-            )
+        bounded_priors.validate_shape(prior)
         lower, upper = (
             _number(prior.get(key), f"{name} prior {key}") for key in ("lower", "upper")
         )

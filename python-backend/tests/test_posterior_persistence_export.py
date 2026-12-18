@@ -881,3 +881,40 @@ def test_component_sampling_seven_free_parameters_and_export(loaded_state, tmp_p
         ).sum()
         assert row["log_likelihood"] == pytest.approx(loglike, rel=2e-13)
         assert row["log_prior"] == pytest.approx(-7 * np.log(9.99))
+
+
+@pytest.mark.parametrize(
+    "kind,fmt", [("truncated_normal", "fits"), ("truncated_cauchy", "json")]
+)
+def test_location_scale_project_chain_and_export(loaded_state, tmp_path, kind, fmt):
+    from scipy.stats import norm, cauchy
+    from services.posterior_service import PosteriorService
+    from tests.test_posterior_service import body
+
+    state = _make_fitted_state(loaded_state)
+    center = state.get_analysis_result("fit")["parameters"][0]["value"]
+    prior = dict(
+        kind=kind, location=center, scale=center / 3, lower=center / 2, upper=3 * center
+    )
+    sampled = PosteriorService(state).sample(body(state, priors={"noise": prior}))
+    assert sampled["success"], sampled
+    project = tmp_path / "prior.srproj"
+    saved = ProjectService(state).save(str(project), make_grant(project, "write"), {})
+    assert saved["success"], saved
+    restored = StateManager()
+    opened = ProjectService(restored).reopen(str(project), make_grant(project, "read"))
+    assert opened["success"], opened
+    path = tmp_path / ("draws." + fmt)
+    exported = _export(restored, path, fmt)
+    assert exported["success"], exported
+    table, metadata = _read_independently(path, fmt)
+    assert metadata["psd_posterior"]["priors"]["noise"] == prior
+    law = (norm if kind == "truncated_normal" else cauchy)(loc=center, scale=center / 3)
+    expected = law.logpdf(table["param_noise"]) - np.log(
+        law.cdf(3 * center) - law.cdf(center / 2)
+    )
+    np.testing.assert_allclose(table["log_prior"], expected, atol=2e-14)
+    record = deepcopy(restored.get_analysis_result("posterior"))
+    record["priors"]["noise"]["scale"] *= 1.1
+    with pytest.raises(ValueError):
+        validate_psd_posterior(record)

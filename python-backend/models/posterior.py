@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from services import bounded_priors
 from services import psd_components as builder
 from services.utility_helpers import validate_derived_name
 
@@ -13,12 +14,20 @@ FiniteNumber = Annotated[float, Field(strict=True, allow_inf_nan=False)]
 class PsdPrior(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["uniform", "log_uniform"]
+    kind: Literal["uniform", "log_uniform", "truncated_normal", "truncated_cauchy"]
     lower: FiniteNumber
     upper: FiniteNumber
+    location: FiniteNumber | None = Field(default=None, exclude_if=lambda v: v is None)
+    scale: FiniteNumber | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def validate_support(self):
+        if self.kind not in bounded_priors.KINDS and self.model_fields_set & {
+            "location",
+            "scale",
+        }:
+            raise ValueError("This prior has no location or scale")
+        bounded_priors.validate_shape(self.model_dump())
         if not self.lower < self.upper:
             raise ValueError("Prior lower bound must be below its upper bound")
         if self.kind == "log_uniform" and self.lower <= 0:

@@ -17,6 +17,7 @@ import scipy
 from scipy.special import gammaln
 import stingray
 
+from . import bounded_priors
 from . import psd_components as builder
 from .fit_products import (
     MAX_FIT_BINS,
@@ -252,12 +253,9 @@ def _parameter_rows(record):
         if row["fixed"]:
             continue
         prior = priors[row["name"]]
-        if (
-            not isinstance(prior, dict)
-            or set(prior) != {"kind", "lower", "upper"}
-            or prior.get("kind") not in {"uniform", "log_uniform"}
-        ):
+        if not isinstance(prior, dict):
             _fail("prior definition")
+        bounded_priors.validate_shape(prior)
         lower, upper = prior.get("lower"), prior.get("upper")
         if (
             not _number(lower)
@@ -291,7 +289,9 @@ def _density_values(record, flat, free, priors):
         values = flat[:, index]
         if np.any(values < prior["lower"]) or np.any(values > prior["upper"]):
             _fail("samples outside explicit prior")
-        if prior["kind"] == "uniform":
+        if prior["kind"] in bounded_priors.KINDS:
+            expected_prior += bounded_priors.log_density(prior, values)
+        elif prior["kind"] == "uniform":
             expected_prior -= np.log(prior["upper"] - prior["lower"])
         else:
             relative = (prior["upper"] - prior["lower"]) / prior["lower"]
