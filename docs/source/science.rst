@@ -39,6 +39,23 @@ Good time intervals
   spectrum. Photons outside GTIs, short GTIs, and incomplete segment tails do
   not contribute to that rate.
 
+Weighted event light curves
+---------------------------
+
+The first selected good-time interval anchors the bin grid. A photon on
+the left edge contributes to that bin. A photon on the right edge belongs
+to the next bin only if that bin is fully observed. Incomplete bins are
+discarded, gaps stay empty and fully observed bins without photons have
+zero weight and zero estimated error.
+
+Each bin stores the sum of the photon weights. For independent Poisson
+arrivals and fixed weights, its estimated variance is the sum of the
+squared weights. The app supplies the square root as a standard error and
+uses the Gaussian error interface. It does not propagate uncertainty in
+the weights. Signed weights can produce negative counts, so avoid methods
+that require ordinary Poisson counts. With unit weights the sums reduce
+to photon counts on the same grid.
+
 Light curve corrections
 -----------------------
 

@@ -56,6 +56,7 @@ const { values } = parseArgs({ options: {
   'correlation-workers': { type: 'boolean' },
   'colour-handoffs': { type: 'boolean' },
   'curve-segments': { type: 'boolean' },
+  'weighted-events': { type: 'boolean' },
   'curve-corrections': { type: 'boolean' },
   'curve-transforms': { type: 'boolean' },
   'event-splits': { type: 'boolean' },
@@ -94,7 +95,8 @@ const project = join(output, 'workspace.srproj');
 const projectCopy = join(output, 'workspace-copy.srproj');
 const protectedProject = join(output, 'workspace-before-restart.srproj');
 const exported = join(output, 'workspace-spectrum.ecsv');
-execFileSync(python, [join(root, 'e2e/create_workspace_fixture.py'), fixture], { stdio: 'pipe' });
+execFileSync(python, [join(root, 'e2e/create_workspace_fixture.py'), fixture,
+  ...(values['weighted-events'] ? ['--weighted'] : [])], { stdio: 'pipe' });
 
 const checks = [];
 let electronApp;
@@ -284,6 +286,10 @@ try {
   await selectDialog('open', fixture);
   await clickMenu(['File', 'Open Data File...']);
   await page.getByRole('heading', { name: 'Data Ingestion', exact: true }).waitFor();
+  if (values['weighted-events']) {
+    await page.getByRole('button', { name: 'Advanced Options', exact: true }).click();
+    await page.getByPlaceholder(/PI, ENERGY, DET_ID/).fill('WEIGHT');
+  }
   await page.getByRole('button', { name: 'Load Event List', exact: true }).click();
   await poll(async () => page.evaluate(async () => {
     const { dataApi } = await import('/src/api/dataApi.ts');
@@ -312,6 +318,27 @@ try {
   await page.getByRole('textbox', { name: 'From (PI channel)', exact: true }).fill('200');
   await page.getByRole('textbox', { name: 'To (PI channel)', exact: true }).fill('600');
   await page.getByLabel('Time bin dt (s)', { exact: true }).fill('0.06');
+  let weighted;
+  const weightColumn = page.getByLabel('Event weight column (optional)', { exact: true });
+  if (values['weighted-events']) {
+    await page.getByLabel('Store as', { exact: true }).fill('weighted_signal');
+    const generate = page.getByRole('button', { name: 'Generate', exact: true });
+    await weightColumn.fill('PI');
+    assert.ok(await generate.isDisabled());
+    await weightColumn.fill('WEIGHT');
+    const [submission, response] = await Promise.all([
+      responseAfter('/api/lightcurve/weighted', () => generate.click()),
+      page.waitForResponse(item => /^\/api\/jobs\/[^/]+\/result$/.test(new URL(item.url()).pathname)),
+    ]);
+    assert.equal(new URL(response.url()).pathname, '/api/jobs/' + submission.data.job_id + '/result');
+    const result = await response.json();
+    assert.ok(result.success, result.message);
+    weighted = result.data.result_id;
+    assert.equal(result.data.n_bins, 2048);
+    await page.getByText('Weights from weight', { exact: true }).waitFor();
+    await weightColumn.fill('');
+    record('weighted event worker uses the selected source and actual FITS weight column', { weighted });
+  }
   await page.getByLabel('Store as', { exact: true }).fill('workflow_lc');
   const [curveRequest, lightcurve] = await Promise.all([
     page.waitForRequest(item => item.method() === 'POST' && new URL(item.url()).pathname === '/api/lightcurve/from-event-list'),
@@ -829,6 +856,16 @@ try {
     await page.getByText('Result ID: ' + corrections.residual, { exact: true }).waitFor();
     assert.equal(await page.getByLabel('Iterations', { exact: true }).inputValue(), '8');
     record('baseline result reopens alongside independent iteration draft');
+    await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
+  }
+  if (weighted) {
+    await navigate('/quicklook/light-curve', 'Light Curve');
+    assert.equal(await weightColumn.inputValue(), '');
+    await choose('Light curve', /weighted_signal/);
+    await page.getByRole('button', { name: 'View', exact: true }).click();
+    await page.getByText('Result ID: ' + weighted, { exact: true }).waitFor();
+    await page.getByText('Weights from weight', { exact: true }).waitFor();
+    record('reopened weighted curve keeps the source label and separate unweighted draft');
     await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
   }
   if (lombId) {

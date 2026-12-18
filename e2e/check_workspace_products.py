@@ -528,6 +528,30 @@ def check_segments(directory, manifest, ids):
                     np.testing.assert_allclose(actual, np.sqrt(value) / divisor, rtol=1e-12, atol=1e-12)
 
 
+def check_weighted(directory, archive, manifest, result_id):
+    events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
+    keep = (events["PI"] >= 200) & (events["PI"] < 600)
+    times, weights = events["TIME"][keep], events["WEIGHT"][keep]
+    edges = np.arange(2049) / 16
+    expected = np.histogram(times, edges, weights=weights)[0]
+    variance = np.histogram(times, edges, weights=weights**2)[0]
+    curves = manifest["state"]["$dict"]["lightcurve_data"]["$dict"]
+    data = curves["weighted_signal"]["attributes"]["$dict"]
+    identity = data["result_identity"]["$dict"]
+    assert identity["result_id"] == result_id
+    original = curves["workflow_lc"]["attributes"]["$dict"]
+    parent = original["result_identity"]["$dict"]["inputs"][0]["$dict"]
+    assert identity["inputs"][0]["$dict"]["dataset_id"] == parent["dataset_id"]
+    params = identity["parameters"]["$dict"]
+    assert params["weight_column"] == "weight"
+    assert params["contributing_events"] == len(times)
+    assert params["weight_sha256_float64_le"] == sha256(weights.astype("<f8").tobytes()).hexdigest()
+    np.testing.assert_array_equal(_array(archive, data["_time"]), edges[:-1] + 1 / 32)
+    np.testing.assert_array_equal(_array(archive, data["_counts"]), expected)
+    np.testing.assert_allclose(_array(archive, data["_counts_err"]), np.sqrt(variance))
+    np.testing.assert_array_equal(_array(archive, original["_counts"]), np.histogram(times, edges)[0])
+
+
 def check_corrections(directory, archive, manifest, ids):
     source, sky = [
         fits.getdata(directory / f"{name}.fits", extname="RATE")
@@ -947,6 +971,7 @@ def main(directory: Path):
     if legacy:
         check_legacy(directory, legacy)
     streamed = next((row["streamedId"] for row in report["checks"] if "streamedId" in row), None)
+    weighted = next((row["weighted"] for row in report["checks"] if "weighted" in row), None)
     corrections = next((row["corrections"] for row in report["checks"] if "corrections" in row), None)
     splits = next((row["partitions"] for row in report["checks"] if "partitions" in row), None)
     table = next((row["gtiTable"] for row in report["checks"] if "gtiTable" in row), None)
@@ -969,6 +994,8 @@ def main(directory: Path):
                 check_bispectrum(directory, archive, manifests[-1], bispectrum)
             if segments:
                 check_segments(directory, manifests[-1], segments)
+            if weighted:
+                check_weighted(directory, archive, manifests[-1], weighted)
             if corrections:
                 check_corrections(directory, archive, manifests[-1], corrections)
             if transformed:
@@ -1044,7 +1071,9 @@ def main(directory: Path):
         print("Verified four event partitions and the rejoined photons in all three projects")
     if corrections:
         print("Verified exposure, scaled background, baseline, uncertainty and gap in all three projects")
-    if not any((corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
+    if weighted:
+        print("Verified 2,048 weighted sums, errors and ordinary counts in all three projects")
+    if not any((weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)

@@ -212,6 +212,19 @@ curve IDs in their original order and the segment size for averaged results.
 If a curve has been replaced, select its new version explicitly.
 
 Generate a light curve or select an existing one and click **View**.
+For a weighted light curve, import an event file with the desired column
+listed in **Advanced Options → Additional Columns**. Enter its name under
+**Event weight column** on the Light Curve page. For example, use
+``WEIGHT`` for a column of that name. Leave this field blank to count
+photons. The field belongs to the selected observation. A change of
+observation cannot silently apply a different observation's weights.
+
+Weighted binning runs as a cancellable job with a maximum of two million
+input events and two million complete observed bins. It accepts a scalar
+numeric column containing finite values with at least one nonzero
+contribution. The stored result includes the selected column name, a digest
+of its values and a warning about the error model. See :doc:`science`.
+
 Under **Segment variability**, enter a whole number of bins in seconds.
 Each segment must have at least two bins. A job can return up to 65,536
 segments. The quantity selector switches between the rate, sample rms,

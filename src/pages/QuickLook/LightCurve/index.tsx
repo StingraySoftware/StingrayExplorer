@@ -2,6 +2,10 @@ import Segments from './Segments';
 import Transforms from './Transforms';
 import { plotSeries } from './plotSeries';
 import { quickLookFields } from '@/api/quickLookFields';
+import { apiClient } from '@/api/client';
+import { captureBackendEpoch, isBackendEpochCurrent } from '@/api/backendEpoch';
+import { BACKGROUND_CANCELLED_MESSAGE, runBackgroundAnalysis } from '@/api/backgroundJobs';
+import { jobApi } from '@/api/jobApi';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -51,6 +55,13 @@ const LIGHTCURVES_QUERY_KEY = ['lightcurves'] as const;
 const LightCurvePage: React.FC = () => {
   const [eventList, setEventList] = useWorkspaceState(form.eventList, '');
   const [datasetId, setDatasetId] = useWorkspaceState('QuickLook/LightCurve:datasetId', '');
+  const [weightDraft, setWeightDraft] = useWorkspaceState('QuickLook/LightCurve:weightColumn', { datasetId: '', column: '' });
+  const weightText = datasetId && datasetId === weightDraft.datasetId ? weightDraft.column : '';
+  const column = weightText.trim();
+  const validColumn = !column || (/^[a-zA-Z][a-zA-Z0-9_.]{0,67}$/.test(column) &&
+    !['time', 'energy', 'pi', 'mask', 'dt', 'gti', 'detector_id'].includes(column.toLowerCase()));
+  const weights = column ? { weight_column: column } : {};
+  const [cancelError, setCancelError] = React.useState('');
   const eventIdentity = datasetId ? { expected_dataset_id: datasetId } : {};
   const selectEvents = React.useCallback((name: string) => {
     if (!name) setDatasetId('');
@@ -66,7 +77,7 @@ const LightCurvePage: React.FC = () => {
   const addNotification = useUIStore((s) => s.addNotification);
   const queryClient = useQueryClient();
   const { generation } = useBackendContext();
-  const { result, running, error, warnings, run, resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable } = useAnalysisRunner<LightcurveData>('Light Curve');
+  const { result, running, error, warnings, job, runWithProgress, run, resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable } = useAnalysisRunner<LightcurveData>('Light Curve');
   const scientificWarnings = [...new Set([...warnings, ...(result?.warnings ?? [])])];
 
   const selectionBackend = React.useRef(`${generation}:${backendAvailable}`);
@@ -115,12 +126,12 @@ const LightCurvePage: React.FC = () => {
   }, [selectedAvailable, setSelectedId, existingQuery.data, existingQuery.isLoading, existingQuery.isFetching, existingSelection, setExistingSelection]);
 
   const dtNum = parsePositiveNumber(dt);
-  const canRun = selectionError === null && eventList !== '' && dtNum !== null && !running && backendAvailable;
+  const canRun = validColumn && selectionError === null && eventList !== '' && dtNum !== null && !running && backendAvailable;
   const rebinNum = parsePositiveNumber(rebinFactor);
 
   const creationInputs = {
-    operation: 'lightcurve_from_event_list',
-    event_list_name: eventList, ...eventIdentity,
+    operation: column ? 'weighted_lightcurve' : 'lightcurve_from_event_list',
+    event_list_name: eventList, ...eventIdentity, ...weights,
     ...(selection ? { selection } : {}),
     dt: dtNum,
     output_name: outputName.trim() || `${eventList}_lc`,
@@ -139,15 +150,30 @@ const LightCurvePage: React.FC = () => {
     existingQuery.isSuccess && !existingQuery.isFetching && !matchingStoredResult;
 
   const handleGenerate = (): void => {
-    if (!dtNum || !eventList || !backendAvailable) return;
+    if (!canRun || !dtNum) return;
+    setCancelError('');
     const params = {
       event_list_name: eventList, ...eventIdentity, dt: dtNum,
       ...(selection ? { selection } : {}),
       output_name: outputName.trim() || `${eventList}_lc`,
     };
+    if (column) {
+      void runWithProgress(onJob => runBackgroundAnalysis<LightcurveData>(
+        () => apiClient.post<{ job_id: string }>('/api/lightcurve/weighted', { ...params, ...weights, background: true }),
+        { onJob }
+      ), creationInputs);
+      return;
+    }
     void run(() => lightcurveApi.createFromEventList(params), {
       operation: 'lightcurve_from_event_list', ...params,
     });
+  };
+
+  const cancelWeighted = async () => {
+    if (!job) return;
+    const epoch = captureBackendEpoch();
+    const response = await jobApi.cancelJob(job.id);
+    if (!response.success && isBackendEpochCurrent(epoch)) setCancelError(response.message);
   };
 
   const handleView = (): void => {
@@ -230,6 +256,19 @@ const LightCurvePage: React.FC = () => {
                   onChange={setSelectionDraft}
                 />
                 <TextField
+                  label="Event weight column (optional)"
+                  size="small"
+                  value={weightText}
+                  disabled={!datasetId}
+                  onChange={event => setWeightDraft({ datasetId, column: event.target.value })}
+                  error={!validColumn}
+                  helperText={!validColumn ? 'Use the name of a numeric additional column.' :
+                    'Leave blank to count photons. Load weights via Additional Columns in Data Ingestion.'}
+                />
+                {column && <Alert severity="info">
+                  Sum fixed weights per bin. Errors assume independent arrivals. Up to 2 million events and 2 million observed bins.
+                </Alert>}
+                <TextField
                   label="Time bin dt (s)"
                   size="small"
                   value={dt}
@@ -252,6 +291,11 @@ const LightCurvePage: React.FC = () => {
                 >
                   Generate
                 </Button>
+                {running && job && <>
+                  <Typography role="status">{job.progress_message || 'Binning weighted photons'}</Typography>
+                  <Button onClick={() => void cancelWeighted()}>Cancel weighted light curve</Button>
+                  {cancelError && <Alert severity="warning">{cancelError}</Alert>}
+                </>}
               </Stack>
 
               {result?.name && (
@@ -342,6 +386,8 @@ const LightCurvePage: React.FC = () => {
                 <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
                   {result?.name ? `Light curve: ${result.name}` : 'Result'}
                 </Typography>
+                {typeof result?.parameters?.weight_column === 'string' &&
+                  <Chip label={`Weights from ${result.parameters.weight_column}`} size="small" />}
                 {result && <Chip size="small" label={`${result.n_bins.toLocaleString()} bins`} />}
                 {result && <Chip size="small" label={`dt = ${result.dt} s`} variant="outlined" />}
                 {result?.count_rate_mean !== undefined && (
@@ -362,7 +408,7 @@ const LightCurvePage: React.FC = () => {
                 </Alert>
               )}
               {error && (
-                <Alert severity="error" sx={{ mb: 1 }}>
+                <Alert severity={error === BACKGROUND_CANCELLED_MESSAGE ? 'info' : 'error'} sx={{ mb: 1 }}>
                   {error}
                 </Alert>
               )}
@@ -388,7 +434,7 @@ const LightCurvePage: React.FC = () => {
                 <PlotlyChart workspaceKey={form.chart1}                   data={plotData}
                   layout={{
                     xaxis: { title: { text: 'Time (s)' } },
-                    yaxis: { title: { text: `Counts / ${result.dt} s bin` } },
+                    yaxis: { title: { text: `${result.parameters?.weight_column ? 'Sum of weights' : 'Counts'} / ${result.dt} s bin` } },
                   }}
                 />
               ) : (

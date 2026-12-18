@@ -8,7 +8,8 @@ import numpy as np
 
 
 def create_fixture(
-    destination: Path, duration: float = 128.0, detector: int | None = None
+    destination: Path, duration: float = 128.0, detector: int | None = None,
+    weighted: bool = False,
 ) -> None:
     if not np.isfinite(duration) or duration <= 0:
         raise ValueError("The synthetic observation duration must be positive")
@@ -39,6 +40,8 @@ def create_fixture(
         [
             fits.Column(name="TIME", format="D", unit="s", array=times),
             fits.Column(name="PI", format="J", array=channels),
+            *([fits.Column(name="WEIGHT", format="D", array=(np.arange(len(times)) % 13 - 3) / 8)]
+              if weighted else []),
         ],
         name="EVENTS",
     )
@@ -169,6 +172,7 @@ if __name__ == "__main__":
     parser.add_argument("destination", type=Path)
     parser.add_argument("--duration", type=float, default=128.0)
     parser.add_argument("--detector", type=int, choices=(1, 2))
+    parser.add_argument("--weighted", action="store_true")
     parser.add_argument("--rates", action="store_true")
     parser.add_argument("--corrections", action="store_true")
     arguments = parser.parse_args()
@@ -177,4 +181,4 @@ if __name__ == "__main__":
     elif arguments.rates:
         create_rate_fixtures(arguments.destination)
     else:
-        create_fixture(arguments.destination, arguments.duration, arguments.detector)
+        create_fixture(arguments.destination, arguments.duration, arguments.detector, arguments.weighted)
