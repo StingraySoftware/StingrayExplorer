@@ -160,7 +160,7 @@ class SpectrumService(BaseService):
         return lightcurve, source
 
     def _complete(
-        self, spectrum, name, operation, inputs, parameters, warnings, *, parent=None
+        self, spectrum, name, operation, inputs, parameters, warnings, *, parent=None, pinned=False
     ):
         """Freeze inputs/settings, validate the projection, then publish atomically."""
         if parent is not None:
@@ -244,14 +244,18 @@ class SpectrumService(BaseService):
         if averaging is not None:
             data["n_averaged"] = np.asarray(averaging).tolist()
         with ExitStack() as guards:
-            # Fresh pairs require both snapshots to remain current. Derived
-            # products can still be rebinned after their photons are removed.
-            if operation in ("cross_spectrum", "averaged_cross_spectrum"):
+            # A derived product pins only its immediate parent. Unpinned
+            # single-source requests retain their original snapshot semantics.
+            if parent is not None and pinned:
+                guards.enter_context(
+                    self.state.guard_spectrum_source(parent[1], parent[0]["result_id"])
+                )
+            elif pinned or operation in ("cross_spectrum", "averaged_cross_spectrum"):
                 for source in inputs:
                     if curves:
-                        guards.enter_context(self.state._lock)
-                        if self.state.get_lightcurve_identity(source["name"]) != source["result_id"]:
-                            raise ValueError("The original light curve was deleted or replaced")
+                        guards.enter_context(
+                            self.state.guard_lightcurve_source(source["name"], source["result_id"])
+                        )
                     else:
                         guards.enter_context(
                             self.state.guard_event_source(source["name"], source["dataset_id"])
@@ -324,6 +328,7 @@ class SpectrumService(BaseService):
                 [source],
                 {"dt": dt, "norm": norm, "output_name": output_name},
                 warnings,
+                pinned=expected_dataset_id is not None or expected_lightcurve_id is not None,
             )
             ps_data["freq_range"] = [float(ps.freq[0]), float(ps.freq[-1])]
 
@@ -429,6 +434,7 @@ class SpectrumService(BaseService):
                     **({"stream_segments": True} if stream_segments else {}),
                 },
                 warnings,
+                pinned=expected_dataset_id is not None or expected_lightcurve_id is not None,
             )
 
             return self.create_result(
@@ -931,6 +937,7 @@ class SpectrumService(BaseService):
                     "output_name": output_name,
                 },
                 warnings,
+                pinned=expected_dataset_id is not None,
             )
 
             return self.create_result(
@@ -1017,6 +1024,7 @@ class SpectrumService(BaseService):
                 },
                 warnings,
                 parent=(parent_identity, name),
+                pinned=expected_result_id is not None,
             )
 
             return self.create_result(
@@ -1108,6 +1116,7 @@ class SpectrumService(BaseService):
                 {"norm": norm, "from_norm": spectrum.norm, "output_name": output_name},
                 warnings,
                 parent=(parent_identity, name),
+                pinned=expected_result_id is not None,
             )
             return self.create_result(
                 success=True,
@@ -1193,6 +1202,7 @@ class SpectrumService(BaseService):
                 },
                 warnings,
                 parent=(parent_identity, name),
+                pinned=expected_result_id is not None,
             )
             return self.create_result(
                 success=True,

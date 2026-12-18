@@ -952,6 +952,29 @@ class StateManager:
             return True
 
     @contextmanager
+    def guard_lightcurve_source(self, name, expected_result_id):
+        """Check a selected curve and hold its identity through publication."""
+        if expected_result_id is None:
+            yield
+            return
+        with self._lock:
+            if self._lightcurve_identities.get(name) != expected_result_id:
+                raise ValueError("The original light curve was deleted or replaced during the analysis")
+            yield
+
+    @contextmanager
+    def guard_spectrum_source(self, name, expected_result_id):
+        """Check only the selected parent, independent of its own ancestors."""
+        if expected_result_id is None:
+            yield
+            return
+        with self._lock:
+            parent = self._spectrum_data.get(name)
+            if getattr(parent, "result_identity", {}).get("result_id") != expected_result_id:
+                raise ValueError("The original spectrum was deleted or replaced during the analysis")
+            yield
+
+    @contextmanager
     def guard_event_source(self, name, expected_dataset_id):
         """Keep a captured source current until its result has been published."""
         if expected_dataset_id is None:

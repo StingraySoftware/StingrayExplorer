@@ -491,10 +491,11 @@ class LightcurveService(BaseService):
                 **deepcopy(identity),
             }
 
-            if not self.state.add_lightcurve_data_if_absent(output_name, rebinned_lc):
-                raise ValueError(
-                    f"Lightcurve '{output_name}' already exists; choose a new output name"
-                )
+            with self.state.guard_lightcurve_source(name, expected_result_id):
+                if not self.state.add_lightcurve_data_if_absent(output_name, rebinned_lc):
+                    raise ValueError(
+                        f"Lightcurve '{output_name}' already exists; choose a new output name"
+                    )
 
             return self.create_result(
                 success=True,
