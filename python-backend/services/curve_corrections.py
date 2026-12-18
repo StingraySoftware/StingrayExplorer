@@ -77,3 +77,53 @@ def subtract_background(curves, indices, output, scale, warnings, other_indices=
     output.err_dist = "gauss"
     output.background_estimate = background
     output.background_error = np.sqrt(variance)
+
+
+def subtract_baseline(curve, indices, breaks, output, request, warnings):
+    """Fit the asymmetric least-squares baseline independently on each run."""
+    from stingray.utils import baseline_als
+
+    require_normalized(curve, indices)
+    if getattr(curve, "baseline_counts", None) is not None:
+        raise ValueError("A baseline was already subtracted from this curve")
+    if len(indices) * request.iterations > 5_000_000 or len(breaks) > 1025:
+        raise ValueError(
+            "Limit baseline work to 5,000,000 bin iterations and 1,024 runs"
+        )
+    if np.min(np.diff(breaks)) < 3:
+        raise ValueError("Each observed run needs at least three bins for a baseline")
+    counts = np.asarray(curve.counts[indices], dtype=float)
+    if not np.isfinite(counts).all():
+        raise ValueError("Counts exceed the baseline solver precision")
+    baseline = np.empty_like(counts)
+    for start, stop in zip(breaks[:-1], breaks[1:]):
+        values = counts[start:stop]
+        # An affine series has exactly zero curvature and zero residual.
+        # Passing all ties into the iterative reweighting can zero every weight.
+        if np.all(np.diff(values, n=2) == 0):
+            baseline[start:stop] = values
+            continue
+        _, fitted = baseline_als(
+            np.asarray(output.time[start:stop]),
+            values,
+            lam=request.smoothing,
+            p=request.asymmetry,
+            niter=request.iterations,
+            return_baseline=True,
+            offset_correction=False,
+        )
+        baseline[start:stop] = fitted
+    corrected = counts - baseline
+    errors = np.sqrt(measurement_variance(curve, indices))
+    if not np.isfinite(corrected).all() or not np.isfinite(errors).all():
+        raise ValueError(
+            "Unstable baseline fit. Check the smoothing and asymmetry parameters."
+        )
+    output.baseline_counts = baseline
+    output.counts = corrected
+    output.counts_err = errors
+    output.err_dist = "gauss"
+    warnings.append(
+        "Baseline fitted separately within each observed run. Reported errors describe the input measurements only. "
+        "They exclude fit uncertainty and correlations induced by detrending."
+    )

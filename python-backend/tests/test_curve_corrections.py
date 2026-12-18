@@ -191,3 +191,75 @@ def test_background_preflight(issue):
         )
         assert not result["success"], result
     assert not state.get_lightcurve_identity("net")
+
+
+def baseline_source(state):
+    curve = Lightcurve(
+        np.arange(16) + 0.5,
+        [4, 5, 4, 50, 5, 4, 6, 999, 999, 24, 25, 26, 40, 25, 26, 30],
+        dt=1,
+        gti=[[0, 7], [9, 16]],
+        mjdref=59000.0,
+        skip_checks=True,
+    )
+    state.add_lightcurve_data("signal", curve)
+    return dict(
+        name="signal",
+        expected_result_id=state.get_lightcurve_identity("signal"),
+        smoothing=250.0,
+        asymmetry=0.04,
+        iterations=6,
+    )
+
+
+def dense_baseline(values):
+    second = np.diff(np.eye(len(values)), n=2, axis=0)
+    weights = np.ones(len(values))
+    for _ in range(6):
+        system = np.diag(weights) + 250 * (second.T @ second)
+        result = np.linalg.solve(system, weights * values)
+        weights = np.where(values > result, 0.04, np.where(values < result, 0.96, 0))
+    return result
+
+
+def test_baseline_against_independent_dense_normal_equations():
+    state = StateManager()
+    args = baseline_source(state)
+    apply(state, args, "baseline", "residual")
+    curve = state.get_lightcurve_data("residual")
+    original = state.get_lightcurve_data("signal").counts.copy()
+    observed = np.r_[original[:7], original[9:]]
+    expected = np.r_[dense_baseline(observed[:7]), dense_baseline(observed[7:])]
+    np.testing.assert_array_equal(curve.gti, [[0, 7], [9, 16]])
+    np.testing.assert_allclose(curve.baseline_counts, expected, rtol=1e-10)
+    np.testing.assert_allclose(curve.counts, observed - expected, atol=1e-9)
+    np.testing.assert_allclose(curve.counts_err, np.sqrt(observed))
+    assert any("correlations" in w for w in curve.result_identity["warnings"])
+
+
+def test_affine_baselines_and_short_run_refusal():
+    state = StateManager()
+    args = baseline_source(state)
+    source = state.get_lightcurve_data("signal")
+    source.counts = np.r_[np.zeros(9), np.arange(7)]
+    apply(state, args, "baseline", "flat")
+    np.testing.assert_array_equal(state.get_lightcurve_data("flat").counts, 0)
+    source.gti = [[0, 2], [9, 16]]
+    response = CurveTransformService(state).run(
+        CurveTransformRequest(**args, method="baseline", output_name="blocked")
+    )
+    assert not response["success"]
+    assert not state.get_lightcurve_identity("blocked")
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [{"smoothing": 0}, {"asymmetry": 1}, {"iterations": 1.5}, {"iterations": 101}],
+)
+def test_baseline_parameter_limits(invalid):
+    with pytest.raises(ValueError):
+        CurveTransformRequest(
+            **{**baseline_source(StateManager()), **invalid},
+            method="baseline",
+            output_name="bad",
+        )

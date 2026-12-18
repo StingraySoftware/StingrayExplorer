@@ -9,7 +9,7 @@ from stingray import Lightcurve
 
 from .analysis_helpers import collect_warnings, event_gtis, timing_reference_error
 from .base_service import BaseService
-from .curve_corrections import subtract_background
+from .curve_corrections import subtract_background, subtract_baseline
 from .curve_exposure import accepted_bins, exposure_selection, normalize_exposure
 from .lightcurve_service import _result_identity
 from .scientific_compatibility import stored_gti
@@ -19,7 +19,16 @@ from .utility_helpers import validate_derived_name
 
 class CurveTransformRequest(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
-    method: Literal["trim", "split", "shift", "epoch", "join", "exposure", "subtract_background"]
+    method: Literal[
+        "trim",
+        "split",
+        "shift",
+        "epoch",
+        "join",
+        "exposure",
+        "subtract_background",
+        "baseline",
+    ]
     name: str = Field(min_length=1)
     expected_result_id: str = Field(min_length=1)
     output_name: str = Field(min_length=1, max_length=64)
@@ -29,6 +38,9 @@ class CurveTransformRequest(BaseModel):
     stop: float | None = None
     offset: float | None = None
     mjdref: float | None = None
+    smoothing: float | None = Field(default=None, gt=0, le=1e9)
+    asymmetry: float | None = Field(default=None, gt=0, lt=1)
+    iterations: int | None = Field(default=None, ge=1, le=100)
     background_scale: float | None = Field(default=None, gt=0)
     min_exposure: float | None = Field(default=None, ge=0, le=1)
     background: bool = False
@@ -39,9 +51,11 @@ class CurveTransformRequest(BaseModel):
             "trim": {"start", "stop"},
             "split": set(),
             "exposure": {"min_exposure"},
+            "baseline": {"smoothing", "asymmetry", "iterations"},
             "subtract_background": (
                 {"second_name", "second_result_id", "background_scale"}
-                if self.second_name is not None else set()
+                if self.second_name is not None
+                else set()
             ),
             "shift": {"offset"},
             "epoch": {"mjdref"},
@@ -50,6 +64,9 @@ class CurveTransformRequest(BaseModel):
         provided = {
             key
             for key in (
+                "smoothing",
+                "asymmetry",
+                "iterations",
                 "background_scale",
                 "min_exposure",
                 "start",
@@ -232,15 +249,25 @@ def _parts(curves, request, warnings):
         return
 
     indices, edges = observed_runs(first, request.start, request.stop)
+    if request.method == "baseline":
+        times = t[indices]
+        output = _build(curves, [indices], times, _edges(times, dt), epoch)
+        subtract_baseline(first, indices, edges, output, request, warnings)
+        yield request.output_name, output
+        return
     if request.method == "subtract_background":
         times = t[indices]
         output = _build([first], [indices], times, _edges(times, dt), epoch)
         other_indices = observed_runs(curves[1])[0] if len(curves) > 1 else None
-        subtract_background(curves, indices, output, request.background_scale, warnings, other_indices)
+        subtract_background(
+            curves, indices, output, request.background_scale, warnings, other_indices
+        )
         yield request.output_name, output
         return
     if request.method == "exposure":
-        pick, fractions, divide = exposure_selection(first, indices, request.min_exposure, warnings)
+        pick, fractions, divide = exposure_selection(
+            first, indices, request.min_exposure, warnings
+        )
         times = t[pick]
         output = _build(curves, [pick], times, _edges(times, dt), epoch)
         normalize_exposure(first, output, pick, fractions, divide, warnings)
