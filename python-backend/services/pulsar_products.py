@@ -468,18 +468,15 @@ def _validate_numerical_product(record, kind):
         or record.get("input_summary") != preflight["input_summary"]
     ):
         _fail("effective timing settings or input summary")
-    if (
-        record.get("algorithm") != math.PULSAR_ALGORITHM
-        or record.get("limitations") != math.PULSAR_LIMITATIONS
-    ):
+    if record.get("algorithm") != math.algorithm(effective) or record.get(
+        "limitations"
+    ) != math.limitations(effective):
         _fail("algorithm and scientific limitations")
     if record.get("public_api_calls") != _expected_api_calls(
         kind, effective, preflight["input_summary"]["selected_event_count"]
     ):
         _fail("public API call record")
-    data = math.prepare_pulsar_data(
-        snapshot["time"], snapshot["gti"], controls.get("reference_time")
-    )
+    data, _ = math._start(kind, snapshot["time"], snapshot["gti"], controls)
     required_warnings = [
         *pulsar_source_warnings(
             snapshot, clock_policy=record["provenance"].get("clock_policy")
@@ -614,6 +611,7 @@ def _validate_numerical_product(record, kind):
                             data["times"][index],
                             effective["frequency"],
                             data["reference_fraction"],
+                            data.get("derivatives", ()),
                         )
                         * nbin
                     ),
@@ -659,8 +657,8 @@ def _validate_numerical_product(record, kind):
                     if a < last and b > first
                 ]
                 if clipped:
-                    expected_window[row] = math._exposure_fraction(
-                        clipped, effective["frequency"], nbin
+                    expected_window[row] = math._window(
+                        data, effective["frequency"], nbin, clipped
                     )
             close(window, expected_window, "phaseogram cell exposure", atol=0)
             if not np.array_equal(matrix.sum(axis=0), counts):
@@ -1053,8 +1051,8 @@ def _validate_view_structure(view):
         _fail("display reference epoch")
     if (
         settings["effective"] != expected_settings
-        or view.get("algorithm") != math.PULSAR_ALGORITHM
-        or view.get("limitations") != math.PULSAR_LIMITATIONS
+        or view.get("algorithm") != math.algorithm(expected_settings)
+        or view.get("limitations") != math.limitations(expected_settings)
     ):
         _fail("display effective settings and algorithm")
     if view.get("public_api_calls") != _expected_api_calls(

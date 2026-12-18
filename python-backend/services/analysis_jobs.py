@@ -325,7 +325,7 @@ def simulator_recovery(payload, emit):
 
 
 def pulsar_timing(payload, emit):
-    """Run one captured, constant-frequency Pulsar timing analysis."""
+    """Run one captured, phase-coherent Pulsar timing analysis."""
     from services.pulsar_service import compute_pulsar
 
     return compute_pulsar(payload, emit)

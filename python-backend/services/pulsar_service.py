@@ -1,4 +1,4 @@
-"""Identity-bound, bounded constant-frequency Pulsar analyses and jobs."""
+"""Identity-bound, bounded phase-coherent Pulsar analyses and jobs."""
 
 from copy import deepcopy
 
@@ -109,6 +109,7 @@ def compute_pulsar(payload, emit=None):
 class PulsarService(BaseService):
     def configuration(self):
         from services.pulsar_math import PULSAR_LIMITS
+        from services.pulsar_spin import MAX_CROSSINGS
 
         return self.create_result(
             True,
@@ -136,10 +137,11 @@ class PulsarService(BaseService):
                         "nharm": 2,
                     },
                 },
-                "limits": deepcopy(PULSAR_LIMITS),
+                "limits": {**deepcopy(PULSAR_LIMITS), "max_spin_crossings": MAX_CROSSINGS},
+                "optional_derivatives": {"fdot": "Hz/s", "fddot": "Hz/s^2"},
                 "methods": ["epoch_folding", "z2_n"],
                 "limitations": [
-                    "Constant-frequency timing of the selected stored EventList.",
+                    "Frequency and optional fixed derivatives apply at the declared epoch.",
                     "Reference epochs are decimal seconds relative to the input MJD reference.",
                     "Explicit source good-time intervals are required; exposure is not inferred from photon arrivals.",
                     "No barycentric or binary correction is performed.",

@@ -1,4 +1,4 @@
-"""Bounded, constant-frequency photon timing on an explicit observing window.
+"""Bounded, phase-coherent photon timing on an explicit observing window.
 
 The adapter uses native Stingray raw folding, EF statistics and unbinned Z2,
 but owns the GTI selection, exact-boundary convention and absolute exposure.
@@ -23,6 +23,7 @@ from stingray.pulse.pulsar import (
     z_n_events,
 )
 
+from . import pulsar_spin
 from .analysis_helpers import collect_warnings
 from .psd_fit_math import FitCancelled
 
@@ -111,7 +112,7 @@ def validate_pulsar_settings(kind, settings, n_events=None, n_gtis=None):
     if kind not in _KINDS or not isinstance(settings, Mapping):
         raise ValueError("Unsupported Pulsar operation or settings")
     kind = _KINDS[kind]
-    allowed = {"reference_time", "nbin"}
+    allowed = {"reference_time", "nbin", "fdot", "fddot"}
     allowed |= (
         {"frequency_min", "frequency_max", "frequency_count", "method", "nharm"}
         if kind == "search"
@@ -127,6 +128,10 @@ def validate_pulsar_settings(kind, settings, n_events=None, n_gtis=None):
         else _epoch(settings["reference_time"]),
         "nbin": _integer(settings.get("nbin", 16), "Phase bins", 4, 256),
     }
+    for key in ("fdot", "fddot"):
+        value = _number(settings.get(key, 0), key)
+        if value:
+            result[key] = value
     if kind == "search":
         low = _frequency(settings.get("frequency_min"))
         high = _frequency(settings.get("frequency_max"))
@@ -292,10 +297,12 @@ def prepare_pulsar_data(times, gti, reference_time=None):
     }
 
 
-def phase_values(offsets, frequency):
+def phase_values(offsets, frequency, derivatives=()):
     """Native pulse phases after callers have subtracted the declared epoch."""
     values = np.asarray(offsets, dtype=float)
-    result = np.asarray(pulse_phase(values, _frequency(frequency)), dtype=float)
+    result = np.asarray(
+        pulse_phase(values, _frequency(frequency), *derivatives), dtype=float
+    )
     # A small negative phase can round to exactly 1 after native floor
     # subtraction. Keep it on the upper side; exact histogram boundaries are
     # subsequently resolved from the original native time and decimal epoch.
@@ -307,7 +314,11 @@ def phase_values(offsets, frequency):
 
 def _phase_precision(data, frequency, nbin):
     span = max(1.0, float(np.max(np.abs(data["gti_offsets"]))))
-    error = 16 * np.finfo(float).eps * span * frequency
+    bound = frequency
+    if data.get("derivatives"):
+        a, b = data["derivatives"]
+        bound += span * (abs(a) + span * abs(b))
+    error = 16 * np.finfo(float).eps * span * bound
     if not np.isfinite(error) or error * nbin > 1e-4:
         raise ValueError(
             "The reference epoch and frequency exceed the phase precision budget; choose a nearby epoch"
@@ -315,13 +326,18 @@ def _phase_precision(data, frequency, nbin):
     return error
 
 
-def _exact_phase(time, frequency, reference):
-    return ((_rational(time) - reference) * _rational(frequency)) % 1
+def _exact_phase(time, frequency, reference, derivatives=()):
+    return (
+        pulsar_spin.turns(
+            _rational(time) - reference, _rational(frequency), derivatives
+        )
+        % 1
+    )
 
 
 def _phases(data, frequency, nbin):
     error = _phase_precision(data, frequency, nbin)
-    phases = phase_values(data["time_offsets"], frequency)
+    phases = phase_values(data["time_offsets"], frequency, data.get("derivatives", ()))
     # Histogram boundaries require exact binary-time / decimal-epoch membership.
     scaled = phases * nbin
     near = np.abs(scaled - np.rint(scaled)) <= max(
@@ -329,7 +345,10 @@ def _phases(data, frequency, nbin):
     )
     for index in np.flatnonzero(near):
         phase = _exact_phase(
-            data["times"][index], frequency, data["reference_fraction"]
+            data["times"][index],
+            frequency,
+            data["reference_fraction"],
+            data.get("derivatives", ()),
         )
         value = float(phase)
         if value == 1:
@@ -394,7 +413,21 @@ def _native_call(function, *args, **kwargs):
     return result, caught
 
 
-def _profile(data, frequency, nbin, *, native=True):
+def _window(data, frequency, nbin, clipped=None, cancel_check=None):
+    if data.get("derivatives"):
+        return pulsar_spin.exposure(
+            data["relative_gtis"] if clipped is None else clipped,
+            frequency,
+            nbin,
+            data["derivatives"],
+            lambda: _cancel(cancel_check),
+        )
+    if clipped is not None:
+        return _exposure_fraction(clipped, frequency, nbin)
+    return _exposure_fraction(data["gti"], frequency, nbin, data["reference_fraction"])
+
+
+def _profile(data, frequency, nbin, *, native=True, cancel_check=None):
     phases, near = _phases(data, frequency, nbin)
     bins = np.linspace(0, 1, nbin + 1)
     calls = ["stingray.pulse.pulsar.pulse_phase"]
@@ -404,6 +437,7 @@ def _profile(data, frequency, nbin, *, native=True):
             fold_events,
             data["time_offsets"],
             frequency,
+            *data.get("derivatives", ()),
             nbin=nbin,
             ref_time=0,
             expocorr=False,
@@ -419,7 +453,10 @@ def _profile(data, frequency, nbin, *, native=True):
     # indices rationally rather than rounding the rational phase back to float.
     for index in np.flatnonzero(near):
         exact = _exact_phase(
-            data["times"][index], frequency, data["reference_fraction"]
+            data["times"][index],
+            frequency,
+            data["reference_fraction"],
+            data.get("derivatives", ()),
         )
         actual = min(nbin - 1, int(exact * nbin))
         rounded = min(
@@ -433,9 +470,7 @@ def _profile(data, frequency, nbin, *, native=True):
         messages.append(
             "Exact binary-time/decimal-epoch phase-boundary correction was applied to the native raw histogram."
         )
-    exposure = _exposure_fraction(
-        data["gti"], frequency, nbin, data["reference_fraction"]
-    )
+    exposure = _window(data, frequency, nbin, cancel_check=cancel_check)
     if np.any(counts < 0) or int(np.sum(counts)) != len(phases):
         raise ValueError("Folding did not retain every selected photon")
     return counts, exposure, phases, calls, messages
@@ -468,6 +503,8 @@ def _uniform(exposure):
 
 
 def _continuous_uniform(data, frequency):
+    if data.get("derivatives"):
+        return False
     # This sufficient condition is deliberately stronger than equal exposure
     # in a finite number of phase bins. The latter is insufficient for Z2.
     f = _rational(frequency)
@@ -591,6 +628,16 @@ def _start(kind, times, gti, settings):
         len(data["gti"]),
     )
     normalized["reference_time"] = data["reference_time"]
+    if derivatives := pulsar_spin.coefficients(normalized):
+        data["derivatives"] = derivatives
+        data["relative_gtis"] = [
+            (
+                _rational(a) - data["reference_fraction"],
+                _rational(b) - data["reference_fraction"],
+            )
+            for a, b in data["gti"]
+        ]
+        pulsar_spin.validate_model(normalized, data["relative_gtis"])
     _phase_precision(
         data,
         normalized.get("frequency", normalized.get("frequency_max")),
@@ -630,14 +677,31 @@ def phaseogram_time_edges(data, nt):
     return edges
 
 
+def algorithm(settings):
+    return (
+        "polynomial_spin_explicit_gti_photon_timing_v1"
+        if pulsar_spin.coefficients(settings)
+        else PULSAR_ALGORITHM
+    )
+
+
+def limitations(settings):
+    notes = list(PULSAR_LIMITATIONS)
+    if pulsar_spin.coefficients(settings):
+        notes[0] = (
+            "Fixed frequency derivatives in the input clock. No barycentric, orbital or clock correction is performed."
+        )
+    return notes
+
+
 def _base(kind, data, settings):
     return {
-        "algorithm": PULSAR_ALGORITHM,
+        "algorithm": algorithm(settings),
         "kind": kind,
         "settings": settings,
         "input_summary": data["input_summary"],
         "warnings": list(data["warnings"]),
-        "limitations": list(PULSAR_LIMITATIONS),
+        "limitations": limitations(settings),
         "public_api_calls": [],
         "candidates": [],
     }
@@ -650,7 +714,9 @@ def compute_pulsar_fold(
     data, effective = _start("fold", times, gti, settings)
     _cancel(cancel_check)
     nbin, frequency = effective["nbin"], effective["frequency"]
-    counts, exposure, _, calls, notes = _profile(data, frequency, nbin)
+    counts, exposure, _, calls, notes = _profile(
+        data, frequency, nbin, cancel_check=cancel_check
+    )
     rate, error, valid = _rates(counts, exposure)
     statistic = float(ef_profile_stat(counts)) if np.sum(counts) else 0.0
     probability = _probability(statistic, counts, exposure, "epoch_folding", 1, False)
@@ -704,7 +770,10 @@ def compute_pulsar_phaseogram(
             nbin - 1,
             int(
                 _exact_phase(
-                    data["times"][index], frequency, data["reference_fraction"]
+                    data["times"][index],
+                    frequency,
+                    data["reference_fraction"],
+                    data.get("derivatives", ()),
                 )
                 * nbin
             ),
@@ -750,7 +819,7 @@ def compute_pulsar_phaseogram(
             if a < last and b > first
         ]
         if clipped:
-            exposure[row] = _exposure_fraction(clipped, frequency, nbin)
+            exposure[row] = _window(data, frequency, nbin, clipped, cancel_check)
         if progress_callback:
             progress_callback((row + 1) / nt, "Calculating phaseogram exposure")
     rate, error, valid = _rates(matrix, exposure)
@@ -797,7 +866,9 @@ def compute_pulsar_search(
     probabilities, logs, statuses, calls, notes = [], [], [], [], []
     for index, frequency in enumerate(frequencies):
         _cancel(cancel_check)
-        profile, window, phases, used, caught = _profile(data, float(frequency), nbin)
+        profile, window, phases, used, caught = _profile(
+            data, float(frequency), nbin, cancel_check=cancel_check
+        )
         calls.extend(used)
         notes.extend(caught)
         counts[index], exposure[index] = profile, window

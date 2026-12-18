@@ -1,4 +1,4 @@
-"""Strict, constant-frequency requests for the Pulsar timing workflow."""
+"""Strict frequency and spin derivative requests for the Pulsar timing workflow."""
 
 from decimal import Decimal, InvalidOperation
 import re
@@ -18,6 +18,12 @@ class PulsarRequest(BaseModel):
     expected_event_list_id: str = Field(min_length=1, max_length=256, strict=True)
     output_name: str = Field(min_length=1, max_length=64, strict=True)
     reference_time: str | None = Field(default=None, max_length=128, strict=True)
+    fdot: float = Field(
+        default=0, strict=True, allow_inf_nan=False, exclude_if=lambda v: v == 0
+    )
+    fddot: float = Field(
+        default=0, strict=True, allow_inf_nan=False, exclude_if=lambda v: v == 0
+    )
     nbin: int = Field(default=32, ge=4, le=256, strict=True)
     background: bool = Field(default=True, strict=True)
 
