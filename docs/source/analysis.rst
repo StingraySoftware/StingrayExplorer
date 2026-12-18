@@ -311,6 +311,15 @@ links to view or export each product.
   bins times iterations. Inspect the fitted values in the export and
   consider how detrending affects low-frequency variability.
 
+On **Power Spectrum**, choose **Light curve** and select a stored
+Poisson curve. **Compute GTI periodogram** fills internal gaps on a
+separate grid. Use the same normalization control as the ordinary
+spectrum. Inspect the window power below the corrected spectrum.
+Crosses mark frequencies above the chosen window threshold. Increase
+the threshold to flag fewer bins. Give this job its own output name
+to export all powers, approximate errors and flags through General I/O.
+The limit is four million input samples and 131,072 bins including gaps.
+
 After computing a **Dynamical Power Spectrum**, scroll below the heatmap
 to **Dynamical diagnostics**. Choose time and frequency grouping factors,
 or enter a frequency band for tracking, shift-and-add or fractional rms.

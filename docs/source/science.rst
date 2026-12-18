@@ -117,6 +117,30 @@ Energy-resolved analyses sort times and every aligned photon attribute on a
 detached analysis copy. Reordering the same photons cannot change a spectrum,
 and the order and values in the loaded event list remain unchanged.
 
+GTI-corrected periodograms
+---------------------------
+
+Use a regular grid of nonnegative Poisson counts. The first and last
+fully observed bins define the span. At least three accepted bins and
+a positive mean are required. The method rejects irregular sampling,
+partial exposures and exposure-scaled counts. Use Lomb–Scargle for
+uneven sample times.
+
+Let *N* be the grid length, *f* the fraction of complete observed bins
+and *m* the mean count in those bins. Fill internal missing bins with
+*m*. Divide both the requested Stingray periodogram and its approximate
+single-spectrum errors by *f*. In Leahy normalization this gives twice
+the squared Fourier amplitude divided by the observed photon count.
+The input light curve stays unchanged.
+
+The visibility curve contains *m/f* in observed bins and zero elsewhere.
+Flag frequencies where its Leahy power exceeds −2 ln Φ(−σ), where Φ
+is the standard normal cumulative distribution. The exported
+``retained`` column is false for flagged bins. This threshold diagnoses
+the sampling window. It does not measure source detection significance.
+Gaps can correlate nearby powers and change recovered amplitudes even
+at retained frequencies.
+
 Lomb–Scargle conventions
 -------------------------
 

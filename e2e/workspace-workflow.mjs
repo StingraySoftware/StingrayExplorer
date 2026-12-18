@@ -68,6 +68,7 @@ const { values } = parseArgs({ options: {
   'gti-table': { type: 'boolean' },
   'gti-mask': { type: 'boolean' },
   'selection-removal': { type: 'boolean' },
+  'gti-periodogram': { type: 'boolean' },
   'curve-identity': { type: 'boolean' },
   'spectrum-workers': { type: 'boolean' },
   'stored-results': { type: 'boolean' },
@@ -472,6 +473,48 @@ try {
     assert.equal(result.data.inputs[0].result_id, lightcurve.data.result_id);
     return result;
   };
+  let gtiPower;
+  if (values['gti-periodogram']) {
+    const curve = await page.evaluate(async source => {
+      const { apiClient } = await import('/src/api/client.ts');
+      async function transform(input) {
+        const response = await apiClient.post('/api/lightcurve/transform', input);
+        if (!response.success) throw new Error(response.error || response.message);
+        return response.data.products[0].result_id;
+      }
+      const trim = { name: 'workflow_lc', expected_result_id: source, method: 'trim' };
+      const first = await transform({ ...trim, start: 0, stop: 37, output_name: 'gti_first' });
+      const second = await transform({ ...trim, start: 50, stop: 127, output_name: 'gti_second' });
+      return transform({ method: 'join', name: 'gti_first', expected_result_id: first,
+        second_name: 'gti_second', second_result_id: second, output_name: 'gti_joined' });
+    }, lightcurve.data.result_id);
+    await navigate('/quicklook/power-spectrum', 'Power Spectrum');
+    await page.getByRole('button', { name: 'Light curve', exact: true }).click();
+    await choose('Light curve', /gti_joined/);
+    const panel = page.getByRole('region', { name: 'GTI-corrected periodogram' });
+    const level = panel.getByLabel('Window threshold (σ)');
+    const submit = panel.getByRole('button', { name: 'Compute GTI periodogram' });
+    await level.fill('13');
+    assert.ok(await submit.isDisabled());
+    await level.fill('2.5');
+    await panel.getByLabel('Store periodogram as (optional)').fill('window_corrected');
+    const [submission, response] = await Promise.all([
+      responseAfter('/api/spectrum/gti-periodogram', () => submit.click()),
+      page.waitForResponse(item => /^\/api\/jobs\/[^/]+\/result$/.test(new URL(item.url()).pathname)),
+    ]);
+    assert.equal(new URL(response.url()).pathname, '/api/jobs/' + submission.data.job_id + '/result');
+    const product = await response.json();
+    assert.ok(product.success, product.message);
+    assert.equal(product.data.lightcurve_id, curve);
+    assert.equal(product.data.n_observed, 1824);
+    assert.ok(product.data.n_flagged > 0);
+    gtiPower = { curve, id: product.stored_result.result_id };
+    await panel.getByText('Result ID: ' + gtiPower.id, { exact: true }).waitFor();
+    await panel.getByRole('button', { name: 'Export result' }).waitFor();
+    await level.fill('4');
+    await page.getByRole('button', { name: 'Event list', exact: true }).click();
+    record('periodogram fills only the missing 13 seconds and retains window flags', { gtiPower });
+  }
   if (values['curve-identity']) {
     await navigate('/quicklook/power-spectrum', 'Power Spectrum');
     await page.getByRole('button', { name: 'Light curve', exact: true }).click();
@@ -892,6 +935,16 @@ try {
     await page.getByText('Result ID: ' + weighted, { exact: true }).waitFor();
     await page.getByText('Weights from weight', { exact: true }).waitFor();
     record('reopened weighted curve keeps the source label and separate unweighted draft');
+    await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
+  }
+  if (gtiPower) {
+    await navigate('/quicklook/power-spectrum', 'Power Spectrum');
+    await page.getByRole('button', { name: 'Light curve', exact: true }).click();
+    const panel = page.getByRole('region', { name: 'GTI-corrected periodogram' });
+    await panel.getByText('Result ID: ' + gtiPower.id, { exact: true }).waitFor();
+    assert.equal(await panel.getByLabel('Window threshold (σ)').inputValue(), '4');
+    await page.getByRole('button', { name: 'Event list', exact: true }).click();
+    record('corrected periodogram and its unsent threshold reopen together');
     await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
   }
   if (values['curve-pair']) {

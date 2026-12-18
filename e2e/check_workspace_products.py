@@ -4,6 +4,7 @@ import argparse
 from hashlib import sha256
 from io import BytesIO
 import json
+import math
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -577,6 +578,35 @@ def _array(archive, reference):
     return np.load(BytesIO(archive.read(reference["$array_file"])), allow_pickle=False)
 
 
+def check_gti_power(directory, manifest, ids):
+    events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
+    in_band = (events["PI"] >= 200) & (events["PI"] < 600)
+    counts = np.histogram(events["TIME"][in_band], np.arange(2049) / 16)[0][:127 * 16]
+    n = len(counts)
+    index = np.arange(n)
+    valid = (index < 37 * 16) | (index >= 50 * 16)
+    mean = counts[valid].mean()
+    filled = np.where(valid, counts, mean)
+    power = 2 * abs(np.fft.rfft(filled)[1:-1]) ** 2 / counts[valid].sum()
+    window = 2 * abs(np.fft.rfft(valid * mean / valid.mean())[1:-1]) ** 2 / (n * mean)
+    threshold = -2 * math.log(math.erfc(2.5 / math.sqrt(2)) / 2)
+    saved = manifest["renderer"]["$dict"]["GTI-corrected periodogram"]["$dict"]
+    stored = manifest["state"]["$dict"]["analysis_results"]["$dict"]["window_corrected"]["$dict"]
+    provenance = stored["provenance"]["$dict"]
+    assert provenance["result_id"] == saved["resultIdentity"]["$dict"]["resultId"] == ids["id"]
+    assert provenance["input_source"]["$dict"]["result_id"] == ids["curve"] == manifest["lightcurve_ids"]["gti_joined"]
+    assert saved["resultInputs"]["$dict"]["sigma"] == 2.5
+    assert manifest["workspace"]["$dict"]["fields"]["$dict"]["QuickLook/PowerSpectrum/gti:sigma"] == "4"
+    for record in (stored, saved["result"]["$dict"]):
+        assert record["n_observed"] == valid.sum() and record["n_grid"] == n
+        np.testing.assert_allclose(record["freq"], np.fft.rfftfreq(n, 1 / 16)[1:-1], rtol=1e-12)
+        for key in ("power", "power_err"):
+            np.testing.assert_allclose(record[key], power, rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(record["window_leahy"], window, rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(record["threshold"], threshold, rtol=1e-12)
+        np.testing.assert_array_equal(record["retained"], window <= threshold)
+
+
 def check_lomb_scargle(directory, manifest, ids):
     from astropy.timeseries import LombScargle
 
@@ -1135,12 +1165,15 @@ def main(directory: Path):
     transformed = next((row["transformed"] for row in report["checks"] if "transformed" in row), None)
     selection = next((row["curveSelection"] for row in report["checks"] if "curveSelection" in row), None)
     bispectrum = next((row["bispectrum"] for row in report["checks"] if "bispectrum" in row), None)
+    gti_power = next((row["gtiPower"] for row in report["checks"] if "gtiPower" in row), None)
     lomb = next((row["lomb"] for row in report["checks"] if "lomb" in row), None)
     manifests = []
     for key in ("project", "projectCopy", "protectedProject"):
         with ZipFile(directory / Path(report["artifacts"][key]).name) as archive:
             assert archive.testzip() is None
             manifests.append(json.loads(archive.read("manifest.json")))
+            if gti_power:
+                check_gti_power(directory, manifests[-1], gti_power)
             if lomb:
                 check_lomb_scargle(directory, manifests[-1], lomb)
             if bispectrum:
@@ -1173,6 +1206,8 @@ def main(directory: Path):
                 check_ingestion(directory, archive, manifests[-1], ingestion)
             if example:
                 check_bundled_example(directory, archive, manifests[-1], example)
+    if gti_power:
+        print("Verified 1,015 corrected powers, errors and window flags in all three projects")
     if lomb:
         print("Lomb–Scargle matched 257 Astropy powers and the peak in all three projects")
     dashboard = next((row["dashboard"] for row in report["checks"] if "dashboard" in row), None)
@@ -1236,7 +1271,7 @@ def main(directory: Path):
         print("Verified original and response-calibrated energies, channel data and provenance in all three projects")
     if observations:
         print("Checked 63 pooled Leahy powers, errors, 13 segments, exposure and parent IDs in three projects")
-    if not any((observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
+    if not any((gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)

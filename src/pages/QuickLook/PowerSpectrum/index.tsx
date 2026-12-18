@@ -1,3 +1,4 @@
+import GtiPeriodogram from './GtiPeriodogram';
 import { useSpectrumJob } from '@/hooks/useTimingJob';
 import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
 import { quickLookFields } from '@/api/quickLookFields';
@@ -421,6 +422,7 @@ const PowerSpectrumPage: React.FC = () => {
             md: 8,
             lg: 9
           }}>
+          {fromLightcurve && <GtiPeriodogram name={lightcurveName} id={lightcurveId} norm={norm} />}
           <Card variant="outlined">
             <CardContent>
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mb: 1 }}>
