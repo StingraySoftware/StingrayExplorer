@@ -64,6 +64,7 @@ export default function PulsarResults({ operation, result, inputs, currentInputs
     x: result.arrays.frequencies, y: result.arrays.statistics, type: 'scattergl', mode: 'lines+markers',
     marker: { size: 3 }, line: { color: '#00d4aa' }, name: 'Recorded search statistic',
   }] : [], [result]);
+  const calibration = result.inference.calibration as Record<string, unknown> | undefined;
   const messages = [...new Set([...result.warnings, ...warnings])];
   const frequency = typeof result.settings.effective.frequency === 'number' ? result.settings.effective.frequency : null;
   const verified = result.display.full_record_verified;
@@ -96,7 +97,11 @@ export default function PulsarResults({ operation, result, inputs, currentInputs
       <Box role="img" aria-label="Pulsar search statistic"><PlotlyChart workspaceKey={`${workspaceKey}:searchPlot`} data={searchData} height={390}
         layout={{ xaxis: { title: { text: 'Trial frequency (Hz)' } }, yaxis: { title: { text: result.settings.effective.method === 'z2_n' ? 'Unbinned Z²ₙ statistic' : 'Epoch-folding statistic' } } }} /></Box>
       <Typography variant="caption">Search display: {count(result.arrays.frequencies.length)} of {count(result.display.original_frequency_count ?? result.arrays.frequencies.length)} original frequency samples, including recorded candidates. This is an index-selected preview; no scientific rebinning is applied.</Typography>
-      <Alert severity="warning">Search-wide false-alarm probability is not calibrated for this search. Local probabilities apply only under their recorded exposure and count assumptions. An oversampled frequency grid does not define that many independent trials.</Alert>
+      {calibration && result.inference.global_probability_status === 'conditional_monte_carlo_grid_maximum' ? <Alert severity="info">
+        Search-wide false-alarm probability {probability(recordedNumber(result.inference.global_p_value))} for the grid maximum.
+        {' '}{metadata(calibration.exceedances)} of {metadata(calibration.simulations)} simulations matched or exceeded it.
+        {' '}Resolution {probability(recordedNumber(calibration.resolution))} with the plus-one estimate. Seed {metadata(calibration.seed)}.
+      </Alert> : <Alert severity="warning">Search-wide false-alarm probability is not calibrated for this search. Local probabilities apply only under their recorded exposure and count assumptions. An oversampled frequency grid does not define that many independent trials.</Alert>}
       <Typography variant="subtitle1">Search candidates</Typography>
       <Box sx={{ overflowX: 'auto' }}><Table size="small" aria-label="Period search candidates"><TableHead><TableRow>
         <TableCell>Rank</TableCell><TableCell>Original grid index</TableCell><TableCell>Frequency (Hz)</TableCell><TableCell>Statistic</TableCell><TableCell>Local probability</TableCell><TableCell>Local ln(p)</TableCell><TableCell>Reference status</TableCell><TableCell>Inspect</TableCell>

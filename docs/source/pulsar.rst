@@ -105,6 +105,35 @@ even under a homogeneous source. Descriptive statistics are still retained.
 Where a supported linear tail probability underflows to zero, its finite natural
 logarithm and an underflow warning preserve the numerical interpretation.
 
+Calibrating a prespecified search
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Select **Conditional Poisson** under **Search-wide calibration** when the
+frequency grid, statistic, spin derivatives, selection and observing intervals
+were specified independently of the photons under test. Choose 99 to 4,095
+simulations and an integer PCG64 seed. This option starts off and a new
+handoff from a Fourier peak turns it off. A search centred on an interesting
+peak in the same data involves additional trials outside this grid.
+
+The null assumes continuous homogeneous Poisson arrivals. Each simulation
+holds the selected photon count fixed, samples times uniformly over the union
+of the GTIs in live seconds and uses that same realization at every trial.
+The reported probability compares the observed grid maximum with the simulated
+maxima. With ``k`` simulations matching or exceeding the observed maximum and
+``m`` simulations in total, the estimate is ``(k + 1) / (m + 1)``. Ties count
+towards the tail. With 99 simulations the smallest reportable probability is
+0.01. More simulations improve resolution. This estimate concerns the entire
+declared grid. Individual candidate probabilities remain local.
+
+A positive declared time resolution prevents this continuous calibration.
+Check timing metadata even if the resolution is missing. This null cannot
+model red noise, dead time, variable background or time windows derived from
+the same count fluctuations. The budget permits up to 100,000 simulated
+frequency evaluations and 100 million event-frequency-harmonic evaluations.
+The saved product and full scientific export retain the seed, all simulated
+maxima, exceedance count and probability. Reopening checks these values
+without generating new realizations.
+
 Phaseogram
 ----------
 

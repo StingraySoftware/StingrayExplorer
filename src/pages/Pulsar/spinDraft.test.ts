@@ -29,3 +29,19 @@ it('keeps constant frequency for older drafts and preserves explicitly invalid d
   act(() => result.current.update('fddot', '3e-9'));
   expect(parsed().request).toMatchObject({ fdot: -2e-6, fddot: 3e-9 });
 });
+
+it('requires explicit calibration, validates the requested work and retains the unsent seed', () => {
+  const { result } = renderHook(() => usePulsarDraft('search'));
+  const parsed = () => pulsarInputs('search', result.current, { name: 'obs', dataset_id: 'id', time_range: [0, 100], n_events: 48000 });
+  expect(parsed().request).not.toHaveProperty('calibration');
+  act(() => result.current.update('calibration', 'poisson'));
+  expect(parsed().error).toMatch(/calibration work budget/);
+  act(() => result.current.update('frequencyCount', '5'));
+  act(() => result.current.update('seed', '186'));
+  expect(parsed().request).toMatchObject({ calibration: { seed: 186, simulations: 99, null_model: 'conditional_homogeneous_poisson' } });
+  act(() => result.current.update('seed', '-1'));
+  expect(parsed().request).toBeNull();
+  act(() => result.current.update('calibration', 'off'));
+  expect(parsed().request).not.toHaveProperty('calibration');
+  expect(result.current.text('seed')).toBe('-1');
+});

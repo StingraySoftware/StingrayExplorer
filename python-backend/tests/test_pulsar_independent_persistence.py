@@ -981,3 +981,31 @@ def test_checksum_valid_semantic_project_corruption_fails_atomically(
     assert target.workspace_status() == before
     assert target.list_analysis_result_names() == ["existing"]
     assert not target.list_event_names()
+
+
+@pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
+def test_spin_solution_and_conditional_search_draws_survive_export(
+    tmp_path, format_name
+):
+    from services.pulsar_service import PulsarService
+
+    state, _ = _make_product_state("fold")
+    response = PulsarService(state).search({
+        "event_list_name": "coherent",
+        "expected_event_list_id": state.get_event_identity("coherent"),
+        "output_name": "calibrated",
+        "frequency_min": 1.99, "frequency_max": 2.01, "frequency_count": 5,
+        "fdot": -1e-5, "fddot": 2e-8, "method": "z2_n",
+        "calibration": {
+            "null_model": "conditional_homogeneous_poisson", "simulations": 99, "seed": 186,
+        },
+    })
+    assert response["success"], response["message"]
+    record = state.get_analysis_result("calibrated")
+    path = tmp_path / f"calibrated.{format_name}"
+    receipt = _export(state, "calibrated", path, format_name)
+    assert receipt["success"], receipt
+    table, metadata = _read_export(path, format_name)
+    _assert_complete_export(record, table, metadata)
+    null = metadata["pulsar_product"]["inference"]["calibration"]
+    assert len(null["maxima"]) == 99 and null["seed"] == 186

@@ -123,6 +123,19 @@ export default function PulsarWorkbench({ operation }: { operation: PulsarOperat
             {!['epoch_folding', 'z2_n'].includes(draft.text('method')) ? <MenuItem value={draft.text('method')} disabled>Unsupported saved method</MenuItem> : null}
             <MenuItem value="epoch_folding">Epoch folding</MenuItem><MenuItem value="z2_n">Z²ₙ (unbinned)</MenuItem>
           </Select></FormControl>
+          <FormControl size="small">
+            <InputLabel id="pulsar-calibration">Search-wide calibration</InputLabel>
+            <Select labelId="pulsar-calibration" label="Search-wide calibration" value={draft.text('calibration')} onChange={(event) => draft.update('calibration', event.target.value)}>
+              {!['off', 'poisson'].includes(draft.text('calibration')) ? <MenuItem disabled value={draft.text('calibration')}>Unsupported saved calibration</MenuItem> : null}
+              <MenuItem value="off">Off</MenuItem>
+              <MenuItem value="poisson">Conditional Poisson</MenuItem>
+            </Select>
+          </FormControl>
+          {draft.text('calibration') === 'poisson' ? <>
+            <Alert severity="warning">Use only for a grid chosen in advance, with continuous photon times and a constant rate within fixed GTIs. A grid chosen from a peak in these same data introduces additional trials. Red noise and dead time are outside this model.</Alert>
+            {field('simulations', 'Null simulations', '99–4,095 independent observations with the same photon count.')}
+            {field('seed', 'Simulation seed', 'Integer from 0 to 4,294,967,295.')}
+          </> : null}
           {field('nharm', 'Harmonics', '1–16; used by the exact unbinned Z²ₙ statistic.')}
         </> : field('frequency', 'Frequency (Hz)', 'Frequency at the reference epoch, from 1e-12 to 1e6 Hz.')}
         {field('fdot', 'Frequency derivative (Hz/s)', 'At the reference epoch. Use zero for no drift.')}

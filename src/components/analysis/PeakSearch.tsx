@@ -20,7 +20,7 @@ export function peakSearchDraft(spectrum: PowerSpectrumData, frequency: number) 
     frequencyMin: String(frequency - halfWidth),
     frequencyMax: String(frequency + halfWidth),
     frequencyCount: '101',
-    fdot: '0', fddot: '0',
+    fdot: '0', fddot: '0', calibration: 'off',
   };
 }
 

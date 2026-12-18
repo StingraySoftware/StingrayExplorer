@@ -13,6 +13,7 @@ export interface PulsarRequest {
 export interface PulsarFoldRequest extends PulsarRequest { frequency: number }
 export interface PulsarPhaseogramRequest extends PulsarFoldRequest { nt: number }
 export interface PulsarSearchRequest extends PulsarRequest {
+  calibration?: { null_model: 'conditional_homogeneous_poisson'; simulations: number; seed: number };
   frequency_min: number;
   frequency_max: number;
   frequency_count: number;

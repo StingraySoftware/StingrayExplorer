@@ -81,6 +81,7 @@ const { values } = parseArgs({ options: {
   'spectrum-handoffs': { type: 'boolean' },
   'candidate-handoffs': { type: 'boolean' },
   'spin-derivatives': { type: 'boolean' },
+  'search-calibration': { type: 'boolean' },
   dashboard: { type: 'boolean' },
   'lomb-scargle': { type: 'boolean' },
   'dynamical-diagnostics': { type: 'boolean' },
@@ -554,6 +555,39 @@ try {
     await page.getByRole('button', { name: 'Event list', exact: true }).click();
   }
 
+  if (values['search-calibration']) {
+    const path = join(output, 'pulsar_observation.evt');
+    execFileSync(python, [join(root, 'e2e/create_pulsar_fixture.py'), path]);
+    await selectDialog('open', path);
+    await clickMenu(['File', 'Open Data File...']);
+    await page.getByRole('heading', { name: 'Data Ingestion', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Load Event List', exact: true }).click();
+    await page.getByText('pulsar_observation', { exact: true }).first().waitFor();
+    await navigate('/pulsar/search', 'Period Search');
+    await choose('Event list', /pulsar_observation/);
+    const field = name => page.getByLabel(name, { exact: true });
+    await field('Minimum frequency (Hz)').fill('7.12');
+    await field('Maximum frequency (Hz)').fill('7.13');
+    await field('Frequency samples').fill('5');
+    await choose('Search-wide calibration', 'Conditional Poisson');
+    await field('Simulation seed').fill('186');
+    const run = page.getByRole('button', { name: 'Search periods', exact: true });
+    await field('Null simulations').fill('4095');
+    assert.ok(await run.isDisabled());
+    await field('Null simulations').fill('99');
+    const [submission, delivered] = await Promise.all([
+      responseAfter('/api/pulsar/search', () => run.click()),
+      page.waitForResponse(item => /^\/api\/jobs\/[^/]+\/result$/.test(new URL(item.url()).pathname), { timeout: 90000 }),
+    ]);
+    assert.ok(submission.success, submission.message);
+    assert.equal(new URL(delivered.url()).pathname, '/api/jobs/' + submission.data.job_id + '/result');
+    const response = await delivered.json();
+    assert.ok(response.success, response.message);
+    assert.equal(response.data.inference.global_p_value, 0.01);
+    await page.getByText(/Search-wide false-alarm probability 0.010/).waitFor();
+    await field('Simulation seed').fill('42');
+    record('calibrated search preserves the complete conditional null distribution', { searchCalibration: response.data.result_id });
+  }
   if (values['candidate-handoffs'] || values['spin-derivatives']) {
     const candidate = await checkCandidateHandoffs({ page, navigate, choose, responseAfter, spin: values['spin-derivatives'] });
     record('spectrum to fit and peak to pulsar handoffs preserve source, epoch and units', { candidate });

@@ -537,6 +537,36 @@ def check_deadtime_jobs(directory, manifests, identities):
     print(f"Two detector identities and {expected.size} uncorrected powers verified")
 
 
+def check_null_search(directory, manifests, result_id):
+    time = fits.getdata(directory / "pulsar_observation.evt", extname="EVENTS")["TIME"] - 300000000
+    frequencies = np.linspace(7.12, 7.13, 5)
+    def statistics(t):
+        values = []
+        for f in frequencies:
+            profile = np.bincount(np.floor((t * f % 1) * 32).astype(int), minlength=32)
+            values.append(np.sum((profile - profile.mean())**2 / profile.mean()))
+        return values
+    observed = statistics(time)
+    rng = np.random.default_rng(186)
+    expected = []
+    for _ in range(99):
+        exposure = rng.uniform(0, 240, len(time))
+        expected.append(max(statistics(exposure + 16 * (exposure >= 96))))
+    assert max(expected) < max(observed)
+    for manifest in manifests:
+        saved = manifest["renderer"]["$dict"]["Pulsar Period Search"]["$dict"]["result"]["$dict"]
+        assert saved["result_id"] == result_id
+        np.testing.assert_allclose(saved["arrays"]["$dict"]["statistics"], observed, rtol=1e-12)
+        inference = saved["inference"]["$dict"]
+        assert inference["global_p_value"] == .01
+        null = inference["calibration"]["$dict"]
+        assert null["seed"] == 186 and null["exceedances"] == 0
+        np.testing.assert_allclose(null["maxima"], expected, rtol=1e-12)
+        draft = manifest["workspace"]["$dict"]["fields"]["$dict"]["Pulsar/Search:draft"]["$dict"]
+        assert draft["seed"] == "42"
+    print(f"Verified five frequencies and all 99 simulated maxima for {len(time)} events in three projects")
+
+
 def check_candidate(directory, manifests, candidate):
     """Independently fold the full photon list at the frequency handed off."""
     time = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")["TIME"]
@@ -1455,6 +1485,9 @@ def main(directory: Path):
     candidate = next(
         (row["candidate"] for row in report["checks"] if "candidate" in row), None
     )
+    null_id = next((row["searchCalibration"] for row in report["checks"] if "searchCalibration" in row), None)
+    if null_id:
+        check_null_search(directory, manifests, null_id)
     if candidate:
         check_candidate(directory, manifests, candidate)
     if mask:
@@ -1471,7 +1504,7 @@ def main(directory: Path):
         print("Verified original and response-calibrated energies, channel data and provenance in all three projects")
     if observations:
         print("Checked 63 pooled Leahy powers, errors, 13 segments, exposure and parent IDs in three projects")
-    if not any((exchange, presto, xspec, qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
+    if not any((null_id, exchange, presto, xspec, qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)
