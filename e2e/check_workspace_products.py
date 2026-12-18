@@ -602,6 +602,38 @@ def check_streamed(directory, archive, manifest, result_id):
         np.testing.assert_allclose(_array(archive, data[key]), values, rtol=1e-12, atol=1e-12)
 
 
+def check_gti_table(directory, manifest, summary):
+    events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
+    selected = (events["PI"] >= 200) & (events["PI"] < 600)
+    counts = np.histogram(events["TIME"][selected], np.arange(2049) / 16)[0]
+    # Scalar run scan, with one final nonmatching bin to flush the last run.
+    expected = []
+    first = None
+    for index, n in enumerate([*counts, 0]):
+        if 480 <= n * 16 < 784:
+            if first is None:
+                first = index
+        elif first is not None:
+            start, stop = first / 16 + 1 / 64, index / 16
+            if stop - start >= 7 / 64:
+                expected.append([start, stop])
+            first = None
+    assert len(expected) == summary["count"]
+    for path in ("windows.csv", "windows-reopened.csv"):
+        raw = (directory / path).read_bytes()
+        assert sha256(raw).hexdigest() == summary["sha"]
+        np.testing.assert_array_equal(np.loadtxt(BytesIO(raw), delimiter=",", skiprows=2), expected)
+    assert manifest["lightcurve_ids"]["workflow_lc"] == summary["curveId"]
+    table = manifest["renderer"]["$dict"]["GTI table"]["$dict"]["result"]["$dict"]
+    metadata = table["metadata"]["$dict"]
+    assert float(metadata["mjdref"]) == 58000
+    assert metadata["condition"]["$dict"]["expected_result_id"] == summary["curveId"]
+    assert table["provenance"]["$dict"]["input_source"]["$dict"]["sha256"] == summary["sha"]
+    rows = [row["$dict"] for row in table["intervals"]]
+    np.testing.assert_array_equal([[r["start"], r["stop"]] for r in rows], expected)
+    assert manifest["workspace"]["$dict"]["fields"]["$dict"]["Utilities/GTI/Table:minimum"] == "900"
+
+
 def check_gti_mask(directory, archive, manifest, summary):
     path = directory / "workspace_observation.evt"
     events = fits.getdata(path, extname="EVENTS")
@@ -836,6 +868,7 @@ def main(directory: Path):
     if legacy:
         check_legacy(directory, legacy)
     streamed = next((row["streamedId"] for row in report["checks"] if "streamedId" in row), None)
+    table = next((row["gtiTable"] for row in report["checks"] if "gtiTable" in row), None)
     mask = next((row["gtiMask"] for row in report["checks"] if "gtiMask" in row), None)
     ingestion = next((row["ingestion"] for row in report["checks"] if "ingestion" in row), None)
     example = next((row["example"] for row in report["checks"] if "example" in row), None)
@@ -861,6 +894,8 @@ def main(directory: Path):
                 check_curve_selection(directory, archive, manifests[-1], selection)
             if streamed:
                 check_streamed(directory, archive, manifests[-1], streamed)
+            if table:
+                check_gti_table(directory, manifests[-1], table)
             if mask:
                 check_gti_mask(directory, archive, manifests[-1], mask)
             if ingestion:
@@ -918,7 +953,9 @@ def main(directory: Path):
         check_candidate(directory, manifests, candidate)
     if mask:
         print(f"Verified {mask['count']} masked times and channels, GTIs and parent IDs in three projects")
-    if not any((mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
+    if table:
+        print(f"Verified {table['count']} GTIs in each CSV and all three saved workspaces")
+    if not any((table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)

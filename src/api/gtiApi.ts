@@ -206,3 +206,48 @@ export const gtiApi = {
 };
 
 export default gtiApi;
+
+export interface GtiEdges {
+  trim_start_s: number;
+  trim_stop_s: number;
+  min_duration_s: number;
+}
+
+export interface GtiCondition extends GtiEdges {
+  name: string;
+  expected_result_id: string;
+  quantity: 'counts' | 'rate';
+  minimum?: number;
+  maximum?: number;
+}
+
+export interface GtiTable extends GtiIntervalPayload, TimedGtiResult {
+  metadata: {
+    time_reference: GtiTimeReference;
+    time_unit: 's';
+    condition?: GtiCondition;
+    edge_filter?: GtiEdges;
+    mjdref?: string;
+    timesys?: string;
+    timeref?: string;
+    input_sha256?: string;
+  };
+}
+
+type FileChoice = { path: string; grant: string };
+export const gtiTables = {
+  condition: (request: GtiCondition) =>
+    apiClient.post<GtiTable>('/api/utilities/gti/condition', request),
+  filter: (gtis: [number, number][], time_reference: GtiTimeReference, edges: GtiEdges) =>
+    apiClient.post<GtiTable>('/api/utilities/gti/filter', { gtis, time_reference, ...edges }),
+  load: (file: FileChoice, plain_time_reference?: GtiTimeReference) =>
+    apiClient.post<GtiTable>('/api/utilities/gti/table/import', {
+      path: file.path, grant: file.grant, plain_time_reference,
+    }),
+  save: (file: FileChoice, result: GtiTable) =>
+    apiClient.post<{ verified: boolean; interval_count: number; warnings: string[] }>(
+      '/api/utilities/gti/table/export', {
+        path: file.path, grant: file.grant, metadata: result.metadata,
+        gtis: result.intervals.map(({ start, stop }) => [start, stop]),
+      }),
+};

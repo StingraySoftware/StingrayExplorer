@@ -33,6 +33,24 @@ GTI Functionality
    photons still contributes exposure. Masking follows Stingray's bin-edge
    rule using the stored time resolution, or point timestamps if absent.
 
+   *Conditions & tables* accepts a stored light curve of up to one million
+   bins. Choose counts per bin or counts divided by bin width, then supply
+   either or both thresholds. The lower bound is inclusive and the upper
+   bound exclusive. Only complete bins within the stored GTIs and with full
+   fractional exposure qualify. Gaps interrupt a run. With no stored GTIs,
+   only sampled windows are used. Each run starts and stops at bin edges.
+   Start and stop trims apply before minimum-duration filtering. You can
+   also apply those three filters to entered or inspected intervals.
+
+   *Export GTI CSV* writes the displayed table to a new file. Its first line
+   is a comment with the clock, any stored condition and a checksum. The
+   next line is ``START,STOP`` followed by decimal seconds. Import accepts
+   this format or a plain two-column UTF-8 CSV with that header. For a plain
+   file, explicitly select the time reference. Both formats are limited to
+   10,000 rows and 1 MiB. Verify the epoch and clock before copying rows to
+   a different observation. Copying to manual input transfers the numbers
+   and the absolute or relative time basis without converting epochs.
+
 I/O Functionality
    *File inspector* reads a file's structure and header. *RMF utilities* reads
    a response matrix and converts PI channels to energies. *Export /

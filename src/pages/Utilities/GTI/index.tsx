@@ -8,6 +8,7 @@ import InspectionPanel from './InspectionPanel';
 import MaskSavePanel from './MaskSavePanel';
 import SegmentationPanel from './SegmentationPanel';
 import SetOperationsPanel from './SetOperationsPanel';
+import TablePanel from './TablePanel';
 import ValidationPanel from './ValidationPanel';
 
 const TAB_LABELS = [
@@ -16,6 +17,7 @@ const TAB_LABELS = [
   'Set operations & BTIs',
   'Mask & save',
   'Segmentation',
+  'Conditions & tables',
 ] as const;
 
 const GTIPage: React.FC = () => {
@@ -100,6 +102,9 @@ const GTIPage: React.FC = () => {
               timeReference={segmentTimeReference}
               onTimeReferenceChange={setSegmentTimeReference}
             />
+          </TabPanel>
+          <TabPanel active={tab} index={5}>
+            {tab === 5 && <TablePanel inspectedRows={inspectedRows} />}
           </TabPanel>
         </Box>
       </Paper>

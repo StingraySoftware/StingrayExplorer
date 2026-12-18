@@ -28,6 +28,7 @@ import { checkBusyNavigation, checkClear, checkConsole, checkKeyboard, checkPend
 import { checkCandidateHandoffs } from './candidate-handoffs.mjs';
 import { checkDashboard } from './dashboard.mjs';
 import { checkCurveTransforms } from './curve-transforms.mjs';
+import { checkGtiTable } from './gti-table.mjs';
 import { checkGtiMask } from './gti-mask.mjs';
 import { checkSelectionRemoval } from './selection-removal.mjs';
 import { checkDynamicalDiagnostics } from './dynamical-diagnostics.mjs';
@@ -54,6 +55,7 @@ const { values } = parseArgs({ options: {
   'colour-handoffs': { type: 'boolean' },
   'curve-segments': { type: 'boolean' },
   'curve-transforms': { type: 'boolean' },
+  'gti-table': { type: 'boolean' },
   'gti-mask': { type: 'boolean' },
   'selection-removal': { type: 'boolean' },
   'curve-identity': { type: 'boolean' },
@@ -311,6 +313,12 @@ try {
   assert.equal(lightcurve.data.dt, 0.0625);
   assert.ok(lightcurve.data.warnings.length > 0);
   record('selected photons create a warning-preserving light curve', { result_id: lightcurve.data.result_id });
+
+  if (values['gti-table']) {
+    const gtiTable = await checkGtiTable({ page, navigate, choose, selectDialog, responseAfter, output },
+      lightcurve.data.result_id);
+    record('curve thresholds produce verified GTIs that reopen from CSV', { gtiTable });
+  }
 
   if (values['gti-mask']) {
     const gtiMask = await checkGtiMask({ page, navigate, choose }, lightcurve.data.inputs[0].dataset_id);
@@ -788,6 +796,10 @@ try {
     assert.equal(await page.getByLabel('Band end (Hz)', { exact: true }).inputValue(), '3.25');
     record('restored dynamical diagnostic keeps its draft band separate from the result');
     await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
+  }
+  if (values['gti-table']) {
+    await checkGtiTable({ page, navigate, choose, selectDialog, responseAfter, output });
+    record('GTI results export identically after project reopen with the separate draft');
   }
   if (lombId) {
     await navigate('/quicklook/lomb-scargle', 'Lomb–Scargle');
