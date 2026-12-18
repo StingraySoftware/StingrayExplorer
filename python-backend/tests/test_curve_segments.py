@@ -122,3 +122,15 @@ async def test_segment_worker_and_stale_guard(app):
         stale = await _wait(client, submitted["data"]["job_id"])
         assert stale["status"] == "failed" and "replaced" in stale["error"]
         assert not state.has_analysis_result("stale")
+
+
+def test_segment_uncertainty_uses_observed_photons_before_rate_scaling():
+    state = StateManager()
+    args = install(state)
+    curve = state.get_lightcurve_data("segments")
+    curve.input_frac_exp = np.ones(len(curve.time))
+    curve.input_frac_exp[0] = .5
+    response = SegmentService(state).run(SegmentRequest(**args))
+    assert response["success"], response
+    # Four bins cover one second. The first scaled count of two came from one photon.
+    assert response["data"]["mean_rate_error"][0] == pytest.approx(sqrt(4+3+7+15))

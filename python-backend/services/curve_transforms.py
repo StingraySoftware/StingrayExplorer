@@ -9,6 +9,7 @@ from stingray import Lightcurve
 
 from .analysis_helpers import collect_warnings, event_gtis, timing_reference_error
 from .base_service import BaseService
+from .curve_exposure import accepted_bins
 from .lightcurve_service import _result_identity
 from .scientific_compatibility import stored_gti
 from .spectrum_products import _decimal, _public_lineage, attach_spectrum_identity
@@ -99,7 +100,7 @@ def observed_runs(curve, start=None, stop=None):
     """Return original bin indices in consecutive, fully exposed time windows."""
     t, dt, tol = _validate(curve)
     left, right = t - dt / 2, t + dt / 2
-    keep = np.ones(t.size, dtype=bool)
+    keep = accepted_bins(curve)
     if stored_gti(curve) is not None:
         gti = event_gtis(curve)
         idx = np.searchsorted(gti[:, 0], left + tol, side="right") - 1

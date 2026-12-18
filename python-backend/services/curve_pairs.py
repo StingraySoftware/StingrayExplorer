@@ -8,6 +8,7 @@ from stingray import AveragedCrossspectrum, Crossspectrum, Lightcurve
 
 from .analysis_helpers import collect_warnings, event_gtis, timing_reference_error
 from .base_service import BaseService
+from .curve_exposure import accepted_bins, scaled_fractions
 from .scientific_compatibility import stored_gti
 from .spectrum_service import SpectrumService
 from .state_manager import StateManager
@@ -86,7 +87,7 @@ def _observed_grid(curve, origin, dt):
         raise ValueError(
             "Light curves must share one aligned bin grid. No interpolation is applied."
         )
-    keep = np.ones(times.size, dtype=bool)
+    keep = accepted_bins(curve)
     if stored_gti(curve) is not None:
         intervals = event_gtis(curve)
         index = (
@@ -94,6 +95,9 @@ def _observed_grid(curve, origin, dt):
             - 1
         )
         keep &= (index >= 0) & (times + dt / 2 <= intervals[index, 1] + tolerance)
+    scaled = scaled_fractions(curve, keep)
+    if scaled is not None and np.any(scaled != 1):
+        raise ValueError("Exposure-scaled counts do not have Poisson counting noise")
     fractions = getattr(curve, "frac_exp", None)
     if fractions is not None:
         fractions = np.asarray(fractions)

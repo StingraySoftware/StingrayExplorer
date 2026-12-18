@@ -4,6 +4,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
 from .base_service import BaseService
+from .curve_exposure import scaled_fractions
 from .curve_transforms import observed_runs
 from .lightcurve_service import _result_identity
 from .spectrum_products import _decimal, _public_lineage
@@ -56,7 +57,10 @@ def measure(payload, emit=None):
     if model == "poisson":
         if np.any(counts < 0):
             raise ValueError("Poisson variability requires nonnegative counts")
-        noise = counts.mean(axis=1) / dt**2
+        # For observed N and exposure f, Var(N/f) is estimated by N/f².
+        fractions = scaled_fractions(curve, retained)
+        variance_counts = counts if fractions is None else counts / fractions
+        noise = variance_counts.mean(axis=1) / dt**2
     elif model == "gauss":
         if (
             getattr(curve, "_counts_err", None) is None

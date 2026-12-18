@@ -649,3 +649,34 @@ def test_import_exposure_columns_survive_project_and_ecsv(tmp_path, granted):
     np.testing.assert_array_equal(table["input_frac_exp"], fractions)
     np.testing.assert_array_equal(table["exposure_accepted"], fractions >= .9)
     np.testing.assert_array_equal(table["counts_err"], np.where(fractions >= .9, 4., 0.))
+
+
+def test_rejected_grid_values_do_not_form_samples_or_join_runs(tmp_path):
+    from services.curve_pairs import _observed_grid
+    from services.curve_transforms import observed_runs
+    from services.gti_tables import Condition, condition_intervals
+    from services.lomb_scargle import _samples
+
+    curve, _, _ = _read(nicer_like(tmp_path / "quiet.lc"))
+    indices, edges = observed_runs(curve)
+    expected = np.delete(np.arange(100), 10)
+    np.testing.assert_array_equal(indices, expected)
+    np.testing.assert_array_equal(edges, [0, 10, 99])
+    times, counts, weights, skipped = _samples(curve, True)
+    np.testing.assert_array_equal(times, curve.time[expected])
+    np.testing.assert_array_equal(counts, 20.)
+    np.testing.assert_array_equal(weights, 1.)
+    assert skipped == 1
+    state = StateManager()
+    state.add_lightcurve_data("input", curve)
+    result = condition_intervals(state, Condition(
+        name="input", expected_result_id=state.get_lightcurve_identity("input"),
+        quantity="counts", minimum=0,
+    ))
+    assert result["total_exposure_s"] == 99
+    assert result["interval_count"] == 2
+
+    # Without a supplied error column, still omit the rejected row from paired timing.
+    curve.err_dist = "poisson"
+    steps, _ = _observed_grid(curve, curve.time[0], curve.dt)
+    np.testing.assert_array_equal(steps, expected)

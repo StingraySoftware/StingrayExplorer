@@ -4,6 +4,7 @@ import numpy as np
 
 from .analysis_helpers import event_gtis
 from .base_service import BaseService
+from .curve_exposure import accepted_bins
 from .scientific_compatibility import stored_gti
 from .stored_results import output_name_error, publish_record, stored_result_field
 
@@ -35,7 +36,7 @@ def _samples(curve, weighted):
         raise ValueError("The time precision cannot resolve this bin width")
     if np.any(np.diff(times) < dt - tol[1:] - tol[:-1]):
         raise ValueError("Overlapping bins are not independent samples")
-    keep = np.ones(len(times), dtype=bool)
+    keep = accepted_bins(curve)
     if stored_gti(curve) is not None:
         intervals = event_gtis(curve)
         left = times - np.longdouble(dt) / 2
