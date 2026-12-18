@@ -182,3 +182,41 @@ bin-center model assumptions.
 
 To compare a compatible continuum fit against a continuum-plus-Lorentzian
 alternative using repeated simulations and refitting, use :doc:`assessment`.
+
+Time-domain likelihoods
+-----------------------
+
+Open **Fit a light curve in the time domain** in Model Builder or Maximum
+Likelihood Fitting. Choose a stored curve with two to 100,000 bins. Only
+accepted bins entirely within good times enter the calculation. The export
+includes original bin indices, offsets from the first observed center,
+live exposure, rates, predictions, residuals and individual log densities.
+A new output name preserves the result in the project.
+
+**Constant Poisson rate** fits total observed counts divided by total live
+exposure. A bin with live fraction *f* contributes ``dt * f`` seconds.
+For values previously divided by *f*, the fit recovers the original integer
+counts before evaluating the Poisson probability. Weighted events, net
+background-subtracted counts and fractional photon counts are incompatible.
+The displayed large-count error is the square root of the total counts
+divided by live exposure. Zero total counts put the optimum at the boundary,
+where the symmetric error is unavailable. Positive deviance residuals flag
+bins above the fitted expectation.
+
+**Gaussian process (OU)** fits a constant mean with stationary
+Ornstein–Uhlenbeck fluctuations. Supply a Gaussian curve with strictly
+positive independent measurement errors. Choose the stationary rms *s*
+in counts per second and correlation time *t* in seconds. The latent
+covariance between two bin centers a time *d* apart is
+``s² exp(-abs(d)/t)``. The measurement variance adds to the diagonal.
+The fit uses actual elapsed time through gaps. A scalar filter gives the
+same likelihood as a dense covariance calculation without building that
+matrix. Predictions condition on earlier observations and the fitted mean.
+Residuals divide each prediction error by its conditional standard deviation.
+
+The kernel parameters are fixed. The quoted mean uncertainty is conditional
+on them. This model samples rates at bin centers and can be inaccurate when
+the correlation time approaches or falls below the integration time. Check
+the noise assumptions for derived or weighted curves. Do not compare the
+Poisson log probability of discrete counts directly to a Gaussian log density
+in rate units.

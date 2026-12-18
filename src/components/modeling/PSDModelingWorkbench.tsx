@@ -1,3 +1,4 @@
+import CurveLikelihood from './CurveLikelihood';
 import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -275,6 +276,7 @@ export default function PSDModelingWorkbench({
   const jobActive = runner.running && job && ['pending', 'running'].includes(job.status);
 
   return <PageTemplate title={title} description={description} category="Modeling" status="ready">
+    <CurveLikelihood />
     <Grid container spacing={3}>
       <Grid size={{ xs: 12, lg: 4 }}>
         <Card variant="outlined"><CardContent><Stack spacing={2}>

@@ -25,6 +25,7 @@ import { checkSpectrumWorker, cancelCurveWorker } from './spectrum-workers.mjs';
 import { checkBackendRecovery } from './backend-recovery.mjs';
 import { checkLegacyProject } from './legacy-project.mjs';
 import { checkBusyNavigation, checkClear, checkConsole, checkKeyboard, checkPendingResult } from './navigation.mjs';
+import { checkCurveLikelihood } from './curve-likelihood.mjs';
 import { checkComponents, checkPrior, checkGroupedFit } from './psd-components.mjs';
 import { checkCandidateHandoffs } from './candidate-handoffs.mjs';
 import { verifyTable, recoverTable } from './verified-table.mjs';
@@ -87,6 +88,7 @@ const { values } = parseArgs({ options: {
   'h-test': { type: 'boolean' },
   'phase-dispersion': { type: 'boolean' },
   'spin-ephemeris': { type: 'boolean' },
+  'curve-likelihood': { type: 'boolean' },
   'psd-groups': { type: 'boolean' },
   'psd-priors': { type: 'boolean' },
   'psd-components': { type: 'boolean' },
@@ -1089,6 +1091,13 @@ try {
   assert.equal(await page.getByLabel('Significant powers result').innerText(), significanceText);
   await page.getByText(`Result ID: ${current.data.result_id}`, { exact: true }).waitFor();
   record('results and diagnostics survive route navigation', { parent_result_id: current.data.result_id, rms: rms.data.rms });
+
+  if (values['curve-likelihood']) {
+    assert.ok(weighted, 'Use --weighted-events to create the Gaussian measurement fixture');
+    const curveFits = await checkCurveLikelihood({ page, navigate, choose, responseAfter }, lightcurve.data.result_id, weighted);
+    record('Poisson and Gaussian likelihood workers preserve both light curve identities', { curveFits });
+    await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
+  }
 
   if (values['psd-groups']) {
     const psdGroups = await checkGroupedFit({ page, navigate, choose, responseAfter });

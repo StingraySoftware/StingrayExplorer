@@ -1017,6 +1017,49 @@ def restored_fractional_powers(directory, manifests, identity):
     return expected
 
 
+def curve_model_reference(directory):
+    from scipy.linalg import cho_solve, cholesky, solve_triangular
+    from scipy.stats import poisson
+
+    events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
+    keep = (events["PI"] >= 200) & (events["PI"] < 600)
+    times, weights = events["TIME"][keep], events["WEIGHT"][keep]
+    edges = np.arange(2049) / 16
+    counts = np.histogram(times, edges)[0]
+    means = counts.mean()
+    density = poisson.logpmf(counts, means)
+    residual = np.sign(counts-means)*np.sqrt(2*(poisson.logpmf(counts,counts)-density))
+    rate = np.histogram(times, edges, weights=weights)[0]*16
+    variance = np.histogram(times, edges, weights=weights**2)[0]*256
+    matrix = 35.**2*np.exp(-np.abs(edges[None,:-1]-edges[:-1,None])/0.4)+np.diag(variance)
+    lower = cholesky(matrix, lower=True)
+    scores = cho_solve((lower,True),np.ones(2048))
+    mean = (scores @ rate)/scores.sum()
+    innovations = solve_triangular(lower,rate-mean,lower=True)
+    gaussian = -0.5*(innovations**2+np.log(2*np.pi))-np.log(lower.diagonal())
+    return {
+        "poisson": ("workflow_lc", means*16, np.sqrt(len(times))/128, residual, density),
+        "ou": ("weighted_signal", mean, scores.sum()**-0.5, innovations, gaussian),
+    }
+
+
+def check_curve_models(manifest, ids, references):
+    stored = manifest["state"]["$dict"]["analysis_results"]["$dict"]
+    for method, (name, mean, error, residual, density) in references.items():
+        fit = stored["fit_"+method]["$dict"]
+        assert fit["provenance"]["$dict"]["result_id"] == ids[method]
+        assert fit["lightcurve_id"] == manifest["lightcurve_ids"][name]
+        np.testing.assert_allclose(fit["mean_rate"],mean,rtol=1e-12)
+        np.testing.assert_allclose(fit["mean_error"],error,rtol=1e-12)
+        np.testing.assert_allclose(fit["residual"],residual,atol=2e-10,rtol=1e-11)
+        np.testing.assert_allclose(fit["log_density"],density,atol=2e-11,rtol=1e-11)
+        np.testing.assert_allclose(fit["log_likelihood"],density.sum(),rtol=1e-12)
+    fields = manifest["workspace"]["$dict"]["fields"]["$dict"]
+    assert fields["Modeling/LightCurve:scale"] == "0.85"
+    assert fit["provenance"]["$dict"]["parameters"]["$dict"]["correlation_time"] == 0.4
+    print("verified two mean rates, uncertainties and 4,096 residuals and log densities")
+
+
 def check_grouped_fit(directory, archive, manifest, ids):
     from scipy.stats import gamma
 
@@ -1739,6 +1782,9 @@ def main(directory: Path):
     calibration = next((row["calibration"] for row in report["checks"] if "calibration" in row), None)
     weighted = next((row["weighted"] for row in report["checks"] if "weighted" in row), None)
     corrections = next((row["corrections"] for row in report["checks"] if "corrections" in row), None)
+    curve_fits = next((row["curveFits"] for row in report["checks"] if "curveFits" in row), None)
+    if curve_fits:
+        rate_reference = curve_model_reference(directory)
     psd_groups = next((row["psdGroups"] for row in report["checks"] if "psdGroups" in row), None)
     psd_prior = next((row["psdPrior"] for row in report["checks"] if "psdPrior" in row), None)
     psd_components = next((row["psdComponents"] for row in report["checks"] if "psdComponents" in row), None)
@@ -1796,6 +1842,8 @@ def main(directory: Path):
                 check_curve_selection(directory, archive, manifests[-1], selection)
             if streamed:
                 check_streamed(directory, archive, manifests[-1], streamed)
+            if curve_fits:
+                check_curve_models(manifests[-1], curve_fits, rate_reference)
             if psd_groups:
                 check_grouped_fit(directory, archive, manifests[-1], psd_groups)
             if psd_prior:
@@ -1908,7 +1956,7 @@ def main(directory: Path):
         print("Verified original and response-calibrated energies, channel data and provenance in all three projects")
     if observations:
         print("Checked 63 pooled Leahy powers, errors, 13 segments, exposure and parent IDs in three projects")
-    if not any((psd_groups, psd_prior, psd_components, spacecraft, scan, pulse_bands, timing, products, streamed, dispersion, arrivals, null_id, exchange, presto, xspec, qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
+    if not any((curve_fits, psd_groups, psd_prior, psd_components, spacecraft, scan, pulse_bands, timing, products, streamed, dispersion, arrivals, null_id, exchange, presto, xspec, qdp, verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)
