@@ -29,6 +29,7 @@ from routes import (
     gti_routes,
     internal_grant_routes,
     io_utility_routes,
+    dashboard_routes,
     project_routes,
     result_routes,
     schema_routes,
@@ -497,6 +498,7 @@ def create_app(
         )
 
     # Register routes
+    app.include_router(dashboard_routes.router, prefix="/api/dashboard", tags=["Dashboard"])
     app.include_router(project_routes.router, prefix="/api/projects", tags=["Projects"])
     app.include_router(internal_grant_routes.router, prefix="/internal")
     app.include_router(data_routes.router, prefix="/api/data", tags=["Data"])
