@@ -415,6 +415,19 @@ def check_ingestion(directory, archive, manifest, summary):
         np.testing.assert_array_equal(_array(archive, stored["pi"]), photons["PI"][mask])
         np.testing.assert_array_equal(_array(archive, stored["_gti"]), [[12361.25, 12377.25]])
         assert manifest["event_ids"]["by_units"] != manifest["event_ids"]["by_independent"]
+    if "noGtiCount" in summary:
+        with fits.open(directory / "no_gti.evt") as hdus:
+            assert "GTI" not in hdus and "STDGTI" not in hdus
+            start = hdus["EVENTS"].header["TSTART"]
+            photons = hdus["EVENTS"].data
+            mask = (photons["TIME"] >= start) & (photons["TIME"] < start + 100)
+            expected["noGtiCount"] = int(mask.sum())
+            stored = state["event_data"]["$dict"]["no_gti"]["attributes"]["$dict"]
+            assert "assumes continuous exposure" in stored["_import_gti_warnings"]
+            for name in ("_time", "pi", "energy"):
+                column = name.lstrip("_").upper()
+                np.testing.assert_array_equal(_array(archive, stored[name]), photons[column][mask])
+            np.testing.assert_array_equal(_array(archive, stored["_gti"]), [[start, start + 100]])
     if "eventId" in summary:
         expected["eventId"] = manifest["event_ids"]["by_index"]
         exported = Table.read(directory / "by_index.ecsv", format="ascii.ecsv")

@@ -56,6 +56,12 @@ Local File
    When a file has detector-specific GTIs, the loader may scan detector
    IDs beyond the first 100 rows even for partial loads.
 
+   If the event table contains both calibrated ``ENERGY`` values and a
+   scalar numeric ``PI`` column, OGIP imports retain the channel for each
+   selected photon alongside its energy. This applies to full files,
+   event counts and time ranges. If an older project lacks those channels,
+   import the original observation under a new name to recover them.
+
    If ``TSTART`` is missing, the loader checks for split keywords and
    otherwise uses the first photon time for the calibration epoch. Check
    that the photons are in time order and that this epoch is appropriate

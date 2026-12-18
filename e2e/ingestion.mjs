@@ -215,6 +215,23 @@ export async function checkIngestion({ page, selectDialog, responseAfter, fixtur
   assert.ok(unitCount > 0 && unitCount < whole);
   const converted = page.getByRole('listitem').filter({ has: page.getByText('by_units', { exact: true }) });
   await converted.getByText('2 GTI warnings', { exact: true }).waitFor();
+
+  const noGtiPath = join(output, 'no_gti.evt');
+  await copyFile(new URL('../files/data/monol_testA_calib.evt', import.meta.url), noGtiPath);
+  await selectDialog('open', noGtiPath);
+  await responseAfter('/api/data/check-size', () => button('Browse Files').click());
+  await field('Partial loading').check();
+  const metadata = await responseAfter('/api/data/metadata', () => button('Get File Metadata').click());
+  assert.equal(metadata.data.gti_count, 0);
+  assert.deepEqual(metadata.data.time_range, [80000000, 80001025]);
+  await poll(() => field('Start Time (s)').inputValue(), value => Number(value) === 80000000, 'absolute start');
+  await poll(() => field('End Time (s)').inputValue(), value => Number(value) === 80000100, 'absolute end');
+  await button('Load Event List').click();
+  const [noGtiCount] = await waitForNames('no_gti');
+  assert.equal(noGtiCount, 91);
+  const noGti = page.getByRole('listitem').filter({ has: page.getByText('no_gti', { exact: true }) });
+  await noGti.getByText('1 GTI warning', { exact: true }).waitFor();
+
   await browse('by_index');
   await field('Partial loading').check();
   await page.getByText('Load by Time Range', { exact: true }).click();
@@ -235,7 +252,7 @@ export async function checkIngestion({ page, selectDialog, responseAfter, fixtur
   assert.equal(receipt.data.provenance.input_source.result_id, receipt.data.result_id);
   return {
     whole, inRange, count, manualId: manual.data.result_id, bandId: multi.data.result_id,
-    eventId: receipt.data.result_id, offsetCount, independentCount, unitCount,
+    eventId: receipt.data.result_id, offsetCount, independentCount, unitCount, noGtiCount,
   };
 }
 

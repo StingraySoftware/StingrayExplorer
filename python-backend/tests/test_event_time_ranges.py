@@ -36,12 +36,37 @@ def test_calibrated_nustar_range_without_gtis(suffix):
     assert response["data"]["n_events"] == 478
     np.testing.assert_array_equal(events.time, time[mask])
     np.testing.assert_array_equal(events.energy, rows["ENERGY"][mask])
+    np.testing.assert_array_equal(events.pi, rows["PI"][mask])
     np.testing.assert_array_equal(events.gti, [[start, stop]])
     assert events.mission == "nustar" and events.instr == "FPMA"
     assert any("no gti" in s.lower() for s in response["data"]["gti_warnings"])
     info = response["data"]["lazy_loading_info"]
     assert info["actual_range"] == [start, stop]
     assert info["total_file_duration"] == time.max() - time.min()
+
+
+@pytest.mark.parametrize("mode", ["full", "index"])
+def test_calibrated_nustar_keeps_pi_with_energy(mode):
+    path = DATA / "monol_testA_calib.evt"
+    state = StateManager()
+    service = DataService(state)
+    with path.open("rb") as stream:
+        source = GrantedReadFile(path, stream, path.stat().st_size)
+        if mode == "index":
+            result = service.load_event_list_by_event_count(
+                str(path), "selected", start_index=37, count=91, _file_source=source,
+            )
+        else:
+            result = service.load_event_list(str(path), "selected", _file_source=source)
+    assert result["success"], result
+    expected = fits.getdata(path, "EVENTS")
+    if mode == "index":
+        expected = expected[37:128]
+    events = state.get_event_data("selected")
+    np.testing.assert_array_equal(events.time, expected["TIME"])
+    np.testing.assert_array_equal(events.energy, expected["ENERGY"])
+    np.testing.assert_array_equal(events.pi, expected["PI"])
+    assert result["data"]["has_pi"] and result["data"]["has_energy"]
 
 
 def test_no_gti_outside_time_window_does_not_publish():

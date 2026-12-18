@@ -468,6 +468,15 @@ def _partial_fits_reader(source, **options):
                     info["file"].close()
 
 
+def _event_columns_to_read(file_type_info, requested=None):
+    # Stingray's calibrated ENERGY branch skips PI. Request the measured
+    # channels as well, without re-calibrating energy or changing user options.
+    pi = file_type_info["details"].get("calibrated_pi")
+    if pi is not None and pi not in (requested or ()):
+        return [*(requested or ()), pi]
+    return requested
+
+
 def _read_scientific_events(source, fmt, options, *, prepare_epoch=False):
     reader_options = {}
     if not prepare_epoch:
@@ -1268,6 +1277,12 @@ class DataService(BaseService):
                     if extname == "EVENTS" or hduclas1 == "EVENTS":
                         result["file_type"] = "event_list"
                         result["is_event_list"] = True
+                        if isinstance(hdu, fits.BinTableHDU):
+                            names = {name.upper(): name for name in hdu.columns.names}
+                            if "ENERGY" in names and "PI" in names:
+                                pi = hdu.columns[names["PI"]]
+                                if not pi.dim and pi.format.dtype.kind in "iuf":
+                                    result["details"]["calibrated_pi"] = pi.name
                         return result
 
                     # Check for Spectrum
@@ -1444,6 +1459,8 @@ class DataService(BaseService):
                     )
 
             # Capture Stingray/library warnings during loading
+            if fmt == "ogip":
+                additional_columns = _event_columns_to_read(file_type_info, additional_columns)
             stingray_warnings: List[str] = []
             timing_notes = []
             with warnings.catch_warnings(record=True) as caught_warnings:
@@ -1481,6 +1498,8 @@ class DataService(BaseService):
                             )
                             if aligned_gtis is not None:
                                 event_list.gti = aligned_gtis
+                            if file_type_info["details"].get("calibrated_pi"):
+                                _detach_fits_columns(event_list)
 
                 # Collect warning messages
                 for w in caught_warnings:
@@ -2557,7 +2576,8 @@ class DataService(BaseService):
             if not isinstance(event_stream, str):
                 _rewind(event_stream)
             with _partial_fits_reader(
-                event_stream, output_class=EventList, data_kind="events"
+                event_stream, output_class=EventList, data_kind="events",
+                additional_columns=_event_columns_to_read(file_type_info),
             ) as reader:
                 # Get file metadata
                 clock, aligned_gtis, timing_notes = read_event_timing(
@@ -2885,7 +2905,8 @@ class DataService(BaseService):
             if not isinstance(event_stream, str):
                 _rewind(event_stream)
             with _partial_fits_reader(
-                event_stream, output_class=EventList, data_kind="events"
+                event_stream, output_class=EventList, data_kind="events",
+                additional_columns=_event_columns_to_read(file_type_info),
             ) as reader:
                 # Get file metadata
                 clock, aligned_gtis, timing_notes = read_event_timing(
