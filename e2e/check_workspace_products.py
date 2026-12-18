@@ -447,6 +447,33 @@ def check_bispectrum(directory, archive, manifest, identity):
     np.testing.assert_allclose(_array(archive, stored["bispec"]), expected, rtol=1e-12, atol=1e-12)
 
 
+def renewal_noise(model):
+    """Use shifted Erlang waiting times to integrate the expected pair counts."""
+    from scipy.special import gammainc
+    from scipy.interpolate import interp1d
+
+    dt = model["dt"]
+    dead = model["dead_time"]
+    rate = model["rate"] + model["background_rate"]
+    tau = 1 / rate - dead
+    freq = np.asarray(model["freq"])
+    size = int(max(max(freq), 10)) * 2
+    terms = min(size, model["limit_k"])
+    # Integrated renewal function E[(t - arrival_n)_+], in bin units.
+    order = np.arange(1, int(terms * dt / dead) + 1)
+    elapsed = np.maximum(0, dt * np.arange(terms + 1)[:, None] - order * dead)
+    argument = elapsed / tau
+    integral = np.sum(elapsed * gammainc(order, argument)
+                      - order * tau * gammainc(order + 1, argument), axis=1) / dt
+    constant = 2 * (1 + 2 * integral[1] - rate * dt)
+    coefficients = 4 * (np.diff(integral, n=2) - rate * dt)
+    offsets = np.arange(1, terms)
+    grid = np.arange(size // 2) / size
+    powers = constant + np.cos(2 * np.pi * grid[:, None] * offsets) @ ((1 - offsets / size) * coefficients)
+    diluted = 2 + (powers - 2) * model["rate"] / rate
+    return interp1d(grid / dt, diluted, fill_value="extrapolate")(freq)
+
+
 def check_deadtime_jobs(directory, manifests, identities):
     """Check independent counters and recover the uncorrected Leahy powers."""
     first, second = (
@@ -481,6 +508,11 @@ def check_deadtime_jobs(directory, manifests, identities):
         np.testing.assert_allclose(
             model["power_uncorrected"], expected, rtol=1e-12, atol=1e-12
         )
+        if "power_model" in model:
+            predicted = renewal_noise(model)
+            np.testing.assert_allclose(model["power_model"], predicted, rtol=1e-9, atol=1e-10)
+            np.testing.assert_allclose(model["power_corrected"], 2 * expected / predicted, rtol=1e-9, atol=1e-10)
+            np.testing.assert_array_equal(stored["queued_pds-correction"]["$dict"]["power_model"], model["power_model"])
         fad = renderer["FAD Correction"]["$dict"]["result"]["$dict"]
         assert fad["n_segments"] == 64
     print(f"Two detector identities and {expected.size} uncorrected powers verified")

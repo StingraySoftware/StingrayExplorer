@@ -217,6 +217,8 @@ const DeadTimeCorrectionsPage: React.FC = () => {
     );
   };
 
+  const modelAvailable = Array.isArray(pdsResult?.power_model) && pdsResult.power_model.length === pdsResult.freq.length;
+  const [showModel, setShowModel] = useWorkspaceState('QuickLook/DeadTimeCorrections:showModel', true);
   const pdsTraces: Data[] = pdsResult
     ? [
         {
@@ -235,8 +237,19 @@ const DeadTimeCorrectionsPage: React.FC = () => {
           line: { width: 1 },
           name: 'Dead-time corrected',
         } as Data,
+        ...(showModel && modelAvailable ? [{
+          x: pdsResult.freq,
+          y: pdsResult.power_model,
+          type: 'scattergl',
+          mode: 'lines',
+          line: { color: '#e57d20', width: 3 },
+          name: 'Zhang noise model',
+        } satisfies Data] : []),
       ]
     : [];
+
+  const nonPositive = pdsTraces.some(trace =>
+    'y' in trace && Array.isArray(trace.y) && trace.y.some(value => typeof value === 'number' && value <= 0));
 
   // Shape coordinates use raw data values on log axes in this plotly version
   // (verified live: passing log10(2) rendered the line at y=0.3, not y=2).
@@ -648,6 +661,10 @@ const DeadTimeCorrectionsPage: React.FC = () => {
                       label={`${pdsResult.n_segments} segments`}
                     />
                   )}
+                  {modelAvailable && <FormControlLabel
+                    label="Show Zhang model"
+                    control={<Switch size="small" checked={showModel} onChange={event => setShowModel(event.target.checked)} />}
+                  />}
                   <FormControlLabel
                     control={
                       <Switch
@@ -664,6 +681,8 @@ const DeadTimeCorrectionsPage: React.FC = () => {
                 }}>
                   Normalization fixed to Leahy (required by the Zhang+95 correction). The dashed
                   line marks the Leahy white-noise level of 2.
+                  {pdsResult && !modelAvailable && ' No model curve was saved with this result.'}
+                  {pdsLogAxes && nonPositive && ' The power axis is linear to retain zero or negative powers.'}
                 </Typography>
                 {pdsError && (
                   <Alert severity="error" sx={{ mt: 1, mb: 1 }}>
@@ -705,7 +724,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
                       },
                       yaxis: {
                         title: { text: 'Power (Leahy)' },
-                        type: pdsLogAxes ? 'log' : 'linear',
+                        type: pdsLogAxes && !nonPositive ? 'log' : 'linear',
                       },
                       shapes: [
                         {

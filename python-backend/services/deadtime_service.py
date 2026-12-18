@@ -24,6 +24,7 @@ from .analysis_helpers import (
 )
 from .base_service import BaseService
 from .scientific_compatibility import (
+    cached_zhang_deadtime_model,
     compatible_event_dt,
     correct_pds_deadtime,
     stored_gti,
@@ -281,8 +282,20 @@ class DeadtimeService(BaseService):
                     limit_k=limit_k,
                 )
 
+                # Evaluate the model on the identical grid even at zero
+                # measured power, where inverting the correction gives 0/0.
+                model = cached_zhang_deadtime_model(
+                    pds.freq, dead_time, rate, actual_dt, limit_k, background_rate
+                )
+            if not np.isfinite(model).all() or np.any(model <= 0):
+                warning_messages.append(
+                    "The Zhang series returned nonpositive or nonfinite model power. "
+                    "Check the rate, binning and number of correction terms."
+                )
+
             result_data = {
                 "freq": finite_list(pds.freq),
+                "power_model": finite_list(model),
                 "power_uncorrected": finite_list(pds.power),
                 "power_corrected": finite_list(corrected.power),
                 "rate": float(rate),

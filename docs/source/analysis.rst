@@ -169,6 +169,15 @@ columns, and its bands as metadata. Each stored result gets its own identity, an
 the page says when the stored copy has been removed or another result has
 since been stored under the same name, so the plot is only a snapshot.
 
+On **Dead Time Corrections**, **Show Zhang model** overlays the predicted
+Leahy noise for the non-paralyzable detector. The dashed line marks the
+ideal level of two. Use the same detector dead time, binning, rate and
+background assumptions for the model and the correction. The model
+uses the actual rate from accepted Fourier segments. The export includes
+``power_model`` even where the measured power is zero. Older projects
+without this column keep their original two curves. Recalculate under
+a new name to include the model.
+
 When a plot offers **Export result**, it opens General I/O with the
 displayed result selected. Editing a calculation form does not change
 which result the button exports. Check the result ID before saving.

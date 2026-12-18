@@ -12,6 +12,8 @@ export interface PdsCorrectionData {
   freq: number[];
   power_uncorrected: Array<number | null>;
   power_corrected: Array<number | null>;
+  /** Older projects have only the measured and corrected powers. */
+  power_model?: Array<number | null>;
   rate: number;
   n_events: number;
   exposure: number;

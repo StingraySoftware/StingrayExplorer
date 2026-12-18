@@ -203,6 +203,16 @@ export async function checkDeadtimeWorkers({ page, navigate, choose, responseAft
       return result;
     };
     const direct = await compute();
+    if (path === 'pds-correction') {
+      assert.equal(direct.data.power_model.length, direct.data.freq.length);
+      const toggle = field('Show Zhang model');
+      const legend = page.locator('.legendtext').filter({ hasText: 'Zhang noise model' });
+      await legend.waitFor();
+      await toggle.uncheck();
+      await legend.waitFor({ state: 'detached' });
+      await toggle.check();
+      await legend.waitFor();
+    }
     const name = 'queued_' + path;
     await field('Store as (optional)').nth(index).fill(name);
     await field('Run as a cancellable background job').nth(index).check();
