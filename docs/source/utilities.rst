@@ -129,3 +129,28 @@ with no residuals. A value that cannot be split exactly, such as one beyond
 the 64-bit range, stops the export with an explanation instead of being
 rounded. On Apple Silicon Macs and Windows, extended precision is only 64 bits,
 so exports there are unchanged.
+
+Verifying and importing a JSON export
+-------------------------------------
+
+For a General I/O JSON export of up to 8 MiB, keep the SHA-256 shown on
+the export receipt. On **Import table**, enter this checksum and choose
+the matching file using the native picker. You can also select **Use
+this checksum for import** on a current receipt. An older tabular v1
+file needs a trusted SHA-256 recorded separately. A checksum detects
+changes since the receipt was made. It cannot establish authorship.
+
+Choose a new result name and press **Verify and import**. The app checks
+the digest, column lengths, units mapping and array shapes. The limits
+are 256 columns and 500,000 scalar values, counting every element of
+array-valued rows. Inspect the first values and metadata preview.
+The result is a read-only table with a new ID. It preserves the exact
+file, including original units, nulls and calculation metadata. It
+does not reconstruct a live scientific object or recover information
+already omitted by the original export. Save a project to retain live
+inputs and continue an analysis.
+
+Use **Stored results** to select the imported table by ID after reopening
+a project. **Export selected result** writes an identical JSON copy to
+a new destination. The import identity belongs to the project and
+receipt. The copied file keeps its original identity.

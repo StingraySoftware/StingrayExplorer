@@ -1,4 +1,5 @@
 import StoredResults from './StoredResults';
+import { TableImport, selectExportDigest } from './TableImport';
 import { getObjectKey, upgradeEventKey } from '@/utils/exportSelection';
 import { ioViewKeys, setExportView, useWorkspaceState } from '@/api/workspaceSession';
 import ProjectPanel from '@/components/analysis/ProjectPanel';
@@ -1181,6 +1182,14 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
                   { label: 'Reopened / verified', value: exportRunner.result.verified ? 'Yes' : 'No' },
                 ]}
               />
+              {exportRunner.result.sha256 && <Stack spacing={1}>
+                <Typography component="code" sx={{ overflowWrap: 'anywhere' }}>
+                  SHA-256 {exportRunner.result.sha256}
+                </Typography>
+                {currentReceipt && <Button onClick={() => selectExportDigest(exportRunner.result!.sha256!)}>
+                  Use this checksum for import
+                </Button>}
+              </Stack>}
               <UtilityWarnings warnings={exportRunner.result.warnings} />
               {exportRunner.result.verification ? (
                 <Stack spacing={1.5} aria-label="Export verification metadata">
@@ -1346,8 +1355,13 @@ const IOPage: React.FC = () => {
           <Tab id="io-tab-2" aria-controls="io-panel-2" label="Export / conversion" />
           <Tab id="io-tab-3" aria-controls="io-panel-3" label="Analysis projects" />
           <Tab id="io-tab-4" aria-controls="io-panel-4" label="Stored results" />
+          <Tab id="io-tab-5" aria-controls="io-panel-5" label="Import table" />
         </Tabs>
         <Box sx={{ p: { xs: 2, md: 3 } }}>
+          <Box id="io-panel-5" role="tabpanel" aria-labelledby="io-tab-5" hidden={tab !== 5}>
+            {tab === 5 && <TableImport key={backendKey} available={backendAvailable}
+              refresh={() => setRefreshSequence(value => value + 1)} />}
+          </Box>
           <Box id="io-panel-4" role="tabpanel" aria-labelledby="io-tab-4" hidden={tab !== 4}>
             {tab === 4 && <StoredResults objects={catalog?.objects ?? []} loading={loadingObjects} error={objectsError}
               refresh={() => setRefreshSequence((value) => value + 1)} />}

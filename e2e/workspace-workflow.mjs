@@ -26,6 +26,7 @@ import { checkBackendRecovery } from './backend-recovery.mjs';
 import { checkLegacyProject } from './legacy-project.mjs';
 import { checkBusyNavigation, checkClear, checkConsole, checkKeyboard, checkPendingResult } from './navigation.mjs';
 import { checkCandidateHandoffs } from './candidate-handoffs.mjs';
+import { verifyTable, recoverTable } from './verified-table.mjs';
 import { checkDashboard } from './dashboard.mjs';
 import { loadCorrectionCurves, checkCorrections } from './curve-corrections.mjs';
 import { checkObservationAverage } from './observation-average.mjs';
@@ -68,6 +69,7 @@ const { values } = parseArgs({ options: {
   'gti-table': { type: 'boolean' },
   'gti-mask': { type: 'boolean' },
   'selection-removal': { type: 'boolean' },
+  'verified-table': { type: 'boolean' },
   'gti-periodogram': { type: 'boolean' },
   'curve-identity': { type: 'boolean' },
   'spectrum-workers': { type: 'boolean' },
@@ -783,6 +785,12 @@ try {
 
   const historyTools = { page, navigate, choose, responseAfter, selectDialog, output,
     currentId: current.data.result_id, workspaceSettled };
+  let verifiedTable;
+  if (values['verified-table']) {
+    verifiedTable = await verifyTable({ ...historyTools, clickMenu }, current.data.result_id);
+    record('verified import refuses a different digest and preserves the original spectral receipt', { verifiedTable });
+    await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
+  }
   const pairs = values['stored-results'] ? await makeStoredPairs(page, original.data) : null;
   if (pairs) {
     await checkStoredPairs(historyTools, pairs, 'original');
@@ -1098,6 +1106,11 @@ try {
     assert.equal(receipt.data.verified, true);
     record('reopened event export requires a fresh grant and preserves the dataset ID', { reopenedEventId: eventId });
     await workspaceSettled();
+  }
+
+  if (verifiedTable) {
+    await recoverTable(historyTools, verifiedTable);
+    record('read-only table reopens by ID and exports identical bytes with a fresh grant');
   }
 
   if (pairs) {

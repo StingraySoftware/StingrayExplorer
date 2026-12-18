@@ -813,6 +813,29 @@ def check_transforms(directory, archive, manifest, ids):
     assert manifest["workspace"]["$dict"]["fields"]["$dict"]["QuickLook/LightCurve/transform:output"] == "unsubmitted_split"
 
 
+def check_verified_table(directory, manifest, ids):
+    source = (directory / "selected-power.json").read_bytes()
+    assert sha256(source).hexdigest() == ids["digest"]
+    assert (directory / "recovered-power.json").read_bytes() == source
+    table = json.loads(source)
+    assert table["metadata"]["result_identity"]["result_id"] == ids["source"]
+    assert table["column_units"]["freq"] == "Hz" and table["column_units"]["power"] == "1 / Hz"
+    stored = manifest["state"]["$dict"]["analysis_results"]["$dict"]["verified_power"]["$dict"]
+    assert stored["document"].encode("utf-8") == source
+    assert stored["provenance"]["$dict"]["result_id"] == ids["id"] != ids["source"]
+    assert stored["provenance"]["$dict"]["input_source"]["$dict"]["sha256"] == ids["digest"]
+    fields = manifest["workspace"]["$dict"]["fields"]["$dict"]
+    assert fields["GeneralIO/importTable:name"] == "next_table"
+    events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
+    keep = (events["PI"] >= 200) & (events["PI"] < 600)
+    counts = np.histogram(events["TIME"][keep], np.arange(2049) / 16)[0].reshape(8, 256)
+    fft = np.fft.rfft(counts, axis=1)[:, 1:-1]
+    expected = 2 * np.mean(abs(fft) ** 2, axis=0) / (16 * 256 * counts.mean() ** 2)
+    np.testing.assert_array_equal(table["columns"]["freq"], np.fft.rfftfreq(256, 1 / 16)[1:-1])
+    for key, values in (("power", expected), ("power_err", expected / np.sqrt(8))):
+        np.testing.assert_allclose(table["columns"][key], values, rtol=1e-12, atol=1e-12)
+
+
 def check_curve_selection(directory, archive, manifest, selection):
     events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
     keep = (events["PI"] >= 200) & (events["PI"] < 600)
@@ -1165,6 +1188,7 @@ def main(directory: Path):
     transformed = next((row["transformed"] for row in report["checks"] if "transformed" in row), None)
     selection = next((row["curveSelection"] for row in report["checks"] if "curveSelection" in row), None)
     bispectrum = next((row["bispectrum"] for row in report["checks"] if "bispectrum" in row), None)
+    verified = next((row["verifiedTable"] for row in report["checks"] if "verifiedTable" in row), None)
     gti_power = next((row["gtiPower"] for row in report["checks"] if "gtiPower" in row), None)
     lomb = next((row["lomb"] for row in report["checks"] if "lomb" in row), None)
     manifests = []
@@ -1172,6 +1196,8 @@ def main(directory: Path):
         with ZipFile(directory / Path(report["artifacts"][key]).name) as archive:
             assert archive.testzip() is None
             manifests.append(json.loads(archive.read("manifest.json")))
+            if verified:
+                check_verified_table(directory, manifests[-1], verified)
             if gti_power:
                 check_gti_power(directory, manifests[-1], gti_power)
             if lomb:
@@ -1206,6 +1232,8 @@ def main(directory: Path):
                 check_ingestion(directory, archive, manifests[-1], ingestion)
             if example:
                 check_bundled_example(directory, archive, manifests[-1], example)
+    if verified:
+        print("Verified byte-identical JSON, source ID, import ID, 127 powers and errors in all three projects")
     if gti_power:
         print("Verified 1,015 corrected powers, errors and window flags in all three projects")
     if lomb:
@@ -1271,7 +1299,7 @@ def main(directory: Path):
         print("Verified original and response-calibrated energies, channel data and provenance in all three projects")
     if observations:
         print("Checked 63 pooled Leahy powers, errors, 13 segments, exposure and parent IDs in three projects")
-    if not any((gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
+    if not any((verified, gti_power, observations, calibration, weighted, corrections, splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)

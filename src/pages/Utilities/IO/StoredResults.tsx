@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Alert, Button, FormControl, InputLabel, MenuItem, Select, Stack, Typography } from '@mui/material';
 import type { ApiResponse } from '@/api/client';
-import type { ExportableObject } from '@/api/ioApi';
+import { ioApi, type ExportableObject } from '@/api/ioApi';
+import { TablePreview } from './TableImport';
 import { modelingApi } from '@/api/modelingApi';
 import { PSDFitResults } from '@/components/modeling/PSDModelingWorkbench';
 import { posteriorApi } from '@/api/posteriorApi';
@@ -40,6 +41,8 @@ async function loadView(item: ExportableObject) {
   const { name, kind, result_id: id } = item;
   if (!id) return null;
   switch (kind) {
+    case 'verified_table':
+      return { kind, result: checkedView(item, await ioApi.inspectTable(name, id)) } as const;
     case 'psd_fit':
       return { kind, result: checkedView(item, await modelingApi.getFit(name, id)) } as const;
     case 'psd_posterior':
@@ -78,6 +81,7 @@ function StoredView({ item }: { item: ExportableObject }) {
   if (query.isPending) return <Typography role="status">Opening stored result…</Typography>;
   const view = query.data;
   if (!view) return <Typography>Use export to inspect the full numerical data for this result.</Typography>;
+  if (view.kind === 'verified_table') return <TablePreview result={view.result} />;
   const result = view.result;
   const inputs = { ...result.settings.requested };
   const shared = {

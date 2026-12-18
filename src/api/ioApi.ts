@@ -155,7 +155,25 @@ export interface ExportableObjectsResult {
   provenance: Record<string, unknown>;
 }
 
+export interface VerifiedTable {
+  name: string;
+  backend_session_id: string;
+  result_id: string;
+  provenance: {
+    input_source: {
+      object_name: string;
+      object_type: string;
+      row_count: number;
+      sha256: string;
+    };
+  };
+  column_count: number;
+  columns: { name: string; unit: string | null; preview: string }[];
+  metadata_preview: string;
+}
+
 export interface ExportResult extends UtilityMetadata {
+  sha256?: string;
   path: string;
   bytes: number;
   format: UtilityExportFormat;
@@ -178,6 +196,14 @@ export interface ExportResult extends UtilityMetadata {
 }
 
 export const ioApi = {
+  importTable(params: GrantedPathRequest & { sha256: string; output_name: string }): Promise<ApiResponse<VerifiedTable>> {
+    return apiClient.post(`${IO_PREFIX}/import-table`, params);
+  },
+
+  inspectTable(name: string, id: string): Promise<ApiResponse<VerifiedTable>> {
+    return apiClient.post(`${IO_PREFIX}/inspect-table`, { name, expected_result_id: id });
+  },
+
   inspectFile(params: GrantedPathRequest): Promise<ApiResponse<FileInspectionResult>> {
     return apiClient.post(`${IO_PREFIX}/inspect-file`, params);
   },
