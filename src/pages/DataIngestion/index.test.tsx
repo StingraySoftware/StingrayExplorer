@@ -569,6 +569,9 @@ describe('Data Ingestion granted selections', () => {
     renderWithProviders(<DataIngestionPage />);
 
     expect(await screen.findByText('events')).toBeInTheDocument();
+    const row = screen.getByText('events').closest('li');
+    expect(row).toHaveTextContent('2 events');
+    expect(row?.querySelector('p div, span div')).toBeNull();
     await userEvent.click(
       screen.getByRole('button', { name: 'Export to a native-selected destination' })
     );

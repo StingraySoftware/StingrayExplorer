@@ -2573,6 +2573,7 @@ const DataIngestionPage: React.FC = () => {
                 {index > 0 && <Divider />}
                 <ListItem>
                   <ListItemText
+                    slotProps={{ primary: { component: 'div' }, secondary: { component: 'div' } }}
                     primary={
                       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                         <Typography variant="subtitle1" sx={{
