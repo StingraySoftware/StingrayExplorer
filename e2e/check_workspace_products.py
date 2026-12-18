@@ -177,6 +177,46 @@ def check_cross_spectra(directory, manifests, *, edited_pair=False):
         )
 
 
+def check_colour_handoffs(directory, manifests, identities):
+    """Reconstruct the intensity curve and power bands directly from the photons."""
+    events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
+    inside = (events["PI"] >= 50) & (events["PI"] < 1000)
+    intensity_counts = np.histogram(events["TIME"][inside], np.arange(9) * 16)[0]
+    dt = 1 / 16
+    counts = np.histogram(events["TIME"], np.arange(2049) * dt)[0].reshape(8, 256)
+    freq = np.fft.rfftfreq(256, dt)[1:-1]
+    fft = np.fft.rfft(counts, axis=1)[:, 1:-1]
+    density = 2 * dt * abs(fft) ** 2 / (256 * counts.mean() ** 2)
+    noise = 2 * dt * counts.mean(axis=1) / counts.mean() ** 2
+    for manifest in manifests:
+        renderer = manifest["renderer"]["$dict"]
+        source = manifest["event_ids"]["workspace_observation"]
+        assert identities["id"] == source
+        diagram = renderer["Colour Diagrams"]["$dict"]["result"]["$dict"]
+        assert diagram["source_dataset_id"] == source
+        np.testing.assert_array_equal(diagram["intensity"], intensity_counts / 16)
+        for label in ("Light Curve", "Power Colors"):
+            record = renderer[label]["$dict"]
+            assert record["resultInputs"]["$dict"]["expected_dataset_id"] == source
+        curve = renderer["Light Curve"]["$dict"]["result"]["$dict"]
+        assert curve["result_id"] == identities["curveId"]
+        assert curve["inputs"][0]["$dict"]["dataset_id"] == source
+        np.testing.assert_array_equal(curve["counts"], intensity_counts)
+        power = renderer["Power Colors"]["$dict"]["result"]["$dict"]
+        provenance = power["provenance"]["$dict"]
+        assert provenance["result_id"] == identities["powerId"]
+        assert provenance["input_source"]["$dict"]["dataset_id"] == source
+        np.testing.assert_array_equal(power["time"], diagram["time"])
+        edges = [0.0625, 0.5, 1, 2, 4]
+        for i, label in enumerate("ABCD"):
+            widths = np.maximum(0, np.minimum(freq + 1/32, edges[i+1]) - np.maximum(freq - 1/32, edges[i]))
+            expected = (density - noise[:, None]) @ widths
+            errors = np.sqrt(np.sum((density * widths) ** 2, axis=1))
+            for key, values in (("power_colors", expected), ("band_variance_errors", errors)):
+                np.testing.assert_allclose(power[key]["$dict"][label], values, rtol=1e-12, atol=1e-14)
+    print("Colour handoffs retained the source ID, eight intensity bins, 32 variances and errors")
+
+
 def check_event_jobs(directory, manifests, identities):
     """Check all worker identities, and rebuild correlations and colours from FITS."""
     events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
@@ -500,6 +540,9 @@ def main(directory: Path):
     handoffs = any("datasetId" in row for row in report["checks"])
     cross = any("transfers" in row for row in report["checks"])
     events = next((row["eventJobs"] for row in report["checks"] if "eventJobs" in row), None)
+    colours = next((row["colours"] for row in report["checks"] if "colours" in row), None)
+    if colours:
+        check_colour_handoffs(directory, manifests, colours)
     if events:
         check_event_jobs(directory, manifests, events)
     deadtime = next(
@@ -512,7 +555,7 @@ def main(directory: Path):
     )
     if candidate:
         check_candidate(directory, manifests, candidate)
-    if not any((pairs, handoffs, cross, events, deadtime, candidate, ingestion, example, legacy)):
+    if not any((pairs, handoffs, cross, events, deadtime, candidate, ingestion, example, legacy, colours)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)

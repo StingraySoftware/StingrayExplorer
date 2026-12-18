@@ -20,7 +20,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { checkBundledExample, checkIngestion, checkRemoteIngestion } from './ingestion.mjs';
-import { checkEventWorkers, checkDeadtimeWorkers } from './event-workers.mjs';
+import { checkColourHandoffs, checkEventWorkers, checkDeadtimeWorkers } from './event-workers.mjs';
 import { checkSpectrumWorker, cancelCurveWorker } from './spectrum-workers.mjs';
 import { checkBackendRecovery } from './backend-recovery.mjs';
 import { checkLegacyProject } from './legacy-project.mjs';
@@ -41,6 +41,7 @@ const { values } = parseArgs({ options: {
   'remote-ingestion': { type: 'boolean' },
   'deadtime-workers': { type: 'boolean' },
   'event-workers': { type: 'boolean' },
+  'colour-handoffs': { type: 'boolean' },
   'spectrum-workers': { type: 'boolean' },
   'stored-results': { type: 'boolean' },
   'spectrum-handoffs': { type: 'boolean' },
@@ -463,6 +464,13 @@ try {
     record('PNG and SVG downloads preserve the selected spectrum and displayed axes', { figures });
   }
 
+  if (values['colour-handoffs']) {
+    const colours = await checkColourHandoffs({ page, navigate, choose, responseAfter }, values['event-workers']);
+    record('colour diagram destinations preserve the observation, bands and original segment length', { colours });
+    await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
+    await page.getByText(`Result ID: ${current.data.result_id}`, { exact: true }).waitFor();
+  }
+
   const historyTools = { page, navigate, choose, responseAfter, selectDialog, output,
     currentId: current.data.result_id, workspaceSettled };
   const pairs = values['stored-results'] ? await makeStoredPairs(page, original.data) : null;
@@ -541,6 +549,15 @@ try {
   assert.equal(await page.getByLabel('Significant powers result').innerText(), significanceText);
   assert.ok(reopened.data);
   record('native Open restores original result identities, diagnostic outputs and unsent drafts');
+
+  if (values['colour-handoffs']) {
+    await navigate('/quicklook/color-diagrams', 'Colour Diagrams');
+    await page.getByText('segments: 8', { exact: true }).waitFor();
+    assert.equal(await page.getByLabel('Segment size (s)', { exact: true }).inputValue(), '32');
+    assert.equal(await page.getByRole('button', { name: 'Send to', exact: true }).count(), 0);
+    record('historical colour diagram and edited draft reopen without authorizing stale handoffs');
+    await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
+  }
 
   if (values['backend-recovery']) {
     initialChildren = [...initialChildren, ...await processChildren()];

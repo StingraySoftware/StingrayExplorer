@@ -60,6 +60,14 @@ frequency and power columns. Include
 `python-backend/tests/fixtures/pre_registry_project.srproj` in the
 source tree when testing from an isolated build.
 
+Use `--colour-handoffs` to follow a colour diagram to the intensity-band
+light curve and power colours. This can follow a direct calculation or
+the background result from `--event-workers`. The test changes the
+draft segment length before using both destinations. It checks the
+observation ID and the original segment length, then verifies that the
+historical diagram and edited draft survive reopening. The independent
+reader compares counts, band variances and errors with the FITS photons.
+
 Use `--cross-handoffs` to select two disjoint PI bands, calculate both
 cross spectra and send them to Time Lags. Only the averaged cross spectrum
 also offers Coherence. The checks cover source identities, frequency bins,

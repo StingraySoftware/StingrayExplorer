@@ -65,6 +65,63 @@ export async function checkEventWorkers({ page, navigate, choose, responseAfter 
   return identities;
 }
 
+export async function checkColourHandoffs({ page, navigate, choose, responseAfter }, reuseWorker) {
+  const field = name => page.getByLabel(name, { exact: true });
+  const button = name => page.getByRole('button', { name, exact: true });
+  const colourPage = () => navigate('/quicklook/color-diagrams', 'Colour Diagrams');
+  await colourPage();
+  if (!reuseWorker) {
+    await choose('Event list', /workspace_observation/);
+    await responseAfter('/api/varenergy/color-evolution', () => button('Compute').click());
+  }
+  const id = await page.evaluate(async () => {
+    const { dataApi } = await import('/src/api/dataApi.ts');
+    const lists = await dataApi.listEventLists();
+    return lists.data.find(item => item.name === 'workspace_observation').dataset_id;
+  });
+  assert.ok(id);
+  // Follow the completed result even after an unsent change.
+  await field('Segment size (s)').fill('32');
+  const send = async name => {
+    await button('Send to').click();
+    await page.getByRole('menuitem', { name, exact: true }).click();
+  };
+  await send('Light curve of the intensity band');
+  await page.getByRole('heading', { name: 'Light Curve', exact: true }).waitFor();
+  assert.equal(await field('Time bin dt (s)').inputValue(), '16');
+  await field('Store as').fill('colour_intensity');
+  const checked = async (endpoint, action) => {
+    const [submitted, response] = await Promise.all([
+      page.waitForRequest(item => item.method() === 'POST' && new URL(item.url()).pathname === endpoint),
+      responseAfter(endpoint, action),
+    ]);
+    const input = submitted.postDataJSON();
+    assert.equal(input.event_list_name, 'workspace_observation');
+    assert.equal(input.expected_dataset_id, id);
+    return [input, response.data];
+  };
+  const [curveRequest, curve] = await checked('/api/lightcurve/from-event-list', () => button('Generate').click());
+  assert.deepEqual(curveRequest.selection.energy_range, [0.5, 10]);
+  assert.equal(curve.inputs[0].dataset_id, id);
+  assert.equal(curve.n_bins, 8);
+  await colourPage();
+  await send('Power colours');
+  await page.getByRole('heading', { name: 'Power Colors', exact: true }).waitFor();
+  assert.equal(await field('Segment size (s)').inputValue(), '16');
+  await field('Time bin dt (s)').fill('0.0625');
+  const edges = ['0.0625', '0.5', '1', '2', '4'];
+  for (let i = 0; i < 4; i++) {
+    await field('f min').nth(i).fill(edges[i]);
+    await field('f max').nth(i).fill(edges[i + 1]);
+  }
+  await field('Store as (optional)').fill('colour_powers');
+  const [powerRequest, powers] = await checked('/api/timing/power-colors', () => button('Compute').click());
+  assert.equal(powerRequest.selection, undefined);
+  assert.equal(powers.provenance.input_source.dataset_id, id);
+  assert.equal(powers.time.length, 8);
+  return { id, curveId: curve.result_id, powerId: powers.provenance.result_id };
+}
+
 export async function checkDeadtimeWorkers({ page, navigate, choose, responseAfter }) {
   await navigate('/quicklook/dead-time-corrections', 'Dead Time Corrections');
   const field = (name) => page.getByLabel(name, { exact: true });
