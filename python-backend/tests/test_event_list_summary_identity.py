@@ -39,6 +39,12 @@ def test_summary_dataset_identity_is_stable_and_preserves_existing_fields():
     assert first == [
         {
             "name": "unsorted",
+            "calibration": {"method": "unverified"},
+            "pulsar_clock_warnings": [
+                "TIMEREF is absent or unrecognized. Verify the input time reference before interpreting pulse phases.",
+                "TIMESYS is unknown. Check the time scale of the timing solution.",
+                "MJDREF is missing, invalid or zero. Confirm the absolute epoch before comparing observations.",
+            ],
             "dataset_id": identity,
             "n_events": 3,
             "time_range": [1.0, 3.0],
@@ -77,7 +83,7 @@ def test_summary_does_not_attach_identity_or_populate_parent_lazy_gti():
     summary = _summaries(state)[0]
 
     assert summary["dataset_id"] == state.get_event_identity("observation")
-    assert summary["gti_count"] == 1
+    assert summary["gti_count"] == 0  # No explicit intervals in this source.
     assert events._gti is None
     assert vars(events).keys() == before.keys()
     for name, value in before.items():
@@ -124,3 +130,23 @@ def test_a_name_deleted_between_inventory_and_capture_is_skipped():
 
     assert [entry["name"] for entry in summaries] == ["surviving"]
     assert summaries[0]["dataset_id"] == state.get_event_identity("surviving")
+
+
+def test_clock_advice_uses_the_captured_reference_frame_and_scale():
+    state = StateManager()
+    events = _events([1.0, 2.0])
+    events.mjdref = 58000.125
+    for frame, scale, ephem, expected in [
+        ("LOCAL", "TT", "", "observer"),
+        ("SOLARSYSTEM", "TT", "DE440", "TIMESYS"),
+        ("LOCAL", "TDB", "DE440", "TIMEREF"),
+        ("SOLARSYSTEM", "TDB", "", "ephemeris"),
+        (" solarsystem ", "tdb", "DE440", None),
+    ]:
+        events.timeref, events.timesys, events.ephem = frame, scale, ephem
+        state.add_event_data("source", events)
+        messages = _summaries(state)[0]["pulsar_clock_warnings"]
+        if expected is None:
+            assert messages == []
+        else:
+            assert any(expected in message for message in messages)

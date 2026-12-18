@@ -25,6 +25,7 @@ import stingray
 
 from .assessment_products import _equal
 from .fit_products import _text
+from .pulsar_clock import clock_warnings
 from .scientific_compatibility import stored_gti
 from .simulator_products import _preflight, _json_plain
 
@@ -243,9 +244,11 @@ def _versions():
     }
 
 
-def pulsar_source_warnings(snapshot):
+def pulsar_source_warnings(snapshot, *, clock_policy="v1"):
     """Carry warnings only from the captured, declarative source provenance."""
-    found = []
+    if clock_policy not in (None, "v1"):
+        _fail("clock policy")
+    found = clock_warnings(snapshot["metadata"]) if clock_policy else []
     pending = [snapshot.get("metadata", {})]
     while pending:
         value = pending.pop()
@@ -335,7 +338,7 @@ def build_pulsar_record(
         source_event_list=deepcopy(source_snapshot["identity"]),
         input_snapshot=deepcopy(source_snapshot),
         settings={"requested": deepcopy(request_dict), "effective": effective},
-        provenance={"operation": kind, "versions": _versions()},
+        provenance={"operation": kind, "versions": _versions(), "clock_policy": "v1"},
     )
     record["warnings"] = list(
         dict.fromkeys(
@@ -477,7 +480,12 @@ def _validate_numerical_product(record, kind):
     data = math.prepare_pulsar_data(
         snapshot["time"], snapshot["gti"], controls.get("reference_time")
     )
-    required_warnings = [*pulsar_source_warnings(snapshot), *data["warnings"]]
+    required_warnings = [
+        *pulsar_source_warnings(
+            snapshot, clock_policy=record["provenance"].get("clock_policy")
+        ),
+        *data["warnings"],
+    ]
     if _quantized_source(snapshot):
         required_warnings.append(QUANTIZED_EVENT_WARNING)
     if not set(required_warnings).issubset(record["warnings"]):
@@ -1053,7 +1061,11 @@ def _validate_view_structure(view):
         kind, expected_settings, summary["selected_event_count"]
     ):
         _fail("display public API call record")
-    if not set(pulsar_source_warnings(snapshot)).issubset(view["warnings"]):
+    if not set(
+        pulsar_source_warnings(
+            snapshot, clock_policy=view["provenance"].get("clock_policy")
+        )
+    ).issubset(view["warnings"]):
         _fail("display preserved source warnings")
     if _quantized_source(snapshot) and QUANTIZED_EVENT_WARNING not in view["warnings"]:
         _fail("display quantized clock warning")

@@ -151,3 +151,21 @@ def test_json_multidimensional_nulls_preserve_every_cell_and_axis():
     assert sum(value is None for value in reopened.flat) == np.count_nonzero(mask)
     np.testing.assert_array_equal(reopened[~mask].astype(float), values[~mask])
     assert any("5 masked" in warning for warning in warnings)
+
+
+def test_clock_warnings_survive_projection_and_legacy_products_still_open():
+    record = _record()
+    messages = [m for m in record["warnings"] if "TIMEREF" in m or "MJDREF" in m]
+    assert len(messages) == 2
+    view = build_pulsar_view(record)
+    assert all(m in view["warnings"] for m in messages)
+    for product, validate in [
+        (record, validate_pulsar_product),
+        (view, validate_pulsar_view),
+    ]:
+        altered = deepcopy(product)
+        altered["warnings"].remove(messages[0])
+        with pytest.raises(ValueError, match="warnings"):
+            validate(altered)
+        del altered["provenance"]["clock_policy"]
+        validate(altered)

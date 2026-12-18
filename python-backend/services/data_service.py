@@ -55,6 +55,7 @@ from .event_gti_clock import (
 from .event_selection import selection_mask
 from .event_tables import EventTableError, EventTableReader
 from .event_calibration import calibration_status, mark_import
+from .pulsar_clock import clock_warnings
 from .scientific_compatibility import event_read_options, stored_gti
 from .remote_source import (
     GENERAL_HTTPS_POLICY,
@@ -2192,6 +2193,7 @@ class DataService(BaseService):
                         "name": name,
                         "calibration": calibration_status(event_list),
                         "dataset_id": dataset_id,
+                        "pulsar_clock_warnings": clock_warnings(event_list),
                         "n_events": len(event_list.time),
                         "time_range": _arrival_range(event_list.time),
                         "has_energy": event_list.energy is not None,
