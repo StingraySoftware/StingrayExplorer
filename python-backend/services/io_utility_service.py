@@ -33,7 +33,7 @@ from stingray.bispectrum import Bispectrum
 from stingray.io import high_precision_keyword_read, pi_to_energy, read_rmf
 
 from .result_registry import REGISTRY, kind_of
-from . import verified_table
+from . import spectral_exchange, verified_table
 from .fit_products import claims_psd_fit, fit_identity, fit_table, validate_psd_fit
 from .posterior_products import (
     claims_psd_posterior,
@@ -103,6 +103,7 @@ EXPORT_EXTENSIONS = {
     "json": ".json",
     "fits": ".fits",
     "hdf5": ".hdf5",
+    "qdp": ".qdp",
 }
 EXPORT_OBJECT_TYPES = {kind.export_object_type for kind in REGISTRY}
 STORE_FOR_OBJECT_TYPE = {kind.export_object_type: kind.store for kind in REGISTRY}
@@ -3804,6 +3805,14 @@ class IOUtilityService(BaseService):
                 "notes": "Generic FITS binary table, not an OGIP/HEASoft event product.",
             },
             "hdf5": copy.deepcopy(hdf5_capability or _hdf5_capability()),
+            "qdp": {
+                "supported": object_type in {"spectrum", "analysis_result"},
+                "notes": (
+                    "One-dimensional power, cross or energy spectra up to 32,768 bins. "
+                    "Symmetric X errors are bin half widths. NO marks missing values. "
+                    "Comments preserve units, auxiliary columns and provenance."
+                ),
+            },
         }
         if object_type in {"event_list", "lightcurve"}:
             common["fits"]["notes"] += (
@@ -3957,8 +3966,16 @@ class IOUtilityService(BaseService):
                         if stored and stored["result_id"]:
                             entry["result_id"] = stored["result_id"]
                             entry["backend_session_id"] = stored["backend_session_id"]
+                    if (entry["exportable"] and entry.get("result_id")
+                            and spectral_exchange.eligible(obj, object_type)):
+                        if 0 < row_count <= spectral_exchange.QDP_MAX_ROWS:
+                            entry["formats"].append("qdp")
+                        else:
+                            format_reasons["qdp"] = "QDP requires 1 to 32,768 bins"
                     objects.append(entry)
 
+            if any("qdp" in entry["formats"] for entry in objects):
+                enabled_formats.append("qdp")
             matrix = {
                 object_type: self._format_capabilities(object_type, hdf5_capability)
                 for object_type in sorted(EXPORT_OBJECT_TYPES)
@@ -4168,6 +4185,11 @@ class IOUtilityService(BaseService):
                 raise ValueError(
                     f"Object has {row_count:,} rows; the export cap is {MAX_EXPORT_ROWS:,}"
                 )
+            if requested_format == "qdp" and (
+                not expected_result_id or not spectral_exchange.eligible(obj, object_type)
+                or not 0 < row_count <= spectral_exchange.QDP_MAX_ROWS
+            ):
+                raise ValueError("QDP requires an identified one-dimensional power, cross or energy spectrum with 1 to 32,768 bins")
             table = _export_table_for_object(
                 obj,
                 object_type,
@@ -4176,6 +4198,18 @@ class IOUtilityService(BaseService):
             if len(table) != row_count:
                 raise ValueError(
                     "Export table row count does not match the loaded object"
+                )
+            if requested_format == "qdp":
+                payload = _json_export_payload(
+                    table, object_type=object_type, object_name=object_name,
+                    warnings_out=warning_messages,
+                )
+                receipt = spectral_exchange.export_qdp(
+                    publication, obj, payload, expected_result_id, warning_messages
+                )
+                return self.create_result(
+                    True, receipt, "Exported verified QDP spectrum",
+                    warnings=warning_messages,
                 )
             hdf5_manifest: list[dict[str, Any]] | None = None
             if requested_format == "hdf5":

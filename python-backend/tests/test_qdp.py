@@ -1,0 +1,172 @@
+"""Reopen external QDP spectra independently, including masks and band edges."""
+
+import base64
+import json
+
+import numpy as np
+import pytest
+from astropy.table import Table
+
+from services.io_utility_service import IOUtilityService
+from services.spectral_exchange import verify_qdp
+from services.state_manager import StateManager
+from services.varenergy_service import VarEnergyService
+from tests.test_io_utility_service import (
+    file_grant_secret as file_grant_secret,
+    make_grant,
+)
+from tests.test_spectrum_export import spectra as spectra, _export
+from tests.test_varenergy_service import modulated_event_list
+
+
+def auxiliary(path):
+    chunks = [
+        line.split()[2]
+        for line in path.read_text().splitlines()
+        if line.startswith("! META64 ")
+    ]
+    return json.loads(base64.b64decode("".join(chunks)))
+
+
+@pytest.mark.parametrize("name", ["power", "average_power", "cross", "average_cross"])
+def test_qdp_power_and_complex_components(spectra, tmp_path, name):
+    service = IOUtilityService(spectra)
+    item = next(
+        o
+        for o in service.list_exportable_objects()["data"]["objects"]
+        if o["name"] == name
+    )
+    assert "qdp" in item["formats"]
+    path = tmp_path / "spectrum.qdp"
+    result = _export(service, spectra, name, path, "qdp")
+    assert result["success"], result
+    ps = spectra.get_spectrum_data(name)
+    recovered = Table.read(path, format="ascii.qdp", table_id=0)
+    np.testing.assert_array_equal(recovered["col1"], np.asarray(ps.freq, dtype=float))
+    np.testing.assert_allclose(recovered["col1_err"], ps.df / 2)
+    np.testing.assert_array_equal(
+        recovered["col2"], np.asarray(ps.power.real, dtype=float)
+    )
+    np.testing.assert_array_equal(
+        recovered["col2_err"], np.asarray(ps.power_err.real, dtype=float)
+    )
+    if "cross" in name:
+        np.testing.assert_array_equal(
+            recovered["col3"], np.asarray(ps.power.imag, dtype=float)
+        )
+        np.testing.assert_array_equal(
+            recovered["col3_err"], np.asarray(ps.power_err.imag, dtype=float)
+        )
+    meta = auxiliary(path)
+    assert meta["metadata"]["result_identity"]["result_id"] == item["result_id"]
+    assert meta["column_units"]["freq"] == "Hz"
+    assert meta["columns"]["n_averaged"] == [ps.m] * len(ps.freq)
+    original = path.read_bytes()
+    assert not _export(service, spectra, name, path, "qdp")["success"]
+    assert path.read_bytes() == original
+    altered = original.replace(b"READ SERR 1", b"READ SERR 2", 1)
+    payload = {
+        **meta,
+        "columns": {
+            **meta["columns"],
+            "freq": ps.freq,
+            "power": ps.power,
+            "power_err": ps.power_err,
+        },
+    }
+    if "cross" not in name:
+        with pytest.raises(ValueError, match="order"):
+            verify_qdp(altered, ps, payload)
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "rms_spectrum",
+        "lag_spectrum",
+        "variable_energy_spectrum",
+        "covariance_spectrum",
+        "avg_covariance_spectrum",
+        "excess_variance_spectrum",
+    ],
+)
+def test_energy_logarithmic_edges_and_nulls(tmp_path, method):
+    state = StateManager()
+    state.add_event_data("input", modulated_event_list(n_events=40000))
+    params = (
+        {} if method == "excess_variance_spectrum" else dict(freq_min=0.1, freq_max=1.0)
+    )
+    if method not in ("covariance_spectrum", "excess_variance_spectrum"):
+        params["segment_size"] = 8.0
+    response = getattr(VarEnergyService(state), method)(
+        "input",
+        **params,
+        bin_time=0.0625,
+        energy_min=0.5,
+        energy_max=80.0,
+        n_bands=7,
+        log_bands=True,
+        output_name="bands",
+    )
+    assert response["success"], response
+    obj = state.get_analysis_result("bands")
+    path = tmp_path / "energy.qdp"
+    service = IOUtilityService(state)
+    result = service.export_object(
+        "analysis_result",
+        "bands",
+        "qdp",
+        str(path),
+        make_grant(path, "write"),
+        obj["provenance"]["result_id"],
+    )
+    assert result["success"], result
+    recovered = Table.read(path, format="ascii.qdp", table_id=0)
+    edges = np.geomspace(0.5, 80, 8)
+    np.testing.assert_allclose(recovered["col1"] - recovered["col1_err"], edges[:-1])
+    np.testing.assert_allclose(recovered["col1"] + recovered["col1_err"], edges[1:])
+    for i, field in enumerate(
+        ["counts", "rms", "lag"] if "counts" in obj else ["spectrum"], 2
+    ):
+        for suffix, source in (("", field), ("_err", field + "_error")):
+            column = np.ma.asarray(recovered[f"col{i}{suffix}"], dtype=float)
+            np.testing.assert_array_equal(
+                column.filled(np.nan), np.asarray(obj[source], float)
+            )
+    assert "NO" in path.read_text()
+    assert auxiliary(path)["metadata"]["provenance"] == obj["provenance"]
+
+
+def test_qdp_refuses_invalid_source_or_width(spectra, tmp_path):
+    service = IOUtilityService(spectra)
+    path = tmp_path / "refused.qdp"
+    for identity in (None, "other"):
+        result = service.export_object(
+            "spectrum", "power", "qdp", str(path), make_grant(path, "write"), identity
+        )
+        assert not result["success"] and not path.exists()
+    spectra.get_spectrum_data("power").df = -1
+    assert not _export(service, spectra, "power", path, "qdp")["success"]
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("log, factor", [(False, 2), (True, 0.1)])
+def test_qdp_rebinned_width_is_full_original_support(spectra, tmp_path, log, factor):
+    from services.spectrum_service import SpectrumService
+
+    ps = spectra.get_spectrum_data("average_power")
+    result = SpectrumService(spectra).rebin_spectrum(
+        "average_power", factor, log=log, output_name="grouped"
+    )
+    assert result["success"], result
+    path = tmp_path / "rebinned.qdp"
+    receipt = _export(IOUtilityService(spectra), spectra, "grouped", path, "qdp")
+    assert receipt["success"], receipt
+    table = Table.read(path, format="ascii.qdp", table_id=0)
+    low = table["col1"] - table["col1_err"]
+    high = table["col1"] + table["col1_err"]
+    assert low[0] == pytest.approx(ps.freq[0] - ps.df / 2)
+    np.testing.assert_allclose(low[1:], high[:-1], atol=1e-12)
+    for i, (left, right) in enumerate(zip(low, high, strict=True)):
+        mask = (ps.freq >= left) & (ps.freq < right)
+        np.testing.assert_allclose(table["col2"][i], np.mean(ps.power[mask]))
