@@ -9,6 +9,7 @@ from .analysis_helpers import _reference_value, event_gtis
 from .base_service import BaseService
 from .derived_events import make_lineage, parent_record
 from .scientific_compatibility import stored_gti
+from .spacecraft_orbit import OrbitFile, positions, read_orbit
 from .spectrum_products import _decimal
 from .utility_helpers import (
     MAX_STATE_SNAPSHOT_BYTES,
@@ -22,7 +23,9 @@ class DelayRequest(BaseModel):
     event_list_name: str = Field(min_length=1, max_length=256)
     expected_dataset_id: str = Field(min_length=1, max_length=128)
     output_name: str = Field(min_length=1, max_length=64)
-    method: Literal["geocentric", "binary"]
+    method: Literal["geocentric", "spacecraft", "binary"]
+    orbit: OrbitFile | None = Field(default=None, exclude=True, repr=False)
+    max_gap_s: float | None = Field(default=None, gt=0)
     ra_deg: float | None = Field(default=None, ge=0, lt=360)
     dec_deg: float | None = Field(default=None, ge=-90, le=90)
     axis_light_s: float | None = Field(default=None, gt=0)
@@ -47,9 +50,15 @@ class DelayRequest(BaseModel):
             "eccentricity",
             "omega_deg",
         ):
-            needed = (self.method == "geocentric") == (field in {"ra_deg", "dec_deg"})
+            needed = (self.method != "binary") == (field in {"ra_deg", "dec_deg"})
             if needed != (getattr(self, field) is not None):
                 raise ValueError(f"Incorrect {field} for the selected correction")
+        if (self.method == "spacecraft") != (self.max_gap_s is not None):
+            raise ValueError(
+                "Specify a maximum orbit gap only for spacecraft corrections"
+            )
+        if self.orbit is not None and self.method != "spacecraft":
+            raise ValueError("Only spacecraft corrections accept orbit files")
         if self.method == "binary":
             _epoch(self.periastron_s)
             if 2 * np.pi * self.axis_light_s / self.period_s >= 1 - self.eccentricity:
@@ -65,6 +74,10 @@ def _check_clock(events, method):
         raise ValueError("A positive declared MJD reference is required")
     frame = _reference_value(events, "timeref")
     scale = _reference_value(events, "timesys")
+    if method == "spacecraft" and (frame != "local" or scale != "tt"):
+        raise ValueError(
+            "Spacecraft correction requires clock-corrected TT LOCAL input"
+        )
     if method == "geocentric" and (frame != "geocenter" or scale != "tt"):
         raise ValueError(
             "Earth-centre correction requires geocentric TT. Spacecraft and observatories need their own position history."
@@ -76,7 +89,7 @@ def _check_clock(events, method):
     return epoch
 
 
-def _geocentric(time, request, epoch):
+def _geocentric(time, request, epoch, orbit=None):
     import erfa
     from astropy.time import Time
     from astropy.constants import au, c
@@ -93,6 +106,14 @@ def _geocentric(time, request, epoch):
         [np.cos(dec) * np.cos(ra), np.cos(dec) * np.sin(ra), np.sin(dec)]
     )
     geometric = (earth["p"] @ direction) * (au.value / c.value)
+    if request.method == "spacecraft":
+        # At first order the local TDB offset adds r_sat · v_Earth / c².
+        # The geometric projection includes the spacecraft displacement.
+        position = positions(orbit, time)
+        velocity = earth["v"] * (au.value / 86400)
+        geometric += position @ direction / c.value
+        local = np.einsum("ij,ij->i", position, velocity) / c.value**2
+        return time + (tt.delta_tdb_tt + geometric + local)
     return time + (tt.delta_tdb_tt + geometric)
 
 
@@ -176,13 +197,13 @@ def correct(payload, emit=None):
         return_inverse=True,
     )
     mapped = np.empty_like(times)
-    earth = request.method == "geocentric"
+    earth = request.method != "binary"
     for start in range(0, len(times), 16384):
         if emit:
             emit("progress", (start / len(times), "Mapping photon and GTI clocks"))
         section = slice(start, start + 16384)
         mapped[section] = (
-            _geocentric(times[section], request, epoch)
+            _geocentric(times[section], request, epoch, payload.get("orbit"))
             if earth
             else _binary(times[section], request)
         )
@@ -204,6 +225,11 @@ def correct(payload, emit=None):
         minimum_delta_s=float(np.min(mapped - times)),
         maximum_delta_s=float(np.max(mapped - times)),
     )
+    if request.method == "spacecraft":
+        parameters["orbit_summary"] = payload["orbit"]["summary"]
+        parameters["warnings"] = [
+            "TT LOCAL to TDB uses a linearly interpolated GCRS orbit, ERFA EPV00, fixed ICRS direction and first-order position-dependent clock term. Supply clock-corrected input. No mission clock offsets, gravitational propagation delays or proper motion are applied."
+        ]
     events.time = mapped[inverse[: len(source)]]
     events.gti = mapped[inverse[len(source) :]].reshape(np.shape(intervals))
     events.timesys = "tdb"
@@ -243,12 +269,17 @@ class DelayService(BaseService):
                 request=request.model_dump(), events=events, source_digest=digest
             )
 
+            if request.method == "spacecraft":
+                payload["orbit"] = read_orbit(request.orbit, events, request.max_gap_s)
+
             def publish(product):
                 lineage = product.event_lineage
                 (parent,) = lineage["parents"]
                 params = lineage["parameters"]
                 if (
                     params["source_digest"] != digest
+                    or params.get("orbit_summary")
+                    != payload.get("orbit", {}).get("summary")
                     or lineage["operation"] != "pulsar_" + request.method
                     or params["request"]
                     != request.model_dump(exclude={"background"}, exclude_none=True)
