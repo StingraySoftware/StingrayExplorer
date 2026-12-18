@@ -33,6 +33,7 @@ from stingray.bispectrum import Bispectrum
 from stingray.io import high_precision_keyword_read, pi_to_energy, read_rmf
 
 from .result_registry import REGISTRY, kind_of
+from . import verified_table
 from .fit_products import claims_psd_fit, fit_identity, fit_table, validate_psd_fit
 from .posterior_products import (
     claims_psd_posterior,
@@ -1231,6 +1232,8 @@ def _bispectrum_table(product: Bispectrum) -> Table:
 
 def _analysis_result_row_count(result: Any) -> int:
     """Validate tabular shape and return rows before copying/building a Table."""
+    if verified_table.claims(result):
+        return result["provenance"]["input_source"]["row_count"]
     if isinstance(result, Bispectrum):
         return _bispectrum_rows(result)
     result = _power_color_columns(result)
@@ -3871,7 +3874,13 @@ class IOUtilityService(BaseService):
                     restricted = claims_simulator_product(obj) or claims_pulsar_product(
                         obj
                     )
-                    if reason is None and not restricted:
+                    if verified_table.claims(obj):
+                        formats = ["json"] if reason is None else []
+                        format_reasons.update({
+                            fmt: "Verified imports preserve the original JSON document"
+                            for fmt in enabled_formats if fmt != "json"
+                        })
+                    elif reason is None and not restricted:
                         if hdf5_capability["supported"]:
                             hdf5_reason = _hdf5_object_support_reason(
                                 obj, object_type, name, projection=projection
@@ -3978,6 +3987,34 @@ class IOUtilityService(BaseService):
             )
         except Exception as exception:
             return self.handle_error(exception, "Listing exportable objects")
+
+    def import_verified_table(self, file_path, file_grant, sha256, output_name):
+        try:
+            session = self.state.session_id
+            record, table = verified_table.read_record(
+                file_path, file_grant, sha256, output_name, session
+            )
+            data = verified_table.describe(record, table)
+            with self.state._lock:
+                if session != self.state.session_id:
+                    raise ValueError("The active workspace changed")
+                if not self.state.add_analysis_result_if_absent(output_name, record):
+                    raise ValueError("This result name already exists. Choose another name.")
+            return self.create_result(True, data, "Verified JSON table imported")
+        except Exception as exc:
+            return self.handle_error(exc, "Importing verified table")
+
+    def inspect_verified_table(self, name, expected_result_id):
+        try:
+            record = self.state.copy_analysis_result(name, expected_result_id=expected_result_id)
+            if not verified_table.claims(record):
+                raise ValueError("Select an imported JSON table")
+            _, table = verified_table.verify(record, name)
+            return self.create_result(
+                True, verified_table.describe(record, table), "Verified JSON table"
+            )
+        except Exception as exc:
+            return self.handle_error(exc, "Inspecting verified table")
 
     def _copy_export_object(
         self, object_type: str, object_name: str, expected_result_id: str | None = None
@@ -4100,6 +4137,14 @@ class IOUtilityService(BaseService):
                     raise ValueError(name_reason)
             publication.assert_destination_available()
             obj = self._copy_export_object(object_type, object_name, expected_result_id)
+            if verified_table.claims(obj):
+                receipt = verified_table.export_copy(
+                    publication, obj, object_name, expected_result_id, requested_format
+                )
+                return self.create_result(
+                    True, receipt, "Re-exported the original verified JSON table",
+                    warnings=receipt["warnings"],
+                )
             if (
                 claims_simulator_product(obj) or claims_pulsar_product(obj)
             ) and requested_format not in {
@@ -4218,14 +4263,12 @@ class IOUtilityService(BaseService):
                             separators=(",", ":"),
                         )
 
-            # Astropy's ASCII registry expects a binary-readable file object;
-            # JSON's standard decoder expects text.
-            read_mode = "r" if requested_format == "json" else "rb"
+            # Hash the exact staged bytes, including any platform line endings.
+            json_digest = None
             hdf5_checks: list[str] | None = None
             spectrum_checks: list[str] | None = None
             with publication.open_reader(
-                read_mode,
-                encoding=None if read_mode == "rb" else "utf-8",
+                "rb", encoding=None,
             ) as reopened_stream:
                 if requested_format in {"csv", "ecsv"}:
                     reopened = Table.read(
@@ -4302,16 +4345,21 @@ class IOUtilityService(BaseService):
                         )
                 else:
                     reopened_json = json.load(reopened_stream)
+                    if reopened_stream.tell() <= verified_table.MAX_BYTES:
+                        reopened_stream.seek(0)
+                        json_digest = hashlib.file_digest(
+                            reopened_stream, "sha256"
+                        ).hexdigest()
                     if reopened_json.get("schema") != "stingray-explorer.tabular.v1":
                         raise ValueError("JSON verification found an unexpected schema")
                     reopened_rows = int(reopened_json.get("row_count", -1))
+                    if reopened_json != payload or list(
+                        reopened_json.get("columns", {})
+                    ) != list(payload["columns"]):
+                        raise ValueError(
+                            "JSON semantic verification changed values, units, metadata or column order"
+                        )
                     if semantic_projection:
-                        if reopened_json != payload or list(
-                            reopened_json.get("columns", {})
-                        ) != list(payload["columns"]):
-                            raise ValueError(
-                                "Spectrum semantic verification changed numeric values, units, or frozen result identity"
-                            )
                         # Comparing JSON only to its encoded payload cannot
                         # detect loss in that encoding (e.g. float128 ->
                         # float64). Reconstruct numeric columns and compare
@@ -4381,6 +4429,8 @@ class IOUtilityService(BaseService):
                     parameters=provenance_parameters,
                 ),
             }
+            if json_digest:
+                data["sha256"] = json_digest
             source_identity = (
                 fit_identity(obj)
                 if claims_psd_fit(obj)

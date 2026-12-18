@@ -150,3 +150,30 @@ async def export_object(
         destination_grant=request.destination_grant,
         expected_result_id=request.expected_result_id,
     )
+
+
+class ImportTableRequest(GrantedInputRequest):
+    sha256: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
+    output_name: str = Field(min_length=1, max_length=64)
+
+
+class InspectTableRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    name: str = Field(min_length=1, max_length=64)
+    expected_result_id: str = Field(min_length=1, max_length=128)
+
+
+@router.post("/import-table", response_model=UtilityResponse)
+async def import_table(
+    request: ImportTableRequest,
+    service: IOUtilityService = Depends(get_io_utility_service),
+):
+    return await asyncio.to_thread(service.import_verified_table, **request.model_dump())
+
+
+@router.post("/inspect-table", response_model=UtilityResponse)
+async def inspect_table(
+    request: InspectTableRequest,
+    service: IOUtilityService = Depends(get_io_utility_service),
+):
+    return await asyncio.to_thread(service.inspect_verified_table, **request.model_dump())

@@ -110,6 +110,8 @@ def _stored_kind(record: Any) -> Optional[str]:
         if isinstance(operation, str):
             if operation in STORED_OPERATIONS:
                 return STORED_OPERATIONS[operation][0]
+            if operation == "verified_table_import":
+                return "verified_table"
             return TIMING_KINDS.get(operation)
     return None
 

@@ -662,6 +662,11 @@ class ProjectService(BaseService):
                                 self.state._event_data,
                                 self.state._event_identities,
                             )
+                            from . import verified_table
+
+                            for name, obj in self.state._analysis_results.items():
+                                if verified_table.claims(obj):
+                                    verified_table.verify(obj, name)
                             snapshot_revision = self.state._state_revision
                             payload = {
                                 "schema": ARCHIVE_SCHEMA,
@@ -840,7 +845,11 @@ class ProjectService(BaseService):
                 validate_simulator_product,
             )
 
+            from . import verified_table
+
             for name, obj in state["analysis_results"].items():
+                if verified_table.claims(obj):
+                    verified_table.verify(obj, name)
                 if claims_psd_fit(obj):
                     validate_psd_fit(obj)
                     if obj["name"] != name:

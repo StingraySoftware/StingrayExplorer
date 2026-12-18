@@ -32,6 +32,7 @@ from .simulator_products import (
     validate_simulator_product,
 )
 from .stored_results import STORED_OPERATIONS
+from . import verified_table
 from .pulsar_products import (
     KINDS as PULSAR_KINDS,
     claims_pulsar_kind,
@@ -261,6 +262,15 @@ REGISTRY: Tuple[ResultKind, ...] = (
             claims_pulsar_kind(key),
         )
         for key in PULSAR_KINDS
+    ),
+    ResultKind(
+        "verified_table",
+        "Verified JSON table",
+        "analysis_results",
+        "provenance",
+        "analysis_result",
+        "table",
+        verified_table.claims,
     ),
     ResultKind(
         "table",
