@@ -28,6 +28,7 @@ import { checkBusyNavigation, checkClear, checkConsole, checkKeyboard, checkPend
 import { checkCandidateHandoffs } from './candidate-handoffs.mjs';
 import { checkDashboard } from './dashboard.mjs';
 import { checkCurveTransforms } from './curve-transforms.mjs';
+import { checkEventSplits } from './event-splits.mjs';
 import { checkGtiTable } from './gti-table.mjs';
 import { checkGtiMask } from './gti-mask.mjs';
 import { checkSelectionRemoval } from './selection-removal.mjs';
@@ -55,6 +56,7 @@ const { values } = parseArgs({ options: {
   'colour-handoffs': { type: 'boolean' },
   'curve-segments': { type: 'boolean' },
   'curve-transforms': { type: 'boolean' },
+  'event-splits': { type: 'boolean' },
   'gti-table': { type: 'boolean' },
   'gti-mask': { type: 'boolean' },
   'selection-removal': { type: 'boolean' },
@@ -313,6 +315,12 @@ try {
   assert.equal(lightcurve.data.dt, 0.0625);
   assert.ok(lightcurve.data.warnings.length > 0);
   record('selected photons create a warning-preserving light curve', { result_id: lightcurve.data.result_id });
+
+  if (values['event-splits']) {
+    const partitions = await checkEventSplits({ page, navigate, choose, responseAfter },
+      lightcurve.data.inputs[0].dataset_id);
+    record('four exposure-aware event windows and a reverse-order join retain each source ID', { partitions });
+  }
 
   if (values['gti-table']) {
     const gtiTable = await checkGtiTable({ page, navigate, choose, selectDialog, responseAfter, output },
@@ -796,6 +804,10 @@ try {
     assert.equal(await page.getByLabel('Band end (Hz)', { exact: true }).inputValue(), '3.25');
     record('restored dynamical diagnostic keeps its draft band separate from the result');
     await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
+  }
+  if (values['event-splits']) {
+    await checkEventSplits({ page, navigate, choose, responseAfter });
+    record('event partition results reopen with the separate output prefix draft');
   }
   if (values['gti-table']) {
     await checkGtiTable({ page, navigate, choose, selectDialog, responseAfter, output });

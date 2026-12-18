@@ -602,6 +602,33 @@ def check_streamed(directory, archive, manifest, result_id):
         np.testing.assert_allclose(_array(archive, data[key]), values, rtol=1e-12, atol=1e-12)
 
 
+def check_event_splits(directory, archive, manifest, summary):
+    events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
+    ids = manifest["event_ids"]
+    assert ids["workspace_observation"] == summary["source"]
+    children = summary["products"]
+    assert len(children) == 4
+    rows = manifest["state"]["$dict"]["event_data"]["$dict"]
+    for index, name in enumerate([*(child["name"] for child in children), "native_rejoined"]):
+        joined = name == "native_rejoined"
+        start, stop = (0, 64) if joined else (index * 32, (index + 1) * 32)
+        selected = (events["TIME"] >= start) & (events["TIME"] < stop)
+        item = rows[name]["attributes"]["$dict"]
+        np.testing.assert_array_equal(_array(archive, item["_time"]), events["TIME"][selected])
+        np.testing.assert_array_equal(_array(archive, item["pi"]), events["PI"][selected])
+        np.testing.assert_array_equal(_array(archive, item["_gti"]), [[start, stop]])
+        lineage = item["event_lineage"]["$dict"]
+        parents = [parent["$dict"]["dataset_id"] for parent in lineage["parents"]]
+        if joined:
+            assert ids[name] == summary["joined"]
+            assert parents == [children[1]["dataset_id"], children[0]["dataset_id"]]
+        else:
+            assert ids[name] == children[index]["dataset_id"]
+            assert parents == [summary["source"]]
+            assert selected.sum() == children[index]["n_events"]
+            assert lineage["operation"] == "split_time"
+
+
 def check_gti_table(directory, manifest, summary):
     events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
     selected = (events["PI"] >= 200) & (events["PI"] < 600)
@@ -868,6 +895,7 @@ def main(directory: Path):
     if legacy:
         check_legacy(directory, legacy)
     streamed = next((row["streamedId"] for row in report["checks"] if "streamedId" in row), None)
+    splits = next((row["partitions"] for row in report["checks"] if "partitions" in row), None)
     table = next((row["gtiTable"] for row in report["checks"] if "gtiTable" in row), None)
     mask = next((row["gtiMask"] for row in report["checks"] if "gtiMask" in row), None)
     ingestion = next((row["ingestion"] for row in report["checks"] if "ingestion" in row), None)
@@ -894,6 +922,8 @@ def main(directory: Path):
                 check_curve_selection(directory, archive, manifests[-1], selection)
             if streamed:
                 check_streamed(directory, archive, manifests[-1], streamed)
+            if splits:
+                check_event_splits(directory, archive, manifests[-1], splits)
             if table:
                 check_gti_table(directory, manifests[-1], table)
             if mask:
@@ -955,7 +985,9 @@ def main(directory: Path):
         print(f"Verified {mask['count']} masked times and channels, GTIs and parent IDs in three projects")
     if table:
         print(f"Verified {table['count']} GTIs in each CSV and all three saved workspaces")
-    if not any((table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
+    if splits:
+        print("Verified four event partitions and the rejoined photons in all three projects")
+    if not any((splits, table, mask, pairs, handoffs, cross, curve_pair, events, deadtime, candidate, ingestion, example, legacy, colours, selection, transformed, segments, bispectrum, dashboard, lomb)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)

@@ -197,12 +197,24 @@ Derived event lists
 -------------------
 
 A derived event list is made from loaded lists and stored next to them, marked
-with a **Derived** chip and a record of its parents. Four operations are
-available:
+with a **Derived** chip and a record of its parents. The following operations
+are available.
 
-* **filter** keeps the photons a selection keeps;
+* **filter** keeps the photons a selection keeps.
 * **join** merges lists into one time-ordered list, for example NuSTAR FPMA and
-  FPMB;
-* **sort** puts photons in time order, keeping every column aligned;
+  FPMB.
+* **sort** puts photons in time order, keeping every column aligned.
 * **dead time** simulates detector dead time by removing photons that arrive
   inside a dead window.
+* **Split** groups photons by integer detector ID, stored GTI row or fixed
+  duration. The detector method keeps all photons and the original GTIs.
+  Time and GTI splits use the stored exposure and include each start but
+  exclude each stop. Fixed windows begin at the first GTI start and keep
+  the final partial window. Windows entirely in gaps produce no output.
+  An exposed window containing no photons remains a valid observation.
+
+To split, select a source and choose a prefix of up to 61 characters.
+The resulting names end in ``_01``, ``_02`` and so on, in increasing
+detector or time order. Up to 64 partitions are supported. Cancellation,
+a replaced observation or a name conflict leaves the entire group unsaved.
+The input snapshot is limited to two million cells and 256 MiB.

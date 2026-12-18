@@ -30,6 +30,7 @@ import { DerivedEventList, EventLineage, GtiStrategy, selectionApi } from '@/api
 import { EVENT_LISTS_QUERY_KEY } from '@/hooks/useEventLists';
 import { useEventSelection } from '@/hooks/useEventSelection';
 import { useBackendContext } from '@/context/BackendContext';
+import EventSplitPanel from './EventSplitPanel';
 import EventListSelector from './EventListSelector';
 import EventSelectionField from './EventSelectionField';
 import { captureBackendEpoch } from '@/api/backendEpoch';
@@ -46,6 +47,10 @@ const GTI_STRATEGIES: Array<{ value: GtiStrategy; label: string }> = [
 ];
 const OPERATION_LABELS: Record<string, string> = {
   filter: 'filtered',
+  'gti.save_masked': 'GTI filtered',
+  split_detector: 'split by detector',
+  split_time: 'split by time',
+  split_gti: 'split by GTI',
   join: 'joined',
   sort: 'sorted',
   apply_deadtime: 'dead time',
@@ -94,7 +99,7 @@ const DerivedEventListsPanel: React.FC<DerivedEventListsPanelProps> = ({
   const deadTimeValid = deadTime.trim() !== '' && Number.isFinite(deadTimeValue) && deadTimeValue > 0;
   const outputProblem = nameError(outputName);
   const takenName = eventLists.some((eventList) => eventList.name === outputName);
-  const operations = ['filter', 'join', 'sort', 'deadtime', 'calibrate'] as const;
+  const operations = ['filter', 'join', 'sort', 'deadtime', 'calibrate', 'split'] as const;
   const operation = operations[tab] ?? 'filter';
 
   const sourceId = datasetId || eventLists.find(item => item.name === source)?.dataset_id;
@@ -202,6 +207,7 @@ const DerivedEventListsPanel: React.FC<DerivedEventListsPanelProps> = ({
         <Tab label="Sort" />
         <Tab label="Dead time" />
         <Tab label="PI → energy" />
+        <Tab label="Split" />
       </Tabs>
       <Stack spacing={2} sx={{ maxWidth: 560 }}>
         {(operation === 'filter' || operation === 'sort' || operation === 'deadtime') && (
@@ -296,7 +302,7 @@ const DerivedEventListsPanel: React.FC<DerivedEventListsPanelProps> = ({
             />
           </>
         )}
-        {operation === 'calibrate' ? (
+        {operation === 'split' ? <EventSplitPanel onCreated={onCreated} /> : operation === 'calibrate' ? (
           <Alert severity="info">
             PI → energy calibration needs the instrument&apos;s RMF file, chosen through the native
             file dialog. Use{' '}
