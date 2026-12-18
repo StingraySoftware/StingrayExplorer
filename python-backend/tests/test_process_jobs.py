@@ -57,6 +57,20 @@ def test_progress_and_partials_arrive_before_the_result():
     assert fractions == sorted(fractions)
 
 
+def test_startup_cancellation_terminates_before_input_serialization():
+    import threading
+
+    # A lock cannot cross the process boundary. A cancelled launch must
+    # stop before touching the payload, even when the child imports slowly.
+    outcome = run_process_job(
+        f"{TARGETS}:staged", {"lock": threading.Lock()}, should_cancel=lambda: True
+    )
+    assert outcome.status == "cancelled"
+    assert outcome.worker_pid is not None
+    assert _gone(outcome.worker_pid)
+    assert not outcome.partials
+
+
 def test_worker_errors_are_reported():
     outcome = run_process_job(f"{TARGETS}:failing", {})
     assert outcome.status == "failed"
@@ -76,7 +90,7 @@ def test_cancellation_terminates_the_worker_and_its_children():
     assert _gone(seen["child_pid"])
 
 
-def test_memory_cap_kills_a_runaway_worker_cleanly(monkeypatch):
+def test_memory_cap_kills_a_runaway_worker_cleanly(monkeypatch, tmp_path):
     sampled_peak = 0
     resident_bytes = process_jobs._resident_bytes
 
@@ -98,10 +112,18 @@ def test_memory_cap_kills_a_runaway_worker_cleanly(monkeypatch):
     # the target still has to allocate and hit the measured hard cap.
     cap = startup_peak + 128 * 1024**2
     started = time.monotonic()
-    outcome = run_process_job(f"{TARGETS}:runaway", {}, memory_cap_bytes=cap)
+    receipt = tmp_path / "allocation-observed"
+    outcome = run_process_job(
+        f"{TARGETS}:runaway",
+        {"receipt": receipt},
+        memory_cap_bytes=cap,
+        on_partial=lambda _value: receipt.touch(exist_ok=False),
+    )
     assert outcome.status == "memory_exceeded", outcome
     assert f"{cap / 1024**2:.0f} MB" in outcome.error
     assert outcome.partials, "the worker started allocating before it was stopped"
+    assert outcome.partials == [{"worker_pid": outcome.worker_pid, "bytes": 32 * 1024**2}]
+    assert receipt.exists()
     assert _gone(outcome.worker_pid)
     assert time.monotonic() - started < 60
 

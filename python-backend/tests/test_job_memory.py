@@ -294,11 +294,13 @@ def test_invalid_configured_memory_ceiling_does_not_retain_a_submission(
 
 def test_shutdown_wakes_pending_admission_and_releases_after_running_cleanup():
     manager = _manager()
-    first = _submit(manager, "sleeper_with_child", {})
-    _wait(lambda: manager.get_analysis_output(first.id)["partials"])
-    second = _submit(manager)
-    _wait(lambda: manager.memory_status()["waiting_jobs"] == 1)
-    manager.shutdown()
+    try:
+        first = _submit(manager, "sleeper_with_child", {})
+        _wait(lambda: manager.get_analysis_output(first.id)["partials"])
+        second = _submit(manager)
+        _wait(lambda: manager.memory_status()["waiting_jobs"] == 1)
+    finally:
+        manager.shutdown()
     _wait(lambda: _released(manager))
     assert first.status == second.status == JobStatus.CANCELLED
     assert second.started_at is None

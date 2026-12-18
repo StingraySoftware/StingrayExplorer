@@ -13,15 +13,15 @@ enforces the memory cap on every platform; Linux additionally applies an
 address-space limit inside the worker.
 """
 
-import importlib
 import multiprocessing
 import os
 import queue as queue_module
-import sys
 from dataclasses import dataclass, field
 from typing import Any, Callable, List, Optional
 
 import psutil
+
+from utils.analysis_worker import run_worker
 
 CONTEXT = multiprocessing.get_context("spawn")
 DEFAULT_MEMORY_FRACTION = 0.75
@@ -46,32 +46,9 @@ class ProcessJobOutcome:
     worker_pid: Optional[int] = None
 
 
-def _limit_address_space(memory_cap_bytes):
-    if not sys.platform.startswith("linux") or not memory_cap_bytes:
-        return
-    try:
-        import resource
-
-        # Address space exceeds resident memory, so leave the RSS watchdog
-        # to enforce the exact cap; this only stops a runaway allocation.
-        limit = int(memory_cap_bytes * 4)
-        resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
-    except (ImportError, ValueError, OSError):
-        pass
-
-
 def _worker(target, payload, messages, memory_cap_bytes):
-    _limit_address_space(memory_cap_bytes)
-
-    def emit(kind, data):
-        messages.put((kind, data))
-
-    try:
-        module_name, function_name = target.split(":", 1)
-        function = getattr(importlib.import_module(module_name), function_name)
-        messages.put(("result", function(payload, emit)))
-    except BaseException as error:  # report every failure to the parent
-        messages.put(("error", f"{type(error).__name__}: {error}"))
+    """Preserve the entry point of jobs spawned by an already running backend."""
+    run_worker(target, None, messages, memory_cap_bytes, payload=payload)
 
 
 def _tree(pid):
@@ -122,22 +99,27 @@ def run_process_job(
     """Run ``target`` in a spawned worker and report how it ended."""
     cap = default_memory_cap_bytes() if memory_cap_bytes is None else memory_cap_bytes
     messages = CONTEXT.Queue()
+    # Passing large arrays to Process.start can fill the spawn pipe while
+    # the child imports Stingray. Keep launch small so the parent can poll
+    # cancellation and RSS before handing the input to the ready worker.
+    receiver, sender = CONTEXT.Pipe(duplex=False)
     worker = CONTEXT.Process(
-        target=_worker,
-        args=(target, payload, messages, cap),
+        target=run_worker,
+        args=(target, receiver, messages, cap),
         daemon=True,
         name="stingray-analysis",
     )
     try:
         worker.start()
     except BaseException:
-        # Spawn serializes the payload before execution. A serialization or
-        # launch failure must not strand the queue or a partly started child.
+        sender.close()
+        receiver.close()
         if worker.pid is not None:
             _kill_tree(worker)
         messages.close()
         messages.join_thread()
         raise
+    receiver.close()
     outcome: Optional[ProcessJobOutcome] = None
     partials: List[Any] = []
     try:
@@ -172,12 +154,18 @@ def run_process_job(
                         "or a smaller input"
                     ),
                 )
+            elif kind == "ready":
+                # Keep the existing multiprocessing serialization semantics.
+                # A failed send closes the pipe before we join the worker.
+                with sender:
+                    sender.send(payload)
             elif not worker.is_alive() and messages.empty():
                 outcome = ProcessJobOutcome(
                     "failed",
                     error=f"The analysis worker exited unexpectedly (code {worker.exitcode})",
                 )
     finally:
+        sender.close()
         if worker.is_alive():
             worker.join(timeout=5)
         if worker.is_alive():

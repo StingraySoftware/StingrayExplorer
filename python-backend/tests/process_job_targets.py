@@ -29,6 +29,7 @@ def sleeper_with_child(payload, emit):
 def memory_baseline(payload, emit):
     """Report actual scientific-worker startup memory before any test allocation."""
     import psutil
+    import services.analysis_jobs  # noqa: F401 - measure the scientific stack
 
     resident = psutil.Process().memory_info().rss
     peak = resident
@@ -47,8 +48,19 @@ def memory_baseline(payload, emit):
 
 
 def runaway(payload, emit):
-    blocks = []
-    emit("partial", {"worker_pid": os.getpid()})
+    import services.analysis_jobs  # noqa: F401 - match the baseline imports
+
+    # Start allocating before the receipt, then wait for the real parent
+    # callback. The watchdog may otherwise kill us during a slow RSS sample
+    # before the first partial has left the multiprocessing queue.
+    blocks = [np.ones(4 * 1024 * 1024)]
+    emit("partial", {"worker_pid": os.getpid(), "bytes": blocks[0].nbytes})
+    if "receipt" in payload:
+        deadline = time.monotonic() + 10
+        while not payload["receipt"].exists():
+            if time.monotonic() >= deadline:
+                raise TimeoutError("The parent did not receive the allocation preview")
+            time.sleep(0.01)
     while True:
         # np.ones writes every page, so resident memory really grows.
         blocks.append(np.ones(4 * 1024 * 1024))
