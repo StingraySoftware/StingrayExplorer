@@ -2549,3 +2549,48 @@ def test_response_lookup_unitless_and_bounded(service, tmp_path):
     data = service.inspect_rmf(str(path), make_grant(path, "read"), energy_kev=.5)["data"]
     assert data["match_count"] == 512 and data["preview_truncated"]
     assert len(data["preview_rows"]) == 500
+
+
+@pytest.mark.parametrize("fmt", ["ecsv", "json", "fits"])
+def test_export_preserves_active_curve_clock(service, tmp_path, fmt):
+    curve = service.state.get_lightcurve_data("curve")
+    curve.timesys = "TDB"
+    curve.timeref = "SOLARSYSTEM"
+    curve.ephem = "DE430"
+    curve.gti = np.array([[0.5, 3.5]])
+    # An inherited FITS card is historical. The live clock governs the output.
+    curve.header = fits.Header({"TIMESYS": "TT", "TIMEREF": "LOCAL"})
+    path = tmp_path / f"curve.{fmt}"
+    result = service.export_object(
+        "lightcurve", "curve", fmt, str(path), make_grant(path, "write")
+    )
+    assert result["success"], result
+    if fmt == "json":
+        meta = json.loads(path.read_bytes())["metadata"]
+    elif fmt == "ecsv":
+        meta = Table.read(path, format="ascii.ecsv").meta
+    else:
+        with fits.open(path) as hdus:
+            meta = json.loads(hdus["METADATA"].data["JSON"][0])
+            for hdu in (hdus["DATA"], hdus["GTI"]):
+                assert hdu.header["TIMESYS"] == "TDB"
+                assert hdu.header["TIMEREF"] == "SOLARSYSTEM"
+                assert hdu.header["PLEPHEM"] == "DE430"
+                assert hdu.header["MJDREFI"] + hdu.header["MJDREFF"] == curve.mjdref
+    assert meta["timesys"] == "TDB"
+    assert meta["timeref"] == "SOLARSYSTEM"
+    assert meta["ephem"] == "DE430"
+    assert "TT" in meta["header"]
+    assert meta["mjdref"] == curve.mjdref
+    assert curve.header["TIMESYS"] == "TT"
+
+
+def test_export_does_not_invent_clock_when_missing(service, tmp_path):
+    path = tmp_path / "unknown.fits"
+    result = service.export_object(
+        "lightcurve", "curve", "fits", str(path), make_grant(path, "write")
+    )
+    assert result["success"], result
+    with fits.open(path) as hdus:
+        for hdu in hdus:
+            assert all(key not in hdu.header for key in ("TIMESYS", "TIMEREF", "PLEPHEM"))

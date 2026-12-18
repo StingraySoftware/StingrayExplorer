@@ -2040,6 +2040,22 @@ def _object_row_count(obj: Any, object_type: str) -> int:
     return row_count
 
 
+_CLOCK_CARDS = {"timesys": "TIMESYS", "timeref": "TIMEREF", "ephem": "PLEPHEM"}
+
+
+def _clock_cards(table: Table) -> dict[str, str]:
+    # Preserve unrepresentable or legacy values in METADATA only. Never
+    # infer an active time standard from an inherited header or a default.
+    cards = {}
+    for field, keyword in _CLOCK_CARDS.items():
+        value = table.meta.get(field)
+        if isinstance(value, str):
+            text = value.strip()
+            if text and text.isascii() and text.isprintable():
+                cards[keyword] = text
+    return cards
+
+
 def _table_for_object(
     obj: Any,
     object_type: str,
@@ -2087,6 +2103,12 @@ def _table_for_object(
                     table.meta[attribute] = copy.deepcopy(getattr(obj, attribute))
         else:
             table = obj.to_astropy_table()
+        # Lightcurve.to_astropy_table omits the active time system, reference
+        # and ephemeris even when supplied by the mission file.
+        for field in _CLOCK_CARDS:
+            value = getattr(obj, field, None)
+            if value is not None:
+                table.meta[field] = copy.deepcopy(value)
         if object_type == "event_list":
             if getattr(obj, "energy_origin", None) is not None:
                 from .event_calibration import calibration_status
@@ -2219,6 +2241,7 @@ def _fits_hdul_for_table(
 
     hdus: list[fits.hdu.base.ExtensionHDU | fits.PrimaryHDU] = [primary, data_hdu]
     if object_type in {"event_list", "lightcurve"}:
+        data_hdu.header.update(_clock_cards(table))
         if table.meta.get("gti_status") == "present":
             gti_array = _normalize_gti_array(table.meta["gti"])
             gti_columns = {
@@ -2251,7 +2274,7 @@ def _fits_hdul_for_table(
             gti_hdu.header["HDUCLASS"] = "STINGRAY"
             gti_hdu.header["HDUCLAS1"] = "GTI"
             gti_hdu.header["TIMEUNIT"] = "s"
-            for keyword in ("MJDREF", "MJDREFI", "MJDREFF"):
+            for keyword in ("MJDREF", "MJDREFI", "MJDREFF", *_CLOCK_CARDS.values()):
                 if keyword in data_hdu.header:
                     gti_hdu.header[keyword] = data_hdu.header[keyword]
             hdus.append(gti_hdu)
@@ -4346,6 +4369,11 @@ class IOUtilityService(BaseService):
                                 raise ValueError("FITS DATASUM verification failed")
                         reopened_rows = int(hdul[1].header.get("NAXIS2", 0) or 0)
                         if object_type in {"event_list", "lightcurve"}:
+                            for keyword, value in _clock_cards(table).items():
+                                if hdul[1].header.get(keyword) != value or (
+                                    "GTI" in hdul and hdul["GTI"].header.get(keyword) != value
+                                ):
+                                    raise ValueError(f"FITS {keyword} changed on reopen")
                             if table.meta.get("gti_status") == "present":
                                 expected_gti = _normalize_gti_array(table.meta["gti"])
                                 if "GTI" not in hdul:
