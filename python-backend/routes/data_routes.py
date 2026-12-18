@@ -15,6 +15,7 @@ from models.event_formats import InputEventFormat
 from models.event_selection import EventSelection
 from services.data_service import DataService
 from services.derived_events import GTI_STRATEGIES, DerivedEventService
+from services.event_splits import EventSplitRequest, EventSplitService
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -410,6 +411,17 @@ class DeriveDeadtimeRequest(_DerivedRequest):
     dead_time: float = Field(gt=0)
     paralyzable: bool = False
     dt_sigma: Optional[float] = Field(default=None, ge=0)
+
+
+@router.post("/derived/split")
+async def split_events(request: EventSplitRequest, http_request: Request):
+    """Split an identified observation into a single atomic output group."""
+    state = http_request.app.state
+    return await asyncio.to_thread(
+        EventSplitService(state.state_manager).run,
+        request,
+        getattr(state, "job_manager", None),
+    )
 
 
 @router.post("/derived/filter")

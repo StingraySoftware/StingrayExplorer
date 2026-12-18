@@ -416,6 +416,23 @@ class StateManager:
             self._workspace_changed_locked()
             return True
 
+    def publish_event_group(self, products, session, source_name, source_id):
+        """Check the parent and reserve all names before publishing a split."""
+        if not products or not source_id:
+            raise ValueError("An event split needs a source and at least one product")
+        for product in products.values():
+            kind_of("event_data", product)
+        identities = {name: str(uuid4()) for name in products}
+        with self._lock:
+            if self.session_id != session or self._event_identities.get(source_name) != source_id:
+                raise ValueError("The original event list was deleted or replaced during the split")
+            if self._event_data.keys() & products.keys():
+                raise ValueError("An output event list already exists. Choose a new prefix.")
+            self._event_data.update(products)
+            self._event_identities.update(identities)
+            self._workspace_changed_locked()
+        return identities
+
     def get_event_identity(self, name: str) -> Optional[str]:
         """Return the insertion identity; replacing a name creates a new dataset."""
         with self._lock:

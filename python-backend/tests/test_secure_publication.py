@@ -806,3 +806,54 @@ def test_gti_csv_condition_project_roundtrip_and_grants(tmp_path):
     with pytest.raises((OSError, ValueError)):
         export_table(target.model_copy(update={"path": str(tmp_path / "different.csv")}))
     assert not (tmp_path / "different.csv").exists()
+
+
+@requires_posix_publication
+def test_split_event_project_and_columns(tmp_path):
+    import numpy as np
+    from astropy.table import Table
+
+    from services.event_splits import EventSplitRequest, EventSplitService
+    from services.io_utility_service import IOUtilityService
+    from services.project_service import ProjectService
+    from services.state_manager import StateManager
+    from tests.test_event_splits import install
+
+    state = StateManager()
+    args = install(state)
+    for method in ("detector", "gti", "time"):
+        request = EventSplitRequest(
+            **{**args, "prefix": method}, method=method, duration=2 if method == "time" else None
+        )
+        result = EventSplitService(state).run(request)
+        assert result["success"], result
+    project = tmp_path / "partitions.srproj"
+    saved = ProjectService(state).save(str(project), _write_grant(project), {})
+    assert saved["success"], saved
+    restored = StateManager()
+    opened = ProjectService(restored).reopen(
+        str(project), issue_file_grant(str(project), access="read").grant
+    )
+    assert opened["success"], opened
+    assert state.event_catalog()[1] == restored.event_catalog()[1]
+    for name in restored.list_event_names():
+        if name == "source":
+            continue
+        events = restored.get_event_data(name)
+        original = state.get_event_data(name)
+        assert events.event_lineage == original.event_lineage
+        np.testing.assert_array_equal(events.gti, original.gti)
+        for key in ("time", "pi", "energy", "detector_id", "quality"):
+            np.testing.assert_array_equal(getattr(events, key), getattr(original, key))
+        if not len(events.time):
+            continue
+        path = tmp_path / (name + ".ecsv")
+        exported = IOUtilityService(restored).export_object(
+            "event_list", name, "ecsv", str(path), _write_grant(path),
+            expected_result_id=restored.get_event_identity(name),
+        )
+        assert exported["success"], exported
+        table = Table.read(path, format="ascii.ecsv")
+        for key in ("time", "pi", "energy", "detector_id", "quality"):
+            np.testing.assert_array_equal(table[key], getattr(original, key))
+        assert table.meta["event_lineage"] == original.event_lineage

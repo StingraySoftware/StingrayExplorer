@@ -92,6 +92,7 @@ EXEMPT = {
         "calibrates the stored PI column; selections apply to its result"
     ),
     "/api/utilities/mission-io/identify": "reads the stored mission metadata",
+    "/api/data/derived/split": "partitions an entire observation; filter it first",
     "/api/data/derived/join": "joins whole EventLists; filter each one first",
     "/api/data/derived/sort": "sorts a whole EventList; filter it first",
     "/api/data/derived/deadtime": "applies dead time to a whole EventList",
