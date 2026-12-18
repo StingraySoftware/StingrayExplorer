@@ -137,6 +137,28 @@ below ``1 / (2 dt)``. This conservative application limit uses
 the bin width. Irregular sampling has no single universal Nyquist limit. At most 8,192 frequencies
 and 20 million sample-frequency pairs are evaluated per run.
 
+Cross normalization and cospectral probabilities
+-------------------------------------------------
+
+Cross normalization scales the complex powers and both error components
+by the same positive factor. Use the geometric mean of the two channels'
+mean counts per segment in the normalization formulas below. A conversion
+keeps the original frequency bins and their weights.
+
+The cospectrum is the real part of the cross spectrum. Under the independent
+white-noise Fourier model, each Leahy cospectral ordinate for one segment
+has a unit-scale Laplace distribution. For an average of ``m`` independent
+segments, the null is the difference of two independent unit-scale gamma
+variables of shape ``m``, divided by ``m``. The app evaluates the upper tail
+in log space and reports log base ten probabilities. The Bonferroni
+probability is the smaller of one and the local probability multiplied by
+the number of tested bins. The correction covers only this spectrum.
+
+Shared photons, dead time, intrinsic red noise and nonstationary rates can
+invalidate the null. Check the count statistics and channel independence
+before interpreting any peak. The test requires the original Fourier grid,
+up to 65,536 bins, 8,192 segments and 20 million bin-segment pairs.
+
 Averaging several observations
 ------------------------------
 

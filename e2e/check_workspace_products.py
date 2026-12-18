@@ -128,6 +128,44 @@ def check_diagnostics(directory, manifests, ids):
     print("Verified 84 grouped powers, ridge, shifted average and fractional rms in three archives")
 
 
+def check_cross_products(directory, archive, manifest, products):
+    from scipy.integrate import quad
+    from scipy.stats import gamma, laplace
+
+    events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
+    for item, bins in zip(products, (1024, 32), strict=True):
+        prefix = item["prefix"]
+        state = manifest["state"]["$dict"]
+        spectrum = state["spectrum_data"]["$dict"][prefix + "_fractional"]["attributes"]["$dict"]
+        identity = spectrum["result_identity"]["$dict"]
+        assert identity["result_id"] == item["copy"]
+        assert identity["provenance"]["$dict"]["parent_result"]["$dict"]["result_id"] == item["source"]
+        curves = []
+        for lo in (200, 400):
+            times = events["TIME"][(events["PI"] >= lo) & (events["PI"] < lo + 200)]
+            curves.append(np.histogram(times, np.arange(1025) / 8)[0].reshape(-1, bins))
+        x, y = [np.fft.rfft(curve, axis=1)[:, 1:-1] for curve in curves]
+        raw = np.mean(x.conj() * y, axis=0)
+        counts = np.prod([curve.sum(axis=1).mean() for curve in curves])
+        np.testing.assert_allclose(_array(archive, spectrum["power"]), 2 * bins / 8 * raw / counts,
+                                   atol=1e-13, rtol=1e-12)
+        real = 2 * raw.real / np.sqrt(counts)
+        record = state["analysis_results"]["$dict"][prefix + "_probabilities"]["$dict"]
+        assert record["parent_result_id"] == item["source"]
+        assert record["provenance"]["$dict"]["result_id"] == item["peaks"]
+        assert record["alpha"] == 0.01
+        if bins == 1024:
+            p = laplace.sf(real)
+        else:
+            distribution = gamma(32)
+            p = np.array([quad(lambda y: distribution.pdf(y) * distribution.sf(y + 32 * c),
+                               0, 256, points=[32], epsabs=0, epsrel=1e-12)[0] for c in real])
+        np.testing.assert_allclose(record["cospectrum"], real, atol=1e-12, rtol=1e-12)
+        np.testing.assert_allclose(record["log10_p_local"], np.log10(p), atol=1e-11, rtol=1e-11)
+        np.testing.assert_allclose(record["log10_p_bonferroni"], np.log10(np.minimum(1, p*len(p))), atol=1e-11)
+        np.testing.assert_array_equal(record["significant"], p*len(p) <= 0.01)
+
+
 def check_cross_spectra(directory, manifests, *, edited_pair=False, curve_pair=None):
     """Reconstruct complex cross powers from the two recorded PI selections."""
     events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
@@ -1025,6 +1063,7 @@ def main(directory: Path):
     ingestion = next((row["ingestion"] for row in report["checks"] if "ingestion" in row), None)
     example = next((row["example"] for row in report["checks"] if "example" in row), None)
     segments = next((row["segments"] for row in report["checks"] if "segments" in row), None)
+    products = next((row["crossProducts"] for row in report["checks"] if "crossProducts" in row), None)
     observations = next((row["observations"] for row in report["checks"] if "observations" in row), None)
     transformed = next((row["transformed"] for row in report["checks"] if "transformed" in row), None)
     selection = next((row["curveSelection"] for row in report["checks"] if "curveSelection" in row), None)
@@ -1047,6 +1086,8 @@ def main(directory: Path):
                 check_weighted(directory, archive, manifests[-1], weighted)
             if corrections:
                 check_corrections(directory, archive, manifests[-1], corrections)
+            if products:
+                check_cross_products(directory, archive, manifests[-1], products)
             if observations:
                 check_observation_average(directory, archive, manifests[-1], observations)
             if transformed:
@@ -1140,6 +1181,8 @@ def main(directory: Path):
         check_diagnostics(directory, manifests, diagnostics)
     if handoffs:
         check_spectra(directory, manifests)
+    if products:
+        print("Checked 526 complex conversions and Laplace / gamma tail probabilities in three projects")
     if cross or curve_pair:
         edited = any(row.get("editedTimingPair") for row in report["checks"])
         check_cross_spectra(directory, manifests, edited_pair=edited and not curve_pair, curve_pair=curve_pair)

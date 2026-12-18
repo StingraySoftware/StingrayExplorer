@@ -1,3 +1,4 @@
+import CrossProducts from '@/components/analysis/CrossProducts';
 import { useCurvePair } from '@/hooks/useCurvePair';
 import { useSpectrumJob } from '@/hooks/useTimingJob';
 import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
@@ -371,6 +372,11 @@ const CrossSpectrumPage: React.FC = () => {
                         height={240}
                       />
                     </Box>
+                  )}
+                  {lastStoredName && result.result_id && (
+                    <CrossProducts page="CrossSpectrum" name={lastStoredName} id={result.result_id}
+                      norm={result.norm} disabled={running || !storedResultAvailable}
+                      catalog={existingSpectra.isSuccess ? existingSpectra.data : undefined} />
                   )}
                 </Stack>
               ) : (

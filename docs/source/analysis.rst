@@ -211,6 +211,19 @@ Choose the same bin width when creating the curves. **Send to** carries both
 curve IDs in their original order and the segment size for averaged results.
 If a curve has been replaced, select its new version explicitly.
 
+Give a cross spectrum a name to access **Cross normalization** and
+**Cospectral significance** below its plots. Choose a different target
+normalization and enter a new name to retain a converted copy. The
+conversion leaves the original spectrum and its follow-up actions in place.
+
+For a positive-peak test, check that the channels have independent white
+Poisson noise. The test uses the real Leahy cross power of the original
+frequency bins. Choose a family-wise probability between zero and one.
+The results show the strongest bin and mark bins passing the corrected
+threshold with diamonds. Give the table a name to export all bins. The
+noise confirmation applies only to the selected source. See :doc:`science`
+for the model and limits.
+
 Generate a light curve or select an existing one and click **View**.
 For a weighted light curve, import an event file with the desired column
 listed in **Advanced Options → Additional Columns**. Enter its name under

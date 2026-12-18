@@ -36,6 +36,7 @@ import { checkGtiTable } from './gti-table.mjs';
 import { checkGtiMask } from './gti-mask.mjs';
 import { checkSelectionRemoval } from './selection-removal.mjs';
 import { checkDynamicalDiagnostics } from './dynamical-diagnostics.mjs';
+import { checkCrossProducts } from './cross-products.mjs';
 import { checkCrossHandoffs } from './cross-handoffs.mjs';
 import { checkPlotDownloads } from './plot-downloads.mjs';
 import { openCatalog, makeStoredPairs, checkStoredPairs, checkSimulationHandoff } from './stored-results.mjs';
@@ -76,6 +77,7 @@ const { values } = parseArgs({ options: {
   'lomb-scargle': { type: 'boolean' },
   'dynamical-diagnostics': { type: 'boolean' },
   'curve-pair': { type: 'boolean' },
+  'cross-products': { type: 'boolean' },
   'cross-handoffs': { type: 'boolean' },
   'plot-downloads': { type: 'boolean' },
   output: { type: 'string' },
@@ -553,11 +555,16 @@ try {
       : 'correlation, energy and colour workers match the direct analyses', { eventJobs, correlationsOnly });
   }
 
-  if (values['cross-handoffs'] || workers) {
+  let crossProducts;
+  if (values['cross-handoffs'] || values['cross-products'] || workers) {
     const transfers = await checkCrossHandoffs({ page, navigate, choose, responseAfter }, workers, values.ingestion);
     record('cross-spectrum handoffs retain both bands, source IDs, frequency grid and phase', {
       transfers, editedTimingPair: Boolean(values.ingestion),
     });
+    if (values['cross-products']) {
+      crossProducts = await checkCrossProducts({ page, navigate, responseAfter }, transfers);
+      record('both cross spectra keep separate normalization and probability results', { crossProducts });
+    }
   }
 
   if (values['curve-pair']) {
@@ -885,6 +892,16 @@ try {
     await page.getByText('Result ID: ' + weighted, { exact: true }).waitFor();
     await page.getByText('Weights from weight', { exact: true }).waitFor();
     record('reopened weighted curve keeps the source label and separate unweighted draft');
+    await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
+  }
+  if (crossProducts) {
+    await navigate('/quicklook/avg-cross-spectrum', 'Averaged Cross Spectrum');
+    for (const id of [crossProducts[1].source, crossProducts[1].copy, crossProducts[1].peaks]) {
+      await page.getByText('Result ID: ' + id, { exact: true }).waitFor();
+    }
+    assert.equal(await page.getByLabel('Family-wise probability').inputValue(), '0.025');
+    assert.ok(!await page.getByLabel('Both channels have independent white Poisson noise').isChecked());
+    record('cross-spectrum IDs and distinct probability draft reopen without silently affirming independence');
     await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
   }
   if (observations) {
