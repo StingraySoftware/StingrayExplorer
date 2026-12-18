@@ -32,6 +32,7 @@ import type { Data } from 'plotly.js';
 import PageTemplate from '@/components/common/PageTemplate';
 import PlotlyChart from '@/components/plots/PlotlyChart';
 import EventListSelector from '@/components/analysis/EventListSelector';
+import { useEventListInput } from '@/hooks/useEventListInput';
 import EventSelectionField from '@/components/analysis/EventSelectionField';
 import { useEventSelection } from '@/hooks/useEventSelection';
 import AnalysisResultIdentity from '@/components/analysis/AnalysisResultIdentity';
@@ -78,7 +79,8 @@ const DeadTimeCorrectionsPage: React.FC = () => {
   const [calculatorDeadTime, setCalculatorDeadTime] = useWorkspaceState(form.calculatorDeadTime, '0.0025');
 
   // Panel (b) — model (Zhang+95) PDS correction
-  const [pdsEventList, setPdsEventList] = useWorkspaceState(form.pdsEventList, '');
+  const pdsSource = useEventListInput({ prefix: form.prefix + ':pds', eventList: form.pdsEventList });
+  const pdsEventList = pdsSource.eventList;
   const pdsSelection = useEventSelection(form.pdsSelection);
   const [pdsDt, setPdsDt] = useWorkspaceState(form.pdsDt, '0.001');
   const [pdsSegmentSize, setPdsSegmentSize] = useWorkspaceState(form.pdsSegmentSize, '20');
@@ -88,8 +90,14 @@ const DeadTimeCorrectionsPage: React.FC = () => {
   const [pdsLogAxes, setPdsLogAxes] = useWorkspaceState(form.pdsLogAxes, true);
 
   // Panel (c) — FAD correction
-  const [fadEventList1, setFadEventList1] = useWorkspaceState(form.fadEventList1, '');
-  const [fadEventList2, setFadEventList2] = useWorkspaceState(form.fadEventList2, '');
+  const first = useEventListInput({ prefix: form.prefix + ':fad1', eventList: form.fadEventList1 });
+  const second = useEventListInput({ prefix: form.prefix + ':fad2', eventList: form.fadEventList2 });
+  const fadEventList1 = first.eventList;
+  const fadEventList2 = second.eventList;
+  const detectorIds: [string | null, string | null] = [
+    first.identity.expected_dataset_id ?? null, second.identity.expected_dataset_id ?? null,
+  ];
+  const fadIdentity = detectorIds.some(Boolean) ? { expected_dataset_ids: detectorIds } : {};
   const fadSelection1 = useEventSelection(form.fadSelection1);
   const fadSelection2 = useEventSelection(form.fadSelection2);
   const [fadDt, setFadDt] = useWorkspaceState(form.fadDt, '0.001');
@@ -172,6 +180,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
     ...storeAsParam(pdsOutputName),
     operation: 'pds_correction',
     event_list_name: pdsEventList,
+    ...pdsSource.identity,
     ...(pdsSelection.selection ? { selection: pdsSelection.selection } : {}),
     dt: pdsDtNum,
     segment_size: pdsSegmentNum,
@@ -194,6 +203,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
     const params = {
       ...storeAsParam(pdsOutputName),
       event_list_name: pdsEventList,
+      ...pdsSource.identity,
       ...(pdsSelection.selection ? { selection: pdsSelection.selection } : {}),
       dt: pdsDtNum,
       segment_size: pdsSegmentNum,
@@ -256,6 +266,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
     operation: 'fad_correction',
     event_list_1_name: fadEventList1,
     event_list_2_name: fadEventList2,
+    ...fadIdentity,
     ...(fadSelection1.selection ? { selection_1: fadSelection1.selection } : {}),
     ...(fadSelection2.selection ? { selection_2: fadSelection2.selection } : {}),
     dt: fadDtNum,
@@ -271,6 +282,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
       ...storeAsParam(fadOutputName),
       event_list_1_name: fadEventList1,
       event_list_2_name: fadEventList2,
+      ...fadIdentity,
       ...(fadSelection1.selection ? { selection_1: fadSelection1.selection } : {}),
       ...(fadSelection2.selection ? { selection_2: fadSelection2.selection } : {}),
       dt: fadDtNum,
@@ -349,8 +361,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
                   <Typography variant="subtitle2">Model correction parameters</Typography>
                   <EventListSelector
                     label="Event list"
-                    value={pdsEventList}
-                    onChange={setPdsEventList}
+                    {...pdsSource.selector}
                   />
                   <EventSelectionField
                     eventListName={pdsEventList}
@@ -433,8 +444,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
                   <Typography variant="subtitle2">FAD parameters</Typography>
                   <EventListSelector
                     label="Detector 1 event list"
-                    value={fadEventList1}
-                    onChange={setFadEventList1}
+                    {...first.selector}
                   />
                   <EventSelectionField
                     label="Detector 1 photons"
@@ -444,8 +454,7 @@ const DeadTimeCorrectionsPage: React.FC = () => {
                   />
                   <EventListSelector
                     label="Detector 2 event list"
-                    value={fadEventList2}
-                    onChange={setFadEventList2}
+                    {...second.selector}
                   />
                   <EventSelectionField
                     label="Detector 2 photons"

@@ -298,6 +298,36 @@ def check_event_jobs(directory, manifests, identities, correlations_only=False):
         print("Five excess-variance bands and eight colour segments verified")
 
 
+def check_bispectrum(directory, archive, manifest, identity):
+    """Rebuild the unbiased lag grid and uniform-window complex spectrum."""
+    events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
+    counts = np.histogram(events["TIME"], np.arange(1025) / 8)[0]
+    signal = counts - counts.mean()
+    lags = np.arange(-5, 6)
+    third = np.empty((11, 11))
+    for i, a in enumerate(lags):
+        for j, b in enumerate(lags):
+            valid = np.arange(-min(0, a, b), len(signal) - max(0, a, b))
+            third[i, j] = np.mean(signal[valid] * signal[valid + a] * signal[valid + b])
+    windowed = third * (np.abs(np.add.outer(lags, lags)) < 5)
+    expected = np.fft.fftshift(np.fft.fft2(np.fft.ifftshift(windowed)))
+    source = manifest["event_ids"]["workspace_observation"]
+    assert source == identity["source"]
+    snapshot = manifest["renderer"]["$dict"]["Bispectrum"]["$dict"]
+    assert snapshot["resultInputs"]["$dict"]["expected_dataset_id"] == source
+    result = snapshot["result"]["$dict"]
+    assert result["scale"] == "unbiased" and result["window"] == "uniform"
+    stored = manifest["state"]["$dict"]["analysis_results"]["$dict"]["native_bispectrum"]["attributes"]["$dict"]
+    provenance = stored["provenance"]["$dict"]
+    assert provenance["result_id"] == snapshot["resultIdentity"]["$dict"]["resultId"] == identity["id"]
+    assert provenance["input_source"]["$dict"]["dataset_id"] == source
+    np.testing.assert_array_equal(result["lags"], lags / 8)
+    np.testing.assert_allclose(_array(archive, stored["cum3"]), third, rtol=1e-12, atol=1e-12)
+    actual = result["bispec_mag"] * np.exp(1j * np.asarray(result["bispec_phase"]))
+    np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(_array(archive, stored["bispec"]), expected, rtol=1e-12, atol=1e-12)
+
+
 def check_deadtime_jobs(directory, manifests, identities):
     """Check independent counters and recover the uncorrected Leahy powers."""
     first, second = (
@@ -313,9 +343,20 @@ def check_deadtime_jobs(directory, manifests, identities):
     expected = 2 * np.mean(abs(fft) ** 2, axis=0) / segments.sum(axis=1).mean()
     for manifest in manifests:
         renderer = manifest["renderer"]["$dict"]
+        ids = [manifest["event_ids"][name] for name in ("counter_1", "counter_2")]
+        assert ids[0] != ids[1]
+        stored = manifest["state"]["$dict"]["analysis_results"]["$dict"]
         for page, identity in identities.items():
             snapshot = renderer[page]["$dict"]
             assert snapshot["resultIdentity"]["$dict"]["resultId"] == identity
+            pair = page == "FAD Correction"
+            name = "queued_fad-correction" if pair else "queued_pds-correction"
+            key = "dataset_ids" if pair else "dataset_id"
+            source = ids if pair else ids[0]
+            assert snapshot["resultInputs"]["$dict"]["expected_" + key] == source
+            provenance = stored[name]["$dict"]["provenance"]["$dict"]
+            assert provenance["result_id"] == identity
+            assert provenance["input_source"]["$dict"][key] == source
         model = renderer["Dead-time PDS Correction"]["$dict"]["result"]["$dict"]
         assert model["n_segments"] == 16
         np.testing.assert_allclose(
@@ -598,11 +639,14 @@ def main(directory: Path):
     ingestion = next((row["ingestion"] for row in report["checks"] if "ingestion" in row), None)
     example = next((row["example"] for row in report["checks"] if "example" in row), None)
     selection = next((row["curveSelection"] for row in report["checks"] if "curveSelection" in row), None)
+    bispectrum = next((row["bispectrum"] for row in report["checks"] if "bispectrum" in row), None)
     manifests = []
     for key in ("project", "projectCopy", "protectedProject"):
         with ZipFile(directory / Path(report["artifacts"][key]).name) as archive:
             assert archive.testzip() is None
             manifests.append(json.loads(archive.read("manifest.json")))
+            if bispectrum:
+                check_bispectrum(directory, archive, manifests[-1], bispectrum)
             if selection:
                 check_curve_selection(directory, archive, manifests[-1], selection)
             if streamed:
@@ -613,6 +657,8 @@ def main(directory: Path):
                 check_bundled_example(directory, archive, manifests[-1], example)
     if selection:
         print("Selected light curve: 2048 bins, 1023 single and 127 averaged powers and errors verified")
+    if bispectrum:
+        print("Bispectrum source, 121 third moments and 121 complex cells verified across three archives")
     if example:
         print("Bundled example matches the FITS histogram and independent FFT in all projects and ECSV")
     if streamed:
@@ -648,7 +694,7 @@ def main(directory: Path):
     )
     if candidate:
         check_candidate(directory, manifests, candidate)
-    if not any((pairs, handoffs, cross, events, deadtime, candidate, ingestion, example, legacy, colours, selection)):
+    if not any((pairs, handoffs, cross, events, deadtime, candidate, ingestion, example, legacy, colours, selection, bispectrum)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)

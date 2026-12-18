@@ -20,7 +20,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { checkBundledExample, checkIngestion, checkRemoteIngestion } from './ingestion.mjs';
-import { checkColourHandoffs, checkEventWorkers, checkDeadtimeWorkers } from './event-workers.mjs';
+import { checkBispectrum, checkColourHandoffs, checkEventWorkers, checkDeadtimeWorkers } from './event-workers.mjs';
 import { checkSpectrumWorker, cancelCurveWorker } from './spectrum-workers.mjs';
 import { checkBackendRecovery } from './backend-recovery.mjs';
 import { checkLegacyProject } from './legacy-project.mjs';
@@ -43,6 +43,7 @@ const { values } = parseArgs({ options: {
   'bundled-example': { type: 'boolean' },
   'remote-ingestion': { type: 'boolean' },
   'deadtime-workers': { type: 'boolean' },
+  'bispectrum': { type: 'boolean' },
   'event-workers': { type: 'boolean' },
   'correlation-workers': { type: 'boolean' },
   'colour-handoffs': { type: 'boolean' },
@@ -346,6 +347,11 @@ try {
   if (values['candidate-handoffs']) {
     const candidate = await checkCandidateHandoffs({ page, navigate, choose, responseAfter });
     record('spectrum to fit and peak to pulsar handoffs preserve source, epoch and units', { candidate });
+  }
+
+  if (values.bispectrum) {
+    const bispectrum = await checkBispectrum({ page, navigate, choose, responseAfter });
+    record('bispectrum keeps the manually selected photon source', { bispectrum });
   }
 
   if (values['deadtime-workers']) {

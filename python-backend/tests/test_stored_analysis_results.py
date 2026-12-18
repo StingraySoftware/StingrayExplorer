@@ -723,6 +723,65 @@ def test_concurrent_timing_publication_has_one_winner(loaded_state):
     assert list_stored_records(loaded_state) == [winner["stored_result"]]
 
 
+DEADTIME_COUNTERS = [
+    ("deadtime_pds_correction", "dead"),
+    ("deadtime_fad_correction", "det_a"),
+    ("deadtime_fad_correction", "det_b"),
+]
+
+
+@pytest.mark.parametrize("operation,target", DEADTIME_COUNTERS)
+def test_deadtime_refuses_counter_change_during_calculation(inputs, operation, target):
+    import sys
+
+    state = _state(inputs)
+    original = state.get_event_identity(target)
+
+    def replace_after_capture(frame, event, result):
+        if event == "return" and frame.f_code is StateManager.copy_event_data_with_identity.__code__:
+            if result[1] == original:
+                state.add_event_data(target, inputs[target])
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(replace_after_capture)
+        result = CASES[operation][0](state, output_name="late")
+    finally:
+        sys.setprofile(previous)
+    assert state.get_event_identity(target) != original
+    assert not result["success"]
+    assert "replaced" in result["message"].lower()
+    assert state.get_analysis_result("late") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation,target", DEADTIME_COUNTERS)
+async def test_deadtime_refuses_replaced_counter(inputs, operation, target):
+    from services.job_manager import JobManager
+    from tests.test_process_jobs import _client
+    from tests.test_workspace_workflow import _empty_app
+
+    app = _empty_app()
+    state = app.state.state_manager = _state(inputs)
+    jobs = app.state.job_manager = JobManager(state, None, max_workers=1)
+    path, body = ROUTES[operation]
+    request = dict(body, output_name="stale")
+    if target == "dead":
+        request["expected_dataset_id"] = state.get_event_identity(target)
+    else:
+        request["expected_dataset_ids"] = [state.get_event_identity(k) for k in ("det_a", "det_b")]
+    state.add_event_data(target, inputs[target])
+    try:
+        async with await _client(app) as client:
+            for background in (False, True):
+                result = (await client.post(path, json=dict(request, background=background))).json()
+                assert not result["success"], "Reused counter name accepted"
+                assert "replaced" in result["message"].lower()
+                assert state.get_analysis_result("stale") is None
+    finally:
+        jobs.shutdown()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ROUTES)
 async def test_stored_event_worker_matches_direct(inputs, operation):
@@ -739,6 +798,10 @@ async def test_stored_event_worker_matches_direct(inputs, operation):
             direct = (await client.post(path, json={**body, "output_name": "direct"})).json()
             assert direct["success"], direct["message"]
             request = {**body, "output_name": "worker", "background": True}
+            if operation == "deadtime_pds_correction":
+                request["expected_dataset_id"] = state.get_event_identity("dead")
+            elif operation == "deadtime_fad_correction":
+                request["expected_dataset_ids"] = [state.get_event_identity(k) for k in ("det_a", "det_b")]
             submitted = (await client.post(path, json=request)).json()
             assert submitted["success"], submitted["message"]
             assert "job_id" in submitted["data"], "Background request ran synchronously"
@@ -760,6 +823,10 @@ async def test_stored_event_worker_matches_direct(inputs, operation):
             assert provenance["result_id"] == identity["result_id"]
             assert provenance["operation"] == operation
             assert provenance["input_source"] == expected["provenance"]["input_source"]
+            if operation == "deadtime_pds_correction":
+                assert provenance["input_source"]["dataset_id"] == request["expected_dataset_id"]
+            elif operation == "deadtime_fad_correction":
+                assert provenance["input_source"]["dataset_ids"] == request["expected_dataset_ids"]
             for column in CASES[operation][1]:
                 np.testing.assert_array_equal(record[column], expected[column])
             duplicate = (await client.post(path, json=request)).json()

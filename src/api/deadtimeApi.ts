@@ -52,6 +52,7 @@ export const deadtimeApi = {
    */
   async pdsCorrection(params: {
     event_list_name: string;
+    expected_dataset_id?: string;
     selection?: EventSelection | null;
     /** Also store the result under this name (General I/O, projects). */
     output_name?: string | null;
@@ -63,6 +64,7 @@ export const deadtimeApi = {
   }): Promise<ApiResponse<PdsCorrectionData>> {
     return apiClient.post('/api/deadtime/pds-correction', {
       event_list_name: params.event_list_name,
+      ...(params.expected_dataset_id ? { expected_dataset_id: params.expected_dataset_id } : {}),
       selection: params.selection ?? undefined,
       ...(params.output_name ? { output_name: params.output_name } : {}),
       dt: params.dt,
@@ -80,6 +82,7 @@ export const deadtimeApi = {
   async fadCorrection(params: {
     event_list_1_name: string;
     event_list_2_name: string;
+    expected_dataset_ids?: [string | null, string | null];
     selection_1?: EventSelection | null;
     selection_2?: EventSelection | null;
     /** Also store the result under this name (General I/O, projects). */
@@ -92,6 +95,7 @@ export const deadtimeApi = {
     return apiClient.post('/api/deadtime/fad-correction', {
       event_list_1_name: params.event_list_1_name,
       event_list_2_name: params.event_list_2_name,
+      ...(params.expected_dataset_ids ? { expected_dataset_ids: params.expected_dataset_ids } : {}),
       selection_1: params.selection_1 ?? undefined,
       selection_2: params.selection_2 ?? undefined,
       ...(params.output_name ? { output_name: params.output_name } : {}),

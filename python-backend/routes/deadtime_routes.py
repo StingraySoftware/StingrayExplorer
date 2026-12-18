@@ -31,6 +31,7 @@ class PdsCorrectionRequest(BaseModel):
     # of 2, so the service always builds the spectrum with norm="leahy".
     # No `paralyzable` field: stingray raises NotImplementedError for it.
     event_list_name: str
+    expected_dataset_id: Optional[str] = None
     selection: Optional[EventSelection] = None
     # Optional: also store the result under this name (General I/O, projects).
     background: bool = False
@@ -45,6 +46,7 @@ class PdsCorrectionRequest(BaseModel):
 class FadCorrectionRequest(BaseModel):
     event_list_1_name: str
     event_list_2_name: str
+    expected_dataset_ids: Optional[tuple[Optional[str], Optional[str]]] = None
     selection_1: Optional[EventSelection] = None
     selection_2: Optional[EventSelection] = None
     # Optional: also store the result under this name (General I/O, projects).
@@ -72,6 +74,7 @@ async def pds_correction(
     return await asyncio.to_thread(
         service.calculate_pds_correction,
         event_list_name=request.event_list_name,
+        expected_dataset_id=request.expected_dataset_id,
         selection=request.selection,
         output_name=request.output_name,
         dt=request.dt,
@@ -98,6 +101,7 @@ async def fad_correction(
         service.calculate_fad_correction,
         event_list_1_name=request.event_list_1_name,
         event_list_2_name=request.event_list_2_name,
+        expected_dataset_ids=request.expected_dataset_ids,
         selection_1=request.selection_1,
         selection_2=request.selection_2,
         output_name=request.output_name,

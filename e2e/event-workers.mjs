@@ -147,8 +147,40 @@ export async function checkColourHandoffs({ page, navigate, choose, responseAfte
   return { id, curveId: curve.result_id, powerId: powers.provenance.result_id };
 }
 
+export async function checkBispectrum({ page, navigate, choose, responseAfter }) {
+  await navigate('/quicklook/bispectrum', 'Bispectrum');
+  const field = name => page.getByLabel(name, { exact: true });
+  const source = await page.evaluate(async () => {
+    const { dataApi } = await import('/src/api/dataApi.ts');
+    const lists = await dataApi.listEventLists();
+    return lists.data.find(row => row.name === 'workspace_observation').dataset_id;
+  });
+  assert.ok(source);
+  await choose('Event list', /workspace_observation/);
+  await field('Time bin dt (s)').fill('0.125');
+  await field('Max lag (bins)').fill('5');
+  await field('Store as (optional)').fill('native_bispectrum');
+  const endpoint = '/api/timing/bispectrum';
+  const [submitted, result] = await Promise.all([
+    page.waitForRequest(item => item.method() === 'POST' && new URL(item.url()).pathname === endpoint),
+    responseAfter(endpoint, () => page.getByRole('button', { name: 'Compute', exact: true }).click()),
+  ]);
+  assert.equal(submitted.postDataJSON().expected_dataset_id, source);
+  assert.equal(result.data.provenance.input_source.dataset_id, source);
+  const id = result.stored_result.result_id;
+  assert.ok(id);
+  await page.getByText('Result ID: ' + id, { exact: true }).waitFor();
+  return { id, source };
+}
+
 export async function checkDeadtimeWorkers({ page, navigate, choose, responseAfter }) {
   await navigate('/quicklook/dead-time-corrections', 'Dead Time Corrections');
+  const ids = await page.evaluate(async () => {
+    const { dataApi } = await import('/src/api/dataApi.ts');
+    const lists = await dataApi.listEventLists();
+    return ['counter_1', 'counter_2'].map(name => lists.data.find(row => row.name === name).dataset_id);
+  });
+  assert.ok(ids[0] && ids[1] && ids[0] !== ids[1]);
   const field = (name) => page.getByLabel(name, { exact: true });
   await choose('Event list', /counter_1/);
   await choose('Detector 1 event list', /counter_1/);
@@ -160,8 +192,16 @@ export async function checkDeadtimeWorkers({ page, navigate, choose, responseAft
     [0, 'pds-correction', 'Dead-time PDS Correction', 'Compute correction'],
     [1, 'fad-correction', 'FAD Correction', 'Compute FAD'],
   ]) {
-    const compute = () => responseAfter('/api/deadtime/' + path,
-      () => page.getByRole('button', { name: button, exact: true }).click(), 180_000);
+    const compute = async () => {
+      const endpoint = '/api/deadtime/' + path;
+      const [request, result] = await Promise.all([
+        page.waitForRequest(item => item.method() === 'POST' && new URL(item.url()).pathname === endpoint),
+        responseAfter(endpoint, () => page.getByRole('button', { name: button, exact: true }).click(), 180_000),
+      ]);
+      if (index === 0) assert.equal(request.postDataJSON().expected_dataset_id, ids[0]);
+      else assert.deepEqual(request.postDataJSON().expected_dataset_ids, ids);
+      return result;
+    };
     const direct = await compute();
     const name = 'queued_' + path;
     await field('Store as (optional)').nth(index).fill(name);

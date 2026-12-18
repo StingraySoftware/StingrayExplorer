@@ -47,6 +47,9 @@ it('does not revive backend selections across an ordinary restart', () => {
     'QuickLook/AvgPowerSpectrum:datasetId': 'original',
     'QuickLook/DynamicalPowerSpectrum:datasetId': 'original',
     'QuickLook/Coherence:sourceIds': ['first', 'second'],
+    [quickLookFields.DeadTimeCorrections.pdsEventList]: 'counter',
+    [quickLookFields.DeadTimeCorrections.fadEventList1]: 'counter',
+    [quickLookFields.DeadTimeCorrections.fadEventList2]: 'other',
   };
   act(() => setWorkspaceFields({ ...pinned, [quickLookFields.AvgPowerSpectrum.dt]: '0.125' }));
   const saved = workspaceSession();

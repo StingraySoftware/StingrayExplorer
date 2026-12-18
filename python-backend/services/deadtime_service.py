@@ -89,6 +89,7 @@ class DeadtimeService(BaseService):
         limit_k: int = 200,
         selection: Optional[EventSelection] = None,
         output_name: Optional[str] = None,
+        expected_dataset_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Model-based (Zhang+95, non-paralyzable) dead-time correction of a PDS.
@@ -136,9 +137,12 @@ class DeadtimeService(BaseService):
                     success=False, data=None, message=seg_error, error=None
                 )
 
-            selected_events = self.state.event_data_for_analysis(
-                event_list_name, selection
+            captured = self.state.copy_event_data_with_identity(
+                event_list_name, selection, expected_dataset_id=expected_dataset_id
             )
+            if captured is None:
+                return self.create_result(False, message="The original event list was deleted")
+            selected_events, dataset_id = captured
             selected_n_events = (
                 0 if selected_events.time is None else int(len(selected_events.time))
             )
@@ -299,29 +303,31 @@ class DeadtimeService(BaseService):
                 "warnings": warning_messages,
                 "selection": selection_record(event_list),
             }
-            stored_error = publish_record(
-                self.state,
-                output_name,
-                result_data,
-                operation="deadtime_pds_correction",
-                input_source={
-                    "kind": "event_list",
-                    "name": event_list_name,
-                    "selection": selection_record(event_list),
-                },
-                parameters={
-                    "dt": actual_dt,
-                    "segment_size": actual_segment_size,
-                    "requested_dt": float(dt),
-                    "requested_segment_size": float(segment_size),
-                    "dead_time": float(dead_time),
-                    "background_rate": float(background_rate),
-                    "limit_k": int(limit_k),
-                    "norm": "leahy",
-                    "model": "Zhang et al. (1995) non-paralyzable",
-                },
-                units={"freq": "Hz"},
-            )
+            with self.state.guard_event_source(event_list_name, dataset_id):
+                stored_error = publish_record(
+                    self.state,
+                    output_name,
+                    result_data,
+                    operation="deadtime_pds_correction",
+                    input_source={
+                        "kind": "event_list",
+                        "name": event_list_name,
+                        "dataset_id": dataset_id,
+                        "selection": selection_record(event_list),
+                    },
+                    parameters={
+                        "dt": actual_dt,
+                        "segment_size": actual_segment_size,
+                        "requested_dt": float(dt),
+                        "requested_segment_size": float(segment_size),
+                        "dead_time": float(dead_time),
+                        "background_rate": float(background_rate),
+                        "limit_k": int(limit_k),
+                        "norm": "leahy",
+                        "model": "Zhang et al. (1995) non-paralyzable",
+                    },
+                    units={"freq": "Hz"},
+                )
             if stored_error:
                 return self.create_result(
                     success=False,
@@ -365,6 +371,7 @@ class DeadtimeService(BaseService):
         selection_1: Optional[EventSelection] = None,
         selection_2: Optional[EventSelection] = None,
         output_name: Optional[str] = None,
+        expected_dataset_ids: Optional[tuple[Optional[str], Optional[str]]] = None,
     ) -> Dict[str, Any]:
         """
         Frequency Amplitude Difference correction from two independent detectors.
@@ -429,8 +436,18 @@ class DeadtimeService(BaseService):
                     error=None,
                 )
 
-            events1 = self.state.event_data_for_analysis(event_list_1_name, selection_1)
-            events2 = self.state.event_data_for_analysis(event_list_2_name, selection_2)
+            # A legacy draft may have a newly selected ID for just one counter.
+            first, second = expected_dataset_ids or (None, None)
+            a = self.state.copy_event_data_with_identity(
+                event_list_1_name, selection_1, expected_dataset_id=first
+            )
+            b = self.state.copy_event_data_with_identity(
+                event_list_2_name, selection_2, expected_dataset_id=second
+            )
+            if a is None or b is None:
+                return self.create_result(False, message="An original detector event list was deleted")
+            events1, first_id = a
+            events2, second_id = b
 
             # Preflight the degenerate inputs stingray fails on cryptically
             # deep inside FAD (a bare IndexError/AssertionError/ZeroDivision
@@ -544,34 +561,39 @@ class DeadtimeService(BaseService):
                     selection_record(events2),
                 ],
             }
-            stored_error = publish_record(
-                self.state,
-                output_name,
-                result_data,
-                operation="deadtime_fad_correction",
-                input_source={
-                    "kind": "event_list_pair",
-                    "names": [event_list_1_name, event_list_2_name],
-                    "selections": [
-                        selection_record(events1),
-                        selection_record(events2),
-                    ],
-                },
-                parameters={
-                    "dt": result_data["dt"],
-                    "requested_dt": float(dt),
-                    "segment_size": float(segment_size),
-                    "norm": norm,
-                    "requested_smoothing_length": (
-                        None if smoothing_length is None else float(smoothing_length)
-                    ),
-                    "smoothing_length": result_data["smoothing_length"],
-                    # cs holds |cs| of the corrected cross spectrum; cs_real
-                    # its real part (the signed cospectrum).
-                    "cs_columns": {"cs": "magnitude", "cs_real": "real part"},
-                },
-                units={"freq": "Hz"},
-            )
+            with (
+                self.state.guard_event_source(event_list_1_name, first_id),
+                self.state.guard_event_source(event_list_2_name, second_id),
+            ):
+                stored_error = publish_record(
+                    self.state,
+                    output_name,
+                    result_data,
+                    operation="deadtime_fad_correction",
+                    input_source={
+                        "kind": "event_list_pair",
+                        "names": [event_list_1_name, event_list_2_name],
+                        "dataset_ids": [first_id, second_id],
+                        "selections": [
+                            selection_record(events1),
+                            selection_record(events2),
+                        ],
+                    },
+                    parameters={
+                        "dt": result_data["dt"],
+                        "requested_dt": float(dt),
+                        "segment_size": float(segment_size),
+                        "norm": norm,
+                        "requested_smoothing_length": (
+                            None if smoothing_length is None else float(smoothing_length)
+                        ),
+                        "smoothing_length": result_data["smoothing_length"],
+                        # cs holds |cs| of the corrected cross spectrum; cs_real
+                        # its real part (the signed cospectrum).
+                        "cs_columns": {"cs": "magnitude", "cs_real": "real part"},
+                    },
+                    units={"freq": "Hz"},
+                )
             if stored_error:
                 return self.create_result(
                     success=False, data=None, message=stored_error, error=None
