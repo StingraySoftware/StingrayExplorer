@@ -917,3 +917,29 @@ def test_gti_mask_records_parent_and_preserves_history():
     }]
     assert derived.event_lineage["parameters"]["requested_gtis"] == [[2, 8]]
     assert events.event_lineage == {"operation": "earlier"}
+
+
+@pytest.mark.parametrize("dt", [0.0, 0.125])
+def test_mask_after_multiple_unoccupied_intervals(dt):
+    state = StateManager()
+    events = EventList(time=[0.5, 6.5, 6.75], gti=[[0, 8]], dt=dt)
+    state.add_event_data("sparse", events)
+    requested = [[0, 1], [2, 3], [4, 5], [6, 7]]
+    service = GTIService(state)
+    preview = service.mask_preview("sparse", requested)
+    assert preview["success"], preview
+    assert preview["data"]["mask_preview"]["retained"] == [True, True, True]
+    saved = service.save_masked("sparse", requested, "selected")
+    assert saved["success"], saved
+    np.testing.assert_array_equal(state.get_event_data("selected").time, events.time)
+    np.testing.assert_array_equal(state.get_event_data("selected").gti, requested)
+
+
+def test_mask_keeps_observed_exposure_even_with_no_photons():
+    state, _ = _state_with_events()
+    service = GTIService(state)
+    saved = service.save_masked("source", [[0.1, 0.3], [6.8, 7.1]], "quiet")
+    assert saved["success"], saved
+    assert saved["data"]["retained_event_count"] == 0
+    assert saved["data"]["retained_exposure_s"] == pytest.approx(0.5)
+    np.testing.assert_array_equal(state.get_event_data("quiet").gti, [[0.1, 0.3], [6.8, 7.1]])

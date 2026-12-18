@@ -1063,11 +1063,22 @@ class GTIService(BaseService):
                             warning_messages,
                             "EventList.dt must be non-negative",
                         )
+                # Stingray's compiled mask advances at most one GTI per
+                # timestamp. Crossing empty GTIs can discard valid photons
+                # from the next populated interval. Exclude only intervals
+                # containing no centers from this call, preserving their
+                # exposure and the library's dt-dependent edge convention.
+                first = np.searchsorted(time_array, applied[:, 0], side="left")
+                past = np.searchsorted(time_array, applied[:, 1], side="right")
+                occupied = applied[first < past]
                 with collect_warnings(warning_messages):
-                    mask = np.asanyarray(
-                        create_gti_mask(time_array, applied, dt=mask_dt),
-                        dtype=bool,
-                    )
+                    if len(occupied):
+                        mask = np.asanyarray(
+                            create_gti_mask(time_array, occupied, dt=mask_dt),
+                            dtype=bool,
+                        )
+                    else:
+                        mask = np.zeros(len(time_array), dtype=bool)
                 if mask.shape != time_array.shape:
                     raise RuntimeError(
                         "Stingray returned a GTI mask whose shape does not match EventList.time"
