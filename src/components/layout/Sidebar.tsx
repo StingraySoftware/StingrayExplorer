@@ -58,6 +58,7 @@ const Sidebar: React.FC<SidebarProps> = ({ open, onSubmenuStateChange }) => {
 
   // Categorization for QuickLook submenu
   const quicklookCategories: Record<string, string[]> = {
+    'Multi-observation': ['QuickLook dashboard'],
     'Time Domain': ['Event List', 'Light Curve'],
     'Frequency Domain': [
       'Power Spectrum',

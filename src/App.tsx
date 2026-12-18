@@ -26,6 +26,7 @@ import DataIngestionPage from '@/pages/DataIngestion';
 import NotFoundPage from '@/pages/NotFound';
 
 // QuickLook Pages
+import DashboardPage from '@/pages/QuickLook/Dashboard';
 import EventListPage from '@/pages/QuickLook/EventList';
 import LightCurvePage from '@/pages/QuickLook/LightCurve';
 import PowerSpectrumPage from '@/pages/QuickLook/PowerSpectrum';
@@ -647,6 +648,7 @@ const router = createHashRouter([
       { path: 'data-ingestion', element: withBackendWorkspace(<DataIngestionPage />) },
 
       // QuickLook routes
+      { path: 'quicklook/dashboard', element: <DashboardPage /> },
       { path: 'quicklook/event-list', element: <EventListPage /> },
       { path: 'quicklook/light-curve', element: <LightCurvePage /> },
       { path: 'quicklook/power-spectrum', element: <PowerSpectrumPage /> },

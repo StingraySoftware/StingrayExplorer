@@ -37,6 +37,7 @@ export const menuItems: MenuItem[] = [
     path: '/quicklook',
     hasSubmenu: true,
     submenuItems: [
+      { text: 'QuickLook dashboard', path: '/quicklook/dashboard' },
       { text: 'Event List', path: '/quicklook/event-list' },
       { text: 'Light Curve', path: '/quicklook/light-curve' },
       { text: 'Power Spectrum', path: '/quicklook/power-spectrum' },

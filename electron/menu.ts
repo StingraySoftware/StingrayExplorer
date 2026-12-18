@@ -144,6 +144,12 @@ export function createAppMenu(
           label: 'QuickLook',
           submenu: [
             {
+              label: 'Dashboard',
+              click: (): void => {
+                dispatch({ type: 'navigate', path: '/quicklook/dashboard' });
+              },
+            },
+            {
               label: 'Power Spectrum',
               click: (): void => {
                 dispatch({ type: 'navigate', path: '/quicklook/power-spectrum' });

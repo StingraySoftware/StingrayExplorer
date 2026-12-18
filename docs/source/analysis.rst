@@ -14,6 +14,9 @@ Pages
 
    * - Page
      - What it computes
+   * - QuickLook dashboard
+     - Light curves and single or averaged power spectra for up to eight
+       event lists using the same settings and layout.
    * - Event List
      - A summary of a loaded event list: times, energies, GTIs and metadata.
    * - Light Curve
@@ -73,6 +76,48 @@ The **Simulator** provides reproducible time-domain observations and empirical
 injection-recovery experiments, as described in :doc:`simulator`.
 **Pulsar** connects constant-frequency period search, phase folding and
 phaseograms on native event lists, as described in :doc:`pulsar`.
+
+Comparing observations
+----------------------
+
+Load the event files in **Data Ingestion**, then open **Analysis → QuickLook
+→ Dashboard**. Select the panels in the order you want them to appear.
+Choose the bin width in seconds and, for averaged powers, a segment length
+of at least three bins. Choose one or two columns. Narrow windows stack
+the panels vertically.
+
+Select the observations and press **Run dashboard**. A photon selection
+applies to every observation. Its preview shows only the first selected
+observation. Check that the energy calibration, PI ranges and timing
+references make sense for each file. A single power spectrum requires
+continuous exposure. For data with gaps, choose one good interval or
+use the averaged spectrum. Unavailable panels show the reason alongside
+the results that did succeed.
+
+**Save configuration** writes a new JSON file containing portable choices.
+**Open configuration** reuses them with the current observation choices.
+For example, the following configuration requests three panels::
+
+    {
+      "version": 1,
+      "panels": ["lightcurve", "power", "averaged_power"],
+      "analysis": {"dt": 0.125, "segment_size": 8, "norm": "leahy"},
+      "layout": {"columns": 2}
+    }
+
+The optional ``analysis.selection`` uses the usual half-open ranges,
+for example ``{"pi_range": [200, 400]}``. Configurations are limited to
+64 KiB. Each observation can cover up to 16,384 time bins including
+gaps. Increase the bin width or select a shorter interval for longer
+files. The complete JSON report must fit in 6 MiB.
+
+**Export report** writes the displayed snapshot with the submitted
+settings, observation IDs, panel results, warnings and failures.
+Changing a field after running keeps the report intact. A project
+retains the report and the editable settings separately. The worker
+uses private intermediate results, leaving the catalogue unchanged.
+To keep a standalone product for General I/O, run the individual
+analysis with a storage name.
 
 Results
 -------

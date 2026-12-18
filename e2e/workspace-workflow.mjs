@@ -26,6 +26,7 @@ import { checkBackendRecovery } from './backend-recovery.mjs';
 import { checkLegacyProject } from './legacy-project.mjs';
 import { checkBusyNavigation, checkClear, checkConsole, checkKeyboard, checkPendingResult } from './navigation.mjs';
 import { checkCandidateHandoffs } from './candidate-handoffs.mjs';
+import { checkDashboard } from './dashboard.mjs';
 import { checkCrossHandoffs } from './cross-handoffs.mjs';
 import { checkPlotDownloads } from './plot-downloads.mjs';
 import { openCatalog, makeStoredPairs, checkStoredPairs, checkSimulationHandoff } from './stored-results.mjs';
@@ -52,6 +53,7 @@ const { values } = parseArgs({ options: {
   'stored-results': { type: 'boolean' },
   'spectrum-handoffs': { type: 'boolean' },
   'candidate-handoffs': { type: 'boolean' },
+  dashboard: { type: 'boolean' },
   'cross-handoffs': { type: 'boolean' },
   'plot-downloads': { type: 'boolean' },
   output: { type: 'string' },
@@ -349,6 +351,21 @@ try {
     record('spectrum to fit and peak to pulsar handoffs preserve source, epoch and units', { candidate });
   }
 
+  if (values.dashboard) {
+    const path = join(output, 'dashboard_counter.evt');
+    execFileSync(python, [join(root, 'e2e/create_workspace_fixture.py'), path, '--detector', '1']);
+    await selectDialog('open', path);
+    await clickMenu(['File', 'Open Data File...']);
+    await page.getByRole('heading', { name: 'Data Ingestion', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Load Event List', exact: true }).click();
+    await poll(async () => page.evaluate(async () => {
+      const { dataApi } = await import('/src/api/dataApi.ts');
+      return dataApi.listEventLists();
+    }), result => result.data?.some(item => item.name === 'dashboard_counter'), 'dashboard observation');
+    const dashboard = await checkDashboard({ page, selectDialog, clickMenu, responseAfter, output });
+    record('one dashboard configuration produces six panels for two files', { dashboard });
+  }
+
   if (values.bispectrum) {
     const bispectrum = await checkBispectrum({ page, navigate, choose, responseAfter });
     record('bispectrum keeps the manually selected photon source', { bispectrum });
@@ -639,6 +656,18 @@ try {
   assert.equal(await page.getByLabel('Significant powers result').innerText(), significanceText);
   assert.ok(reopened.data);
   record('native Open restores original result identities, diagnostic outputs and unsent drafts');
+
+  if (values.dashboard) {
+    await navigate('/quicklook/dashboard', 'QuickLook dashboard');
+    assert.equal(await page.getByLabel('Time bin dt (s)', { exact: true }).inputValue(), '0.375');
+    const target = join(output, 'dashboard-reopened.json');
+    await selectDialog('save', target);
+    await responseAfter('/api/dashboard/save', () => page.getByRole('button', { name: 'Export report' }).click());
+    assert.deepEqual(JSON.parse(await readFile(target, 'utf8')),
+      JSON.parse(await readFile(join(output, 'dashboard-report.json'), 'utf8')));
+    record('dashboard report and independent draft survive project reopen');
+    await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
+  }
 
   if (values['colour-handoffs']) {
     await navigate('/quicklook/color-diagrams', 'Colour Diagrams');

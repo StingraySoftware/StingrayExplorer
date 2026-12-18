@@ -635,6 +635,35 @@ def check_legacy(directory, legacy):
         print(f"Prior project retained its state, {len(old['arrays'])} arrays and {len(table)} exported bins")
 
 
+def check_dashboard(directory, manifests, identity):
+    report = json.loads((directory / "dashboard-report.json").read_text())
+    assert report == json.loads((directory / "dashboard-reopened.json").read_text())
+    assert report["result_id"] == identity and report["failures"] == 0
+    assert report["config"] == json.loads((directory / "dashboard.json").read_text())
+    for manifest in manifests:
+        saved = manifest["renderer"]["$dict"]["QuickLook dashboard"]["$dict"]["result"]
+        assert json.loads(json.dumps(saved), object_hook=lambda obj: obj.get("$dict", obj)) == report
+        assert manifest["workspace"]["$dict"]["fields"]["$dict"]["QuickLook/Dashboard:dt"] == "0.375"
+    for row in report["observations"]:
+        name = row["name"]
+        assert name in ("workspace_observation", "dashboard_counter")
+        assert all(m["event_ids"][name] == row["dataset_id"] for m in manifests)
+        times = fits.getdata(directory / (name + ".evt"), extname="EVENTS")["TIME"]
+        counts, _ = np.histogram(times, np.arange(1025) / 8)
+        panels = row["panels"]
+        curve = panels["lightcurve"]["data"]
+        np.testing.assert_array_equal(curve["time"], (np.arange(1024) + 0.5) / 8)
+        np.testing.assert_array_equal(curve["counts"], counts)
+        for key, bins in (("power", 1024), ("averaged_power", 64)):
+            data = panels[key]["data"]
+            segments = counts.reshape(-1, bins)
+            fft = np.fft.rfft(segments, axis=1)[:, 1:-1]
+            expected = 2 * np.mean(abs(fft) ** 2, axis=0) / segments.sum(axis=1).mean()
+            np.testing.assert_array_equal(data["freq"], np.fft.rfftfreq(bins, 0.125)[1:-1])
+            np.testing.assert_allclose(data["power"], expected, rtol=1e-12, atol=1e-12)
+    print("Dashboard matched two independent FITS histograms and 1084 powers across three archives")
+
+
 def main(directory: Path):
     report = json.loads((directory / "result.json").read_text())
     assert report["status"] == "passed"
@@ -661,6 +690,9 @@ def main(directory: Path):
                 check_ingestion(directory, archive, manifests[-1], ingestion)
             if example:
                 check_bundled_example(directory, archive, manifests[-1], example)
+    dashboard = next((row["dashboard"] for row in report["checks"] if "dashboard" in row), None)
+    if dashboard:
+        check_dashboard(directory, manifests, dashboard)
     if selection:
         print("Selected light curve: 2048 bins, 1023 single and 127 averaged powers and errors verified")
     if bispectrum:
@@ -700,7 +732,7 @@ def main(directory: Path):
     )
     if candidate:
         check_candidate(directory, manifests, candidate)
-    if not any((pairs, handoffs, cross, events, deadtime, candidate, ingestion, example, legacy, colours, selection, bispectrum)):
+    if not any((pairs, handoffs, cross, events, deadtime, candidate, ingestion, example, legacy, colours, selection, bispectrum, dashboard)):
         raise ValueError("Run the workflow with a stored result or handoff option")
     if pairs is not None:
         check_history(directory, pairs)
