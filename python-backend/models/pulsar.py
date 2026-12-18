@@ -91,7 +91,7 @@ class PulsarSearchRequest(PulsarRequest):
     frequency_min: PositiveFrequency
     frequency_max: PositiveFrequency
     frequency_count: int = Field(default=257, ge=2, le=8192, strict=True)
-    method: Literal["epoch_folding", "z2_n"] = "epoch_folding"
+    method: Literal["epoch_folding", "z2_n", "h_test"] = "epoch_folding"
     nharm: int = Field(default=2, ge=1, le=16, strict=True)
 
     @model_validator(mode="after")

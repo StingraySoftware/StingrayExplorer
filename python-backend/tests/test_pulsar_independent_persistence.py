@@ -1040,3 +1040,25 @@ def test_arrival_export_preserves_masked_rows_and_offsets(tmp_path, format_name)
         np.testing.assert_array_equal(values.compressed(), [r[column] for r in record["arrival_times"] if column in r])
     assert table["toa_time_error"].unit == u.s
     np.testing.assert_allclose(table["toa_time_offset"][[0, 2]], [2.25, 10.25])
+
+
+@pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
+def test_harmonic_order_survives_search_export(tmp_path, format_name):
+    from services.pulsar_service import PulsarService
+
+    state, _ = _make_product_state("fold")
+    result = PulsarService(state).search({
+        "event_list_name": "coherent",
+        "expected_event_list_id": state.get_event_identity("coherent"),
+        "output_name": "adaptive",
+        "frequency_min": 1.97, "frequency_max": 2.03, "frequency_count": 5,
+        "method": "h_test", "nharm": 4,
+    })
+    assert result["success"], result["message"]
+    record = state.get_analysis_result("adaptive")
+    path = tmp_path / f"adaptive.{format_name}"
+    receipt = _export(state, "adaptive", path, format_name)
+    assert receipt["success"], receipt
+    table, metadata = _read_export(path, format_name)
+    _assert_complete_export(record, table, metadata)
+    np.testing.assert_array_equal(table["selected_harmonics"], record["arrays"]["selected_harmonics"])

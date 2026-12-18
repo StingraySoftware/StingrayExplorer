@@ -328,7 +328,9 @@ def _expected_api_calls(kind, effective, selected_events):
         calls.append("stingray.pulse.pulsar.fold_events")
     if kind == "pulsar_search":
         calls.append(
-            "stingray.pulse.pulsar.z_n_events"
+            "stingray.pulse.pulsar.htest"
+            if effective["method"] == "h_test"
+            else "stingray.pulse.pulsar.z_n_events"
             if effective["method"] == "z2_n"
             else "stingray.pulse.pulsar.ef_profile_stat"
         )
@@ -719,7 +721,8 @@ def _validate_numerical_product(record, kind):
         profiles = array("count_profiles", (count, nbin), integer=True)
         exposure = array("exposure_profiles", (count, nbin))
         uniform = array("phase_exposure_uniform", (count,), boolean=True)
-        harmonics = effective["nharm"] if effective["method"] == "z2_n" else 0
+        adaptive = effective["method"] == "h_test"
+        harmonics = effective["nharm"] if effective["method"] != "epoch_folding" else 0
         cosine = array("harmonic_cos_sums", (count, harmonics))
         sine = array("harmonic_sin_sums", (count, harmonics))
         if set(arrays) != {
@@ -730,7 +733,7 @@ def _validate_numerical_product(record, kind):
             "phase_exposure_uniform",
             "harmonic_cos_sums",
             "harmonic_sin_sums",
-        }:
+        } | ({"selected_harmonics"} if adaptive else set()):
             _fail("search sufficient-statistic array fields")
         total = data["input_summary"]["selected_event_count"]
         if (
@@ -755,7 +758,14 @@ def _validate_numerical_product(record, kind):
                 np.abs(sine) > total + 1e-9
             ):
                 _fail("bounded harmonic sums")
-            expected_statistics = 2 / total * np.sum(cosine**2 + sine**2, axis=1)
+            if adaptive:
+                selected = array("selected_harmonics", (count,), integer=True)
+                scores, chosen = math.harmonic_scores(cosine, sine, total)
+                if not np.array_equal(selected, chosen):
+                    _fail("adaptive harmonic selection")
+                expected_statistics = scores.max(axis=1)
+            else:
+                expected_statistics = 2 / total * np.sum(cosine**2 + sine**2, axis=1)
         else:
             expected_statistics = ef_statistic(profiles)
         close(
@@ -1290,7 +1300,13 @@ def _validate_view_structure(view):
             != "evenly_spaced_original_indices_plus_candidates"
         ):
             _fail("display frequency index mapping")
-        if set(arrays) != {"frequencies", "statistics", "phase_exposure_uniform"}:
+        keys = {"frequencies", "statistics", "phase_exposure_uniform"}
+        if expected_settings["method"] == "h_test":
+            keys.add("selected_harmonics")
+            orders = array("selected_harmonics", (len(indices),), integer=True)
+            if np.any((orders < 1) | (orders > expected_settings["nharm"])):
+                _fail("display adaptive harmonic order")
+        if set(arrays) != keys:
             _fail("display excludes full search sufficient-statistic arrays")
         frequencies = array("frequencies", (len(indices),))
         expected_grid = np.linspace(
@@ -1315,7 +1331,10 @@ def _validate_view_structure(view):
         ):
             _fail("display local probability arrays")
         expected = math._inference(
-            inference[keys[0]], inference[keys[1]], inference[keys[2]]
+            inference[keys[0]],
+            inference[keys[1]],
+            inference[keys[2]],
+            expected_settings["method"],
         )
         if inference != _search_inference(
             view, expected_settings, expected, statistics
@@ -1335,6 +1354,13 @@ def _validate_view_structure(view):
                     or status != "unavailable_quantized_event_times"
                 ):
                     _fail("display quantized-clock inference")
+            elif method == "h_test":
+                if (
+                    status != "unavailable_adaptive_harmonics"
+                    or probability is not None
+                    or logp is not None
+                ):
+                    _fail("display unsupported adaptive-harmonic reference")
             elif status == "asymptotic_uniform_poisson_reference":
                 if (
                     not uniform[offset]
@@ -1441,6 +1467,8 @@ def pulsar_table(record, *, schema_only=False):
             "exposure_profiles",
             "phase_exposure_uniform",
         )
+        if "selected_harmonics" in arrays:
+            row_keys += ("selected_harmonics",)
         if np.shape(arrays["harmonic_cos_sums"])[1]:
             row_keys += ("harmonic_cos_sums", "harmonic_sin_sums")
         rows = len(arrays["frequencies"])

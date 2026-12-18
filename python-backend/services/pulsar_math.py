@@ -152,8 +152,8 @@ def validate_pulsar_settings(kind, settings, n_events=None, n_gtis=None):
         if not np.all(np.diff(frequencies) > 0):
             raise ValueError("The frequency grid must remain strictly increasing")
         method = settings.get("method", "epoch_folding")
-        if method not in {"epoch_folding", "z2_n"}:
-            raise ValueError("Search method must be epoch_folding or z2_n")
+        if method not in {"epoch_folding", "z2_n", "h_test"}:
+            raise ValueError("Search method must be epoch_folding, z2_n or h_test")
         nharm = _integer(settings.get("nharm", 2), "Harmonics", 1, 16)
         if not isinstance(settings.get("refine_peak", False), bool):
             raise ValueError("Peak refinement requires a boolean setting")
@@ -177,7 +177,7 @@ def validate_pulsar_settings(kind, settings, n_events=None, n_gtis=None):
             work = config.simulations * count
             if work > 100_000 or (
                 n_events is not None
-                and work * n_events * (nharm if method == "z2_n" else 1)
+                and work * n_events * (nharm if method != "epoch_folding" else 1)
                 > PULSAR_LIMITS["max_search_work"]
             ):
                 raise ValueError(
@@ -203,7 +203,7 @@ def validate_pulsar_settings(kind, settings, n_events=None, n_gtis=None):
     if n_events is not None:
         n_events = _integer(n_events, "Input events", 0, PULSAR_LIMITS["max_events"])
         if (
-            n_events * count * (nharm if method == "z2_n" else 1)
+            n_events * count * (nharm if method != "epoch_folding" else 1)
             > PULSAR_LIMITS["max_search_work"]
         ):
             raise ValueError(
@@ -565,6 +565,8 @@ def _probability(statistic, counts, exposure, method, nharm, continuous_uniform)
     total = int(np.sum(counts))
     if not total:
         return None, None, "unavailable_no_photons"
+    if method == "h_test":
+        return None, None, "unavailable_adaptive_harmonics"
     uniform = _uniform(exposure) if method == "epoch_folding" else continuous_uniform
     if not uniform:
         return None, None, "unavailable_nonuniform_phase_exposure"
@@ -609,7 +611,7 @@ def chi_square_log_survival(statistic, degrees):
     return float(logsumexp(terms))
 
 
-def _inference(probabilities, logs, statuses):
+def _inference(probabilities, logs, statuses, method="epoch_folding"):
     return {
         "local_p_values": probabilities,
         "local_log_p_values": logs,
@@ -617,7 +619,9 @@ def _inference(probabilities, logs, statuses):
         "global_p_value": None,
         "global_probability_status": "unavailable_without_search_calibration",
         "null_model": "homogeneous_poisson_with_uniform_phase_exposure",
-        "approximation": "asymptotic_chi_square",
+        "approximation": "no_local_reference"
+        if method == "h_test"
+        else "asymptotic_chi_square",
         "independent_trials": None,
         "interpretation": "Descriptive candidate statistics; no calibrated searched-range detection probability is claimed.",
     }
@@ -651,7 +655,10 @@ def evaluate_pulsar_inference(
         )
     ]
     return _inference(
-        [row[0] for row in rows], [row[1] for row in rows], [row[2] for row in rows]
+        [row[0] for row in rows],
+        [row[1] for row in rows],
+        [row[2] for row in rows],
+        method,
     )
 
 
@@ -737,6 +744,10 @@ def limitations(settings):
     if pulsar_spin.coefficients(settings):
         notes[0] = (
             "Fixed frequency derivatives in the input clock. No barycentric, orbital or clock correction is performed."
+        )
+    if settings.get("method") == "h_test":
+        notes[-2] = (
+            "Adaptive harmonic selection has no fixed-order chi-square probability. Optional search calibration repeats the selection for every realization."
         )
     if "calibration" in settings:
         notes[-1] = (
@@ -906,6 +917,16 @@ def compute_pulsar_phaseogram(
     return result
 
 
+def harmonic_scores(cosine, sine, total):
+    """Use the first order within accumulated floating error of the maximum."""
+    orders = np.arange(cosine.shape[-1])
+    power = np.cumsum(cosine**2 + sine**2, axis=-1) * (2 / total)
+    scores = power - 4 * orders
+    tolerance = 64 * np.finfo(float).eps * np.maximum(1, power[..., -1:])
+    tied = scores.max(axis=-1, keepdims=True) - scores <= tolerance
+    return scores, 1 + np.argmax(tied, axis=-1)
+
+
 def compute_pulsar_search(
     times, gti, settings, cancel_check=None, progress_callback=None
 ):
@@ -926,7 +947,11 @@ def compute_pulsar_search(
     counts = np.empty((len(frequencies), nbin), dtype=np.int64)
     exposure = np.empty_like(counts, dtype=float)
     uniform = np.empty(len(frequencies), dtype=bool)
-    harmonics = nharm if method == "z2_n" else 0
+    harmonics = nharm if method != "epoch_folding" else 0
+    if method == "h_test":
+        from stingray.pulse.pulsar import htest
+
+        selected = np.empty(len(frequencies), dtype=np.int64)
     cosine = np.empty((len(frequencies), harmonics))
     sine = np.empty_like(cosine)
     probabilities, logs, statuses, calls, notes = [], [], [], [], []
@@ -946,7 +971,22 @@ def compute_pulsar_search(
                 angle = 2 * np.pi * harmonic * phases
                 cosine[index, harmonic - 1] = np.cos(angle).sum()
                 sine[index, harmonic - 1] = np.sin(angle).sum()
-            value, caught_z = _native_call(z_n_events, phases, nharm)
+            if method == "h_test":
+                (order, value), caught_z = _native_call(
+                    htest, phases, nmax=nharm, datatype="events"
+                )
+                scores, chosen = harmonic_scores(
+                    cosine[index], sine[index], len(phases)
+                )
+                if not np.isclose(
+                    scores[int(order) - 1], value, atol=1e-10, rtol=2e-11
+                ):
+                    raise ValueError(
+                        "The native H statistic disagrees with its harmonic sums"
+                    )
+                selected[index] = chosen
+            else:
+                value, caught_z = _native_call(z_n_events, phases, nharm)
             statistics[index] = float(value)
             notes.extend(caught_z)
         p, logp, status = _probability(
@@ -977,7 +1017,9 @@ def compute_pulsar_search(
         "harmonic_cos_sums": cosine,
         "harmonic_sin_sums": sine,
     }
-    result["inference"] = _inference(probabilities, logs, statuses)
+    if method == "h_test":
+        result["arrays"]["selected_harmonics"] = selected
+    result["inference"] = _inference(probabilities, logs, statuses, method)
     maxima = [
         index
         for index in range(len(frequencies))
@@ -1002,6 +1044,8 @@ def compute_pulsar_search(
             + (
                 ["stingray.pulse.pulsar.ef_profile_stat"]
                 if method == "epoch_folding"
+                else ["stingray.pulse.pulsar.htest"]
+                if method == "h_test"
                 else ["stingray.pulse.pulsar.z_n_events"]
             )
         )
@@ -1029,6 +1073,8 @@ def compute_pulsar_search(
                 "reference_fraction": Fraction(0),
             }
             phases, near = _phases(synthetic, frequency, nbin)
+            if method == "h_test":
+                return htest(phases, nmax=nharm, datatype="events")[1]
             if method == "z2_n":
                 return z_n_events(phases, nharm)
             return pulsar_calibration.fold_statistic(

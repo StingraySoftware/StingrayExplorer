@@ -142,7 +142,7 @@ class PulsarService(BaseService):
                     "max_spin_crossings": MAX_CROSSINGS,
                 },
                 "optional_derivatives": {"fdot": "Hz/s", "fddot": "Hz/s^2"},
-                "methods": ["epoch_folding", "z2_n"],
+                "methods": ["epoch_folding", "z2_n", "h_test"],
                 "limitations": [
                     "Frequency and optional fixed derivatives apply at the declared epoch.",
                     "Reference epochs are decimal seconds relative to the input MJD reference.",
