@@ -194,3 +194,47 @@ The local arm64 candidate uses ad-hoc signing. A public macOS release still
 requires Developer ID signing, notarization, and Gatekeeper acceptance on a
 clean machine. Hosted CI execution, any other claimed platform or architecture
 acceptance, and publication each require separate observed evidence.
+
+RXTE desktop comparison
+-----------------------
+
+Use the bundled ``files/data/xte_gx_test.evt.gz``, a processed RXTE PCA
+GoodXenon excerpt of M82_ULX starting 2009-12-18T23:51:44. The file
+omits the observation ID. Record this limitation. Identify the input by
+the SHA-256 digest and four HDU checks in ``tests/mission_rxte.py``.
+The following steps adapt the Stingray
+`event list <https://docs.stingray.science/en/latest/notebooks/EventList/EventList%20Tutorial.html>`_
+and `power spectrum <https://docs.stingray.science/en/latest/notebooks/Powerspectrum/Powerspectrum_tutorial.html>`_
+guides to these measured photons.
+
+#. In a fresh workspace, open the event file with the native menu.
+   Keep the name ``xte_gx_test`` and load all 3,518 rows. Inspect both
+   GTI warnings. For this file, 103 photons lie outside the good times.
+#. In **Light Curve**, select that event list and all photons.
+   Use 0.125 s bins and store as ``m82_lc``. Expect 792 bins.
+#. Choose **Send to → Power spectrum**, select Leahy normalization,
+   store as ``m82_power`` and compute. Expect 395 frequencies.
+#. On that page set the GTI periodogram threshold to 3, the probe to
+   1.375 Hz and the output to ``m82_window``. Compute and export this
+   result to a new ECSV destination. Expect 395 rows.
+#. In **Avg Power Spectrum** select the stored light curve. Set the
+   segment length to 8 s, choose Leahy and store as ``m82_avg``.
+   Expect 12 segments and 31 frequencies.
+#. Save a new project. Record the result IDs. Restart the backend
+   after a successful save, reopen the file in the empty backend and
+   compare the IDs, settings and plots. Historical results stay read-only.
+#. From ``python-backend``, run
+   ``python -m tests.check_rxte_project PROJECT.srproj WINDOW.ecsv``.
+   The checker compares the project against the installed Stingray version,
+   original FITS histogram, Fourier sums, Poisson confidence limits and the
+   uninterrupted sampling response.
+
+The photon clock is TDB at the solar system barycenter. The event times
+receive a half-tick correction of 2⁻²¹ s. Both GTI extensions explicitly
+declare zero offset. Their intersection supplies the interval boundaries.
+Stingray 2.3.2 also shifts the GTIs by half a tick when reading the events.
+The direct comparison therefore sets the reference GTI to the intersection
+of the original table bounds before binning. The checker requires exact
+agreement for counts, time, frequency, Stingray powers and errors. The
+independent double-precision transforms allow absolute and relative errors
+of 10⁻¹² for roundoff in the order of summation and near Fourier nulls.
