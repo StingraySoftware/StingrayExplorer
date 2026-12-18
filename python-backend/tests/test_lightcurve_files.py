@@ -592,3 +592,60 @@ def test_padded_scalar_preserves_stingray_epoch_and_counts(tmp_path, days):
     for field in ("mjdref", "time", "counts", "counts_err", "gti", "dt"):
         np.testing.assert_array_equal(getattr(actual, field), getattr(reference, field))
     assert hashlib.sha256(padded.read_bytes()).digest() == digest
+
+
+@pytest.mark.parametrize("column,error", [("RATE", "RATE_ERR"), ("COUNTS", "COUNTS_ERR")])
+def test_scalar_alternate_errors_preserve_clock_and_exposure(tmp_path, column, error):
+    hdu = _rate_hdu(
+        [
+            fits.Column("TIME", "D", array=[1., 3., 5., 7.]),
+            fits.Column(column, "D", array=[9., 7., 8., 4.]),
+            fits.Column(error, "D", array=[.25, .75, .5, 1.]),
+            fits.Column("FRACEXP", "D", array=[1., .9375, .5, 1.]),
+        ],
+        TIMEUNIT="s", MJDREF=56000, TIMEDEL=2, TSTART=0, TSTOP=8,
+        TIMESYS="TT", TIMEREF="LOCAL", PLEPHEM="JPL-DE405",
+    )
+    path = _write(tmp_path / "uncertainty.lc", hdu, gti=[(0., 8.)])
+    lc, metadata, messages = _read(path)
+    factor = 2 if column == "RATE" else 1
+    assert lc.err_dist == "gauss"
+    np.testing.assert_allclose(lc.counts, np.array([9., 7/.9375, 0., 4.])*factor)
+    np.testing.assert_allclose(lc.counts_err, np.array([.25, .75/.9375, 0., 1.])*factor)
+    np.testing.assert_allclose(lc.input_frac_exp, [1., .9375, .5, 1.])
+    np.testing.assert_array_equal(lc.exposure_accepted, [True, True, False, True])
+    assert metadata["error_column"] == error and metadata["excluded_bins"] == 1
+    assert metadata["timeref"] == lc.timeref == "LOCAL"
+    assert metadata["ephem"] == lc.ephem == "JPL-DE405"
+    assert any("exposure" in w.lower() for w in messages)
+
+
+def test_import_exposure_columns_survive_project_and_ecsv(tmp_path, granted):
+    from astropy.table import Table
+    from services.io_utility_service import IOUtilityService
+
+    state = StateManager()
+    path, token = granted(nicer_like(tmp_path / "input.lc"))
+    load = LightcurveService(state).load_lightcurve_file(path, token, "exposure")
+    assert load["success"], load
+    project = tmp_path / "fractions.srproj"
+    saved = ProjectService(state).save(str(project), make_grant(project, "write"), {})
+    assert saved["success"], saved
+    restored = StateManager()
+    opened = ProjectService(restored).reopen(str(project), make_grant(project, "read"))
+    assert opened["success"], opened
+    curve = restored.get_lightcurve_data("exposure")
+    fractions = np.ones(100)
+    fractions[10] = .5
+    np.testing.assert_array_equal(curve.input_frac_exp, fractions)
+    np.testing.assert_array_equal(curve.exposure_accepted, fractions >= .9)
+    target = tmp_path / "exposure.ecsv"
+    exported = IOUtilityService(restored).export_object(
+        "lightcurve", "exposure", "ecsv", str(target), make_grant(target, "write"),
+        expected_result_id=load["data"]["result_id"],
+    )
+    assert exported["success"], exported
+    table = Table.read(target, format="ascii.ecsv")
+    np.testing.assert_array_equal(table["input_frac_exp"], fractions)
+    np.testing.assert_array_equal(table["exposure_accepted"], fractions >= .9)
+    np.testing.assert_array_equal(table["counts_err"], np.where(fractions >= .9, 4., 0.))

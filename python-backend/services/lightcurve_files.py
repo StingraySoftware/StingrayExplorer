@@ -295,6 +295,29 @@ def _explicit(hdul, candidate, column, band, gti_extension, fracexp_limit, mjdre
     }, epoch_source
 
 
+def _sampling_columns(hdu, column, band, limit):
+    """Retain the original exposure before the FITS reader scales accepted bins."""
+    def selected(name):
+        values = np.asarray(hdu.data[name], dtype=float)
+        if values.ndim == 2:
+            index = 0 if values.shape[1] == 1 else band
+            if index is None or index >= values.shape[1]:
+                raise LightcurveFileError(f"{name} cannot be aligned to the selected band")
+            values = values[:, index]
+        if values.ndim != 1 or len(values) != len(hdu.data):
+            raise LightcurveFileError(f"{name} must supply one value per selected bin")
+        return values
+
+    names = {name.upper() for name in hdu.columns.names}
+    error = next((name for name in ERROR_COLUMNS[column] if name in names), None)
+    fractions = selected("FRACEXP").copy() if "FRACEXP" in names else None
+    good = np.isfinite(selected(column))
+    if fractions is not None:
+        good &= np.isfinite(fractions) & (fractions >= limit) & (fractions > 0) & (fractions <= 1)
+    alternate = selected(error).copy() if error in ("RATE_ERR", "COUNTS_ERR") else None
+    return fractions, good, error, alternate
+
+
 def read_lightcurve_fits(
     stream,
     *,
@@ -328,6 +351,9 @@ def read_lightcurve_fits(
             raise LightcurveFileError(f"Band must be between 0 and {n_bands - 1}")
         if n_bands == 1:
             band = None
+        fractions, accepted, error_column, alternate = _sampling_columns(
+            rate_hdu, column, band, fracexp_limit
+        )
         gti_extension = _gti_extension(hdul)
         if gti_extension:
             padded = _preserve_row_width(hdul[gti_extension]) or padded
@@ -363,6 +389,20 @@ def read_lightcurve_fits(
                 )
                 reader = "application_ogip"
             errors = fields.pop("err")
+            # lcurve_from_fits reads ERROR/ERROR1 only. Apply the same unit
+            # and exposure factors to supported alternative error columns.
+            if stingray_can_read and alternate is not None:
+                errors = np.zeros_like(alternate)
+                scale = fields["dt"] if column.startswith("RATE") else 1.0
+                errors[accepted] = alternate[accepted] * scale
+                if fractions is not None:
+                    errors[accepted] /= fractions[accepted]
+            if not accepted.all():
+                fields["counts"][~accepted] = 0
+                if errors is not None:
+                    errors[~accepted] = 0
+            if errors is not None and (not np.isfinite(errors).all() or np.any(errors < 0)):
+                raise LightcurveFileError("Accepted bin uncertainties must be finite and nonnegative")
             time_precision = None
             if not lightcurve_accepts_longdouble():
                 fields["time"] = np.asarray(fields["time"], dtype=np.float64)
@@ -382,6 +422,18 @@ def read_lightcurve_fits(
             and "Absolute times might be incorrect" not in str(item.message)
         )
 
+        excluded = int(np.count_nonzero(~accepted))
+        if fractions is not None:
+            # A separate column distinguishes values already divided by
+            # FRACEXP from raw counts with untreated fractional exposure.
+            lightcurve.input_frac_exp = fractions
+        if fractions is not None or excluded:
+            lightcurve.exposure_accepted = accepted
+        if excluded:
+            captured.append(
+                f"{excluded:,} bins failed exposure or value checks. Their zero placeholders "
+                "remain on the original grid. Use the exposure transform before analysis."
+            )
         span = np.asarray(lightcurve.gti, dtype=float)
         times = np.asarray(lightcurve.time, dtype=float)
         if span.size and (times[0] > span[-1, 1] or times[-1] < span[0, 0]):
@@ -400,6 +452,11 @@ def read_lightcurve_fits(
             "mjdref": float(lightcurve.mjdref),
             "mjdref_source": epoch_source,
             "fracexp_limit": float(fracexp_limit),
+            "excluded_bins": excluded,
+            "exposure_scaled": fractions is not None,
+            "error_column": error_column,
+            "timeref": header.get("TIMEREF"),
+            "ephem": header.get("PLEPHEM"),
             "telescope": header.get("TELESCOP"),
             "instrument": header.get("INSTRUME"),
             "timesys": header.get("TIMESYS"),
@@ -409,7 +466,8 @@ def read_lightcurve_fits(
             provenance["padded_rows"] = True
         if time_precision is not None:
             provenance["time_precision"] = time_precision
-    for attribute, key in (("mission", "TELESCOP"), ("instr", "INSTRUME"), ("timesys", "TIMESYS")):
+    for attribute, key in (("mission", "TELESCOP"), ("instr", "INSTRUME"), ("timesys", "TIMESYS"),
+                           ("timeref", "TIMEREF"), ("ephem", "PLEPHEM")):
         if header.get(key) is not None:
             setattr(lightcurve, attribute, str(header.get(key)))
     return lightcurve, deepcopy(provenance), captured
