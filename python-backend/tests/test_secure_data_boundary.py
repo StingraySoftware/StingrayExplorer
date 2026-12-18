@@ -9,7 +9,7 @@ import shutil
 import threading
 import time
 from concurrent.futures import Future
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, chdir, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -55,6 +55,14 @@ def file_grant_secret(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _grant(path: Path) -> str:
     return issue_file_grant(str(path), access="read").grant
+
+
+@pytest.fixture(autouse=True)
+def isolated_writer_probes(tmp_path: Path):
+    # EventList.write probes HDF5 support with a fixed relative filename.
+    # Concurrent compatibility runs must never unlink each other's probes.
+    with chdir(tmp_path):
+        yield
 
 
 def _write_hdf5(path: Path, times: list[float]) -> None:
