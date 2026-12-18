@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Query, Request
 
 from models.pulsar import (
+    EphemerisRequest,
     PulsarFoldRequest,
     PulsarPhaseogramRequest,
     PulsarSearchRequest,
@@ -44,6 +45,13 @@ async def get_pulsar_result(
     service: PulsarService = Depends(get_pulsar_service),
 ):
     return await asyncio.to_thread(service.get_result, name, expected_result_id)
+
+
+@router.post("/ephemeris")
+async def inspect_ephemeris(
+    request: EphemerisRequest, service: PulsarService = Depends(get_pulsar_service)
+):
+    return await asyncio.to_thread(service.inspect_ephemeris, request)
 
 
 @router.post("/fold")

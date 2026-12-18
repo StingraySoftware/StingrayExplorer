@@ -1062,3 +1062,21 @@ def test_harmonic_order_survives_search_export(tmp_path, format_name):
     table, metadata = _read_export(path, format_name)
     _assert_complete_export(record, table, metadata)
     np.testing.assert_array_equal(table["selected_harmonics"], record["arrays"]["selected_harmonics"])
+
+
+@pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
+def test_explicit_spin_ephemeris_preserved_in_fold_export(tmp_path, format_name):
+    from services.pulsar_service import PulsarService
+    from tests.test_spin_ephemeris import TEXT, inspect, source
+    from tests.test_pulsar_service import request_body
+
+    state = source()
+    result = PulsarService(state).fold(request_body(state, **inspect(state)["data"]))
+    assert result["success"], result["message"]
+    record = state.get_analysis_result("fold")
+    path = tmp_path / f"solution.{format_name}"
+    receipt = _export(state, "fold", path, format_name)
+    assert receipt["success"], receipt
+    table, metadata = _read_export(path, format_name)
+    _assert_complete_export(record, table, metadata)
+    assert metadata["pulsar_product"]["settings"]["requested"]["spin_ephemeris"] == TEXT

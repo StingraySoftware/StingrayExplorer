@@ -3,6 +3,7 @@
 from copy import deepcopy
 
 from models.pulsar import (
+    EphemerisRequest,
     PulsarFoldRequest,
     PulsarPhaseogramRequest,
     PulsarSearchRequest,
@@ -39,6 +40,7 @@ def _settings(request):
             "expected_event_list_id",
             "output_name",
             "background",
+            "spin_ephemeris",
         }
     }
 
@@ -154,6 +156,26 @@ class PulsarService(BaseService):
             "Pulsar timing defaults, scientific scope and admission limits",
         )
 
+    def inspect_ephemeris(self, request):
+        from .pulsar_products import _decimal
+        from .spin_ephemeris import resolve
+
+        try:
+            request = EphemerisRequest.model_validate(request)
+            with self.state.guard_event_source(
+                request.event_list_name, request.expected_event_list_id
+            ):
+                events = self.state.get_event_data(request.event_list_name)
+                metadata = {
+                    key: getattr(events, key, None)
+                    for key in ("timesys", "timeref", "ephem")
+                }
+                metadata["mjdref"] = _decimal(getattr(events, "mjdref", None))
+                solution = resolve(request.spin_ephemeris, metadata)
+            return self.create_result(True, solution, "Spin ephemeris checked")
+        except Exception as exc:
+            return self.handle_error(exc, "Checking spin ephemeris")
+
     def _ensure_name_available(self, name):
         if any(
             (
@@ -183,6 +205,10 @@ class PulsarService(BaseService):
                 kind=kind,
                 settings=_settings(values),
             )
+            if "spin_ephemeris" in values:
+                from .spin_ephemeris import validate_solution
+
+                validate_solution(values, source["metadata"])
             if "calibration" in values:
                 from services.pulsar_products import _quantized_source
 

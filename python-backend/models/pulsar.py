@@ -62,11 +62,26 @@ class PulsarRequest(BaseModel):
         return self
 
 
+class EphemerisRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    event_list_name: str = Field(min_length=1, max_length=256)
+    expected_event_list_id: str = Field(min_length=1, max_length=256)
+    spin_ephemeris: str = Field(min_length=1, max_length=2048)
+
+
 class PulsarFoldRequest(PulsarRequest):
+    spin_ephemeris: str | None = Field(
+        default=None, strict=True, min_length=1, max_length=2048,
+        exclude_if=lambda value: value is None,
+    )
     frequency: PositiveFrequency
 
 
 class PulsarPhaseogramRequest(PulsarRequest):
+    spin_ephemeris: str | None = Field(
+        default=None, strict=True, min_length=1, max_length=2048,
+        exclude_if=lambda value: value is None,
+    )
     measure_arrivals: bool = Field(
         default=False, strict=True, exclude_if=lambda value: not value
     )

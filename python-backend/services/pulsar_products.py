@@ -26,6 +26,7 @@ import stingray
 from .assessment_products import _equal
 from .fit_products import _text
 from .pulsar_clock import clock_warnings
+from .spin_ephemeris import validate_solution
 from . import pulsar_calibration, pulsar_refinement, pulsar_arrivals
 from .scientific_compatibility import stored_gti
 from .simulator_products import _preflight, _json_plain
@@ -485,10 +486,12 @@ def _validate_numerical_product(record, kind):
             "event_list_name",
             "expected_event_list_id",
             "output_name",
+            "spin_ephemeris",
             "background",
         }
     }
     snapshot = record["input_snapshot"]
+    validate_solution(requested, snapshot["metadata"])
     preflight = math.validate_pulsar_request(
         kind, snapshot["time"], snapshot["gti"], controls
     )
@@ -1108,9 +1111,11 @@ def _validate_view_structure(view):
             "event_list_name",
             "expected_event_list_id",
             "output_name",
+            "spin_ephemeris",
             "background",
         }
     }
+    validate_solution(request, metadata)
     expected_settings = math.validate_pulsar_settings(
         kind, controls, snapshot["event_count"], snapshot["gti_count"]
     )
