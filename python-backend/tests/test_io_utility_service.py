@@ -2501,3 +2501,51 @@ def test_response_digest_normalizes_units_and_channel_order(service, tmp_path):
         response = service.inspect_rmf(str(path), make_grant(path, "read"))
         results.append(response["data"]["ebounds_sha256"])
     assert results[0] == results[1] and results[0] != results[2]
+
+
+@pytest.mark.asyncio
+async def test_response_lookup_checks_all_channels_and_half_open_overlap(tmp_path):
+    path = tmp_path / "response.rmf"
+    write_rmf(
+        path, channels=tuple(range(501)) + (780, 782),
+        e_min=tuple(range(501)) + (500, 501),
+        e_max=tuple(range(1, 502)) + (502, 503),
+        units=("eV", "eV"),
+    )
+    app = FastAPI()
+    app.state.state_manager = StateManager()
+    app.include_router(io_utility_routes.router)
+    base = dict(rmf_path=str(path), rmf_grant=make_grant(path, "read"))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        for query in ({"channel": -1}, {"channel": 1.5}, {"energy_kev": -1},
+                      {"channel": 1, "energy_kev": 1}, {"channel": True}):
+            assert (await client.post("/inspect-rmf", json={**base, **query})).status_code == 422
+        for query, wanted in (
+            ({"channel": 782}, [782]),
+            ({"channel": 781}, []),
+            ({"energy_kev": .501}, [780, 782]),
+            ({"energy_kev": .503}, []),
+            ({"energy_kev": 0.}, [0]),
+        ):
+            result = (await client.post("/inspect-rmf", json={**base, **query})).json()
+            assert result["success"], result
+            data = result["data"]
+            assert data["match_count"] == len(wanted)
+            assert not data["preview_truncated"] and data["channel_count"] == 503
+            assert data["lookup"] == query
+            assert [item["channel"] for item in data["preview_rows"]] == wanted
+
+
+def test_response_lookup_unitless_and_bounded(service, tmp_path):
+    path = tmp_path / "unitless.rmf"
+    write_rmf(path, units=(None, None))
+    args = (str(path), make_grant(path, "read"))
+    assert not service.inspect_rmf(*args, energy_kev=0.25)["success"]
+    result = service.inspect_rmf(*args, channel=1)["data"]
+    assert result["match_count"] == 1 and not result["provenance"]["calibrated"]
+    assert result["ebounds_sha256"] is None
+    path = tmp_path / "overlap.rmf"
+    write_rmf(path, channels=tuple(range(512)), e_min=(0.,) * 512, e_max=(1.,) * 512)
+    data = service.inspect_rmf(str(path), make_grant(path, "read"), energy_kev=.5)["data"]
+    assert data["match_count"] == 512 and data["preview_truncated"]
+    assert len(data["preview_rows"]) == 500

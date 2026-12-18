@@ -4,9 +4,9 @@ import asyncio
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from services.io_utility_service import IOUtilityService
+from services.io_utility_service import IOUtilityService, MAX_EXACT_CHANNEL
 from routes.utility_models import UtilityResponse
 
 router = APIRouter()
@@ -32,6 +32,17 @@ class RmfInputRequest(BaseModel):
 
     rmf_path: str = Field(min_length=1, max_length=4_096)
     rmf_grant: str = Field(min_length=1, max_length=512)
+
+
+class InspectResponseRequest(RmfInputRequest):
+    channel: int | None = Field(default=None, ge=0, le=MAX_EXACT_CHANNEL)
+    energy_kev: float | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def check_lookup(self):
+        if self.channel is not None and self.energy_kev is not None:
+            raise ValueError("Choose either a PI channel or an energy")
+        return self
 
 
 class ConvertPiRequest(RmfInputRequest):
@@ -73,12 +84,14 @@ async def inspect_file(
 
 @router.post("/inspect-rmf", response_model=UtilityResponse)
 async def inspect_rmf(
-    request: RmfInputRequest,
+    request: InspectResponseRequest,
     service: IOUtilityService = Depends(get_io_utility_service),
 ):
     """Inspect and validate the EBOUNDS portion of one selected RMF."""
     return await asyncio.to_thread(
         service.inspect_rmf,
+        channel=request.channel,
+        energy_kev=request.energy_kev,
         rmf_path=request.rmf_path,
         rmf_grant=request.rmf_grant,
     )

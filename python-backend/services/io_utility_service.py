@@ -3531,7 +3531,10 @@ class IOUtilityService(BaseService):
                 exception, "Inspecting selected file", file=file_path
             )
 
-    def inspect_rmf(self, rmf_path: str, rmf_grant: str) -> dict[str, Any]:
+    def inspect_rmf(
+        self, rmf_path: str, rmf_grant: str, *,
+        channel: int | None = None, energy_kev: float | None = None,
+    ) -> dict[str, Any]:
         try:
             with open_verified_read_grant(rmf_path, rmf_grant) as granted:
                 path = granted.path
@@ -3548,7 +3551,26 @@ class IOUtilityService(BaseService):
                     "RMF channels are not contiguous; conversion remains available only for "
                     "exact listed channel values."
                 )
-            preview_count = min(len(channels), MAX_EVENT_PREVIEW_ROWS)
+            lookup = {}
+            matches = len(channels)
+            indices = range(min(matches, MAX_EVENT_PREVIEW_ROWS))
+            if channel is not None or energy_kev is not None:
+                if channel is not None:
+                    if energy_kev is not None:
+                        raise ValueError("Choose either a PI channel or an energy")
+                    value = int(_validate_pi_values([channel], maximum=1)[0])
+                    lookup["channel"] = value
+                    found = np.flatnonzero(channels == value)
+                else:
+                    if unit is None:
+                        raise ValueError("Energy lookup requires declared energy units for both bounds")
+                    if isinstance(energy_kev, bool) or not math.isfinite(energy_kev) or energy_kev < 0:
+                        raise ValueError("Supply a finite, nonnegative energy in keV")
+                    lookup["energy_kev"] = energy_kev
+                    found = np.flatnonzero((e_min <= energy_kev) & (energy_kev < e_max))
+                matches = len(found)
+                indices = found[:MAX_EVENT_PREVIEW_ROWS]
+            preview_count = len(indices)
             rows = [
                 {
                     "channel": int(channels[index]),
@@ -3556,7 +3578,7 @@ class IOUtilityService(BaseService):
                     "energy_max": float(e_max[index]),
                     "energy_midpoint": float(midpoints[index]),
                 }
-                for index in range(preview_count)
+                for index in indices
             ]
             data = {
                 "path": str(path),
@@ -3572,13 +3594,15 @@ class IOUtilityService(BaseService):
                 "conversion_supported": unit is not None,
                 "contiguous_channels": not bool(np.any(gaps)),
                 "preview_rows": rows,
-                "preview_truncated": preview_count < len(channels),
+                "preview_truncated": preview_count < matches,
+                "match_count": matches,
+                "lookup": lookup,
                 "warnings": warning_messages,
                 "provenance": operation_provenance(
                     "inspect_rmf",
                     input_source={"kind": "native_rmf", "path": str(path)},
-                    parameters={"ebounds_only": True},
-                    calibrated=True,
+                    parameters={"ebounds_only": True, **lookup},
+                    calibrated=unit is not None,
                 ),
             }
             return self.create_result(
