@@ -11,7 +11,9 @@ With this file on your Python path, use:
 Supply a trusted receipt for read(). Unchanged round trips retain all fields.
 For edited data supply a new name, explicit units and a description of the
 operation to from_pandas(). The returned table records the source separately.
-Only the standard library is needed for JSON. Install pandas for DataFrames.
+Only the standard library is needed for JSON. Install pandas for DataFrames,
+xarray for Datasets, or Astropy for absolute time series. Lightkurve is
+optional. Check the original clock and units before interpreting data.
 """
 
 from copy import deepcopy
@@ -293,3 +295,163 @@ def from_xarray(dataset, *, name=None, units=None, operation=None):
     return _restore(
         context, columns, "xarray", name=name, units=units, operation=operation
     )
+
+
+def _curve_samples(table):
+    """Project a fully observed count curve and its explicit clock for plotting."""
+    import numpy as np
+    from astropy import units as u
+    from astropy.time import Time, TimeDelta
+    from astropy.utils import iers
+
+    columns, context = _context(table)
+    meta = context["table"]["metadata"]
+    units = context["table"]["column_units"]
+    if table["object_type"] != "lightcurve" or not table["row_count"]:
+        raise ValueError("Choose a nonempty light curve")
+    if units.get("time") != "s" or units.get("counts") != "ct":
+        raise ValueError("Expected time in seconds and counts per bin")
+    scale = str(meta.get("timesys", "")).strip().lower()
+    ref = meta.get("mjdref")
+    if (
+        scale not in {"tt", "tdb", "tai", "utc", "tcg", "tcb"}
+        or type(ref) not in (int, float)
+        or ref <= 0
+    ):
+        raise ValueError("An explicit time scale and positive MJDREF are required")
+    if "exposure_accepted" in columns and any(
+        flag is not True for flag in columns["exposure_accepted"]
+    ):
+        raise ValueError("Correct exposure to remove rejected bins first")
+    if "frac_exp" in columns and any(value != 1 for value in columns["frac_exp"]):
+        raise ValueError("Correct exposure before converting partially exposed bins")
+
+    def vector(key):
+        array = np.asarray(columns[key])
+        if (
+            array.dtype.kind not in "iuf"
+            or array.ndim != 1
+            or not np.isfinite(array).all()
+        ):
+            raise ValueError(f"Expected finite scalar values in {key}")
+        if array.dtype.kind in "iu" and any(abs(int(value)) > 2**53 for value in array):
+            raise ValueError(
+                "Integer values exceed the exact range of the plotting adapter"
+            )
+        return array.astype(float)
+
+    t = vector("time")
+    dt = vector("dt") if "dt" in columns else meta.get("dt")
+    if not isinstance(dt, np.ndarray) and type(dt) not in (int, float):
+        raise ValueError("Missing bin widths")
+    if np.any(np.asarray(dt) <= 0) or np.any(np.diff(t) <= 0):
+        raise ValueError("Expected positive widths and increasing times")
+    precision = meta.get("extended_precision", {})
+    if precision.get("columns") or precision.get("metadata"):
+        raise ValueError(
+            "Use the original precision columns in pandas for extended-precision curves"
+        )
+    if meta.get("gti") is not None:
+        gti = np.asarray(meta["gti"], dtype=float)
+        if (
+            gti.ndim != 2
+            or gti.shape[1] != 2
+            or not gti.size
+            or not np.isfinite(gti).all()
+            or np.any(gti[:, 0] >= gti[:, 1])
+            or np.any(gti[1:, 0] < gti[:-1, 1])
+        ):
+            raise ValueError("Invalid good-time intervals")
+        tolerance = np.minimum(
+            4 * np.spacing(np.maximum(1.0, abs(t))), np.asarray(dt) * 1e-5
+        )
+        index = np.searchsorted(gti[:, 0], t - dt / 2 + tolerance, side="right") - 1
+        if np.any(index < 0) or np.any(t + dt / 2 > gti[index, 1] + tolerance):
+            raise ValueError("Exclude bins outside good times before conversion")
+    counts = vector("counts")
+    if str(meta.get("err_dist", "")).lower() == "poisson":
+        fractions = (
+            vector("input_frac_exp") if "input_frac_exp" in columns else np.ones(len(t))
+        )
+        if np.any(counts < 0) or np.any((fractions <= 0) | (fractions > 1)):
+            raise ValueError("Invalid Poisson counts or fractional exposure")
+        with np.errstate(over="raise", invalid="raise"):
+            errors = np.sqrt(counts / fractions)
+    elif (
+        str(meta.get("err_dist", "")).lower() == "gauss"
+        and units.get("counts_err") == "ct"
+    ):
+        errors = vector("counts_err")
+        if np.any(errors < 0):
+            raise ValueError("Uncertainties must be nonnegative")
+    else:
+        raise ValueError("Expected Poisson counts or recorded Gaussian count errors")
+
+    # Adding seconds after rounding MJD to a single float can erase sub-us
+    # differences. Let Astropy retain a two-part absolute time coordinate.
+    with iers.conf.set_temp("auto_download", False):
+        epoch = Time(ref, format="mjd", scale=scale)
+        times = epoch + TimeDelta(t, format="sec")
+    if np.any(times[1:] <= times[:-1]):
+        raise ValueError("Distinct sample times collapsed in conversion")
+    return times, counts * u.ct, errors * u.ct
+
+
+def to_timeseries(table):
+    """Construct an absolute Astropy TimeSeries, retaining the original document."""
+    from astropy.timeseries import TimeSeries
+
+    times, flux, errors = _curve_samples(table)
+    raw, digest = encode(table)
+    return TimeSeries(
+        time=times,
+        data={"flux": flux, "flux_err": errors},
+        meta={"EXPLORER_JSON": raw.decode(), "EXPLORER_SHA256": digest},
+    )
+
+
+def to_lightkurve(table):
+    """Optional Lightkurve view of a verified, absolutely timed count curve."""
+    from lightkurve import LightCurve
+
+    series = to_timeseries(table)
+    return LightCurve(
+        time=series.time,
+        flux=series["flux"],
+        flux_err=series["flux_err"],
+        meta=series.meta.copy(),
+    )
+
+
+def from_timeseries(series):
+    """Recover the original only when all visible scientific coordinates match."""
+    import numpy as np
+
+    if set(series.colnames) != {"time", "flux", "flux_err"}:
+        raise ValueError("Expected the original time, flux and uncertainty columns")
+    table = parse(
+        series.meta.get("EXPLORER_JSON", "").encode(),
+        series.meta.get("EXPLORER_SHA256"),
+    )
+    times, flux, errors = _curve_samples(table)
+    if (
+        series.time.scale != times.scale
+        or len(series) != len(times)
+        or np.any(series.time.mask)
+        or not np.all(series.time == times)
+    ):
+        raise ValueError("Time coordinates changed")
+    for key, expected in (("flux", flux), ("flux_err", errors)):
+        actual = series[key]
+        if (
+            actual.unit != expected.unit
+            or np.any(np.ma.getmaskarray(actual))
+            or not np.array_equal(actual.value, expected.value)
+        ):
+            raise ValueError(f"{key} changed. Export edited data as a new pandas table")
+    return table
+
+
+def from_lightkurve(curve):
+    """Recover the original table from an unchanged Lightkurve view."""
+    return from_timeseries(curve)

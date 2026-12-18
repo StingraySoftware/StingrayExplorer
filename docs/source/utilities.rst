@@ -260,3 +260,27 @@ first and convert additional coordinates to columns before importing.
 For edited data supply the same three arguments as for pandas and
 match each variable's ``units`` attribute. The optional xarray runtime
 still awaits an end-to-end check.
+
+Viewing timed curves in Python
+------------------------------
+
+For a stored light curve with an explicit time standard and positive
+MJDREF, use ``series = et.to_timeseries(table)`` with Astropy. It adds
+elapsed SI seconds to the reference epoch using a two-part time
+coordinate. This retains fine sampling and respects UTC leap seconds
+using local Astropy data. It performs no barycentric or orbital correction.
+Inspect the reference frame and ephemeris in the source metadata.
+
+The flux column holds counts per bin. For exposure-corrected Poisson
+counts C and live fraction f, the standard error is ``sqrt(C / f)``.
+With full exposure this reduces to ``sqrt(C)``. Gaussian errors
+come from the input. Correct rejected or partially exposed bins and
+exclude bins outside good times before conversion. Use the original table
+for data requiring extended-precision residuals.
+
+``et.from_timeseries(series)`` recovers the source after validating its
+digest and comparing time, counts, errors and units. To import changes
+use the explicit pandas procedure above. The corresponding optional
+`Lightkurve <https://lightkurve.github.io/lightkurve/reference/api/lightkurve.LightCurve.html>`_
+functions are ``et.to_lightkurve(table)`` and ``et.from_lightkurve(curve)``.
+The Lightkurve round trip still needs testing in its own runtime.
