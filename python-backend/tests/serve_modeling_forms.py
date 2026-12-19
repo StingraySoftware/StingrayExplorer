@@ -21,6 +21,7 @@ from routes.posterior_routes import (
 from services.data_service import DataService
 from services.job_manager import JobManager
 from services.modeling_service import ModelingService
+from services.posterior_service import PosteriorService
 from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
 from tests.mission_rxte import load_observation, reference_events
@@ -212,6 +213,25 @@ async def run():
                     elif action == "release":
                         release.set()
                         print("released", file=sys.__stdout__, flush=True)
+                    elif action == "reset-hold":
+                        hold = None
+                        release.set()
+                        print("reset", file=sys.__stdout__, flush=True)
+                    elif action == "make-reference-posterior":
+                        fit = state.get_analysis_result("stored-fit-a")
+                        result = await asyncio.to_thread(PosteriorService(state).sample, dict(
+                            fit_name="stored-fit-a", expected_fit_id=fit["result_id"],
+                            output_name="reference-posterior", priors={"noise": {
+                                "kind": "uniform", "lower": 0.01, "upper": 10,
+                            }}, walkers=8, warmup_steps=400, sample_steps=4000,
+                            seed=43, predictive_draws=64, background=False,
+                        ))
+                        assert result["success"], result
+                        print("reference-ready", file=sys.__stdout__, flush=True)
+                    elif action == "replace-fit":
+                        assert state.remove_analysis_result("stored-fit-a")
+                        make_fit(state, PEER, "stored-fit-a")
+                        print("replaced", file=sys.__stdout__, flush=True)
                     elif action == "replace-spectrum":
                         assert state.remove_spectrum_data(SPECTRUM)
                         create_spectrum(state, SPECTRUM, EventSelection(pi_range=(64, 256)))
