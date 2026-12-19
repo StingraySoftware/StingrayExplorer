@@ -6,6 +6,7 @@ phase-selected NuSTAR stress rows cannot establish detection significance.
 """
 
 import json
+from inspect import signature
 from pathlib import Path
 
 import numpy as np
@@ -280,13 +281,29 @@ def test_actual_workbench_statistics():
     for key in ("gaussian_two", "gaussian_log"):
         d = cases[key]["data"]
         logp = d["effective_one_sided_log_probability"]
-        expected = stingray_stats.equivalent_gaussian_Nsigma_from_logp(logp)
-        assert d["sigma"] == pytest.approx(expected, rel=2e-5)
+        expected = (
+            stingray_stats.equivalent_gaussian_Nsigma(
+                d["effective_one_sided_probability"]
+            )
+            if d["input_mode"] == "probability"
+            else stingray_stats.equivalent_gaussian_Nsigma_from_logp(logp)
+        )
+        assert d["sigma"] == pytest.approx(expected, rel=2e-13)
         assert d["sigma"] == pytest.approx(-ndtri_exp(logp), rel=2e-5)
     assert cases["gaussian_log"]["data"]["effective_one_sided_probability"] == 0
     assert cases["trials_reverse"]["data"]["output_probability"] == pytest.approx(
         cases["trials_forward"]["request"]["probability"], rel=2e-13
     )
+    for key in ("trials_forward", "trials_boundary", "trials_reverse"):
+        req, data = cases[key]["request"], cases[key]["data"]
+        method = (
+            stingray_stats.p_multitrial_from_single_trial
+            if req["direction"] == "single-to-multi"
+            else stingray_stats.p_single_trial_from_p_multitrial
+        )
+        assert data["output_probability"] == pytest.approx(
+            method(req["probability"], req["n_trials"]), rel=2e-13
+        )
     for key in (
         "pds_default",
         "pds_eval",
@@ -294,6 +311,7 @@ def test_actual_workbench_statistics():
         "z_eval",
         "fold_default",
         "fold_eval",
+        "pdm_default",
         "pdm_eval",
     ):
         case = cases[key]
@@ -303,18 +321,44 @@ def test_actual_workbench_statistics():
             m = req["n_summed_spectra"] * req["n_rebin"]
             x = req["power"] * m / 2
             logp = -x + logsumexp(np.arange(m) * np.log(x) - gammaln(np.arange(m) + 1))
+            public = "pds"
+            args = (req["power"],)
+            kwargs = dict(
+                ntrial=n,
+                n_summed_spectra=req["n_summed_spectra"],
+                n_rebin=req["n_rebin"],
+            )
         elif data["family"] == "z2_n":
             m = req["harmonics"] * req["n_summed_spectra"]
             x = req["z2"] * req["n_summed_spectra"] / 2
             logp = -x + logsumexp(np.arange(m) * np.log(x) - gammaln(np.arange(m) + 1))
+            public = "z2_n"
+            args = (req["z2"], req["harmonics"])
+            kwargs = dict(ntrial=n, n_summed_spectra=req["n_summed_spectra"])
         elif data["family"] == "epoch_folding":
             logp = stats.chi2.logsf(req["statistic"], req["n_phase_bins"] - 1)
+            public = "fold_profile"
+            args = (req["statistic"], req["n_phase_bins"])
+            kwargs = dict(ntrial=n)
         else:
             logp = stats.beta.logcdf(
                 req["statistic"],
                 (req["n_samples"] - req["n_phase_bins"]) / 2,
                 (req["n_phase_bins"] - 1) / 2,
             )
+            public = "phase_dispersion"
+            args = (req["statistic"], req["n_samples"], req["n_phase_bins"])
+            kwargs = dict(ntrial=n)
+        # Match the two documented Stingray entry points on identical measured
+        # parameters as well as the independent conditional distribution.
+        direct = getattr(stingray_stats, f"{public}_probability")(*args, **kwargs)
+        direct_log = getattr(stingray_stats, f"{public}_logprobability")(
+            *args, **kwargs
+        )
+        assert data["probability"] == pytest.approx(direct, rel=2e-13, abs=2e-15)
+        assert data["log_probability"] == pytest.approx(
+            direct_log, rel=2e-13, abs=2e-15
+        )
         overall = (
             logp + np.log(n)
             if logp < -700
@@ -326,29 +370,60 @@ def test_actual_workbench_statistics():
         assert data["probability"] == pytest.approx(
             np.exp(overall), rel=2e-12, abs=2e-15
         )
-    for key in ("pds_detect", "z_detect", "fold_detect", "pdm_detect"):
+    for key in (
+        "pds_detect",
+        "pds_detect_default",
+        "z_detect",
+        "z_detect_default",
+        "fold_detect",
+        "fold_detect_default",
+        "pdm_detect",
+        "pdm_detect_default",
+    ):
         req = cases[key]["request"]
         data = cases[key]["data"]
         q = -np.expm1(np.log1p(-req["false_alarm_probability"]) / req["n_trials"])
-        if key == "pds_detect":
+        options = dict(epsilon=req["false_alarm_probability"], ntrial=req["n_trials"])
+        if key.startswith("pds_detect"):
             m = req["n_summed_spectra"] * req["n_rebin"]
             expected = stats.chi2.isf(q, 2 * m) / m
-        elif key == "z_detect":
+            method = stingray_stats.pds_detection_level
+            options.update(
+                n_summed_spectra=req["n_summed_spectra"], n_rebin=req["n_rebin"]
+            )
+        elif key.startswith("z_detect"):
             m = req["n_summed_spectra"]
             expected = stats.chi2.isf(q, 2 * m * req["harmonics"]) / m
-        elif key == "fold_detect":
+            method = stingray_stats.z2_n_detection_level
+            options.update(n=req["harmonics"], n_summed_spectra=m)
+        elif key.startswith("fold_detect"):
             expected = stats.chi2.isf(q, req["n_phase_bins"] - 1)
+            method = stingray_stats.fold_detection_level
+            options.update(nbin=req["n_phase_bins"])
         else:
             expected = stats.beta.ppf(
                 q,
                 (req["n_samples"] - req["n_phase_bins"]) / 2,
                 (req["n_phase_bins"] - 1) / 2,
             )
+            method = stingray_stats.phase_dispersion_detection_level
+            options.update(nsamples=req["n_samples"], nbin=req["n_phase_bins"])
+        assert data["detection_level"] == pytest.approx(method(**options), rel=2e-13)
         assert data["detection_level"] == pytest.approx(expected, rel=2e-12)
     req = cases["confidence"]["request"]
     d = cases["confidence"]["data"]
     n = req["n"]
     q = (1 - req["confidence"]) / 2
+    confidence_method = stingray_stats.power_confidence_limits
+    if "summed_flag" in signature(confidence_method).parameters:
+        direct_limits = confidence_method(
+            req["power"], n=n, c=req["confidence"], summed_flag=False
+        )
+    else:
+        # Before Stingray 2.3 the public method takes the summed power and
+        # the upper quantile instead of the central interval probability.
+        direct_limits = confidence_method(n * req["power"], n=n, c=1 - q) / n
+    np.testing.assert_allclose([d["lower"], d["upper"]], direct_limits, rtol=2e-13)
     np.testing.assert_allclose(
         [d["lower"], d["upper"]],
         stats.ncx2.ppf([q, 1 - q], 2 * n, n * req["power"]) / n,
@@ -357,7 +432,15 @@ def test_actual_workbench_statistics():
     for key in ("upper", "upper_no_counts"):
         req = cases[key]["request"]
         d = cases[key]["data"]
+        options = dict(n=req["n"], c=req["confidence"])
+        limit_method = stingray_stats.power_upper_limit
+        latest = "summed_flag" in signature(limit_method).parameters
+        if latest:
+            options["summed_flag"] = True
         if d["power_upper_limit"] is not None:
+            assert d["power_upper_limit"] == pytest.approx(
+                limit_method(req["power"], **options), rel=2e-13
+            )
             assert stats.ncx2.cdf(
                 req["power"], 2, d["power_upper_limit"]
             ) == pytest.approx(1 - req["confidence"], rel=1e-3)
@@ -369,6 +452,24 @@ def test_actual_workbench_statistics():
                 assert d["pulsed_fraction_upper_limit"] == pytest.approx(
                     2 * amplitude / (1 + amplitude), rel=2e-12
                 )
+                if latest:
+                    corrected = dict(
+                        options, fft_corr=req["fft_corr"], nyq_ratio=req["nyq_ratio"]
+                    )
+                    assert d["amplitude_upper_limit"] == pytest.approx(
+                        stingray_stats.amplitude_upper_limit(
+                            req["power"], req["counts"], **corrected
+                        ),
+                        rel=2e-13,
+                    )
+                    assert d["pulsed_fraction_upper_limit"] == pytest.approx(
+                        stingray_stats.pf_upper_limit(
+                            req["power"], req["counts"], **corrected
+                        ),
+                        rel=2e-13,
+                    )
+        else:
+            assert any("did not converge" in warning for warning in d["warnings"])
         if key == "upper_no_counts":
             assert (
                 d["amplitude_upper_limit"] is d["pulsed_fraction_upper_limit"] is None
@@ -376,6 +477,12 @@ def test_actual_workbench_statistics():
     req = cases["conversion"]["request"]
     d = cases["conversion"]["data"]
     a = req["value"] / (2 - req["value"])
+    assert d["amplitude"] == pytest.approx(
+        stingray_stats.a_from_pf(req["value"]), rel=2e-13
+    )
+    assert d["signal_power"] == pytest.approx(
+        stingray_stats.ssig_from_a(d["amplitude"], req["counts"]), rel=2e-13
+    )
     assert d["amplitude"] == pytest.approx(a, rel=2e-13)
     assert d["signal_power"] == pytest.approx(req["counts"] * a * a / 2, rel=2e-13)
     recorded = json.loads(CAPTURE.read_bytes())
