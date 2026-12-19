@@ -28,6 +28,32 @@ CANONICAL_BANDS = {
 HEIL_HUE_CENTER = (4.51920, 0.453724)
 
 
+def check_power_color_allocation(gti, dt, segment_size, budget):
+    """Bound the complete frequency-by-time product, including skipped columns."""
+    from .energy_grid import segment_counts
+    from .job_memory import MIB
+
+    bins = round(segment_size / dt)
+    with np.errstate(over="ignore"):
+        segments = segment_counts(np.asarray(gti, dtype=np.longdouble), segment_size).sum()
+        # Segment indexes, rates, null placeholders, four variances plus
+        # uncertainties and derived colours. Sparse segments keep their times.
+        columns = 1024 * segments
+        # Dynamic powers, expanded grid, weighted products, derivatives,
+        # propagation of errors and temporaries. Also allow a working FFT.
+        grid = 64 * bins * segments + 128 * bins
+    if columns + grid > budget:
+        advice = []
+        if columns >= budget / 2:
+            advice.append("Use longer segments to reduce the number of segment boundaries.")
+        if grid >= budget / 2:
+            advice.append("Increase dt to reduce the number of Fourier bins.")
+        raise ValueError(
+            f"The power-colour grid exceeds the working memory budget ({budget // MIB:,} MiB). "
+            f"{' '.join(advice)} A shorter time selection also reduces the grid."
+        )
+
+
 def validate_power_color_inputs(dt, segment_size, freq_ranges):
     """Reject unresolved, unordered, or partially unavailable requested bands."""
     if not np.isfinite(dt) or dt <= 0:

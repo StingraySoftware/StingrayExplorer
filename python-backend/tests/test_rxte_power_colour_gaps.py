@@ -1,10 +1,16 @@
 """RXTE PCA powers, exposure and segment times near the GTI tolerance."""
 
 import numpy as np
+import pytest
 from stingray import DynamicalPowerspectrum
 from stingray.fourier import integrate_power_in_frequency_range
 
 from models.event_selection import NonSpectralEventSelection
+from services.job_memory import JobMemoryBudget
+from services.power_color_helpers import (
+    check_power_color_allocation,
+    validate_power_color_inputs,
+)
 from services.state_manager import StateManager
 from services.timing_service import TimingService
 from tests.mission_rxte import load_observation
@@ -142,3 +148,25 @@ def test_crab_power_colour_sparse_times_return_to_mission_epoch():
             )
     assert float(data["provenance"]["parameters"]["fft_origin_s"]) == origin
     assert events.gti[0, 0] == origin
+
+
+@pytest.mark.parametrize(
+    "bins,advice", [(16, "longer segments"), (524288, "Increase dt")]
+)
+def test_power_colour_grid_at_rxte_tick(bins, advice):
+    events, _ = observation()
+    dt = float(events.dt)
+    duration = dt * bins
+    edges = [1, 2, 3, 4, 6]
+    bands = {
+        key: (lo / duration, hi / duration)
+        for key, lo, hi in zip("ABCD", edges[:-1], edges[1:], strict=True)
+    }
+    # Both requests fit the existing per-segment limits. Do not construct
+    # either full grid, even if an unusually large host could support it.
+    assert validate_power_color_inputs(dt, duration, bands) == bands
+    limits = JobMemoryBudget(1)
+    budget = limits.worker_cap(min(1024**3, limits.worker_budget_bytes))
+    with pytest.raises(ValueError, match=advice):
+        check_power_color_allocation(events.gti, dt, duration, budget)
+    check_power_color_allocation(events.gti, 1 / 64, 16, budget)

@@ -45,6 +45,7 @@ from .analysis_helpers import (
 from .power_color_helpers import (
     BAND_ORDER,
     HEIL_HUE_CENTER,
+    check_power_color_allocation,
     integrate_power_colors,
     validate_power_color_inputs,
 )
@@ -270,6 +271,9 @@ class TimingService(BaseService):
                 )
             origin = localize_fft_clock(event_list.gti, segment_size, event_list)
             original_intervals = event_list.gti
+            check_power_color_allocation(
+                original_intervals, dt, segment_size, JobMemoryBudget(1).worker_budget_bytes
+            )
             guard = isolate_fft_gtis(segment_size, scientific_warnings, event_list)
             segments = list(
                 generate_indices_of_segment_boundaries_unbinned(
