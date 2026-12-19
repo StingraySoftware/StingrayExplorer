@@ -5,21 +5,48 @@ import pytest
 from scipy.optimize import brentq
 from scipy.stats import gamma
 
+from stingray import AveragedPowerspectrum
+
 from services.psd_fit_math import fit_psd
+from services.state_manager import StateManager
+from tests.check_rxte_widths import independent
+from tests.mission_rxte import load_observation, reference_events
+
+
+@pytest.fixture
+def loaded_state():
+    state = StateManager()
+    load_observation(state, "ev1")
+    return state
+
+
+@pytest.fixture
+def grouped(loaded_state):
+    rebinned(loaded_state)
+    events = reference_events()
+    direct = AveragedPowerspectrum.from_events(
+        events, dt=.0625, segment_size=8., norm="leahy", silent=True
+    ).rebin_log(.2)
+    child = loaded_state.get_spectrum_data("groups")
+    for field in ("freq", "power", "power_err", "m", "k"):
+        np.testing.assert_array_equal(getattr(child, field), getattr(direct, field))
+    _, _, measured = independent(events, .0625, 128, 12, .2)
+    for actual, expected in zip((child.freq, child.power, child.power_err, child.k),
+                                measured, strict=True):
+        np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-12)
+    return child.freq, child.power, child.k
 
 
 def noise():
     return dict(noise=dict(value=2.0, lower=0.01, upper=15.0, fixed=False))
 
 
-def test_grouped_constant_mean_curvature_and_deviance():
-    powers = np.array([4.0, 1.0, 2.0, 3.0, 1.0, 1.1])
-    counts = np.array([1, 1, 2, 4, 5, 7])
-    freq = (counts.cumsum() - (counts - 1) / 2) * 0.125
+def test_grouped_constant_mean_curvature_and_deviance(grouped):
+    freq, powers, counts = grouped
     result = fit_psd(
         freq,
         powers,
-        8,
+        12,
         "constant",
         noise(),
         bin_counts=counts,
@@ -27,7 +54,7 @@ def test_grouped_constant_mean_curvature_and_deviance():
     )
     mean = np.average(powers, weights=counts)
     assert mean != pytest.approx(powers.mean())
-    shape = counts * 8
+    shape = counts * 12
     row = result["parameters"][0]
     assert row["value"] == pytest.approx(mean)
     assert row["standard_error"] == pytest.approx(mean / np.sqrt(shape.sum()))
@@ -39,11 +66,9 @@ def test_grouped_constant_mean_curvature_and_deviance():
     )
 
 
-def test_grouped_continuum_weighted_score_and_hessian():
-    counts = np.arange(1, 21)
-    freq = (counts.cumsum() - (counts - 1) / 2) * 0.125
+def test_grouped_continuum_weighted_score_and_hessian(grouped):
+    freq, power, counts = grouped
     base = 1.5 / np.sqrt(freq)
-    power = 2.0 + base + np.sin(freq)
     params = noise()
     params.update(
         continuum_amplitude=dict(value=1.5, lower=0, upper=2, fixed=True),
@@ -69,20 +94,25 @@ def test_grouped_continuum_weighted_score_and_hessian():
     )
 
 
-@pytest.mark.parametrize(
-    "counts", [[1, 2], [1, 1.5, 2], [0, 1, 3], [1, True, 2], [1, 1, 2**53], [1, 1, 1]]
-)
-def test_grouped_shapes_refuse_misaligned_or_nonphysical_counts(counts):
+@pytest.mark.parametrize("change", ["length", "fractional", "zero", "boolean", "overflow", "misaligned"])
+def test_grouped_shapes_refuse_misaligned_or_nonphysical_counts(grouped, change):
+    freq, power, counts = grouped
+    damaged = counts.tolist()
+    if change == "length":
+        damaged.pop()
+    elif change == "fractional":
+        damaged[1] += .5
+    elif change == "zero":
+        damaged[0] = 0
+    elif change == "boolean":
+        damaged[0] = True
+    elif change == "overflow":
+        damaged[-1] = 2**53
+    else:
+        damaged.reverse()
     with pytest.raises(ValueError):
-        fit_psd(
-            [0.1, 0.2, 0.4],
-            [2.0, 2.0, 2.0],
-            4,
-            "constant",
-            noise(),
-            bin_counts=counts,
-            fourier_resolution=0.1,
-        )
+        fit_psd(freq, power, 12, "constant", noise(), bin_counts=damaged,
+                fourier_resolution=.125)
 
 
 def rebinned(state, factor=0.2, log=True):
@@ -121,14 +151,15 @@ def rebinned(state, factor=0.2, log=True):
         "grid",
         "late_original",
         "late_counts",
+        "factor", "late_factor", "truncated_log", "truncated_linear",
     ],
 )
 def test_grouped_fit_rejects_unverified_membership(loaded_state, bad):
     from services.modeling_service import ModelingService, compute_psd_fit
 
     request = (
-        rebinned(loaded_state, 1.5, False)
-        if bad == "fractional"
+        rebinned(loaded_state, 1.5 if bad == "fractional" else 2., False)
+        if bad in ("fractional", "truncated_linear")
         else rebinned(loaded_state)
     )
     child = loaded_state.get_spectrum_data("groups")
@@ -140,24 +171,69 @@ def test_grouped_fit_rejects_unverified_membership(loaded_state, bad):
     elif bad == "removed":
         loaded_state.remove_spectrum_data("parent")
     elif bad == "mean":
-        child.power[3] *= 1.1
+        child.power[[3, 4]] = child.power[[4, 3]]
     elif bad == "count":
-        child.m[3] += 1
+        child.m[[3, 4]] = child.m[[4, 3]]
     elif bad == "grid":
-        child.freq[3] += 0.01
+        child.freq[[3, 4]] = child.freq[[4, 3]]
+    elif bad == "factor":
+        child.result_identity["parameters"]["rebin_factor"] = .1
+        child.result_identity["provenance"]["parameters"]["rebin_factor"] = .1
+    elif bad.startswith("truncated"):
+        for field in ("freq", "power", "power_err", "m", "k", "unnorm_power", "unnorm_power_err"):
+            values = getattr(child, field, None)
+            if np.ndim(values) == 1:
+                setattr(child, field, values[:-1])
     if bad.startswith("late"):
         payload = service._prepare(request)
         computed = compute_psd_fit(payload)
         if bad == "late_counts":
-            child.m[3] += 1
+            child.m[[3, 4]] = child.m[[4, 3]]
+        elif bad == "late_factor":
+            child.result_identity["provenance"]["parameters"]["rebin_factor"] = .1
         else:
-            loaded_state.get_spectrum_data("parent").power[4] *= 1.2
+            power = loaded_state.get_spectrum_data("parent").power
+            power[[4, 5]] = power[[5, 4]]
         with pytest.raises(ValueError):
             service._publish(payload, computed)
     else:
         result = service.fit(request)
         assert not result["success"], result
     assert loaded_state.get_analysis_result("fit") is None
+
+
+@pytest.mark.parametrize(
+    "factor,log,dt,segment",
+    [(2., False, .125, 4.75), (2., False, .125, 8.), (.13, True, .0625, 8.)],
+)
+def test_preserve_native_group_membership(loaded_state, factor, log, dt, segment):
+    from services.modeling_service import ModelingService
+    from services.spectrum_service import SpectrumService
+
+    service = SpectrumService(loaded_state)
+    parent = service.create_averaged_power_spectrum(
+        "ev1", dt, segment, norm="leahy", output_name="parent"
+    )
+    assert parent["success"], parent["message"]
+    original = loaded_state.get_spectrum_data("parent")
+    # Store the exact native grid with the original operation parameters,
+    # including the previous short grid when Stingray rounds down a whole bin.
+    native = original.rebin_log(factor) if log else original.rebin(f=factor)
+    identity = original.result_identity
+    child = service._complete(
+        native, "groups", "rebin_spectrum", identity["inputs"],
+        dict(rebin_factor=factor, log=log, output_name="groups", norm=original.norm),
+        [], parent=(identity, "parent"), pinned=True,
+    )
+    response = ModelingService(loaded_state).fit(dict(
+        name="groups", expected_result_id=child["result_id"],
+        grouped_parent_id=parent["data"]["result_id"], model="constant",
+        parameters=noise(), output_name="fit", min_freq=0., max_freq=8., background=False,
+    ))
+    assert response["success"], response["message"]
+    memberships = response["data"]["grouping"]["bin_counts"]
+    assert sum(memberships) == (len(original.freq) if log else len(native.freq) * int(factor))
+    np.testing.assert_array_equal(response["data"]["power"], native.power)
 
 
 def test_grouped_comparison_uses_distinct_shapes_for_each_group(loaded_state):

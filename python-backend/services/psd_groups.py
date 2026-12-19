@@ -82,6 +82,28 @@ def effective_averages(record):
     return np.asarray(group["bin_counts"], dtype=float) * record["m"]
 
 
+def _verify_log_membership(freq, counts, resolution, factor):
+    """Check the bounds of each contiguous group against Stingray's log edges."""
+    if int(counts.sum()) != len(freq):
+        raise ValueError("Logarithmic groups must cover the original PSD")
+    # Use the same recurrence as rebin_data_log. An analytic geometric sum
+    # can land on the other side of a measured frequency after rounding.
+    width = resolution
+    edge = float(freq[0]) * 0.5 + width
+    stop = 0
+    for size in counts:
+        stop += int(size)
+        if (
+            not np.isfinite(edge)
+            or freq[stop - 1] >= edge
+            or (stop < len(freq) and freq[stop] < edge)
+        ):
+            raise ValueError("Logarithmic groups disagree with the recorded rebin factor")
+        if stop < len(freq):
+            following = edge + width * (1.0 + factor)
+            width, edge = following - edge, following
+
+
 def verify_source(state, spectrum, expected_original=None):
     """Reconstruct every group against the identified unrebinned spectrum."""
     from .modeling_service import (
@@ -153,12 +175,28 @@ def verify_source(state, spectrum, expected_original=None):
         or factor <= 0
     ):
         raise ValueError("The rebin factor is invalid")
+    declared = identity.get("parameters") or {}
+    if any(key in declared and declared[key] != params.get(key)
+           for key in ("log", "rebin_factor")):
+        raise ValueError("The recorded frequency rebin settings disagree")
     if params.get("log") is False:
         if not float(factor).is_integer() or not np.all(counts == factor):
             raise ValueError(
                 "Fractional rebinning shares Fourier powers across bins. Use a whole-number factor."
             )
-    elif params.get("log") is not True:
+        if len(counts) != len(freq) // int(factor):
+            # With non-binary df, rebin_data can drop a final whole bin
+            # when the duration ratio rounds just below an integer. Retain
+            # that exact historical grid only if its edge count agrees.
+            step = resolution * factor
+            span = freq[-1] - freq[0] + resolution
+            edge_count = int(np.ceil((freq[-1] + resolution + step - freq[0]) / step))
+            expected = edge_count - 1 - int(span / step % 1 > 0)
+            if len(freq) % int(factor) or len(counts) != expected:
+                raise ValueError("Missing or unexpected complete linear PSD groups")
+    elif params.get("log") is True:
+        _verify_log_membership(freq, counts, resolution, factor)
+    else:
         raise ValueError("The rebin convention is missing")
     if not np.allclose(widths, counts, rtol=0, atol=1.0e-7) or not np.array_equal(
         np.broadcast_to(spectrum.m, frequency.shape), counts.astype(float) * temporal

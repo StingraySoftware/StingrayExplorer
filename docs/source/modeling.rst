@@ -44,7 +44,11 @@ The backend reconstructs each group from consecutive positive-frequency
 Fourier powers. It checks frequency centers, bin widths, arithmetic means,
 normalization, source IDs and averaging before fitting and again before
 storing. A whole-number linear factor may omit a final incomplete group.
-Logarithmic grouping can retain a different count in every group. Fractional
+For a logarithmic rebin, the saved factor determines each successive
+edge. Every original frequency must appear in exactly one group, including
+the last frequency. A mismatch between these edges and the stored groups
+prevents a new fit. Previously stored fits retain their original bins.
+Fractional
 linear factors share powers across groups and are refused. Rebinning twice
 or renormalizing after grouping is outside this model.
 
