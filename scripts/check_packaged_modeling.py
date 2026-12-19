@@ -22,14 +22,15 @@ import subprocess
 
 from astropy.io import fits
 from astropy.table import Table
+from astropy import units as u
 import httpx
 import numpy as np
 import psutil
 from scipy.special import gammaln
 
 from check_packaged_backend import (
-    create_fixture,
     live_owned_children,
+    measured_observation,
     process_identity,
     stop_frozen_server,
     wait_for,
@@ -175,6 +176,134 @@ def post(client, path, body):
     return payload["data"]
 
 
+def measured_psd_reference(measured, dt, segment_size):
+    """Independent histogram/FFT and direct Stingray on the same RXTE GTI."""
+    import stingray
+    from stingray import AveragedPowerspectrum
+
+    from numpy.fft import rfft, rfftfreq
+
+    start, stop = measured.gti[0]
+    bins = int(segment_size / dt)
+    segments = int((stop - start) / segment_size)
+    edges = np.arange(segments * bins + 1) * dt
+    counts = np.diff(np.searchsorted(measured.time - start, edges))
+    assert segments == 12 and counts.sum() == 3311
+    blocks = counts.reshape(segments, bins)
+    frequency = rfftfreq(bins, dt)[1:-1]
+    power = 2 * np.sum(abs(rfft(blocks, axis=1)) ** 2, axis=0)[1:-1] / counts.sum()
+    direct = AveragedPowerspectrum.from_lightcurve(
+        measured.to_lc(dt), segment_size=segment_size, norm="leahy", silent=True
+    )
+    assert direct.m == segments
+    np.testing.assert_array_equal(direct.freq, frequency)
+    np.testing.assert_allclose(direct.power, power, rtol=2e-12, atol=1e-12)
+    np.testing.assert_allclose(
+        direct.power_err, power / np.sqrt(segments), rtol=2e-12, atol=1e-12
+    )
+    details = {
+        "mission": str(measured.mission),
+        "instrument": str(measured.instr),
+        "object": "M82_ULX",
+        "date_obs": "2009-12-18T23:51:44",
+        "obs_id": None,
+        "timesys": str(measured.timesys),
+        "timeref": str(measured.timeref),
+        "mjdref": str(measured.mjdref),
+        "gti": [[str(start), str(stop)]],
+        "input_photons": len(measured.time),
+        "used_photons": int(counts.sum()),
+        "dt": dt,
+        "segment_size": segment_size,
+        "segments": segments,
+        "frequency_bins": len(frequency),
+        "normalization": "leahy",
+        "stingray_reference_version": stingray.__version__,
+    }
+    return direct, details
+
+
+def measured_parent(
+    client,
+    grant,
+    observation,
+    measured,
+    directory,
+    *,
+    event_name,
+    output_name,
+    dt=1 / 128,
+    segment_size=8.0,
+):
+    """Import the real mission file and qualify its frozen parent spectrum."""
+    selected = grant(observation, "read")
+    loaded = post(
+        client,
+        "/api/data/load",
+        {
+            "file_path": selected["path"],
+            "file_grant": selected["grant"],
+            "name": event_name,
+            "fmt": "ogip",
+        },
+    )
+    assert loaded["n_events"] == len(measured.time) == 3518
+    parent = post(
+        client,
+        "/api/spectrum/averaged-power-spectrum",
+        {
+            "event_list_name": event_name,
+            "dt": dt,
+            "segment_size": segment_size,
+            "norm": "leahy",
+            "output_name": output_name,
+        },
+    )
+    direct, evidence = measured_psd_reference(measured, dt, segment_size)
+    assert parent["norm"] == "leahy" and parent["n_averaged"] == direct.m
+    assert parent["inputs"][0]["name"] == event_name
+    np.testing.assert_array_equal(parent["freq"], direct.freq)
+    np.testing.assert_allclose(parent["power"], direct.power, rtol=2e-12, atol=1e-12)
+    # Full native export retains the uncertainties absent from the plot view.
+    path = directory / "measured-parent.ecsv"
+    destination = grant(path, "write")
+    exported = post(
+        client,
+        "/api/utilities/io/export",
+        {
+            "object_type": "spectrum",
+            "object_name": output_name,
+            "expected_result_id": parent["result_id"],
+            "format": "ecsv",
+            "destination_path": destination["path"],
+            "destination_grant": destination["grant"],
+        },
+    )
+    assert exported["verified"] is True
+    table = Table.read(path, format="ascii.ecsv")
+    assert table.meta["result_identity"]["result_id"] == parent["result_id"]
+    np.testing.assert_array_equal(table["freq"], direct.freq)
+    np.testing.assert_allclose(table["power"], direct.power, rtol=2e-12, atol=1e-12)
+    np.testing.assert_allclose(
+        table["power_err"], direct.power_err, rtol=2e-12, atol=1e-12
+    )
+    np.testing.assert_array_equal(table["n_averaged"], np.full(len(table), direct.m))
+    assert table["freq"].unit == u.Hz
+    for column in ("power", "power_err"):
+        assert u.Unit(table[column].unit or "") == u.dimensionless_unscaled
+    evidence.update(
+        result_id=parent["result_id"],
+        source_dataset_id=parent["inputs"][0]["dataset_id"],
+        power_max_absolute_difference=float(
+            np.max(abs(np.asarray(parent["power"]) - direct.power))
+        ),
+        error_max_absolute_difference=float(
+            np.max(abs(np.asarray(table["power_err"]) - direct.power_err))
+        ),
+    )
+    return parent, evidence
+
+
 def check_modeling(executable, output):
     if os.name != "posix":
         raise ValueError("The frozen PSD-fit smoke currently certifies POSIX hosts")
@@ -182,8 +311,8 @@ def check_modeling(executable, output):
     receipt = json.loads((executable.parent / "build-receipt.json").read_text())
     assert receipt["architecture"] == platform.machine()
     output.mkdir(parents=True, exist_ok=False)
-    observation = output / "model-observation.evt"
-    create_fixture(observation)
+    observation = output / "rxte-m82.evt.gz"
+    measured, source_sha256 = measured_observation(observation)
     checks = []
     project = output / "fitted-project.srproj"
     report = {
@@ -192,6 +321,7 @@ def check_modeling(executable, output):
         "backend_receipt": receipt,
         "checks": checks,
         "host_python_role": "HTTP orchestration and independent numeric readers; not passed to the application",
+        "mission_observation_sha256": source_sha256,
     }
 
     def record(name, **details):
@@ -210,27 +340,18 @@ def check_modeling(executable, output):
             )
             assert unauthenticated.status_code == 401
             record("frozen modeling routes retain authenticated-session protection")
-            selected = grant(observation, "read")
-            post(
+            parent, measured_evidence = measured_parent(
                 client,
-                "/api/data/load",
-                {
-                    "file_path": selected["path"],
-                    "file_grant": selected["grant"],
-                    "name": "model_observation",
-                    "fmt": "ogip",
-                },
+                grant,
+                observation,
+                measured,
+                output,
+                event_name="model_observation",
+                output_name="model_parent",
             )
-            parent = post(
-                client,
-                "/api/spectrum/averaged-power-spectrum",
-                {
-                    "event_list_name": "model_observation",
-                    "dt": 1 / 128,
-                    "segment_size": 8,
-                    "norm": "leahy",
-                    "output_name": "model_parent",
-                },
+            record(
+                "measured RXTE M82 frozen parent and ECSV match direct Stingray and independent FFT",
+                **measured_evidence,
             )
             request = {
                 "name": "model_parent",
@@ -344,7 +465,7 @@ def check_modeling(executable, output):
                         "fixed": True,
                     },
                     "lorentzian_amplitude": {
-                        "value": 500,
+                        "value": 0.5,
                         "lower": 0.001,
                         "upper": 10000,
                         "fixed": False,

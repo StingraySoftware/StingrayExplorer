@@ -1,6 +1,6 @@
 """Exercise real frozen PSD assessment workers and complete trial exports.
 
-Host Python creates a synthetic FITS observation, orchestrates authenticated
+Host Python verifies an actual FITS observation, orchestrates authenticated
 HTTP and independently reads numerical exports. The tested application has an
 empty tool PATH and private working/cache directories. No existing application
 credentials or environment files are read.
@@ -20,8 +20,8 @@ from astropy import units as u
 import httpx
 import numpy as np
 
-from check_packaged_backend import create_fixture, live_owned_children, wait_for
-from check_packaged_modeling import frozen_server, post
+from check_packaged_backend import live_owned_children, measured_observation, wait_for
+from check_packaged_modeling import frozen_server, measured_parent, post
 from check_packaged_posterior import (
     export_posterior,
     read_export,
@@ -79,7 +79,7 @@ def result(client, job_id):
 
 def fit_request(spectrum, *, alternative=False):
     common = {
-        "noise": {"value": 2.0, "lower": 0.001, "upper": 100.0, "fixed": False},
+        "noise": {"value": 2.0, "lower": 0.01, "upper": 100.0, "fixed": False},
         "continuum_amplitude": {
             "value": 0.0,
             "lower": 0.0,
@@ -96,20 +96,20 @@ def fit_request(spectrum, *, alternative=False):
     if alternative:
         common.update(
             lorentzian_amplitude={
-                "value": 0.1,
+                "value": 0.5,
                 "lower": 0.0,
-                "upper": 5.0,
+                "upper": 10.0,
                 "fixed": False,
             },
             lorentzian_frequency={
-                "value": 22.0,
-                "lower": 20.0,
-                "upper": 24.0,
+                "value": 1.5,
+                "lower": 0.5,
+                "upper": 2.75,
                 "fixed": False,
             },
             lorentzian_fwhm={
                 "value": 0.5,
-                "lower": 0.125,
+                "lower": 0.25,
                 "upper": 2.0,
                 "fixed": False,
             },
@@ -122,8 +122,8 @@ def fit_request(spectrum, *, alternative=False):
             "power_law_lorentzian_constant" if alternative else "power_law_constant"
         ),
         "parameters": common,
-        "min_freq": 20.0,
-        "max_freq": 24.0,
+        "min_freq": 0.25,
+        "max_freq": 3.0,
         "max_iterations": 1000,
         "starts": 3,
         "background": False,
@@ -140,15 +140,16 @@ def check_assessment(executable, output):
     assert receipt["architecture"] == platform.machine()
     assert receipt["versions"]["emcee"] == "3.1.6"
     output.mkdir(parents=True, exist_ok=False)
-    observation = output / "assessment-observation.evt"
-    create_fixture(observation)
+    observation = output / "rxte-m82.evt.gz"
+    measured, source_sha256 = measured_observation(observation)
     checks = []
     report = {
         "schema": "stingray-explorer.packaged-assessment-smoke.v1",
         "status": "running",
         "backend_receipt": receipt,
         "checks": checks,
-        "host_python_role": "Fixture creation, HTTP orchestration and independent numerical export readers only",
+        "host_python_role": "Measured observation verification, HTTP orchestration and independent numerical export readers only",
+        "mission_observation_sha256": source_sha256,
         "harness_source_sha256": hashlib.sha256(
             Path(__file__).read_bytes()
         ).hexdigest(),
@@ -176,27 +177,19 @@ def check_assessment(executable, output):
             )
             assert unauthenticated.status_code == 401
             record("frozen PSD assessment routes retain session authentication")
-            selected = grant(observation, "read")
-            post(
+            spectrum, measured_evidence = measured_parent(
                 client,
-                "/api/data/load",
-                {
-                    "file_path": selected["path"],
-                    "file_grant": selected["grant"],
-                    "name": "assessment_observation",
-                    "fmt": "ogip",
-                },
+                grant,
+                observation,
+                measured,
+                output,
+                event_name="assessment_observation",
+                output_name="assessment_source",
+                dt=0.125,
             )
-            spectrum = post(
-                client,
-                "/api/spectrum/averaged-power-spectrum",
-                {
-                    "event_list_name": "assessment_observation",
-                    "dt": 1 / 128,
-                    "segment_size": 8.0,
-                    "norm": "leahy",
-                    "output_name": "assessment_source",
-                },
+            record(
+                "measured RXTE M82 frozen parent and ECSV match direct Stingray and independent FFT",
+                **measured_evidence,
             )
             null_fit = post(client, "/api/modeling/fit", fit_request(spectrum))
             alternative_fit = post(
@@ -223,9 +216,9 @@ def check_assessment(executable, output):
                     "noise": {"kind": "log_uniform", "lower": 0.5, "upper": 5.0}
                 },
                 "walkers": 8,
-                "warmup_steps": 300,
-                "sample_steps": 3000,
-                "seed": 2026111505,
+                "warmup_steps": 500,
+                "sample_steps": 5000,
+                "seed": 2026111506,
                 "predictive_draws": 32,
                 "background": True,
             }
@@ -257,8 +250,8 @@ def check_assessment(executable, output):
                 "expected_posterior_id": posterior["result_id"],
                 "output_name": "frozen_psd_assessment",
                 "simulations": 32,
-                "seed": 2026111511,
-                "max_iterations": 200,
+                "seed": 200,
+                "max_iterations": 500,
                 "starts": 3,
                 "background": True,
             }

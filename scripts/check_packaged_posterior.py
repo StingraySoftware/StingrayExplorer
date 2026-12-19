@@ -1,6 +1,6 @@
 """Exercise actual frozen posterior workers and independently read full samples.
 
-The host Python only orchestrates HTTP, constructs a synthetic observation and
+The host Python only orchestrates HTTP, verifies a measured observation and
 reads the exported numeric products. The application receives an empty PATH,
 private working/cache directories and freshly generated test credentials.
 """
@@ -24,12 +24,12 @@ from scipy.special import gammaln
 from scipy.stats import invgamma
 
 from check_packaged_backend import (
-    create_fixture,
     live_owned_children,
+    measured_observation,
     process_identity,
     wait_for,
 )
-from check_packaged_modeling import frozen_server, post
+from check_packaged_modeling import frozen_server, measured_parent, post
 
 
 def read_export(path, extension):
@@ -282,8 +282,8 @@ def check_posterior(executable, output):
     assert receipt["architecture"] == platform.machine()
     assert receipt["versions"]["emcee"] == "3.1.6"
     output.mkdir(parents=True, exist_ok=False)
-    observation = output / "posterior-observation.evt"
-    create_fixture(observation)
+    observation = output / "rxte-m82.evt.gz"
+    measured, source_sha256 = measured_observation(observation)
     project = output / "posterior-project.srproj"
     checks = []
     report = {
@@ -291,7 +291,8 @@ def check_posterior(executable, output):
         "status": "running",
         "backend_receipt": receipt,
         "checks": checks,
-        "host_python_role": "HTTP orchestration, fixture generation and independent numeric readers only",
+        "host_python_role": "HTTP orchestration, measured observation verification and independent numeric readers only",
+        "mission_observation_sha256": source_sha256,
     }
 
     def record(name, **details):
@@ -311,27 +312,18 @@ def check_posterior(executable, output):
             )
             assert unauthenticated.status_code == 401
             record("posterior routes retain actual authenticated-session protection")
-            selected = grant(observation, "read")
-            post(
+            spectrum, measured_evidence = measured_parent(
                 client,
-                "/api/data/load",
-                {
-                    "file_path": selected["path"],
-                    "file_grant": selected["grant"],
-                    "name": "posterior_observation",
-                    "fmt": "ogip",
-                },
+                grant,
+                observation,
+                measured,
+                output,
+                event_name="posterior_observation",
+                output_name="posterior_source",
             )
-            spectrum = post(
-                client,
-                "/api/spectrum/averaged-power-spectrum",
-                {
-                    "event_list_name": "posterior_observation",
-                    "dt": 1 / 128,
-                    "segment_size": 8,
-                    "norm": "leahy",
-                    "output_name": "posterior_source",
-                },
+            record(
+                "measured RXTE M82 frozen parent and ECSV match direct Stingray and independent FFT",
+                **measured_evidence,
             )
             fitted = post(
                 client,
@@ -448,9 +440,9 @@ def check_posterior(executable, output):
                             "fixed": True,
                         },
                         "lorentzian_amplitude": {
-                            "value": 500,
+                            "value": 0.5,
                             "lower": 0.001,
-                            "upper": 10000,
+                            "upper": 10000.0,
                             "fixed": False,
                         },
                         "lorentzian_frequency": {
