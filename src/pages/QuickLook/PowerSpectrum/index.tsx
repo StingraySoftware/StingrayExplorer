@@ -35,7 +35,7 @@ import type { Data } from 'plotly.js';
 import PageTemplate from '@/components/common/PageTemplate';
 import PlotlyChart from '@/components/plots/PlotlyChart';
 import EventListSelector from '@/components/analysis/EventListSelector';
-import LightcurveSelector from '@/components/analysis/LightcurveSelector';
+import LightcurveSelector, { useSelectedLightcurve } from '@/components/analysis/LightcurveSelector';
 import EventSelectionField from '@/components/analysis/EventSelectionField';
 import SendToMenu from '@/components/analysis/SendToMenu';
 import PowerSpectrumToolkit, {
@@ -72,8 +72,9 @@ const PowerSpectrumPage: React.FC = () => {
   const [source, setSource] = useWorkspaceState<'event_list' | 'lightcurve'>(form.source, 'event_list');
   const [lightcurveName, setLightcurveName] = useWorkspaceState(form.lightcurve, '');
   const [lightcurveId, setLightcurveId] = useWorkspaceState(form.lightcurveId, '');
-  const lightcurveIdentity = lightcurveId ? { expected_lightcurve_id: lightcurveId } : {};
   const fromLightcurve = source === 'lightcurve';
+  const { id: curveId, available: curveAvailable } = useSelectedLightcurve(lightcurveName, lightcurveId, fromLightcurve);
+  const lightcurveIdentity = curveId ? { expected_lightcurve_id: curveId } : {};
   const [dt, setDt] = useWorkspaceState(form.dt, '0.0625');
   const [norm, setNorm] = useWorkspaceState(form.norm, 'leahy');
   const [outputName, setOutputName] = useWorkspaceState(form.outputName, '');
@@ -122,7 +123,7 @@ const PowerSpectrumPage: React.FC = () => {
   const dtNum = parsePositiveNumber(dt);
   const rebinNum = parsePositiveNumber(rebinFactor);
   const sourceReady = fromLightcurve
-    ? lightcurveName !== ''
+    ? curveAvailable
     : selectionError === null && eventList !== '' && dtNum !== null;
   const outputError = outputName === '' ? null : nameError(outputName);
   const rebinNameError = nameError(rebinOutputName);
@@ -275,7 +276,7 @@ const PowerSpectrumPage: React.FC = () => {
                     <LightcurveSelector
                       label="Light curve"
                       value={lightcurveName}
-                      expectedResultId={lightcurveId}
+                      expectedResultId={curveId}
                       onChange={(name, id) => { setLightcurveId(id ?? ''); setLightcurveName(name); }}
                     />
                     <Typography variant="caption" sx={{ color: 'text.secondary' }}>
@@ -425,8 +426,8 @@ const PowerSpectrumPage: React.FC = () => {
         </Grid>
 
         <Grid size={12}>
-          {fromLightcurve && <GtiPeriodogram name={lightcurveName} id={lightcurveId} norm={norm} />}
-          {fromLightcurve && <Multitaper name={lightcurveName} id={lightcurveId} norm={norm} />}
+          {fromLightcurve && <GtiPeriodogram name={lightcurveName} id={curveAvailable && curveId ? curveId : ''} norm={norm} />}
+          {fromLightcurve && <Multitaper name={lightcurveName} id={curveAvailable && curveId ? curveId : ''} norm={norm} />}
           <Card variant="outlined">
             <CardContent>
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mb: 1 }}>

@@ -37,8 +37,8 @@ const POWER_NORMS: PowerNorm[] = ['leahy', 'frac', 'abs', 'none'];
 export const spectrumLayout = {
   containerType: 'inline-size',
   '@container (min-width: 760px)': {
-    '& > :first-child': { flex: '0 0 clamp(320px, 26%, 420px)' },
-    '& > :last-child': { flex: '1 1 0', minWidth: 0 },
+    '& > :first-of-type': { flex: '0 0 clamp(320px, 26%, 420px)' },
+    '& > :last-of-type': { flex: '1 1 0', minWidth: 0 },
   },
 } as const;
 

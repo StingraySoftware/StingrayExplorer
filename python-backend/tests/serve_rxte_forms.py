@@ -30,6 +30,7 @@ from routes.schema_routes import get_form_schema
 from routes.spectrum_routes import (
     band_rms,
     create_averaged_power_spectrum,
+    create_power_spectrum,
     list_spectra,
     modulation_upper_limit,
     subtract_white_noise,
@@ -86,6 +87,9 @@ async def run():
         for dt, name in ((1, curve_label), (1, "m82_lc"), (0.3, "m82_round"))
     ]
     prefix = "/api/spectrum/"
+    single = prefix + "power-spectrum"
+    app.add_api_route(single, create_power_spectrum, methods=["POST"])
+    allowed[single] = []
     averaged = prefix + "averaged-power-spectrum"
     app.add_api_route(prefix, list_spectra, methods=["GET"])
     app.add_api_route(averaged, create_averaged_power_spectrum, methods=["POST"])
@@ -205,6 +209,11 @@ async def run():
                     return Response(status_code=403)
                 actions = toolkit_requests(parent.result_identity["result_id"])
                 accepted = [actions[request.url.path.removeprefix(prefix)]]
+            elif request.url.path == single:
+                handle = state.get_lightcurve_identity("m82_lc")
+                accepted = [] if not handle else [dict(
+                    lightcurve_name="m82_lc", expected_lightcurve_id=handle, norm="leahy"
+                )]
             else:
                 accepted = allowed[request.url.path]
             if await request.json() not in accepted:

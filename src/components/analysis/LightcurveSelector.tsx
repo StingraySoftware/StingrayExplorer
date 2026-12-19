@@ -12,22 +12,44 @@ interface LightcurveSelectorProps {
   onChange: (name: string, resultId?: string) => void;
 }
 
-/** Dropdown of light curves stored in the backend (computed or loaded from files). */
-const LightcurveSelector: React.FC<LightcurveSelectorProps> = ({
-  label, value, expectedResultId, onChange,
-}) => {
+function useCurveCatalogue(enabled: boolean) {
   const { generation, isReady } = useBackendContext();
   const epoch = captureBackendEpoch().version;
-  const labelId = `lightcurve-selector-${React.useId()}`;
-  const { data, isError, error } = useQuery({
+  return useQuery({
     queryKey: ['lightcurves', generation, epoch],
-    enabled: generation === null || isReady,
+    enabled: enabled && (generation === null || isReady),
     queryFn: async () => {
       const response = await lightcurveApi.listLightcurves();
       if (!response.success) throw new Error(response.error || response.message);
       return response.data ?? [];
     },
   });
+}
+
+/** Match the exact catalogue row displayed by the selector, including on refresh. */
+export function useSelectedLightcurve(name: string, expectedId: string, active: boolean) {
+  const catalogue = useCurveCatalogue(active && name !== '');
+  const row = active && name && catalogue.isSuccess
+    ? catalogue.data.find(curve => curve.name === name) : undefined;
+  // Older drafts can specify only a name. Keep the first displayed identity
+  // for this page without rewriting the draft or marking the project dirty.
+  const [legacy, setLegacy] = React.useState<{ name: string; id: string } | null>(null);
+  const measuredId = row?.result_id;
+  if (legacy && (legacy.name !== name || expectedId)) {
+    setLegacy(null);
+  } else if (!legacy && !expectedId && name && measuredId) {
+    setLegacy({ name, id: measuredId });
+  }
+  const id = expectedId || (legacy?.name === name ? legacy.id : measuredId);
+  return { id, available: !!row && (!id || id === measuredId) };
+}
+
+/** Dropdown of light curves stored in the backend (computed or loaded from files). */
+const LightcurveSelector: React.FC<LightcurveSelectorProps> = ({
+  label, value, expectedResultId, onChange,
+}) => {
+  const labelId = `lightcurve-selector-${React.useId()}`;
+  const { data, isError, error } = useCurveCatalogue(true);
   if (isError) return <Alert severity="error">{error.message}</Alert>;
   if (data && data.length === 0) {
     return (
