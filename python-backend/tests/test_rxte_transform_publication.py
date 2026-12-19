@@ -223,3 +223,68 @@ def _export_measurements(root, fmt):
 @pytest.mark.parametrize("fmt", ["ecsv", "hdf5"])
 def test_split_m82_export(tmp_path, grant_session, fmt):
     grant_session.submit(_export_measurements, tmp_path, fmt).result()
+
+
+def _band_control():
+    _, _, _, low, high = observation("split")
+    # Same detector and extraction, so the area ratio is unity. The high PI
+    # band exercises the control input, not a physical background estimate.
+    low.bg_counts = high.counts.copy()
+    low.bg_ratio = np.full_like(low.counts, 1.0)
+    return low, high
+
+
+def _subtract(control):
+    state = StateManager()
+    state.add_lightcurve_data("m82", control)
+    request = CurveTransformRequest(
+        name="m82",
+        expected_result_id=state.get_lightcurve_identity("m82"),
+        method="subtract_background",
+        output_name="difference",
+    )
+    result = CurveTransformService(state).run(request)
+    return result, state.get_lightcurve_data("difference")
+
+
+@pytest.mark.parametrize("operation", ["subtract", "bexvar"])
+@pytest.mark.parametrize("field", ["bg_counts", "bg_ratio"])
+def test_masked_m82_control_is_not_a_measurement(operation, field):
+    from astropy.utils.masked import Masked
+
+    from services.bayesian_variance import _inputs
+
+    low, high = _band_control()
+    # Withhold the control band where it dominates the source band.
+    mask = high.counts > low.counts
+    assert mask.any() and not mask.all()
+    setattr(low, field, Masked(getattr(low, field), mask=mask))
+    if operation == "subtract":
+        result, output = _subtract(low)
+        assert not result["success"]
+        assert field in result["message"] and "masked" in result["message"]
+        assert output is None
+    else:
+        with pytest.raises(ValueError, match="masked " + field):
+            _inputs(low)
+
+
+def test_complete_m82_control_on_selected_intervals():
+    from services.bayesian_variance import _inputs
+
+    low, high = _band_control()
+    low.gti = np.array([low[:353].gti[0], low[391:].gti[0]])
+    excluded = (low.time >= low.gti[0, 1]) & (low.time < low.gti[1, 0])
+    low.bg_counts = np.ma.array(low.bg_counts, mask=excluded)
+    keep = ~excluded
+    assert excluded.sum() == 38
+    result, output = _subtract(low)
+    assert result["success"], result["message"]
+    np.testing.assert_array_equal(output.time, low.time[keep])
+    np.testing.assert_array_equal(output.counts, low.counts[keep] - high.counts[keep])
+    np.testing.assert_allclose(
+        output.counts_err, np.sqrt(low.counts[keep] + high.counts[keep]), rtol=1e-14
+    )
+    inputs = _inputs(low)
+    np.testing.assert_array_equal(inputs["retained"], np.flatnonzero(keep))
+    assert inputs["rows"][:, 1] @ inputs["repeats"] == high.counts[keep].sum()

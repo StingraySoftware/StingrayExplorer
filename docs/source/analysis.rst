@@ -322,7 +322,10 @@ links to view or export each product.
   or a second light curve. For a separate curve, choose the multiplier
   that converts its counts to the source region. Check that the regions
   are independent. Both curves need matching observed bins, clocks and
-  bin widths. Correct partial exposures first.
+  bin widths. Correct partial exposures first. Subtraction and Bayesian
+  excess variance both require complete background counts and area
+  ratios in the bins they use. Masked values outside those bins are
+  allowed.
 * **Subtract baseline** fits an asymmetric least-squares baseline to
   each uninterrupted run. Increase **Smoothing** to penalize curvature.
   A small **Asymmetry** gives less weight to positive excursions. Each

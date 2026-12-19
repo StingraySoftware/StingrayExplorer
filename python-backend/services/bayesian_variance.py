@@ -6,6 +6,7 @@ from scipy.integrate import cumulative_trapezoid
 from scipy.special import logsumexp
 
 from .base_service import BaseService
+from .curve_exposure import require_unmasked_columns
 from .curve_likelihood import observations
 from .lightcurve_service import _result_identity
 from .pulsar_products import _snapshot_digest
@@ -50,10 +51,10 @@ def _inputs(curve):
     ratio = getattr(curve, "bg_ratio", None)
     supplied = bg is not None or ratio is not None
     if supplied:
+        require_unmasked_columns(curve, idx, "bg_counts", "bg_ratio")
         for column in (bg, ratio):
             if (
                 np.shape(column) != curve.time.shape
-                or np.ma.isMaskedArray(column)
                 or np.asarray(column).dtype.kind not in "iuf"
             ):
                 raise ValueError(

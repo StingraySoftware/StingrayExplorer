@@ -3,7 +3,7 @@
 import numpy as np
 
 from .analysis_helpers import timing_reference_error
-from .curve_exposure import measurement_variance, scaled_fractions
+from .curve_exposure import measurement_variance, require_unmasked_columns, scaled_fractions
 
 
 def require_normalized(curve, indices):
@@ -18,6 +18,7 @@ def require_normalized(curve, indices):
 
 
 def _aligned_column(curve, key, indices):
+    require_unmasked_columns(curve, indices, key)
     values = np.asarray(getattr(curve, key, None))
     if values.shape != curve.time.shape or values.dtype.kind not in "iuf":
         raise ValueError(f"An aligned {key} column is required")

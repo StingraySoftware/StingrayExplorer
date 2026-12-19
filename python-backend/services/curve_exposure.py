@@ -17,6 +17,11 @@ def require_curve_samples(curve, indices=slice(None), *, errors=False):
     keys = ("counts", "frac_exp", "input_frac_exp")
     if errors:
         keys += ("_counts_err", "_countrate_err")
+    require_unmasked_columns(curve, indices, *keys)
+
+
+def require_unmasked_columns(curve, indices, *keys):
+    """Check only the measurements used by the selected estimator."""
     for key in keys:
         column = getattr(curve, key, None)
         if not np.ma.is_masked(column):
