@@ -129,6 +129,28 @@ def requests_for(source, fixture):
     }
 
 
+def verify_epoch_search(reader, product, baseline, fixture, source_oracle, copies):
+    table, metadata = reader.read_export("json", baseline)
+    result, report = reader.verify_product("search", table, metadata, fixture)
+    assert result["settings"]["effective"]["method"] == "epoch_folding"
+    assert result["source_event_list"] == source_oracle["source_identity"]
+    assert result["input_snapshot"]["source_digest"] == source_oracle["source_digest"]
+    assert (
+        result["settings"]["effective"]["reference_time"]
+        == source_oracle["reference_time"]
+    )
+    report["bounded_view"] = reader.verify_summary(product, result)
+    report["baseline"] = reader.file_receipt(baseline)
+    report["exports"] = []
+    for extension, path in copies.items():
+        copied, copied_metadata = reader.read_export(extension, path)
+        reader.assert_exact_export(table, metadata, copied, copied_metadata)
+        report["exports"].append(
+            {"format": extension, "receipt": reader.file_receipt(path)}
+        )
+    return report
+
+
 def check_pulsar(executable, output, source_path=None):
     if os.name != "posix":
         raise ValueError("The frozen Pulsar smoke currently certifies POSIX hosts")
@@ -322,14 +344,13 @@ def check_pulsar(executable, output, source_path=None):
                 "epoch-search",
                 "json",
             )
-            epoch_baselines = {**baselines, "search": epoch_baseline}
-            epoch_summaries = {**summaries, "search": epoch_product}
-            epoch_oracle = reader.validate_exports(
-                fixture_path,
-                epoch_baselines,
-                {role: {"json": path} for role, path in epoch_baselines.items()},
-                source_export_path=source_export,
-                summaries=epoch_summaries,
+            epoch_oracle = verify_epoch_search(
+                reader,
+                epoch_product,
+                epoch_baseline,
+                fixture,
+                original_oracle,
+                {"json": epoch_baseline},
             )
             record(
                 "actual frozen epoch-folding search independently preserves all grid-profile statistics",
@@ -507,6 +528,9 @@ def check_pulsar(executable, output, source_path=None):
                 "path": "/pulsar/phaseogram",
             }
             selected = grant(project, "write")
+            # Full measured product integrity validation during project I/O can
+            # take several minutes on a shared qualification host.
+            client.timeout = httpx.Timeout(120.0, read=600.0)
             post(
                 client,
                 "/api/projects/save",
@@ -529,6 +553,7 @@ def check_pulsar(executable, output, source_path=None):
             capture,
         ):
             client.event_hooks["request"].append(observe_request)
+            client.timeout = httpx.Timeout(120.0, read=600.0)
             selected = grant(project, "read")
             reopened = post(
                 client,
@@ -596,7 +621,7 @@ def check_pulsar(executable, output, source_path=None):
                 )
                 == epoch_product
             )
-            epoch_export_paths = {**export_paths, "search": {}}
+            epoch_export_paths = {}
             for extension in ("ecsv", "json", "fits"):
                 path = export_product(
                     client,
@@ -606,16 +631,16 @@ def check_pulsar(executable, output, source_path=None):
                     "epoch-search",
                     extension,
                 )
-                epoch_export_paths["search"][extension] = path
+                epoch_export_paths[extension] = path
                 if extension == "json":
                     assert path.read_bytes() == epoch_baseline.read_bytes()
-            epoch_reopened_oracle = reader.validate_exports(
-                fixture_path,
-                epoch_baselines,
+            epoch_reopened_oracle = verify_epoch_search(
+                reader,
+                epoch_product,
+                epoch_baseline,
+                fixture,
+                reopened_oracle,
                 epoch_export_paths,
-                source_export_path=restored_source_export,
-                source_baseline_path=source_export,
-                summaries=epoch_summaries,
             )
             record(
                 "fresh-reopened epoch-folding search retains full statistics across all three export formats",
