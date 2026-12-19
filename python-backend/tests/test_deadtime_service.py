@@ -17,41 +17,50 @@ from utils.performance_monitor import PerformanceMonitor
 
 
 @pytest.fixture()
-def deadtime_state(loaded_state):
-    """loaded_state plus a dead-time-affected event list built like report (b).
-
-    300 c/s incident over 200 s, non-paralyzable dead time 2.5 ms -> ~171 c/s
-    detected. The uncorrected Leahy power sits well below 2; the model
-    correction must bring it back to 2.
-    """
-    rng = np.random.default_rng(42)
-    length = 200.0
-    times = np.sort(rng.uniform(0.0, length, 60000))
-    ev = EventList(time=times, gti=[[0.0, length]]).apply_deadtime(0.0025)
-    loaded_state.add_event_data("ev_dead", ev)
-    return loaded_state
+def deadtime_state(state_manager):
+    """Apply a software veto to actual arrivals without inventing lost counts."""
+    events = observed_window()
+    filtered = events.apply_deadtime(0.0025)
+    assert np.isin(filtered.time, events.time).all()
+    state_manager.add_event_data("ev1", events)
+    state_manager.add_event_data("ev_dead", filtered)
+    return state_manager
 
 
 def test_pds_correction_recovers_leahy_white_noise(deadtime_state):
-    svc = DeadtimeService(deadtime_state)
-    result = svc.calculate_pds_correction(
-        "ev_dead", dt=0.001, segment_size=20.0, dead_time=0.0025, limit_k=250
+    from stingray import AveragedPowerspectrum
+
+    events = deadtime_state.get_event_data("ev_dead")
+    dt = 1 / 128
+    result = DeadtimeService(deadtime_state).calculate_pds_correction(
+        "ev_dead", dt=dt, segment_size=8.0, dead_time=0.0025, limit_k=250
     )
     assert result["success"], result
     json.dumps(result, allow_nan=False)
     data = result["data"]
+    assert data["n_segments"] == 8 and data["n_events"] == len(events.time) == 2029
+    assert data["rate"] == 2029 / 64 and data["norm"] == "leahy"
+    # Recent Stingray reports using a multiple of the RXTE clock even
+    # when the requested width already is exactly 8192 ticks.
+    assert data["dt"] == dt
+    assert all("time resolution" in w and str(dt) in w for w in data["warnings"])
+    assert data["warnings"] == result["warnings"]
 
-    uncorrected = np.asarray(data["power_uncorrected"], dtype=float)
-    corrected = np.asarray(data["power_corrected"], dtype=float)
-    assert len(data["freq"]) == len(uncorrected) == len(corrected)
-    # Dead time suppresses the Leahy white-noise level (measured 1.657)...
-    assert uncorrected.mean() < 1.9
-    # ...and the model correction restores it to 2 (measured 1.9982).
-    assert abs(corrected.mean() - 2.0) < 0.05
-    assert data["n_segments"] == 10  # 200 s / 20 s segments
-    assert data["rate"] == pytest.approx(171.5, abs=1.0)
-    assert data["norm"] == "leahy"
-    assert data["warnings"] == []
+    counts = np.histogram(events.time, np.arange(8193) * dt)[0].reshape(8, 1024)
+    fourier = np.fft.rfft(counts, axis=1)[:, 1:-1]
+    expected = 2 * np.sum(np.abs(fourier)**2, axis=0) / counts.sum()
+    direct = AveragedPowerspectrum.from_events(events, dt=dt, segment_size=8.0, norm="leahy")
+    corrected = direct.deadtime_correct(dead_time=0.0025, rate=2029 / 64, limit_k=250)
+    np.testing.assert_array_equal(data["freq"], np.arange(1, 512) / 8)
+    np.testing.assert_allclose(data["power_uncorrected"], expected, rtol=2e-12, atol=2e-14)
+    np.testing.assert_allclose(data["power_corrected"], corrected.power, rtol=2e-12, atol=2e-14)
+    np.testing.assert_allclose(
+        data["power_corrected"], 2 * expected / data["power_model"], rtol=2e-12, atol=2e-14
+    )
+    # Empirical checks on this filtered excerpt, not an assertion that
+    # M82 is a white source or a calibration of RXTE's detector dead time.
+    assert np.mean(data["power_uncorrected"]) < 1.9
+    assert abs(np.mean(data["power_corrected"]) - 2.0) < 0.05
 
 
 def test_pds_correction_missing_event_list_soft_fails(deadtime_state):
@@ -65,17 +74,18 @@ def test_pds_correction_missing_event_list_soft_fails(deadtime_state):
 
 
 def test_pds_correction_rejects_unphysical_rate_times_dead_time(deadtime_state):
-    # ev1 is 20000 events over 64 s = 312.5 c/s; 312.5 * 0.01 s = 3.12 >= 1.
+    rate = len(deadtime_state.get_event_data("ev1").time) / 64
+    assert rate * 0.04 > 1
     svc = DeadtimeService(deadtime_state)
     result = svc.calculate_pds_correction(
-        "ev1", dt=0.01, segment_size=8.0, dead_time=0.01
+        "ev1", dt=1 / 128, segment_size=8.0, dead_time=0.04
     )
     assert not result["success"]
     assert "must be less than 1" in result["message"]
     # The message names the actual numbers so the user can act on it.
-    assert "312.50" in result["message"]
-    assert "0.01" in result["message"]
-    assert "3.12" in result["message"]
+    assert f"{rate:.2f}" in result["message"]
+    assert "0.04" in result["message"]
+    assert f"{rate * 0.04:.2f}" in result["message"]
 
 
 def test_pds_correction_rejects_tiny_segment_size(deadtime_state):
@@ -108,16 +118,19 @@ def test_pds_correction_rejects_non_positive_dead_time(deadtime_state):
 def test_pds_correction_background_rate_counts_towards_the_physical_limit(
     deadtime_state,
 ):
-    # 312.5 c/s source is fine at td=1 ms (0.31), but +800 c/s background is not.
+    # Use a rate measured in a disjoint window to challenge the limit.
+    extra = len(observed_window(((64, 80),)).time) / 16
+    rate = len(deadtime_state.get_event_data("ev1").time) / 64
+    assert rate * 0.02 < 1 < (rate + extra) * 0.02
     svc = DeadtimeService(deadtime_state)
-    ok = svc.calculate_pds_correction("ev1", dt=0.01, segment_size=8.0, dead_time=0.001)
+    ok = svc.calculate_pds_correction("ev1", dt=1 / 128, segment_size=8.0, dead_time=0.02)
     assert ok["success"], ok
     bad = svc.calculate_pds_correction(
-        "ev1", dt=0.01, segment_size=8.0, dead_time=0.001, background_rate=800.0
+        "ev1", dt=1 / 128, segment_size=8.0, dead_time=0.02, background_rate=extra
     )
     assert not bad["success"]
     assert "must be less than 1" in bad["message"]
-    assert "800.00" in bad["message"]
+    assert f"{extra:.2f}" in bad["message"]
 
 
 def _model_correction(state, name, **options):
@@ -562,13 +575,13 @@ def _client(state):
 
 
 @pytest.mark.asyncio
-async def test_pds_correction_route_matches_the_request_contract(loaded_state):
-    async with _client(loaded_state) as client:
+async def test_pds_correction_route_matches_the_request_contract(deadtime_state):
+    async with _client(deadtime_state) as client:
         response = await client.post(
             "/api/deadtime/pds-correction",
             json={
                 "event_list_name": "ev1",
-                "dt": 0.05,
+                "dt": 0.0625,
                 "segment_size": 8.0,
                 "dead_time": 0.0001,
                 "background_rate": 0.0,
