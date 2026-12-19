@@ -13,6 +13,13 @@ from services.power_color_helpers import (
 )
 from tests.check_rxte_cyg import OBSERVATIONS
 from tests.check_rxte_red_noise import CATALOG, COMPLETE_COUNTS
+from tests.mission_rxte import observed_window
+from tests.test_nicer_positive_power_colors import (
+    BANDS as NICER_BANDS,
+    CAPTURE as NICER_CAPTURE,
+    DT as NICER_DT,
+    DURATION as NICER_DURATION,
+)
 
 DF = 1 / 128
 EDGES = np.array([1, 4, 8, 16, 32]) * DF
@@ -87,17 +94,36 @@ def test_heil_ratios_use_c_over_a_and_b_over_d_with_covariance_aware_error(cyg):
         assert result[key + "_err"][0] == pytest.approx(error, rel=2e-13)
 
 
-def test_null_ratios_for_noise_or_undetected_variances_preserve_time_alignment():
-    frequency = np.arange(0.5, 8.0, 0.01)
-    bands = {"A": (0.5, 1.0), "B": (1.0, 2.0), "C": (2.0, 4.0), "D": (4.0, 7.0)}
-    powers = np.column_stack(
-        [
-            np.full(frequency.size, 100.0),
-            np.full(frequency.size, 2.0),
-            np.full(frequency.size, 1.0),
-        ]
+@pytest.fixture(scope="module")
+def measured_columns():
+    # First two actual common-mean NICER segments, one detected and one
+    # undetected in all four bands. A real lower-rate RXTE M82 PI selection
+    # supplies negative A and negative total variance on the same FFT grid.
+    record = json.loads(NICER_CAPTURE.read_bytes())["periodograms"]
+    frequency = np.asarray(record["frequency"])
+    nicer = np.asarray(record["density"])
+    rxte = observed_window(((16, 80),), pi=(64, 256))
+    counts = np.diff(
+        np.searchsorted(
+            rxte.time - 16, np.arange(round(NICER_DURATION / NICER_DT) + 1) * NICER_DT
+        )
     )
-    result = integrate_power_colors(frequency, powers, 0.01, bands, 2.0)
+    n = len(counts)
+    np.testing.assert_array_equal(frequency, np.fft.rfftfreq(n, NICER_DT)[1:-1])
+    power = (
+        2 * NICER_DT * abs(np.fft.rfft(counts)[1:-1]) ** 2 / (n * counts.mean() ** 2)
+    )
+    poisson = np.append(record["poisson_power"], 2 / (counts.sum() / NICER_DURATION))
+    return frequency, np.column_stack((nicer.T, power)), poisson
+
+
+def test_null_ratios_for_noise_or_undetected_variances_preserve_time_alignment(
+    measured_columns,
+):
+    frequency, powers, noise = measured_columns
+    result = integrate_power_colors(
+        frequency, powers, 1 / NICER_DURATION, NICER_BANDS, noise
+    )
     assert result["valid_segments"] == [True, False, False]
     assert result["pc1"][1:] == [None, None]
     assert result["pc2"][1:] == [None, None]
@@ -173,7 +199,6 @@ def test_ratio_error_accounts_for_shared_fourier_bins(cyg):
 # written out with math.atan2, and finite-difference derivatives of a
 # re-implemented band integral with respect to every Fourier power.
 HUE_CENTER = (4.51920, 0.453724)
-CONTIGUOUS = {"A": (0.5, 1.0), "B": (1.0, 2.0), "C": (2.0, 4.0), "D": (4.0, 7.0)}
 
 
 def _reference_hue_degrees(pc1, pc2):
@@ -183,14 +208,20 @@ def _reference_hue_degrees(pc1, pc2):
     return (135.0 - math.degrees(math.atan2(y, x))) % 360.0
 
 
-def _band_power(variances, m=1):
-    """Fourier powers on edge-aligned bins giving each band the variance."""
-    frequency = np.arange(0.505, 7.0, 0.01)
-    power = np.zeros((frequency.size, 1))
-    for name, (lower, upper) in CONTIGUOUS.items():
-        inside = (frequency > lower) & (frequency < upper)
-        power[inside, 0] = variances[name] / (upper - lower)
-    return frequency, power
+def _measured_band_edges(cyg, ratios):
+    """Choose narrow pieces of four measured Cyg ordinates for the angle edge."""
+    frequency, power, noise, m = cyg
+    suitable = np.flatnonzero((power - noise) * np.sqrt(m) >= 3 * power)[:4]
+    assert len(suitable) == 4
+    targets = np.asarray(ratios)
+    signal = power[suitable] - noise
+    scale = 0.2 * DF * np.min(signal / targets)
+    widths = scale * targets / signal
+    bands = {
+        label: (frequency[i] - w / 2, frequency[i] + w / 2)
+        for label, i, w in zip("ABCD", suitable, widths, strict=True)
+    }
+    return frequency, power[:, None], noise, m, bands
 
 
 def test_stingray_release_provides_the_hue_functions():
@@ -210,12 +241,13 @@ def test_stingray_release_provides_the_hue_functions():
 @pytest.mark.parametrize(
     "x, y", [(1, 0), (0, 1), (-1, 1), (0, -1), (1, 1), (-1, -0.5), (0.3, -2)]
 )
-def test_hue_follows_heil_angle_about_the_published_centre(x, y):
+def test_hue_follows_heil_angle_about_the_published_centre(cyg, x, y):
     pc1 = HUE_CENTER[0] * 10**x
     pc2 = HUE_CENTER[1] * 10**y
-    variances = {"A": 1.0, "B": pc2, "C": pc1, "D": 1.0}
-    frequency, power = _band_power(variances)
-    result = integrate_power_colors(frequency, power, 0.01, CONTIGUOUS, 0.0, m=1000)
+    frequency, power, noise, m, bands = _measured_band_edges(cyg, [1, pc2, pc1, 1])
+    # The integration boundaries are intentionally selected to exercise the
+    # angle geometry; the actual measured Fourier values are unchanged.
+    result = integrate_power_colors(frequency, power, DF, bands, noise, m=m)
     assert result["valid_segments"] == [True]
     assert result["pc1"][0] == pytest.approx(pc1, rel=1e-9)
     assert result["pc2"][0] == pytest.approx(pc2, rel=1e-9)
@@ -277,31 +309,36 @@ def test_total_rms_sums_band_variances_with_quadrature_error(cyg):
     )
 
 
-def test_hue_and_rms_are_null_where_undefined_and_keep_time_alignment():
-    frequency = np.arange(0.5, 8.0, 0.01)
-    powers = np.column_stack(
-        [
-            np.full(frequency.size, 100.0),
-            np.full(frequency.size, 2.0),
-            np.full(frequency.size, 1.0),
-        ]
+def test_hue_and_rms_are_null_where_undefined_and_keep_time_alignment(
+    measured_columns, cyg
+):
+    frequency, powers, noise = measured_columns
+    result = integrate_power_colors(
+        frequency, powers, 1 / NICER_DURATION, NICER_BANDS, noise
     )
-    result = integrate_power_colors(frequency, powers, 0.01, CONTIGUOUS, 2.0)
     assert result["valid_segments"] == [True, False, False]
     assert result["hue"][0] is not None and result["hue_err"][0] is not None
     assert result["hue"][1:] == [None, None]
     assert result["hue_err"][1:] == [None, None]
-    # Pure noise has zero variance and noise below the Poisson level negative
-    # variance: neither has a real rms.
-    assert result["total_rms"][1:] == [None, None]
-    assert result["total_rms_err"][1:] == [None, None]
+    # The undetected NICER column still has a measured positive total rms;
+    # the chosen RXTE column has negative total variance and no real rms.
+    assert result["total_rms"][1] is not None
+    assert result["total_rms"][2] is result["total_rms_err"][2] is None
     assert len(result["hue"]) == len(result["total_rms"]) == 3
+    frequency, power, _, m = cyg
+    bounds = np.arange(6, 11) * DF / 8
+    bands = dict(zip("ABCD", zip(bounds[:-1], bounds[1:]), strict=True))
+    # The declared numerical noise boundary equals the measured first Fourier
+    # ordinate in all four pieces. Their exact zero variance has no rms.
+    zero = integrate_power_colors(frequency, power[:, None], DF, bands, power[0], m=m)
+    assert zero["total_rms"] == zero["total_rms_err"] == [None]
 
 
-def test_point_at_the_hue_centre_has_no_hue():
-    variances = {"A": 1.0, "B": HUE_CENTER[1], "C": HUE_CENTER[0], "D": 1.0}
-    frequency, power = _band_power(variances)
-    result = integrate_power_colors(frequency, power, 0.01, CONTIGUOUS, 0.0, m=1000)
+def test_point_at_the_hue_centre_has_no_hue(cyg):
+    frequency, power, noise, m, bands = _measured_band_edges(
+        cyg, [1, HUE_CENTER[1], HUE_CENTER[0], 1]
+    )
+    result = integrate_power_colors(frequency, power, DF, bands, noise, m=m)
     assert result["valid_segments"] == [True]
     if result["hue"][0] is not None:
         # Rounding can leave the point a hair off centre; then the hue is
@@ -309,18 +346,44 @@ def test_point_at_the_hue_centre_has_no_hue():
         assert result["hue_err"][0] > 1e3
 
 
-def test_propagated_hue_error_matches_the_scatter_of_simulated_periodograms():
+def test_propagated_hue_error_matches_conditional_scatter_about_measured_periodogram(
+    measured_columns,
+):
     # Distributional reference: m=1 periodogram powers are exponentially
     # distributed about the true power, sigma(P) = P. Evaluated at the true
     # powers, the propagated error must match the scatter of the measured hue.
     # (Evaluated at each observed power, as for every colour error here and in
     # Stingray, it is larger on average because E[P_obs**2] = 2 P**2.)
+    frequency, powers, noise = measured_columns
+    power = powers[:, 0]
+    poisson = noise[0]
+    df = 1 / NICER_DURATION
+    bands = {"A": (0.25, 1.25), "B": (1.25, 3), "C": (3, 8), "D": (8, 16)}
+    expected = integrate_power_colors(frequency, power[:, None], df, bands, poisson)
+    assert expected["valid_segments"] == [True]
+    # Conditional exponential uncertainty around the actual measured shape
+    # supplies only the independent numerical reference. Every production
+    # calculation above receives the original measured values.
     rng = np.random.default_rng(11)
-    variances = {"A": 1.0, "B": 0.2, "C": 30.0, "D": 1.0}
-    frequency, power = _band_power(variances)
-    expected = integrate_power_colors(frequency, power, 0.01, CONTIGUOUS, 0.0)
-    draws = power * rng.exponential(1.0, (frequency.size, 4000))
-    result = integrate_power_colors(frequency, draws, 0.01, CONTIGUOUS, 0.0)
-    hue = np.array(result["hue"], dtype=float)
-    assert np.isfinite(hue).all()
-    assert np.std(hue) == pytest.approx(expected["hue_err"][0], rel=0.05)
+    weights = np.array(
+        [
+            np.maximum(
+                0,
+                np.minimum(frequency + df / 2, hi) - np.maximum(frequency - df / 2, lo),
+            )
+            for lo, hi in bands.values()
+        ]
+    )
+    draws = power[:, None] * rng.exponential(1.0, (frequency.size, 4000))
+    a, b, c, d = weights @ (draws - poisson)
+    assert min(a.min(), b.min(), c.min(), d.min()) > 0
+    hue = (
+        135
+        - np.degrees(
+            np.arctan2(
+                np.log10((b / d) / HUE_CENTER[1]), np.log10((c / a) / HUE_CENTER[0])
+            )
+        )
+    ) % 360
+    difference = (hue - expected["hue"][0] + 180) % 360 - 180
+    assert np.std(difference) == pytest.approx(expected["hue_err"][0], rel=0.08)

@@ -1,0 +1,1105 @@
+{
+  "source": {
+    "rxte_sha256": "34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d",
+    "rxte_photons": 2198,
+    "rxte_dt": 0.25,
+    "rxte_window": [
+      0,
+      64
+    ],
+    "rxte_frequency_hz": 1.484375,
+    "rxte_peak_power": 7.923211407158608,
+    "nicer": {
+      "obs_id": "1200120106",
+      "mission": "NICER",
+      "object": "MAXI J1820+070",
+      "source_file": "ni1200120106_0mpu7_cl_bary.evt",
+      "source_file_bytes": 4364369280,
+      "source_sha256": "7d4f165bf6ba07339952ccfc8ef7cb25076a018ee83f51350a50648b437aed50",
+      "title": "Barycentered NICER event list from ObsID 1200120106, used in Stingray tutorial",
+      "authors": [
+        "Matteo Bachetti",
+        "Daniela Huppenkothen"
+      ],
+      "publication_year": 2024,
+      "doi": "10.5281/zenodo.10683101",
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "tutorial": "https://docs.stingray.science/en/v2.2.3/notebooks/Spectral%20Timing/Spectral%20Timing%20Exploration.html",
+      "note": "Derived numerical spectrum from the tutorial data (barycorr DE430 only); no claim of latest pipeline calibration, instrumental correction or QPO detection."
+    },
+    "nicer_selection": {
+      "time_reference": "TDB SOLARSYSTEM",
+      "origin_seconds": 133138981,
+      "time_range_relative_seconds": [
+        0,
+        256
+      ],
+      "native_resolution_seconds": 4e-08,
+      "timepixr": 0,
+      "timezero": 0,
+      "native_row_slice": [
+        97125903,
+        102381731
+      ],
+      "pi_range_half_open": [
+        100,
+        1000
+      ],
+      "n_photons": 2761122,
+      "selection_time_sha256_little_endian_float64": "0571e56788b551f1085e3b9bfaf7d329909e337b3bb264cd428064d557ab75e7"
+    },
+    "nu_stress_source": {
+      "mjdref": "5.519700076601852e+04",
+      "dt": "0e+00",
+      "timesys": "tt",
+      "timeref": "local",
+      "ephem": null,
+      "mission": "nustar",
+      "instr": "FPMA",
+      "event_lineage": {
+        "operation": "measured_phase_selection",
+        "observation_id": "30001023002",
+        "source_sha256": "16bb367ef24254782b87a1995da1d217be49ad0726f29d54d411467f9948c80a",
+        "parameters": {
+          "frequency_hz": 0.125,
+          "reference_time": "133623621",
+          "phase_max_exclusive": 0.0625,
+          "observing_window": "complete 8 s cycles inside recorded GTIs"
+        },
+        "warnings": [
+          "The measured source rows were deliberately phase-selected for a numerical probability stress test; this selection cannot establish astrophysical significance."
+        ]
+      }
+    },
+    "scope": "Ideal independent-trial references; red noise and phase-selection stress are not astrophysical detections."
+  },
+  "cases": {
+    "gaussian_two": {
+      "route": "gaussian",
+      "request": {
+        "probability": 0.019032529142673903,
+        "sidedness": "two-sided"
+      },
+      "data": {
+        "calculation": "gaussian_significance",
+        "input_mode": "probability",
+        "input_probability": 0.019032529142673903,
+        "input_log_probability": -3.961605703579304,
+        "effective_one_sided_probability": 0.009516264571336955,
+        "effective_one_sided_log_probability": -4.654752884139249,
+        "sigma": 2.3448932264199303,
+        "sidedness": "two-sided",
+        "tail": "upper",
+        "direction": "probability_to_gaussian_sigma",
+        "units": {
+          "input_probability": "dimensionless probability",
+          "input_log_probability": "natural logarithm of a dimensionless probability",
+          "sigma": "standard deviations from the Gaussian mean"
+        },
+        "provenance": {
+          "operation": "statistics.gaussian_significance",
+          "input_source": "user-supplied scalar inputs",
+          "parameters": {
+            "probability": 0.019032529142673903,
+            "log_probability": null,
+            "sidedness": "two-sided"
+          },
+          "stingray_version": "2.3.2",
+          "public_api_calls": [
+            "stingray.stats.equivalent_gaussian_Nsigma"
+          ]
+        },
+        "warnings": []
+      }
+    },
+    "gaussian_log": {
+      "route": "gaussian",
+      "request": {
+        "log_probability": -1520.7090003126582,
+        "sidedness": "one-sided"
+      },
+      "data": {
+        "calculation": "gaussian_significance",
+        "input_mode": "log_probability",
+        "input_probability": null,
+        "input_log_probability": -1520.7090003126582,
+        "effective_one_sided_probability": 0.0,
+        "effective_one_sided_log_probability": -1520.7090003126582,
+        "sigma": 55.05968241645056,
+        "sidedness": "one-sided",
+        "tail": "upper",
+        "direction": "probability_to_gaussian_sigma",
+        "units": {
+          "input_probability": "dimensionless probability",
+          "input_log_probability": "natural logarithm of a dimensionless probability",
+          "sigma": "standard deviations from the Gaussian mean"
+        },
+        "provenance": {
+          "operation": "statistics.gaussian_significance",
+          "input_source": "user-supplied scalar inputs",
+          "parameters": {
+            "probability": null,
+            "log_probability": -1520.7090003126582,
+            "sidedness": "one-sided"
+          },
+          "stingray_version": "2.3.2",
+          "public_api_calls": [
+            "stingray.stats.equivalent_gaussian_Nsigma_from_logp"
+          ]
+        },
+        "warnings": [
+          "The linear probability underflowed to 0.0 in floating-point; the finite natural-log probability preserves the significance."
+        ]
+      }
+    },
+    "trials_forward": {
+      "route": "trials",
+      "request": {
+        "direction": "single-to-multi",
+        "probability": 0.019032529142673903,
+        "n_trials": 127
+      },
+      "data": {
+        "calculation": "trial_correction",
+        "direction": "single-to-multi",
+        "input_probability": 0.019032529142673903,
+        "output_probability": 0.9128765630119431,
+        "n_trials": 127,
+        "independence_assumption": "Trials are assumed to be statistically independent.",
+        "units": {
+          "input_probability": "dimensionless probability",
+          "output_probability": "dimensionless probability"
+        },
+        "provenance": {
+          "operation": "statistics.trial_correction",
+          "input_source": "user-supplied scalar inputs",
+          "parameters": {
+            "direction": "single-to-multi",
+            "probability": 0.019032529142673903,
+            "n_trials": 127
+          },
+          "stingray_version": "2.3.2",
+          "public_api_calls": [
+            "stingray.stats.p_multitrial_from_single_trial"
+          ]
+        },
+        "warnings": []
+      }
+    },
+    "trials_boundary": {
+      "route": "trials",
+      "request": {
+        "direction": "single-to-multi",
+        "probability": 0,
+        "n_trials": 127
+      },
+      "data": {
+        "calculation": "trial_correction",
+        "direction": "single-to-multi",
+        "input_probability": 0.0,
+        "output_probability": 0.0,
+        "n_trials": 127,
+        "independence_assumption": "Trials are assumed to be statistically independent.",
+        "units": {
+          "input_probability": "dimensionless probability",
+          "output_probability": "dimensionless probability"
+        },
+        "provenance": {
+          "operation": "statistics.trial_correction",
+          "input_source": "user-supplied scalar inputs",
+          "parameters": {
+            "direction": "single-to-multi",
+            "probability": 0,
+            "n_trials": 127
+          },
+          "stingray_version": "2.3.2",
+          "public_api_calls": [
+            "stingray.stats.p_multitrial_from_single_trial"
+          ]
+        },
+        "warnings": [
+          "divide by zero encountered in log"
+        ]
+      }
+    },
+    "pds_default": {
+      "route": "pds/evaluate",
+      "request": {
+        "power": 7.923211407158608,
+        "n_trials": 1,
+        "n_rebin": 1,
+        "n_summed_spectra": 1
+      },
+      "data": {
+        "family": "pds",
+        "calculation": "probability",
+        "direction": "observed_statistic_to_false_alarm_probability",
+        "observed_statistic": 7.923211407158608,
+        "probability": 0.019032529142673945,
+        "log_probability": -3.961605703579302,
+        "probability_scope": "overall_post_trial",
+        "n_trials": 1,
+        "n_summed_spectra": 1,
+        "n_rebin": 1,
+        "tail": "upper",
+        "more_significant_when": "larger",
+        "units": {
+          "observed_statistic": "dimensionless Leahy-normalized power",
+          "probability": "dimensionless probability",
+          "log_probability": "natural logarithm of a dimensionless probability"
+        },
+        "provenance": {
+          "operation": "statistics.pds.probability",
+          "input_source": "user-supplied scalar inputs",
+          "parameters": {
+            "power": 7.923211407158608,
+            "n_trials": 1,
+            "n_summed_spectra": 1,
+            "n_rebin": 1
+          },
+          "stingray_version": "2.3.2",
+          "public_api_calls": [
+            "stingray.stats.pds_probability",
+            "stingray.stats.pds_logprobability"
+          ]
+        },
+        "warnings": []
+      }
+    },
+    "pds_detect_default": {
+      "route": "pds/detection",
+      "request": {
+        "false_alarm_probability": 0.02,
+        "n_trials": 1,
+        "n_rebin": 1,
+        "n_summed_spectra": 1
+      },
+      "data": {
+        "family": "pds",
+        "calculation": "detection_level",
+        "direction": "false_alarm_probability_to_detection_level",
+        "false_alarm_probability": 0.02,
+        "false_alarm_probability_scope": "overall_post_trial",
+        "detection_level": 7.82404601085629,
+        "n_trials": 1,
+        "n_summed_spectra": 1,
+        "n_rebin": 1,
+        "tail": "upper",
+        "decision_rule": "observed_statistic >= detection_level",
+        "units": {
+          "false_alarm_probability": "dimensionless probability",
+          "detection_level": "dimensionless Leahy-normalized power"
+        },
+        "provenance": {
+          "operation": "statistics.pds.detection_level",
+          "input_source": "user-supplied scalar inputs",
+          "parameters": {
+            "false_alarm_probability": 0.02,
+            "n_trials": 1,
+            "n_summed_spectra": 1,
+            "n_rebin": 1
+          },
+          "stingray_version": "2.3.2",
+          "public_api_calls": [
+            "stingray.stats.pds_detection_level"
+          ]
+        },
+        "warnings": []
+      }
+    },
+    "pds_eval": {
+      "route": "pds/evaluate",
+      "request": {
+        "power": 5761.01133839364,
+        "n_trials": 1999,
+        "n_summed_spectra": 4,
+        "n_rebin": 2
+      },
+      "data": {
+        "family": "pds",
+        "calculation": "probability",
+        "direction": "observed_statistic_to_false_alarm_probability",
+        "observed_statistic": 5761.01133839364,
+        "probability": 0.0,
+        "log_probability": -22974.65367004919,
+        "probability_scope": "overall_post_trial",
+        "n_trials": 1999,
+        "n_summed_spectra": 4,
+        "n_rebin": 2,
+        "tail": "upper",
+        "more_significant_when": "larger",
+        "units": {
+          "observed_statistic": "dimensionless Leahy-normalized power",
+          "probability": "dimensionless probability",
+          "log_probability": "natural logarithm of a dimensionless probability"
+        },
+        "provenance": {
+          "operation": "statistics.pds.probability",
+          "input_source": "user-supplied scalar inputs",
+          "parameters": {
+            "power": 5761.01133839364,
+            "n_trials": 1999,
+            "n_summed_spectra": 4,
+            "n_rebin": 2
+          },
+          "stingray_version": "2.3.2",
+          "public_api_calls": [
+            "stingray.stats.pds_probability",
+            "stingray.stats.pds_logprobability"
+          ]
+        },
+        "warnings": [
+          "divide by zero encountered in log",
+          "The linear probability underflowed to 0.0 in floating-point; the finite natural-log probability preserves the significance."
+        ]
+      }
+    },
+    "pds_detect": {
+      "route": "pds/detection",
+      "request": {
+        "false_alarm_probability": 0.02,
+        "n_trials": 1999,
+        "n_summed_spectra": 4,
+        "n_rebin": 2
+      },
+      "data": {
+        "family": "pds",
+        "calculation": "detection_level",
+        "direction": "false_alarm_probability_to_detection_level",
+        "false_alarm_probability": 0.02,
+        "false_alarm_probability_scope": "overall_post_trial",
+        "detection_level": 6.527068896655789,
+        "n_trials": 1999,
+        "n_summed_spectra": 4,
+        "n_rebin": 2,
+        "tail": "upper",
+        "decision_rule": "observed_statistic >= detection_level",
+        "units": {
+          "false_alarm_probability": "dimensionless probability",
+          "detection_level": "dimensionless Leahy-normalized power"
+        },
+        "provenance": {
+          "operation": "statistics.pds.detection_level",
+          "input_source": "user-supplied scalar inputs",
+          "parameters": {
+            "false_alarm_probability": 0.02,
+            "n_trials": 1999,
+            "n_summed_spectra": 4,
+            "n_rebin": 2
+          },
+          "stingray_version": "2.3.2",
+          "public_api_calls": [
+            "stingray.stats.pds_detection_level"
+          ]
+        },
+        "warnings": []
+      }
+    },
+    "z_default": {
+      "route": "z2/evaluate",
+      "request": {
+        "z2": 3.765332761640743,
+        "harmonics": 2,
+        "n_trials": 1,
+        "n_summed_spectra": 1
+      },
+      "data": {
+        "family": "z2_n",
+        "calculation": "probability",
+        "direction": "observed_statistic_to_false_alarm_probability",
+        "observed_statistic": 3.765332761640743,
+        "probability": 0.43869507890948256,
+        "log_probability": -0.8239506883119488,
+        "probability_scope": "overall_post_trial",
+        "harmonics": 2,
+        "n_trials": 1,
+        "n_summed_spectra": 1,
+        "tail": "upper",
+        "more_significant_when": "larger",
+        "units": {
+          "observed_statistic": "dimensionless Z-squared-n statistic",
+          "probability": "dimensionless probability",
+          "log_probability": "natural logarithm of a dimensionless probability"
+        },
+        "provenance": {
+          "operation": "statistics.z2_n.probability",
+          "input_source": "user-supplied scalar inputs",
+          "parameters": {
+            "z2": 3.765332761640743,
+            "harmonics": 2,
+            "n_trials": 1,
+            "n_summed_spectra": 1
+          },
+          "stingray_version": "2.3.2",
+          "public_api_calls": [
+            "stingray.stats.z2_n_probability",
+            "stingray.stats.z2_n_logprobability"
+          ]
+        },
+        "warnings": []
+      }
+    },
+    "z_detect_default": {
+      "route": "z2/detection",
+      "request": {
+        "false_alarm_probability": 0.02,
+        "harmonics": 2,
+        "n_trials": 1,
+        "n_summed_spectra": 1
+      },
+      "data": {
+        "family": "z2_n",
+        "calculation": "detection_level",
+        "direction": "false_alarm_probability_to_detection_level",
+        "false_alarm_probability": 0.02,
+        "false_alarm_probability_scope": "overall_post_trial",
+        "detection_level": 11.667843403834778,
+        "harmonics": 2,
+        "n_trials": 1,
+        "n_summed_spectra": 1,
+        "tail": "upper",
+        "decision_rule": "observed_statistic >= detection_level",
+        "units": {
+          "false_alarm_probability": "dimensionless probability",
+          "detection_level": "dimensionless Z-squared-n statistic"
+        },
+        "provenance": {
+          "operation": "statistics.z2_n.detection_level",
+          "input_source": "user-supplied scalar inputs",
+          "parameters": {
+            "false_alarm_probability": 0.02,
+            "harmonics": 2,
+            "n_trials": 1,
+            "n_summed_spectra": 1
+          },
+          "stingray_version": "2.3.2",
+          "public_api_calls": [
+            "stingray.stats.z2_n_detection_level"
+          ]
+        },
+        "warnings": []
+      }
+    },
+    "z_eval": {
+      "route": "z2/evaluate",
+      "request": {
+        "z2": 11.48272745230845,
+        "n_trials": 7,
+        "n_summed_spectra": 2,
+        "harmonics": 4
+      },
+      "data": {
+        "family": "z2_n",
+        "calculation": "probability",
+        "direction": "observed_statistic_to_false_alarm_probability",
+        "observed_statistic": 11.48272745230845,
+        "probability": 0.5736494633674879,
+        "log_probability": -0.5557367602076781,
+        "probability_scope": "overall_post_trial",
+        "harmonics": 4,
+        "n_trials": 7,
+        "n_summed_spectra": 2,
+        "tail": "upper",
+        "more_significant_when": "larger",
+        "units": {
+          "observed_statistic": "dimensionless Z-squared-n statistic",
+          "probability": "dimensionless probability",
+          "log_probability": "natural logarithm of a dimensionless probability"
+        },
+        "provenance": {
+          "operation": "statistics.z2_n.probability",
+          "input_source": "user-supplied scalar inputs",
+          "parameters": {
+            "z2": 11.48272745230845,
+            "harmonics": 4,
+            "n_trials": 7,
+            "n_summed_spectra": 2
+          },
+          "stingray_version": "2.3.2",
+          "public_api_calls": [
+            "stingray.stats.z2_n_probability",
+            "stingray.stats.z2_n_logprobability"
+          ]
+        },
+        "warnings": []
+      }
+    },
+    "z_detect": {
+      "route": "z2/detection",
+      "request": {
+        "false_alarm_probability": 0.02,
+        "n_trials": 7,
+        "n_summed_spectra": 2,
+        "harmonics": 4
+      },
+      "data": {
+        "family": "z2_n",
+        "calculation": "detection_level",
+        "direction": "false_alarm_probability_to_detection_level",
+        "false_alarm_probability": 0.02,
+        "false_alarm_probability_scope": "overall_post_trial",
+        "detection_level": 18.00624146160319,
+        "harmonics": 4,
+        "n_trials": 7,
+        "n_summed_spectra": 2,
+        "tail": "upper",
+        "decision_rule": "observed_statistic >= detection_level",
+        "units": {
+          "false_alarm_probability": "dimensionless probability",
+          "detection_level": "dimensionless Z-squared-n statistic"
+        },
+        "provenance": {
+          "operation": "statistics.z2_n.detection_level",
+          "input_source": "user-supplied scalar inputs",
+          "parameters": {
+            "false_alarm_probability": 0.02,
+            "harmonics": 4,
+            "n_trials": 7,
+            "n_summed_spectra": 2
+          },
+          "stingray_version": "2.3.2",
+          "public_api_calls": [
+            "stingray.stats.z2_n_detection_level"
+          ]
+        },
+        "warnings": []
+      }
+    },
+    "fold_default": {
+      "route": "fold/evaluate",
+      "request": {
+        "statistic": 14.629663330300271,
+        "n_phase_bins": 16,
+        "n_trials": 1
+      },
+      "data": {
+        "family": "epoch_folding",
+        "calculation": "probability",
+        "direction": "observed_statistic_to_false_alarm_probability",
+        "observed_statistic": 14.629663330300271,
+        "probability": 0.4784072562950821,
+        "log_probability": -0.737292908619855,
+        "probability_scope": "overall_post_trial",
+        "n_phase_bins": 16,
+        "n_trials": 1,
+        "tail": "upper",
+        "more_significant_when": "larger",
+        "units": {
+          "observed_statistic": "dimensionless epoch-folding statistic",
+          "probability": "dimensionless probability",
+          "log_probability": "natural logarithm of a dimensionless probability"
+        },
+        "provenance": {
+          "operation": "statistics.epoch_folding.probability",
+          "input_source": "user-supplied scalar inputs",
+          "parameters": {
+            "statistic": 14.629663330300271,
+            "n_phase_bins": 16,
+            "n_trials": 1
+          },
+          "stingray_version": "2.3.2",
+          "public_api_calls": [
+            "stingray.stats.fold_profile_probability",
+            "stingray.stats.fold_profile_logprobability"
+          ]
+        },
+        "warnings": []
+      }
+    },
+    "fold_detect_default": {
+      "route": "fold/detection",
+      "request": {
+        "false_alarm_probability": 0.03,
+        "n_phase_bins": 16,
+        "n_trials": 1
+      },
+      "data": {
+        "family": "epoch_folding",
+        "calculation": "detection_level",
+        "direction": "false_alarm_probability_to_detection_level",
+        "false_alarm_probability": 0.03,
+        "false_alarm_probability_scope": "overall_post_trial",
+        "detection_level": 26.8479375972698,
+        "n_phase_bins": 16,
+        "n_trials": 1,
+        "tail": "upper",
+        "decision_rule": "observed_statistic >= detection_level",
+        "units": {
+          "false_alarm_probability": "dimensionless probability",
+          "detection_level": "dimensionless epoch-folding statistic"
+        },
+        "provenance": {
+          "operation": "statistics.epoch_folding.detection_level",
+          "input_source": "user-supplied scalar inputs",
+          "parameters": {
+            "false_alarm_probability": 0.03,
+            "n_phase_bins": 16,
+            "n_trials": 1
+          },
+          "stingray_version": "2.3.2",
+          "public_api_calls": [
+            "stingray.stats.fold_detection_level"
+          ]
+        },
+        "warnings": []
+      }
+    },
+    "fold_eval": {
+      "route": "fold/evaluate",
+      "request": {
+        "statistic": 34.720655141037305,
+        "n_trials": 6,
+        "n_phase_bins": 32
+      },
+      "data": {
+        "family": "epoch_folding",
+        "calculation": "probability",
+        "direction": "observed_statistic_to_false_alarm_probability",
+        "observed_statistic": 34.720655141037305,
+        "probability": 0.8772220804904385,
+        "log_probability": -0.13099509119747485,
+        "probability_scope": "overall_post_trial",
+        "n_phase_bins": 32,
+        "n_trials": 6,
+        "tail": "upper",
+        "more_significant_when": "larger",
+        "units": {
+          "observed_statistic": "dimensionless epoch-folding statistic",
+          "probability": "dimensionless probability",
+          "log_probability": "natural logarithm of a dimensionless probability"
+        },
+        "provenance": {
+          "operation": "statistics.epoch_folding.probability",
+          "input_source": "user-supplied scalar inputs",
+          "parameters": {
+            "statistic": 34.720655141037305,
+            "n_phase_bins": 32,
+            "n_trials": 6
+          },
+          "stingray_version": "2.3.2",
+          "public_api_calls": [
+            "stingray.stats.fold_profile_probability",
+            "stingray.stats.fold_profile_logprobability"
+          ]
+        },
+        "warnings": []
+      }
+    },
+    "fold_detect": {
+      "route": "fold/detection",
+      "request": {
+        "false_alarm_probability": 0.03,
+        "n_trials": 6,
+        "n_phase_bins": 32
+      },
+      "data": {
+        "family": "epoch_folding",
+        "calculation": "detection_level",
+        "direction": "false_alarm_probability_to_detection_level",
+        "false_alarm_probability": 0.03,
+        "false_alarm_probability_scope": "overall_post_trial",
+        "detection_level": 54.95255266778734,
+        "n_phase_bins": 32,
+        "n_trials": 6,
+        "tail": "upper",
+        "decision_rule": "observed_statistic >= detection_level",
+        "units": {
+          "false_alarm_probability": "dimensionless probability",
+          "detection_level": "dimensionless epoch-folding statistic"
+        },
+        "provenance": {
+          "operation": "statistics.epoch_folding.detection_level",
+          "input_source": "user-supplied scalar inputs",
+          "parameters": {
+            "false_alarm_probability": 0.03,
+            "n_phase_bins": 32,
+            "n_trials": 6
+          },
+          "stingray_version": "2.3.2",
+          "public_api_calls": [
+            "stingray.stats.fold_detection_level"
+          ]
+        },
+        "warnings": []
+      }
+    },
+    "pdm_eval": {
+      "route": "pdm/evaluate",
+      "request": {
+        "statistic": 0.9480779247418165,
+        "n_trials": 19,
+        "n_samples": 256,
+        "n_phase_bins": 8
+      },
+      "data": {
+        "family": "phase_dispersion",
+        "calculation": "probability",
+        "direction": "observed_statistic_to_false_alarm_probability",
+        "observed_statistic": 0.9480779247418165,
+        "probability": 0.7148763668098148,
+        "log_probability": -0.33564566479210783,
+        "probability_scope": "overall_post_trial",
+        "n_samples": 256,
+        "n_phase_bins": 8,
+        "n_trials": 19,
+        "tail": "lower",
+        "more_significant_when": "smaller",
+        "units": {
+          "observed_statistic": "dimensionless phase-dispersion statistic",
+          "probability": "dimensionless probability",
+          "log_probability": "natural logarithm of a dimensionless probability"
+        },
+        "provenance": {
+          "operation": "statistics.phase_dispersion.probability",
+          "input_source": "user-supplied scalar inputs",
+          "parameters": {
+            "statistic": 0.9480779247418165,
+            "n_samples": 256,
+            "n_phase_bins": 8,
+            "n_trials": 19
+          },
+          "stingray_version": "2.3.2",
+          "public_api_calls": [
+            "stingray.stats.phase_dispersion_probability",
+            "stingray.stats.phase_dispersion_logprobability"
+          ]
+        },
+        "warnings": []
+      }
+    },
+    "pdm_detect": {
+      "route": "pdm/detection",
+      "request": {
+        "false_alarm_probability": 0.02,
+        "n_trials": 19,
+        "n_samples": 256,
+        "n_phase_bins": 8
+      },
+      "data": {
+        "family": "phase_dispersion",
+        "calculation": "detection_level",
+        "direction": "false_alarm_probability_to_detection_level",
+        "false_alarm_probability": 0.02,
+        "false_alarm_probability_scope": "overall_post_trial",
+        "detection_level": 0.9080052433031633,
+        "n_samples": 256,
+        "n_phase_bins": 8,
+        "n_trials": 19,
+        "tail": "lower",
+        "decision_rule": "observed_statistic <= detection_level",
+        "units": {
+          "false_alarm_probability": "dimensionless probability",
+          "detection_level": "dimensionless phase-dispersion statistic"
+        },
+        "provenance": {
+          "operation": "statistics.phase_dispersion.detection_level",
+          "input_source": "user-supplied scalar inputs",
+          "parameters": {
+            "false_alarm_probability": 0.02,
+            "n_samples": 256,
+            "n_phase_bins": 8,
+            "n_trials": 19
+          },
+          "stingray_version": "2.3.2",
+          "public_api_calls": [
+            "stingray.stats.phase_dispersion_detection_level"
+          ]
+        },
+        "warnings": []
+      }
+    },
+    "pdm_default": {
+      "route": "pdm/evaluate",
+      "request": {
+        "statistic": 0.9480779247418165,
+        "n_trials": 1,
+        "n_samples": 256,
+        "n_phase_bins": 8
+      },
+      "data": {
+        "family": "phase_dispersion",
+        "calculation": "probability",
+        "direction": "observed_statistic_to_false_alarm_probability",
+        "observed_statistic": 0.9480779247418165,
+        "probability": 0.06391014680717212,
+        "log_probability": -2.7502771382302345,
+        "probability_scope": "overall_post_trial",
+        "n_samples": 256,
+        "n_phase_bins": 8,
+        "n_trials": 1,
+        "tail": "lower",
+        "more_significant_when": "smaller",
+        "units": {
+          "observed_statistic": "dimensionless phase-dispersion statistic",
+          "probability": "dimensionless probability",
+          "log_probability": "natural logarithm of a dimensionless probability"
+        },
+        "provenance": {
+          "operation": "statistics.phase_dispersion.probability",
+          "input_source": "user-supplied scalar inputs",
+          "parameters": {
+            "statistic": 0.9480779247418165,
+            "n_samples": 256,
+            "n_phase_bins": 8,
+            "n_trials": 1
+          },
+          "stingray_version": "2.3.2",
+          "public_api_calls": [
+            "stingray.stats.phase_dispersion_probability",
+            "stingray.stats.phase_dispersion_logprobability"
+          ]
+        },
+        "warnings": []
+      }
+    },
+    "pdm_detect_default": {
+      "route": "pdm/detection",
+      "request": {
+        "false_alarm_probability": 0.02,
+        "n_trials": 1,
+        "n_samples": 256,
+        "n_phase_bins": 8
+      },
+      "data": {
+        "family": "phase_dispersion",
+        "calculation": "detection_level",
+        "direction": "false_alarm_probability_to_detection_level",
+        "false_alarm_probability": 0.02,
+        "false_alarm_probability_scope": "overall_post_trial",
+        "detection_level": 0.9357914670093954,
+        "n_samples": 256,
+        "n_phase_bins": 8,
+        "n_trials": 1,
+        "tail": "lower",
+        "decision_rule": "observed_statistic <= detection_level",
+        "units": {
+          "false_alarm_probability": "dimensionless probability",
+          "detection_level": "dimensionless phase-dispersion statistic"
+        },
+        "provenance": {
+          "operation": "statistics.phase_dispersion.detection_level",
+          "input_source": "user-supplied scalar inputs",
+          "parameters": {
+            "false_alarm_probability": 0.02,
+            "n_samples": 256,
+            "n_phase_bins": 8,
+            "n_trials": 1
+          },
+          "stingray_version": "2.3.2",
+          "public_api_calls": [
+            "stingray.stats.phase_dispersion_detection_level"
+          ]
+        },
+        "warnings": []
+      }
+    },
+    "confidence": {
+      "route": "limits/confidence",
+      "request": {
+        "power": 11.48272745230845,
+        "n": 2,
+        "confidence": 0.68,
+        "averaged": true
+      },
+      "data": {
+        "calculation": "power_confidence_limits",
+        "signal_power": 11.48272745230845,
+        "n": 2,
+        "confidence": 0.68,
+        "averaged": true,
+        "lower": 8.558743457342912,
+        "upper": 18.396392219881637,
+        "interval": "central",
+        "units": {
+          "signal_power": "Leahy-normalized power",
+          "limits": "Leahy-normalized power"
+        },
+        "provenance": {
+          "operation": "statistics.power_confidence_limits",
+          "input_source": "user-supplied scalar inputs",
+          "parameters": {
+            "power": 11.48272745230845,
+            "n": 2,
+            "confidence": 0.68,
+            "averaged": true
+          },
+          "stingray_version": "2.3.2",
+          "public_api_calls": [
+            "stingray.stats.power_confidence_limits"
+          ]
+        },
+        "warnings": []
+      }
+    },
+    "upper": {
+      "route": "limits/upper",
+      "request": {
+        "power": 7.923211407158608,
+        "n": 1,
+        "confidence": 0.99,
+        "averaged": false,
+        "counts": 2198,
+        "fft_corr": true,
+        "nyq_ratio": 0.7421875
+      },
+      "data": {
+        "calculation": "power_upper_limits",
+        "measured_power": 7.923211407158608,
+        "n": 1,
+        "confidence": 0.99,
+        "averaged": false,
+        "counts": 2198.0,
+        "fft_corr": true,
+        "nyq_ratio": 0.7421875,
+        "power_upper_limit": 25.081132663993685,
+        "amplitude_upper_limit": 0.21794613958614728,
+        "pulsed_fraction_upper_limit": 0.35789126054491116,
+        "units": {
+          "measured_power": "Leahy-normalized power",
+          "power_upper_limit": "Leahy-normalized power",
+          "amplitude_upper_limit": "fractional amplitude a in p(1 + a sin x)",
+          "pulsed_fraction_upper_limit": "pulsed fraction 2a / (1 + a)"
+        },
+        "provenance": {
+          "operation": "statistics.power_upper_limits",
+          "input_source": "user-supplied scalar inputs",
+          "parameters": {
+            "power": 7.923211407158608,
+            "n": 1,
+            "confidence": 0.99,
+            "averaged": false,
+            "counts": 2198,
+            "fft_corr": true,
+            "nyq_ratio": 0.7421875
+          },
+          "stingray_version": "2.3.2",
+          "public_api_calls": [
+            "stingray.stats.power_upper_limit",
+            "stingray.stats.amplitude_upper_limit",
+            "stingray.stats.pf_upper_limit"
+          ]
+        },
+        "warnings": []
+      }
+    },
+    "upper_no_counts": {
+      "route": "limits/upper",
+      "request": {
+        "power": 7.923211407158608,
+        "n": 1,
+        "confidence": 0.95,
+        "averaged": false,
+        "fft_corr": false,
+        "nyq_ratio": 0
+      },
+      "data": {
+        "calculation": "power_upper_limits",
+        "measured_power": 7.923211407158608,
+        "n": 1,
+        "confidence": 0.95,
+        "averaged": false,
+        "counts": null,
+        "fft_corr": false,
+        "nyq_ratio": 0.0,
+        "power_upper_limit": 18.620501885835285,
+        "amplitude_upper_limit": null,
+        "pulsed_fraction_upper_limit": null,
+        "units": {
+          "measured_power": "Leahy-normalized power",
+          "power_upper_limit": "Leahy-normalized power",
+          "amplitude_upper_limit": "fractional amplitude a in p(1 + a sin x)",
+          "pulsed_fraction_upper_limit": "pulsed fraction 2a / (1 + a)"
+        },
+        "provenance": {
+          "operation": "statistics.power_upper_limits",
+          "input_source": "user-supplied scalar inputs",
+          "parameters": {
+            "power": 7.923211407158608,
+            "n": 1,
+            "confidence": 0.95,
+            "averaged": false,
+            "counts": null,
+            "fft_corr": false,
+            "nyq_ratio": 0
+          },
+          "stingray_version": "2.3.2",
+          "public_api_calls": [
+            "stingray.stats.power_upper_limit"
+          ]
+        },
+        "warnings": []
+      }
+    },
+    "conversion": {
+      "route": "limits/convert",
+      "request": {
+        "quantity": "pulsed_fraction",
+        "value": 0.025449960950241487,
+        "counts": 2198
+      },
+      "data": {
+        "calculation": "modulation_conversion",
+        "quantity": "pulsed_fraction",
+        "counts": 2198.0,
+        "amplitude": 0.012888992654999588,
+        "pulsed_fraction": 0.025449960950241487,
+        "signal_power": 0.18257261869503602,
+        "units": {
+          "amplitude": "fractional amplitude a in p(1 + a sin x)",
+          "pulsed_fraction": "pulsed fraction 2a / (1 + a)",
+          "signal_power": "Leahy-normalized power"
+        },
+        "provenance": {
+          "operation": "statistics.modulation_conversion",
+          "input_source": "user-supplied scalar inputs",
+          "parameters": {
+            "quantity": "pulsed_fraction",
+            "value": 0.025449960950241487,
+            "counts": 2198
+          },
+          "stingray_version": "2.3.2",
+          "public_api_calls": [
+            "stingray.stats.a_from_pf",
+            "stingray.stats.ssig_from_pf"
+          ]
+        },
+        "warnings": []
+      }
+    },
+    "trials_reverse": {
+      "route": "trials",
+      "request": {
+        "direction": "multi-to-single",
+        "probability": 0.9128765630119431,
+        "n_trials": 127
+      },
+      "data": {
+        "calculation": "trial_correction",
+        "direction": "multi-to-single",
+        "input_probability": 0.9128765630119431,
+        "output_probability": 0.019032529142673945,
+        "n_trials": 127,
+        "independence_assumption": "Trials are assumed to be statistically independent.",
+        "units": {
+          "input_probability": "dimensionless probability",
+          "output_probability": "dimensionless probability"
+        },
+        "provenance": {
+          "operation": "statistics.trial_correction",
+          "input_source": "user-supplied scalar inputs",
+          "parameters": {
+            "direction": "multi-to-single",
+            "probability": 0.9128765630119431,
+            "n_trials": 127
+          },
+          "stingray_version": "2.3.2",
+          "public_api_calls": [
+            "stingray.stats.p_single_trial_from_p_multitrial"
+          ]
+        },
+        "warnings": []
+      }
+    }
+  }
+}
