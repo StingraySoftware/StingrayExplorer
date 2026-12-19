@@ -297,6 +297,7 @@ const DataIngestionPage: React.FC = () => {
 
   // Loaded data state
   const [loadedEventLists, setLoadedEventLists] = useState<EventListSummary[]>([]);
+  const [catalogError, setCatalogError] = useState(false);
   // The mount effect below starts the first refresh immediately
   const [isRefreshing, setIsRefreshing] = useState<boolean>(true);
 
@@ -386,12 +387,19 @@ const DataIngestionPage: React.FC = () => {
     .getPort()
     .then(() => current() ? dataApi.listEventLists() : null)
     .then((response) => {
-      if (current() && response?.success && response.data) {
+      if (!current()) return;
+      if (response?.success && response.data) {
         setLoadedEventLists(response.data);
+        setCatalogError(false);
+      } else {
+        setCatalogError(true);
       }
     })
     .catch((error: unknown) => {
-      if (current()) console.error('Failed to fetch event lists:', error);
+      if (current()) {
+        setCatalogError(true);
+        console.error('Failed to fetch event lists:', error);
+      }
     })
     .finally(() => {
       if (current()) setIsRefreshing(false);
@@ -404,7 +412,22 @@ const DataIngestionPage: React.FC = () => {
   }, [applyEventLists]);
 
   useEffect(() => {
-    void applyEventLists();
+    // This page keeps its own catalog outside the query cache. Reopening a
+    // project can leave the route mounted, even with no saved workspace path.
+    const resetCatalog = () => {
+      eventListsRequest.current += 1;
+      setLoadedEventLists([]);
+      setCatalogError(false);
+      setIsRefreshing(true);
+      if (captureBackendEpoch().isReady) void applyEventLists();
+    };
+    const stopRestore = onWorkspaceRestored(resetCatalog);
+    const unsubscribe = subscribeBackendEpoch(resetCatalog);
+    if (captureBackendEpoch().isReady) void applyEventLists();
+    return () => {
+      stopRestore();
+      unsubscribe();
+    };
   }, [applyEventLists]);
 
   // Refresh event list when jobs complete
@@ -2618,11 +2641,14 @@ const DataIngestionPage: React.FC = () => {
           </Box>
         </Box>
 
-        {loadedEventLists.length === 0 ? (
+        {catalogError && (
+          <Alert severity="warning">Could not refresh event lists. Use Refresh list to retry.</Alert>
+        )}
+        {loadedEventLists.length === 0 ? !catalogError && (
           <Typography variant="body2" sx={{
             color: "text.secondary"
           }}>
-            No event lists loaded yet. Use the options above to load your data.
+            {isRefreshing ? 'Loading event lists…' : 'No event lists loaded yet. Use the options above to load your data.'}
           </Typography>
         ) : (
           <List>
