@@ -43,6 +43,10 @@ class EventSplitRequest(BaseModel):
 
 
 def _groups(events, request):
+    # Validate before converting to ndarray. Conversion exposes the values
+    # behind masks, including for detector splits without a GTI table.
+    if np.ma.is_masked(events.time):
+        raise ValueError("Event times contain masked rows. Select valid photons before splitting.")
     times = np.asarray(events.time)
     if (
         times.ndim != 1
@@ -58,7 +62,10 @@ def _groups(events, request):
         event_gtis(events)  # Validate without merging adjacent source rows below.
         intervals = np.array(intervals, dtype=np.longdouble, copy=True)
     if request.method == "detector":
-        detectors = np.asarray(getattr(events, "detector_id", None))
+        column = getattr(events, "detector_id", None)
+        if np.ma.is_masked(column):
+            raise ValueError("Detector IDs contain masked rows. Select valid photons before splitting.")
+        detectors = np.asarray(column)
         if detectors.shape != times.shape or detectors.dtype.kind not in "iu":
             raise ValueError(
                 "Detector splitting requires one integer detector ID per photon"

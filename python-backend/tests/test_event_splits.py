@@ -187,3 +187,63 @@ def test_decimal_duration_preserves_a_real_tail_and_tied_boundary():
     np.testing.assert_array_equal(state.get_event_data("tiny_04").time, [0.3])
     np.testing.assert_array_equal(state.get_event_data("tiny_10").time, [0.9])
     np.testing.assert_array_equal(state.get_event_data("tiny_10").gti, [[0.9, end]])
+
+
+def _crab_split(state):
+    from tests.mission_astrosat import crab_events
+
+    events = crab_events()
+    assert stored_gti(events) is None
+    state.add_event_data("crab", events)
+    return EventSplitRequest(
+        event_list_name="crab",
+        expected_dataset_id=state.get_event_identity("crab"),
+        prefix="laxpc",
+        method="detector",
+    )
+
+
+@pytest.mark.parametrize("column", ["detector_id", "time"])
+def test_crab_split_rejects_missing_partition_data_without_publication(column):
+    state = StateManager()
+    request = _crab_split(state)
+    source = state.get_event_data("crab")
+    # Exclude measurements from detector 2. Its first row is beyond the
+    # first 100 photons, so a prefix-only validity check would miss it.
+    mask = source.detector_id == 2
+    setattr(source, column, np.ma.masked_where(mask, getattr(source, column)))
+    assert np.ma.is_masked(getattr(source, column))
+    before = state.event_catalog()[1]
+    result = EventSplitService(state).run(request)
+    assert not result["success"], result["data"]["products"]
+    assert "masked" in result["message"].lower()
+    assert state.event_catalog()[1] == before
+    np.testing.assert_array_equal(np.ma.getmaskarray(getattr(source, column)), mask)
+
+
+def test_crab_detector_split_preserves_missing_energy_and_absent_gti():
+    from tests.mission_astrosat import checked_rows
+
+    state = StateManager()
+    request = _crab_split(state)
+    source = state.get_event_data("crab")
+    time, energy, detectors = checked_rows()
+    mask = energy >= 10
+    source.energy = np.ma.masked_where(mask, source.energy)
+    result = EventSplitService(state).run(request)
+    assert result["success"], result["message"]
+    products = result["data"]["products"]
+    assert [item["n_events"] for item in products] == [453, 547]
+    assert result["data"]["excluded"] == 0
+    for detector, item in enumerate(products, start=1):
+        kept = detectors == detector
+        child = state.get_event_data(item["name"])
+        assert stored_gti(child) is None
+        assert item["detector_id"] == detector
+        assert child.event_lineage["parents"][0]["dataset_id"] == request.expected_dataset_id
+        for key, values in (("time", time), ("energy", energy), ("detector_id", detectors)):
+            column = getattr(child, key)
+            assert not np.shares_memory(column, getattr(source, key))
+            np.testing.assert_array_equal(np.asarray(column), values[kept])
+        np.testing.assert_array_equal(np.ma.getmaskarray(child.energy), mask[kept])
+    assert stored_gti(source) is None
