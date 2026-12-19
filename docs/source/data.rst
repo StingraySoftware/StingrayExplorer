@@ -135,6 +135,9 @@ joining event lists. See :doc:`utilities` for local response lookup.
 
 A selected RMF must cover every PI channel. Both energy bounds must have
 energy units. Each bound is converted to keV before taking the midpoint.
+FITS, ECSV and HDF5 event imports check the response against the
+identified source. If mission or instrument information is missing,
+verify the response manually before interpreting any energies.
 For compatibility, the event importer also reads legacy tables where every
 lower and upper bound is identical. These point values are flagged and
 provide no channel widths.

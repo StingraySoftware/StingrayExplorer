@@ -19,7 +19,7 @@ from contextlib import ExitStack
 from decimal import Decimal, InvalidOperation
 from itertools import islice
 from numbers import Integral, Real
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, NamedTuple
 
 import numpy as np
 from astropy import units as u
@@ -33,6 +33,7 @@ from stingray.bispectrum import Bispectrum
 from stingray.io import high_precision_keyword_read, pi_to_energy, read_rmf
 
 from .ecsv_header import EcsvTextWriter
+from .event_calibration import IncompatibleResponse, check_response_identity, response_identity
 from .result_registry import REGISTRY, kind_of
 from . import presto_export, spectral_exchange, verified_table, xspec_export
 from .fit_products import claims_psd_fit, fit_identity, fit_table, validate_psd_fit
@@ -611,9 +612,18 @@ def _ebounds_digest(channels, e_min, e_max):
     return digest.hexdigest()
 
 
+class ResponseBounds(NamedTuple):
+    channels: np.ndarray
+    lower: np.ndarray
+    upper: np.ndarray
+    unit: str | None
+    identity: dict[str, str]
+    warnings: list[str]
+
+
 def _load_valid_rmf(
     stream: BinaryIO, *, require_energy_unit: bool, allow_point_table: bool = False
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, str | None, list[str]]:
+) -> ResponseBounds:
     """Load a bounded EBOUNDS table through public Stingray I/O and validate it."""
     validate_file_size(stream, MAX_RMF_BYTES, "RMF file")
     with (
@@ -650,6 +660,7 @@ def _load_valid_rmf(
                 f"RMF EBOUNDS is missing required column(s): {', '.join(missing)}"
             )
         energy_scales, warnings_out = _energy_unit_scales(ebounds)
+        identity = response_identity(ebounds.header, hdul[0].header)
 
     # Public Stingray 2.2.10 API.  It opens with memmap=False, which is why the
     # NAXIS2 allocation cap is checked from the lazy header before this call.
@@ -708,7 +719,7 @@ def _load_valid_rmf(
     if require_energy_unit and energy_scales is None:
         raise ValueError(warnings_out[0])
     energy_unit = "keV" if energy_scales is not None else None
-    return channels, e_min, e_max, energy_unit, warnings_out
+    return ResponseBounds(channels, e_min, e_max, energy_unit, identity, warnings_out)
 
 
 def _validate_pi_values(values: Any, *, maximum: int) -> np.ndarray:
@@ -823,11 +834,14 @@ def _calibrate_pi(
     rmf_stream: BinaryIO,
     *,
     maximum: int,
-) -> tuple[np.ndarray, np.ndarray, str, list[str], str]:
+    events: Any = None,
+) -> tuple[np.ndarray, np.ndarray, str, list[str], str, dict[str, str]]:
     pis = _validate_pi_values(pi_values, maximum=maximum)
-    channels, e_min, e_max, unit, warnings_out = _load_valid_rmf(
+    channels, e_min, e_max, unit, identity, warnings_out = _load_valid_rmf(
         rmf_stream, require_energy_unit=True
     )
+    if events is not None:
+        check_response_identity(events, identity, warnings_out)
     unique_pis, inverse = np.unique(pis, return_inverse=True)
     covered_unique = np.isin(unique_pis, channels)
     covered = covered_unique[inverse]
@@ -880,7 +894,7 @@ def _calibrate_pi(
     )
     energies = unique_energies[inverse]
     assert unit is not None
-    return pis, energies, unit, warnings_out, _ebounds_digest(channels, e_min, e_max)
+    return pis, energies, unit, warnings_out, _ebounds_digest(channels, e_min, e_max), identity
 
 
 def _estimated_value_bytes(
@@ -3588,7 +3602,7 @@ class IOUtilityService(BaseService):
             with open_verified_read_grant(rmf_path, rmf_grant) as granted:
                 path = granted.path
                 file_size = granted.size_bytes
-                channels, e_min, e_max, unit, warning_messages = _load_valid_rmf(
+                channels, e_min, e_max, unit, identity, warning_messages = _load_valid_rmf(
                     granted.stream, require_energy_unit=False
                 )
             midpoints = _energy_midpoints(e_min, e_max)
@@ -3634,6 +3648,7 @@ class IOUtilityService(BaseService):
                 "filename": path.name,
                 "size_bytes": file_size,
                 "ebounds_sha256": _ebounds_digest(channels, e_min, e_max) if unit else None,
+                "response_identity": identity,
                 "channel_count": len(channels),
                 "channel_min": int(np.min(channels)),
                 "channel_max": int(np.max(channels)),
@@ -3650,7 +3665,7 @@ class IOUtilityService(BaseService):
                 "provenance": operation_provenance(
                     "inspect_rmf",
                     input_source={"kind": "native_rmf", "path": str(path)},
-                    parameters={"ebounds_only": True, **lookup},
+                    parameters={"ebounds_only": True, "response_identity": identity, **lookup},
                     calibrated=unit is not None,
                 ),
             }
@@ -3672,7 +3687,7 @@ class IOUtilityService(BaseService):
         try:
             with open_verified_read_grant(rmf_path, rmf_grant) as granted:
                 path = granted.path
-                pis, energies, unit, warning_messages, digest = _calibrate_pi(
+                pis, energies, unit, warning_messages, digest, identity = _calibrate_pi(
                     pi_values, granted.stream, maximum=MAX_ARRAY_INPUT
                 )
             rows = [
@@ -3688,7 +3703,7 @@ class IOUtilityService(BaseService):
                 "provenance": operation_provenance(
                     "rmf_pi_to_energy",
                     input_source={"kind": "pasted_pi", "count": len(pis)},
-                    parameters={"rmf_path": str(path), "ebounds_sha256": digest},
+                    parameters={"rmf_path": str(path), "ebounds_sha256": digest, "response_identity": identity},
                     calibrated=True,
                     energy_unit=unit,
                 ),
@@ -3746,8 +3761,8 @@ class IOUtilityService(BaseService):
                         "EventList PI and time arrays must have the same length"
                     )
 
-                pis, energies, unit, warning_messages, digest = _calibrate_pi(
-                    source_pi, granted.stream, maximum=MAX_EXPORT_ROWS
+                pis, energies, unit, warning_messages, digest, identity = _calibrate_pi(
+                    source_pi, granted.stream, maximum=MAX_EXPORT_ROWS, events=source
                 )
             # ``source`` is already a StateManager deep copy.  Only this
             # detached object receives energy/provenance attributes.
@@ -3760,7 +3775,8 @@ class IOUtilityService(BaseService):
                     "kind": "loaded_event_list", "name": event_list_name, "dataset_id": parent_id
                 },
                 parameters={
-                    "rmf_path": str(path), "save_as": save_as, "ebounds_sha256": digest
+                    "rmf_path": str(path), "save_as": save_as, "ebounds_sha256": digest,
+                    "response_identity": identity,
                 },
                 calibrated=True,
                 energy_unit=unit,
@@ -3816,6 +3832,8 @@ class IOUtilityService(BaseService):
                 message=f"Calibrated {len(pis):,} EventList PI value(s); {action}",
                 warnings=warning_messages,
             )
+        except IncompatibleResponse as exception:
+            return self.create_result(success=False, data=None, message=str(exception))
         except Exception as exception:
             return self.handle_error(
                 exception,

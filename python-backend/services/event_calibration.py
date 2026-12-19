@@ -77,3 +77,56 @@ def calibration_status(events):
             return {"method": "rmf", "ebounds_sha256": digest}
         return {"method": "legacy_rmf"}
     return {"method": "unverified"}
+
+
+class IncompatibleResponse(ValueError):
+    """The event list and EBOUNDS identify incompatible hardware."""
+
+
+def response_identity(header, primary):
+    """Keep only short instrument identifiers, never arbitrary header text."""
+    result = {}
+    for key, card in (
+        ("mission", "TELESCOP"),
+        ("instrument", "INSTRUME"),
+        ("detector", "DETNAM"),
+        ("channel_type", "CHANTYPE"),
+    ):
+        value = header.get(card) or primary.get(card)
+        if isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9 +._()-]{0,67}", value.strip()):
+            result[key] = value.strip()
+    return result
+
+
+def check_response_identity(events, identity, messages):
+    """Reject established conflicts, allowing legacy files with unknown labels."""
+    from stingray.mission_support import read_mission_info
+    from .mission_io_service import MISSION_NAME_ALIASES
+
+    def normalized(value):
+        return value.strip().casefold() if isinstance(value, str) else ""
+
+    def mission(value):
+        key = normalized(value)
+        # Both the pre-launch and flight names can occur in xselect.
+        aliases = {**MISSION_NAME_ALIASES, "astro-e2": "suzaku", "astro-h": "hitomi"}
+        return aliases.get(key, key)
+
+    source = mission(getattr(events, "mission", None))
+    response = mission(identity.get("mission"))
+    database = {mission(key): info for key, info in read_mission_info().items()}
+    if source not in database or response not in database:
+        messages.append("Unverified RMF mission. Check the telescope and instrument before using these energies.")
+        return
+    if source != response:
+        raise IncompatibleResponse("RMF mission does not match the event list. Select a response for this observation.")
+
+    instrument = normalized(getattr(events, "instr", None))
+    target = normalized(identity.get("instrument"))
+    labels = database[source].get("instruments", [])
+    known = {normalized(label) for label in (labels if isinstance(labels, list) else [labels])}
+    if instrument and instrument == target:
+        return
+    if instrument and target and {instrument, target} <= known:
+        raise IncompatibleResponse("RMF instrument does not match the event list. Select a response for this instrument.")
+    messages.append("Unverified RMF instrument. Check the instrument and detector before using these energies.")

@@ -62,6 +62,12 @@ export interface RmfChannelBound {
 }
 
 export interface RmfInspectionResult extends UtilityMetadata {
+  response_identity?: {
+    mission?: string;
+    instrument?: string;
+    detector?: string;
+    channel_type?: string;
+  };
   ebounds_sha256?: string | null;
   lookup?: { channel?: number; energy_kev?: number };
   match_count?: number;

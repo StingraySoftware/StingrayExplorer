@@ -54,7 +54,9 @@ from .event_gti_clock import (
 )
 from .event_selection import selection_mask
 from .event_tables import EventTableError, EventTableReader
-from .event_calibration import calibration_status, channel_range, mark_import
+from .event_calibration import (
+    IncompatibleResponse, calibration_status, channel_range, check_response_identity, mark_import,
+)
 from .pulsar_clock import clock_warnings
 from .scientific_compatibility import event_read_options, stored_gti
 from .remote_source import (
@@ -319,7 +321,8 @@ def _apply_import_response(events, bounds, cancellation_check):
     """Verify every channel against the pinned, unit-normalized EBOUNDS table."""
     from .io_utility_service import _ebounds_digest, _energy_midpoints
 
-    channels, lower, upper, unit, messages = bounds
+    channels, lower, upper, unit, identity, messages = bounds
+    check_response_identity(events, identity, messages)
     if np.ma.is_masked(getattr(events, "pi", None)):
         raise ValueError("Missing PI channels cannot be calibrated")
     pi = np.asarray(getattr(events, "pi", None))
@@ -350,6 +353,7 @@ def _apply_import_response(events, bounds, cancellation_check):
             "ebounds_sha256": _ebounds_digest(channels, lower, upper),
             "channel_count": len(channels),
             "point_table": point_table,
+            "response_identity": identity,
         },
         calibrated=not point_table,
         energy_unit=unit,
@@ -1638,7 +1642,7 @@ class DataService(BaseService):
                 additional_columns = _event_columns_to_read(file_type_info, additional_columns)
             stingray_warnings: List[str] = []
             bounds = None
-            if rmf_stream is not None and (is_fits or fmt == "ascii.ecsv"):
+            if rmf_stream is not None and (is_fits or fmt in ("ascii.ecsv", "hdf5")):
                 from .io_utility_service import _load_valid_rmf
 
                 _raise_if_cancelled(cancellation_check)
@@ -1695,12 +1699,17 @@ class DataService(BaseService):
                 if bounds is not None:
                     try:
                         _apply_import_response(event_list, bounds, cancellation_check)
+                    except IncompatibleResponse as error:
+                        return self.create_result(
+                            success=False, data=None, error="response_identity_mismatch",
+                            message=str(error),
+                        )
                     except ValueError:
                         return self.create_result(
                             success=False, data=None, error="response_channel_mismatch",
                             message="Each PI value must have an exact channel match in the selected response.",
                         )
-                    stingray_warnings.extend(bounds[-1])
+                    stingray_warnings.extend(bounds.warnings)
 
                 # Collect warning messages
                 for w in caught_warnings:

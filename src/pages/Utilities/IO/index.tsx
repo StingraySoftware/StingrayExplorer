@@ -536,8 +536,8 @@ const RmfPanel: React.FC<RmfPanelProps> = ({
             color: "text.secondary",
             mb: 2
           }}>
-          RMF calibration maps exact integer PI channels to calibrated energy bounds. Unmatched
-          channels are reported instead of silently receiving an energy.
+          RMF calibration requires an exact match for every PI channel. Check the mission,
+          instrument, detector and calibration epoch before applying a response.
         </Typography>
         <Stack spacing={2}>
           <GrantedFileField
@@ -576,6 +576,10 @@ const RmfPanel: React.FC<RmfPanelProps> = ({
               <UtilityWarnings warnings={selectedRmfInspection.warnings} />
               <SummaryGrid
                 values={[
+                  { label: 'Mission', value: selectedRmfInspection.response_identity?.mission ?? 'Unspecified' },
+                  { label: 'Instrument', value: selectedRmfInspection.response_identity?.instrument ?? 'Unspecified' },
+                  { label: 'Detector', value: selectedRmfInspection.response_identity?.detector ?? 'Unspecified' },
+                  { label: 'Channel type', value: selectedRmfInspection.response_identity?.channel_type ?? 'Unspecified' },
                   { label: 'Channels', value: selectedRmfInspection.channel_count },
                   {
                     label: 'Channel range',

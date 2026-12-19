@@ -68,9 +68,14 @@ I/O Functionality
    Select a **Source EventList** to compare its recorded response with the
    inspected one. The SHA-256 fingerprint covers the integer channel numbers
    and their energy bounds in keV, ordered by channel. Matching fingerprints
-   establish equal channel bounds. Check mission, instrument, calibration
-   epoch and response redistribution separately. The app does not download
-   or select a calibration file for you.
+   establish equal channel bounds. The inspector shows mission, instrument,
+   detector and channel type from EBOUNDS or the primary header. Applying
+   an RMF to an event list rejects conflicting missions and instruments
+   recognized by Stingray's mission database. If identification is incomplete,
+   review the warnings. Check the detector, calibration epoch and response
+   redistribution separately. A list of pasted PI values has no mission
+   identity to check. The app does not download or select a calibration
+   file for you.
 
 Mission Specific I/O
    Read a mission's information and apply its event interpretation and rough

@@ -594,3 +594,35 @@ Stingray 2.3.2 can treat these different epochs as close enough to skip the
 shift when joining directly. The check compares seconds, keV, PI, detector
 IDs, GTI, clock metadata, parent identities and lineage. No binning,
 normalization or uncertainty estimate applies to this operation.
+
+NuSTAR response and cross-mission refusal
+-----------------------------------------
+
+Follow the Stingray
+`read_rmf <https://docs.stingray.science/en/stable/api.html#stingray.io.read_rmf>`_
+and
+`pi_to_energy <https://docs.stingray.science/en/stable/api.html#stingray.io.pi_to_energy>`_
+API examples using the NuSTAR response in Stingray 2.3.2 at
+``stingray/tests/data/test.rmf``. The FITS filename card identifies Caltech's
+``nuAdet3_20100101v002.rmf``, dated 2012-07-09. The response is a calibration
+file with no observation ID. It cannot establish the calibration of an
+individual exposure.
+
+#. Open the input project from the event join walkthrough above. In
+   **Utilities → I/O Functionality → RMF utilities**, choose the response.
+   Set **PI channel** to 64 and inspect. Look for NuSTAR, FPMA, DET3,
+   channel type PI, 4,096 channels from 0 to 4,095 and one match at
+   approximately 4.18 keV.
+#. Choose the RXTE **low** event list as the source. Try saving a calibrated
+   copy under an unused name. Expect a mission mismatch with no new event
+   list. Even full numerical channel coverage cannot validate this pairing.
+#. Run ``python -m pytest -q tests/test_mission_response.py`` from
+   ``python-backend``. The check validates all three FITS checksums and data
+   sums, the file digest, all PI channels, both energy bounds and all
+   midpoints. It covers the utility and FITS, ECSV and HDF5 imports.
+
+The independent midpoint calculation promotes both bounds to float64
+before addition. Require exact agreement with that result. For the direct
+Stingray comparison, allow half a float32 machine epsilon relative and
+no absolute tolerance because 2.3.2 adds float32 bounds before division.
+This comparison has no time axis, GTI, binning or statistical uncertainty.
