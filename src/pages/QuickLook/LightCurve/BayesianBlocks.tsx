@@ -37,7 +37,8 @@ function BlockPlot({ data, id }: { data: BlockTable; id: string }) {
   const centres = data.start.map((start, i) => start + (data.stop[i] - start) / 2);
   return <>
     <Typography variant="body2">
-      {data.n_blocks} blocks · {data.n_observed} measured bins · {data.n_runs} continuous intervals
+      {data.n_blocks} {data.n_blocks === 1 ? 'block' : 'blocks'} · {data.n_observed} measured bins
+      {' · '}{data.n_runs} continuous {data.n_runs === 1 ? 'interval' : 'intervals'}
       <br />First retained bin centre at {data.origin} s
     </Typography>
     <PlotlyChart workspaceKey={prefix + id} data={[
