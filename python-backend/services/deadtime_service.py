@@ -26,6 +26,7 @@ from .analysis_helpers import (
     segment_size_error,
 )
 from .base_service import BaseService
+from .job_memory import JobMemoryBudget
 from .scientific_compatibility import (
     cached_zhang_deadtime_model,
     compatible_event_dt,
@@ -38,6 +39,29 @@ from .stored_results import deadtime_units, output_name_error, publish_record, s
 # (Bachetti & Huppenkothen 2018 / stingray docstring recommendation).
 MIN_FAD_SEGMENTS = 30
 FAD_TOLERANCE = 0.05  # Stingray default, a fraction of the theoretical scatter.
+
+
+def _check_fad_smoothing(sigma: float, warnings: List[str]) -> None:
+    """Preflight the same discrete Gaussian that Stingray applies per segment."""
+    # SciPy forms exp(-0.5 / sigma**2 * x**2). The coefficient must be
+    # finite even when the only sampled offset is x=0.
+    if sigma < np.sqrt(0.5 / np.finfo(float).max):
+        raise ValueError("FAD smoothing sigma is too small for a finite Gaussian kernel.")
+    # Four-sigma truncation on each side. Bound the offset grid, squared
+    # offsets, exponent and weights before even converting the radius to int.
+    budget = JobMemoryBudget(1).worker_budget_bytes
+    if sigma > budget / (8 * 4 * 8):
+        raise ValueError(
+            "The FAD smoothing kernel exceeds the job memory budget. "
+            "Reduce the smoothing sigma in frequency bins."
+        )
+    if int(4 * sigma + 0.5) == 0:
+        warnings.append(
+            f"FAD sigma is {sigma:.6g} frequency bins. The Gaussian kernel spans "
+            "only the centre bin, so no smoothing occurs. Near-zero Fourier "
+            "differences can make the correction unstable. Review the smoothing "
+            "width or use longer segments with the default width."
+        )
 
 
 def _single_counter(events) -> Optional[str]:
@@ -429,7 +453,7 @@ class DeadtimeService(BaseService):
         expected_dataset_ids: Optional[tuple[Optional[str], Optional[str]]] = None,
     ) -> Dict[str, Any]:
         """
-        Frequency Amplitude Difference correction from two independent detectors.
+        Fourier Amplitude Difference correction from two independent detectors.
 
         Args:
             event_list_1_name: Name of the first detector's EventList
@@ -576,6 +600,10 @@ class DeadtimeService(BaseService):
                     f"FAD segment_size was rounded from {requested_segment_size:g}s to "
                     f"{segment_size:g}s to contain whole time bins."
                 )
+            _check_fad_smoothing(
+                3 * segment_size if smoothing_length is None else float(smoothing_length),
+                warning_messages,
+            )
             with collect_warnings(warning_messages):
                 # strict=False (stingray's default): a non-compliant FAD
                 # diagnostic must degrade to a warning, never a RuntimeError.
@@ -698,6 +726,7 @@ class DeadtimeService(BaseService):
                 message=(
                     f"FAD correction computed ({n_segments} segments, norm={norm})"
                 ),
+                warnings=warning_messages,
                 **stored_result_field(self.state, output_name),
             )
 

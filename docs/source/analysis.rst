@@ -249,7 +249,13 @@ number of time bins per segment is rounded to the nearest whole count
 (ties to even). The histogram and Fourier grid use the same effective
 duration. The original request remains in the record. A supplied
 smoothing length is a Gaussian width in frequency bins. Leave it blank
-to use the default width of 3 Hz.
+to use the default width of 3 Hz. With very short segments this can
+leave the correction unsmoothed. For example, 4.8 ms segments give
+a width of 0.0144 frequency bins. Below 0.125 bins the Gaussian kernel
+samples only its centre, so a near-zero Fourier difference can produce
+extreme powers. Explorer warns about this case and keeps the original
+calculation. Choose an appropriate width in bins or longer segments.
+Kernels exceeding the job memory budget are refused before allocation.
 
 The FAD self-check compares the scatter of the averaged, corrected
 Fourier differences with the expected value of two divided by the square
