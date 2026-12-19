@@ -57,6 +57,13 @@ I/O Functionality
    conversion* writes stored products to files (see below). *Analysis
    projects* saves and reopens ``.srproj`` projects (see :doc:`projects`).
 
+   The file inspector accepts native FITS-family products and gzip-compressed
+   FITS products such as ``.evt.gz`` and ``.fits.gz``. The compressed and
+   decoded streams each obey the 8 GiB scientific input cap. Compressed
+   products are decoded into temporary storage before reading the headers;
+   scientific table and image arrays are not materialized. The displayed
+   file size describes the selected archive.
+
    Under **RMF utilities**, choose a local response and leave **Lookup
    value (optional)** empty to inspect the first 500 rows. Select **PI
    channel** to find an exact channel, or **Energy (keV)** for all channels

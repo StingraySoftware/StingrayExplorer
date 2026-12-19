@@ -481,15 +481,21 @@ def _inspect_fits_nulls_invalid_timing_domains_and_incomplete_splits(tmp_path, c
     json.dumps(result, allow_nan=False)
 
 
-def test_inspect_file_size_cap_is_checked_before_fits_open(tmp_path, grant_session):
-    grant_session.submit(_inspect_file_size_cap, tmp_path).result(timeout=60)
+@pytest.mark.parametrize("compressed", [False, True])
+def test_inspect_file_size_cap_is_checked_before_fits_open(tmp_path, compressed, grant_session):
+    grant_session.submit(_inspect_file_size_cap, tmp_path, compressed).result(timeout=60)
 
 
-def _inspect_file_size_cap(tmp_path):
+def _inspect_file_size_cap(tmp_path, compressed):
     import services.io_utility_service as module
+    from tests.mission_nicer import OBSERVATION, checked_observation
 
-    path = tmp_path / "large.fits"
-    write_event_fits(path)
+    path = tmp_path / ("large.evt.gz" if compressed else "large.fits")
+    if compressed:
+        checked_observation()
+        path.write_bytes(OBSERVATION.read_bytes())
+    else:
+        write_event_fits(path)
     with path.open("r+b") as output:
         # A corrupt, oversized extension of a real FITS product. Sparse
         # storage exercises the actual 8 GiB admission cap without a
@@ -508,6 +514,127 @@ def _inspect_file_size_cap(tmp_path):
     assert result["success"] is False
     assert "supported cap" in result["message"]
     assert not opened
+
+
+@pytest.mark.parametrize("kind", ["nicer", "response", "gzip-disguised"])
+def test_compressed_fits_inspection_preserves_actual_headers(tmp_path, kind, grant_session):
+    grant_session.submit(_compressed_fits_inspection_preserves_actual_headers, tmp_path, kind).result(timeout=60)
+
+
+def _compressed_fits_inspection_preserves_actual_headers(tmp_path, kind):
+    import gzip
+    from tests.mission_nicer import OBSERVATION, checked_observation
+
+    if kind == "response":
+        actual, _ = actual_response()
+        plain = tmp_path / "actual.rmf"
+        plain.write_bytes(actual.read_bytes())
+        compressed = tmp_path / "actual.rmf.gz"
+        compressed.write_bytes(gzip.compress(plain.read_bytes(), mtime=0))
+        wanted_type = "rmf"
+    else:
+        checked_observation()
+        plain = tmp_path / "actual.evt"
+        plain.write_bytes(gzip.decompress(OBSERVATION.read_bytes()))
+        # A non-gzip filename with gzip magic must still use the same
+        # bounded decoding path.
+        compressed = tmp_path / ("disguised.evt" if kind == "gzip-disguised" else OBSERVATION.name)
+        compressed.write_bytes(OBSERVATION.read_bytes())
+        wanted_type = "fits"
+
+    service = IOUtilityService(StateManager())
+    direct = service.inspect_file(str(plain), grant(plain, "read"))
+    actual = service.inspect_file(str(compressed), grant(compressed, "read"))
+    assert direct["success"], direct
+    assert actual["success"], actual
+    data = actual["data"]
+    assert data["supported"] and data["detected_type"] == wanted_type
+    assert data["extension"] == (
+        ".rmf.gz" if kind == "response" else ".evt" if kind == "gzip-disguised" else ".evt.gz"
+    )
+    assert data["size_bytes"] == compressed.stat().st_size
+    assert data["hdus"] == direct["data"]["hdus"]
+    parameters = data["provenance"]["parameters"]
+    assert parameters["compressed_input"] and parameters["header_only"] and parameters["lazy_data"]
+    assert any("size cap" in warning for warning in actual["warnings"])
+    with fits.open(plain) as hdus:
+        assert len(hdus) == len(data["hdus"])
+        assert all(hdu.verify_checksum() == hdu.verify_datasum() == 1 for hdu in hdus)
+        for actual_hdu, expected in zip(data["hdus"], hdus, strict=True):
+            if isinstance(expected, fits.BinTableHDU):
+                assert actual_hdu["row_count"] == expected.header["NAXIS2"]
+                assert [col["name"] for col in actual_hdu["columns"]] == expected.columns.names
+    if kind != "response":
+        events = next(hdu for hdu in data["hdus"] if hdu["name"] == "EVENTS")
+        assert events["row_count"] == 88403
+        assert events["timing"]["mjdref"]["decimal"] == "56658.000777592592592593"
+
+
+def test_compressed_fits_inspection_rejects_truncated_genuine_archive(tmp_path, grant_session):
+    grant_session.submit(_compressed_fits_inspection_rejects_truncated_genuine_archive, tmp_path).result(timeout=60)
+
+
+def _compressed_fits_inspection_rejects_truncated_genuine_archive(tmp_path):
+    from tests.mission_nicer import OBSERVATION, checked_observation
+
+    checked_observation()
+    path = tmp_path / "truncated.evt.gz"
+    path.write_bytes(OBSERVATION.read_bytes()[:-100])
+    opened = []
+
+    def observe(frame, event, result):
+        if event == "call" and frame.f_code is fits.open.__code__:
+            opened.append(True)
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        actual = IOUtilityService(StateManager()).inspect_file(str(path), grant(path, "read"))
+    finally:
+        sys.setprofile(previous)
+    assert not actual["success"], actual
+    assert not opened
+    assert not actual["data"]
+
+
+def test_compressed_fits_inspection_holds_original_native_file_identity(tmp_path, grant_session):
+    grant_session.submit(_compressed_fits_inspection_holds_original_native_file_identity, tmp_path).result(timeout=60)
+
+
+def _compressed_fits_inspection_holds_original_native_file_identity(tmp_path):
+    from services.data_service import _spooled_copy
+    from tests.mission_nicer import OBSERVATION, checked_observation
+    from tests.mission_rxte import OBSERVATION as M82, checked_observation as checked_m82
+
+    checked_observation()
+    checked_m82()
+    path = tmp_path / "selected.evt.gz"
+    replacement = tmp_path / "other.evt.gz"
+    path.write_bytes(OBSERVATION.read_bytes())
+    replacement.write_bytes(M82.read_bytes())
+    token = grant(path, "read")
+    swapped = []
+
+    def observe(frame, event, result):
+        if event == "call" and frame.f_code is _spooled_copy.__wrapped__.__code__ and not swapped:
+            swapped.append(True)
+            if os.name == "nt":
+                rename_pinned(path, tmp_path / "blocked.evt.gz")
+            else:
+                os.replace(replacement, path)
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        actual = IOUtilityService(StateManager()).inspect_file(str(path), token)
+    finally:
+        sys.setprofile(previous)
+    assert swapped == [True]
+    assert actual["success"], actual
+    events = next(hdu for hdu in actual["data"]["hdus"] if hdu["name"] == "EVENTS")
+    assert events["row_count"] == 88403
+    assert events["timing"]["mjdref"]["decimal"] == "56658.000777592592592593"
+    assert path.read_bytes() == (OBSERVATION if os.name == "nt" else M82).read_bytes()
 
 
 @pytest.mark.parametrize("case", ["malformed", "forged", "expired", "wrong_access"])

@@ -3666,10 +3666,16 @@ class IOUtilityService(BaseService):
                     granted.stream, MAX_FITS_INSPECT_BYTES, "Selected file"
                 )
                 suffix = path.suffix.lower()
+                fits_suffix = (
+                    path.with_suffix("").suffix.lower() if suffix == ".gz" else suffix
+                )
+                if suffix == ".gz" and fits_suffix in FITS_EXTENSIONS:
+                    suffix = fits_suffix + suffix
                 granted.stream.seek(0)
                 stream = granted.stream
                 magic = stream.read(30)
                 looks_like_fits = magic.startswith(b"SIMPLE  =")
+                compressed = magic.startswith(b"\x1f\x8b")
 
                 base_data: dict[str, Any] = {
                     "path": str(path),
@@ -3681,7 +3687,7 @@ class IOUtilityService(BaseService):
                     "hdus": [],
                     "warnings": [],
                 }
-                if suffix not in FITS_EXTENSIONS and not looks_like_fits:
+                if fits_suffix not in FITS_EXTENSIONS and not looks_like_fits:
                     base_data["warnings"] = [
                         "This inspector currently supports FITS-family files only; use Data "
                         "Ingestion for loading other tabular files."
@@ -3698,7 +3704,23 @@ class IOUtilityService(BaseService):
                         warnings=base_data["warnings"],
                     )
 
-                hdus, warning_messages, detected_type = _inspect_fits(granted.stream)
+                if compressed:
+                    # Reuse ingestion's pinned, size-checked compressed snapshot
+                    # and bounded decoder. Passing the original gzip straight
+                    # to Astropy could otherwise decompress it without a cap.
+                    from .data_service import _decoded_event_stream, _spooled_copy
+
+                    with (
+                        _spooled_copy(granted, max_bytes=MAX_FITS_INSPECT_BYTES) as retained,
+                        _decoded_event_stream(retained, fmt="fits") as decoded,
+                    ):
+                        hdus, warning_messages, detected_type = _inspect_fits(decoded)
+                    warning_messages.append(
+                        "The compressed FITS archive was decoded within the scientific input "
+                        "size cap before inspecting its headers."
+                    )
+                else:
+                    hdus, warning_messages, detected_type = _inspect_fits(granted.stream)
                 base_data.update(
                     {
                         "supported": True,
@@ -3708,7 +3730,11 @@ class IOUtilityService(BaseService):
                         "provenance": operation_provenance(
                             "inspect_file",
                             input_source={"kind": "native_file", "path": str(path)},
-                            parameters={"header_only": True, "lazy_data": True},
+                            parameters={
+                                "header_only": True,
+                                "lazy_data": True,
+                                **({"compressed_input": True} if compressed else {}),
+                            },
                         ),
                     }
                 )
