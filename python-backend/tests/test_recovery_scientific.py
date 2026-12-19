@@ -7,6 +7,7 @@ An above-threshold feature also needs localization before it counts as recovery.
 
 from copy import deepcopy
 from fractions import Fraction
+from functools import lru_cache
 
 import numpy as np
 import pytest
@@ -21,13 +22,46 @@ from services.recovery_math import (
 )
 from services.psd_fit_math import FitCancelled
 from services.simulator_math import validate_simulation_recipe
+from tests.mission_rxte import observed_window
+from tests.rxte_simulator_cases import conditional_measured_rate
+
+
+@lru_cache(maxsize=1)
+def _measured_likelihood_scores():
+    """Use actual M82 Fourier powers in an independent one-bin likelihood model.
+
+    The null mean Leahy power is 2. A constrained alternative with mean at
+    least 2 gives the exponential likelihood ratio below, including its zero
+    atom. These measured frequency bins exercise the rank arithmetic only.
+    They do not form independent recovery trials or a calibrated QPO search.
+    """
+    events = observed_window(((0, 64),))
+    counts = np.histogram(events.time, bins=np.arange(8193) / 128)[0]
+    assert counts.sum() == len(events.time) == 2198
+    power = 2 * np.abs(np.fft.rfft(counts)[1:-1]) ** 2 / counts.sum()
+    scores = np.zeros_like(power)
+    positive = power > 2.0
+    ratio = power[positive] / 2.0
+    scores[positive] = 2 * (ratio - 1 - np.log(ratio))
+    assert len(scores) >= 2048 and np.count_nonzero(scores == 0) >= 32
+    assert np.isfinite(scores).all() and (scores >= 0).all()
+    scores.setflags(write=False)
+    return scores
+
+
+def _measured_intensity():
+    # Ten observed photons in this 1/8 s M82 bin retain the historical
+    # conditional white-rate experiment at exactly 80 counts per second.
+    rate = conditional_measured_rate(13.625, 13.75)
+    assert rate == 80.0
+    return rate
 
 
 def _recipe(**changes):
     return {
         "duration": 32.0,
         "dt": 0.125,
-        "mean_rate": 80.0,
+        "mean_rate": _measured_intensity(),
         "red_rms": 0.0,
         "red_timescale": 0.5,
         "qpo_rms": 0.0,
@@ -82,13 +116,15 @@ def _interval(count, total, unknown=0, confidence=0.95):
 def test_calibration_threshold_uses_exact_finite_rank_and_strict_comparison(
     total, alpha
 ):
-    statistics = np.random.default_rng(69417).permutation(np.arange(total, dtype=float))
+    statistics = np.random.default_rng(69417).permutation(
+        _measured_likelihood_scores()[:total]
+    )
     before = statistics.copy()
     result = recovery_threshold(statistics, np.ones(total, dtype=bool), alpha)
     rank = _rank(total, alpha)
     assert result["status"] == "available"
     assert result["rank"] == rank
-    assert result["value"] == rank - 1
+    assert result["value"] == sorted(statistics)[rank - 1]
     assert result["comparison"] == "strict_greater_than"
     assert result["method"] == "finite_upper_rank_v1"
     assert result["calibration_trials"] == result["successful_trials"] == total
@@ -106,29 +142,32 @@ def test_rank_resolution_is_not_rounded_into_an_unattainable_requested_alpha():
     exact_minimum = Fraction(1, 33)
     assert Fraction.from_float(float(below)) < exact_minimum
     assert Fraction.from_float(float(lowest_represented)) >= exact_minimum
-    statistics = np.arange(32, dtype=float)
+    statistics = _measured_likelihood_scores()[:32]
     with pytest.raises(ValueError):
         recovery_threshold(statistics, np.ones(32, dtype=bool), below)
     available = recovery_threshold(
         statistics, np.ones(32, dtype=bool), lowest_represented
     )
     assert available["rank"] == 32
-    assert available["value"] == 31.0
+    assert available["value"] == max(statistics)
 
 
 def test_zero_likelihood_ratio_atom_produces_a_zero_cutoff_without_zero_score_detections():
-    threshold = recovery_threshold(np.zeros(32), np.ones(32, dtype=bool), 0.1)
+    scores = _measured_likelihood_scores()
+    zero_scores = scores[scores == 0][:32]
+    assert len(zero_scores) == 32
+    threshold = recovery_threshold(zero_scores, np.ones(32, dtype=bool), 0.1)
     assert threshold["value"] == 0.0
     assert threshold["comparison"] == "strict_greater_than"
     # The complete pipeline classification is also checked below.  This is
     # the mathematical reference: equality with a zero cutoff is not evidence.
-    assert not np.any(np.zeros(32) > threshold["value"])
+    assert not np.any(zero_scores > threshold["value"])
 
 
 @pytest.mark.parametrize("failures", [1, 7, 32])
 def test_any_failed_calibration_trial_withholds_the_threshold(failures):
     valid = np.arange(32) >= failures
-    statistics = np.where(valid, np.arange(32, dtype=float), 0.0)
+    statistics = np.where(valid, _measured_likelihood_scores()[:32], 0.0)
     result = recovery_threshold(statistics, valid, 0.1)
     assert result["status"] == "unavailable"
     assert result["value"] is None
@@ -177,22 +216,28 @@ def test_unknown_heldout_outcomes_keep_the_original_denominator(unknown, count):
 @pytest.mark.parametrize("alpha", [0.0, 1.0, -0.1, np.nan, True])
 def test_threshold_refuses_undefined_target_probabilities(alpha):
     with pytest.raises(ValueError):
-        recovery_threshold(np.arange(32, dtype=float), np.ones(32, dtype=bool), alpha)
+        recovery_threshold(
+            _measured_likelihood_scores()[:32], np.ones(32, dtype=bool), alpha
+        )
 
 
 @pytest.mark.parametrize(
-    "statistics,success",
-    [
-        ([], []),
-        ([0.0] * 32, [1] * 32),
-        ([0.0] * 32, [True] * 31),
-        ([np.nan] + [0.0] * 31, [False] + [True] * 31),
-        ([-1.0] + [0.0] * 31, [True] * 32),
-    ],
+    "corruption",
+    ["empty", "integer_success", "short_success", "nonfinite_failed", "negative"],
 )
-def test_threshold_refuses_malformed_or_nonfinite_calibration_records(
-    statistics, success
-):
+def test_threshold_refuses_malformed_or_nonfinite_calibration_records(corruption):
+    statistics = _measured_likelihood_scores()[:32].copy()
+    success = np.ones(32, dtype=bool)
+    if corruption == "empty":
+        statistics, success = statistics[:0], success[:0]
+    elif corruption == "integer_success":
+        success = success.astype(int)
+    elif corruption == "short_success":
+        success = success[:-1]
+    elif corruption == "nonfinite_failed":
+        statistics[0], success[0] = np.nan, False
+    else:
+        statistics[0] = -1.0
     with pytest.raises(ValueError):
         recovery_threshold(statistics, success, 0.1)
 
@@ -206,8 +251,13 @@ def test_recovery_summary_requires_aligned_boolean_outcomes(counting):
 
 
 def test_detection_localization_and_boundary_ties_are_distinct_decisions():
-    threshold = recovery_threshold(np.full(32, 2.0), np.ones(32, dtype=bool), 0.1)
-    scores = np.array([2.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0])
+    measured = _measured_likelihood_scores()
+    threshold = recovery_threshold(measured[:32], np.ones(32, dtype=bool), 0.1)
+    cutoff = threshold["value"]
+    above = measured[measured > cutoff][0]
+    # Reuse an exact measured equality and a strictly greater measured score
+    # to isolate ties, localization boundaries, roles and failed outcomes.
+    scores = np.array([cutoff, above, above, above, above, above, above, above])
     roles = np.array([2, 2, 2, 2, 2, 1, 0, 2])
     success = np.array([True] * 7 + [False])
     offsets = np.array(
@@ -224,9 +274,10 @@ def test_detection_localization_and_boundary_ties_are_distinct_decisions():
 
 
 def test_unavailable_threshold_makes_every_evaluation_decision_unknown():
-    threshold = recovery_threshold(np.zeros(32), np.zeros(32, dtype=bool), 0.1)
+    measured = _measured_likelihood_scores()
+    threshold = recovery_threshold(measured[:32], np.zeros(32, dtype=bool), 0.1)
     decisions = classify_recovery(
-        np.full(4, 100.0),
+        np.sort(measured)[-4:],
         np.ones(4, dtype=bool),
         np.array([0, 1, 2, 2]),
         np.zeros(4),
@@ -680,9 +731,10 @@ def test_valid_zero_fourier_powers_survive_psd_stage_and_refuse_gamma_fit_withou
 def test_masked_outcomes_are_refused_rather_than_materialized_as_valid_scientific_values(
     operation,
 ):
-    masked_scores = np.ma.array(np.zeros(32), mask=np.arange(32) == 0)
+    scores = _measured_likelihood_scores()[:32]
+    masked_scores = np.ma.array(scores, mask=np.arange(32) == 0)
     masked_valid = np.ma.array(np.ones(32, dtype=bool), mask=np.arange(32) == 0)
-    threshold = recovery_threshold(np.zeros(32), np.ones(32, dtype=bool), 0.1)
+    threshold = recovery_threshold(scores, np.ones(32, dtype=bool), 0.1)
     with pytest.raises(ValueError):
         if operation == "threshold":
             recovery_threshold(masked_scores, np.ones(32, dtype=bool), 0.1)
