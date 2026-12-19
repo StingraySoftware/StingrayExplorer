@@ -73,6 +73,23 @@ def local_epoch_events():
     return rebased
 
 
+def empty_pi_band(intervals):
+    """Native empty list from an unpopulated PI channel inside real exposure."""
+    events = local_epoch_events()
+    gti = np.array(intervals, dtype=np.longdouble)
+    assert events.gti[0, 0] <= gti[0, 0] < gti[-1, 1] <= events.gti[0, 1]
+    observed = np.zeros(len(events.time), dtype=bool)
+    for start, stop in gti:
+        observed |= (events.time >= start) & (events.time < stop)
+    keep = observed & (events.pi < 2)
+    assert observed.any() and not keep.any()
+    return EventList(
+        time=events.time[keep], gti=gti, mjdref=events.mjdref, dt=events.dt,
+        mission=events.mission, instr=events.instr, timesys=events.timesys,
+        timeref=events.timeref, ephem=events.ephem,
+    )
+
+
 def geocentric_input(events):
     """Express measured TDB arrivals as geocentric TT under the EPV00 model.
 
