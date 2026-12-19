@@ -7,6 +7,28 @@ It uses the harnesses documented below. The extracted-app smoke checks launch,
 runtime isolation, and clean shutdown. Named workflow acceptance also exercises
 the actual analysis, persistence, and export paths.
 
+## RXTE covariance form
+
+Run the following checks from the repository root with the project Python
+and Node dependencies available.
+
+```sh
+python -m pytest -q python-backend/tests/test_rxte_averaged_covariance.py
+node node_modules/vitest/vitest.mjs run --config e2e/mission.vitest.config.ts e2e/avg-covariance.mission.test.tsx
+```
+
+The Python check compares registered route responses with Stingray and
+an independent histogram and Fourier calculation. Keep separate captures
+for the older and current low-count policies described in
+[QuickLook analysis](../docs/source/analysis.rst).
+
+The renderer check uses jsdom and real HTTP requests. It starts an
+isolated loopback service on a temporary port, with only the event list
+and averaged covariance handlers and the measured M82 observation.
+It submits the default form, a rejected fractional run, a 2–6 keV
+reference and two 6–7 Hz windows. Closing the test process input stops
+the listener. Native window and package checks remain separate.
+
 ## Manual RXTE first run
 
 Follow [Try the bundled event list](../docs/source/data.rst) in a fresh

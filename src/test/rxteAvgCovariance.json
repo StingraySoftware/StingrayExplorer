@@ -1,0 +1,279 @@
+{
+  "observation_sha256": "34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d",
+  "stingray": "2.3.2",
+  "events": [
+    {
+      "name": "m82",
+      "calibration": {
+        "method": "reader_derived"
+      },
+      "dataset_id": "51d73fef-404f-4e30-9371-743c45951d0e",
+      "pulsar_clock_warnings": [],
+      "n_events": 3518,
+      "time_range": [
+        503797844.97045517,
+        503797946.6809172
+      ],
+      "has_energy": true,
+      "has_pi": true,
+      "has_detector_id": true,
+      "lineage": null,
+      "gti_warnings": [
+        "Applied the GTI table's own time offset or units before intersecting intervals on the event clock. Verify the resulting GTIs before analysis.",
+        "103 events (2.93%) fall outside GTI boundaries"
+      ],
+      "mission": "xte",
+      "gti_count": 1
+    }
+  ],
+  "minimum": 10,
+  "default": {
+    "request": {
+      "event_list_name": "m82",
+      "expected_dataset_id": "51d73fef-404f-4e30-9371-743c45951d0e",
+      "bin_time": 0.01,
+      "freq_min": 0.1,
+      "freq_max": 1,
+      "energy_min": 0.5,
+      "energy_max": 10,
+      "n_bands": 5,
+      "segment_size": 8,
+      "log_bands": false,
+      "ref_min": null,
+      "ref_max": null,
+      "norm": "abs"
+    },
+    "data": {
+      "energy": [
+        1.45,
+        3.3499999999999996,
+        5.25,
+        7.1499999999999995,
+        9.05
+      ],
+      "spectrum": [
+        null,
+        2.146965872106459,
+        0.9278967752677446,
+        0.7614368743172693,
+        0.369441823359175
+      ],
+      "spectrum_error": [
+        null,
+        0.33256708242367194,
+        0.27051429141614447,
+        0.2370918754205055,
+        0.20452881192554334
+      ],
+      "freq_range": [
+        0.1,
+        1.0
+      ],
+      "ref_band": null,
+      "norm": "abs",
+      "segment_size": 8.0,
+      "n_segments_hint": 12,
+      "n_gtis_total": 1,
+      "n_gtis_used": 1,
+      "exposure_total": 99.00435471534729,
+      "exposure_used": 96.0,
+      "warnings": [
+        "Low count rate in the 0.5-2.4 subject band: 6.16667 ct/segment (<10). Skipping. If you know what you're doing, you can set the `min_phot_per_segment` parameter to a lower value, but in general, we recommend to use fewer subject bands"
+      ],
+      "selection": null
+    }
+  },
+  "reference": {
+    "request": {
+      "event_list_name": "m82",
+      "expected_dataset_id": "51d73fef-404f-4e30-9371-743c45951d0e",
+      "bin_time": 0.01,
+      "freq_min": 0.1,
+      "freq_max": 1,
+      "energy_min": 0.5,
+      "energy_max": 10,
+      "n_bands": 5,
+      "segment_size": 8,
+      "log_bands": false,
+      "ref_min": 2,
+      "ref_max": 6,
+      "norm": "abs"
+    },
+    "data": {
+      "energy": [
+        1.45,
+        3.3499999999999996,
+        5.25,
+        7.1499999999999995,
+        9.05
+      ],
+      "spectrum": [
+        null,
+        2.461765797141162,
+        0.9313294912127855,
+        0.34672764779153115,
+        0.1639187086711981
+      ],
+      "spectrum_error": [
+        null,
+        0.17368731708850071,
+        0.1675050371538726,
+        0.22724552190279007,
+        0.1839983829518043
+      ],
+      "freq_range": [
+        0.1,
+        1.0
+      ],
+      "ref_band": [
+        2.0,
+        6.0
+      ],
+      "norm": "abs",
+      "segment_size": 8.0,
+      "n_segments_hint": 12,
+      "n_gtis_total": 1,
+      "n_gtis_used": 1,
+      "exposure_total": 99.00435471534729,
+      "exposure_used": 96.0,
+      "warnings": [
+        "Low count rate in the 0.5-2.4 subject band: 6.16667 ct/segment (<10). Skipping. If you know what you're doing, you can set the `min_phot_per_segment` parameter to a lower value, but in general, we recommend to use fewer subject bands",
+        "undefined maths while computing this spectrum (numpy: divide by zero encountered in scalar divide). Only non-finite values or uncertainties are left blank."
+      ],
+      "selection": null
+    }
+  },
+  "undefined": {
+    "request": {
+      "event_list_name": "m82",
+      "expected_dataset_id": "51d73fef-404f-4e30-9371-743c45951d0e",
+      "bin_time": 0.01,
+      "freq_min": 6,
+      "freq_max": 7,
+      "energy_min": 0.5,
+      "energy_max": 10,
+      "n_bands": 5,
+      "segment_size": 8,
+      "log_bands": false,
+      "ref_min": null,
+      "ref_max": null,
+      "norm": "abs"
+    },
+    "data": {
+      "energy": [
+        1.45,
+        3.3499999999999996,
+        5.25,
+        7.1499999999999995,
+        9.05
+      ],
+      "spectrum": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "spectrum_error": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "freq_range": [
+        6.0,
+        7.0
+      ],
+      "ref_band": null,
+      "norm": "abs",
+      "segment_size": 8.0,
+      "n_segments_hint": 12,
+      "n_gtis_total": 1,
+      "n_gtis_used": 1,
+      "exposure_total": 99.00435471534729,
+      "exposure_used": 96.0,
+      "warnings": [
+        "Low count rate in the 0.5-2.4 subject band: 6.16667 ct/segment (<10). Skipping. If you know what you're doing, you can set the `min_phot_per_segment` parameter to a lower value, but in general, we recommend to use fewer subject bands",
+        "undefined maths while computing this spectrum (numpy: invalid value encountered in sqrt). Only non-finite values or uncertainties are left blank.",
+        "the covariance spectrum could not be computed for any energy band (stingray returns NaN when the reference band shows no variability above the Poisson noise floor). Try a longer segment_size, a coarser bin_time, fewer energy bands, or a source with real variability."
+      ],
+      "selection": null
+    }
+  },
+  "single": {
+    "request": {
+      "event_list_name": "m82",
+      "expected_dataset_id": "51d73fef-404f-4e30-9371-743c45951d0e",
+      "bin_time": 0.01,
+      "freq_min": 6,
+      "freq_max": 7,
+      "energy_min": 0.5,
+      "energy_max": 10,
+      "n_bands": 5,
+      "segment_size": 64,
+      "log_bands": false,
+      "ref_min": null,
+      "ref_max": null,
+      "norm": "abs"
+    },
+    "data": {
+      "energy": [
+        1.45,
+        3.3499999999999996,
+        5.25,
+        7.1499999999999995,
+        9.05
+      ],
+      "spectrum": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "spectrum_error": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "freq_range": [
+        6.0,
+        7.0
+      ],
+      "ref_band": null,
+      "norm": "abs",
+      "segment_size": 64.0,
+      "n_segments_hint": 1,
+      "n_gtis_total": 1,
+      "n_gtis_used": 1,
+      "exposure_total": 99.00435471534729,
+      "exposure_used": 64.0,
+      "warnings": [
+        "undefined maths while computing this spectrum (numpy: invalid value encountered in sqrt). Only non-finite values or uncertainties are left blank.",
+        "the covariance spectrum could not be computed for any energy band (stingray returns NaN when the reference band shows no variability above the Poisson noise floor). Try a longer segment_size, a coarser bin_time, fewer energy bands, or a source with real variability."
+      ],
+      "selection": null
+    }
+  },
+  "failed": {
+    "request": {
+      "event_list_name": "m82",
+      "expected_dataset_id": "51d73fef-404f-4e30-9371-743c45951d0e",
+      "bin_time": 0.01,
+      "freq_min": 0.1,
+      "freq_max": 1,
+      "energy_min": 0.5,
+      "energy_max": 10,
+      "n_bands": 5,
+      "segment_size": 128,
+      "log_bands": false,
+      "ref_min": null,
+      "ref_max": null,
+      "norm": "frac"
+    },
+    "message": "segment_size (128.0s) is longer than the longest good-time interval (99.0044s); use a smaller segment_size"
+  }
+}

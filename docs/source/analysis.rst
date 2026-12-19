@@ -195,6 +195,16 @@ does not count toward coverage. Individual energy bands may have too
 few photons for a measurement. Older results without exposure records
 show that coverage is unavailable.
 
+Check the Stingray version when comparing sparsely populated bands.
+For example, the bundled RXTE M82 observation with 0.01 s bins, 8 s
+segments and five linear bands from 0.5 to 10 keV has 74 photons in
+the first band over 12 complete segments. Stingray 2.3.2 skips this
+band because its mean is below ten photons per segment. Stingray 2.2
+reports a value and omits the one-photon segment from the Fourier
+average. The rate used for the noise correction still includes that
+photon. Explorer preserves each version's result. A missing band
+does not indicate zero variability.
+
 Before creating dense arrays for energy spectra and colour diagrams,
 Explorer estimates their working memory against the current single-worker
 budget. A short observation can still require too much memory. Increase

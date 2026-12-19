@@ -1,204 +1,141 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { renderWithProviders } from '@/test/testUtils';
-import { useUIStore } from '@/store/uiStore';
-
-const listEventLists = vi.fn();
-vi.mock('@/api/dataApi', () => ({
-  dataApi: { listEventLists: (...a: unknown[]) => listEventLists(...a) },
-}));
-
-const avgCovarianceSpectrum = vi.fn();
-const plotProps = vi.fn();
-vi.mock('@/api/varenergyApi', () => ({
-  varenergyApi: {
-    avgCovarianceSpectrum: (...a: unknown[]) => avgCovarianceSpectrum(...a),
-  },
-}));
-
-vi.mock('@/components/plots/PlotlyChart', () => ({
-  default: (props: unknown) => {
-    plotProps(props);
-    return <div data-testid="chart" />;
-  },
-}));
-
+import { MemoryRouter } from 'react-router';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { EVENT_LISTS_QUERY_KEY } from '@/hooks/useEventLists';
+import {
+  acceptAnalysisResult, beginAnalysisRequest, failAnalysisRequest, savedAnalyses,
+} from '@/api/projectResults';
+import { captureBackendEpoch } from '@/api/backendEpoch';
+import { workspaceSession } from '@/api/workspaceSession';
+import { quickLookFields } from '@/api/quickLookFields';
+import capture from '@/test/rxteAvgCovariance.json';
 import AvgCovarianceSpectrumPage from './index';
 
-describe('AvgCovarianceSpectrumPage', () => {
-  beforeEach(() => {
-    plotProps.mockClear();
-    useUIStore.setState({ notifications: [], unreadNotificationCount: 0 });
-    listEventLists.mockResolvedValue({
-      success: true,
-      data: [{ name: 'obs1', n_events: 5000, time_range: [0, 100] }],
-      message: '',
-      error: null,
-    });
-    avgCovarianceSpectrum.mockResolvedValue({
-      success: true,
-      data: {
-        energy: [0.5, 1.5, 3, 5.5, 9],
-        spectrum: [140.2, 152.8, 159.1, 148.4, 141.9],
-        spectrum_error: [4.1, 3.9, 4.2, 4.0, 4.3],
-        freq_range: [0.1, 1],
-        ref_band: null,
-        norm: 'abs',
-        segment_size: 8,
-        n_segments_hint: 6,
-        warnings: [],
+// tests.test_rxte_averaged_covariance exercises the registered endpoints and
+// verifies this capture with direct Stingray and independent RXTE histograms.
+const label = 'Averaged Covariance Spectrum';
+const compute = () => screen.getByRole('button', { name: /Compute/ });
+const change = (field: string, value: number) => {
+  fireEvent.change(screen.getByLabelText(field), { target: { value: String(value) } });
+};
+
+function openPage() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  client.setQueryData(EVENT_LISTS_QUERY_KEY, capture.events);
+  render(<QueryClientProvider client={client}>
+    <MemoryRouter><AvgCovarianceSpectrumPage /></MemoryRouter>
+  </QueryClientProvider>);
+}
+
+async function selectM82() {
+  openPage();
+  await userEvent.click(screen.getByLabelText('Event list'));
+  await userEvent.click(await screen.findByText(/m82 \(3,518 events\)/));
+  expect(workspaceSession().fields[quickLookFields.AvgCovarianceSpectrum.prefix + ':datasetId'])
+    .toBe(capture.events[0].dataset_id);
+  expect(compute()).toBeEnabled();
+}
+
+function show(name: 'default' | 'reference' | 'undefined' | 'single') {
+  const { request, data } = capture[name];
+  const resultInputs = { operation: 'averaged_covariance_spectrum', ...request };
+  act(() => {
+    expect(acceptAnalysisResult(beginAnalysisRequest(label), {
+      // An unnamed calculation belongs to this renderer session. An
+      // identity-less legacy snapshot is correctly read-only instead.
+      result: data, resultInputs, warnings: data.warnings, stale: false,
+      resultIdentity: {
+        resultId: crypto.randomUUID(), backendGeneration: captureBackendEpoch().generation,
+        backendSessionId: null, completedAt: new Date().toISOString(),
       },
-      message: 'done',
-      error: null,
+    })).toBe(true);
+  });
+  // The result panel compares the submitted request with every parsed form
+  // field, including the dataset identity, reference limits and normalization.
+  expect(screen.getByRole('region', { name: 'Result identity' })).toBeInTheDocument();
+  expect(screen.queryByText(/Inputs have changed/)).not.toBeInTheDocument();
+  expect(screen.getByText('segment ' + request.segment_size + ' s')).toBeInTheDocument();
+  expect(screen.getByText('≈ ' + data.n_segments_hint + ' segments')).toBeInTheDocument();
+}
+
+async function checkChart(name: 'default' | 'reference') {
+  const panel = screen.getByRole('region', { name: 'Covariance by energy in counts per second' });
+  const expected = capture[name].data;
+  await waitFor(() => {
+    const plot = panel.querySelector<HTMLElement & { data: unknown[]; layout: unknown }>('.js-plotly-plot');
+    expect(plot?.layout).toMatchObject({
+      yaxis: { title: { text: 'Covariance (absolute)' } },
+      xaxis: { title: { text: 'Energy (keV)' } },
     });
+    expect(plot?.data[0]).toMatchObject({
+      x: expected.energy, y: expected.spectrum, error_y: { array: expected.spectrum_error, visible: true },
+    });
+    expect(panel.querySelectorAll('.scatterlayer .point')).toHaveLength(4);
+  }, { timeout: 3000 });
+}
+
+describe('Averaged covariance with RXTE M82', () => {
+  it('disables Compute without an observation', () => {
+    openPage();
+    expect(compute()).toBeDisabled();
   });
 
-  it('computes an averaged covariance spectrum with parsed default parameters and plots it', async () => {
-    renderWithProviders(<AvgCovarianceSpectrumPage />);
-    await userEvent.click(await screen.findByLabelText('Event list'));
-    await userEvent.click(await screen.findByText(/obs1/));
-    await userEvent.click(screen.getByRole('button', { name: /Compute/ }));
-    await waitFor(() =>
-      expect(avgCovarianceSpectrum).toHaveBeenCalledWith(
-        expect.objectContaining({
-          event_list_name: 'obs1',
-          bin_time: 0.01,
-          segment_size: 8,
-          freq_min: 0.1,
-          freq_max: 1,
-          energy_min: 0.5,
-          energy_max: 10,
-          n_bands: 5,
-          log_bands: false,
-          ref_min: null,
-          ref_max: null,
-          norm: 'abs',
-        })
-      )
-    );
-    expect(await screen.findByTestId('chart')).toBeInTheDocument();
-    expect(screen.getByText(/segment 8 s/)).toBeInTheDocument();
-    expect(screen.getByText(/≈ 6 segments/)).toBeInTheDocument();
+  it('requires both reference limits when either is entered', async () => {
+    await selectM82();
+    change('Ref band min (keV)', 2);
+    expect(compute()).toBeDisabled();
+    change('Ref band max (keV)', 6);
+    expect(compute()).toBeEnabled();
   });
 
-  it('sends the reference band when both fields are filled in', async () => {
-    renderWithProviders(<AvgCovarianceSpectrumPage />);
-    await userEvent.click(await screen.findByLabelText('Event list'));
-    await userEvent.click(await screen.findByText(/obs1/));
-    await userEvent.type(screen.getByLabelText('Ref band min (keV)'), '2');
-    await userEvent.type(screen.getByLabelText('Ref band max (keV)'), '6');
-    await userEvent.click(screen.getByRole('button', { name: /Compute/ }));
-    await waitFor(() =>
-      expect(avgCovarianceSpectrum).toHaveBeenCalledWith(
-        expect.objectContaining({ ref_min: 2, ref_max: 6 })
-      )
-    );
+  it('matches the default request and plots only the four measured bands', async () => {
+    await selectM82();
+    show('default');
+    expect(screen.getByText(/Low count rate in the 0.5-2.4 subject band/)).toBeInTheDocument();
+    expect(screen.getByText('96 of 99.00435471534729 s covered')).toBeInTheDocument();
+    await checkChart('default');
   });
 
-  it('disables Compute until inputs are valid', async () => {
-    renderWithProviders(<AvgCovarianceSpectrumPage />);
-    const button = await screen.findByRole('button', { name: /Compute/ });
-    expect(button).toBeDisabled();
+  it('matches the submitted 2–6 keV reference band and recalculated uncertainties', async () => {
+    await selectM82();
+    change('Ref band min (keV)', 2);
+    change('Ref band max (keV)', 6);
+    show('reference');
+    expect(screen.getByText('ref band: 2–6 keV')).toBeInTheDocument();
+    await checkChart('reference');
   });
 
-  it('keeps the original normalization and spectrum after edited controls and a failed rerun', async () => {
-    renderWithProviders(<AvgCovarianceSpectrumPage />);
-    await userEvent.click(await screen.findByLabelText('Event list'));
-    await userEvent.click(await screen.findByText(/obs1/));
-    await userEvent.click(screen.getByRole('button', { name: /Compute/ }));
-    await screen.findByTestId('chart');
-
+  it('retains the original normalization and measurements after a failed fractional run', async () => {
+    await selectM82();
+    show('default');
+    await checkChart('default');
     await userEvent.click(screen.getByLabelText('Normalization'));
-    await userEvent.click(screen.getByRole('option', { name: 'frac' }));
+    await userEvent.click(screen.getByRole('option', { name: capture.failed.request.norm }));
     expect(screen.getByText('Inputs have changed since this result.')).toBeInTheDocument();
     expect(screen.getByText('norm: abs')).toBeInTheDocument();
-    const chart = (): { layout: { yaxis: { title: { text: string } } } } =>
-      plotProps.mock.calls.at(-1)?.[0];
-    expect(chart().layout.yaxis.title.text).toBe('Covariance (absolute)');
-
-    avgCovarianceSpectrum.mockResolvedValueOnce({
-      success: false,
-      data: null,
-      error: 'The edited calculation failed.',
-      message: '',
+    change('Segment size (s)', capture.failed.request.segment_size);
+    expect(compute()).toBeEnabled();
+    act(() => {
+      expect(failAnalysisRequest(beginAnalysisRequest(label), capture.failed.message)).toBe(true);
     });
-    await userEvent.click(screen.getByRole('button', { name: /Compute/ }));
-    expect(await screen.findByText('The edited calculation failed.')).toBeInTheDocument();
-    expect(
-      screen.getByText('The latest request failed. Showing the previous successful result and its original inputs.')
-    ).toBeInTheDocument();
-    expect(chart().layout.yaxis.title.text).toBe('Covariance (absolute)');
+    expect(screen.getByText(capture.failed.message)).toBeInTheDocument();
+    expect(screen.getByText(/The latest request failed. Showing the previous successful result/)).toBeInTheDocument();
     expect(screen.getByText('norm: abs')).toBeInTheDocument();
-    expect(avgCovarianceSpectrum).toHaveBeenLastCalledWith(
-      expect.objectContaining({ norm: 'frac' })
-    );
+    expect(savedAnalyses()[label].resultInputs).toMatchObject(capture.default.request);
+    await checkChart('default');
   });
 
-  it('disables Compute when the reference band is only half-filled', async () => {
-    renderWithProviders(<AvgCovarianceSpectrumPage />);
-    await userEvent.click(await screen.findByLabelText('Event list'));
-    await userEvent.click(await screen.findByText(/obs1/));
-    await userEvent.type(screen.getByLabelText('Ref band min (keV)'), '2');
-    expect(screen.getByRole('button', { name: /Compute/ })).toBeDisabled();
-  });
-
-  it('renders warnings from the result when present', async () => {
-    avgCovarianceSpectrum.mockResolvedValue({
-      success: true,
-      data: {
-        energy: [0.5, 1.5, 3, 5.5, 9],
-        spectrum: [null, null, null, null, null],
-        spectrum_error: [null, null, null, null, null],
-        freq_range: [0.1, 1],
-        ref_band: null,
-        norm: 'abs',
-        segment_size: 8,
-        n_segments_hint: 6,
-        warnings: [
-          'the covariance spectrum could not be computed for any energy band (stingray returns NaN when the reference band shows no variability above the Poisson noise floor).',
-        ],
-      },
-      message: 'done',
-      error: null,
-    });
-    renderWithProviders(<AvgCovarianceSpectrumPage />);
-    await userEvent.click(await screen.findByLabelText('Event list'));
-    await userEvent.click(await screen.findByText(/obs1/));
-    await userEvent.click(screen.getByRole('button', { name: /Compute/ }));
-    expect(
-      await screen.findByText(/the covariance spectrum could not be computed for any energy band/)
-    ).toBeInTheDocument();
-  });
-
-  it('renders an advisory (not a blank chart) when the result is all-null with warnings', async () => {
-    avgCovarianceSpectrum.mockResolvedValue({
-      success: true,
-      data: {
-        energy: [0.5, 1.5, 3, 5.5, 9],
-        spectrum: [null, null, null, null, null],
-        spectrum_error: [null, null, null, null, null],
-        freq_range: [0.1, 1],
-        ref_band: null,
-        norm: 'abs',
-        segment_size: 64,
-        n_segments_hint: 1,
-        warnings: [
-          'the covariance spectrum could not be computed for any energy band (stingray returns NaN when the reference band shows no variability above the Poisson noise floor).',
-        ],
-      },
-      message: 'done',
-      error: null,
-    });
-    renderWithProviders(<AvgCovarianceSpectrumPage />);
-    await userEvent.click(await screen.findByLabelText('Event list'));
-    await userEvent.click(await screen.findByText(/obs1/));
-    await userEvent.click(screen.getByRole('button', { name: /Compute/ }));
-    expect(
-      await screen.findByText(/the covariance spectrum could not be computed for any energy band/)
-    ).toBeInTheDocument();
-    expect(await screen.findByText(/No finite covariance values/)).toBeInTheDocument();
-    // The blank/empty chart must not render alongside (or instead of) the advisory.
-    expect(screen.queryByTestId('chart')).not.toBeInTheDocument();
+  it.each(['undefined', 'single'] as const)('shows the %s 6–7 Hz noise warning without a blank plot', async name => {
+    await selectM82();
+    change('f min (Hz)', 6);
+    change('f max (Hz)', 7);
+    if (name === 'single') change('Segment size (s)', 64);
+    show(name);
+    expect(screen.getByText(/the covariance spectrum could not be computed for any energy band/)).toBeInTheDocument();
+    expect(screen.getByText(/No finite covariance values/)).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: /Covariance by energy/ })).not.toBeInTheDocument();
+    expect(document.querySelector('.js-plotly-plot')).toBeNull();
   });
 });

@@ -20,7 +20,7 @@ from tests.mission_rxte import SHA256, load_observation, reference_events
 from tests.test_process_jobs import _client, worker_application
 
 
-def independent(events, request, data):
+def independent(events, request, data, *, minimum=0):
     """Check all measured bands without Stingray spectral or binning helpers."""
     duration = data["segment_size"]
     dt = request["bin_time"]
@@ -38,12 +38,15 @@ def independent(events, request, data):
     def fourier(lo, hi):
         band = times[(events.energy >= lo) & (events.energy < hi)]
         bins = np.diff(np.searchsorted(band, edges)).reshape(segments, size)
-        assert np.all(bins.sum(axis=1) >= 2)
-        transform = np.fft.rfft(bins)[:, take]
-        return transform, 2 * np.mean(abs(transform)**2) / duration, 2 * bins.mean() / dt
+        # The unbinned Fourier iterators omit singleton segments. The
+        # count-rate estimate still uses the total selected exposure.
+        usable = bins.sum(axis=1) >= 2
+        transform = np.fft.rfft(bins[usable])[:, take]
+        return transform, 2 * np.mean(abs(transform)**2) / duration, 2 * bins.mean() / dt, usable
 
     ref_lo, ref_hi = data["ref_band"] or (0, np.inf)
-    ref, power_ref, noise_ref = fourier(ref_lo, ref_hi)
+    ref, power_ref, noise_ref, ref_usable = fourier(ref_lo, ref_hi)
+    assert ref_usable.all()
     bands = np.linspace(request["energy_min"], request["energy_max"], request["n_bands"] + 1)
     np.testing.assert_allclose(data["energy"], (bands[:-1] + bands[1:]) / 2, rtol=2e-15)
     if power_ref <= noise_ref:
@@ -51,8 +54,15 @@ def independent(events, request, data):
         return
     scale = np.sqrt(bandwidth / (power_ref - noise_ref))
     for i, (lo, hi) in enumerate(zip(bands[:-1], bands[1:], strict=True)):
-        signal, power, noise = fourier(lo, hi)
-        cross = 2 * np.mean(signal.conj() * ref) / duration
+        # Stingray's default minimum is ten photons per segment on
+        # average. Count only complete segments in this observation.
+        measured = times[(events.energy >= lo) & (events.energy < hi)]
+        photons = np.searchsorted(measured, edges[-1]) - np.searchsorted(measured, edges[0])
+        if photons < minimum * segments:
+            assert data["spectrum"][i] is None and data["spectrum_error"][i] is None
+            continue
+        signal, power, noise, usable = fourier(lo, hi)
+        cross = 2 * np.mean(signal.conj() * ref[usable]) / duration
         if max(lo, ref_lo) < min(hi, ref_hi):
             # Stingray uses the full subject noise even for partial band overlap.
             cross -= noise

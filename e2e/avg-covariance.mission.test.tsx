@@ -1,0 +1,109 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
+import { afterAll, beforeAll, expect, it } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { apiClient } from '@/api/client';
+import { savedAnalyses } from '@/api/projectResults';
+import AvgCovarianceSpectrumPage from '@/pages/QuickLook/AvgCovarianceSpectrum';
+import threshold from '@/test/rxteAvgCovariance.json';
+import legacy from '@/test/rxteAvgCovariance22.json';
+
+let capture: typeof threshold | typeof legacy;
+
+const label = 'Averaged Covariance Spectrum';
+let stop: (() => Promise<void>) | undefined;
+
+beforeAll(async () => {
+  const prior = await apiClient.getPort();
+  const backend = spawn('python', ['-B', '-m', 'tests.serve_rxte_forms'], {
+    cwd: 'python-backend', stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const closed = once(backend, 'close');
+  stop = async () => {
+    backend.stdin.end();
+    await apiClient.setPort(prior);
+    expect((await closed)[0]).toBe(0);
+  };
+  const output = createInterface({ input: backend.stdout });
+  const [line] = await Promise.race([
+    once(output, 'line'),
+    closed.then(() => { throw new Error('RXTE form service stopped before startup'); }),
+  ]);
+  const [address, policy] = String(line).split(' ');
+  const port = Number(address);
+  expect(['threshold', 'legacy']).toContain(policy);
+  capture = policy === 'legacy' ? legacy : threshold;
+  expect(Number.isInteger(port) && port > 0 && port <= 65535).toBe(true);
+  await apiClient.setPort(port);
+});
+
+afterAll(async () => { await stop?.(); });
+
+const change = (field: string, value: string) => {
+  fireEvent.change(screen.getByLabelText(field), { target: { value } });
+};
+const compute = () => userEvent.click(screen.getByRole('button', { name: 'Compute' }));
+
+it('submits the real RXTE requests and keeps the original result across a failed rerun', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  render(<QueryClientProvider client={client}>
+    <MemoryRouter><AvgCovarianceSpectrumPage /></MemoryRouter>
+  </QueryClientProvider>);
+  await waitFor(() => {
+    expect(screen.getByLabelText('Event list')).not.toHaveAttribute('aria-disabled', 'true');
+  });
+  await userEvent.click(screen.getByLabelText('Event list'));
+  await userEvent.click(await screen.findByText(/m82 \(3,518 events\)/));
+  async function submit(name: 'default' | 'reference' | 'undefined' | 'single') {
+    const { request, data } = capture[name];
+    const previous = savedAnalyses()[label]?.resultIdentity?.resultId;
+    await compute();
+    await waitFor(() => {
+      const current = savedAnalyses()[label];
+      expect(current?.resultIdentity?.resultId).toBeTruthy();
+      expect(current.resultIdentity?.resultId).not.toBe(previous);
+      expect(current.resultInputs).toEqual({ operation: 'averaged_covariance_spectrum',
+        ...request, expected_dataset_id: expect.any(String) });
+      expect(current.result).toMatchObject({
+        energy: data.energy, n_segments_hint: data.n_segments_hint, norm: data.norm,
+      });
+      const result = current.result as typeof data;
+      for (const axis of ['spectrum', 'spectrum_error'] as const) {
+        data[axis].forEach((value, i) => {
+          if (value === null) expect(result[axis][i]).toBeNull();
+          else expect(result[axis][i]).toBeCloseTo(value, 11);
+        });
+      }
+    }, { timeout: 8000 });
+  }
+  await submit('default');
+  const first = savedAnalyses()[label];
+  await userEvent.click(screen.getByLabelText('Normalization'));
+  await userEvent.click(screen.getByRole('option', { name: 'frac' }));
+  change('Segment size (s)', '128');
+  await compute();
+  expect(await screen.findByText(capture.failed.message)).toBeInTheDocument();
+  expect(screen.getByText(/latest request failed/)).toBeInTheDocument();
+  expect(savedAnalyses()[label]).toEqual(first);
+  expect(screen.getByText('norm: abs')).toBeInTheDocument();
+
+  await userEvent.click(screen.getByLabelText('Normalization'));
+  await userEvent.click(screen.getByRole('option', { name: 'abs' }));
+  change('Segment size (s)', '8');
+  change('Ref band min (keV)', '2');
+  change('Ref band max (keV)', '6');
+  await submit('reference');
+  change('Ref band min (keV)', '');
+  change('Ref band max (keV)', '');
+  change('f min (Hz)', '6');
+  change('f max (Hz)', '7');
+  await submit('undefined');
+  change('Segment size (s)', '64');
+  await submit('single');
+  expect(screen.getByText(/No finite covariance values/)).toBeInTheDocument();
+  expect(document.querySelector('.js-plotly-plot')).toBeNull();
+});
