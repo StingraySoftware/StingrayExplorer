@@ -312,7 +312,7 @@ try {
   const example = values['bundled-example'] && await checkBundledExample({
     page, selectDialog, clickMenu, choose, navigate, responseAfter, output, poll,
   });
-  if (example) record('bundled example produces 1,025 bins and 512 Leahy powers', { example });
+  if (example) record('bundled RXTE example produces 792 bins and 395 Leahy powers', { example });
 
   await selectDialog('open', fixture);
   await clickMenu(['File', 'Open Data File...']);
@@ -1449,7 +1449,7 @@ try {
     const receipt = await responseAfter('/api/utilities/io/export', () =>
       page.getByRole('button', { name: 'Export', exact: true }).click());
     assert.equal(receipt.data.result_id, example.powerId);
-    assert.equal(receipt.data.row_count, 512);
+    assert.equal(receipt.data.row_count, 395);
     assert.equal(receipt.data.verified, true);
     record('bundled spectrum exports by its original ID after reopening');
     await workspaceSettled();

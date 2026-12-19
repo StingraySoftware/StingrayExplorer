@@ -7,6 +7,32 @@ It uses the harnesses documented below. The extracted-app smoke checks launch,
 runtime isolation, and clean shutdown. Named workflow acceptance also exercises
 the actual analysis, persistence, and export paths.
 
+## Manual RXTE first run
+
+Follow [Try the bundled event list](../docs/source/data.rst) in a fresh
+desktop session. Use an unmodified copy of `xte_gx_test.evt.gz` in an
+empty directory. Keep the names `example`, `demo` and `demo_power`.
+Save as `first.srproj`, quit and reopen that project. Export
+`demo_power.ecsv` and save as `reopened.srproj` in the same directory.
+From the repository root, run
+
+```sh
+python e2e/check_workspace_products.py DIRECTORY \
+  --rxte-project DIRECTORY/first.srproj --rxte-project DIRECTORY/reopened.srproj
+```
+
+This checks the source digest and FITS checksums, photon rows, intersection
+of both GTIs, 792 complete bins, all 395 Leahy powers and errors, frequency
+spacing, ECSV units and persistent IDs. The independent FFT allows 1e-12
+relative and absolute error for rounding. The exported arrays must match
+the stored values exactly. This check also covers the RXTE step of
+`--bundled-example` separately from the legacy harness.
+
+## Legacy workspace harness
+
+The generated observations and substituted dialogs below do not qualify
+as real mission or native file chooser evidence.
+
 `workspace-workflow.mjs` runs the actual Electron application, its Vite renderer,
 and its owned authenticated Python backend. It generates an OGIP FITS observation
 and uses the native application menu and renderer controls to open Preferences,

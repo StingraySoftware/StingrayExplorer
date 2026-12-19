@@ -1,14 +1,18 @@
 /** Native grants, actual FITS inspection and ingestion, including out-of-order replies. */
 import assert from 'node:assert/strict';
+import { constants } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { copyFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { holdFirstResponse } from './workspace_observations.mjs';
 
-/** Follow the documented first-run example before any generated data is imported. */
+/** Follow the M82 first-run example in docs/source/data.rst. */
 export async function checkBundledExample({ page, selectDialog, clickMenu, choose, navigate, responseAfter, output, poll }) {
-  const sample = 'monol_testA.evt';
+  const sample = 'xte_gx_test.evt.gz';
   const path = join(output, sample);
-  await copyFile(new URL('../files/data/' + sample, import.meta.url), path);
+  await copyFile(new URL('../files/data/' + sample, import.meta.url), path, constants.COPYFILE_EXCL);
+  const sha256 = createHash('sha256').update(await readFile(path)).digest('hex');
+  assert.equal(sha256, '34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d');
   await selectDialog('open', path);
   await clickMenu(['File', 'Open Data File...']);
   const button = name => page.getByRole('button', { name, exact: true });
@@ -19,27 +23,28 @@ export async function checkBundledExample({ page, selectDialog, clickMenu, choos
     const { dataApi } = await import('/src/api/dataApi.ts');
     return (await dataApi.listEventLists()).data?.find(row => row.name === 'example');
   }), row => !!row, 'bundled example');
-  assert.equal(observation.n_events, 1000);
+  assert.equal(observation.n_events, 3518);
   await navigate('/quicklook/light-curve', 'Light Curve');
   await choose('Event list', /example/);
-  await field('Time bin dt (s)').fill('1');
+  await field('Time bin dt (s)').fill('0.125');
   await field('Store as').fill('demo');
   const curve = await responseAfter('/api/lightcurve/from-event-list', () => button('Generate').click());
-  assert.equal(curve.data.n_bins, 1025);
-  assert.equal(curve.data.counts.reduce((sum, value) => sum + value, 0), 1000);
+  assert.equal(curve.data.n_bins, 792);
+  assert.equal(curve.data.counts.reduce((sum, value) => sum + value, 0), 3415);
   await navigate('/quicklook/power-spectrum', 'Power Spectrum');
   await choose('Event list', /example/);
-  await field('Time bin dt (s)').fill('1');
+  await field('Time bin dt (s)').fill('0.125');
   await choose('Normalization', 'leahy');
   await field('Store as (optional)').fill('demo_power');
   const ps = await responseAfter('/api/spectrum/power-spectrum', () => button('Compute').click());
-  assert.equal(ps.data.freq.length, 512);
+  assert.equal(ps.data.freq.length, 395);
+  ps.data.freq.forEach((f, index) => assert.ok(Math.abs(f - (index + 1) / 99) <= 2e-15));
   assert.equal(ps.data.norm, 'leahy');
   assert.equal(ps.data.inputs[0].dataset_id, observation.dataset_id);
   assert.ok(ps.data.result_id && curve.data.result_id);
   await page.getByText('Result ID: ' + ps.data.result_id, { exact: true }).waitFor();
   await field('Store as (optional)').fill('');
-  return { eventId: observation.dataset_id, curveId: curve.data.result_id, powerId: ps.data.result_id };
+  return { sample, sha256, eventId: observation.dataset_id, curveId: curve.data.result_id, powerId: ps.data.result_id };
 }
 
 export async function checkIngestion({ page, selectDialog, responseAfter, fixture, output, poll }) {

@@ -1714,7 +1714,91 @@ def check_ingestion(directory, archive, manifest, summary):
     np.testing.assert_array_equal(_array(archive, curve["_counts"]), rates["RATE"])
 
 
+RXTE_SAMPLE = "xte_gx_test.evt.gz"
+RXTE_SHA256 = "34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d"
+
+
 def check_bundled_example(directory, archive, manifest, example):
+    """Check the native RXTE import, complete bins, errors and exported axes."""
+    if "sample" not in example and "sha256" not in example:
+        # Keep older acceptance reports readable without using them as RXTE evidence.
+        return check_historical_example(directory, archive, manifest, example)
+    from astropy import units as u
+
+    assert example["sample"] == RXTE_SAMPLE
+    path = directory / RXTE_SAMPLE
+    assert sha256(path.read_bytes()).hexdigest() == example["sha256"] == RXTE_SHA256
+    state = manifest["state"]["$dict"]
+    events = state["event_data"]["$dict"]["example"]["attributes"]["$dict"]
+    assert manifest["event_ids"]["example"] == example["eventId"]
+    with fits.open(path) as hdus:
+        for hdu in hdus:
+            assert hdu.verify_checksum() == hdu.verify_datasum() == 1
+        table = hdus["XTE_SE"]
+        assert table.header["TIMEPIXR"] == 0 and table.header["TIMEDEL"] == 2**-20
+        assert table.header["TIMESYS"] == "TDB"
+        times = table.data["TIME"] + 2**-21
+        assert len(times) == 3518
+        for key, raw in (("_time", times), ("pi", table.data["PHA"]),
+                         ("detector_id", table.data["PCUID"])):
+            np.testing.assert_array_equal(_array(archive, events[key]), raw)
+        intervals = [hdu for hdu in hdus if hdu.name == "GTI"]
+        assert len(intervals) == 2
+        assert all(h.header["TIMEZERO"] == 0 and len(h.data) == 1 for h in intervals)
+        start = max(h.data["START"][0] for h in intervals)
+        stop = min(h.data["STOP"][0] for h in intervals)
+    np.testing.assert_array_equal(_array(archive, events["_gti"]), [[start, stop]])
+    assert np.count_nonzero((times < start) | (times >= stop)) == 103
+    dt = 0.125
+    edges = start + np.arange(int((stop - start) / dt) + 1) * dt
+    counts = np.diff(np.searchsorted(times, edges, side="left"))
+    assert len(counts) == 792 and counts.sum() == 3415
+    curve = state["lightcurve_data"]["$dict"]["demo"]["attributes"]["$dict"]
+    spectrum = state["spectrum_data"]["$dict"]["demo_power"]["attributes"]["$dict"]
+    assert curve["result_identity"]["$dict"]["result_id"] == example["curveId"]
+    assert spectrum["result_identity"]["$dict"]["result_id"] == example["powerId"]
+    np.testing.assert_array_equal(_array(archive, curve["_time"]), edges[:-1] + dt / 2)
+    np.testing.assert_array_equal(_array(archive, curve["_counts"]), counts)
+    np.testing.assert_array_equal(_array(archive, curve["_gti"]), [[start, edges[-1]]])
+    exported = Table.read(directory / "demo_power.ecsv", format="ascii.ecsv")
+    assert len(exported) == 395 and spectrum["n"] == 792
+    assert exported.meta["result_id"] == example["powerId"]
+    assert exported.meta["inputs"][0]["dataset_id"] == example["eventId"]
+    assert exported.meta["norm"] == spectrum["norm"] == "leahy"
+    # One periodogram. Both DC and Nyquist are omitted for an even bin count.
+    frequencies = np.fft.rfftfreq(len(counts), dt)[1:-1]
+    powers = 2 * abs(np.fft.rfft(counts)[1:-1]) ** 2 / counts.sum()
+    for key, expected, unit in (("freq", frequencies, u.Hz), ("df", 1 / 99, u.Hz),
+                                ("power", powers, u.one), ("power_err", powers, u.one)):
+        stored = _array(archive, spectrum[key])
+        assert stored.shape == np.shape(expected)
+        np.testing.assert_allclose(stored, expected, rtol=1e-12, atol=1e-12)
+        np.testing.assert_array_equal(exported[key], np.broadcast_to(stored, (395,)))
+        assert exported[key].unit == unit
+
+
+def check_rxte_snapshots(directory, projects):
+    """Check a manual desktop run without the broader workspace harness."""
+    example = None
+    for project in projects:
+        with ZipFile(project) as archive:
+            assert archive.testzip() is None
+            manifest = json.loads(archive.read("manifest.json"))
+            if example is None:
+                state = manifest["state"]["$dict"]
+                curve = state["lightcurve_data"]["$dict"]["demo"]["attributes"]["$dict"]
+                spectrum = state["spectrum_data"]["$dict"]["demo_power"]["attributes"]["$dict"]
+                example = {
+                    "sample": RXTE_SAMPLE, "sha256": RXTE_SHA256,
+                    "eventId": manifest["event_ids"]["example"],
+                    "curveId": curve["result_identity"]["$dict"]["result_id"],
+                    "powerId": spectrum["result_identity"]["$dict"]["result_id"],
+                }
+            check_bundled_example(directory, archive, manifest, example)
+        print(f"{project.name}: RXTE event rows, 792 bins and 395 Leahy powers verified")
+
+
+def check_historical_example(directory, archive, manifest, example):
     """Derive bin edges, photon counts, frequencies and Leahy powers from FITS."""
     path = directory / "monol_testA.evt"
     events = fits.getdata(path, extname="EVENTS")
@@ -1931,7 +2015,8 @@ def main(directory: Path):
     if bispectrum:
         print("Bispectrum source, 121 third moments and 121 complex cells verified across three archives")
     if example:
-        print("Bundled example matches the FITS histogram and independent FFT in all projects and ECSV")
+        kind = "RXTE" if "sample" in example else "Historical simulated"
+        print(f"{kind} example matches the FITS histogram and independent FFT in all projects and ECSV")
     if streamed:
         print("Streamed spectrum: 127 Leahy powers and errors verified across three archives")
     if ingestion:
@@ -2019,4 +2104,10 @@ def main(directory: Path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    main(parser.parse_args().directory)
+    parser.add_argument("--rxte-project", type=Path, action="append",
+                        help="Check only a manual first-run snapshot. Repeat for later saves.")
+    args = parser.parse_args()
+    if args.rxte_project:
+        check_rxte_snapshots(args.directory, args.rxte_project)
+    else:
+        main(args.directory)
