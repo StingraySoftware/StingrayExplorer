@@ -4,12 +4,13 @@ Dead-time service for dead-time model and FAD corrections.
 Implemented per docs/superpowers/plans/2026-07-29-quicklook-remaining-pages.md.
 """
 
+from copy import copy
 from typing import Any, Dict, List, Optional
 
 import numpy as np
 from stingray import AveragedPowerspectrum, EventList
 from stingray.deadtime.fad import FAD
-from stingray.gti import generate_indices_of_segment_boundaries_unbinned
+from stingray.gti import generate_indices_of_segment_boundaries_unbinned, time_intervals_from_gtis
 from stingray.utils import fix_segment_size_to_integer_samples
 
 from models.event_selection import EventSelection
@@ -123,16 +124,32 @@ def _finite_or_none(value) -> Optional[float]:
     return f if np.isfinite(f) else None
 
 
-def _detached_copy(event_list) -> EventList:
-    """A throwaway EventList sharing the stored arrays but owning its own GTI.
+def _detached_copy(event_list, intervals) -> EventList:
+    """Give FAD detached, sorted photons inside the shared half-open GTIs.
 
-    stingray's FAD() does `data1.gti = data2.gti = cross_two_gtis(...)`, which
-    would otherwise permanently overwrite the GTIs of the EventLists held in
-    StateManager (and race with concurrent requests). Attribute assignment on
-    this wrapper cannot reach the stored object, and `time` is shared by
-    reference so large event lists are not duplicated.
+    FAD assigns new GTIs on both inputs. Assigning GTIs alone does not
+    exclude arrivals in the small endpoint tolerance of the Fourier grid.
+    The detached wrapper shares arrays when no filtering is needed.
     """
-    return analysis_event_copy(event_list)
+    working = copy(event_list)
+    working.gti = intervals.copy()
+    return analysis_event_copy(working, filter_gtis=True)
+
+
+def _has_fad_segment(first, second, duration: float) -> bool:
+    """FAD skips an interval if either detector has fewer than two photons."""
+    if any(stream.time is None or len(stream.time) < 2 for stream in (first, second)):
+        return False
+    starts, stops = time_intervals_from_gtis(first.gti, duration)
+    for offset in range(0, len(starts), 65536):
+        block = slice(offset, offset + 65536)
+        populated = np.ones(len(starts[block]), dtype=bool)
+        for events in (first, second):
+            counts = events.time.searchsorted(stops[block]) - events.time.searchsorted(starts[block])
+            populated &= counts >= 2
+        if populated.any():
+            return True
+    return False
 
 
 class DeadtimeService(BaseService):
@@ -227,7 +244,9 @@ class DeadtimeService(BaseService):
                         "cannot derive a count rate"
                     ),
                 )
-            event_list = analysis_event_copy(selected_events)
+            # Stingray may accept a segment ending up to 10 microseconds
+            # after a GTI stop. Never count an excluded endpoint photon.
+            event_list = analysis_event_copy(selected_events, filter_gtis=True)
             gti_exposure = _gti_exposure(event_list)
             if gti_exposure <= 0:
                 return self.create_result(
@@ -607,10 +626,20 @@ class DeadtimeService(BaseService):
             with collect_warnings(warning_messages):
                 # strict=False (stingray's default): a non-compliant FAD
                 # diagnostic must degrade to a warning, never a RuntimeError.
-                first_input, second_input = _detached_copy(events1), _detached_copy(events2)
-                fft_origin = localize_fft_clock(
-                    common_gtis(first_input, second_input), segment_size, first_input, second_input
-                )
+                shared = common_gtis(events1, events2)
+                first_input = _detached_copy(events1, shared)
+                second_input = _detached_copy(events2, shared)
+                fft_origin = localize_fft_clock(shared, segment_size, first_input, second_input)
+                if not _has_fad_segment(first_input, second_input, segment_size):
+                    return self.create_result(
+                        False,
+                        message=(
+                            "FAD requires simultaneous data from both detectors. Each needs "
+                            "at least two photons in the same complete segment. Try a longer segment or "
+                            "check the selected common good times."
+                        ),
+                        warnings=warning_messages,
+                    )
                 results = FAD(
                     first_input,
                     second_input,

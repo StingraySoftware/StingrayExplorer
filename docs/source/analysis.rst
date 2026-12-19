@@ -316,6 +316,16 @@ detector independence, time overlap, segmentation and smoothing. An
 undefined Δ (for example with identical inputs) leaves the check
 unavailable. The project keeps the warning and any undefined bins.
 
+Both corrections exclude photons at and after each good-time stop.
+For FAD, first intersect the two sets of good times and apply that
+same selection to both detectors when comparing with Stingray. Each
+detector must contribute at least two photons in the same complete
+segment. Separate segments with enough photons in only one detector
+do not qualify. Stingray accepts segment ends within 10 microseconds
+of a GTI boundary. That tolerance determines segment eligibility and
+does not extend the photon selection. Recheck older results near a
+boundary if the original input retained photons outside good times.
+
 Both corrections can use a local time origin for the Fourier calculation.
 At large mission times, stepping through segments in absolute seconds can
 move photons across bin edges. To reproduce a stored result with Stingray,

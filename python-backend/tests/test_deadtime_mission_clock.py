@@ -21,7 +21,9 @@ def _independent_fractional_fad(a, b, dt, bins, sigma):
     """Histogram the measured arrivals, then compute fractional rms²/Hz."""
     start, stop = np.asarray(a.gti[0], dtype=np.longdouble)
     duration = bins * dt
-    segments = int((stop - start) // duration)
+    # Accept a final edge within Stingray's 10 microsecond tolerance.
+    # Inputs have already been screened to the original half-open window.
+    segments = int(np.ceil((stop - start + 1e-5) / duration)) - 1
     edges = np.arange(bins + 1) * dt
     radius = int(4 * sigma + 0.5)
     kernel = np.exp(-0.5 * (np.arange(-radius, radius + 1) / sigma) ** 2)
