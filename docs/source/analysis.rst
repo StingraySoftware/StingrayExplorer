@@ -271,6 +271,17 @@ subtracted from a working copy of the selected events and GTIs to avoid
 accumulating rounding error from the mission epoch. Use that same origin
 for both the subject and reference bands when comparing with Stingray.
 
+For nearly touching intervals, also check for ``fft_gti_guard``. Stingray
+can accept a nominal stop slightly beyond a GTI boundary and include a
+photon from the next GTI twice. For independent segment FFTs, Explorer
+separates the affected GTIs on the working clock. After subtracting the
+origin, add ``step_s`` to the GTI at each zero-based ``before_gti`` index,
+all subsequent GTIs and the corresponding arrivals in every channel.
+The shifts accumulate. The calculation checks that the segment grid
+and the photon timestamps translate back exactly. No observing time is
+added. The input, selection and original time reference stay unchanged.
+Check older results with gaps below 10 microseconds under a new name.
+
 The FAD result stores ``cs`` (the magnitude of the corrected cross spectrum) and
 ``cs_real`` (its real part). Both use the same units as the individual and
 summed powers. Fractional power density is in inverse Hz, absolute power

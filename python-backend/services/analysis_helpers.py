@@ -331,6 +331,76 @@ def localize_fft_clock(intervals, segment_size, *working_events):
     return str(start)
 
 
+def isolate_fft_gtis(segment_size, notes, *streams):
+    """Keep photons in their own GTIs during independent segment FFTs.
+
+    Stingray accepts nominal stops just beyond the GTI, then slices the
+    entire photon array. At a sufficiently short gap this can count the
+    same arrival twice. Add an exact binary separation on detached FFT
+    inputs only, common to all channels. Never change a segment-relative
+    time or a segment boundary relative to its GTI.
+    """
+    from .energy_grid import GTI_EPSILON, segment_counts
+
+    gti = np.asarray(streams[0].gti, dtype=np.longdouble)
+    if len(gti) < 2 or np.all(gti[1:, 0] - gti[:-1, 1] > GTI_EPSILON):
+        return {}
+    from stingray.gti import time_intervals_from_gtis
+
+    counts = segment_counts(gti, segment_size).astype(np.intp)
+    if not counts.any():
+        return {}
+    starts, stops = time_intervals_from_gtis(gti, segment_size)
+    ends = np.cumsum(counts)
+    if len(starts) != ends[-1]:
+        raise ValueError("Cannot associate FFT segments with their GTIs")
+    candidates = np.flatnonzero(counts[:-1])
+    boundaries = candidates[stops[ends[candidates] - 1] > gti[candidates + 1, 0]] + 1
+    if not boundaries.size:
+        return {}
+
+    # Each step exceeds Stingray's 10 microsecond tolerance. Check that the
+    # translated grid has exactly the same edges, including any final tail.
+    step = 2.0**-15
+    offsets = np.zeros(len(gti), dtype=np.longdouble)
+    offsets[boundaries] = step
+    np.cumsum(offsets, out=offsets)
+    shifted = gti + offsets[:, None]
+    error = (
+        "Cannot separate adjacent FFT windows without changing their timing. "
+        "Choose a shorter segment or analyse these GTIs separately."
+    )
+    if not np.array_equal(shifted - offsets[:, None], gti) or not np.array_equal(
+        segment_counts(shifted, segment_size), counts
+    ):
+        raise ValueError(error)
+    new_starts, new_stops = time_intervals_from_gtis(shifted, segment_size)
+    shifts = np.repeat(offsets, counts)
+    if not (
+        np.array_equal(new_starts - shifts, starts)
+        and np.array_equal(new_stops - shifts, stops)
+        and np.all(new_stops[ends[candidates] - 1] <= shifted[candidates + 1, 0])
+    ):
+        raise ValueError(error)
+    for events in streams:
+        if not np.array_equal(events.gti, gti):
+            raise ValueError("FFT inputs must share the same screened GTIs")
+        times = np.asarray(events.time, dtype=np.longdouble)
+        translated = times.copy()
+        indexes = np.searchsorted(times, gti[boundaries, 0])
+        for a, b, delta in zip(indexes, np.append(indexes[1:], len(times)), offsets[boundaries], strict=True):
+            translated[a:b] += delta
+            if not np.array_equal(translated[a:b] - delta, times[a:b]):
+                raise ValueError(error)
+        events.time = translated
+        events.gti = shifted.copy()
+    notes.append(
+        "The nominal FFT windows reach a later GTI. The FFT uses the GTIs "
+        "separately so each photon contributes only within its own GTI."
+    )
+    return {"fft_gti_guard": {"before_gti": boundaries.tolist(), "step_s": step}}
+
+
 def averaged_event_cross_spectrum(first, second, gti, dt, segment_size, norm, *, silent=False):
     """Run Stingray on two detached, sorted streams with one FFT origin."""
     from stingray import AveragedCrossspectrum

@@ -36,6 +36,7 @@ from .analysis_helpers import (
     analysis_event_copy,
     collect_warnings,
     finite_list,
+    isolate_fft_gtis,
     localize_fft_clock,
     segment_size_error,
 )
@@ -680,6 +681,7 @@ class VarEnergyService(BaseService):
 
             usage = _gti_usage(event_list, float(segment_size))
             fft_origin = localize_fft_clock(event_list.gti, segment_size, event_list)
+            guard = isolate_fft_gtis(segment_size, notes, event_list)
             warnings: List[str] = list(notes)
             gti_note = _gti_usage_warning(usage, float(segment_size), False)
             if gti_note:
@@ -722,6 +724,7 @@ class VarEnergyService(BaseService):
                     "segment_size": float(segment_size),
                     "requested_segment_size": requested_segment_size,
                     "fft_origin_s": fft_origin,
+                    **guard,
                     "freq_min": float(freq_min),
                     "freq_max": float(freq_max),
                     "energy_min": float(energy_min),
@@ -792,6 +795,7 @@ class VarEnergyService(BaseService):
 
             usage = _gti_usage(event_list, float(segment_size))
             fft_origin = localize_fft_clock(event_list.gti, segment_size, event_list)
+            guard = isolate_fft_gtis(segment_size, notes, event_list)
             error = self._ref_band_events_error(event_list, ref_band, segment_size)
             if error:
                 return self.create_result(False, None, error, None)
@@ -835,6 +839,7 @@ class VarEnergyService(BaseService):
                     "segment_size": float(segment_size),
                     "requested_segment_size": requested_segment_size,
                     "fft_origin_s": fft_origin,
+                    **guard,
                     "freq_min": float(freq_min),
                     "freq_max": float(freq_max),
                     "energy_min": float(energy_min),
@@ -1046,6 +1051,7 @@ class VarEnergyService(BaseService):
             freq_interval = [float(freq_min), float(freq_max)]
             usage = _gti_usage(event_list, float(segment_size))
             fft_origin = localize_fft_clock(event_list.gti, segment_size, event_list)
+            guard = isolate_fft_gtis(segment_size, notes, event_list)
             error = self._ref_band_events_error(event_list, ref_band, segment_size)
             if error:
                 return self.create_result(False, None, error, None)
@@ -1113,6 +1119,7 @@ class VarEnergyService(BaseService):
                     "segment_size": float(segment_size),
                     "requested_segment_size": requested_segment_size,
                     "fft_origin_s": fft_origin,
+                    **guard,
                     "freq_min": float(freq_min),
                     "freq_max": float(freq_max),
                     "energy_min": float(energy_min),
@@ -1320,6 +1327,7 @@ class VarEnergyService(BaseService):
 
             usage = _gti_usage(event_list, float(segment_size))
             fft_origin = localize_fft_clock(event_list.gti, segment_size, event_list)
+            guard = isolate_fft_gtis(segment_size, notes, event_list)
             error = self._ref_band_events_error(event_list, ref_band, segment_size)
             if error:
                 return self.create_result(False, None, error, None)
@@ -1368,6 +1376,7 @@ class VarEnergyService(BaseService):
                     "segment_size": float(segment_size),
                     "requested_segment_size": requested_segment_size,
                     "fft_origin_s": fft_origin,
+                    **guard,
                     "segment_derived_from_longest_gti": bool(
                         segment_derived_from_longest_gti
                     ),
