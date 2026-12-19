@@ -430,15 +430,28 @@ def _starting_values(frequency, power, model, configured, starts):
     count = max(1, frequency.size // 4)
     noise = _positive_mean(power[-count:])
     guess["noise"] = noise
+    measured_index = None
     if "continuum_index" in original:
         index = original["continuum_index"]
         low_frequency = float(np.exp(np.mean(np.log(frequency[:count]))))
-        excess = max(_positive_mean(power[:count]) - noise, noise * 0.1)
+        low_power = _positive_mean(power[:count])
+        excess = max(low_power - noise, noise * 0.1)
         with np.errstate(over="ignore", invalid="ignore"):
             amplitude = excess * np.exp(index * np.log(low_frequency))
         guess["continuum_amplitude"] = (
             amplitude if np.isfinite(amplitude) else original["continuum_amplitude"]
         )
+        # A steep requested slope can send every alternate start toward the
+        # same nearly flat boundary solution. Estimate a separate initial
+        # slope from the measured band, so the subsequent attempts explore
+        # substantially different continuum shapes.
+        log_span = np.mean(np.log(frequency[-count:])) - np.log(low_frequency)
+        if log_span > 0 and not configured["continuum_index"]["fixed"]:
+            row = configured["continuum_index"]
+            measured_index = float(np.clip(
+                (np.log(low_power) - np.log(noise)) / log_span,
+                row["lower"], row["upper"],
+            ))
     for name, row in configured.items():
         guess[name] = (
             row["value"]
@@ -463,6 +476,12 @@ def _starting_values(frequency, power, model, configured, starts):
             candidate["noise"] *= 0.7 if direction < 0 else 1.3
             if "continuum_index" in candidate:
                 candidate["continuum_index"] += direction * 0.3
+                if candidate_index == 2 and measured_index is not None:
+                    candidate["continuum_index"] = measured_index
+                    with np.errstate(over="ignore", invalid="ignore"):
+                        amplitude = excess * np.exp(measured_index * np.log(low_frequency))
+                    if np.isfinite(amplitude):
+                        candidate["continuum_amplitude"] = amplitude
             if model == "power_law_lorentzian_constant":
                 candidate["lorentzian_fwhm"] *= 2 if direction < 0 else 0.5
                 candidate["lorentzian_frequency"] = (

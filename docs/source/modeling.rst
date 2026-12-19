@@ -134,6 +134,10 @@ and `Stingray modeling documentation
 <https://docs.stingray.science/en/stable/notebooks/Modeling/ModelingExamples.html>`_.
 
 Optimization uses bounded starting values and multiple deterministic starts.
+When at least three starts are requested for a continuum model with a free
+index, one alternate start estimates the initial slope from the measured
+low- and high-frequency averages. This can improve recovery from a steep
+initial index, though a multi-start solution remains a local optimization.
 The result records the submitted settings, actual fitted bins, optimizer
 status, iterations and selected start. Cancelling stops the worker. A failed
 or nonconverged attempt keeps the previous successful fit visible and does not

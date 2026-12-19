@@ -11,6 +11,7 @@ import json
 
 import numpy as np
 import pytest
+from scipy.optimize import minimize
 from scipy.stats import gamma
 from stingray import AveragedPowerspectrum
 
@@ -747,27 +748,36 @@ def test_narrow_lorentzian_preserves_frequency_resolution_qualifications(
 def test_steep_low_frequency_start_cannot_masquerade_as_a_converged_continuum(
     initial_index,
 ):
-    frequency = np.linspace(1e-4, 0.01, 256)
-    power = 2 + 10 * frequency**-1.2
+    from tests.test_psd_assessment_scientific import _cyg_band
+
+    # RXTE Cyg X-2, Standard 1, actual averaged count Leahy powers.
+    _, frequency, power, averages = _cyg_band()
     parameters = {
-        "noise": _parameter(2.2, 0, 1e12),
-        "continuum_amplitude": _parameter(1, 0, 1e12),
-        "continuum_index": _parameter(initial_index, -5, 10),
+        "noise": _parameter(1.0, 0.01, 20.0),
+        "continuum_amplitude": _parameter(0.1, 0.0001, 100.0),
+        "continuum_index": _parameter(initial_index, -0.5, 10),
     }
-    result = fit_psd(frequency, power, 8, "power_law_constant", parameters, starts=1)
-    # Every individual Gamma term is maximized when mean equals observed
-    # power. This exact curve therefore supplies a global optimum independently
-    # of optimizer coordinates, initial scales and projected gradient reports.
-    assert result["convergence"]["success"] is True
-    np.testing.assert_allclose(result["model_power"], power, rtol=1e-5)
-    assert _value(result, "continuum_amplitude") == pytest.approx(10, rel=1e-4)
-    assert _value(result, "continuum_index") == pytest.approx(1.2, abs=1e-4)
-    fitted = np.asarray(result["model_power"])
-    independent_density_gap = np.sum(
-        gamma.logpdf(power, a=8, scale=power / 8)
-        - gamma.logpdf(power, a=8, scale=fitted / 8)
+    def mean(values):
+        return values[0] + values[1] * frequency ** (-values[2])
+
+    reference = minimize(
+        lambda values: averages * np.sum(np.log(mean(values)) + power / mean(values)),
+        [1.0, 0.1, 1.0], jac="cs", bounds=[(0.01, 20), (0.0001, 100), (-0.5, 10)],
+        method="SLSQP", options={"ftol": 1e-11, "maxiter": 500},
     )
-    assert independent_density_gap <= 1e-6
+    assert reference.success, reference.message
+    # An extreme initial slope must not force every alternate start toward the
+    # same flat, bound-limited local minimum on this measured red continuum.
+    result = fit_psd(frequency, power, averages, "power_law_constant", parameters, starts=3)
+    assert result["convergence"]["success"] is True
+    np.testing.assert_allclose(result["model_power"], mean(reference.x), rtol=1e-4)
+    np.testing.assert_allclose(
+        [_value(result, key) for key in parameters], reference.x, rtol=1e-4
+    )
+    assert result["statistics"]["log_likelihood"] == pytest.approx(
+        gamma.logpdf(power, a=averages, scale=mean(reference.x) / averages).sum(), abs=1e-6
+    )
+    assert result["uncertainty"]["status"] == "available"
     json.dumps(result, allow_nan=False)
 
 
