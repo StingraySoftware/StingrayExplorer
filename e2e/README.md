@@ -25,6 +25,7 @@ python -B -m tests.check_heasarc_live search
 python -B -m tests.check_heasarc_live search-timeout
 python -B -m tests.check_heasarc_live name
 python -B -m tests.check_heasarc_live download
+python -B -m tests.check_heasarc_live download-contract
 python -B -m tests.check_heasarc_live disconnect
 python -B -m tests.check_heasarc_live concurrency
 python -B -m tests.check_heasarc_live publication
@@ -55,7 +56,8 @@ The separate name check uses HD 20630, the SIMBAD identifier of the observed
 target. Name resolution requires the external CDS Sesame service. During the
 December 2026 qualification run its pinned primary endpoint returned a redirect, and
 direct Harvard and IDIA mirror probes timed out on the qualification host.
-The name check remains pending successful external resolution. See the
+The three original name-only regression gates remain pending genuine successful
+external resolution, with assertions retained in test_archive_search_security.legacy-reference.txt. See the
 [SIMBAD target record](https://simbad.u-strasbg.fr/simbad/sim-id?Ident=HD+20630)
 and [Sesame resolver documentation](https://cdsarc.cds.unistra.fr/doc/sesame.htx).
 The RXTE check retrieves observation 93087-01-02-11 and its actual AO12 cycle
@@ -92,7 +94,7 @@ hop, numeric approved addresses, original Host and SNI, identity transfer
 encoding, disabled automatic redirects and environment proxies, phase timeout
 configuration, one-shot raw chunks, decoded HTML, the encoded TAP form and
 the real catalog result. Its individual sections are stream, form, refusal,
-redirect and deadlines. The December 2026 run returned 975 HTML bytes with SHA256
+redirect, deadlines, peer, binary and form-cap. The December 2026 run returned 975 HTML bytes with SHA256
 e0a3449523009662f378940707132f6f01847eb529ed206129477d07842c3c97,
 identical to the captured index, and the TAP response returned NICER observation
 2300020114 at RA 49.83990 and Dec 3.36977 degrees. The actual directory's
@@ -108,18 +110,43 @@ attempted connections used public numeric addresses and no peer was accepted,
 then expires a real five-second overall deadline after the first actual 64-byte
 chunk. A reserved invalid hostname exercises a genuine DNS failure with no
 transport. Errors omit the public query marker and underlying connector or
-resolver exception. These checks transfer only public archive metadata.
-Rare pre-existing simulated regressions in test_remote_source.py remain for
-mixed/empty/malformed DNS, DNS rebinding and address
-fallback, mismatched/private/unavailable peer details, adverse or cross-host
-redirects (including POST redirect refusal), incremental byte caps without
-Content-Length, unexpected content encoding, invalid UTF-8, remote
-read timeout or expiry during DNS. Those exact adverse
-transport conditions were not observed at the real archive and they are not
-counted as genuine mission validation.
+resolver exception. For actual peer metadata validation, the live IPv4 peer
+129.164.179.23 is compared with the alternative actual DNS IPv6 address
+2001:4d0:2310:150::23 and an incorrect expected port, and both are refused.
+Removing the live response metadata solely during direct parser validation
+also causes refusal. After closing the genuine network stream its remote
+address is unavailable and validation fails closed. The separate binary check
+fetches the real NICER auxiliary catalog ni2300020114.cat (17,280 bytes,
+SHA256 0e24368831f94236dae8e91c2d75b2f5014aea9f412752aa543f17b8a8db4b97).
+It has the observation identifier and 22 FITS catalog rows and is refused as
+invalid UTF-8. Its embedded checksum/datasum results are PRIMARY 0/1 and
+CATALOG 0/0. This source integrity caveat is recorded because the catalog is
+used for binary/text rejection only. These checks transfer only public archive
+metadata.
+The form-cap check also receives a genuine chunked TAP response without a
+Content-Length and rejects it during raw iteration at a 128-byte bound.
+Fourteen individual remote-source regression gates remain pending for
+unavailable genuine adverse conditions. Their identifiers and exact reasons
+are preserved in test_remote_source.py with the original assertions retained
+in test_remote_source.legacy-reference.txt. They cover mixed/empty/malformed
+DNS, rebinding and address fallback, non-public peer identity, adverse or
+cross-host redirects (including POST redirect refusal), unexpected content
+encoding, remote body read timeout and expiry while DNS is in progress.
+No simulated remote transport executes in the portable or source suite.
 The crawl-disconnect check closes a genuine HTTP listing
 connection after the first real NASA directory response. The backend cancels
 the recursive child requests and preserves the workspace state.
+The download-contract check starts a distinct genuine NICER unfiltered event
+transfer from observation 2300020114 and cancels after 262,144 bytes. It
+observes the actual archive policy, timeout object, redirect limit, chunk
+size, overall byte cap and cancellation callback. The preserved measured
+cleaned event file in the same directory retains its original SHA256 and all
+private staging is removed. Download and publication cases reuse the prior
+genuine receipt and FITS checks. Four exact adverse archive-download gates
+remain pending, for a recognized ASGI disconnect after publication before
+receipt, a remote mid-transfer server failure, HTTP 200 ending short of its
+Content-Length, and an unsolicited HTTP 206 response. Their historical
+assertions are preserved in test_archive_download_security.legacy-reference.txt.
 The disconnect check closes the real SSE response after the first progress
 event from NuSTAR observation 10002007001 (Vela X-1), FPMA cleaned event file
 (343,254,700 bytes). The backend must remove staging and join its writer
@@ -164,9 +191,11 @@ that the completed 105,886-byte ASCA file keeps SHA256
 `569c65164cb992c1d736c0e03ebfffa92a388aed3c08d4d918726876bfe13bd6`, and that
 the actual workspace exits cleanly. The `--resume` and `--quit-only` options
 preserve a completed artifact when isolating cancellation or shutdown recovery.
-Remaining adverse-control tests exercise simulated issuer rejection, an extra
-terminal event after confirmed completion and terminal completion on a
-same-dialog retry. Genuine reproduction of those conditions remains pending.
+Three explicitly pending renderer cases retain the exact identities for native
+issuer rejection, an extra terminal event after confirmed completion, and
+terminal completion on a same-dialog retry. Their original assertions are
+in FileBrowserDialog.legacy-reference.txt and no simulated IPC or transfer
+executes in the renderer suite.
 The renderer API check uses real test-session native grants and the actual
 download SSE route. It saves the distinct ASCA screened event
 `ad60000000g200270l.evt.gz` from sequence 60000000 (61,289 bytes, SHA256

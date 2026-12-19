@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from contextlib import contextmanager
+from contextlib import AsyncExitStack, contextmanager
+from dataclasses import replace
 from hashlib import sha256
 from io import BytesIO
 import ipaddress
@@ -15,14 +16,17 @@ import sys
 import time
 from urllib.parse import urlencode, urljoin
 
+from astropy.io import fits
 from astropy.io.votable import parse_single_table
 import httpx
 from services.remote_source import (
     HEASARC_ARCHIVE_POLICY,
     HEASARC_TAP_POLICY,
     RemoteSourceCancelled,
+    RemoteSourceError,
     RemoteSourceClient,
     RemoteSourceHTTPError,
+    RemoteSourcePeerError,
     RemoteSourceRedirectError,
     RemoteSourceResolutionError,
     RemoteSourceSizeError,
@@ -69,11 +73,19 @@ def observe_transport():
         "requests": [],
         "peers": [],
         "responses": [],
+        "validated": [],
+        "bodies": [],
         "raw_iterations": [],
     }
     seen = set()
 
     def observe(frame, event, result):
+        if (
+            event == "return"
+            and frame.f_code is RemoteSourceClient.fetch_bytes.__code__
+        ):
+            if isinstance(result, tuple):
+                calls["bodies"].append(result)
         if event != "call" or frame in seen:
             return
         code = frame.f_code
@@ -99,6 +111,7 @@ def observe_transport():
             data = frame.f_locals
             response = data["response"]
             calls["responses"].append(response)
+            calls["validated"].append(data["validated"])
             peer = response.extensions["network_stream"].get_extra_info("server_addr")
             calls["peers"].append(
                 (
@@ -419,6 +432,117 @@ async def deadlines():
     )
 
 
+async def peer_metadata():
+    source = RemoteSourceClient(HEASARC_ARCHIVE_POLICY, chunk_size=64)
+    async with AsyncExitStack() as stack:
+        with observe_transport() as calls:
+            await stack.enter_async_context(
+                source.stream(DIRECTORY_URL, max_bytes=2048)
+            )
+        pinned, status = assert_pinned(calls)
+        assert status == 200
+        response = calls["responses"][0]
+        validated = calls["validated"][0]
+        source._validate_peer(response, validated, pinned)
+        alternative_addresses = validated.addresses - {pinned}
+        assert alternative_addresses, (
+            "Peer mismatch qualification requires a second actual DNS address"
+        )
+        alternative = next(iter(alternative_addresses))
+        with expect_failure(RemoteSourcePeerError, match="did not match"):
+            source._validate_peer(response, validated, alternative)
+
+        # Deliberately invalidate the expected port and remove the metadata
+        # from the real response only for direct peer validation. The actual
+        # connection, stream and transport remain unmodified.
+        with expect_failure(RemoteSourcePeerError, match="unexpected port"):
+            source._validate_peer(response, replace(validated, port=8443), pinned)
+        original = response.extensions
+        try:
+            response.extensions = {
+                name: value
+                for name, value in original.items()
+                if name != "network_stream"
+            }
+            with expect_failure(
+                RemoteSourcePeerError, match="identity was unavailable"
+            ):
+                source._validate_peer(response, validated, pinned)
+        finally:
+            response.extensions = original
+
+    assert response.is_closed
+    # The actual httpcore stream no longer exposes the remote address after
+    # its socket has closed. No manufactured network stream is necessary.
+    assert response.extensions["network_stream"].get_extra_info("server_addr") is None
+    with expect_failure(RemoteSourcePeerError, match="identity was unavailable"):
+        source._validate_peer(response, validated, pinned)
+    print(
+        "Genuine peer",
+        pinned,
+        "alternative actual DNS address",
+        alternative,
+        "refused mismatched expected address and port, absent metadata, and the closed real stream.",
+        flush=True,
+    )
+
+
+async def binary_catalog_refusal():
+    url = f"https://{HOST}/FTP/nicer/data/obs/2019_12/2300020114/auxil/ni2300020114.cat"
+    source = RemoteSourceClient(HEASARC_ARCHIVE_POLICY)
+    with (
+        observe_transport() as calls,
+        expect_failure(RemoteSourceError, match="not valid utf-8"),
+    ):
+        await source.fetch_text(url, max_bytes=32768)
+    _, status = assert_pinned(calls)
+    assert status == 200 and len(calls["bodies"]) == 1
+    body, info = calls["bodies"][0]
+    digest = sha256(body).hexdigest()
+    assert info.display_url == url and info.content_length == len(body) == 17280
+    assert digest == "0e24368831f94236dae8e91c2d75b2f5014aea9f412752aa543f17b8a8db4b97"
+    with fits.open(BytesIO(body)) as hdus:
+        assert (
+            hdus[0].header["OBS_ID"] == hdus["CATALOG"].header["OBS_ID"] == "2300020114"
+        )
+        assert len(hdus["CATALOG"].data) == 22
+        integrity = [
+            (hdu.name, hdu.verify_checksum(), hdu.verify_datasum()) for hdu in hdus
+        ]
+    # The archive catalog's embedded checksums do not all validate. This
+    # actual binary artifact is used exclusively to qualify text rejection,
+    # never as a scientific measurement or trusted science event fixture.
+    print(
+        "Genuine NICER auxiliary binary catalog",
+        len(body),
+        digest,
+        "actual embedded FITS checksum/datasum results",
+        integrity,
+        "correctly refused by text decoding.",
+        flush=True,
+    )
+
+
+async def incremental_tap_cap():
+    source = RemoteSourceClient(HEASARC_TAP_POLICY, chunk_size=64)
+    with (
+        observe_transport() as calls,
+        expect_failure(RemoteSourceSizeError, match="128-byte"),
+    ):
+        await source.post_form_bytes(
+            TAP_URL, QUERY_FIELDS, max_bytes=128, max_request_bytes=1024
+        )
+    _, status = assert_pinned(calls, method="POST")
+    response = calls["responses"][0]
+    assert status == 200 and response.headers.get("content-length") is None
+    assert response.headers["transfer-encoding"].casefold() == "chunked"
+    assert calls["raw_iterations"] and response.is_closed
+    print(
+        "Genuine chunked HEASARC TAP response without Content-Length rejected during raw iteration at 128-byte bound.",
+        flush=True,
+    )
+
+
 async def main(section):
     if section in ("all", "stream"):
         await stream_and_text()
@@ -430,6 +554,12 @@ async def main(section):
         await redirect()
     if section in ("all", "deadlines"):
         await deadlines()
+    if section in ("all", "peer"):
+        await peer_metadata()
+    if section in ("all", "binary"):
+        await binary_catalog_refusal()
+    if section in ("all", "form-cap"):
+        await incremental_tap_cap()
 
 
 if __name__ == "__main__":
@@ -437,7 +567,17 @@ if __name__ == "__main__":
     parser.add_argument(
         "section",
         nargs="?",
-        choices=("all", "stream", "form", "refusal", "redirect", "deadlines"),
+        choices=(
+            "all",
+            "stream",
+            "form",
+            "refusal",
+            "redirect",
+            "deadlines",
+            "peer",
+            "binary",
+            "form-cap",
+        ),
         default="all",
     )
     asyncio.run(main(parser.parse_args().section))

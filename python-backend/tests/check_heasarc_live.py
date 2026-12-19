@@ -1,7 +1,8 @@
 """Opt-in HEASARC qualification with NASA's measured NICER observation.
 
 Run with ``python -m tests.check_heasarc_live browse``, ``rxte``, ``search``, ``search-timeout``, ``name``, ``download``,
-``disconnect``, ``concurrency``, ``publication`` or ``refusal`` from python-backend. The download checks cancel one genuine
+``download-contract``, ``disconnect``, ``concurrency``, ``publication`` or
+``refusal`` from python-backend. The download checks cancel one genuine
 partial transfer, then complete one authenticated SSE download into an isolated
 temporary directory. The disconnect check closes a second, larger live transfer
 after the first SSE progress event, before publication is possible. Concurrency
@@ -45,6 +46,8 @@ from routes.archive_routes import (
 from services.archive_service import (
     ARCHIVE_CRAWL_HOP_SECONDS,
     ARCHIVE_DOWNLOAD_COORDINATOR,
+    ARCHIVE_DOWNLOAD_CHUNK_BYTES,
+    ARCHIVE_DOWNLOAD_TIMEOUTS,
     ARCHIVE_SEARCH_TOTAL_SECONDS,
     CDS_SESAME_URL,
     HEASARC_TAP_URL,
@@ -713,6 +716,59 @@ async def download(app, client, address, directory):
     print("Loaded", len(times), "photons and", len(gtis), "GTIs; exact time, PI, detector and GTI arrays.", flush=True)
 
 
+async def download_contract(app, directory):
+    # The unfiltered event product was listed for this same genuine NICER
+    # observation. Cancel after its first real chunk, without completing or
+    # duplicating the larger transfer. Preserve a different verified event file.
+    checked_observation()
+    unrelated = directory / OBSERVATION.name
+    unrelated.write_bytes(OBSERVATION.read_bytes())
+    name = "ni2300020114_0mpu7_ufa.evt.gz"
+    target = directory / name
+    marker = "PUBLIC-QUALIFICATION-MARKER"
+    url = ARCHIVE_URL.rsplit("/", 1)[0] + f"/{name}?qualification={marker}"
+    cancel = asyncio.Event()
+    constructors = []
+    streams = []
+    seen = set()
+
+    def observe(frame, event, result):
+        if event != "call" or frame in seen:
+            return
+        if frame.f_code is RemoteSourceClient.__init__.__code__:
+            seen.add(frame)
+            data = frame.f_locals
+            constructors.append((data["policy"], data["timeouts"], data["max_redirects"], data["chunk_size"]))
+        elif frame.f_code is RemoteSourceClient.stream.__wrapped__.__code__:
+            seen.add(frame)
+            data = frame.f_locals
+            streams.append((data["url"], data["max_bytes"], data["cancellation_check"]))
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        service = ArchiveService(app.state.state_manager)
+        with_grant = grant(target, "write")
+        async with aclosing(service.download_file_to_disk(url, str(target), with_grant, cancel.is_set)) as stream:
+            first = await anext(stream)
+            assert first["type"] == "progress" and first["bytes_downloaded"] == ARCHIVE_DOWNLOAD_CHUNK_BYTES, first
+            cancel.set()
+            terminal = [event async for event in stream]
+    finally:
+        sys.setprofile(previous)
+    assert constructors == [(HEASARC_ARCHIVE_POLICY, ARCHIVE_DOWNLOAD_TIMEOUTS, 5, ARCHIVE_DOWNLOAD_CHUNK_BYTES)]
+    assert len(streams) == 1 and streams[0][0:2] == (url, MAX_ARCHIVE_DOWNLOAD_BYTES)
+    assert callable(streams[0][2])
+    assert terminal == [{"type": "error", "error": "Download cancelled"}], terminal
+    serialized = json.dumps([first, *terminal])
+    assert all(value not in serialized for value in (marker, str(target), with_grant))
+    assert list(directory.iterdir()) == [unrelated] and sha256(unrelated.read_bytes()).hexdigest() == SHA256
+    assert not app.state.state_manager.list_event_names()
+    assert_writer_joined()
+    print("Genuine NICER unfiltered transfer cancelled after", first["bytes_downloaded"],
+          "bytes; exact archive policy, timeouts, redirect/chunk/byte bounds and unrelated FITS preservation verified.", flush=True)
+
+
 async def disconnect(app, client, directory):
     target = directory / NUSTAR_NAME
     payload = {
@@ -969,6 +1025,8 @@ async def main(mode, mission):
                 directory = Path(temporary).resolve()
                 if mode == "download":
                     await download(app, client, address, directory)
+                elif mode == "download-contract":
+                    await download_contract(app, directory)
                 elif mode == "disconnect":
                     await disconnect(app, client, directory)
                 elif mode == "concurrency":
@@ -981,7 +1039,7 @@ async def main(mode, mission):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("browse", "rxte", "mission-browse", "crawl", "crawl-limits", "crawl-disconnect", "search", "search-timeout", "name", "download", "disconnect", "concurrency", "publication", "refusal"))
+    parser.add_argument("mode", choices=("browse", "rxte", "mission-browse", "crawl", "crawl-limits", "crawl-disconnect", "search", "search-timeout", "name", "download", "download-contract", "disconnect", "concurrency", "publication", "refusal"))
     parser.add_argument("--mission", choices=("XMM-Newton", "IXPE", "Swift", "Chandra", "NuSTAR", *GUIDE_EVENT_URLS))
     arguments = parser.parse_args()
     if (arguments.mode == "mission-browse") != (arguments.mission is not None):
