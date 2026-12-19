@@ -9,6 +9,7 @@ import threading
 import time
 from concurrent.futures import Future
 from contextlib import asynccontextmanager, chdir
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -1402,83 +1403,132 @@ def test_batch_size_reports_exact_bytes_in_selection_order(tmp_path: Path) -> No
     assert [row["size_bytes"] for row in entries] == sizes
 
 
-def _write_slice_observation(path: Path, *, with_gti=True, nrows=131072) -> np.ndarray:
-    rows = np.arange(nrows)
-    times = (rows + 0.5) / 256
-    events = fits.BinTableHDU.from_columns(
-        [
-            fits.Column(name="TIME", format="D", unit="s", array=times),
-            fits.Column(name="PI", format="J", array=100 + rows % 200),
-        ],
-        name="EVENTS",
-    )
+@dataclass(frozen=True)
+class _MeasuredClock:
+    time: np.ndarray
+    pi: np.ndarray
+    gti: np.ndarray
+    dt: float
+    mjdref: float
+    bounds: np.ndarray
+    window: tuple[float, float]
+
+
+def _write_slice_observation(path: Path, *, with_gti=True, large=False):
+    """Re-encode actual NICER measured photons on a nearby integer-day epoch."""
+    from tests.mission_nicer import OBSERVATION, checked_observation
+
+    if large:
+        from tests.test_io_utility_service import NICER_TUTORIAL, tutorial_rows
+        if not NICER_TUTORIAL.is_file():
+            pytest.skip("Optional verified NICER spectral timing tutorial observation unavailable")
+        source = tutorial_rows(524288)
+        time, pi, gtis = source.time, source.pi, source.gti
+        base = int(time[0] // 86400) * 86400
+        mjdref = float(source.mjdref) + base / 86400
+        dt = float(source.dt)
+        system, reference = source.timesys.upper(), source.timeref.upper()
+        bounds = np.asarray([time[0], time[-1]], dtype=np.longdouble)
+        gtis = np.column_stack([np.maximum(gtis[:, 0], bounds[0]), np.minimum(gtis[:, 1], bounds[1])])
+        gtis = gtis[gtis[:, 0] < gtis[:, 1]]
+        obsid = "1200120106"
+    else:
+        time, pi, _, gtis = checked_observation()
+        base = int(time[0] // 86400) * 86400
+        with fits.open(OBSERVATION, memmap=False) as original:
+            h = original["EVENTS"].header
+            mjdref = h["MJDREFI"] + h["MJDREFF"] + base / 86400
+            dt = h["TIMEDEL"]
+            system, reference = h["TIMESYS"], h["TIMEREF"]
+            bounds = np.array([h["TSTART"], h["TSTOP"]], dtype=np.longdouble) + h["TIMEZERO"]
+            obsid = h["OBS_ID"]
+    # Already centred measured photon times; TIMEPIXR=0.5 avoids applying a
+    # second half-bin shift. The binary64 FITS column is in a nearby epoch.
+    time = np.asarray(time - base, dtype=float)
+    gtis = np.asarray(gtis - base, dtype=float)
+    bounds = np.asarray(bounds - base, dtype=float)
+    longest = gtis[np.argmax(np.diff(gtis, axis=1))]
+    window = (float(longest[0] + 1), float(min(longest[1], longest[0] + 33)))
+    assert np.any((time >= window[0]) & (time < window[1]))
+    events = fits.BinTableHDU.from_columns([
+        fits.Column(name="TIME", format="D", unit="s", array=time),
+        fits.Column(name="PI", format="J", array=pi),
+    ], name="EVENTS")
     events.header.update(
-        TELESCOP="NICER",
-        INSTRUME="XTI",
-        MJDREFI=58000,
-        MJDREFF=0.0,
-        TIMESYS="TT",
-        TIMEUNIT="s",
-        TIMEDEL=1 / 256,
-        TSTART=0.0,
-        TSTOP=512.0,
+        TELESCOP="NICER", INSTRUME="XTI", OBS_ID=obsid,
+        MJDREFI=int(mjdref), MJDREFF=mjdref-int(mjdref), TIMESYS=system,
+        TIMEREF=reference, TIMEUNIT="s", TIMEDEL=dt, TIMEPIXR=0.5,
+        TIMEZERO=0.0, TSTART=bounds[0], TSTOP=bounds[1],
     )
-    hdus = [fits.PrimaryHDU(), events]
+    primary = fits.PrimaryHDU()
+    primary.header.update(TELESCOP="NICER", INSTRUME="XTI", OBS_ID=obsid)
+    hdus = [primary, events]
     if with_gti:
-        hdus.append(
-            fits.BinTableHDU.from_columns(
-                [
-                    fits.Column(name="START", format="D", array=[0.0, 224.0]),
-                    fits.Column(name="STOP", format="D", array=[192.0, 512.0]),
-                ],
-                name="GTI",
-            )
-        )
+        gti = fits.BinTableHDU.from_columns([
+            fits.Column(name="START", format="D", unit="s", array=gtis[:, 0]),
+            fits.Column(name="STOP", format="D", unit="s", array=gtis[:, 1]),
+        ], name="GTI")
+        gti.header.update(TIMEUNIT="s", TIMEZERO=0.0)
+        hdus.append(gti)
     fits.HDUList(hdus).writeto(path, checksum=True)
-    return times
+    return _MeasuredClock(time, pi, gtis, dt, mjdref, bounds, window)
 
 
-def _load_observation_slice(service, path, mode, **kwargs):
-    params = dict(
-        file_path=str(path),
-        file_grant=_grant(path),
-        name="selected",
-        notes="slice test",
-        **kwargs,
-    )
-    if mode == "time":
-        return service.load_event_list_by_time_range(
-            start_time=128, end_time=160, **params
-        )
+def _close_time(actual, expected):
+    expected = np.asarray(expected)
+    # Binary64 encoding and unit conversion are compared within a few ULPs
+    # at the largest returned coordinate; the tolerance is below a NICER tick.
+    atol = 4 * np.spacing(float(np.max(np.abs(expected), initial=1.0)))
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=atol)
+
+
+def _clip(gtis, start, stop):
+    return np.array([[max(lo, start), min(hi, stop)] for lo, hi in gtis if lo < stop and start < hi]).reshape(-1, 2)
+
+
+def _selection(measured, mode, start=None, stop=None):
+    if mode == "full":
+        return slice(None)
     if mode == "index":
-        return service.load_event_list_by_event_count(
-            start_index=65534, count=103, **params
-        )
+        return slice(65534, 65637)
+    if start is None:
+        start, stop = measured.window
+    return (measured.time >= start) & (measured.time < stop)
+
+
+def _load_observation_slice(service, path, measured, mode, **kwargs):
+    params = dict(file_path=str(path), file_grant=_grant(path), name="selected", notes="slice test", **kwargs)
+    if mode == "time":
+        return service.load_event_list_by_time_range(start_time=measured.window[0] - measured.gti[0, 0], end_time=measured.window[1] - measured.gti[0, 0], time_origin="gti_start", **params)
+    if mode == "index":
+        return service.load_event_list_by_event_count(start_index=65534, count=103, **params)
     return service.load_event_list(**params)
 
 
 @pytest.mark.parametrize("mode", ["full", "time", "index"])
-def test_ingestion_cannot_overwrite_a_late_name_claim(tmp_path: Path, mode: str):
+def test_ingestion_cannot_overwrite_a_late_name_claim(tmp_path, mode, grant_session):
+    grant_session.submit(_late_claim, tmp_path, mode).result(timeout=60)
+
+
+def _late_claim(tmp_path, mode):
     import sys
+    from tests.mission_rxte import observed_window
 
     path = tmp_path / "events.evt"
-    _write_slice_observation(path)
+    measured = _write_slice_observation(path)
     state = StateManager()
-    winner = EventList(time=np.array([9.0, 9.5]), gti=[[9.0, 10.0]])
+    winner = observed_window()
     claimed = []
 
-    # Insert another real observation after the reader has obtained the new
-    # photons, before validation and publication. Leave every method intact.
     def claim_during_read(frame, event, arg):
-        if event == "call" and frame.f_code is DataService._fix_inverted_gti.__code__:
-            if not claimed:
-                assert state.add_event_data_if_absent("selected", winner)
-                claimed.append(state.get_event_identity("selected"))
+        if event == "call" and frame.f_code is DataService._fix_inverted_gti.__code__ and not claimed:
+            assert state.add_event_data_if_absent("selected", winner)
+            claimed.append(state.get_event_identity("selected"))
 
     previous = sys.getprofile()
     try:
         sys.setprofile(claim_during_read)
-        result = _load_observation_slice(DataService(state), path, mode)
+        result = _load_observation_slice(DataService(state), path, measured, mode)
     finally:
         sys.setprofile(previous)
     assert claimed and not result["success"]
@@ -1488,169 +1538,161 @@ def test_ingestion_cannot_overwrite_a_late_name_claim(tmp_path: Path, mode: str)
 
 
 @pytest.mark.parametrize("mode", ["full", "time", "index"])
-def test_ingestion_cancelled_during_validation_does_not_publish(
-    tmp_path: Path, mode: str
-):
+def test_ingestion_cancelled_during_validation_does_not_publish(tmp_path, mode, grant_session):
+    grant_session.submit(_cancel_validation, tmp_path, mode).result(timeout=60)
+
+
+def _cancel_validation(tmp_path, mode):
     import sys
 
     path = tmp_path / "events.evt"
-    _write_slice_observation(path)
+    measured = _write_slice_observation(path)
     state = StateManager()
     cancelled = threading.Event()
 
     def cancel_during_validation(frame, event, arg):
-        if (
-            event == "call"
-            and frame.f_code is DataService._validate_data_quality.__code__
-        ):
+        if event == "call" and frame.f_code is DataService._validate_data_quality.__code__:
             cancelled.set()
 
     previous = sys.getprofile()
     try:
         sys.setprofile(cancel_during_validation)
-        result = _load_observation_slice(
-            DataService(state), path, mode, _cancellation_check=cancelled.is_set
-        )
+        result = _load_observation_slice(DataService(state), path, measured, mode, _cancellation_check=cancelled.is_set)
     finally:
         sys.setprofile(previous)
     assert cancelled.is_set()
-    assert not state.has_event_data("selected")
-    assert not result["success"]
+    assert not state.has_event_data("selected") and not result["success"]
 
 
 @pytest.mark.parametrize("mode", ["time", "index"])
 @pytest.mark.parametrize("compressed", [False, True])
-def test_partial_fits_uses_one_snapshot_without_reading_all_times(
-    tmp_path: Path, mode: str, compressed: bool
-):
+def test_partial_fits_uses_one_snapshot_without_reading_all_times(tmp_path, mode, compressed, grant_session):
+    grant_session.submit(_partial_snapshot_once, tmp_path, mode, compressed).result(timeout=60)
+
+
+def _partial_snapshot_once(tmp_path, mode, compressed):
     import sys
 
     path = tmp_path / "events.evt"
-    times = _write_slice_observation(path)
+    measured = _write_slice_observation(path)
     if compressed:
+        original = path
         path = path.with_suffix(".evt.gz")
-        path.write_bytes(gzip.compress((tmp_path / "events.evt").read_bytes()))
+        path.write_bytes(gzip.compress(original.read_bytes()))
     state = StateManager()
     service = DataService(state)
     full = service.load_event_list(str(path), "full", file_grant=_grant(path))
     assert full["success"], full
     reference = state.get_event_data("full")
     reader = data_service_module.FITSTimeseriesReader
-    reader_paths = []
-    spools = []
-    time_slices = []
+    reader_paths, spools, time_slices = [], [], []
 
     def observe_reads(frame, event, arg):
         if event != "call":
             return
-        if (
-            frame.f_code
-            is data_service_module.tempfile.SpooledTemporaryFile.__init__.__code__
-        ):
+        if frame.f_code is data_service_module.tempfile.SpooledTemporaryFile.__init__.__code__:
             spools.append(True)
         if frame.f_code is reader.__init__.__code__:
             reader_paths.append(frame.f_locals["fname"])
-        if frame.f_code is reader.__getitem__.__code__:
-            if frame.f_locals["self"].data_kind == "times":
-                time_slices.append(frame.f_locals["index"])
+        if frame.f_code is reader.__getitem__.__code__ and frame.f_locals["self"].data_kind == "times":
+            time_slices.append(frame.f_locals["index"])
 
     previous = sys.getprofile()
     try:
         sys.setprofile(observe_reads)
-        result = _load_observation_slice(service, path, mode)
+        result = _load_observation_slice(service, path, measured, mode)
     finally:
         sys.setprofile(previous)
     assert result["success"], result
     summary = result["data"]
     info = summary["lazy_loading_info"]
-    selection = slice(128 * 256, 160 * 256) if mode == "time" else slice(65534, 65637)
+    selection = _selection(measured, mode)
     selected = state.get_event_data("selected")
-    np.testing.assert_array_equal(selected.time, times[selection])
+    np.testing.assert_array_equal(selected.time, measured.time[selection])
     np.testing.assert_array_equal(selected.time, reference.time[selection])
-    np.testing.assert_array_equal(selected.pi, reference.pi[selection])
-    np.testing.assert_array_equal(
-        selected.gti, [[128, 160]] if mode == "time" else reference.gti
-    )
+    np.testing.assert_array_equal(selected.pi, measured.pi[selection])
+    np.testing.assert_array_equal(selected.gti, _clip(measured.gti, *measured.window) if mode == "time" else reference.gti)
     assert summary["notes"] == "slice test"
     assert selected.mjdref == reference.mjdref
-    assert info["total_file_events"] == len(times)
-    assert info["total_file_duration"] == 480
-    assert info["events_loaded_percent"] == len(selected.time) / len(times) * 100
-    assert reader_paths and all(
-        Path(name) != path and not Path(name).exists() for name in reader_paths
-    )
+    assert info["total_file_events"] == len(measured.time)
+    assert info["total_file_duration"] == np.diff(measured.gti, axis=1).sum()
+    assert info["events_loaded_percent"] == len(selected.time) / len(measured.time) * 100
+    assert reader_paths and all(Path(name) != path and not Path(name).exists() for name in reader_paths)
     assert (len(set(reader_paths)), time_slices) == (1, [])
     assert len(spools) == int(compressed)
     assert selected.pi.flags.owndata
 
 
-def test_partial_fits_duration_without_gti_includes_the_final_chunk(tmp_path: Path):
+def test_partial_fits_duration_without_gti_includes_the_final_chunk(tmp_path, grant_session):
+    grant_session.submit(_duration_final_chunk, tmp_path).result(timeout=60)
+
+
+def _duration_final_chunk(tmp_path):
     path = tmp_path / "events.evt"
-    times = _write_slice_observation(path, with_gti=False, nrows=131073)
+    measured = _write_slice_observation(path, with_gti=False)
     state = StateManager()
-    result = _load_observation_slice(DataService(state), path, "index")
+    result = _load_observation_slice(DataService(state), path, measured, "index")
     assert result["success"], result
     info = result["data"]["lazy_loading_info"]
-    assert info["total_file_events"] == len(times)
-    assert info["total_file_duration"] == times[-1] - times[0]
-    np.testing.assert_array_equal(
-        state.get_event_data("selected").time, times[65534:65637]
-    )
+    assert info["total_file_events"] == len(measured.time)
+    assert info["total_file_duration"] == measured.time[-1] - measured.time[0]
+    np.testing.assert_array_equal(state.get_event_data("selected").time, measured.time[65534:65637])
 
 
 @pytest.mark.parametrize("compressed", [False, True])
 @pytest.mark.parametrize("has_bounds", [False, True])
-def test_metadata_preview_limits_fallback_to_two_time_cells(
-    tmp_path, compressed, has_bounds
-):
+def test_metadata_preview_limits_fallback_to_two_time_cells(tmp_path, compressed, has_bounds, grant_session):
+    grant_session.submit(_metadata_two_cells, tmp_path, compressed, has_bounds).result(timeout=60)
+
+
+def _metadata_two_cells(tmp_path, compressed, has_bounds):
     import sys
 
     path = tmp_path / "events.evt"
-    times = _write_slice_observation(path)
+    measured = _write_slice_observation(path)
     if not has_bounds:
-        with fits.open(path, mode="update") as hdus:
+        with fits.open(path, mode="update", memmap=False) as hdus:
             del hdus[1].header["TSTART"]
             del hdus[1].header["TSTOP"]
+            # Equivalent binary coordinate encoding of measured times.
+            hdus[1].data["TIME"] = 2 * (measured.time - 16)
             hdus[1].header.update(TSCAL1=0.5, TZERO1=16.0)
-            times = times * 0.5 + 16
     if compressed:
         compressed_path = tmp_path / "events.evt.gz"
         compressed_path.write_bytes(gzip.compress(path.read_bytes()))
         path = compressed_path
-
     time_reads = []
 
     def observe_time_reads(frame, event, arg):
-        if event == "call" and frame.f_code is fits.FITS_rec.field.__code__:
-            if frame.f_locals["key"] == "TIME":
-                time_reads.append(len(frame.f_locals["self"]))
+        if event == "call" and frame.f_code is fits.FITS_rec.field.__code__ and frame.f_locals["key"] == "TIME":
+            time_reads.append(len(frame.f_locals["self"]))
 
     previous = sys.getprofile()
     try:
         sys.setprofile(observe_time_reads)
-        result = DataService(StateManager()).get_file_metadata(
-            str(path), file_grant=_grant(path)
-        )
+        result = DataService(StateManager()).get_file_metadata(str(path), file_grant=_grant(path))
     finally:
         sys.setprofile(previous)
     assert result["success"], result
     meta = result["data"]
-    assert meta["time_range"] == ([0.0, 512.0] if has_bounds else [times[0], times[-1]])
-    assert meta["gti_list"] == [[0, 192], [224, 512]]
-    assert meta["total_gti_time"] == 480
-    assert meta["total_events"] == len(times)
+    _close_time(meta["time_range"], measured.bounds if has_bounds else measured.time[[0, -1]])
+    np.testing.assert_array_equal(meta["gti_list"], measured.gti)
+    assert meta["total_gti_time"] == np.diff(measured.gti, axis=1).sum()
+    assert meta["total_events"] == len(measured.time)
     assert meta["file_size_mb"] == path.stat().st_size / 1024**2
     assert time_reads == ([] if has_bounds else [1, 1])
 
 
 @pytest.mark.parametrize("interrupt", ["cancel", "mutate"])
-def test_partial_fits_fails_closed_during_snapshot(tmp_path, interrupt):
+def test_partial_fits_fails_closed_during_snapshot(tmp_path, interrupt, grant_session):
+    grant_session.submit(_snapshot_interrupted, tmp_path, interrupt).result(timeout=60)
+
+
+def _snapshot_interrupted(tmp_path, interrupt):
     path = tmp_path / "events.evt"
     _write_slice_observation(path)
     state = StateManager()
-    with data_service_module._open_granted_source(
-        str(path), _grant(path), None
-    ) as source:
+    with data_service_module._open_granted_source(str(path), _grant(path), None) as source:
         triggered = False
 
         def check_copy():
@@ -1667,201 +1709,180 @@ def test_partial_fits_fails_closed_during_snapshot(tmp_path, interrupt):
         error = InterruptedError if interrupt == "cancel" else OSError
         message = "cancelled" if interrupt == "cancel" else "changed"
         with pytest.raises(error, match=message):
-            DataService(state).load_event_list_by_event_count(
-                str(path),
-                "selected",
-                _file_source=source,
-                _cancellation_check=check_copy,
-            )
-    assert triggered
-    assert not state.has_event_data("selected")
+            DataService(state).load_event_list_by_event_count(str(path), "selected", _file_source=source, _cancellation_check=check_copy)
+    assert triggered and not state.has_event_data("selected")
 
 
-def test_time_scan_releases_mapped_rows_and_respects_cancellation(tmp_path):
+def test_time_scan_releases_mapped_rows_and_respects_cancellation(tmp_path, grant_session):
+    grant_session.submit(_mapped_scan, tmp_path).result(timeout=60)
+
+
+def _mapped_scan(tmp_path):
     import weakref
 
     path = tmp_path / "events.evt"
-    times = _write_slice_observation(path)
-    with fits.open(path, mode="update") as hdus:
+    measured = _write_slice_observation(path)
+    with fits.open(path, mode="update", memmap=False) as hdus:
+        hdus[1].data["TIME"] = 2 * (measured.time - 16)
         hdus[1].header.update(TSCAL1=0.5, TZERO1=16.0, TIMEZERO=8.0)
-    expected = times * 0.5 + 24
+    expected = measured.time + 8
     cancelled = threading.Event()
-    with data_service_module._open_granted_source(
-        str(path), _grant(path), None
-    ) as source:
-        with data_service_module._partial_event_source(
-            source, "ogip", None
-        ) as snapshot:
-            with data_service_module._partial_fits_reader(
-                snapshot, data_kind="times"
-            ) as reader:
+    with data_service_module._open_granted_source(str(path), _grant(path), None) as source:
+        with data_service_module._partial_event_source(source, "ogip", None) as snapshot:
+            with data_service_module._partial_fits_reader(snapshot, data_kind="times") as reader:
                 first_map = weakref.ref(reader.data_hdu.data)
-                chunks = data_service_module._fits_time_chunks(
-                    reader, len(times), cancelled.is_set, window_bytes=12 * 65536
-                )
-                first = next(chunks)
-                second = next(chunks)
+                chunks = data_service_module._fits_time_chunks(reader, len(expected), cancelled.is_set, window_bytes=12 * 65536)
+                first, second = next(chunks), next(chunks)
                 assert first_map() is None
-                np.testing.assert_array_equal(first, expected[:65536])
-                np.testing.assert_array_equal(second, expected[65536:])
+                _close_time(first, expected[:65536])
+                _close_time(second, expected[65536:])
                 assert list(chunks) == []
-                scan = data_service_module._fits_time_chunks(
-                    reader, len(times), cancelled.is_set
-                )
+                scan = data_service_module._fits_time_chunks(reader, len(expected), cancelled.is_set)
                 np.testing.assert_array_equal(next(scan), first)
                 cancelled.set()
                 with pytest.raises(InterruptedError, match="cancelled"):
                     next(scan)
 
 
-def test_snapshot_reader_closes_before_file_removal_even_if_reader_is_retained(
-    tmp_path,
-):
+def test_snapshot_reader_closes_before_file_removal_even_if_reader_is_retained(tmp_path, grant_session):
+    grant_session.submit(_snapshot_reader_closed, tmp_path).result(timeout=60)
+
+
+def _snapshot_reader_closed(tmp_path):
     path = tmp_path / "events.evt"
-    _write_slice_observation(path)
-    with fits.open(path, mode="update") as hdus:
-        hdus[0].header.update(TELESCOP="NICER", INSTRUME="XTI")
-    with data_service_module._open_granted_source(
-        str(path), _grant(path), None
-    ) as source:
-        with data_service_module._partial_event_source(
-            source, "ogip", None
-        ) as snapshot:
-            with data_service_module._partial_fits_reader(
-                snapshot, data_kind="times"
-            ) as reader:
+    measured = _write_slice_observation(path)
+    with data_service_module._open_granted_source(str(path), _grant(path), None) as source:
+        with data_service_module._partial_event_source(source, "ogip", None) as snapshot:
+            with data_service_module._partial_fits_reader(snapshot, data_kind="times") as reader:
                 first = reader[:10]
                 handle = reader.data_hdu.fileinfo()["file"]
                 assert not handle.closed
             assert handle.closed
-    np.testing.assert_array_equal(first, (np.arange(10) + 0.5) / 256)
+    np.testing.assert_array_equal(first, measured.time[:10])
     assert not Path(snapshot).exists()
 
 
 @pytest.mark.parametrize("mode", ["full", "index", "time", "absolute"])
-def test_event_timezero_keeps_photons_and_gtis_on_one_clock(tmp_path, mode):
+def test_event_timezero_keeps_photons_and_gtis_on_one_clock(tmp_path, mode, grant_session):
+    grant_session.submit(_timezero_clock, tmp_path, mode).result(timeout=60)
+
+
+def _timezero_clock(tmp_path, mode):
     path = tmp_path / "offset.evt"
-    times = _write_slice_observation(path)
+    measured = _write_slice_observation(path)
     offset = 12345.25
-    with fits.open(path, mode="update") as hdus:
+    with fits.open(path, mode="update", memmap=False) as hdus:
         for hdu in hdus[1:]:
             hdu.header.update(TIMEZERO=offset, TIMEUNIT="s")
-
     state = StateManager()
     service = DataService(state)
     if mode == "absolute":
-        result = service.load_event_list_by_time_range(
-            file_path=str(path), file_grant=_grant(path), name="selected",
-            start_time=offset + 128, end_time=offset + 160,
-        )
+        start, stop = measured.window
+        result = service.load_event_list_by_time_range(file_path=str(path), file_grant=_grant(path), name="selected", start_time=start+offset, end_time=stop+offset, time_origin="absolute")
     else:
-        result = _load_observation_slice(service, path, mode)
+        result = _load_observation_slice(service, path, measured, mode)
     assert result["success"], result
     events = state.get_event_data("selected")
+    selection = _selection(measured, mode)
+    expected_gti = (_clip(measured.gti, *measured.window) if mode in ("time", "absolute") else measured.gti) + offset
+    _close_time(events.gti, expected_gti)
     if mode in ("time", "absolute"):
-        selected = np.flatnonzero((times >= 128) & (times < 160))
-        expected_gti = np.array([[128, 160]]) + offset
-        np.testing.assert_array_equal(events.gti, expected_gti)
-        np.testing.assert_array_equal(
-            result["data"]["lazy_loading_info"]["actual_range"], expected_gti[0]
-        )
-    else:
-        selected = np.arange(len(times)) if mode == "full" else np.arange(65534, 65637)
-        np.testing.assert_array_equal(events.gti, np.array([[0, 192], [224, 512]]) + offset)
-    np.testing.assert_array_equal(events.time, times[selected] + offset)
-    np.testing.assert_array_equal(events.pi, 100 + selected % 200)
+        _close_time(result["data"]["lazy_loading_info"]["actual_range"], np.array(measured.window) + offset)
+    _close_time(events.time, measured.time[selection] + offset)
+    np.testing.assert_array_equal(events.pi, measured.pi[selection])
 
 
-@pytest.mark.parametrize("start,end", [(0, 512), (160, 256), (480, 580)])
-def test_offset_time_selection_clips_gtis_without_double_shift(tmp_path, start, end):
+@pytest.mark.parametrize("case", ["entire", "gap", "past_end"])
+def test_offset_time_selection_clips_gtis_without_double_shift(tmp_path, case, grant_session):
+    grant_session.submit(_offset_clips_gtis, tmp_path, case).result(timeout=60)
+
+
+def _offset_clips_gtis(tmp_path, case):
     path = tmp_path / "offset.evt"
-    times = _write_slice_observation(path)
+    measured = _write_slice_observation(path)
     offset = -5.125
-    with fits.open(path, mode="update") as hdus:
+    with fits.open(path, mode="update", memmap=False) as hdus:
         for hdu in hdus[1:]:
             hdu.header.update(TIMEZERO=offset, TIMEUNIT="s")
+    if case == "entire":
+        start, end = measured.bounds
+    elif case == "gap":
+        start, end = measured.gti[0].mean(), measured.gti[1].mean()
+    else:
+        start, end = measured.gti[-1].mean(), measured.bounds[1] + 10
     state = StateManager()
-    result = DataService(state).load_event_list_by_time_range(
-        file_path=str(path), file_grant=_grant(path), name="selected",
-        start_time=start, end_time=end,
-    )
+    result = DataService(state).load_event_list_by_time_range(file_path=str(path), file_grant=_grant(path), name="selected", start_time=float(start-measured.gti[0, 0]), end_time=float(end-measured.gti[0, 0]), time_origin="gti_start")
     assert result["success"], result
     events = state.get_event_data("selected")
-    intervals = np.array([
-        [max(start, lo), min(end, hi)]
-        for lo, hi in [(0, 192), (224, 512)] if lo < end and start < hi
-    ])
-    np.testing.assert_array_equal(events.gti, intervals + offset)
-    np.testing.assert_array_equal(events.time, times[(times >= start) & (times < end)] + offset)
-    np.testing.assert_array_equal(
-        result["data"]["lazy_loading_info"]["actual_range"],
-        np.array([start, min(end, 512)]) + offset,
-    )
+    _close_time(events.gti, _clip(measured.gti, start, end) + offset)
+    mask = (measured.time >= start) & (measured.time < end)
+    _close_time(events.time, measured.time[mask] + offset)
+    np.testing.assert_array_equal(events.pi, measured.pi[mask])
+    _close_time(result["data"]["lazy_loading_info"]["actual_range"], np.array([max(start, measured.gti[0, 0]), min(end, measured.gti[-1, 1])]) + offset)
 
 
 @pytest.mark.parametrize("offset", [0.0, 12345.25])
 @pytest.mark.parametrize("case", ["first", "last", "later_hdu", "coincident"])
-def test_time_slice_exact_fits_edges_and_selected_extension(tmp_path, case, offset):
+def test_time_slice_exact_fits_edges_and_selected_extension(tmp_path, case, offset, grant_session):
+    grant_session.submit(_time_slice_edges, tmp_path, case, offset).result(timeout=60)
+
+
+def _coincident_bounds(measured):
+    pairs = np.flatnonzero(np.diff(measured.time) == 0)
+    assert len(pairs) > 0
+    i = pairs[0]
+    return float(measured.time[i]), float(measured.time[i+2])
+
+
+def _time_slice_edges(tmp_path, case, offset):
     path = tmp_path / "boundaries.evt"
-    times = _write_slice_observation(path)
-    start, stop = 128.0, 160.0
-    with fits.open(path, mode="update") as hdus:
+    measured = _write_slice_observation(path)
+    start, stop = measured.window
+    with fits.open(path, mode="update", memmap=False) as hdus:
         for hdu in hdus[1:]:
             hdu.header.update(TIMEZERO=offset, TIMEUNIT="s")
-        # A sub-millisecond cut can exclude real photons even when both
-        # requested GTI edges are close to the observation endpoints.
-        if case in {"first", "last"}:
-            times[:3] = [0.0, 0.00025, 0.0005]
-            times[-3:] = [511.99925, 511.9995, 511.99975]
-            start, stop = (0.0005, 512.0) if case == "first" else (0, 511.9995)
+        if case == "first":
+            start, stop = measured.time[2], measured.bounds[1]
+        if case == "last":
+            start, stop = measured.bounds[0], measured.time[-2]
         if case == "coincident":
-            start, stop = 255.9995, 256.0005
-            times[65530:65542] = [start] * 4 + [256.0] * 4 + [stop] * 4
-        hdus[1].data["TIME"] = times
+            start, stop = _coincident_bounds(measured)
         if case == "later_hdu":
-            hdus[0].header.update(TELESCOP="NICER", INSTRUME="XTI")
+            # Insert another actual recorded time column before EVENTS. Its
+            # ancillary extension name must not make it the selected events.
             hdus.insert(1, fits.BinTableHDU.from_columns([
-                fits.Column(name="TIME", format="D", array=[0.0, 512.0]),
+                fits.Column(name="TIME", format="D", array=measured.gti[:, 0]),
             ], name="HOUSEKEEPING"))
-
     state = StateManager()
-    result = DataService(state).load_event_list_by_time_range(
-        file_path=str(path), file_grant=_grant(path), name="selected",
-        start_time=start, end_time=stop,
-    )
+    result = DataService(state).load_event_list_by_time_range(file_path=str(path), file_grant=_grant(path), name="selected", start_time=float(start-measured.gti[0,0]), end_time=float(stop-measured.gti[0,0]), time_origin="gti_start")
     assert result["success"], result
     events = state.get_event_data("selected")
-    indices = np.flatnonzero((times >= start) & (times < stop))
-    np.testing.assert_array_equal(events.time, times[indices] + offset)
-    np.testing.assert_array_equal(events.pi, 100 + indices % 200)
-    intervals = np.array([
-        [max(start, lo), min(stop, hi)]
-        for lo, hi in [(0, 192), (224, 512)] if lo < stop and start < hi
-    ])
-    np.testing.assert_array_equal(events.gti, intervals + offset)
-    assert result["data"]["lazy_loading_info"]["total_file_events"] == len(times)
+    indices = _selection(measured, "time", start, stop)
+    _close_time(events.time, measured.time[indices] + offset)
+    np.testing.assert_array_equal(events.pi, measured.pi[indices])
+    _close_time(events.gti, _clip(measured.gti, start, stop) + offset)
+    assert result["data"]["lazy_loading_info"]["total_file_events"] == len(measured.time)
 
 
-@pytest.mark.parametrize("start,stop", [(0.0005, 512.0), (255.9995, 256.0005)])
-def test_absolute_fits_slice_compares_to_the_returned_photon_clock(tmp_path, start, stop):
+@pytest.mark.parametrize("case", ["first", "coincident"])
+def test_absolute_fits_slice_compares_to_the_returned_photon_clock(tmp_path, case, grant_session):
+    grant_session.submit(_absolute_edges, tmp_path, case).result(timeout=60)
+
+
+def _absolute_edges(tmp_path, case):
     path = tmp_path / "absolute.evt"
-    times = _write_slice_observation(path)
+    measured = _write_slice_observation(path)
     offset = 12345.25
-    with fits.open(path, mode="update") as hdus:
+    with fits.open(path, mode="update", memmap=False) as hdus:
         for hdu in hdus[1:]:
             hdu.header.update(TIMEZERO=offset, TIMEUNIT="s")
-        times[:3] = [0.0, 0.00025, 0.0005]
-        times[65530:65542] = [255.9995] * 4 + [256.0] * 4 + [256.0005] * 4
-        hdus[1].data["TIME"] = times
+    start, stop = (float(measured.time[2]), float(measured.bounds[1])) if case == "first" else _coincident_bounds(measured)
     state = StateManager()
     service = DataService(state)
-    assert _load_observation_slice(service, path, "full")["success"]
+    assert _load_observation_slice(service, path, measured, "full")["success"]
     reference = state.get_event_data("selected")
     start_time, end_time = start + offset, stop + offset
-    result = service.load_event_list_by_time_range(
-        file_path=str(path), file_grant=_grant(path), name="window",
-        start_time=start_time, end_time=end_time,
-    )
+    result = service.load_event_list_by_time_range(file_path=str(path), file_grant=_grant(path), name="window", start_time=start_time, end_time=end_time, time_origin="absolute")
     assert result["success"], result
     events = state.get_event_data("window")
     selected = (reference.time >= start_time) & (reference.time < end_time)
@@ -1869,17 +1890,22 @@ def test_absolute_fits_slice_compares_to_the_returned_photon_clock(tmp_path, sta
     np.testing.assert_array_equal(events.pi, reference.pi[selected])
 
 
-def test_import_gti_warnings_stay_with_dataset_after_summary_and_roundtrip(tmp_path):
+def test_import_gti_warnings_stay_with_dataset_after_summary_and_roundtrip(tmp_path, grant_session):
+    grant_session.submit(_gti_warnings_roundtrip, tmp_path).result(timeout=60)
+
+
+def _gti_warnings_roundtrip(tmp_path):
     from services.project_service import decode, encode
+    from tests.mission_rxte import observed_window
 
     path = tmp_path / "clock.evt"
-    _write_slice_observation(path)
-    with fits.open(path, mode="update") as hdus:
+    measured = _write_slice_observation(path)
+    with fits.open(path, mode="update", memmap=False) as hdus:
         hdus[1].header["TIMEZERO"] = 15
         hdus[2].header["TIMEZERO"] = 0
     state = StateManager()
     service = DataService(state)
-    result = _load_observation_slice(service, path, "full")
+    result = _load_observation_slice(service, path, measured, "full")
     assert result["success"], result
     expected = result["data"]["gti_warnings"]
     assert len(expected) == 2
@@ -1894,23 +1920,28 @@ def test_import_gti_warnings_stay_with_dataset_after_summary_and_roundtrip(tmp_p
         assert reader.get_event_list_info("selected")["data"]["gti_warnings"] == expected
         item["gti_warnings"].clear()
         assert reader.list_event_lists()["data"][0]["gti_warnings"] == expected
-    state.add_event_data("selected", EventList(time=[1, 2], gti=[[0, 3]]))
+    state.add_event_data("selected", observed_window())
     assert "gti_warnings" not in service.list_event_lists()["data"][0]
 
 
 @pytest.mark.parametrize("mode", ["full", "index", "time"])
-def test_disjoint_corrected_gtis_do_not_imply_continuous_exposure(tmp_path, mode):
+def test_disjoint_corrected_gtis_do_not_imply_continuous_exposure(tmp_path, mode, grant_session):
+    grant_session.submit(_disjoint_corrected_gtis, tmp_path, mode).result(timeout=60)
+
+
+def _disjoint_corrected_gtis(tmp_path, mode):
     path = tmp_path / "disjoint.evt"
-    _write_slice_observation(path)
-    with fits.open(path, mode="update") as hdus:
+    measured = _write_slice_observation(path)
+    # The intentionally conflicting repeated GTI extension must not produce
+    # exposure. Disable mmap while appending the real copied HDU on Windows.
+    with fits.open(path, mode="update", memmap=False) as hdus:
         hdus.append(hdus[2].copy())
         hdus[2].header["TIMEZERO"] = 0
-        hdus[3].header["TIMEZERO"] = 1024
+        hdus[3].header["TIMEZERO"] = 2 * (measured.gti[-1, 1] - measured.gti[0, 0])
     state = StateManager()
-    result = _load_observation_slice(DataService(state), path, mode)
+    result = _load_observation_slice(DataService(state), path, measured, mode)
     if mode == "time":
-        assert not result["success"]
-        assert not state.has_event_data("selected")
+        assert not result["success"] and not state.has_event_data("selected")
         return
     assert result["success"], result
     assert state.get_event_data("selected").gti.shape == (0, 2)
@@ -1920,259 +1951,289 @@ def test_disjoint_corrected_gtis_do_not_imply_continuous_exposure(tmp_path, mode
 
 
 def _write_photon_units(path, header_unit, column_unit, *, with_gti=True, bounds=True):
-    times = _write_slice_observation(path, with_gti=with_gti)
+    measured = _write_slice_observation(path, with_gti=with_gti)
     units = {"s": 1, "ms": 1000, "us": 1000000}
     offset = 12345.25
-    with fits.open(path, mode="update") as hdus:
+    with fits.open(path, mode="update", memmap=False) as hdus:
         events = hdus["EVENTS"]
         events.columns["TIME"].unit = column_unit
-        events.data["TIME"] = times * units[column_unit]
+        events.data["TIME"] = measured.time * units[column_unit]
         factor = units[header_unit]
-        events.header.update(
-            TIMEUNIT=header_unit, TIMEZERO=offset * factor, TIMEDEL=factor / 256,
-            TSTART=offset * factor, TSTOP=(offset + 512) * factor,
-        )
+        events.header.update(TIMEUNIT=header_unit, TIMEZERO=offset * factor, TIMEDEL=factor * measured.dt,
+                             TSTART=(offset + measured.bounds[0]) * factor, TSTOP=(offset + measured.bounds[1]) * factor)
         if not bounds:
             del events.header["TSTART"]
             del events.header["TSTOP"]
         if with_gti:
             hdus["GTI"].header.update(TIMEUNIT="ms", TIMEZERO=0)
+            # Set column units explicitly to match GTI header units.
             for column in ("START", "STOP"):
+                hdus["GTI"].columns[column].unit = "ms"
                 hdus["GTI"].data[column] = (hdus["GTI"].data[column] + offset) * 1000
-    return times + offset
+    return measured, offset
 
 
 @pytest.mark.parametrize("header_unit,column_unit", [("s", "ms"), ("ms", "s"), ("ms", "us"), ("ms", "ms")])
 @pytest.mark.parametrize("mode", ["full", "index", "time", "absolute"])
-def test_photon_units_keep_selection_timing_and_identity(tmp_path, header_unit, column_unit, mode):
+def test_photon_units_keep_selection_timing_and_identity(tmp_path, header_unit, column_unit, mode, grant_session):
+    grant_session.submit(_photon_units_identity, tmp_path, header_unit, column_unit, mode).result(timeout=60)
+
+
+def _photon_units_identity(tmp_path, header_unit, column_unit, mode):
     path = tmp_path / "units.evt"
-    times = _write_photon_units(path, header_unit, column_unit)
+    measured, offset = _write_photon_units(path, header_unit, column_unit)
     state = StateManager()
     service = DataService(state)
     if mode == "absolute":
-        result = service.load_event_list_by_time_range(
-            str(path), "selected", start_time=12473.25, end_time=12505.25, file_grant=_grant(path)
-        )
+        result = service.load_event_list_by_time_range(str(path), "selected", start_time=measured.window[0]+offset, end_time=measured.window[1]+offset, file_grant=_grant(path), time_origin="absolute")
     else:
-        result = _load_observation_slice(service, path, mode)
+        result = _load_observation_slice(service, path, measured, mode)
     assert result["success"], result
     events = state.get_event_data("selected")
+    selected = _selection(measured, mode)
+    expected_gti = (_clip(measured.gti, *measured.window) if mode in ("time", "absolute") else measured.gti) + offset
     if mode in ("time", "absolute"):
-        selected = np.flatnonzero((times >= 12473.25) & (times < 12505.25))
-        intervals = [[12473.25, 12505.25]]
-        np.testing.assert_array_equal(result["data"]["lazy_loading_info"]["actual_range"], intervals[0])
-    else:
-        selected = np.arange(len(times)) if mode == "full" else np.arange(65534, 65637)
-        intervals = [[12345.25, 12537.25], [12569.25, 12857.25]]
-    np.testing.assert_array_equal(events.time, times[selected])
-    np.testing.assert_array_equal(events.pi, 100 + selected % 200)
-    np.testing.assert_array_equal(events.gti, intervals)
-    assert events.dt == 1 / 256 and events.timezero == 12345.25
-    assert (events.t_start, events.t_stop) == (12345.25, 12857.25)
-    assert events.mjdref == 58000 and events.timesys == "tt"
-    # Early 2.2 releases retain a mapping instead of a serialized FITS header.
+        _close_time(result["data"]["lazy_loading_info"]["actual_range"], np.array(measured.window) + offset)
+    _close_time(events.time, measured.time[selected] + offset)
+    np.testing.assert_array_equal(events.pi, measured.pi[selected])
+    _close_time(events.gti, expected_gti)
+    assert events.dt == pytest.approx(measured.dt, rel=2e-15) and events.timezero == offset
+    _close_time([events.t_start, events.t_stop], measured.bounds + offset)
+    assert events.mjdref == measured.mjdref and events.timesys == "tt"
     header = fits.Header.fromstring(events.header) if isinstance(events.header, str) else events.header
-    assert header["TIMEUNIT"] == header_unit
-    assert header["TUNIT1"] == column_unit
+    assert header["TIMEUNIT"] == header_unit and header["TUNIT1"] == column_unit
     if mode != "full":
-        assert result["data"]["lazy_loading_info"]["total_file_duration"] == 480
+        expected_duration = np.diff(measured.gti, axis=1).sum()
+        assert result["data"]["lazy_loading_info"]["total_file_duration"] == pytest.approx(expected_duration, abs=1e-8)
 
 
 @pytest.mark.parametrize("bounds", [True, False])
-def test_photon_units_metadata_reports_seconds(tmp_path, bounds):
+def test_photon_units_metadata_reports_seconds(tmp_path, bounds, grant_session):
+    grant_session.submit(_photon_units_metadata, tmp_path, bounds).result(timeout=60)
+
+
+def _photon_units_metadata(tmp_path, bounds):
     path = tmp_path / "units.evt"
-    times = _write_photon_units(path, "ms", "us", bounds=bounds)
+    measured, offset = _write_photon_units(path, "ms", "us", bounds=bounds)
     result = DataService(StateManager()).get_file_metadata(str(path), file_grant=_grant(path))
     assert result["success"], result
     meta = result["data"]
-    expected = [12345.25, 12857.25] if bounds else [times[0], times[-1]]
-    np.testing.assert_array_equal(meta["time_range"], expected)
-    assert meta["duration"] == expected[1] - expected[0]
-    assert meta["total_gti_time"] == 480
-    np.testing.assert_array_equal(meta["gti_list"], [[12345.25, 12537.25], [12569.25, 12857.25]])
+    expected = (measured.bounds if bounds else measured.time[[0, -1]]) + offset
+    _close_time(meta["time_range"], expected)
+    assert meta["duration"] == pytest.approx(expected[1]-expected[0], abs=1e-8)
+    assert meta["total_gti_time"] == pytest.approx(np.diff(measured.gti, axis=1).sum(), abs=1e-8)
+    _close_time(meta["gti_list"], measured.gti + offset)
 
 
-def test_photon_units_no_gti_duration_and_chunked_clock(tmp_path):
+def test_photon_units_no_gti_duration_and_chunked_clock(tmp_path, grant_session):
+    grant_session.submit(_photon_units_no_gti, tmp_path).result(timeout=60)
+
+
+def _photon_units_no_gti(tmp_path):
     path = tmp_path / "no-gti.evt"
-    times = _write_photon_units(path, "ms", "us", with_gti=False)
+    measured, offset = _write_photon_units(path, "ms", "us", with_gti=False)
     state = StateManager()
-    result = _load_observation_slice(DataService(state), path, "index")
+    result = _load_observation_slice(DataService(state), path, measured, "index")
     assert result["success"], result
-    np.testing.assert_array_equal(state.get_event_data("selected").time, times[65534:65637])
-    assert result["data"]["lazy_loading_info"]["total_file_duration"] == times[-1] - times[0]
+    _close_time(state.get_event_data("selected").time, measured.time[65534:65637] + offset)
+    assert result["data"]["lazy_loading_info"]["total_file_duration"] == pytest.approx(measured.time[-1] - measured.time[0], abs=1e-8)
 
 
 @pytest.mark.parametrize("mode", ["full", "time", "index"])
-def test_split_event_zero_and_pixel_offset_use_header_units(tmp_path, mode):
+def test_split_event_zero_and_pixel_offset_use_header_units(tmp_path, mode, grant_session):
+    grant_session.submit(_split_event_zero, tmp_path, mode).result(timeout=60)
+
+
+def _split_event_zero(tmp_path, mode):
     path = tmp_path / "split.evt"
-    times = _write_slice_observation(path)
-    with fits.open(path, mode="update") as hdus:
+    measured = _write_slice_observation(path)
+    with fits.open(path, mode="update", memmap=False) as hdus:
+        hdus[1].header.pop("TIMEZERO")
         hdus[1].header.update(TIMEZERI=12345, TIMEZERF=0.25, TIMEPIXR=0.0)
+        hdus[2].header.pop("TIMEZERO")
     state = StateManager()
-    outcome = _load_observation_slice(DataService(state), path, mode)
+    outcome = _load_observation_slice(DataService(state), path, measured, mode)
     assert outcome["success"], outcome
-    offset = 12345.25 + 0.5 / 256
-    selected = {"full": slice(None), "index": slice(65534, 65637), "time": slice(32768, 40960)}[mode]
+    offset = 12345.25 + 0.5 * measured.dt
     events = state.get_event_data("selected")
-    np.testing.assert_array_equal(events.time, times[selected] + offset)
-    assert events.timezero == offset
-    np.testing.assert_array_equal(
-        events.gti, np.array([[128, 160]] if mode == "time" else [[0, 192], [224, 512]]) + offset
-    )
+    _close_time(events.time, measured.time[_selection(measured, mode)] + offset)
+    assert events.timezero == pytest.approx(offset, abs=1e-11)
+    expected = _clip(measured.gti, *measured.window) if mode == "time" else measured.gti
+    _close_time(events.gti, expected + offset)
 
 
 @pytest.mark.parametrize("key,value", [("TIMESYS", "TDB"), ("MJDREF", 58500), ("TIMEREF", "SOLARSYSTEM")])
 @pytest.mark.parametrize("mode", ["full", "index", "time"])
-def test_clock_conflict_keeps_upstream_values_and_warns(tmp_path, key, value, mode):
+def test_clock_conflict_keeps_upstream_values_and_warns(tmp_path, key, value, mode, grant_session):
+    grant_session.submit(_clock_conflict, tmp_path, key, value, mode).result(timeout=60)
+
+
+def _clock_conflict(tmp_path, key, value, mode):
     path = tmp_path / "reference.evt"
-    times = _write_slice_observation(path)
-    with fits.open(path, mode="update") as hdus:
-        hdus[1].header.update(TIMEREF="LOCAL")
+    measured = _write_slice_observation(path)
+    with fits.open(path, mode="update", memmap=False) as hdus:
         hdus[2].header[key] = value
         hdus[2].header["TIMEZERO"] = 100
     state = StateManager()
-    result = _load_observation_slice(DataService(state), path, mode)
+    result = _load_observation_slice(DataService(state), path, measured, mode)
     assert result["success"], result
     assert "could not be reconciled" in result["data"]["gti_warnings"][0]
     events = state.get_event_data("selected")
-    index = {"full": slice(None), "time": slice(32768, 40960), "index": slice(65534, 65637)}[mode]
-    np.testing.assert_array_equal(events.time, times[index])
-    np.testing.assert_array_equal(events.gti, [[128, 160]] if mode == "time" else [[0, 192], [224, 512]])
+    _close_time(events.time, measured.time[_selection(measured, mode)])
+    _close_time(events.gti, _clip(measured.gti, *measured.window) if mode == "time" else measured.gti)
 
 
-def test_photon_clock_conversion_cancelled_in_second_block_never_publishes(tmp_path):
+def test_photon_clock_conversion_cancelled_in_second_block_never_publishes(tmp_path, grant_session):
+    grant_session.submit(_clock_cancel_second_block, tmp_path).result(timeout=60)
+
+
+def _clock_cancel_second_block(tmp_path):
     import sys
     from services.event_gti_clock import EventClock
 
     path = tmp_path / "units.evt"
-    _write_photon_units(path, "s", "ms")
+    measured, _ = _write_photon_units(path, "s", "ms")
     state = StateManager()
     cancelled = threading.Event()
 
     def cancel_after_block(frame, event, arg):
-        if event == "return" and frame.f_code is EventClock.seconds.__code__:
-            if len(arg) == 65536:
-                cancelled.set()
+        if event == "return" and frame.f_code is EventClock.seconds.__code__ and len(arg) == 65536:
+            cancelled.set()
 
     previous = sys.getprofile()
     try:
         sys.setprofile(cancel_after_block)
-        result = _load_observation_slice(
-            DataService(state), path, "full", _cancellation_check=cancelled.is_set
-        )
+        result = _load_observation_slice(DataService(state), path, measured, "full", _cancellation_check=cancelled.is_set)
     finally:
         sys.setprofile(previous)
-    assert cancelled.is_set()
-    assert not result["success"]
+    assert cancelled.is_set() and not result["success"]
     assert state.list_event_names() == []
 
 
-def test_photon_units_exact_edges_preserve_coincident_photons(tmp_path):
+def test_photon_units_exact_edges_preserve_coincident_photons(tmp_path, grant_session):
+    grant_session.submit(_units_coincident, tmp_path).result(timeout=60)
+
+
+def _units_coincident(tmp_path):
     path = tmp_path / "edges.evt"
-    times = _write_photon_units(path, "s", "us")
-    with fits.open(path, mode="update") as hdus:
-        hdus[1].data["TIME"][65530:65542] = [255999500] * 4 + [256000000] * 4 + [256000500] * 4
+    measured, offset = _write_photon_units(path, "s", "us")
     state = StateManager()
     service = DataService(state)
-    assert _load_observation_slice(service, path, "full")["success"]
+    assert _load_observation_slice(service, path, measured, "full")["success"]
     full = state.get_event_data("selected")
-    np.testing.assert_array_equal(full.time[:65530], times[:65530])
-    lower, upper = float(full.time[65530]), float(full.time[65538])
-    result = service.load_event_list_by_time_range(
-        str(path), "window", start_time=lower, end_time=upper, file_grant=_grant(path)
-    )
+    _close_time(full.time, measured.time + offset)
+    i = np.flatnonzero(np.diff(measured.time) == 0)[0]
+    lower, upper = float(full.time[i]), float(full.time[i+2])
+    result = service.load_event_list_by_time_range(str(path), "window", start_time=lower, end_time=upper, file_grant=_grant(path), time_origin="absolute")
     assert result["success"], result
     expected = (full.time >= lower) & (full.time < upper)
+    assert expected.sum() >= 2
     np.testing.assert_array_equal(state.get_event_data("window").time, full.time[expected])
     np.testing.assert_array_equal(state.get_event_data("window").pi, full.pi[expected])
 
+
 @pytest.mark.parametrize("unit", ["s", "us"])
-def test_scanning_event_units_does_not_copy_entire_fits_columns(tmp_path, unit):
+def test_scanning_event_units_does_not_copy_entire_fits_columns(tmp_path, unit, grant_session):
+    grant_session.submit(_scan_memory, tmp_path, unit).result(timeout=90)
+
+
+def _scan_memory(tmp_path, unit):
     import tracemalloc
 
     path = tmp_path / "scan.evt"
-    times = _write_slice_observation(path, nrows=524288)
+    measured = _write_slice_observation(path, large=True)
     if unit == "us":
-        with fits.open(path, mode="update") as hdus:
+        with fits.open(path, mode="update", memmap=False) as hdus:
             hdus[1].columns["TIME"].unit = unit
-            hdus[1].data["TIME"] = times * 1_000_000
+            hdus[1].data["TIME"] = measured.time * 1_000_000
     with data_service_module._partial_fits_reader(str(path), data_kind="times") as reader:
-        # The reader has already mapped the table when the scan checks units.
-        assert len(reader.data_hdu.data) == len(times)
-        chunks = data_service_module._fits_time_chunks(
-            reader, len(times), None, chunk_size=4096, window_bytes=12 * 4096
-        )
+        assert len(reader.data_hdu.data) == len(measured.time)
+        chunks = data_service_module._fits_time_chunks(reader, len(measured.time), None, chunk_size=4096, window_bytes=12 * 4096)
         tracemalloc.start()
         try:
-            first = next(chunks)
-            second = next(chunks)
+            first, second = next(chunks), next(chunks)
             _, peak = tracemalloc.get_traced_memory()
         finally:
             tracemalloc.stop()
-        np.testing.assert_array_equal(first, times[:4096])
-        np.testing.assert_array_equal(second, times[4096:8192])
-        # Each batch is 48 KiB. A single copy of TIME would be 4 MiB.
+        _close_time(first, measured.time[:4096])
+        _close_time(second, measured.time[4096:8192])
         assert peak < 2 * 1024**2
 
 
 @pytest.mark.parametrize("header_unit,column_unit", [("s", "s"), ("ms", "us")])
 @pytest.mark.parametrize("mode", ["full", "index", "time"])
-def test_missing_observation_bounds_preserve_times_and_energy(tmp_path, header_unit, column_unit, mode):
+def test_missing_observation_bounds_preserve_times_and_energy(tmp_path, header_unit, column_unit, mode, grant_session):
+    grant_session.submit(_missing_obs_bounds, tmp_path, header_unit, column_unit, mode).result(timeout=60)
+
+
+def _missing_obs_bounds(tmp_path, header_unit, column_unit, mode):
     path = tmp_path / "no_bounds.evt"
-    times = _write_photon_units(path, header_unit, column_unit, bounds=False)
+    measured, offset = _write_photon_units(path, header_unit, column_unit, bounds=False)
     state = StateManager()
-    result = _load_observation_slice(DataService(state), path, mode)
+    result = _load_observation_slice(DataService(state), path, measured, mode)
     assert result["success"], result
     events = state.get_event_data("selected")
-    selected = {
-        "full": np.arange(len(times)), "index": np.arange(65534, 65637),
-        "time": np.arange(32768, 40960),
-    }[mode]
-    np.testing.assert_array_equal(events.time, times[selected])
-    np.testing.assert_array_equal(events.pi, 100 + selected % 200)
-    np.testing.assert_allclose(events.energy, (100 + selected % 200) / 100, rtol=1e-14)
+    selected = _selection(measured, mode)
+    _close_time(events.time, measured.time[selected] + offset)
+    np.testing.assert_array_equal(events.pi, measured.pi[selected])
+    np.testing.assert_allclose(events.energy, measured.pi[selected] / 100, rtol=2e-15)
     assert result["data"]["calibration"] == {"method": "reader_derived"}
     assert any("Missing TSTART" in note for note in result["data"]["gti_warnings"])
-    assert events.t_start == times[0]
-    assert events.t_stop == times[-1]
+    _close_time([events.t_start, events.t_stop], measured.time[[0, -1]] + offset)
 
 
 @pytest.mark.parametrize("mode", ["full", "index", "time"])
-def test_split_observation_bounds_override_photon_fallback(tmp_path, mode):
+def test_split_observation_bounds_override_photon_fallback(tmp_path, mode, grant_session):
+    grant_session.submit(_split_obs_bounds, tmp_path, mode).result(timeout=60)
+
+
+def _split_obs_bounds(tmp_path, mode):
     path = tmp_path / "split-epoch.evt"
-    _write_photon_units(path, "ms", "us", bounds=False)
-    with fits.open(path, mode="update") as hdus:
-        hdus[1].header.update(TSTARTI=12345249, TSTARTF=0.5, TSTOPI=12857250, TSTOPF=0.5)
+    measured, offset = _write_photon_units(path, "ms", "us", bounds=False)
+    start, stop = (measured.bounds + offset) * 1000
+    with fits.open(path, mode="update", memmap=False) as hdus:
+        hdus[1].header.update(TSTARTI=int(start), TSTARTF=start-int(start), TSTOPI=int(stop), TSTOPF=stop-int(stop))
     state = StateManager()
-    result = _load_observation_slice(DataService(state), path, mode)
+    result = _load_observation_slice(DataService(state), path, measured, mode)
     assert result["success"], result
     events = state.get_event_data("selected")
-    assert events.t_start == np.longdouble("12345.2495")
-    assert events.t_stop == np.longdouble("12857.2505")
+    _close_time([events.t_start, events.t_stop], measured.bounds + offset)
     assert not any("Missing TSTART" in note for note in result["data"]["gti_warnings"])
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["direct", "single", "shared", "individual"])
-async def test_scan_setting_reaches_each_ingestion_route(tmp_path, mode):
+def test_scan_setting_reaches_each_ingestion_route(tmp_path, mode, grant_session):
+    from tests.mission_session import run_async
+    grant_session.submit(run_async, _scan_setting_routes, tmp_path, mode).result(timeout=90)
+
+
+async def _scan_setting_routes(tmp_path, mode):
     from services.job_manager import JobManager
     from tests.test_process_jobs import _client, _wait
     from tests.test_workspace_workflow import _empty_app
 
     path = tmp_path / "scattered.evt"
-    times = _write_slice_observation(path)
-    with fits.open(path, mode="update") as hdus:
-        times[61801] = 146.0
-        hdus[1].data["TIME"] = times
+    measured = _write_slice_observation(path)
+    start, stop = measured.window
+    candidate = np.flatnonzero(_selection(measured, "time"))[0]
+    with fits.open(path, mode="update", memmap=False) as hdus:
+        data = hdus[1].data
+        # Move one actual photon with all its observed columns far from its
+        # sorted position. This deliberately disorders the measured file.
+        for key in ("TIME", "PI"):
+            column = data[key]
+            column[candidate], column[61801] = column[61801], column[candidate]
+        times = data["TIME"].copy()
+        channels = data["PI"].copy()
     app = _empty_app()
     state = app.state.state_manager
     jobs = app.state.job_manager = JobManager(state, DataService(state), max_workers=1)
     item = dict(file_path=str(path), file_grant=_grant(path), name="selected", scan_all_times=True)
     params = dict(use_partial_loading=True, partial_mode="time_range",
-                  time_range_start=128, time_range_end=160)
+                  time_range_start=start, time_range_end=stop)
     if mode == "direct":
         endpoint = "/api/data/load-by-time-range"
-        body = dict(**item, start_time=128, end_time=160)
+        body = dict(**item, start_time=start, end_time=stop)
     elif mode == "single":
         endpoint = "/api/jobs/submit-load"
         body = dict(**item, **params)
@@ -2191,36 +2252,51 @@ async def test_scan_setting_reaches_each_ingestion_route(tmp_path, mode):
             if mode != "direct":
                 job = await _wait(client, response.json()["data"]["id"])
                 assert job["status"] == "completed"
+            else:
+                info = response.json()["data"]["lazy_loading_info"]
+                assert info["loaded_duration"] == stop - start
+                assert info["actual_range"] == [start, stop]
+                assert info["scanned_all_times"] is True
         events = state.get_event_data("selected")
-        np.testing.assert_array_equal(events.time, times[(times >= 128) & (times < 160)])
+        mask = (times >= start) & (times < stop)
+        np.testing.assert_array_equal(events.time, times[mask])
+        np.testing.assert_array_equal(events.pi, channels[mask])
     finally:
         jobs.shutdown()
 
 
 @pytest.mark.parametrize("kind", ["mixed", "missing", "unitless", "duplicate"])
-def test_ingestion_response_normalizes_bounds_and_checks_channels(tmp_path, kind):
-    from tests.test_io_utility_service import write_rmf
+def test_ingestion_response_normalizes_bounds_and_checks_channels(tmp_path, kind, grant_session):
+    grant_session.submit(_ingestion_rmf_channels, tmp_path, kind).result(timeout=90)
+
+
+def _ingestion_rmf_channels(tmp_path, kind):
+    from tests.test_io_utility_service import actual_response, measured_response_copy
 
     events = tmp_path / "input.evt"
     response = tmp_path / "response.rmf"
-    _write_event_fits(events)
-    write_rmf(
-        response, channels={"missing": (0, 3), "duplicate": (0, 0)}.get(kind, (1, 0)),
-        e_min=(2000., 500.), e_max=(4., 1.5),
-        units=(None, None) if kind == "unitless" else ("eV", "keV"),
-    )
+    pi = _write_nustar_det3_excerpt(events)
+    _, (channels, lo, hi) = actual_response()
+    observed = int(pi[0])
+    order = np.arange(len(channels) - 1, -1, -1)
+    if kind == "missing":
+        order = order[channels[order] != observed]
+    def mutate(channels, lower, upper):
+        if kind == "duplicate":
+            index = np.flatnonzero(channels == observed)[0]
+            channels[(index + 1) % len(channels)] = observed
+        if kind != "unitless":
+            lower *= 1000
+        return channels, lower, upper
+    measured_response_copy(response, rows=order, units=(None, None) if kind == "unitless" else ("eV", "keV"), mutate=mutate)
     state = StateManager()
-    result = DataService(state).load_event_list(
-        str(events), "source", fmt="ogip", rmf_file=str(response),
-        file_grant=_grant(events), rmf_grant=_grant(response)
-    )
+    result = DataService(state).load_event_list(str(events), "source", fmt="ogip", rmf_file=str(response), file_grant=_grant(events), rmf_grant=_grant(response))
     if kind == "mixed":
         assert result["success"], result
         data = state.get_event_data("source")
-        np.testing.assert_allclose(data.energy, [1., 3.])
-        np.testing.assert_array_equal(data.pi, [0, 1])
+        np.testing.assert_array_equal(data.pi, pi)
+        np.testing.assert_allclose(data.energy, ((lo.astype(float) + hi) / 2)[pi], rtol=2e-15, atol=1e-14)
         assert data.rmf_conversion_provenance["energy_unit"] == "keV"
         assert str(tmp_path) not in repr(data.rmf_conversion_provenance)
     else:
-        assert not result["success"]
-        assert not state.has_event_data("source")
+        assert not result["success"] and not state.has_event_data("source")

@@ -3361,7 +3361,9 @@ class DataService(BaseService):
             )
 
             # Calculate loaded duration
-            loaded_duration = abs_end - abs_start
+            # Keep the scientific selection at native precision while making
+            # the public duration a JSON-serializable numeric scalar.
+            loaded_duration = _to_python_float(abs_end - abs_start)
 
             summary = {
                 "name": name,
