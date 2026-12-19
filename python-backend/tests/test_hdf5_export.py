@@ -4,14 +4,17 @@ from __future__ import annotations
 
 from tests.extended_precision import rebuild_column, rebuild_metadata
 from tests.file_grants import sign_grant
-from tests.mission_rxte import observed_window, reference_events
+from tests.mission_rxte import observed_window, reference_events, load_observation
+from tests.mission_session import grant, grant_session as grant_session
 
 import io
 import os
 import time
 import warnings
 from collections import UserDict
+from contextlib import contextmanager
 from pathlib import Path
+import sys
 from typing import Any
 
 import numpy as np
@@ -31,15 +34,17 @@ from services.io_utility_service import (
     IOUtilityService,
 )
 from services.state_manager import StateManager
-from stingray import EventList, Lightcurve
+from services.mission_io_service import MissionIOService
+from stingray import AveragedCrossspectrum, EventList, Lightcurve
 
 TEST_SECRET = "hdf5-export-test-file-grant-secret"
 CORE_FORMATS = ["csv", "ecsv", "json", "fits"]
 
 
 @pytest.fixture(autouse=True)
-def file_grant_secret(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+def file_grant_secret(request, monkeypatch: pytest.MonkeyPatch) -> None:
+    if "grant_session" not in request.fixturenames:
+        monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
 
 
 def make_write_grant(path: Path, *, expires_delta: int = 300) -> str:
@@ -71,6 +76,27 @@ def assert_private_failure(path: Path, result: dict[str, Any]) -> None:
     assert result["success"] is False, result
     assert not path.exists()
     assert list(path.parent.glob(".stingray-export-*")) == []
+
+
+@contextmanager
+def damage_staged_hdf5(damage):
+    """Damage the real private HDF5 output between writing and verification."""
+    write = io_module._write_hdf5_table.__code__
+    observed = False
+
+    def profile(frame, event, result):
+        nonlocal observed
+        if not observed and event == "return" and frame.f_code is write:
+            observed = True
+            damage(frame.f_locals["stream"])
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(profile)
+        yield
+    finally:
+        sys.setprofile(previous)
+    assert observed, "The real HDF5 writer must have reached its verification boundary."
 
 
 @pytest.fixture
@@ -150,9 +176,104 @@ def representative_state() -> StateManager:
     return state
 
 
-def test_hdf5_capability_and_request_contract(
-    representative_state: StateManager,
-) -> None:
+def measured_lag_table() -> Table:
+    """Signed lags of genuine disjoint PCA PI bands, with explicit missing data."""
+    soft, hard = (
+        observed_window(pi=band) for band in ((0, 64), (64, 256))
+    )
+    cross = AveragedCrossspectrum.from_events(
+        soft, hard, dt=0.125, segment_size=8, silent=True
+    )
+    lags, _ = cross.time_lag()
+    # Verify the two band's Fourier phase convention separately.
+    edges = np.arange(513) / 8
+    a, b = [np.diff(np.searchsorted(stream.time, edges)) for stream in (soft, hard)]
+    x, y = (np.fft.rfft(row.reshape(8, 64), axis=1)[:, 1:-1] for row in (a, b))
+    expected = np.angle(np.mean(x.conj() * y, axis=0)) / (2 * np.pi * cross.freq)
+    np.testing.assert_allclose(lags, expected, rtol=2e-13, atol=2e-13)
+    lags = lags[:3].astype(">f8")
+    # The second value is deliberately flagged unavailable as an unmasked NaN;
+    # the first is withheld with a mask and the third is retained verbatim.
+    lags[1] = np.nan
+    table = Table()
+    table["nullable"] = MaskedColumn(
+        lags, mask=[True, False, False], fill_value=-7.25, unit=u.s,
+        description="A masked lag and an unmasked NaN", meta={"role": "lag"},
+    )
+    table["nullable"].format = ".3f"
+    table["label"] = Column([f"{value:g} Hz" for value in cross.freq[:3]])
+    table["channel"] = Column(np.asarray(8 * cross.freq[:3], dtype=">u2"))
+    table.meta = {
+        "metadata": {"method": "cross-spectrum", "non_column_fields": ["band"]},
+        "band": (float(cross.freq[0]), float(cross.freq[2])),
+        "gti": soft.gti,
+        "provenance": {
+            "operation": "timing_time_lags",
+            "source": "RXTE PCA M82 GoodXenon observation",
+            "pi_ranges": [[0, 64], [64, 256]],
+            "dt": 0.125,
+            "segment_size": 8,
+        },
+    }
+    return table
+
+
+def measured_state() -> StateManager:
+    """Actual M82 mission conversion, measured partial-exposure bins and lags."""
+    from tests.test_curve_transforms import install, sampled_bands
+
+    state = StateManager()
+    original = load_observation(state)
+    response = MissionIOService(state).convert_pi_to_energy(
+        event_list_name="m82",
+        expected_dataset_id=state.get_event_identity("m82"),
+        save_as="events complete",
+    )
+    assert response["success"], response["message"]
+    derived = state.get_event_data("events complete")
+    np.testing.assert_array_equal(derived.time, original.time)
+    np.testing.assert_array_equal(derived.pi, original.pi)
+    state.remove_event_data("m82")
+    install(state, "curve complete")
+    curve = state.get_lightcurve_data("curve complete")
+    assert curve is not None
+    observed, edges, live, source, control = sampled_bands(
+        np.minimum(np.arange(10, 22), 16) / 16
+    )
+    np.testing.assert_array_equal(curve.counts, source)
+    np.testing.assert_array_equal(curve.bg_counts, control)
+    np.testing.assert_array_equal(curve.frac_exp, live)
+    _ = curve.bin_lo, curve.bin_hi
+    curve.header = observed.header
+    # A measured detector-energy sum per selected live time, in erg/s.
+    # This is an observed channel-energy rate, not a source luminosity.
+    soft = observed.pi < 64
+    first = np.searchsorted(observed.time[soft], edges[:-1])
+    last = np.searchsorted(observed.time[soft], edges[:-1] + live * 0.5)
+    energy = observed.energy[soft]
+    curve.custom_flux = (np.asarray([
+        energy[a:b].sum() for a, b in zip(first, last)
+    ]) * u.keV / (live * 0.5 * u.s)).to(u.erg / u.s)
+    excluded = (curve.time >= edges[5]) & (curve.time < edges[8])
+    curve.custom_quality = np.ma.array(live, mask=excluded, fill_value=-19.0)
+    curve.custom_masked_quantity = Masked(
+        np.asarray(curve.time) * u.s, mask=excluded,
+    )
+    curve.lightcurve_provenance = {
+        "operation": "time_and_pi_selection",
+        "source": "RXTE PCA M82 GoodXenon observation",
+    }
+    state.add_analysis_result("analysis complete", measured_lag_table())
+    return state
+
+
+def test_hdf5_capability_and_request_contract(grant_session):
+    installed_h5py()
+    grant_session.submit(_hdf5_capability_and_request_contract).result(timeout=60)
+
+
+def _hdf5_capability_and_request_contract():
+    representative_state = measured_state()
     h5py_module = installed_h5py()
     service = IOUtilityService(representative_state)
 
@@ -277,9 +398,13 @@ def test_repository_representative_scientific_file_round_trip(
     assert rebuild_metadata(reopened.meta, "mjdref") == source.mjdref
 
 
-def test_hdf5_event_list_round_trip_preserves_all_fields_and_provenance(
-    representative_state: StateManager, tmp_path: Path
-) -> None:
+def test_hdf5_event_list_round_trip_preserves_all_fields_and_provenance(tmp_path, grant_session):
+    installed_h5py()
+    grant_session.submit(_hdf5_event_list_round_trip_preserves_all_fields_and_provenance, tmp_path).result(timeout=60)
+
+
+def _hdf5_event_list_round_trip_preserves_all_fields_and_provenance(tmp_path):
+    representative_state = measured_state()
     installed_h5py()
     service = IOUtilityService(representative_state)
     path = tmp_path / "events.hdf5"
@@ -289,7 +414,7 @@ def test_hdf5_event_list_round_trip_preserves_all_fields_and_provenance(
         "events complete",
         "hdf5",
         str(path),
-        make_write_grant(path),
+        grant(path, "write"),
     )
 
     assert result["success"], result
@@ -313,30 +438,121 @@ def test_hdf5_event_list_round_trip_preserves_all_fields_and_provenance(
     expected, _ = io_module._prepare_hdf5_table(expected)
     assert table.colnames == expected.colnames
     assert set(table.colnames) >= {"time", "pi", "energy", "detector_id"}
-    assert table["pi"].dtype == np.dtype("int16")
-    assert table["energy"].dtype == np.dtype("float32")
-    assert table["detector_id"].dtype == np.dtype("uint8")
+    source = representative_state.get_event_data("events complete")
+    for field in ("pi", "energy", "detector_id"):
+        assert table[field].dtype == np.asarray(getattr(source, field)).dtype.newbyteorder("=")
+        np.testing.assert_array_equal(table[field], getattr(source, field))
+    np.testing.assert_array_equal(rebuild_column(table, "time"), source.time)
+    assert table["energy"].unit == u.keV
+    assert table["time"].unit == u.s
     assert table.meta["gti_status"] == "present"
-    assert table.meta["gti"].shape == (0, 2)
-    assert table.meta["mjdref"] == pytest.approx(58_000.125)
-    assert table.meta["mission"] == "NICER"
-    assert table.meta["instr"] == "XTI"
-    assert table.meta["header"] == "TELESCOP=NICER;INSTRUME=XTI"
-    assert (
-        table.meta["rmf_conversion_provenance"]["operation"]
-        == "rmf_event_list_pi_to_energy"
-    )
+    np.testing.assert_array_equal(rebuild_metadata(table.meta, "gti"), source.gti)
+    assert rebuild_metadata(table.meta, "mjdref") == source.mjdref
+    assert table.meta["mission"] == source.mission
+    assert table.meta["instr"] == source.instr
+    assert table.meta["header"] == source.header
     assert table.meta["mission_io_conversion_type"] == "rough_approximate"
-    assert "mission_io.rough_pi_to_energy" in table.meta["mission_io_provenance_json"]
+    assert table.meta["mission_io_provenance_json"] == source.mission_io_provenance_json
+    assert table.meta["event_lineage"] == source.event_lineage
 
 
-def test_hdf5_distinguishes_missing_gti_from_explicit_empty(
-    representative_state: StateManager, tmp_path: Path
-) -> None:
+NUSTAR_FPMA = Path(
+    "/Volumes/data/StingrayExplorer/mission-observations/nustar/30001023002/"
+    "nu30001023002A01_cl.evt.gz"
+)
+
+
+def test_hdf5_nustar_detector_response_provenance(tmp_path, grant_session):
     installed_h5py()
-    no_gti = EventList(time=[1.0, 2.0], pi=[1, 2])
+    if not NUSTAR_FPMA.is_file():
+        pytest.skip("Optional verified HEASARC NuSTAR 30001023002 FPMA observation unavailable")
+    grant_session.submit(_nustar_detector_response, tmp_path).result(timeout=60)
+
+
+def _nustar_detector_response(tmp_path):
+    from hashlib import sha256
+
+    from astropy.io import fits
+    from stingray.io import pi_to_energy
+    from services.data_service import DataService
+    from tests.test_mission_response import RESPONSE, checked_bounds
+
+    # Explicitly selected, historical detector-matched CALDB response (2010
+    # v002). This tests PI-to-EBOUNDS conversion and export, not an
+    # observation-specific spectral response or a revised NuSTAR calibration.
+    assert sha256(NUSTAR_FPMA.read_bytes()).hexdigest() == (
+        "16bb367ef24254782b87a1995da1d217be49ad0726f29d54d411467f9948c80a"
+    )
+    with fits.open(NUSTAR_FPMA) as opened:
+        events = opened["EVENTS"]
+        assert events.header["OBS_ID"] == "30001023002"
+        assert events.header["INSTRUME"] == "FPMA"
+        select = events.data["DET_ID"] == 3
+        assert select.sum() == 7282
+        pi = events.data["PI"][select].copy()
+    channels, lower, upper = checked_bounds()
+    indices = np.searchsorted(channels, pi)
+    np.testing.assert_array_equal(channels[indices], pi)
+    midpoint = (lower.astype(np.float64) + upper.astype(np.float64)) / 2
+    expected = midpoint[indices]
+    np.testing.assert_allclose(
+        expected, pi_to_energy(pi, str(RESPONSE)), rtol=np.finfo(np.float32).eps / 2, atol=0,
+    )
+
+    state = StateManager()
+    loaded = DataService(state).load_event_list(
+        str(NUSTAR_FPMA), "nustar", file_grant=grant(NUSTAR_FPMA, "read"),
+        additional_columns=["DET_ID"],
+    )
+    assert loaded["success"], loaded["message"]
+    original = state.get_event_data("nustar")
+    detector_column = getattr(original, "detector_id", None)
+    if detector_column is None:
+        detector_column = original.det_id
+    detector = original.apply_mask(detector_column == 3)
+    detector.detector_id = detector_column[detector_column == 3].copy()
+    np.testing.assert_array_equal(detector.pi, pi)
+    state.add_event_data("detector3", detector)
+    service = IOUtilityService(state)
+    response = service.convert_event_list(
+        "detector3", str(RESPONSE), grant(RESPONSE, "read"), "calibrated",
+        expected_dataset_id=state.get_event_identity("detector3"),
+    )
+    assert response["success"], response["message"]
+    calibrated = state.get_event_data("calibrated")
+    np.testing.assert_array_equal(calibrated.energy, expected)
+    path = tmp_path / "response.hdf5"
+    result = service.export_object(
+        "event_list", "calibrated", "hdf5", str(path), grant(path, "write")
+    )
+    assert result["success"], result["message"]
+    table = read_export(path, "event_list", "calibrated")
+    for field in ("time", "pi", "energy", "detector_id"):
+        np.testing.assert_array_equal(rebuild_column(table, field), getattr(calibrated, field))
+    np.testing.assert_array_equal(table["energy"], expected)
+    np.testing.assert_array_equal(rebuild_metadata(table.meta, "gti"), calibrated.gti)
+    assert table["energy"].unit == u.keV
+    assert table.meta["rmf_conversion_provenance"] == calibrated.rmf_conversion_provenance
+    assert table.meta["rmf_conversion_provenance"]["operation"] == "rmf_event_list_pi_to_energy"
+    assert table.meta["rmf_conversion_provenance"]["calibrated"] is True
+    assert table.meta["event_lineage"] == calibrated.event_lineage
+
+
+def test_hdf5_distinguishes_missing_gti_from_explicit_empty(tmp_path, grant_session):
+    installed_h5py()
+    grant_session.submit(_hdf5_distinguishes_missing_gti_from_explicit_empty, tmp_path).result(timeout=60)
+
+
+def _hdf5_distinguishes_missing_gti_from_explicit_empty(tmp_path):
+    representative_state = measured_state()
+    installed_h5py()
+    no_gti = reference_events()
+    empty_gti = reference_events()
+    no_gti._gti = None
+    empty_gti._gti = np.empty((0, 2), dtype=np.float64)
     assert no_gti._gti is None
     representative_state.add_event_data("events missing gti", no_gti)
+    representative_state.add_event_data("events empty gti", empty_gti)
     service = IOUtilityService(representative_state)
     missing_path = tmp_path / "missing.hdf5"
     empty_path = tmp_path / "empty.hdf5"
@@ -346,35 +562,42 @@ def test_hdf5_distinguishes_missing_gti_from_explicit_empty(
         "events missing gti",
         "hdf5",
         str(missing_path),
-        make_write_grant(missing_path),
+        grant(missing_path, "write"),
     )
     empty_result = service.export_object(
         "event_list",
-        "events complete",
+        "events empty gti",
         "hdf5",
         str(empty_path),
-        make_write_grant(empty_path),
+        grant(empty_path, "write"),
     )
 
     assert missing_result["success"], missing_result
     assert empty_result["success"], empty_result
     assert any("no explicit GTI" in warning for warning in missing_result["warnings"])
     missing = read_export(missing_path, "event_list", "events missing gti")
-    empty = read_export(empty_path, "event_list", "events complete")
+    empty = read_export(empty_path, "event_list", "events empty gti")
     assert missing.meta["gti_status"] == "missing"
     assert "gti" not in missing.meta
     assert empty.meta["gti_status"] == "present"
     assert empty.meta["gti"].shape == (0, 2)
     assert (
         empty.meta["gti"].dtype
-        == representative_state.get_event_data("events complete")._gti.dtype
+        == empty_gti._gti.dtype
     )
     assert representative_state.get_event_data("events missing gti")._gti is None
+    for exported in (empty, missing):
+        np.testing.assert_array_equal(rebuild_column(exported, "time"), no_gti.time)
+        np.testing.assert_array_equal(exported["pi"], no_gti.pi)
 
 
-def test_hdf5_lightcurve_round_trip_keeps_scientific_arrays(
-    representative_state: StateManager, tmp_path: Path
-) -> None:
+def test_hdf5_lightcurve_round_trip_keeps_scientific_arrays(tmp_path, grant_session):
+    installed_h5py()
+    grant_session.submit(_hdf5_lightcurve_round_trip_keeps_scientific_arrays, tmp_path).result(timeout=60)
+
+
+def _hdf5_lightcurve_round_trip_keeps_scientific_arrays(tmp_path):
+    representative_state = measured_state()
     installed_h5py()
     service = IOUtilityService(representative_state)
     path = tmp_path / "curve.hdf5"
@@ -384,7 +607,7 @@ def test_hdf5_lightcurve_round_trip_keeps_scientific_arrays(
         "curve complete",
         "hdf5",
         str(path),
-        make_write_grant(path),
+        grant(path, "write"),
     )
 
     assert result["success"], result
@@ -402,14 +625,15 @@ def test_hdf5_lightcurve_round_trip_keeps_scientific_arrays(
         "custom_masked_quantity",
     ):
         assert name in table.colnames
-    np.testing.assert_allclose(table["bg_counts"], [1.0, 1.5, 1.25])
-    np.testing.assert_allclose(table["bg_ratio"], [2.0, 2.0, 2.0])
-    np.testing.assert_allclose(table["frac_exp"], [1.0, 0.8, 0.9])
-    np.testing.assert_allclose(table["custom_flux"], [4.0, 5.0, 6.0])
+    source = representative_state.get_lightcurve_data("curve complete")
+    for field in ("time", "counts", "bg_counts", "bg_ratio", "frac_exp", "bin_lo", "bin_hi"):
+        np.testing.assert_array_equal(rebuild_column(table, field), getattr(source, field))
+    np.testing.assert_array_equal(table["custom_flux"], source.custom_flux.value)
     assert table["custom_flux"].unit == u.erg / u.s
-    assert table["custom_quality"].mask.tolist() == [True, False, False]
+    np.testing.assert_array_equal(table["custom_quality"].mask, source.custom_quality.mask)
+    np.testing.assert_array_equal(table["custom_quality"].compressed(), source.custom_quality.compressed())
     assert table["custom_quality"].fill_value == pytest.approx(-19.0)
-    assert table["custom_masked_quantity"].mask.tolist() == [True, False, False]
+    np.testing.assert_array_equal(table["custom_masked_quantity"].mask, source.custom_masked_quantity.mask)
     assert table["custom_masked_quantity"].unit == u.s
     assert table["time"].unit == u.s
     assert table["counts"].unit == u.ct
@@ -417,23 +641,26 @@ def test_hdf5_lightcurve_round_trip_keeps_scientific_arrays(
     assert table["bin_lo"].unit == u.s
     assert table["bin_hi"].unit == u.s
     assert table.meta["gti_status"] == "present"
-    np.testing.assert_allclose(table.meta["gti"], [[0.5, 3.5]])
-    assert table.meta["mission"] == "NICER"
-    assert table.meta["header"] == "TELESCOP=NICER"
-    assert table.meta["dt"] == pytest.approx(1.0)
+    np.testing.assert_array_equal(rebuild_metadata(table.meta, "gti"), source.gti)
+    assert table.meta["mission"] == source.mission
+    assert table.meta["header"] == source.header
+    assert table.meta["dt"] == pytest.approx(0.5)
     assert table.meta["dt_unit"] == "s"
     assert table.meta["high_precision"] is False
     assert table.meta["input_counts"] is True
     assert table.meta["low_memory"] is False
     assert table.meta["notes"] == ""
-    assert table.meta["tstart"] == pytest.approx(0.5)
-    assert table.meta["tseg"] == pytest.approx(3.0)
-    assert table.meta["lightcurve_provenance"] == {"operation": "background_corrected"}
+    assert table.meta["tstart"] == source.tstart
+    assert table.meta["tseg"] == source.tseg
+    assert table.meta["lightcurve_provenance"] == source.lightcurve_provenance
 
 
-def test_hdf5_lightcurve_preserves_per_bin_widths(
-    tmp_path: Path,
-) -> None:
+def test_hdf5_lightcurve_preserves_per_bin_widths(tmp_path, grant_session):
+    installed_h5py()
+    grant_session.submit(_hdf5_lightcurve_preserves_per_bin_widths, tmp_path).result(timeout=60)
+
+
+def _hdf5_lightcurve_preserves_per_bin_widths(tmp_path):
     installed_h5py()
     state = StateManager()
     events = observed_window(((0, 6),))
@@ -457,7 +684,7 @@ def test_hdf5_lightcurve_preserves_per_bin_widths(
         "variable bins",
         "hdf5",
         str(path),
-        make_write_grant(path),
+        grant(path, "write"),
     )
 
     assert result["success"], result
@@ -469,9 +696,13 @@ def test_hdf5_lightcurve_preserves_per_bin_widths(
     assert counts.sum() == len(events.time)
 
 
-def test_hdf5_analysis_round_trip_preserves_masks_nan_units_order_and_fill(
-    representative_state: StateManager, tmp_path: Path
-) -> None:
+def test_hdf5_analysis_round_trip_preserves_masks_nan_units_order_and_fill(tmp_path, grant_session):
+    installed_h5py()
+    grant_session.submit(_hdf5_analysis_round_trip_preserves_masks_nan_units_order_and_fill, tmp_path).result(timeout=60)
+
+
+def _hdf5_analysis_round_trip_preserves_masks_nan_units_order_and_fill(tmp_path):
+    representative_state = measured_state()
     h5py_module = installed_h5py()
     service = IOUtilityService(representative_state)
     path = tmp_path / "analysis.hdf5"
@@ -481,7 +712,7 @@ def test_hdf5_analysis_round_trip_preserves_masks_nan_units_order_and_fill(
         "analysis complete",
         "hdf5",
         str(path),
-        make_write_grant(path),
+        grant(path, "write"),
     )
 
     assert result["success"], result
@@ -495,15 +726,20 @@ def test_hdf5_analysis_round_trip_preserves_masks_nan_units_order_and_fill(
     assert table["nullable"].dtype == np.dtype("float64")
     assert table["channel"].dtype == np.dtype("uint16")
     assert table["label"].dtype.kind == "U"
-    assert table["nullable"].mask.tolist() == [True, False]
+    source = representative_state.get_analysis_result("analysis complete")
+    np.testing.assert_array_equal(table["nullable"].mask, source["nullable"].mask)
     assert np.isnan(table["nullable"].data.data[1])
+    assert table["nullable"][2] == source["nullable"][2]
+    np.testing.assert_array_equal(table["channel"], source["channel"])
+    np.testing.assert_array_equal(table["label"], source["label"])
     assert table["nullable"].fill_value == pytest.approx(-7.25)
     assert table["nullable"].unit == u.s
     assert table["nullable"].description == "A masked lag and an unmasked NaN"
     assert table["nullable"].format == ".3f"
     assert table["nullable"].meta == {"role": "lag"}
     assert table.meta["metadata"]["method"] == "cross-spectrum"
-    assert table.meta["band"] == (0.5, 2.0)
+    assert table.meta["band"] == source.meta["band"]
+    np.testing.assert_array_equal(rebuild_metadata(table.meta, "gti"), source.meta["gti"])
     assert table.meta["provenance"]["operation"] == "timing_time_lags"
 
 
@@ -763,9 +999,12 @@ def test_hdf5_bool_and_unicode_width_fill_matrix(
     assert io_module._verify_hdf5_table(canonical, reopened) == HDF5_VERIFICATION_CHECKS
 
 
-def test_longdouble_timing_is_preserved_exactly_on_every_platform(
-    tmp_path: Path,
-) -> None:
+def test_longdouble_timing_is_preserved_exactly_on_every_platform(tmp_path, grant_session):
+    installed_h5py()
+    grant_session.submit(_longdouble_timing_is_preserved_exactly_on_every_platform, tmp_path).result(timeout=60)
+
+
+def _longdouble_timing_is_preserved_exactly_on_every_platform(tmp_path):
     installed_h5py()
     state = StateManager()
     events = reference_events()
@@ -785,7 +1024,7 @@ def test_longdouble_timing_is_preserved_exactly_on_every_platform(
         "high precision timing",
         "hdf5",
         str(path),
-        make_write_grant(path),
+        grant(path, "write"),
     )
     assert result["success"], result
     table = read_export(path, "event_list", "high precision timing")
@@ -1185,9 +1424,13 @@ def test_object_specific_hdf5_incompatibility_keeps_core_formats(
     assert "type set" in exported["message"]
 
 
-def test_hdf5_requires_exact_extension_and_refuses_existing_destination(
-    representative_state: StateManager, tmp_path: Path
-) -> None:
+def test_hdf5_requires_exact_extension_and_refuses_existing_destination(tmp_path, grant_session):
+    installed_h5py()
+    grant_session.submit(_hdf5_requires_exact_extension_and_refuses_existing_destination, tmp_path).result(timeout=60)
+
+
+def _hdf5_requires_exact_extension_and_refuses_existing_destination(tmp_path):
+    representative_state = measured_state()
     installed_h5py()
     service = IOUtilityService(representative_state)
     wrong_extension = tmp_path / "events.h5"
@@ -1197,20 +1440,21 @@ def test_hdf5_requires_exact_extension_and_refuses_existing_destination(
         "events complete",
         "hdf5",
         str(wrong_extension),
-        make_write_grant(wrong_extension),
+        grant(wrong_extension, "write"),
     )
 
     assert_private_failure(wrong_extension, wrong)
     assert "exact '.hdf5'" in wrong["message"]
 
     existing = tmp_path / "existing.hdf5"
+    existing_grant = grant(existing, "write")
     existing.write_bytes(b"sentinel")
     existing_result = service.export_object(
         "event_list",
         "events complete",
         "hdf5",
         str(existing),
-        make_write_grant(existing),
+        existing_grant,
     )
     assert existing_result["success"] is False
     assert existing.read_bytes() == b"sentinel"
@@ -1248,33 +1492,45 @@ def test_hdf5_caps_run_before_copy_and_table_construction(
 
 
 def test_hdf5_column_metadata_cap_runs_before_copy_and_publication(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+    tmp_path, grant_session,
+):
     installed_h5py()
+    grant_session.submit(_column_metadata_cap, tmp_path).result(timeout=60)
+
+
+def _column_metadata_cap(tmp_path):
     state = StateManager()
-    table = Table({"value": [1.0]})
-    table["value"].meta["blob"] = "x" * 1_000_000
+    table = measured_lag_table()
+    source_header = np.asarray(reference_events().header)
+    repeat = io_module.MAX_EXPORT_ESTIMATED_BYTES // source_header.nbytes + 1
+    # Deliberately oversized serialization of genuine mission metadata,
+    # with a broadcast view rather than hundreds of MiB of test allocation.
+    headers = np.broadcast_to(source_header, (repeat,))
+    assert np.shares_memory(headers, source_header)
+    assert headers.nbytes > io_module.MAX_EXPORT_ESTIMATED_BYTES
+    assert repeat < io_module.MAX_EXPORT_ROWS
+    table["nullable"].meta["header_references"] = headers
     state.add_analysis_result("oversized column metadata", table)
-    monkeypatch.setattr(io_module, "MAX_EXPORT_ESTIMATED_BYTES", 128)
-
-    def forbidden_copy(*_args: Any, **_kwargs: Any) -> Table:
-        raise AssertionError("column metadata cap must run before table copy")
-
-    monkeypatch.setattr(table, "copy", forbidden_copy)
     service = IOUtilityService(state)
     path = tmp_path / "oversized-column-metadata.hdf5"
 
-    listed = service.list_exportable_objects()
-    result = service.export_object(
-        "analysis_result",
-        "oversized column metadata",
-        "hdf5",
-        str(path),
-        make_write_grant(path),
-    )
+    copied = []
+    def observe(frame, event, result):
+        if event == "call" and frame.f_code is Table.copy.__code__ and frame.f_locals.get("self") is table:
+            copied.append(True)
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        listed = service.list_exportable_objects()
+        result = service.export_object(
+            "analysis_result", "oversized column metadata", "hdf5",
+            str(path), grant(path, "write"),
+        )
+    finally:
+        sys.setprofile(previous)
 
     entry = listed["data"]["objects"][0]
+    assert not copied
     assert entry["exportable"] is False
     assert "operation size cap" in entry["reason"]
     assert_private_failure(path, result)
@@ -1294,17 +1550,16 @@ def test_hdf5_column_metadata_cap_runs_before_copy_and_publication(
         "opposite_endian_member",
     ],
 )
-def test_corrupt_or_incomplete_hdf5_never_publishes(
-    representative_state: StateManager,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    corruption: str,
-) -> None:
-    h5py_module = installed_h5py()
-    original_write = io_module._write_hdf5_table
+def test_corrupt_or_incomplete_hdf5_never_publishes(tmp_path, corruption, grant_session):
+    installed_h5py()
+    grant_session.submit(_corrupt_or_incomplete_hdf5_never_publishes, tmp_path, corruption).result(timeout=60)
 
-    def corrupt_after_write(stream: Any, *args: Any, **kwargs: Any) -> None:
-        original_write(stream, *args, **kwargs)
+
+def _corrupt_or_incomplete_hdf5_never_publishes(tmp_path, corruption):
+    representative_state = measured_state()
+    h5py_module = installed_h5py()
+
+    def corrupt_after_write(stream: Any) -> None:
         if corruption == "corrupt_superblock":
             stream.seek(0)
             stream.write(b"NOTHDF5!")
@@ -1382,35 +1637,37 @@ def test_corrupt_or_incomplete_hdf5_never_publishes(
                     handle.create_dataset(HDF5_TABLE_PATH, data=replacement)
                 handle.flush()
 
-    monkeypatch.setattr(io_module, "_write_hdf5_table", corrupt_after_write)
     service = IOUtilityService(representative_state)
     path = tmp_path / f"{corruption}.hdf5"
 
-    result = service.export_object(
-        "analysis_result",
-        "analysis complete",
-        "hdf5",
-        str(path),
-        make_write_grant(path),
-    )
+    with damage_staged_hdf5(corrupt_after_write):
+        result = service.export_object(
+            "analysis_result",
+            "analysis complete",
+            "hdf5",
+            str(path),
+            grant(path, "write"),
+        )
 
     assert_private_failure(path, result)
 
 
-def test_reduced_hdf5_integer_precision_never_publishes(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_reduced_hdf5_integer_precision_never_publishes(tmp_path, grant_session):
+    installed_h5py()
+    grant_session.submit(_reduced_hdf5_integer_precision_never_publishes, tmp_path).result(timeout=60)
+
+
+def _reduced_hdf5_integer_precision_never_publishes(tmp_path):
     h5py_module = installed_h5py()
     state = StateManager()
+    pi = reference_events().pi
+    measured = pi[pi < 128]
+    assert measured.size > 2
     state.add_analysis_result(
-        "signed integer precision",
-        Table({"value": np.asarray([1, 2], dtype=np.int16)}),
+        "signed integer precision", Table({"value": measured[:3].astype(np.int16)}),
     )
-    original_write = io_module._write_hdf5_table
 
-    def reduce_precision_after_write(stream: Any, *args: Any, **kwargs: Any) -> None:
-        original_write(stream, *args, **kwargs)
+    def reduce_precision_after_write(stream: Any) -> None:
         stream.seek(0)
         with h5py_module.File(stream, "r+") as handle:
             original = handle[HDF5_TABLE_PATH][()]
@@ -1457,17 +1714,17 @@ def test_reduced_hdf5_integer_precision_never_publishes(
                 dataspace.close()
             handle.flush()
 
-    monkeypatch.setattr(io_module, "_write_hdf5_table", reduce_precision_after_write)
     service = IOUtilityService(state)
     path = tmp_path / "reduced-integer-precision.hdf5"
 
-    result = service.export_object(
-        "analysis_result",
-        "signed integer precision",
-        "hdf5",
-        str(path),
-        make_write_grant(path),
-    )
+    with damage_staged_hdf5(reduce_precision_after_write):
+        result = service.export_object(
+            "analysis_result",
+            "signed integer precision",
+            "hdf5",
+            str(path),
+            grant(path, "write"),
+        )
 
     assert_private_failure(path, result)
     assert "noncanonical compound layout or member type" in result["message"]
@@ -1477,17 +1734,16 @@ def test_reduced_hdf5_integer_precision_never_publishes(
     "corruption",
     ["oversized_manifest", "oversized_table_shape", "oversized_astropy_metadata"],
 )
-def test_oversized_hdf5_storage_is_rejected_before_publication(
-    representative_state: StateManager,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    corruption: str,
-) -> None:
-    h5py_module = installed_h5py()
-    original_write = io_module._write_hdf5_table
+def test_oversized_hdf5_storage_is_rejected_before_publication(tmp_path, corruption, grant_session):
+    installed_h5py()
+    grant_session.submit(_oversized_hdf5_storage_is_rejected_before_publication, tmp_path, corruption).result(timeout=60)
 
-    def corrupt_after_write(stream: Any, *args: Any, **kwargs: Any) -> None:
-        original_write(stream, *args, **kwargs)
+
+def _oversized_hdf5_storage_is_rejected_before_publication(tmp_path, corruption):
+    representative_state = measured_state()
+    h5py_module = installed_h5py()
+
+    def corrupt_after_write(stream: Any) -> None:
         stream.seek(0)
         with h5py_module.File(stream, "r+") as handle:
             if corruption == "oversized_manifest":
@@ -1517,17 +1773,17 @@ def test_oversized_hdf5_storage_is_rejected_before_publication(
                 )
             handle.flush()
 
-    monkeypatch.setattr(io_module, "_write_hdf5_table", corrupt_after_write)
     service = IOUtilityService(representative_state)
     path = tmp_path / f"{corruption}.hdf5"
 
-    result = service.export_object(
-        "analysis_result",
-        "analysis complete",
-        "hdf5",
-        str(path),
-        make_write_grant(path),
-    )
+    with damage_staged_hdf5(corrupt_after_write):
+        result = service.export_object(
+            "analysis_result",
+            "analysis complete",
+            "hdf5",
+            str(path),
+            grant(path, "write"),
+        )
 
     assert_private_failure(path, result)
 
@@ -1549,32 +1805,27 @@ def test_oversized_hdf5_storage_is_rejected_before_publication(
     ],
 )
 def test_each_semantic_reopen_mismatch_fails_before_publication(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    mismatch: str,
-) -> None:
+    tmp_path, mismatch, grant_session,
+):
     installed_h5py()
-    state = StateManager()
-    table = Table()
-    table["value"] = MaskedColumn(
-        [1.0, np.nan],
-        mask=[True, False],
-        fill_value=-9.5,
-        unit=u.s,
-        meta={"role": "lag"},
-    )
-    table["index"] = Column(np.asarray([1, 2], dtype=np.int16))
-    table.meta = {
-        "method": "cross-spectrum",
-        "gti": np.asarray([[0.0, 2.0]]),
-        "gti_status": "present",
-        "provenance": {"operation": "timing"},
-    }
-    state.add_analysis_result("semantic", table)
-    original_read = io_module._read_hdf5_table
+    grant_session.submit(_semantic_reopen_mismatch, tmp_path, mismatch).result(timeout=60)
 
-    def mismatched_read(*args: Any, **kwargs: Any) -> tuple[Table, Any]:
-        reopened, manifest = original_read(*args, **kwargs)
+
+def _semantic_reopen_mismatch(tmp_path, mismatch):
+    h5py_module = installed_h5py()
+    state = StateManager()
+    table = measured_lag_table()
+    table.rename_column("nullable", "value")
+    table.rename_column("channel", "index")
+    table.meta["gti_status"] = "present"
+    state.add_analysis_result("semantic", table)
+
+    def damage(stream):
+        stream.seek(0)
+        expected, _ = io_module._read_hdf5_table(
+            stream, h5py_module, object_type="analysis_result", object_name="semantic",
+        )
+        reopened = expected.copy(copy_data=True)
         if mismatch == "row_count":
             reopened = reopened[:-1]
         elif mismatch == "column_order":
@@ -1586,12 +1837,14 @@ def test_each_semantic_reopen_mismatch_fails_before_publication(
                 fill_value=reopened["value"].fill_value,
                 unit=reopened["value"].unit,
                 meta=reopened["value"].meta,
+                description=reopened["value"].description,
+                format=reopened["value"].format,
             )
             reopened.replace_column("value", replacement)
         elif mismatch == "mask":
             reopened["value"].mask[0] = False
         elif mismatch == "value":
-            reopened["value"].data.data[1] = 99.0
+            reopened["value"].data.data[1] = reopened["value"].data.data[2]
         elif mismatch == "unit":
             reopened["value"].unit = u.ms
         elif mismatch == "column_metadata":
@@ -1599,23 +1852,30 @@ def test_each_semantic_reopen_mismatch_fails_before_publication(
         elif mismatch == "fill_value":
             reopened["value"].fill_value = -1.0
         elif mismatch == "table_metadata":
-            reopened.meta["method"] = "changed"
+            reopened.meta["metadata"]["method"] = "changed"
         elif mismatch == "gti":
             reopened.meta["gti"][0, 1] = 99.0
         elif mismatch == "provenance":
             reopened.meta["provenance"]["operation"] = "changed"
-        return reopened, manifest
+        # Exercise the actual semantic comparator before encoding the valid
+        # but altered dataset. The service must reject the reopened bytes
+        # independently, including mismatches covered by the manifest.
+        with pytest.raises(ValueError, match="semantic verification"):
+            io_module._verify_hdf5_table(expected, reopened)
+        altered, manifest = io_module._prepare_hdf5_table(reopened)
+        stream.seek(0)
+        stream.truncate()
+        io_module._write_hdf5_table(
+            stream, h5py_module, altered, manifest,
+            object_type="analysis_result", object_name="semantic",
+        )
 
-    monkeypatch.setattr(io_module, "_read_hdf5_table", mismatched_read)
     service = IOUtilityService(state)
     path = tmp_path / f"mismatch-{mismatch}.hdf5"
 
-    result = service.export_object(
-        "analysis_result",
-        "semantic",
-        "hdf5",
-        str(path),
-        make_write_grant(path),
-    )
+    with damage_staged_hdf5(damage):
+        result = service.export_object(
+            "analysis_result", "semantic", "hdf5", str(path), grant(path, "write")
+        )
 
     assert_private_failure(path, result)

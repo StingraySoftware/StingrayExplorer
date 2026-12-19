@@ -306,7 +306,6 @@ def _large_spectrum(tmp_path):
         warnings=[],
     )
     state.add_spectrum_data("power", ps)
-    destination = tmp_path / "too-large.ecsv"
     seen = []
 
     def observe(frame, event, arg):
@@ -316,15 +315,22 @@ def _large_spectrum(tmp_path):
             seen.append("snapshot")
         if frame.f_code is io_module.spectrum_table.__code__:
             seen.append("projection")
+        if frame.f_code is io_module._table_for_object.__code__:
+            seen.append("table construction")
 
     previous = sys.getprofile()
     try:
         sys.setprofile(observe)
-        result = _export(IOUtilityService(state), state, "power", destination, "ecsv")
+        formats = ["ecsv"]
+        if io_module._optional_hdf5_runtime()[0] is not None:
+            formats.append("hdf5")
+        for fmt in formats:
+            destination = tmp_path / f"too-large.{fmt}"
+            result = _export(IOUtilityService(state), state, "power", destination, fmt)
+            assert not result["success"] and "cap" in result["error"].lower(), result
+            assert not seen and not destination.exists()
     finally:
         sys.setprofile(previous)
-    assert not result["success"] and "cap" in result["error"].lower(), result
-    assert not seen and not destination.exists()
 
 
 @pytest.mark.parametrize("kind", ["float", "unsigned"])
