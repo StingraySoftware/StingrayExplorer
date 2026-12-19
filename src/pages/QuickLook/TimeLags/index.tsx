@@ -162,7 +162,7 @@ const TimeLagsPage: React.FC = () => {
   return (
     <PageTemplate
       title="Time Lags"
-      description="Frequency-dependent time and phase lags between two energy bands (positive = band 1 lags band 2)"
+      description={`Frequency-dependent time and phase lags between ${pair.inputLabel}. A positive lag means the first input lags the second.`}
       category="Frequency Domain"
       status="ready"
     >

@@ -177,7 +177,7 @@ const AvgCrossSpectrumPage: React.FC = () => {
   return (
     <PageTemplate
       title="Averaged Cross Spectrum"
-      description="Segment-averaged cross spectrum between two event lists"
+      description={`Segment-averaged cross spectrum between ${pair.inputLabel}`}
       category="Frequency Domain"
       status="ready"
     >

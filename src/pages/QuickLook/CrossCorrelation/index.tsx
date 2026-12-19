@@ -88,7 +88,7 @@ const CrossCorrelationPage: React.FC = () => {
   return (
     <PageTemplate
       title="Cross Correlation"
-      description="Compute the cross-correlation function between two event lists and locate the time shift between them"
+      description={`Compute the cross-correlation of ${pair.inputLabel} and locate the time shift between them`}
       category="Correlation Analysis"
       status="ready"
     >

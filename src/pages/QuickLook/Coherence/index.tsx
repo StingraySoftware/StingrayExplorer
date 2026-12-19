@@ -167,7 +167,7 @@ const CoherencePage: React.FC = () => {
   return (
     <PageTemplate
       title="Coherence"
-      description="Frequency-resolved linear correlation between two event lists: raw and intrinsic coherence (Vaughan & Nowak 1997)"
+      description={`Measure raw and intrinsic coherence between ${pair.inputLabel} as a function of frequency (Vaughan & Nowak 1997)`}
       category="Frequency Domain"
       status="ready"
     >

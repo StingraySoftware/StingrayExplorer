@@ -173,7 +173,7 @@ const CrossSpectrumPage: React.FC = () => {
   return (
     <PageTemplate
       title="Cross Spectrum"
-      description="Cross spectrum between two event lists: magnitude and phase"
+      description={`Measure cross-spectrum magnitude and phase for ${pair.inputLabel}`}
       category="Frequency Domain"
       status="ready"
     >
