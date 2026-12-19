@@ -95,9 +95,14 @@ new work can be reviewed. Scientific objects are merged under the rules below.
 Reopening
 ---------
 
-Reopening checks the whole archive before it allocates any scientific array,
-and checks that enough memory is available. The project is then added in one
-step, and conflicting object names are refused. To reopen a project into an
+The reader checks the array headers and compares the total uncompressed
+array size with 75% of currently available memory. This includes portable
+copies in the archive. If the project fits, the reader verifies all array
+checksums and checks available memory again before allocating scientific
+arrays. The Python service also accepts a stricter archive limit in bytes
+through the optional ``archive_budget_bytes`` argument to ``reopen``.
+
+The project is added in one step, and conflicting object names are refused. To reopen a project into an
 empty workspace, restart the backend first.
 
 Reopened results keep their original scientific IDs and records. They are

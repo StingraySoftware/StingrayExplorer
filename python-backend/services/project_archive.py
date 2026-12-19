@@ -7,7 +7,6 @@ import re
 import zipfile
 
 import numpy as np
-import psutil
 
 SCHEMA = "stingray-explorer.project.v2"
 MANIFEST_LIMIT = 64 * 1024**2
@@ -132,7 +131,25 @@ class ArrayWriter:
         return name
 
 
-def verify(archive, *, allocating=False):
+def _require_memory(total, archive_budget_bytes):
+    import psutil
+
+    available = psutil.virtual_memory().available
+    if total > available * 0.75:
+        raise ValueError("Not enough available memory to reopen this project safely")
+    if archive_budget_bytes is not None:
+        if type(archive_budget_bytes) is not int or archive_budget_bytes < 0:
+            raise ValueError("Invalid project archive memory budget")
+        if total > archive_budget_bytes:
+            raise ValueError("Project arrays exceed the requested memory budget")
+
+
+def verify(archive, *, allocating=False, archive_budget_bytes=None):
+    """Check all headers before streaming the bodies or allocating arrays.
+
+    An optional caller budget can only lower the memory ceiling. Always
+    recheck available memory after the potentially long checksum pass.
+    """
     infos = archive.infolist()
     names = [info.filename for info in infos]
     if len(names) != len(set(names)) or "manifest.json" not in names:
@@ -192,14 +209,17 @@ def verify(archive, *, allocating=False):
                     raise ValueError(
                         "This project's extended floating values cannot be represented exactly on this platform; reopen it on the original platform"
                     )
-        with archive.open(info) as stream:
+    if allocating:
+        _require_memory(total, archive_budget_bytes)
+    for name, record in payload["arrays"].items():
+        with archive.open(name) as stream:
             digest = hashlib.sha256()
             while chunk := stream.read(CHUNK):
                 digest.update(chunk)
             if digest.hexdigest() != record["sha256"]:
                 raise ValueError("Project array checksum mismatch")
-    if allocating and total > psutil.virtual_memory().available * 0.75:
-        raise ValueError("Not enough available memory to reopen this project safely")
+    if allocating:
+        _require_memory(total, archive_budget_bytes)
     return payload
 
 

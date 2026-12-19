@@ -801,7 +801,7 @@ class ProjectService(BaseService):
         except Exception as error:
             return self.handle_error(error, "Saving project")
 
-    def reopen(self, file_path, file_grant):
+    def reopen(self, file_path, file_grant, *, archive_budget_bytes=None):
         try:
             from .project_archive import ArrayReader, verify
 
@@ -809,7 +809,9 @@ class ProjectService(BaseService):
                 if zipfile.is_zipfile(granted.stream):
                     granted.stream.seek(0)
                     with zipfile.ZipFile(granted.stream) as archive:
-                        payload = verify(archive, allocating=True)
+                        payload = verify(
+                            archive, allocating=True, archive_budget_bytes=archive_budget_bytes
+                        )
                         report = compatibility(payload.get("stingray_version"))
                         reader = ArrayReader(archive, payload)
                         state = decode(payload["state"], arrays=reader)

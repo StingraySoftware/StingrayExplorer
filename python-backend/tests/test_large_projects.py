@@ -6,12 +6,11 @@ import zipfile
 import numpy as np
 import pytest
 import stingray
-from stingray import EventList
+
 from tests.mission_rxte import load_observation, reference_events
 from tests.mission_session import grant, grant_session as grant_session
 from services.project_service import ProjectService, SCHEMA, encode
 from services.state_manager import StateManager
-from tests.test_io_utility_service import TEST_SECRET, make_grant
 
 
 def _large_roundtrip(tmp_path):
@@ -65,7 +64,9 @@ def _large_roundtrip(tmp_path):
     }
     workspace = {"version": 1, "fields": {"draft": "unfinished."}}
     path = tmp_path / "large.srproj"
-    saved = ProjectService(state).save(str(path), grant(path, "write"), renderer, workspace)
+    saved = ProjectService(state).save(
+        str(path), grant(path, "write"), renderer, workspace
+    )
     assert saved["success"], saved["message"]
     assert path.stat().st_size > 128 * 1024**2
     assert saved["data"]["bytes"] == path.stat().st_size
@@ -90,8 +91,10 @@ def _large_roundtrip(tmp_path):
     assert state._event_identities == target._event_identities
     assert opened["data"]["renderer"] == renderer
     assert opened["data"]["workspace"] == workspace
-    print(f"Verified {len(selected)} photons, {len(bins)} occupied bins, "
-          f"{len(lc.time)} samples, {path.stat().st_size} bytes")
+    print(
+        f"Verified {len(selected)} photons, {len(bins)} occupied bins, "
+        f"{len(lc.time)} samples, {path.stat().st_size} bytes"
+    )
 
 
 def test_large_session_roundtrip_preserves_arrays_results_and_workspace(
@@ -100,32 +103,30 @@ def test_large_session_roundtrip_preserves_arrays_results_and_workspace(
     grant_session.submit(_large_roundtrip, tmp_path).result()
 
 
-def make_project(tmp_path, monkeypatch):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+def make_project(tmp_path):
     state = StateManager()
-    state.add_event_data("input", EventList(time=[1.0, 2.0, 3.0], gti=[[0, 4]]))
+    load_observation(state, "input")
     path = tmp_path / "source.srproj"
-    result = ProjectService(state_manager=state).save(
-        str(path), make_grant(path, "write"), {}
-    )
+    result = ProjectService(state).save(str(path), grant(path, "write"), {})
     assert result["success"], result
     return path
 
 
 @pytest.mark.parametrize("corruption", ["checksum", "missing", "shape", "duplicate"])
 def test_corrupt_archives_do_not_publish_partial_state(
-    tmp_path, monkeypatch, corruption
+    tmp_path, grant_session, corruption
 ):
-    original = make_project(tmp_path, monkeypatch)
+    grant_session.submit(_corrupt_archive, tmp_path, corruption).result()
+
+
+def _corrupt_archive(tmp_path, corruption):
+    original = make_project(tmp_path)
     path = tmp_path / "corrupt.srproj"
-    with zipfile.ZipFile(original) as source, zipfile.ZipFile(path, "w") as target:
-        names = source.namelist()
-        array = next(
-            name
-            for name in names
-            if name.endswith(".npy") and b"(3,)" in source.read(name)
-        )
-        for name in names:
+    with zipfile.ZipFile(original) as source, zipfile.ZipFile(path, "x") as target:
+        manifest = json.loads(source.read("manifest.json"))
+        event = manifest["state"]["$dict"]["event_data"]["$dict"]["input"]
+        array = event["attributes"]["$dict"]["_time"]["$array_file"]
+        for name in source.namelist():
             value = source.read(name)
             if name == array:
                 if corruption == "missing":
@@ -133,108 +134,192 @@ def test_corrupt_archives_do_not_publish_partial_state(
                 if corruption == "checksum":
                     value = value[:-1] + bytes([value[-1] ^ 1])
                 if corruption == "shape":
-                    value = value.replace(b"(3,)", b"(9,)", 1)
+                    # Retain the payload length while declaring one extra row.
+                    assert b"(3518,)" in value[:256]
+                    value = value.replace(b"(3518,)", b"(3519,)", 1)
             target.writestr(name, value)
         if corruption == "duplicate":
-            target.writestr(array, source.read(array))
+            with pytest.warns(UserWarning, match="Duplicate name"):
+                target.writestr(array, source.read(array))
     state = StateManager()
-    state.add_analysis_result("keep", {"value": 42})
-    opened = ProjectService(state_manager=state).reopen(
-        str(path), make_grant(path, "read")
-    )
+    events = load_observation(state, "keep")
+    previous = state.workspace_status()
+    identity = state.get_event_identity("keep")
+    opened = ProjectService(state).reopen(str(path), grant(path, "read"))
     assert not opened["success"]
-    assert state.list_event_names() == []
-    assert state.get_analysis_result("keep") == {"value": 42}
+    reason = {
+        "checksum": "checksum mismatch",
+        "missing": "do not match",
+        "shape": "dimensions or dtype",
+        "duplicate": "duplicate project archive",
+    }
+    assert reason[corruption] in opened["message"], opened["message"]
+    assert state.workspace_status() == previous
+    assert state.list_event_names() == ["keep"]
+    assert state.get_event_identity("keep") == identity
+    assert state.get_event_data("keep") is events
+    np.testing.assert_array_equal(events.time, reference_events().time)
 
 
-def test_original_json_projects_remain_readable(tmp_path, monkeypatch):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+def test_original_json_projects_remain_readable(tmp_path, grant_session):
+    grant_session.submit(_legacy_project, tmp_path).result()
+
+
+def _legacy_project(tmp_path):
+    from services.project_service import GROUPS
+
     state = StateManager()
-    state.add_event_data("legacy", EventList(time=[1.0, 2.0], gti=[[0, 3]]))
+    load_observation(state, "legacy")
     payload = {
         "schema": SCHEMA,
         "stingray_version": stingray.__version__,
-        "state": encode(
-            {
-                group: getattr(state, "_" + group)
-                for group in (
-                    "event_data",
-                    "lightcurve_data",
-                    "spectrum_data",
-                    "analysis_results",
-                )
-            }
-        ),
+        "state": encode({group: getattr(state, "_" + group) for group in GROUPS}),
         "event_ids": state._event_identities,
         "lightcurve_ids": {},
         "renderer": encode({}),
     }
     path = tmp_path / "legacy.srproj"
-    path.write_text(json.dumps(payload))
+    with path.open("x", encoding="utf-8") as file:
+        json.dump(payload, file, allow_nan=False)
     restored = StateManager()
-    result = ProjectService(state_manager=restored).reopen(
-        str(path), make_grant(path, "read")
-    )
+    result = ProjectService(restored).reopen(str(path), grant(path, "read"))
     assert result["success"], result
-    np.testing.assert_array_equal(restored.get_event_data("legacy").time, [1, 2])
+    assert restored.get_event_identity("legacy") == state.get_event_identity("legacy")
+    raw = reference_events()
+    for field in ("time", "gti", "energy", "pi", "detector_id", "mjdref"):
+        np.testing.assert_array_equal(
+            getattr(restored.get_event_data("legacy"), field), getattr(raw, field)
+        )
 
 
-def test_memory_preflight_rejects_before_array_allocation(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-    from services import project_archive
+def test_memory_preflight_rejects_before_array_allocation(tmp_path, grant_session):
+    grant_session.submit(_preflight, tmp_path).result()
 
-    path = make_project(tmp_path, monkeypatch)
-    monkeypatch.setattr(
-        project_archive.psutil, "virtual_memory", lambda: SimpleNamespace(available=1)
-    )
 
-    def forbidden(*args, **kwargs):
-        raise AssertionError("Arrays must not be allocated before the memory preflight")
+def _preflight(tmp_path):
+    import sys
 
-    monkeypatch.setattr(project_archive.np.lib.format, "read_array", forbidden)
-    state = StateManager()
-    result = ProjectService(state_manager=state).reopen(
-        str(path), make_grant(path, "read")
-    )
+    import psutil
+
+    path = make_project(tmp_path)
+    with zipfile.ZipFile(path) as archive:
+        arrays = json.loads(archive.read("manifest.json"))["arrays"]
+        total = 0
+        for name in arrays:
+            with archive.open(name) as stream:
+                total += np.lib.format.read_array(stream, allow_pickle=False).nbytes
+    assert total > 0
+    # Observe the actual memory sample, checksum scan and NumPy allocations.
+    # An admission refusal must stop after the bounded NPY header reads.
+    from services.project_archive import CHUNK
+
+    steps = []
+
+    def observe(frame, event, function):
+        if event != "call":
+            return
+        if frame.f_code is psutil.virtual_memory.__code__:
+            steps.append("memory")
+        elif frame.f_code is np.lib.format.read_array.__code__:
+            steps.append("allocate")
+        elif frame.f_code is zipfile.ZipExtFile.read.__code__:
+            if frame.f_locals.get("n") == CHUNK:
+                steps.append("checksum")
+
+    def attempt(**kwargs):
+        state = StateManager()
+        steps.clear()
+        permission = grant(path, "read")
+        previous = sys.getprofile()
+        sys.setprofile(observe)
+        try:
+            result = ProjectService(state).reopen(str(path), permission, **kwargs)
+        finally:
+            sys.setprofile(previous)
+        return state, result
+
+    state, result = attempt()
+    assert result["success"], result["message"]
+    assert steps.index("memory") < steps.index("checksum")
+    assert steps.index("checksum") < steps.index("allocate")
+    assert steps[steps.index("allocate") - 1] == "memory"
+    assert steps.count("checksum") >= len(arrays)
+    state, result = attempt(archive_budget_bytes=total - 1)
     assert not result["success"]
     assert "memory" in result["error"].lower()
+    assert "allocate" not in steps and "checksum" not in steps
     assert state.list_event_names() == []
+    state, result = attempt(archive_budget_bytes=total)
+    assert result["success"], result["message"]
+    np.testing.assert_array_equal(
+        state.get_event_data("input").time, reference_events().time
+    )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("declared", [True, False])
-async def test_larger_metadata_body_allowance_applies_only_to_project_save(declared):
+def test_larger_metadata_body_allowance_applies_only_to_project_save(
+    tmp_path, grant_session, declared
+):
+    from tests.mission_session import run_async
+
+    grant_session.submit(run_async, _project_http, tmp_path, declared).result()
+
+
+async def _project_http(folder, declared):
     from main import RequestBodyLimitMiddleware
+    from services.spectrum_service import SpectrumService
+    from tests.test_modeling_service import app_for, client_for
 
-    async def app(scope, receive, send):
-        await receive()
-        await send({"type": "http.response.start", "status": 200, "headers": []})
-        await send({"type": "http.response.body", "body": b"ok"})
+    state = StateManager()
+    events = load_observation(state)
+    power = SpectrumService(state).create_power_spectrum(
+        "m82", 0.125, output_name="power"
+    )
+    assert power["success"], power["message"]
+    view = {
+        "Power Spectrum": {
+            "result": power["data"],
+            "warnings": power["warnings"],
+            "resultInputs": {"name": "m82", "dt": 0.125, "norm": "leahy"},
+        }
+    }
+    target = folder / "power.srproj"
+    request = {
+        "destination_path": str(target),
+        "destination_grant": grant(target, "write"),
+        "renderer": view,
+    }
+    body = json.dumps(request, allow_nan=False).encode()
+    app = app_for(state)
 
-    middleware = RequestBodyLimitMiddleware(app, max_body_size=8, project_body_size=64)
-    for path, size, expected in [
-        ("/api/projects/save", 32, 200),
-        ("/api/projects/save", 65, 413),
-        ("/api/data/load", 32, 413),
-    ]:
-        messages = []
+    # Stream exactly the same measured request as two chunks or with its
+    # declared byte length. Set the bounds around the real message size.
+    async def stream():
+        yield body[:-1]
+        yield body[-1:]
 
-        async def receive():
-            return {"type": "http.request", "body": b"x" * size, "more_body": False}
-
-        async def send(message):
-            messages.append(message)
-
-        await middleware(
-            {
-                "type": "http",
-                "path": path,
-                "method": "POST",
-                "headers": [(b"content-length", str(size).encode())]
-                if declared
-                else [],
-            },
-            receive,
-            send,
+    for route, limit, status in (
+        ("/api/data/load", len(body), 413),
+        ("/api/projects/save", len(body) - 1, 413),
+        ("/api/projects/save", len(body), 200),
+    ):
+        middleware = RequestBodyLimitMiddleware(
+            app, max_body_size=len(body) - 2, project_body_size=limit
         )
-        assert messages[0]["status"] == expected
+        async with client_for(middleware) as client:
+            response = await client.post(
+                route,
+                content=body if declared else stream(),
+                headers={"Content-Type": "application/json"},
+            )
+        assert ("content-length" in response.request.headers) == declared
+        assert response.status_code == status
+        if status == 413:
+            assert not target.exists()
+        else:
+            assert response.json()["success"]
+    restored = StateManager()
+    opened = ProjectService(restored).reopen(str(target), grant(target, "read"))
+    assert opened["success"], opened["message"]
+    assert opened["data"]["renderer"] == view
+    np.testing.assert_array_equal(restored.get_event_data("m82").time, events.time)
