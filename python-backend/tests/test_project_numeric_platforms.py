@@ -12,8 +12,10 @@ import pytest
 
 from services import project_archive
 from services.project_archive import ArrayReader, ArrayWriter, SCHEMA, verify
-from services.project_service import encode, decode
+from services.project_service import ProjectService, encode, decode
+from services.state_manager import StateManager
 from tests.mission_rxte import SHA256, reference_events
+from tests.mission_session import grant, grant_session as grant_session
 
 
 @pytest.fixture(scope="module")
@@ -133,6 +135,94 @@ def test_unrepresentable_extended_value_fails_before_allocation():
         finally:
             sys.setprofile(previous)
         assert not calls
+
+
+@pytest.mark.parametrize(
+    ("name", "digest", "spectra"),
+    [
+        (
+            "a",
+            "0c989dbf0b461a32309f3087c634c6dd7746d04d851ee2dc12c0de9e042b7079",
+            {"measured_a": 395},
+        ),
+        (
+            "b",
+            "da1a8853913c7d36e0d6be050611ec193f2f2a5c90e333b79789b6726ba6edea",
+            {"measured_a": 395, "measured_b": 197},
+        ),
+    ],
+)
+def test_native_rxte_workspace_requires_exact_numeric_abi(
+    name, digest, spectra, grant_session
+):
+    path = Path(
+        "/Volumes/data/StingrayExplorer/validation-evidence/"
+        "q7-linux-workspace-98e12ac-2026-12-20/native-ui2"
+    ) / f"project-{name}.srproj"
+    if not path.is_file():
+        pytest.skip("Optional native Linux RXTE workspace archive unavailable")
+    grant_session.submit(
+        _native_rxte_workspace_requires_exact_numeric_abi, path, digest, spectra
+    ).result()
+
+
+def _native_rxte_workspace_requires_exact_numeric_abi(path, digest, spectra):
+    assert sha256(path.read_bytes()).hexdigest() == digest
+    with zipfile.ZipFile(path) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        exact_only = {
+            key: value
+            for key, value in manifest["arrays"].items()
+            if "numeric_dtype" in value and "portable_file" not in value
+        }
+        assert len(exact_only) == 1 + 2 * len(spectra)
+        assert all(
+            record["numeric_format"] == {"mantissa": 63, "maxexp": 16384}
+            for record in exact_only.values()
+        )
+        native = all(
+            project_archive.compatible_numeric_dtype(record) is not None
+            for record in exact_only.values()
+        )
+
+    events = reference_events()
+    state = StateManager()
+    state.add_event_data("existing", events)
+    before = state.workspace_status()
+    identity = state.get_event_identity("existing")
+    reopened = ProjectService(state).reopen(str(path), grant(path, "read"))
+    if native:
+        assert reopened["success"], reopened
+        loaded = state.get_event_data("example")
+        assert loaded.mjdref == events.mjdref
+        np.testing.assert_array_equal(loaded.time, events.time)
+        for spectrum, bins in spectra.items():
+            stored = state.get_spectrum_data(spectrum)
+            assert len(stored.freq) == bins
+            native_df = np.longdouble(1) / 99
+            assert stored.df == native_df
+            np.testing.assert_array_equal(
+                stored.freq, np.arange(1, bins + 1, dtype=np.longdouble) * native_df
+            )
+        with zipfile.ZipFile(path) as archive:
+            state_manifest = verify(archive)
+            restored = decode(state_manifest["state"], arrays=ArrayReader(archive, state_manifest))
+            assert restored["event_data"]["example"].mjdref == loaded.mjdref
+            for spectrum in spectra:
+                original = restored["spectrum_data"][spectrum]
+                stored = state.get_spectrum_data(spectrum)
+                assert original.result_identity == stored.result_identity
+                np.testing.assert_array_equal(original.freq, stored.freq)
+                np.testing.assert_array_equal(original.power, stored.power)
+    else:
+        assert not reopened["success"], reopened
+        assert "cannot be represented exactly on this platform" in reopened["message"]
+        assert state.workspace_status() == before
+        assert state.list_event_names() == ["existing"]
+        assert not state.list_spectrum_names()
+    assert state.get_event_identity("existing") == identity
+    np.testing.assert_array_equal(state.get_event_data("existing").time, events.time)
+    assert sha256(path.read_bytes()).hexdigest() == digest
 
 
 def test_portable_complex_nan_does_not_hide_loss_of_the_other_component():

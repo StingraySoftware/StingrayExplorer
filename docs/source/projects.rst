@@ -146,6 +146,17 @@ bits. A reader with the same format restores the original type; other readers
 use the exact copy. If a value needs precision the reader does not have, it
 fails clearly before importing anything.
 
+This includes reference epochs (``MJDREF``) and authoritative Fourier
+frequency grids. For example, a genuine RXTE workspace saved on an Intel
+Linux backend used an extended-precision MJD reference that would shift
+by about 160 ns if converted to binary64. Its spectral frequencies and
+frequency spacing also needed the original precision. Opening that
+workspace on a binary64-only backend is refused. Reopen it with a backend
+whose numerical format can restore the original arrays. Projects for which
+all extended arrays have exact 64-bit copies remain portable. The reader
+keeps observation clocks, saved time selections, and Fourier grids in their
+original frames and precision when reopening a project.
+
 Projects saved before this floating-point record existed keep their original
 reading behaviour, but moving their extended-precision arrays to a machine
 with a different number format is not certified. Re-save such a project with
