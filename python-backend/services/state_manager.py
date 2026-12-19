@@ -77,6 +77,8 @@ def _same_lightcurve_input(curve, live, *, transformed=False):
         "exposure_accepted",
         "frac_exp",
         "input_frac_exp",
+        "bg_counts",
+        "bg_ratio",
     )
     if transformed:
         # A transform copies aligned columns beyond those consumed by timing

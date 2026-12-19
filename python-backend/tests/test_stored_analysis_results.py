@@ -22,6 +22,7 @@ from services.cospectral_significance import CospectralRequest, CospectralServic
 from services.cross_products import CovarianceRequest, CrossProductService
 from services.curve_pairs import CurvePairRequest, CurvePairService
 from services.bayesian_blocks import BlockRequest, BlockService
+from services.bayesian_variance import VarianceRequest, VarianceService
 from services.curve_segments import SegmentRequest, SegmentService
 from services.dynamical_diagnostics import DiagnosticRequest, DiagnosticService
 from services.spectrum_service import SpectrumService
@@ -118,7 +119,7 @@ def _product_request(state, operation):
         return dict(fit_names=["noise", "peak"], expected_fit_ids=[
             state.get_analysis_result(name)["result_id"] for name in ("noise", "peak")
         ])
-    if operation in ("multitaper", "bayesian_blocks"):
+    if operation in ("multitaper", "bayesian_blocks", "bayesian_excess_variance"):
         from tests.mission_rxte import reference_events
 
         if state.get_lightcurve_data("m82_counts") is None:
@@ -210,6 +211,12 @@ CASES = {
             **_product_request(s, "dynamical_cross_spectrum"), **kw
         )),
         ("time", "freq", "power_real", "power_imag", "phase"),
+    ),
+    "bayesian_excess_variance": (
+        lambda s, **kw: VarianceService(s).run(VarianceRequest(
+            **_product_request(s, "bayesian_excess_variance"), **kw
+        )),
+        ("scatter_dex", "cdf"),
     ),
     "bayesian_blocks": (
         lambda s, **kw: BlockService(s).run(BlockRequest(**_product_request(s, "bayesian_blocks"), **kw)),
@@ -560,6 +567,7 @@ ROUTES = {
     "multitaper": ("/api/spectrum/multitaper", {}),
     "gti_periodogram": ("/api/spectrum/gti-periodogram", {}),
     "dynamical_cross_spectrum": ("/api/spectrum/lightcurve-pair", {}),
+    "bayesian_excess_variance": ("/api/lightcurve/bayesian-excess-variance", {}),
     "bayesian_blocks": ("/api/lightcurve/bayesian-blocks", {}),
     "lightcurve_segments": ("/api/lightcurve/segments", {}),
     "dynamical_diagnostic": ("/api/spectrum/dynamical-diagnostic", {}),

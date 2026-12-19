@@ -393,3 +393,23 @@ exposure convention. Check the time axes and counts exactly. The
 independent chi-square limits allow a relative tolerance of 10⁻¹²
 for quantile evaluation. The short-interval regression separately
 compares every partition of twelve observed bins.
+
+Bayesian excess variance comparison
+-----------------------------------
+
+On the same RXTE M82 curve at 0.125 s, expand **Bayesian excess
+variance** and store as ``m82_variance``. Expect all 792 bins, a
+median near 0.01956 dex and a central 80% interval near 0.01136 to
+0.04129 dex. Check the warnings about independent bins, missing
+background measurements and the prior boundary. Save a fresh project
+and export the posterior as ECSV. From ``python-backend`` run
+``python -m tests.check_rxte_bexvar PROJECT.srproj m82_variance.ecsv``.
+
+The checker verifies the original photons, the 15 distinct count
+likelihoods against Stingray and direct Poisson probabilities, and
+the saved arrays, units and provenance against the export. It uses
+Gauss–Legendre integration for the mean and Simpson integration on a
+finer log-scatter grid. Require absolute CDF differences below 0.005
+and relative percentile differences within 0.5% to allow for grid
+discretization. See :doc:`science` for the difference between this
+deterministic posterior and samples from the Stingray tutorial.

@@ -158,6 +158,45 @@ seconds relative to the first retained bin centre, recorded as
 ``origin`` in mission seconds. Original bin indices start at zero
 and the stop index is exclusive.
 
+Bayesian excess variance
+------------------------
+
+In **QuickLook → Light Curve**, select a stored curve and expand
+**Bayesian excess variance**. The result estimates the intrinsic
+standard deviation of the log₁₀ source rate in dex. The displayed
+interval spans the 10th to 90th posterior percentiles. A lower
+percentile above zero alone cannot establish variability because the
+prior excludes zero. Name the result to export the scatter grid and
+dimensionless cumulative probabilities from General I/O.
+
+The `Stingray Bexvar tutorial <https://docs.stingray.science/en/stable/notebooks/Bexvar/Bexvar%20tutorial.html>`_
+describes the independent log-normal rates and Poisson measurements.
+Time ordering and gaps do not enter the fit. Use integer photon counts
+in complete bins inside GTIs. Rejected bins and exposures at or below
+10% are excluded. Recorded exposure scaling is undone once. The time
+origin is the first retained bin centre in mission seconds.
+
+When available, supply both background counts and source-to-background
+area ratios per bin. Without those columns, Stingray assumes zero
+measured background counts and equal extraction areas. The model still
+integrates over background uncertainty. A posterior near a prior
+boundary or with no detected photons needs particular caution.
+
+Explorer uses Stingray's rate grid at density 100 and its background
+marginalization. The mean log₁₀ rate has a uniform prior over the grid
+range. The log₁₀ of the scatter in dex has a uniform prior from −2 to 2.
+Stingray's public function uses UltraNest to draw posterior samples.
+Explorer integrates the same likelihood deterministically by the
+trapezoid rule with 257 log-scatter nodes and twice the number of rate
+points plus one mean node. It rejects fits if halving either resolution
+changes the cumulative probability by more than 0.005 at shared nodes.
+
+Use at most 100,000 input bins, 96 distinct combinations of counts,
+background, area ratio and exposure, and 512 rate points. The product
+of these combinations, rate points, mean nodes and scatter nodes must
+stay within two billion. Trim the observation if the fit exceeds a
+limit. Rebinning changes the timescale of the measured scatter.
+
 GTI-corrected periodograms
 ---------------------------
 
