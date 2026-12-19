@@ -3,6 +3,38 @@
 import re
 from collections.abc import Mapping
 
+import numpy as np
+
+
+def channel_range(column, selection=None):
+    """Bounds of the measured values, with bounded space for a selection."""
+    if column is None or not len(column):
+        return None
+    values = np.asarray(column)
+    mask = np.ma.getmask(column)
+    if mask is np.ma.nomask and selection is None:
+        return [values.min(), values.max()]
+    if mask is not np.ma.nomask:
+        mask = np.broadcast_to(mask, values.shape)
+    bounds = None
+    for start in range(0, len(values), 65536):
+        part = slice(start, start + 65536)
+        valid = values[part]
+        if mask is not np.ma.nomask:
+            keep = ~mask[part]
+            if selection is not None:
+                keep &= selection[part]
+            valid = valid[keep]
+        elif selection is not None:
+            valid = valid[selection[part]]
+        if valid.size:
+            low, high = valid.min(), valid.max()
+            if bounds is not None:
+                low = np.minimum(low, bounds[0])
+                high = np.maximum(high, bounds[1])
+            bounds = [low, high]
+    return bounds
+
 
 def mark_import(events, details):
     if getattr(events, "energy", None) is not None:

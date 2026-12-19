@@ -3367,7 +3367,7 @@ const DataIngestionPage: React.FC = () => {
                             {fullPreviewData.energy_preview.map((energy, index) => (
                               <Chip
                                 key={index}
-                                label={`${energy.toFixed(5)} keV`}
+                                label={energy === null ? 'Missing' : `${energy.toFixed(5)} keV`}
                                 size="small"
                                 variant="outlined"
                                 color="success"
@@ -3412,7 +3412,7 @@ const DataIngestionPage: React.FC = () => {
                             {fullPreviewData.pi_preview.map((pi, index) => (
                               <Chip
                                 key={index}
-                                label={pi.toString()}
+                                label={pi === null ? 'Missing' : pi.toString()}
                                 size="small"
                                 variant="outlined"
                                 color="secondary"

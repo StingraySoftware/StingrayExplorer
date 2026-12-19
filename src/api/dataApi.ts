@@ -365,11 +365,11 @@ export interface EventListFullPreview {
   duration: number | null;
   // Energy data
   has_energy: boolean;
-  energy_preview: number[] | null;
+  energy_preview: (number | null)[] | null;
   energy_range: [number, number] | null;
   // PI data
   has_pi: boolean;
-  pi_preview: number[] | null;
+  pi_preview: (number | null)[] | null;
   pi_range: [number, number] | null;
   // GTI data
   gti_count: number;

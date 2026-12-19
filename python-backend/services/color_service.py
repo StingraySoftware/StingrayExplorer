@@ -127,6 +127,8 @@ class ColorService(BaseService):
                 f"and intensities in {'PI channels' if use_pi else 'keV'} need "
                 f"a per-event {what}"
             )
+        if np.ma.is_masked(getattr(event_list, column)):
+            return None, f"Colours require a {column} column without masked rows."
         # Sorted photons inside the GTIs on a detached wrapper: analyze_segments
         # slices with searchsorted, which assumes sorted times.
         working = analysis_event_copy(event_list, filter_gtis=True)

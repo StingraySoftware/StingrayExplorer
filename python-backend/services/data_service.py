@@ -54,7 +54,7 @@ from .event_gti_clock import (
 )
 from .event_selection import selection_mask
 from .event_tables import EventTableError, EventTableReader
-from .event_calibration import calibration_status, mark_import
+from .event_calibration import calibration_status, channel_range, mark_import
 from .pulsar_clock import clock_warnings
 from .scientific_compatibility import event_read_options, stored_gti
 from .remote_source import (
@@ -104,6 +104,24 @@ def _to_python_float_list(arr):
         return [float(x) for x in arr]
     except (TypeError, ValueError):
         return arr.tolist() if hasattr(arr, "tolist") else list(arr)
+
+
+def _channel_bounds(values, cast, selection=None):
+    bounds = channel_range(values, selection)
+    if bounds is None or not np.isfinite(bounds).all():
+        return None
+    return [cast(bound) for bound in bounds]
+
+
+def _channel_preview(values, limit, cast):
+    if values is None:
+        return None
+    sample = values[:limit]
+    missing = np.ma.getmaskarray(sample) | ~np.isfinite(np.asarray(sample))
+    return [
+        None if hidden else cast(value)
+        for value, hidden in zip(np.asarray(sample), missing, strict=True)
+    ]
 
 
 def _safe_scientific_warning(captured_warning: Any) -> str | None:
@@ -249,6 +267,30 @@ def _validation_blocks(values, cancellation_check):
     for first in range(0, len(values), 65536):
         _raise_if_cancelled(cancellation_check)
         yield first, values[first : first + 65536]
+
+
+def _channel_quality(values, column, validations, cancellation_check):
+    """Count channel problems in measured rows only, preserving cancellation."""
+    missing = negative = nan = 0
+    for _, block in _validation_blocks(values, cancellation_check):
+        data = np.asarray(block)
+        if np.ma.is_masked(block):
+            data = data[~np.ma.getmaskarray(block)]
+            missing += len(block) - len(data)
+        if column == "energy":
+            nan += int(np.count_nonzero(np.isnan(data)))
+        negative += int(np.count_nonzero(data < 0))
+    if missing:
+        validations.append({
+            "type": f"masked_{column}",
+            "name": f"Missing {column.upper() if column == 'pi' else column} measurements",
+            "status": "fail",
+            "severity": "warning",
+            "message": f"{missing} masked rows. Only measured values contribute to the range.",
+            "count": missing,
+            "total": len(values),
+        })
+    return nan, negative, len(values) - missing
 
 
 def _apply_import_response(events, bounds, cancellation_check):
@@ -1033,11 +1075,12 @@ class DataService(BaseService):
             )
 
         # Check 3: NaN in energy array
+        energy_count = 0
         if event_list.energy is not None and len(event_list.energy) > 0:
-            nan_energy = neg_energy = 0
-            for _, block in _validation_blocks(event_list.energy, cancellation_check):
-                nan_energy += int(np.sum(np.isnan(block)))
-                neg_energy += int(np.sum(block < 0))
+            nan_energy, neg_energy, energy_count = _channel_quality(
+                event_list.energy, "energy", validations, cancellation_check
+            )
+        if energy_count:
             validations.append(
                 {
                     "type": "nan_energy",
@@ -1049,7 +1092,7 @@ class DataService(BaseService):
                     if nan_energy > 0
                     else "No NaN values found",
                     "count": nan_energy,
-                    "total": len(event_list.energy),
+                    "total": energy_count,
                 }
             )
 
@@ -1065,7 +1108,7 @@ class DataService(BaseService):
                     if neg_energy > 0
                     else "All energy values are non-negative",
                     "count": neg_energy,
-                    "total": len(event_list.energy),
+                    "total": energy_count,
                 }
             )
         else:
@@ -1095,11 +1138,12 @@ class DataService(BaseService):
             )
 
         # Check 5: Negative PI values
+        pi_count = 0
         if event_list.pi is not None and len(event_list.pi) > 0:
-            neg_pi = sum(
-                int(np.sum(block < 0))
-                for _, block in _validation_blocks(event_list.pi, cancellation_check)
+            _, neg_pi, pi_count = _channel_quality(
+                event_list.pi, "pi", validations, cancellation_check
             )
+        if pi_count:
             validations.append(
                 {
                     "type": "negative_pi",
@@ -1111,7 +1155,7 @@ class DataService(BaseService):
                     if neg_pi > 0
                     else "All PI values are non-negative",
                     "count": neg_pi,
-                    "total": len(event_list.pi),
+                    "total": pi_count,
                 }
             )
         else:
@@ -2085,13 +2129,10 @@ class DataService(BaseService):
             info.update(_inspection_rates(sorted_times, intervals))
 
             # Energy/PI range
-            if event_list.energy is not None and len(event_list.energy):
-                info["energy_range"] = [
-                    _to_python_float(event_list.energy.min()),
-                    _to_python_float(event_list.energy.max()),
-                ]
-            if event_list.pi is not None and len(event_list.pi):
-                info["pi_range"] = [int(event_list.pi.min()), int(event_list.pi.max())]
+            for column, cast in (("energy", float), ("pi", int)):
+                bounds = _channel_bounds(getattr(event_list, column), cast)
+                if bounds is not None:
+                    info[f"{column}_range"] = bounds
 
             # Mission metadata (if available)
             if hasattr(event_list, "mission") and event_list.mission:
@@ -2145,21 +2186,16 @@ class DataService(BaseService):
             events, dataset_id = captured
             mask, gti = selection_mask(events, selection)
 
-            def coverage(column, cast):
-                values = getattr(events, column, None)
-                if values is None:
-                    return None
-                kept = np.asarray(values)[mask]
-                return [cast(np.min(kept)), cast(np.max(kept))]
-
             detectors = getattr(events, "detector_id", None)
+            if np.ma.is_masked(detectors):
+                detectors = np.asarray(detectors)[~np.ma.getmaskarray(detectors)]
             data = {
                 "event_list_name": event_list_name,
                 "dataset_id": dataset_id,
                 "n_events": int(np.count_nonzero(mask)),
                 "parent_n_events": int(mask.size),
-                "energy_coverage": coverage("energy", float),
-                "pi_coverage": coverage("pi", int),
+                "energy_coverage": _channel_bounds(events.energy, float, mask),
+                "pi_coverage": _channel_bounds(events.pi, int, mask),
                 "detector_ids": (
                     None
                     if detectors is None
@@ -2387,31 +2423,12 @@ class DataService(BaseService):
                 "duration": _arrival_span(event_list.time),
                 # Energy data
                 "has_energy": event_list.energy is not None,
-                "energy_preview": (
-                    _to_python_float_list(event_list.energy[:time_limit])
-                    if event_list.energy is not None
-                    else None
-                ),
-                "energy_range": (
-                    [
-                        _to_python_float(event_list.energy.min()),
-                        _to_python_float(event_list.energy.max()),
-                    ]
-                    if event_list.energy is not None and len(event_list.energy)
-                    else None
-                ),
+                "energy_preview": _channel_preview(event_list.energy, time_limit, float),
+                "energy_range": _channel_bounds(event_list.energy, float),
                 # PI data
                 "has_pi": event_list.pi is not None,
-                "pi_preview": (
-                    [int(x) for x in event_list.pi[:time_limit]]
-                    if event_list.pi is not None
-                    else None
-                ),
-                "pi_range": (
-                    [int(event_list.pi.min()), int(event_list.pi.max())]
-                    if event_list.pi is not None and len(event_list.pi)
-                    else None
-                ),
+                "pi_preview": _channel_preview(event_list.pi, time_limit, int),
+                "pi_range": _channel_bounds(event_list.pi, int),
                 # GTI data - sort each interval to handle inverted GTIs from unsorted data
                 # When Stingray loads unsorted data without a GTI extension, it sets
                 # GTI to [time[0], time[-1]] which can have start > stop for unsorted times

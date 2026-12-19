@@ -133,6 +133,7 @@ const EventListPage: React.FC = () => {
 
   const info = infoQuery.data;
   const preview = previewQuery.data;
+  const measuredEnergy = preview?.energy_preview?.filter((value) => value !== null) ?? [];
 
   return (
     <PageTemplate
@@ -364,20 +365,31 @@ const EventListPage: React.FC = () => {
                           <Typography variant="subtitle2" gutterBottom>
                             Energy distribution (preview sample)
                           </Typography>
-                          <PlotlyChart workspaceKey={form.chart2}                             data={[
-                              {
-                                x: preview.energy_preview,
-                                type: 'histogram',
-                                nbinsx: 150,
-                                marker: { color: '#3b82f6' },
-                              } as Data,
-                            ]}
-                            layout={{
-                              xaxis: { title: { text: 'Energy (keV)' } },
-                              yaxis: { title: { text: 'Events / bin' } },
-                            }}
-                            height={300}
-                          />
+                          {measuredEnergy.length === 0 ? (
+                            <Alert severity="info">No measured energies in these preview rows.</Alert>
+                          ) : (
+                            <>
+                              {measuredEnergy.length < preview.energy_preview.length && (
+                                <Typography variant="body2" color="text.secondary">
+                                  Showing {measuredEnergy.length} of {preview.energy_preview.length} preview rows with measured energy.
+                                </Typography>
+                              )}
+                              <PlotlyChart
+                                workspaceKey={form.chart2}
+                                data={[{
+                                  x: measuredEnergy,
+                                  type: 'histogram',
+                                  nbinsx: 150,
+                                  marker: { color: '#3b82f6' },
+                                } as Data]}
+                                layout={{
+                                  xaxis: { title: { text: 'Energy (keV)' } },
+                                  yaxis: { title: { text: 'Events / bin' } },
+                                }}
+                                height={300}
+                              />
+                            </>
+                          )}
                         </Box>
                       )}
                     </Stack>

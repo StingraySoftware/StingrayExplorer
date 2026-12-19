@@ -281,6 +281,8 @@ class VarEnergyService(BaseService):
                 f"EventList '{event_list_name}' has no energy column; "
                 "energy-resolved spectra need per-event energies"
             )
+        if np.ma.is_masked(event_list.energy):
+            return None, "Energy-resolved spectra require energies without masked rows."
         # The upstream FFT paths use searchsorted for both subject and
         # reference bands. Sort every aligned photon attribute on a detached
         # wrapper, including the input used by the legacy low-count guard.

@@ -19,6 +19,7 @@ import scipy
 import stingray
 
 from .analysis_helpers import event_gtis
+from .event_calibration import channel_range
 from .spectrum_binning import frequency_bin_widths
 
 
@@ -103,26 +104,14 @@ def input_snapshot(name, events, dataset_id):
         values = getattr(events, column, None)
         if values is not None:
             mask = np.ma.getmask(values)
-            values = np.asarray(values)
             if mask is not np.ma.nomask and np.any(mask):
                 # Full-band timing still uses every photon. Summarize only
                 # measured channel values without copying the entire column.
                 mask = np.broadcast_to(mask, values.shape)
                 snapshot[f"{column}_masked_rows"] = int(np.count_nonzero(mask))
-                bounds = None
-                for start in range(0, len(values), 65536):
-                    part = slice(start, start + 65536)
-                    valid = values[part][~mask[part]]
-                    if valid.size:
-                        low, high = valid.min(), valid.max()
-                        if bounds is not None:
-                            low = np.minimum(low, bounds[0])
-                            high = np.maximum(high, bounds[1])
-                        bounds = [low, high]
-                if bounds is not None:
-                    snapshot[f"{column}_range"] = _plain(bounds)
-                continue
-            snapshot[f"{column}_range"] = _plain([np.min(values), np.max(values)])
+            bounds = channel_range(values)
+            if bounds is not None:
+                snapshot[f"{column}_range"] = _plain(bounds)
     # Selection provenance is explicit application metadata. Do not copy raw
     # FITS headers, paths, temporary file grants, or arbitrary object attributes.
     if getattr(events, "gti_selection", None) is not None:

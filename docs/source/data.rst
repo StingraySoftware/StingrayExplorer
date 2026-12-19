@@ -145,6 +145,10 @@ short-lived grant that names the file you chose.
 
 After loading, the preview tabs show the event list's overview, time data,
 energy and PI columns, GTIs, metadata, the FITS header and validation results.
+Masked channels appear as **Missing** in their original rows. Ranges and
+energy histograms use measured values only. Check the validation tab for
+the number of missing measurements in the full list. Colour and variability
+calculations that require a masked channel will ask you to use valid rows.
 
 To export events, select at most 2 million rows. The export must also fit
 within 1,024 columns, 20 million cells and an estimated 512 MiB. For a larger
@@ -153,23 +157,23 @@ FITS observation, load a smaller event or time range before exporting.
 Try the bundled event list
 --------------------------
 
-The small test file ``monol_testA.evt`` lets you check the full sequence
-without downloading an observation. In a source checkout, look under
+The file ``xte_gx_test.evt.gz`` contains RXTE PCA photons from M82 ULX
+on 18 December 2009. In a source checkout, look under
 ``files/data``. In the macOS app, use **Show Package Contents** in Finder
 and look under ``Contents/Resources/files/data``.
 
-1. In **Data Ingestion → Local File**, choose ``monol_testA.evt``, use
+1. In **Data Ingestion → Local File**, choose ``xte_gx_test.evt.gz``, use
    OGIP format, name the event list ``example`` and click **Load Event List**.
-   The file contains 1,000 events. Leave the photon selection unfiltered.
-2. In **QuickLook → Light Curve**, choose ``example``, enter ``1`` for
+   The file contains 3,518 events. Leave the photon selection unfiltered.
+2. In **QuickLook → Light Curve**, choose ``example``, enter ``0.125`` for
    **Time bin dt (s)** and ``demo`` for **Store as**, then click **Generate**.
-   The 1,025 bins cover the good time interval, including bins with no events.
-   Their counts sum to 1,000.
+   The 792 complete bins span 99 seconds and contain 3,415 photons.
+   The remaining 103 arrival times fall outside the good time interval.
 3. In **QuickLook → Power Spectrum**, choose the event list ``example``,
-   set the bin width to one second and use ``leahy`` normalization. Enter
+   set the bin width to 0.125 seconds and use ``leahy`` normalization. Enter
    ``demo_power`` under **Store as (optional)** and click **Compute**.
-   Expect 512 positive frequencies, spaced by 1/1,025 Hz. This is a test
-   observation. A peak on this plot alone does not establish a periodic signal.
+   Expect 395 positive frequencies spaced by 1/99 Hz, excluding the Nyquist
+   frequency. A peak on this plot alone does not establish a periodic signal.
 4. Save a project under a new filename. To check the numerical spectrum,
    select ``demo_power`` in **Utilities → I/O Functionality → Export / conversion**,
    choose ECSV and export to a new file.
