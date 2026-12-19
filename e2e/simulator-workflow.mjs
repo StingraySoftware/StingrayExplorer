@@ -9,12 +9,13 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { startProcessMetrics } from './process_metrics.mjs';
 import { recordApplicationProcesses, watchFreshOpenRequests } from './native_evidence.mjs';
+import { nativeMacosPicker } from './native-macos-picker.mjs';
 
 const { values } = parseArgs({ options: {
   app: { type: 'string' },
@@ -30,6 +31,7 @@ const { values } = parseArgs({ options: {
   'disconnect-inspector-on-quit': { type: 'boolean', default: false },
 } });
 assert.ok(values.app, 'Pass --app /absolute/path/Stingray Explorer.app');
+assert.equal(process.platform, 'darwin', 'This packaged acceptance requires the actual macOS file chooser');
 assert.match(values['app-manifest-sha256'] ?? '', /^[a-f0-9]{64}$/, 'Pass --app-manifest-sha256 from the strict immutable-app build proof');
 const root = values.root ? resolve(values.root) : resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const bundle = await realpath(resolve(values.app));
@@ -63,13 +65,34 @@ const applicationBinding = {
   asar_sha256: createHash('sha256').update(await readFile(appAsarPath)).digest('hex'),
   executable_sha256: createHash('sha256').update(await readFile(executable)).digest('hex'),
 };
+const missionSource = join(root, 'files/data/xte_gx_test.evt.gz');
+const missionRate = JSON.parse(execFileSync(hostPython, ['-B', '-c', `
+import json, stingray
+from astropy.io import fits
+from tests.mission_rxte import OBSERVATION, observed_window
+measured = observed_window(((.03,.035),))
+assert len(measured.time) == 1
+with fits.open(OBSERVATION) as hdus:
+    header = hdus['XTE_SE'].header
+# The declared 5 ms bin is the conditional rate anchor for the historical
+# 200 counts/s stress experiment, not the mean M82 count rate.
+print(json.dumps({'photons': len(measured.time), 'time_s':float(measured.time[0]),
+  'interval_s':[.03,.035], 'bin_width_s':.005, 'mean_rate': len(measured.time)/.005,
+  'mission':str(measured.mission),'instrument':str(measured.instr),
+  'object':header['OBJECT'],'date_obs':header['DATE-OBS'],'obs_id':header.get('OBS_ID',header.get('OBSID')),
+  'timesys':str(measured.timesys),'timeref':str(measured.timeref),'mjdref':str(measured.mjdref),
+  'stingray':stingray.__version__}))
+`], { cwd: join(root, 'python-backend'), encoding: 'utf8' }));
+assert.equal(missionRate.mean_rate, 200);
+const missionChecksum = createHash('sha256').update(await readFile(missionSource)).digest('hex');
+assert.equal(missionChecksum, '34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d');
 const exportPaths = (name) => Object.fromEntries(['ecsv', 'json', 'fits'].map((format) => [format, join(output, `${name}.${format}`)]));
 const observationExports = exportPaths('generated-observation');
 const recoveryExports = exportPaths('recovery-trials');
 const observationBaseline = join(output, 'generated-observation-baseline.json');
 const recoveryBaseline = join(output, 'recovery-baseline.json');
 const nativeRecipe = {
-  duration: 128, dt: 1 / 16, mean_rate: 200, red_rms: 0.1, red_timescale: 2,
+  duration: 128, dt: 1 / 16, mean_rate: missionRate.mean_rate, red_rms: 0.1, red_timescale: 2,
   qpo_rms: 0.15, qpo_frequency: 4, qpo_fwhm: 0.5, segment_size: 8,
   gti: null, generate_events: true,
 };
@@ -201,17 +224,28 @@ async function navigate(path, heading) {
   await page.getByRole('heading', { name: heading, exact: true }).waitFor();
 }
 
-async function selectDialog(kind, path) {
-  await electronApp.evaluate(({ dialog }, selection) => {
-    if (selection.kind === 'open') {
-      dialog.showOpenDialogSync = () => [selection.path];
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [selection.path] });
-    } else {
-      dialog.showSaveDialogSync = () => selection.path || undefined;
-      dialog.showSaveDialog = async () => selection.path
-        ? ({ canceled: false, filePath: selection.path }) : ({ canceled: true });
-    }
-  }, { kind, path });
+async function selectDialog(kind, path, action) {
+  await nativeMacosPicker(applicationProcess.pid, path, action, kind === 'save');
+}
+
+async function importMissionRateSource() {
+  const name = 'measured_m82_rate_source';
+  let imported;
+  const observe = async response => {
+    if (new URL(response.url()).pathname !== '/api/data/' || response.request().method() !== 'GET') return;
+    const body = await response.json().catch(() => null);
+    const candidate = Array.isArray(body?.data) && body.data.find(item => item.name === name);
+    if (candidate) imported = candidate;
+  };
+  page.on('response', observe);
+  try {
+    await selectDialog('open', missionSource, () => clickMenu(['File', 'Open Data File...']));
+    await page.getByLabel('Event list name for ' + basename(missionSource), { exact: true }).fill(name);
+    await page.getByRole('button', { name: 'Load Event List', exact: true }).click();
+    const source = await poll(() => imported, item => Boolean(item?.dataset_id), 'actual imported M82 event catalogue', 180_000);
+    assert.equal(source.n_events, 3518);
+    return { name, dataset_id: source.dataset_id, sha256: missionChecksum, ...missionRate };
+  } finally { page.off('response', observe); }
 }
 
 async function responseAfter(endpoint, action) {
@@ -393,14 +427,13 @@ async function independentReadback({ baseline, summary, paths, related = {} }) {
 }
 
 async function exportProduct(format, destination, product, { eventDataset = false } = {}) {
-  await selectDialog('save', destination);
   await clickMenu(['File', 'Export...']);
   await page.getByRole('tab', { name: 'Export / conversion', exact: true }).waitFor();
   await page.getByRole('combobox', { name: 'Loaded object', exact: true }).click();
   assert.equal(await page.getByRole('option', { name: /^native_cancelled_recovery / }).count(), 0, 'A cancelled worker must not publish an exportable recovery');
   await page.getByRole('option', { name: new RegExp(`^${product.name} `) }).click();
   await choose('Format', format.toUpperCase());
-  await page.getByRole('button', { name: 'Choose destination', exact: true }).click();
+  await selectDialog('save', destination, () => page.getByRole('button', { name: 'Choose destination', exact: true }).click());
   const response = await responseAfter('/api/utilities/io/export', () => page.getByRole('button', { name: 'Export', exact: true }).click());
   if (eventDataset) {
     assert.equal(response.data.object_type, 'event_list');
@@ -627,8 +660,7 @@ try {
     const sourceProjectDigest = createHash('sha256').update(await readFile(sourceProject)).digest('hex');
     const beforeOpen = scientificPosts('fresh_ready_before_open');
     for (const key of scientificCounterKeys) assert.equal(beforeOpen[key], 0);
-    await selectDialog('open', sourceProject);
-    const opened = await timed('fresh_project_reopen_ms', () => responseAfter('/api/projects/open', () => clickMenu(['File', 'Open Project...'])));
+    const opened = await timed('fresh_project_reopen_ms', () => responseAfter('/api/projects/open', () => selectDialog('open', sourceProject, () => clickMenu(['File', 'Open Project...']))));
     await page.getByRole('heading', { name: 'Simulator', exact: true }).waitFor();
     await projectFinished();
     await inspectRestoredSimulator(opened.data.renderer, expected, drafts);
@@ -655,6 +687,8 @@ try {
       screenshots: { observation: join(output, 'reopened-simulated-observation.png'), recovery: join(output, 'reopened-injection-recovery.png') },
     });
   } else {
+    const missionInput = await importMissionRateSource();
+    record('actual checksum-verified M82 mission input and declared conditional count rate', missionInput);
     await clickMenu(['Analysis', 'Simulator']);
     await page.getByRole('heading', { name: 'Simulator', exact: true }).waitFor();
     await configureObservation('native_observation');
@@ -829,14 +863,12 @@ try {
     await writeFile(expectedDraftPath, JSON.stringify(drafts));
     await recoveryRegion.getByText(`Result ID: ${recovery.result_id}`, { exact: true }).waitFor();
     record('both completed results survive navigation beside distinct unsubmitted observation and recovery drafts');
-    await selectDialog('save', project);
     await timed('project_save_ms', async () => {
-      await responseAfter('/api/projects/save', () => clickMenu(['File', 'Save']));
+      await responseAfter('/api/projects/save', () => selectDialog('save', project, () => clickMenu(['File', 'Save'])));
       await projectFinished();
     });
     const originalDigest = createHash('sha256').update(await readFile(project)).digest('hex');
-    await selectDialog('save', projectCopy);
-    await responseAfter('/api/projects/save', () => clickMenu(['File', 'Save As...']));
+    await responseAfter('/api/projects/save', () => selectDialog('save', projectCopy, () => clickMenu(['File', 'Save As...'])));
     await projectFinished();
     assert.equal(createHash('sha256').update(await readFile(project)).digest('hex'), originalDigest);
     record('native Save and Save As preserve the original snapshot and both full products with separate drafts');
@@ -852,8 +884,7 @@ try {
     });
     await projectFinished();
     assertNoScientificPostsSince(beforeOpen, 'after_backend_restart');
-    await selectDialog('open', projectCopy);
-    const reopened = await timed('project_reopen_ms', () => responseAfter('/api/projects/open', () => clickMenu(['File', 'Open Project...'])));
+    const reopened = await timed('project_reopen_ms', () => responseAfter('/api/projects/open', () => selectDialog('open', projectCopy, () => clickMenu(['File', 'Open Project...']))));
     await page.getByRole('heading', { name: 'Simulator', exact: true }).waitFor();
     await projectFinished();
     await inspectRestoredSimulator(reopened.data.renderer, expected, drafts);
@@ -887,9 +918,10 @@ try {
     await page.getByLabel('Store recovery as', { exact: true }).fill('unsaved_final_recovery_draft');
     await quitNormally({ protectedDraft: true });
     assertNoScientificPostsSince(beforeOpen, 'after_actual_protected_quit');
+    assert.equal(createHash('sha256').update(await readFile(missionSource)).digest('hex'), missionChecksum);
     record('protected quit exits normally and removes every captured owned child');
     await writeReport('stingray-explorer.simulator-workflow.v1', {
-      recipe: nativeRecipe, recovery_settings: nativeRecovery,
+      mission_input: missionInput, recipe: nativeRecipe, recovery_settings: nativeRecovery,
       artifacts: { project, projectCopy, expectedSummaryPath, expectedDraftPath,
         observationBaseline, recoveryBaseline, observationExports, recoveryExports, relatedBaseline, related,
         observationScreenshot: join(output, 'completed-simulated-observation.png'), recoveryScreenshot: join(output, 'completed-injection-recovery.png'),
