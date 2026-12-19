@@ -55,8 +55,8 @@ Preflight and source validation
 
 A preflight checks the host, interpreters, installed tools and required file
 locations for the selected profile. It saves the source and preservation
-baselines for the run. Source validation executes the full backend and renderer
-suites, TypeScript, renderer and Electron ESLint, Ruff, strict Sphinx,
+baselines for the run. Source validation executes the full backend, renderer
+and measured mission renderer suites, TypeScript, renderer and Electron ESLint, Ruff, strict Sphinx,
 actionlint, the production build and adversarial tests of the qualification
 tooling. Run preflight and source checks with the same explicit settings:
 
@@ -79,7 +79,12 @@ tooling. Run preflight and source checks with the same explicit settings:
 
 ``source --subset desktop`` and ``source --subset backend`` run only the
 corresponding check groups. Choose the source profile for the complete source
-suites. A production renderer build belongs to source validation. Frozen
+suites. The full source profile also requires the measured mission renderer
+suite using the same scientific and desktop runtimes as its other source
+checks. A skipped observation-derived scenario leaves this gate incomplete.
+It requires the verified mission observations documented in the desktop
+acceptance README; the hosted desktop-only profile does not make this claim.
+A production renderer build belongs to source validation. Frozen
 workers and native workflow execution require their own gates.
 
 The default full backend selection records explicit skips for repository

@@ -18,7 +18,7 @@ from qualification_evidence import (
 BACKEND = ("backend-runtime", "backend-full")
 DESKTOP = ("desktop-runtime", "renderer-full", "typescript", "eslint-renderer",
            "eslint-electron", "production-build")
-SOURCE = (*BACKEND, *DESKTOP, "ruff", "sphinx-strict", "workflow-lint", "qualification-adversarial")
+SOURCE = (*BACKEND, *DESKTOP, "mission-renderer", "ruff", "sphinx-strict", "workflow-lint", "qualification-adversarial")
 FROZEN = tuple(f"frozen-{kind}" for kind in
                ("core", "modeling", "posterior", "assessment", "simulator", "pulsar"))
 NATIVE = tuple(f"native-{kind}" for kind in

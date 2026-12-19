@@ -27,12 +27,13 @@ STATIC_GATES = ("ruff", "sphinx-strict", "workflow-lint", "qualification-adversa
 SOURCE_GATES = {
     "backend": BACKEND_GATES,
     "desktop": DESKTOP_GATES,
-    "full": (*BACKEND_GATES, *DESKTOP_GATES, *STATIC_GATES),
+    "full": (*BACKEND_GATES, *DESKTOP_GATES, "mission-renderer", *STATIC_GATES),
 }
 PRODUCTION_FILES = ("main/main.js", "preload/preload.cjs", "renderer/index.html")
 ADVERSARIAL_PATH = "scripts/tests/test_qualification_adversarial.py"
 NODE_TOOLS = {
     "renderer-full": "vitest/vitest.mjs",
+    "mission-renderer": "vitest/vitest.mjs",
     "typescript": "typescript/bin/tsc",
     "eslint-renderer": "eslint/bin/eslint.js",
     "eslint-electron": "eslint/bin/eslint.js",
@@ -40,7 +41,7 @@ NODE_TOOLS = {
 }
 
 
-PYTHON_IDENTITY = r"""
+PYTHON_IDENTITY_PROBE = r"""
 import json
 import os
 from pathlib import Path
@@ -63,6 +64,10 @@ def write_identity(output):
     output.write_text(json.dumps(identity, indent=2) + "\n", encoding="utf-8")
 
 write_identity(output / "runtime.json")
+"""
+
+
+PYTHON_IDENTITY = PYTHON_IDENTITY_PROBE + r"""
 if len(sys.argv) > 3:
     import pytest
     try:
@@ -70,6 +75,24 @@ if len(sys.argv) > 3:
     finally:
         write_identity(output / "runtime-after.json")
     sys.exit(status)
+"""
+
+
+MISSION_RENDERER_IDENTITY = PYTHON_IDENTITY_PROBE + r"""
+import shutil
+import subprocess
+
+# The real renderer harnesses start Python through PATH. Bind those child
+# processes to the same scientific interpreter as the backend source gate.
+os.environ["PATH"] = str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", "")
+python = shutil.which("python")
+if python is None or not Path(python).samefile(sys.executable):
+    raise SystemExit("The scientific interpreter must expose a matching python executable")
+try:
+    status = subprocess.run(sys.argv[3:], check=False).returncode
+finally:
+    write_identity(output / "runtime-after.json")
+sys.exit(status)
 """
 
 
@@ -178,12 +201,25 @@ def _node_command(gate, node, attempt, root):
             "--reporter=junit",
             f"--outputFile.junit={attempt / 'junit.xml'}",
         ],
+        "mission-renderer": [
+            "run",
+            "--config", root / "e2e/mission.vitest.config.ts",
+            "--maxWorkers=1",
+            "--reporter=default",
+            "--reporter=junit",
+            f"--outputFile.junit={attempt / 'junit.xml'}",
+        ],
         "typescript": ["--noEmit"],
         "eslint-renderer": ["src"],
         "eslint-electron": ["electron"],
         "production-build": ["build", "--outDir", attempt / "build"],
     }
     return command + options[gate]
+
+
+def _mission_renderer_command(python, node, attempt, root):
+    return [python, "-B", "-X", "utf8", "-c", MISSION_RENDERER_IDENTITY,
+            root, attempt, *_node_command("mission-renderer", node, attempt, root)]
 
 
 def _check_vite_inputs(root):
@@ -287,6 +323,14 @@ def run_source(run, args, subset):
                 gate,
                 lambda output: [node, "-e", NODE_IDENTITY, output / "runtime.json"],
                 watch=desktop_watch,
+            )
+        elif gate == "mission-renderer":
+            attempt = run.execute(
+                gate,
+                lambda output: _mission_renderer_command(python, node, output, run.root),
+                env=python_cache,
+                watch=(*backend_watch, *desktop_watch),
+                timeout=3600,
             )
         elif gate in NODE_TOOLS:
             attempt = run.execute(
@@ -485,10 +529,10 @@ def verify_source(gate_id, attempt, run):
     if gate_id.endswith("-runtime"):
         summary["runtime"] = _verify_runtime(gate_id, attempt, directory, run)
         return summary
-    if gate_id in {"backend-full", "qualification-adversarial", "renderer-full"}:
+    if gate_id in {"backend-full", "qualification-adversarial", "renderer-full", "mission-renderer"}:
         counts = (
             _read_vitest(directory)
-            if gate_id == "renderer-full"
+            if gate_id in {"renderer-full", "mission-renderer"}
             else _read_pytest(directory)
         )
         if gate_id == "backend-full":
@@ -517,6 +561,24 @@ def verify_source(gate_id, attempt, run):
             expected = _pytest_command(
                 command[0], directory, run.root, allow_git=False, adversarial=True
             )
+        elif gate_id == "mission-renderer":
+            backend_attempt = run.latest("backend-runtime")
+            desktop_attempt = run.latest("desktop-runtime")
+            if not backend_attempt or not desktop_attempt:
+                raise ValueError("Missing scientific or desktop runtime probe")
+            runtime = verify_source("backend-runtime", backend_attempt, run)["runtime"]
+            verify_source("desktop-runtime", desktop_attempt, run)
+            if (
+                any(load_json(directory / name) != runtime
+                    for name in ("runtime.json", "runtime-after.json"))
+                or {**backend_attempt["inputs_before"], **desktop_attempt["inputs_before"]}
+                != attempt["inputs_before"]
+            ):
+                raise ValueError("Mission renderer tests ran with different runtimes")
+            skip_cases = []
+            expected = _mission_renderer_command(
+                runtime["executable"], desktop_attempt["command"][0], directory, run.root
+            )
         else:
             skip_cases = []
             expected = _node_command(gate_id, command[0], directory, run.root)
@@ -530,9 +592,9 @@ def verify_source(gate_id, attempt, run):
         summary["coverage"] = (
             "qualification tooling"
             if gate_id == "qualification-adversarial"
-            else "full"
+            else "full measured mission renderer" if gate_id == "mission-renderer" else "full"
         )
-    if gate_id in NODE_TOOLS:
+    if gate_id in NODE_TOOLS and gate_id != "mission-renderer":
         expected = _node_command(gate_id, command[0], directory, run.root)
         runtime_attempt = run.latest("desktop-runtime")
         if (
