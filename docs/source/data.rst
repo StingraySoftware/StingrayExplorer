@@ -112,6 +112,15 @@ Light Curve
    asks you for the reference epoch. Each table keeps its own entry until
    you choose a different file.
 
+   The time axis uses bin centers. For a table with ``TIMEPIXR``, the
+   reader adds ``(0.5 - TIMEPIXR) × bin width`` to each timestamp,
+   following the `RXTE timing convention <https://heasarc.gsfc.nasa.gov/docs/xte/abc/time.html>`_.
+   The result records the original value and the shift in seconds.
+   Explicit GTI boundaries stay fixed. If the keyword is absent, the
+   reader assumes the times already mark centers. Older projects retain
+   their original times. Reload a source file under a new name to
+   compare it with a previously saved curve.
+
    For tables with ``FRACEXP``, **Minimum FITS exposure fraction** defaults
    to 0.9. Bins exactly at the threshold are included. The reader divides
    counts and standard errors by the live fraction once and flags bins

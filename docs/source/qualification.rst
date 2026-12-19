@@ -303,6 +303,35 @@ compatibility calculation evaluates √(g² m) in one step and Stingray
 for those two square roots and their product. The separate Fourier
 check uses the same 10⁻¹² tolerances as above.
 
+RXTE PCA binned light curves
+----------------------------
+
+Follow the `Stingray light curve tutorial <https://docs.stingray.science/en/stable/notebooks/Lightcurve/Lightcurve%20tutorial.html>`_
+with the Cyg X-2 Standard 1 and 2 tables if available locally. These
+SAEXTRCT files are separate observations. Their headers omit the observation
+ID. The comparison script identifies them by date and SHA-256 digest and
+verifies all FITS checksums.
+
+In **Data Ingestion → Light Curve**, load ``std1_ao9_01_01.lc`` from
+2005-05-21 as ``cyg_std1`` and ``std2_ao9_01_00.lc`` from 2005-05-20 as
+``cyg_std2``. Keep the RATE table and minimum exposure 0.9. Check for
+timestamp shifts of +0.5 s and +8 s. The clock is TT, LOCAL, with MJDREF
+49353.000696574074 and zero TIMEZERO. Save a new project. From
+``python-backend`` run
+``python -m tests.check_rxte_cyg DIRECTORY --project PROJECT.srproj``.
+Without the project option the checker exercises the file reader. Add
+``--explicit`` to exercise the reference-epoch override.
+
+Stingray 2.3.2 returns the leading edges in these files. Apply the
+`RXTE bin-center correction <https://heasarc.gsfc.nasa.gov/docs/xte/abc/time.html>`_
+before constructing the reference light curve. Check exact equality
+with centers independently reconstructed from all three STDGTI rows of
+each file. Expect 3,434, 3,540 and 3,477 one-second bins, then 217
+sixteen-second bins in each interval of the second observation. Compare
+the recorded errors and rates in counts per second after multiplying
+both by the bin width. The squared errors recover counts to a relative
+tolerance of 5 × 10⁻¹⁵ for floating-point rounding in the source files.
+
 Multitaper comparison
 ---------------------
 

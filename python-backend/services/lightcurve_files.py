@@ -319,6 +319,23 @@ def _sampling_columns(hdu, column, band, limit):
     return fractions, good, error, alternate
 
 
+def _center_time_bins(fields, header, gti_extension):
+    """Convert FITS time tags to the bin centers required by Lightcurve."""
+    pixel = header.get("TIMEPIXR")
+    if pixel is None:
+        return None, 0.0
+    if isinstance(pixel, bool) or not isinstance(pixel, (float, int)) or not 0 <= pixel <= 1:
+        raise LightcurveFileError("TIMEPIXR must be a number from 0 to 1")
+    offset = (0.5 - pixel) * fields["dt"]
+    if offset:
+        # Both supported readers return TIME at the reported pixel position.
+        # Only inferred GTIs were constructed from those same time tags.
+        fields["time"] = fields["time"] + np.longdouble(offset)
+        if gti_extension is None:
+            fields["gti"] = fields["gti"] + np.longdouble(offset)
+    return float(pixel), float(offset)
+
+
 def read_lightcurve_fits(
     stream,
     *,
@@ -391,6 +408,7 @@ def read_lightcurve_fits(
                     hdul, candidate, column, band, gti_extension, fracexp_limit, mjdref
                 )
                 reader = "application_ogip"
+            timepixr, center_offset = _center_time_bins(fields, header, gti_extension)
             errors = fields.pop("err")
             # lcurve_from_fits reads ERROR/ERROR1 only. Apply the same unit
             # and exposure factors to supported alternative error columns.
@@ -425,6 +443,11 @@ def read_lightcurve_fits(
             and "Absolute times might be incorrect" not in str(item.message)
         )
 
+        if center_offset:
+            captured.append(
+                f"TIMEPIXR={timepixr:g}. Shifted light-curve timestamps by "
+                f"{center_offset:+.12g} s to bin centers. Explicit GTI boundaries are unchanged."
+            )
         excluded = int(np.count_nonzero(~accepted))
         if fractions is not None:
             # A separate column distinguishes values already divided by
@@ -467,6 +490,8 @@ def read_lightcurve_fits(
         }
         if padded:
             provenance["padded_rows"] = True
+        if timepixr is not None:
+            provenance.update(timepixr=timepixr, bin_center_offset_s=center_offset)
         if time_precision is not None:
             provenance["time_precision"] = time_precision
     for attribute, key in (("mission", "TELESCOP"), ("instr", "INSTRUME"), ("timesys", "TIMESYS"),
