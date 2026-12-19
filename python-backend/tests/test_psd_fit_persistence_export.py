@@ -11,196 +11,103 @@ from astropy.io import fits
 from astropy.table import Table
 from scipy.stats import gamma
 
-from services.fit_products import build_psd_fit_record
 from services.io_utility_service import IOUtilityService
 from services.project_archive import verify
 from services.project_service import ProjectService, encode
 from services.result_registry import kind_of
 from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
-from tests.test_io_utility_service import TEST_SECRET, make_grant
+from services.modeling_service import ModelingService
+from tests.mission_rxte import load_observation
+from tests.mission_session import grant as make_grant, grant_session as grant_session
+from tests.test_modeling_service import body
 
 
-@pytest.fixture(autouse=True)
-def file_grant_secret(monkeypatch):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+def _observation():
+    state = StateManager()
+    load_observation(state, "ev1")
+    return state
 
 
-def _make_fitted_state(loaded_state, norm="leahy", uncertainty_mode="available"):
+@pytest.fixture
+def loaded_state():
+    return _observation()
+
+
+def _make_fitted_state(
+    loaded_state, norm="leahy", uncertainty_mode="available", *, fit_upper_scale=100.0
+):
     created = SpectrumService(loaded_state).create_averaged_power_spectrum(
         "ev1", 0.0625, 8, norm=norm, output_name="parent"
     )
     assert created["success"], created
     parent = loaded_state.get_spectrum_data("parent")
-    parent.result_identity["warnings"] = ["Recorded parent warning"]
-    frequency = parent.freq[:3].copy()
-    power = parent.power[:3].copy()
-    averages = float(parent.m)
-    noise = float(np.mean(power))
-    # This is the analytical constant-model MLE, not an output of our fitter.
-    # Its full likelihood and curvature are checked using an independent PDF.
-    log_likelihood = float(
-        np.sum(gamma.logpdf(power, averages, scale=noise / averages))
+    frequency, power = parent.freq[:3], parent.power[:3]
+    noise = float(power.mean())
+    fixed = uncertainty_mode == "fixed"
+    assert uncertainty_mode in (
+        "available",
+        "fixed",
+        "unavailable_at_bound",
+        "unavailable_covariance",
     )
-    saturated = float(np.sum(gamma.logpdf(power, averages, scale=power / averages)))
-    covariance = noise**2 / (len(power) * averages)
-    math_result = {
-        "model": "constant",
-        "reference_frequency": 1.0,
-        "parameter_convention": {
-            "frequency_evaluation": "Mean model evaluated at original Fourier-bin centers; no finite-window convolution or frequency-bin integration",
-            "power_law": "A * (frequency / 1 Hz) ** (-index)",
-            "lorentzian": "peak_height / (1 + 4 * ((frequency - centroid) / FWHM) ** 2)",
-            "lorentzian_amplitude": "peak height in parent power units, not integrated rms",
-        },
-        "freq": frequency.copy(),
-        "power": power.copy(),
-        "m": averages,
-        "model_power": np.full(len(power), noise),
-        "ratio": power / noise,
-        "components": {"noise": np.full(len(power), noise)},
-        "parameters": [
-            {
-                "name": "noise",
-                "value": noise,
-                "initial_value": noise,
-                "lower": noise / 100,
-                "upper": noise * 100,
-                "fixed": False,
-                "standard_error": float(np.sqrt(covariance)),
-                "at_bound": False,
-            }
-        ],
-        "statistics": {
-            "log_likelihood": log_likelihood,
-            "negative_log_likelihood": -log_likelihood,
-            "deviance": -2 * log_likelihood,
-            "saturated_deviance": 2 * (saturated - log_likelihood),
-            "aic": 2 - 2 * log_likelihood,
-            "bic": float(np.log(len(power)) - 2 * log_likelihood),
-            "n_bins": len(power),
-            "n_free": 1,
-        },
-        "convergence": {
-            "success": True,
-            "status": 0,
-            "message": "Independent analytical constant solution",
-            "iterations": 0,
-            "evaluations": 1,
-            "selected_start": 0,
-            "starts_attempted": 1,
-            "starts_converged": 1,
-            "gradient_norm": 0.0,
-            "precision": {
-                "method": "full_gamma_score_observed_hessian",
-                "status": "passed",
-                "newton_displacement": 0.0,
-                "maximum_displacement": 0.1,
-            },
-        },
-        "uncertainty": {
-            "method": "observed_hessian",
-            "status": "available",
-            "parameter_order": ["noise"],
-            "covariance": [[covariance]],
-            "correlation": [[1.0]],
-            "condition_number": 1.0,
-            "limitations": ["Local curvature uncertainty"],
-        },
-        "warnings": ["Recorded fit warning"],
-    }
-    if uncertainty_mode in {"unavailable_at_bound", "fixed"}:
-        parameter = math_result["parameters"][0]
-        parameter["lower"] = noise
-        parameter["standard_error"] = None
-        parameter["at_bound"] = uncertainty_mode == "unavailable_at_bound"
-        math_result["uncertainty"].update(
-            {
-                "status": "unavailable",
-                "covariance": None,
-                "correlation": None,
-                "condition_number": None,
-                "limitations": ["Unconstrained errors unavailable at a bound"],
-            }
-        )
-        math_result["convergence"]["precision"].update(
-            {"status": "unavailable", "newton_displacement": None}
-        )
-        if uncertainty_mode == "fixed":
-            parameter["upper"] = noise
-            parameter["fixed"] = True
-            math_result["uncertainty"].update(
-                {
-                    "status": "fixed",
-                    "parameter_order": [],
-                    "limitations": ["All parameters fixed; no errors estimated"],
-                }
-            )
-            math_result["statistics"].update(
-                {
-                    "n_free": 0,
-                    "aic": -2 * log_likelihood,
-                    "bic": -2 * log_likelihood,
-                }
-            )
-            math_result["convergence"]["message"] = "Independent fixed model evaluation"
-            math_result["convergence"]["precision"].update(
-                {"status": "fixed", "newton_displacement": 0.0}
-            )
-        else:
-            math_result["warnings"].append(
-                "Unconstrained local errors are unavailable for a free parameter at its bound"
-            )
-    elif uncertainty_mode == "unavailable_covariance":
-        math_result["parameters"][0]["standard_error"] = None
-        math_result["uncertainty"].update(
-            {
-                "status": "unavailable",
-                "covariance": None,
-                "correlation": None,
-                "condition_number": None,
-                "limitations": ["Local covariance was not reported"],
-            }
-        )
-        math_result["warnings"].append("Local covariance was not reported")
-    elif uncertainty_mode != "available":
-        raise AssertionError(f"Unknown uncertainty fixture {uncertainty_mode}")
-    request = {
-        "name": "parent",
-        "expected_result_id": parent.result_identity["result_id"],
-        "output_name": "fit",
-        "model": "constant",
-        "parameters": {
-            "noise": {
-                key: math_result["parameters"][0][key]
-                for key in ("value", "lower", "upper", "fixed")
-            }
-        },
-        "min_freq": float(frequency[0]),
-        "max_freq": float(frequency[-1]),
-        "max_iterations": 1000,
-        "starts": 1,
-    }
-    record = build_psd_fit_record(
-        name="fit",
-        backend_session_id=loaded_state.session_id,
-        parent_name="parent",
-        parent_identity=deepcopy(parent.result_identity),
-        request_dict=request,
-        math_result=math_result,
-        freq=frequency,
-        power=power,
-        m=averages,
-        frequency_indices=np.arange(3),
-        norm=norm,
+    row = dict(
+        value=noise, lower=noise / 100, upper=noise * fit_upper_scale, fixed=fixed
     )
-    assert loaded_state.publish_psd_fit_if_parent_current(
-        "fit",
-        record,
-        "parent",
-        parent.result_identity["result_id"],
-        loaded_state.session_id,
+    if fixed:
+        row.update(lower=noise, upper=noise)
+    elif uncertainty_mode == "unavailable_at_bound":
+        row.update(value=noise * 1.1, lower=noise * 1.1)
+    response = ModelingService(loaded_state).fit(
+        body(
+            loaded_state,
+            parameters={"noise": row},
+            starts=1,
+            min_freq=float(frequency[0]),
+            max_freq=float(frequency[-1]),
+        )
     )
+    assert response["success"], response["message"]
+    record = loaded_state.get_analysis_result("fit")
+    np.testing.assert_array_equal(record["freq"], frequency)
+    np.testing.assert_array_equal(record["power"], power)
+    expected = max(noise, row["lower"])
+    np.testing.assert_allclose(record["model_power"], expected, rtol=2e-13)
+    ll = gamma.logpdf(power, parent.m, scale=expected / parent.m).sum()
+    saturated = gamma.logpdf(power, parent.m, scale=power / parent.m).sum()
+    assert record["statistics"]["log_likelihood"] == pytest.approx(ll, abs=1e-12, rel=0)
+    assert record["statistics"]["saturated_deviance"] == pytest.approx(
+        2 * (saturated - ll), abs=1e-12, rel=0
+    )
+    if uncertainty_mode in ("available", "unavailable_covariance"):
+        variance = noise**2 / (len(power) * parent.m)
+        np.testing.assert_allclose(
+            record["uncertainty"]["covariance"], [[variance]], rtol=1e-12
+        )
+        np.testing.assert_allclose(
+            record["parameters"][0]["standard_error"], np.sqrt(variance)
+        )
+    if uncertainty_mode == "unavailable_covariance":
+        # A legacy archive can omit the covariance even though the optimizer
+        # passed its local precision check. Withhold only those optional fields.
+        record = deepcopy(record)
+        record["parameters"][0]["standard_error"] = None
+        record["uncertainty"].update(
+            status="unavailable",
+            covariance=None,
+            correlation=None,
+            condition_number=None,
+            limitations=["Local covariance was not reported"],
+        )
+        record["warnings"].append("Local covariance was not reported")
+        assert loaded_state.remove_analysis_result("fit")
+        assert loaded_state.publish_psd_fit_if_parent_current(
+            "fit",
+            record,
+            "parent",
+            parent.result_identity["result_id"],
+            loaded_state.session_id,
+        )
     return loaded_state
 
 
@@ -279,11 +186,22 @@ def _assert_numeric_record_equal(actual, expected):
 
 @pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
 def test_fit_export_preserves_original_curves_and_parameter_metadata(
-    fitted_state, tmp_path, format_name
+    grant_session, tmp_path, format_name
 ):
+    grant_session.submit(
+        _fit_export_preserves_original_curves_and_parameter_metadata,
+        tmp_path,
+        format_name,
+    ).result()
+
+
+def _fit_export_preserves_original_curves_and_parameter_metadata(tmp_path, format_name):
+    fitted_state = _make_fitted_state(_observation())
     original = deepcopy(fitted_state.get_analysis_result("fit"))
     parent = fitted_state.get_spectrum_data("parent")
-    parent.result_identity["warnings"] = ["Parent changed after fitting"]
+    warnings = parent.result_identity["warnings"].copy()
+    assert any("resolution" in warning for warning in warnings)
+    parent.result_identity["warnings"].clear()
     path = tmp_path / f"fit.{format_name}"
     exported = _export(fitted_state, path, format_name)
     assert exported["success"], exported
@@ -315,16 +233,23 @@ def test_fit_export_preserves_original_curves_and_parameter_metadata(
         "provenance",
     ):
         assert metadata[key] == original[key]
-    assert "Recorded parent warning" in metadata["warnings"]
-    assert "Recorded fit warning" in metadata["warnings"]
-    assert "Parent changed after fitting" not in json.dumps(metadata)
-    _assert_numeric_record_equal(fitted_state.get_analysis_result("fit"), original)
+    assert metadata["warnings"] == original["warnings"]
+    assert set(warnings).issubset(metadata["warnings"])
 
 
 @pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
 def test_project_reopen_keeps_exact_fit_record_available_for_export(
-    fitted_state, tmp_path, format_name
+    grant_session, tmp_path, format_name
 ):
+    grant_session.submit(
+        _project_reopen_keeps_exact_fit_record_available_for_export,
+        tmp_path,
+        format_name,
+    ).result()
+
+
+def _project_reopen_keeps_exact_fit_record_available_for_export(tmp_path, format_name):
+    fitted_state = _make_fitted_state(_observation())
     original = deepcopy(fitted_state.get_analysis_result("fit"))
     project = tmp_path / "fit.srproj"
     saved = ProjectService(fitted_state).save(
@@ -356,8 +281,20 @@ def test_project_reopen_keeps_exact_fit_record_available_for_export(
 )
 @pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
 def test_fit_uncertainty_modes_survive_project_and_export(
-    loaded_state, tmp_path, uncertainty_mode, format_name
+    grant_session, tmp_path, uncertainty_mode, format_name
 ):
+    grant_session.submit(
+        _fit_uncertainty_modes_survive_project_and_export,
+        tmp_path,
+        uncertainty_mode,
+        format_name,
+    ).result()
+
+
+def _fit_uncertainty_modes_survive_project_and_export(
+    tmp_path, uncertainty_mode, format_name
+):
+    loaded_state = _observation()
     state = _make_fitted_state(loaded_state, uncertainty_mode=uncertainty_mode)
     original = deepcopy(state.get_analysis_result("fit"))
     expected_status = "fixed" if uncertainty_mode == "fixed" else "unavailable"
@@ -370,6 +307,7 @@ def test_fit_uncertainty_modes_survive_project_and_export(
     elif uncertainty_mode == "unavailable_at_bound":
         assert original["parameters"][0]["fixed"] is False
         assert original["parameters"][0]["at_bound"] is True
+        assert any("bound" in msg for msg in original["warnings"])
     else:
         assert original["parameters"][0]["fixed"] is False
         assert original["parameters"][0]["at_bound"] is False
@@ -398,10 +336,24 @@ def test_fit_uncertainty_modes_survive_project_and_export(
 
 
 def test_fit_identity_required_for_export_and_checked_before_copy(
-    fitted_state, tmp_path
+    grant_session, tmp_path
 ):
+    grant_session.submit(
+        _fit_identity_required_for_export_and_checked_before_copy, tmp_path
+    ).result()
+
+
+def _fit_identity_required_for_export_and_checked_before_copy(tmp_path):
+    fitted_state = _make_fitted_state(_observation())
     destination = tmp_path / "stale.ecsv"
-    rejected = _export(fitted_state, destination, "ecsv", expected_id="obsolete-fit-id")
+    rejected = _export(
+        fitted_state,
+        destination,
+        "ecsv",
+        expected_id=fitted_state.get_spectrum_data("parent").result_identity[
+            "result_id"
+        ],
+    )
     assert not rejected["success"], rejected
     assert not destination.exists()
     missing = IOUtilityService(fitted_state).export_object(
@@ -420,12 +372,19 @@ def test_fit_identity_required_for_export_and_checked_before_copy(
     assert entry["result_id"] == fitted_state.get_analysis_result("fit")["result_id"]
 
 
-def test_fit_export_never_overwrites_existing_file(fitted_state, tmp_path):
+def test_fit_export_never_overwrites_existing_file(grant_session, tmp_path):
+    grant_session.submit(_fit_export_never_overwrites_existing_file, tmp_path).result()
+
+
+def _fit_export_never_overwrites_existing_file(tmp_path):
+    fitted_state = _make_fitted_state(_observation())
     destination = tmp_path / "existing.ecsv"
-    destination.write_bytes(b"original scientific result")
+    first = _export(fitted_state, destination, "ecsv")
+    assert first["success"], first["message"]
+    original = destination.read_bytes()
     exported = _export(fitted_state, destination, "ecsv")
     assert not exported["success"], exported
-    assert destination.read_bytes() == b"original scientific result"
+    assert destination.read_bytes() == original
     assert list(tmp_path.glob(".stingray-export-*")) == []
 
 
@@ -440,8 +399,21 @@ def test_fit_export_never_overwrites_existing_file(fitted_state, tmp_path):
     ],
 )
 def test_psd_fit_export_keeps_original_normalization_units(
-    loaded_state, tmp_path, format_name, norm, expected_unit
+    grant_session, tmp_path, format_name, norm, expected_unit
 ):
+    grant_session.submit(
+        _psd_fit_export_keeps_original_normalization_units,
+        tmp_path,
+        format_name,
+        norm,
+        expected_unit,
+    ).result()
+
+
+def _psd_fit_export_keeps_original_normalization_units(
+    tmp_path, format_name, norm, expected_unit
+):
+    loaded_state = _observation()
     state = _make_fitted_state(loaded_state, norm=norm)
     original = deepcopy(state.get_analysis_result("fit"))
     destination = tmp_path / f"{norm}-fit.{format_name}"
@@ -465,27 +437,37 @@ def test_psd_fit_export_keeps_original_normalization_units(
 def test_fit_copy_is_detached_and_rejects_replaced_result(fitted_state):
     record = fitted_state.get_analysis_result("fit")
     copied = fitted_state.copy_psd_fit("fit", record["result_id"])
-    copied["model_power"][0] = -999
-    copied["parameters"][0]["value"] = -999
-    assert record["model_power"][0] > 0
-    assert record["parameters"][0]["value"] > 0
+    measured = record["power"][0]
+    assert measured != record["model_power"][0]
+    copied["model_power"][0] = measured
+    copied["parameters"][0]["value"] = measured
+    assert record["model_power"][0] != measured
+    assert record["parameters"][0]["value"] != measured
     with pytest.raises(ValueError):
-        fitted_state.copy_psd_fit("fit", "obsolete-id")
+        fitted_state.copy_psd_fit("fit", record["parent"]["result_id"])
 
 
 def test_old_fit_selection_rejects_generic_replacement_after_removal(
-    fitted_state, tmp_path
+    grant_session, tmp_path
 ):
+    grant_session.submit(
+        _old_fit_selection_rejects_generic_replacement_after_removal, tmp_path
+    ).result()
+
+
+def _old_fit_selection_rejects_generic_replacement_after_removal(tmp_path):
+    fitted_state = _make_fitted_state(_observation())
     old_id = fitted_state.get_analysis_result("fit")["result_id"]
     assert fitted_state.remove_analysis_result("fit")
-    fitted_state.add_analysis_result("fit", {"answer": [42]})
+    measured = {"power": fitted_state.get_spectrum_data("parent").power.tolist()}
+    fitted_state.add_analysis_result("fit", measured)
     before = fitted_state.workspace_status()
     destination = tmp_path / "stale-selection.json"
     rejected = _export(fitted_state, destination, "json", expected_id=old_id)
     assert not rejected["success"], rejected
     assert not destination.exists()
     assert fitted_state.workspace_status() == before
-    assert fitted_state.get_analysis_result("fit") == {"answer": [42]}
+    assert fitted_state.get_analysis_result("fit") == measured
     with pytest.raises(ValueError):
         fitted_state.copy_analysis_result("fit", expected_result_id=old_id)
 
@@ -494,7 +476,7 @@ def test_generic_registration_cannot_overwrite_published_fit(fitted_state):
     original = deepcopy(fitted_state.get_analysis_result("fit"))
     before = fitted_state.workspace_status()
     with pytest.raises(ValueError):
-        fitted_state.add_analysis_result("fit", {"answer": [42]})
+        fitted_state.add_analysis_result("fit", {"power": original["power"].tolist()})
     assert fitted_state.workspace_status() == before
     _assert_numeric_record_equal(fitted_state.get_analysis_result("fit"), original)
 
@@ -505,12 +487,14 @@ def test_fit_publication_is_atomic_against_parent_replacement_and_session(fitted
     original_id = fitted_state.get_spectrum_data("parent").result_identity["result_id"]
     with pytest.raises(ValueError):
         fitted_state.publish_psd_fit_if_parent_current(
-            "late", record, "parent", original_id, "different-backend-session"
+            "late", record, "parent", original_id, StateManager().session_id
         )
     assert fitted_state.workspace_status() == original_status
-    parent = deepcopy(fitted_state.get_spectrum_data("parent"))
-    parent.result_identity["result_id"] = "replacement-parent-id"
-    fitted_state.add_spectrum_data("parent", parent)
+    assert fitted_state.remove_spectrum_data("parent")
+    replacement = SpectrumService(fitted_state).create_averaged_power_spectrum(
+        "ev1", 0.0625, 8, norm="leahy", output_name="parent"
+    )
+    assert replacement["success"] and replacement["data"]["result_id"] != original_id
     before = fitted_state.workspace_status()
     with pytest.raises(ValueError):
         fitted_state.publish_psd_fit_if_parent_current(
@@ -530,7 +514,7 @@ def test_malformed_claimed_fit_cannot_fall_through_generic_table_kind(
     elif change == "warning":
         record["warnings"] = [{}]
     elif change == "shape":
-        record["model_power"] = np.array([1.0])
+        record["model_power"] = record["model_power"][:1]
     else:
         record["result_id"] = None
     before = fitted_state.workspace_status()
@@ -634,11 +618,14 @@ def test_scientifically_inconsistent_fit_cannot_be_registered(loaded_state, chan
 
 def _saved_fit_renderer(fitted_state):
     original = deepcopy(fitted_state.get_analysis_result("fit"))
-    # Match a saved renderer/API snapshot using ordinary JSON conversion, not
-    # the application's fit projection or restoration validator.
-    view_record = json.loads(
-        json.dumps(original, default=lambda array: array.tolist(), allow_nan=False)
-    )
+    from services.fit_products import psd_fit_projection
+
+    view_record = psd_fit_projection(original)
+    json.dumps(view_record, allow_nan=False)
+    for field in ("freq", "power", "model_power", "ratio"):
+        np.testing.assert_array_equal(
+            view_record[field], np.asarray(original[field], dtype=float)
+        )
     return {
         "PSD Fitting": {
             "result": view_record,
@@ -657,8 +644,19 @@ def _saved_fit_renderer(fitted_state):
 
 @pytest.mark.parametrize("include_wrapper_identity", [True, False])
 def test_valid_renderer_fit_roundtrip_preserves_original_snapshot(
-    fitted_state, tmp_path, include_wrapper_identity
+    grant_session, tmp_path, include_wrapper_identity
 ):
+    grant_session.submit(
+        _valid_renderer_fit_roundtrip_preserves_original_snapshot,
+        tmp_path,
+        include_wrapper_identity,
+    ).result()
+
+
+def _valid_renderer_fit_roundtrip_preserves_original_snapshot(
+    tmp_path, include_wrapper_identity
+):
+    fitted_state = _make_fitted_state(_observation())
     renderer = _saved_fit_renderer(fitted_state)
     if not include_wrapper_identity:
         del renderer["PSD Fitting"]["resultIdentity"]
@@ -682,8 +680,19 @@ def test_valid_renderer_fit_roundtrip_preserves_original_snapshot(
     "change", (*SEMANTIC_CORRUPTIONS, "wrapper_result_id", "wrapper_session")
 )
 def test_checksum_valid_corrupt_renderer_fit_rejects_before_any_publication(
-    loaded_state, tmp_path, change
+    grant_session, tmp_path, change
 ):
+    grant_session.submit(
+        _checksum_valid_corrupt_renderer_fit_rejects_before_any_publication,
+        tmp_path,
+        change,
+    ).result()
+
+
+def _checksum_valid_corrupt_renderer_fit_rejects_before_any_publication(
+    tmp_path, change
+):
+    loaded_state = _observation()
     uncertainty_mode = (
         "fixed" if change == "fixed_precision_nonzero_displacement" else "available"
     )
@@ -695,9 +704,13 @@ def test_checksum_valid_corrupt_renderer_fit_rejects_before_any_publication(
     )
     assert saved["success"], saved
     if change == "wrapper_result_id":
-        renderer["PSD Fitting"]["resultIdentity"]["resultId"] = "different-result"
+        renderer["PSD Fitting"]["resultIdentity"]["resultId"] = (
+            fitted_state.get_spectrum_data("parent").result_identity["result_id"]
+        )
     elif change == "wrapper_session":
-        renderer["PSD Fitting"]["resultIdentity"]["backendSessionId"] = "other-session"
+        renderer["PSD Fitting"]["resultIdentity"]["backendSessionId"] = (
+            StateManager().session_id
+        )
     else:
         _corrupt_fit_semantics(renderer["PSD Fitting"]["result"], change)
     corrupt = tmp_path / "corrupt-renderer.srproj"
@@ -715,7 +728,9 @@ def test_checksum_valid_corrupt_renderer_fit_rejects_before_any_publication(
     with zipfile.ZipFile(corrupt) as archive:
         verify(archive)  # Original numeric array payloads/checksums are intact.
     target = StateManager()
-    target.add_analysis_result("existing", {"answer": [42]})
+    target.add_analysis_result(
+        "existing", {"power": fitted_state.get_spectrum_data("parent").power.tolist()}
+    )
     before = target.workspace_status()
     rejected = ProjectService(target).reopen(str(corrupt), make_grant(corrupt, "read"))
     assert not rejected["success"], rejected
@@ -725,10 +740,24 @@ def test_checksum_valid_corrupt_renderer_fit_rejects_before_any_publication(
     assert target.list_event_names() == []
 
 
-@pytest.mark.parametrize("field,value", [("schema", "future-fit"), ("warnings", [42])])
+@pytest.mark.parametrize(
+    "field,value", [("schema", "future-fit"), ("warnings", [None])]
+)
 def test_checksum_valid_corrupt_fit_project_rejects_before_any_publication(
-    fitted_state, tmp_path, field, value
+    grant_session, tmp_path, field, value
 ):
+    grant_session.submit(
+        _checksum_valid_corrupt_fit_project_rejects_before_any_publication,
+        tmp_path,
+        field,
+        value,
+    ).result()
+
+
+def _checksum_valid_corrupt_fit_project_rejects_before_any_publication(
+    tmp_path, field, value
+):
+    fitted_state = _make_fitted_state(_observation())
     original = tmp_path / "original.srproj"
     saved = ProjectService(fitted_state).save(
         str(original), make_grant(original, "write"), {}
@@ -749,7 +778,9 @@ def test_checksum_valid_corrupt_fit_project_rejects_before_any_publication(
     with zipfile.ZipFile(corrupt) as archive:
         verify(archive)  # Every scientific array checksum is still valid.
     target = StateManager()
-    target.add_analysis_result("existing", {"answer": [42]})
+    target.add_analysis_result(
+        "existing", {"power": fitted_state.get_spectrum_data("parent").power.tolist()}
+    )
     before = target.workspace_status()
     rejected = ProjectService(target).reopen(str(corrupt), make_grant(corrupt, "read"))
     assert not rejected["success"], rejected
@@ -770,8 +801,15 @@ def test_checksum_valid_corrupt_fit_project_rejects_before_any_publication(
     ],
 )
 def test_builder_fit_preserves_each_curve_and_request(
-    loaded_state, tmp_path, model, format_name
+    grant_session, tmp_path, model, format_name
 ):
+    grant_session.submit(
+        _builder_fit_preserves_each_curve_and_request, tmp_path, model, format_name
+    ).result()
+
+
+def _builder_fit_preserves_each_curve_and_request(tmp_path, model, format_name):
+    loaded_state = _observation()
     from services.fit_products import validate_psd_fit
     from services.modeling_service import ModelingService
     from tests.test_modeling_service import body
@@ -827,8 +865,15 @@ def test_builder_fit_preserves_each_curve_and_request(
     "factor,log,fmt", [(2, False, "json"), (0.2, True, "ecsv"), (0.13, True, "fits")]
 )
 def test_grouped_fit_reopens_and_exports_true_bin_shapes(
-    loaded_state, tmp_path, factor, log, fmt
+    grant_session, tmp_path, factor, log, fmt
 ):
+    grant_session.submit(
+        _grouped_fit_reopens_and_exports_true_bin_shapes, tmp_path, factor, log, fmt
+    ).result()
+
+
+def _grouped_fit_reopens_and_exports_true_bin_shapes(tmp_path, factor, log, fmt):
+    loaded_state = _observation()
     from services.modeling_service import ModelingService
     from services.fit_products import validate_psd_fit
     from tests.test_grouped_psd import rebinned

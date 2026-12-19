@@ -1,9 +1,6 @@
-"""Independent posterior sample readers and transactional project regressions.
+"""Project and export checks on real RXTE PCA M82 posterior samples."""
 
-The deterministic fixture is deliberately labelled insufficient.  It gives
-exact, independently computed densities, quantiles and predictive values for
-storage checks without treating another MCMC run as the correctness oracle.
-"""
+from cProfile import Profile
 
 from copy import deepcopy
 import json
@@ -17,7 +14,6 @@ from scipy.stats import gamma
 from services import posterior_products
 from services.io_utility_service import IOUtilityService
 from services.posterior_products import (
-    build_psd_posterior_record,
     posterior_table,
     psd_posterior_projection,
     validate_psd_posterior,
@@ -26,16 +22,15 @@ from services.project_archive import verify
 from services.project_service import ProjectService, encode
 from services.result_registry import kind_of
 from services.state_manager import StateManager
-from tests.test_io_utility_service import TEST_SECRET, make_grant
+from tests.mission_session import grant as make_grant, grant_session as grant_session
 from tests.test_psd_fit_persistence_export import (
     _make_fitted_state,
+    _observation,
     _read_independently,
+    loaded_state as loaded_state,
 )
-
-
-@pytest.fixture(autouse=True)
-def file_grant_secret(monkeypatch):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+from tests.test_posterior_service import body as sample_request
+from services.posterior_service import PosteriorService, compute_psd_posterior
 
 
 def _plain(value):
@@ -69,177 +64,68 @@ def _assert_exact_tree(actual, expected):
         assert actual == expected
 
 
-def _rng_state(generator):
-    algorithm, keys, position, has_gauss, cached = generator.get_state()
-    return {
-        "algorithm": algorithm,
-        "keys": keys.tolist(),
-        "position": position,
-        "has_gauss": has_gauss,
-        "cached_gaussian": cached,
-    }
-
-
-def _independent_math(parent_fit, *, prior_upper_scale=2.0):
-    steps, walkers = 300, 4
-    frequency = np.asarray(parent_fit["freq"])
-    powers = np.asarray(parent_fit["power"])
-    averages = float(parent_fit["m"])
-    noise = parent_fit["parameters"][0]["value"]
-    lower, upper = noise / 2, noise * prior_upper_scale
-    maximum_sample_scale = min(1.6, prior_upper_scale * 0.8)
-    if prior_upper_scale > 100:
-        maximum_sample_scale = prior_upper_scale / 2
-    chain = (
-        noise
-        * np.exp(
-            np.linspace(np.log(0.6), np.log(maximum_sample_scale), steps * walkers)
-        )
-    ).reshape(steps, walkers, 1)
-    values = chain[:, :, 0]
-    likelihood = np.sum(
-        gamma.logpdf(
-            powers[None, None, :],
-            averages,
-            scale=values[:, :, None] / averages,
-        ),
-        axis=-1,
-    )
-    prior = -np.log(values) - np.log(np.log(upper / lower))
-    quantiles = np.quantile(values, [0.025, 0.16, 0.5, 0.84, 0.975])
-    predictive_seed = 321
-    predictive_rng = np.random.default_rng(predictive_seed)
-    indices = predictive_rng.integers(0, values.size, size=32, dtype=np.int64)
-    model_draws = np.repeat(values.ravel()[indices, None], len(frequency), axis=1)
-    observed_draws = predictive_rng.gamma(averages, model_draws / averages)
-    sampler_rng = np.random.RandomState(123)
-    initial_state = _rng_state(sampler_rng)
-    sampler_rng.normal(size=10)
-    parameter = {
-        "name": "noise",
-        "autocorrelation_time": None,
-        "effective_sample_size": None,
-        "mcse_mean": None,
-        "steps_per_tau": None,
-        "boundary_fraction": 0.0,
-        "stuck_walker_fraction": 0.0,
-        "autocorrelation_stable": False,
-    }
-    math_result = {
-        "model": "constant",
-        "parameter_order": ["noise"],
-        "parameters": deepcopy(parent_fit["parameters"]),
-        "priors": {"noise": {"kind": "log_uniform", "lower": lower, "upper": upper}},
-        "chain": chain,
-        "log_likelihood": likelihood,
-        "log_prior": prior,
-        "log_posterior": likelihood + prior,
-        "summaries": [
-            {
-                "name": "noise",
-                "mean": float(np.mean(values)),
-                "sd": float(np.std(values, ddof=1)),
-                "mcse_mean": None,
-                **dict(
-                    zip(("q025", "q16", "q50", "q84", "q975"), map(float, quantiles))
-                ),
-            }
-        ],
-        "diagnostics": {
-            "status": "insufficient",
-            "reliable": False,
-            "method": "integrated_autocorrelation_time",
-            "per_parameter": [parameter],
-            "acceptance_fraction": [0.5] * walkers,
-            "limitations": [
-                "Independent deterministic test chain; not calibrated inference"
-            ],
-            "warnings": ["Sampling diagnostics are insufficient"],
-            "rhat": None,
-        },
-        "predictive": {
-            "levels": [0.025, 0.16, 0.5, 0.84, 0.975],
-            "mean_model_quantiles": np.quantile(
-                model_draws, [0.025, 0.16, 0.5, 0.84, 0.975], axis=0
-            ),
-            "observed_power_quantiles": np.quantile(
-                observed_draws, [0.025, 0.16, 0.5, 0.84, 0.975], axis=0
-            ),
-            "draw_indices": indices,
-            "draws": len(indices),
-            "seed": predictive_seed,
-        },
-        "rng": {
-            "sampler_algorithm": "MT19937",
-            "sampler_seed": 123,
-            "initial_state": initial_state,
-            "final_state": _rng_state(sampler_rng),
-            "initialization": {"algorithm": "PCG64", "seed": 222},
-            "predictive": {"algorithm": "PCG64", "seed": predictive_seed},
-        },
-        "density_convention": {
-            "sampler_target": "Full normalized Gamma log likelihood in unit-prior CDF coordinates",
-            "physical_prior": "Normalized independent physical-coordinate prior density",
-            "physical_log_posterior": "Log likelihood plus log prior; unnormalized posterior density, with evidence not computed",
-            "coordinate_jacobian": "The inverse-prior-CDF Jacobian cancels the normalized physical prior in the unit-cube target",
-        },
-        "sampling": {
-            "algorithm": "emcee.StretchMove",
-            "sampler_version": "3.1.6",
-            "coordinates": "unit_prior_cdf",
-            "warmup_steps": 20,
-            "sample_steps": steps,
-            "walkers": walkers,
-            "thin_by": 1,
-            "retained_draws": steps * walkers,
-            "total_draws": (20 + steps) * walkers,
-            "free_parameters": 1,
-            "frequency_bins": len(frequency),
-            "stored_parameter_cells": steps * walkers * 4,
-            "total_parameter_cells": (20 + steps) * walkers * 4,
-            "likelihood_bin_work": (20 + steps) * walkers * len(frequency),
-            "warmup_stored": False,
-        },
-        "warnings": ["Recorded posterior warning"],
-    }
-    request = {
-        "fit_name": parent_fit["name"],
-        "expected_fit_id": parent_fit["result_id"],
-        "output_name": "posterior",
-        "priors": deepcopy(math_result["priors"]),
-        "walkers": walkers,
-        "warmup_steps": 20,
-        "sample_steps": steps,
-        "seed": 123,
-        "predictive_draws": 32,
-    }
-    return math_result, request
-
-
 def _make_posterior_state(
     loaded_state, *, norm="leahy", prior_upper_scale=2.0, fortran_order=False
 ):
-    state = _make_fitted_state(loaded_state, norm=norm)
+    state = _make_fitted_state(
+        loaded_state,
+        norm=norm,
+        fit_upper_scale=1.1 if prior_upper_scale > 100 else 100.0,
+    )
     fit = state.get_analysis_result("fit")
-    math_result, request = _independent_math(fit, prior_upper_scale=prior_upper_scale)
+    noise = fit["parameters"][0]["value"]
+    lower, upper = noise / 2, noise * prior_upper_scale
+    prior = dict(kind="log_uniform", lower=lower, upper=upper)
+    request = sample_request(
+        state,
+        priors={"noise": prior},
+        walkers=4,
+        sample_steps=300,
+        warmup_steps=20,
+        predictive_draws=32,
+        seed=123,
+    )
+    result = PosteriorService(state).sample(request)
+    assert result["success"], result["message"]
+    record = state.get_analysis_result("posterior")
     if fortran_order:
-        math_result["chain"] = np.asfortranarray(math_result["chain"])
-    record = build_psd_posterior_record(
-        name="posterior",
-        backend_session_id=state.session_id,
-        parent_fit=deepcopy(fit),
-        request_dict=request,
-        math_result=math_result,
+        record["chain"] = np.asfortranarray(record["chain"])
+    values = record["chain"][:, :, 0]
+    assert values.shape == (300, 4)
+    averages = fit["m"]
+    ll = gamma.logpdf(
+        fit["power"][None, None, :], averages, scale=values[:, :, None] / averages
+    ).sum(axis=-1)
+    lp = -np.log(values) - np.log(np.log(upper / lower))
+    for key, expected in (
+        ("log_likelihood", ll),
+        ("log_prior", lp),
+        ("log_posterior", ll + lp),
+    ):
+        np.testing.assert_allclose(record[key], expected, atol=1e-12, rtol=1e-12)
+    summary = record["summaries"][0]
+    np.testing.assert_allclose(
+        [summary[k] for k in ("q025", "q16", "q50", "q84", "q975")],
+        np.quantile(values, [0.025, 0.16, 0.5, 0.84, 0.975]),
+        rtol=1e-13,
     )
-    assert state.publish_psd_posterior_if_parents_current(
-        "posterior",
-        record,
-        "fit",
-        fit["result_id"],
-        "parent",
-        fit["parent"]["result_id"],
-        state.session_id,
-    )
+    # Replay the product's conditional draws from the real chain. These
+    # are derived posterior predictions, never observational inputs.
+    predictive = record["predictive"]
+    rng = np.random.default_rng(predictive["seed"])
+    indices = rng.integers(0, values.size, size=32, dtype=np.int64)
+    np.testing.assert_array_equal(predictive["draw_indices"], indices)
+    centers = np.repeat(values.ravel()[indices, None], len(fit["freq"]), axis=1)
+    draws = rng.gamma(averages, centers / averages)
+    for field, curve in (
+        ("mean_model_quantiles", centers),
+        ("observed_power_quantiles", draws),
+    ):
+        np.testing.assert_allclose(
+            predictive[field],
+            np.quantile(curve, predictive["levels"], axis=0),
+            rtol=1e-12,
+        )
     return state
 
 
@@ -291,8 +177,21 @@ def _renderer(record):
     ],
 )
 def test_full_posterior_samples_export_exact_values_and_metadata(
-    loaded_state, tmp_path, format_name, norm, expected_unit
+    grant_session, tmp_path, format_name, norm, expected_unit
 ):
+    grant_session.submit(
+        _full_posterior_samples_export_exact_values_and_metadata,
+        tmp_path,
+        format_name,
+        norm,
+        expected_unit,
+    ).result()
+
+
+def _full_posterior_samples_export_exact_values_and_metadata(
+    tmp_path, format_name, norm, expected_unit
+):
+    loaded_state = _observation()
     state = _make_posterior_state(loaded_state, norm=norm)
     original = deepcopy(state.get_analysis_result("posterior"))
     destination = tmp_path / f"posterior-{norm}.{format_name}"
@@ -329,9 +228,9 @@ def test_full_posterior_samples_export_exact_values_and_metadata(
     assert payload == expected
     assert metadata["result_identity"]["result_id"] == original["result_id"]
     assert payload["parent_fit"]["result_id"] != payload["source_spectrum"]["result_id"]
-    assert "Recorded parent warning" in payload["warnings"]
-    assert "Recorded fit warning" in payload["warnings"]
-    assert "Recorded posterior warning" in payload["warnings"]
+    warnings = state.get_analysis_result("fit")["warnings"]
+    assert warnings and set(warnings).issubset(payload["warnings"])
+    assert any("conditional" in msg for msg in payload["warnings"])
     # Independent physical-density oracle also catches wrong column ordering.
     expected_likelihood = np.sum(
         gamma.logpdf(
@@ -349,8 +248,19 @@ def test_full_posterior_samples_export_exact_values_and_metadata(
 
 @pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
 def test_read_only_project_reopen_preserves_full_chain_and_bounded_view(
-    posterior_state, tmp_path, monkeypatch, format_name
+    grant_session, tmp_path, format_name
 ):
+    grant_session.submit(
+        _read_only_project_reopen_preserves_full_chain_and_bounded_view,
+        tmp_path,
+        format_name,
+    ).result()
+
+
+def _read_only_project_reopen_preserves_full_chain_and_bounded_view(
+    tmp_path, format_name
+):
+    posterior_state = _make_posterior_state(_observation())
     original = deepcopy(posterior_state.get_analysis_result("posterior"))
     renderer = _renderer(original)
     view = renderer["PSD Posterior"]["result"]
@@ -374,14 +284,13 @@ def test_read_only_project_reopen_preserves_full_chain_and_bounded_view(
     # Reopening must deserialize numerical products, never repeat sampling.
     from services import psd_posterior_math
 
-    def forbidden_sampling(*args, **kwargs):
-        raise AssertionError("A saved posterior must not be sampled on reopen")
-
-    monkeypatch.setattr(psd_posterior_math, "sample_psd_posterior", forbidden_sampling)
     restored = StateManager()
-    reopened = ProjectService(restored).reopen(
-        str(project), make_grant(project, "read")
-    )
+    with Profile() as profile:
+        reopened = ProjectService(restored).reopen(
+            str(project), make_grant(project, "read")
+        )
+    calls = {stat.code for stat in profile.getstats()}
+    assert psd_posterior_math.sample_psd_posterior.__code__ not in calls
     assert reopened["success"], reopened
     assert reopened["data"]["renderer"] == renderer
     assert reopened["data"]["workspace"]["fields"]["posterior:prior"] == "unfinished."
@@ -410,8 +319,17 @@ def test_explicit_prior_can_extend_original_optimizer_bounds(loaded_state):
 
 @pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
 def test_export_row_order_uses_scientific_axes_for_fortran_storage(
-    loaded_state, tmp_path, format_name
+    grant_session, tmp_path, format_name
 ):
+    grant_session.submit(
+        _export_row_order_uses_scientific_axes_for_fortran_storage,
+        tmp_path,
+        format_name,
+    ).result()
+
+
+def _export_row_order_uses_scientific_axes_for_fortran_storage(tmp_path, format_name):
+    loaded_state = _observation()
     state = _make_posterior_state(loaded_state, fortran_order=True)
     record = state.get_analysis_result("posterior")
     assert record["chain"].flags.f_contiguous
@@ -434,17 +352,32 @@ def test_export_row_order_uses_scientific_axes_for_fortran_storage(
 def test_posterior_copy_is_detached_and_requires_immutable_identity(posterior_state):
     original = posterior_state.get_analysis_result("posterior")
     copied = posterior_state.copy_psd_posterior("posterior", original["result_id"])
-    copied["chain"][0, 0, 0] = -999
-    copied["priors"]["noise"]["lower"] = -999
-    assert original["chain"][0, 0, 0] > 0
-    assert original["priors"]["noise"]["lower"] > 0
+    other = original["chain"][-1, -1, 0]
+    copied["chain"][0, 0, 0] = other
+    copied["priors"]["noise"]["lower"] = other
+    assert original["chain"][0, 0, 0] != other
+    assert original["priors"]["noise"]["lower"] != other
     with pytest.raises(ValueError):
-        posterior_state.copy_psd_posterior("posterior", "obsolete-id")
+        posterior_state.copy_psd_posterior(
+            "posterior", original["parent_fit"]["result_id"]
+        )
 
 
-def test_missing_or_stale_posterior_export_ids_never_publish(posterior_state, tmp_path):
+def test_missing_or_stale_posterior_export_ids_never_publish(grant_session, tmp_path):
+    grant_session.submit(
+        _missing_or_stale_posterior_export_ids_never_publish, tmp_path
+    ).result()
+
+
+def _missing_or_stale_posterior_export_ids_never_publish(tmp_path):
+    posterior_state = _make_posterior_state(_observation())
     destination = tmp_path / "stale.json"
-    response = _export(posterior_state, destination, "json", expected_id="obsolete-id")
+    response = _export(
+        posterior_state,
+        destination,
+        "json",
+        expected_id=posterior_state.get_analysis_result("fit")["result_id"],
+    )
     assert not response["success"], response
     assert not destination.exists()
     missing = IOUtilityService(posterior_state).export_object(
@@ -459,13 +392,22 @@ def test_missing_or_stale_posterior_export_ids_never_publish(posterior_state, tm
 
 
 def test_posterior_export_never_overwrites_existing_scientific_file(
-    posterior_state, tmp_path
+    grant_session, tmp_path
 ):
+    grant_session.submit(
+        _posterior_export_never_overwrites_existing_scientific_file, tmp_path
+    ).result()
+
+
+def _posterior_export_never_overwrites_existing_scientific_file(tmp_path):
+    posterior_state = _make_posterior_state(_observation())
     destination = tmp_path / "existing.fits"
-    destination.write_bytes(b"Original observation")
+    first = _export(posterior_state, destination, "fits")
+    assert first["success"], first["message"]
+    original = destination.read_bytes()
     response = _export(posterior_state, destination, "fits")
     assert not response["success"], response
-    assert destination.read_bytes() == b"Original observation"
+    assert destination.read_bytes() == original
     assert not list(tmp_path.glob(".stingray-export-*"))
 
 
@@ -473,17 +415,29 @@ def test_generic_registration_cannot_overwrite_posterior(posterior_state):
     original = deepcopy(posterior_state.get_analysis_result("posterior"))
     before = posterior_state.workspace_status()
     with pytest.raises(ValueError):
-        posterior_state.add_analysis_result("posterior", {"answer": [42]})
+        posterior_state.add_analysis_result(
+            "posterior", {"power": original["power"].tolist()}
+        )
     assert posterior_state.workspace_status() == before
     _assert_exact_tree(posterior_state.get_analysis_result("posterior"), original)
 
 
 def test_stale_posterior_selection_cannot_export_generic_replacement(
-    posterior_state, tmp_path
+    grant_session, tmp_path
 ):
+    grant_session.submit(
+        _stale_posterior_selection_cannot_export_generic_replacement, tmp_path
+    ).result()
+
+
+def _stale_posterior_selection_cannot_export_generic_replacement(tmp_path):
+    posterior_state = _make_posterior_state(_observation())
     identity = posterior_state.get_analysis_result("posterior")["result_id"]
     assert posterior_state.remove_analysis_result("posterior")
-    posterior_state.add_analysis_result("posterior", {"answer": [42]})
+    posterior_state.add_analysis_result(
+        "posterior",
+        {"power": posterior_state.get_analysis_result("fit")["power"].tolist()},
+    )
     before = posterior_state.workspace_status()
     destination = tmp_path / "wrong-kind.ecsv"
     response = _export(posterior_state, destination, "ecsv", expected_id=identity)
@@ -497,27 +451,29 @@ def test_posterior_publication_rechecks_both_parents_and_session(
     posterior_state, parent_change
 ):
     fit = posterior_state.get_analysis_result("fit")
-    math_result, request = _independent_math(fit)
-    request["output_name"] = "late"
-    record = build_psd_posterior_record(
-        name="late",
-        backend_session_id=posterior_state.session_id,
-        parent_fit=deepcopy(fit),
-        request_dict=request,
-        math_result=math_result,
-    )
+    request = sample_request(posterior_state, output_name="late")
+    payload = PosteriorService(posterior_state)._prepare(request)
+    outcome = compute_psd_posterior(payload)
+    assert outcome["success"], outcome["message"]
+    record = outcome["record"]
     fit_id = fit["result_id"]
     spectrum_id = fit["parent"]["result_id"]
     session = posterior_state.session_id
     if parent_change == "fit":
         posterior_state.remove_analysis_result("fit")
-        posterior_state.add_analysis_result("fit", {"answer": [42]})
+        posterior_state.add_analysis_result("fit", {"power": fit["power"].tolist()})
     elif parent_change == "spectrum":
-        replacement = deepcopy(posterior_state.get_spectrum_data("parent"))
-        replacement.result_identity["result_id"] = "replacement-parent"
-        posterior_state.add_spectrum_data("parent", replacement)
+        from services.spectrum_service import SpectrumService
+
+        assert posterior_state.remove_spectrum_data("parent")
+        replacement = SpectrumService(posterior_state).create_averaged_power_spectrum(
+            "ev1", 0.0625, 8, norm="leahy", output_name="parent"
+        )
+        assert (
+            replacement["success"] and replacement["data"]["result_id"] != spectrum_id
+        )
     else:
-        session = "other-current-session"
+        session = StateManager().session_id
     before = posterior_state.workspace_status()
     with pytest.raises(ValueError):
         posterior_state.publish_psd_posterior_if_parents_current(
@@ -583,7 +539,7 @@ def _corrupt(record, change):
     elif change == "reliable_qualified":
         record["diagnostics"]["reliable"] = True
     elif change == "reliable_constant_chain":
-        value = record["parameters"][0]["value"]
+        value = float(record["chain"][0, 0, 0])
         record["chain"].fill(value)
         observed = np.asarray(record["power"])
         likelihood = float(
@@ -620,9 +576,7 @@ def _corrupt(record, change):
             record["diagnostics"]["per_parameter"][0]["autocorrelation_stable"] = False
     elif change == "coherent_fabricated_autocorrelation":
         _claim_adequate(record)
-        # Every walker is strongly serially correlated in this deterministic
-        # fixture. The forged fields obey all mutual arithmetic relationships,
-        # so an "adequate" claim must be checked against the actual chain.
+        # Mutually consistent forged fields must still be checked against the chain.
         steps, walkers, _ = record["chain"].shape
         tau = 0.1
         effective = steps * walkers / tau
@@ -648,7 +602,7 @@ def _corrupt(record, change):
     elif change == "nonfinite_metadata":
         record["extra"] = {"hidden": float("nan")}
     elif change == "callable_metadata":
-        record["extra"] = {"hidden": lambda: 42}
+        record["extra"] = {"hidden": np.mean}
     else:
         raise AssertionError(change)
 
@@ -680,8 +634,15 @@ def test_inconsistent_posterior_cannot_fall_back_to_generic_table(
     ],
 )
 def test_checksum_valid_renderer_only_corruption_rejects_atomically(
-    posterior_state, tmp_path, change
+    grant_session, tmp_path, change
 ):
+    grant_session.submit(
+        _checksum_valid_renderer_only_corruption_rejects_atomically, tmp_path, change
+    ).result()
+
+
+def _checksum_valid_renderer_only_corruption_rejects_atomically(tmp_path, change):
+    posterior_state = _make_posterior_state(_observation())
     record = posterior_state.get_analysis_result("posterior")
     renderer = _renderer(record)
     project = tmp_path / "original.srproj"
@@ -692,9 +653,9 @@ def test_checksum_valid_renderer_only_corruption_rejects_atomically(
     wrapper = renderer["PSD Posterior"]
     view = wrapper["result"]
     if change == "wrapper_id":
-        wrapper["resultIdentity"]["resultId"] = "different-result"
+        wrapper["resultIdentity"]["resultId"] = record["parent_fit"]["result_id"]
     elif change == "wrapper_session":
-        wrapper["resultIdentity"]["backendSessionId"] = "different-session"
+        wrapper["resultIdentity"]["backendSessionId"] = StateManager().session_id
     elif change == "future_view":
         view["schema"] = "stingray-explorer.psd-posterior-view.v999"
     elif change == "preview_sample":
@@ -716,7 +677,7 @@ def test_checksum_valid_renderer_only_corruption_rejects_atomically(
     with zipfile.ZipFile(corrupt) as archive:
         verify(archive)
     target = StateManager()
-    target.add_analysis_result("existing", {"answer": [42]})
+    target.add_analysis_result("existing", {"power": record["power"].tolist()})
     before = target.workspace_status()
     response = ProjectService(target).reopen(str(corrupt), make_grant(corrupt, "read"))
     assert not response["success"], response
@@ -725,18 +686,21 @@ def test_checksum_valid_renderer_only_corruption_rejects_atomically(
     assert not target.list_spectrum_names()
 
 
-def test_posterior_metadata_budget_precedes_table_allocation(
-    posterior_state, monkeypatch
-):
+def test_posterior_metadata_budget_precedes_table_allocation(posterior_state):
+    from tests.mission_rxte import reference_events
+
     record = deepcopy(posterior_state.get_analysis_result("posterior"))
-    monkeypatch.setattr(posterior_products, "MAX_POSTERIOR_METADATA_BYTES", 256)
-
-    def forbidden_table(*args, **kwargs):
-        raise AssertionError("Metadata must be checked before allocating a table")
-
-    monkeypatch.setattr(posterior_products, "Table", forbidden_table)
-    with pytest.raises(ValueError, match="metadata|limit|budget"):
-        posterior_table(record)
+    # Attach the actual high-resolution parent light curve as extra metadata
+    # to cross the real pre-copy budget. Never modify production limits.
+    curve = reference_events().to_lc(dt=1 / 16384)
+    assert curve.counts.sum() == 3415
+    record["extra"] = {"counts": curve.counts}
+    with Profile() as profile:
+        with pytest.raises(ValueError, match="32 MiB export limit"):
+            posterior_table(record)
+    assert posterior_products.Table.__init__.__code__ not in {
+        s.code for s in profile.getstats()
+    }
 
 
 def test_bounded_renderer_view_is_not_a_full_scientific_product(posterior_state):
@@ -749,8 +713,15 @@ def test_bounded_renderer_view_is_not_a_full_scientific_product(posterior_state)
 
 
 def test_historical_view_keeps_reported_diagnostics_but_marks_them_unverified(
-    posterior_state, tmp_path
+    grant_session, tmp_path
 ):
+    grant_session.submit(
+        _historical_view_keeps_reported_diagnostics_but_marks_them_unverified, tmp_path
+    ).result()
+
+
+def _historical_view_keeps_reported_diagnostics_but_marks_them_unverified(tmp_path):
+    posterior_state = _make_posterior_state(_observation())
     renderer = _renderer(posterior_state.get_analysis_result("posterior"))
     assert (
         renderer["PSD Posterior"]["result"]["display"][
@@ -778,8 +749,19 @@ def test_historical_view_keeps_reported_diagnostics_but_marks_them_unverified(
     "change", ["summaries_none", "diagnostic_rows_none", "trace_outside_prior"]
 )
 def test_historic_view_without_full_product_still_rejects_malformed_metadata(
-    posterior_state, tmp_path, change
+    grant_session, tmp_path, change
 ):
+    grant_session.submit(
+        _historic_view_without_full_product_still_rejects_malformed_metadata,
+        tmp_path,
+        change,
+    ).result()
+
+
+def _historic_view_without_full_product_still_rejects_malformed_metadata(
+    tmp_path, change
+):
+    posterior_state = _make_posterior_state(_observation())
     renderer = _renderer(posterior_state.get_analysis_result("posterior"))
     assert posterior_state.remove_analysis_result("posterior")
     original = tmp_path / "historical.srproj"
@@ -806,7 +788,10 @@ def test_historic_view_without_full_product_still_rejects_malformed_metadata(
     with zipfile.ZipFile(corrupt) as archive:
         verify(archive)
     target = StateManager()
-    target.add_analysis_result("existing", {"answer": [42]})
+    target.add_analysis_result(
+        "existing",
+        {"power": posterior_state.get_analysis_result("fit")["power"].tolist()},
+    )
     before = target.workspace_status()
     result = ProjectService(target).reopen(str(corrupt), make_grant(corrupt, "read"))
     assert not result["success"], result
@@ -814,7 +799,14 @@ def test_historic_view_without_full_product_still_rejects_malformed_metadata(
     assert target.list_analysis_result_names() == ["existing"]
 
 
-def test_component_sampling_seven_free_parameters_and_export(loaded_state, tmp_path):
+def test_component_sampling_seven_free_parameters_and_export(grant_session, tmp_path):
+    grant_session.submit(
+        _component_sampling_seven_free_parameters_and_export, tmp_path
+    ).result()
+
+
+def _component_sampling_seven_free_parameters_and_export(tmp_path):
+    loaded_state = _observation()
     from services.modeling_service import ModelingService
     from services.posterior_service import PosteriorService
     from services.spectrum_service import SpectrumService
@@ -886,7 +878,14 @@ def test_component_sampling_seven_free_parameters_and_export(loaded_state, tmp_p
 @pytest.mark.parametrize(
     "kind,fmt", [("truncated_normal", "fits"), ("truncated_cauchy", "json")]
 )
-def test_location_scale_project_chain_and_export(loaded_state, tmp_path, kind, fmt):
+def test_location_scale_project_chain_and_export(grant_session, tmp_path, kind, fmt):
+    grant_session.submit(
+        _location_scale_project_chain_and_export, tmp_path, kind, fmt
+    ).result()
+
+
+def _location_scale_project_chain_and_export(tmp_path, kind, fmt):
+    loaded_state = _observation()
     from scipy.stats import norm, cauchy
     from services.posterior_service import PosteriorService
     from tests.test_posterior_service import body
