@@ -54,6 +54,25 @@ The checker compares all predictions to Stingray and independent sums,
 allowing relative error 2 × 10⁻¹³ and absolute error 10⁻¹² counts
 for FFT roundoff. Times, units and exported values must match exactly.
 
+Two-peak tutorial response
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Select **Predict two-peak response** to use the second example in the
+same tutorial. The ``relativistic_ir`` preset uses peak times 3 and
+4 s, end time 10 s, heights 1 and 1.4, rise 0.6 and decay 0.1. This
+illustrative shape does not infer a black hole geometry. Stingray
+samples the exponentials on the bin grid. Their summed weight changes
+with time resolution. The result records the gain and kernel length.
+Use 2 to 256 whole bins per second to keep the endpoints aligned
+and the intermediate exponential finite.
+
+On the original ``m82_lc`` curve, use the output name ``peaks``.
+At 0.125 s the response has 81 coefficients. Expect 712 predictions.
+The model convolves the input variances with the squared coefficients.
+Save a new project and export this prediction as ECSV, then run
+``python -m tests.check_rxte_impulse --two-peak PROJECT.srproj peaks.ecsv``.
+This also checks the two sampled exponentials independently.
+
 Generating an observation
 ----------------------------------------
 

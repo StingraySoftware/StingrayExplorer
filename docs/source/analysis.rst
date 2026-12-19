@@ -344,6 +344,9 @@ links to view or export each product.
   starting two bins in the past, enter 2, 4 and 0.25. Only bins with
   complete history in the same continuous run are retained. See
   :doc:`simulator` for assumptions and an RXTE example.
+* **Predict two-peak response** uses the fixed Stingray tutorial
+  response. The first 10 s of each run supply the required history.
+  The model's gain depends on the time resolution.
 
 On **Power Spectrum**, choose **Light curve** and select a stored
 Poisson curve. **Compute GTI periodogram** fills internal gaps on a

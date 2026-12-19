@@ -33,6 +33,7 @@ class CurveTransformRequest(BaseModel):
         "subtract_background",
         "baseline",
         "impulse",
+        "relativistic",
     ]
     name: str = Field(min_length=1)
     expected_result_id: str = Field(min_length=1)
@@ -61,6 +62,7 @@ class CurveTransformRequest(BaseModel):
             "exposure": {"min_exposure"},
             "baseline": {"smoothing", "asymmetry", "iterations"},
             "impulse": {"delay_bins", "width_bins", "intensity"},
+            "relativistic": set(),
             "subtract_background": (
                 {"second_name", "second_result_id", "background_scale"}
                 if self.second_name is not None
@@ -244,7 +246,7 @@ def _build(curves, indices, times, intervals, epoch):
     return result
 
 
-def _parts(curves, request, warnings):
+def _parts(curves, request, warnings, details):
     first = curves[0]
     t, dt, tol = _validate(first)
     epoch = np.longdouble(first.mjdref)
@@ -279,8 +281,8 @@ def _parts(curves, request, warnings):
         return
 
     indices, edges = observed_runs(first, request.start, request.stop)
-    if request.method == "impulse":
-        prediction = predict_response(first, indices, edges, request, warnings)
+    if request.method in ("impulse", "relativistic"):
+        prediction = predict_response(first, indices, edges, request, warnings, details)
         _validate(prediction)
         yield request.output_name, prediction
         return
@@ -371,8 +373,9 @@ def transform(payload, emit=None):
         )
     if emit:
         emit("progress", (0.2, "Checking bin edges and good times"))
+    details = {}
     with collect_warnings(warnings):
-        products = dict(_parts(curves, request, warnings))
+        products = dict(_parts(curves, request, warnings, details))
     if emit:
         emit("progress", (0.8, "Recording light curve identities"))
     for name, curve in products.items():
@@ -386,6 +389,7 @@ def transform(payload, emit=None):
             inputs=inputs,
             parameters={
                 **request.model_dump(exclude={"background"}, exclude_none=True),
+                **details,
                 "effective_output_name": name,
                 "dt": float(curve.dt),
                 "effective_mjdref": _decimal(curve.mjdref),

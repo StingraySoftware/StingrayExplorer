@@ -27,6 +27,7 @@ const methods = {
   subtract_background: 'Subtract background',
   baseline: 'Subtract baseline',
   impulse: 'Predict delayed response',
+  relativistic: 'Predict two-peak response',
 };
 type Method = keyof typeof methods;
 interface Product {
@@ -94,6 +95,9 @@ export default function Transforms({ name, id, dt, bins, disabled, curves, onVie
   const validLag = lag !== null && Number.isInteger(lag) && lag >= 0 && lag < 65536;
   const validSpan = span !== null && Number.isInteger(span) && span <= 65536;
   const fits = validLag && validSpan && lag + span <= Math.min(65536, bins);
+  const rate = 1 / dt;
+  const tutorialGrid = Number.isInteger(rate) && rate >= 2 && rate <= 256;
+  const tutorialBins = 10 * rate + 1;
   const duplicate = second === name || secondId === id;
   const correction = correctionOptions(method, { minimum, source, scale, smoothing, asymmetry, iterations });
   const paired = method === 'join' || correction.paired;
@@ -101,6 +105,7 @@ export default function Transforms({ name, id, dt, bins, disabled, curves, onVie
     curves?.some(curve => curve.name === second && curve.result_id === secondId));
   const valid = method === 'trim' ? !badRange : method === 'shift' ? offset !== null :
     method === 'epoch' ? mjdref !== null :
+    method === 'relativistic' ? tutorialGrid && tutorialBins <= bins :
     method === 'impulse' ? fits && intensity !== null : pairReady && correction.valid;
   const problem = nameError(output) || (method === 'split' && output.length > 61 ? 'Use at most 61 characters' : null);
   const enabled = backendAvailable && !disabled && !running && valid && !problem;
@@ -205,6 +210,19 @@ export default function Transforms({ name, id, dt, bins, disabled, curves, onVie
         contributing bins are observed. No photon noise is added. Overlapping predictions
         share measurement errors.
       </Alert>
+    </>}
+    {method === 'relativistic' && <>
+      <Typography variant="body2">
+        Use Stingray’s illustrative two-peak response with a primary peak at 3 s,
+        a second at 4 s and a tail through 10 s. The gain depends on the bin width.
+        No geometry is fitted and no photon noise is added.
+      </Typography>
+      {!tutorialGrid
+        ? <Alert severity="error">Use a grid with 2 to 256 whole bins per second.</Alert>
+        : <Alert severity={tutorialBins <= bins ? 'info' : 'error'}>
+          Each uninterrupted run needs at least {tutorialBins} bins.
+          Predictions begin after 10 s of observed history. Adjacent errors are correlated.
+        </Alert>}
     </>}
     {paired && <>
       <LightcurveSelector label="Other light curve" value={second} expectedResultId={secondId}

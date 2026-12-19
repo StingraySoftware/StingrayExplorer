@@ -7,7 +7,7 @@ from astropy.table import Table
 
 from services.curve_transforms import CurveTransformRequest, CurveTransformService
 from services.state_manager import StateManager
-from tests.check_rxte_impulse import check_response
+from tests.check_rxte_impulse import check_relativistic, check_response
 from tests.mission_rxte import reference_events
 from tests.mission_session import grant, grant_session as grant_session
 
@@ -24,17 +24,25 @@ def prepare(**options):
     return state, source, request
 
 
-def _round_trip(root):
+def _round_trip(root, method="impulse"):
     from services.io_utility_service import IOUtilityService
     from services.project_service import ProjectService
 
     state, source, request = prepare()
+    if method == "relativistic":
+        request = CurveTransformRequest(
+            name="m82", expected_result_id=request.expected_result_id,
+            method=method, output_name="echo",
+        )
     service = CurveTransformService(state)
     response = service.run(request)
     assert response["success"], response["message"]
     assert not service.run(request)["success"]
     product = state.get_lightcurve_data("echo")
-    check_response(source, product, [slice(None)])
+    if method == "relativistic":
+        check_relativistic(source, product)
+    else:
+        check_response(source, product, [slice(None)])
     assert product.result_identity["inputs"][0]["result_id"] == request.expected_result_id
     project = root / "m82.srproj"
     saved = ProjectService(state).save(str(project), grant(project, "write"), {})
@@ -43,7 +51,10 @@ def _round_trip(root):
     opened = ProjectService(restored).reopen(str(project), grant(project, "read"))
     assert opened["success"], opened["message"]
     curve = restored.get_lightcurve_data("echo")
-    check_response(source, curve, [slice(None)])
+    if method == "relativistic":
+        check_relativistic(source, curve)
+    else:
+        check_response(source, curve, [slice(None)])
     path = root / "echo.ecsv"
     exported = IOUtilityService(restored).export_object(
         "lightcurve", "echo", "ecsv", str(path), grant(path, "write"),
@@ -59,6 +70,23 @@ def _round_trip(root):
 
 def test_tutorial_response_and_export(grant_session, tmp_path):
     grant_session.submit(_round_trip, tmp_path).result()
+
+
+def test_relativistic_response_and_export(grant_session, tmp_path):
+    grant_session.submit(_round_trip, tmp_path, "relativistic").result()
+
+
+@pytest.mark.parametrize("dt", [0.375, 1 / 512])
+def test_relativistic_grid_refusal(dt):
+    state = StateManager()
+    state.add_lightcurve_data("m82", reference_events().to_lc(dt=dt))
+    request = CurveTransformRequest(
+        name="m82", expected_result_id=state.get_lightcurve_identity("m82"),
+        method="relativistic", output_name="echo",
+    )
+    result = CurveTransformService(state).run(request)
+    assert not result["success"] and "grid" in result["message"].lower()
+    assert state.list_lightcurve_names() == ["m82"]
 
 
 @pytest.mark.parametrize("delay,width", [(0, 1), (80, 40)])
