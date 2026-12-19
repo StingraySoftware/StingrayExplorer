@@ -1,6 +1,8 @@
 """Stable light-curve handles and immutable calculation records."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
+import sys
 
 import numpy as np
 import pytest
@@ -67,6 +69,65 @@ def test_returned_parameters_and_inputs_do_not_mutate_saved_calculation(m82_wind
     assert viewed["parameters"]["dt"] == 0.5
     assert viewed["parameters"]["gti"] == [[2, 10]]
     assert viewed["provenance"]["original_parameters"]["dt"] == 0.5
+
+
+@pytest.mark.parametrize("operation", ["create", "rebin"])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_parent_replaced_after_capture_prevents_publication(
+    m82_window, operation, explicit
+):
+    """Coordinate real replacement just after the source lock has been released."""
+    state = m82_window
+    service = LightcurveService(state)
+    if operation == "create":
+        parent = state.get_event_identity("ev1")
+        snapshot = state.copy_event_data_with_identity
+        replacement = observed_window(((2, 10),))
+
+        def replace():
+            assert state.remove_event_data("ev1")
+            state.add_event_data("ev1", replacement)
+            return state.get_event_identity("ev1")
+
+        def calculate():
+            return service.create_lightcurve_from_event_list(
+                "ev1", 1, "late", expected_dataset_id=parent if explicit else None
+            )
+    else:
+        parent = _create(service)["result_id"]
+        snapshot = state.copy_lightcurve_data_with_identity
+        replacement = _measured_curve(8)
+
+        def replace():
+            assert state.remove_lightcurve_data("base")
+            state.add_lightcurve_data("base", replacement)
+            return state.get_lightcurve_identity("base")
+
+        def calculate():
+            return service.rebin_lightcurve(
+                "base", 2, "late", expected_result_id=parent if explicit else None
+            )
+
+    replacements = []
+    with ThreadPoolExecutor(max_workers=1) as pool:
+
+        def after_snapshot(frame, event, result):
+            if (
+                event == "return"
+                and frame.f_code is snapshot.__code__
+                and result is not None
+            ):
+                replacements.append(pool.submit(replace).result(timeout=10))
+
+        previous = sys.getprofile()
+        try:
+            sys.setprofile(after_snapshot)
+            response = calculate()
+        finally:
+            sys.setprofile(previous)
+    assert len(replacements) == 1 and replacements[0] != parent
+    assert not state.has_lightcurve_data("late")
+    assert not response["success"] and "deleted or replaced" in response["message"]
 
 
 def test_rebin_rejects_a_deleted_and_reused_name(m82_window):

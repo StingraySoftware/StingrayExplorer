@@ -305,7 +305,9 @@ class LightcurveService(BaseService):
             # Validate the complete result before publishing a stored product.
             # In particular, an empty selection must never leave a broken LC
             # behind when deriving time_range fails.
-            with self.state.guard_event_source(event_list_name, expected_dataset_id):
+            # Legacy requests may omit the expected ID. The captured ID is
+            # still required at publication if the source name was reused.
+            with self.state.guard_event_source(event_list_name, dataset_id):
                 if not self.state.add_lightcurve_data_if_absent(output_name, lc):
                     raise ValueError(
                         f"Lightcurve '{output_name}' already exists; choose a new output name"
@@ -544,7 +546,7 @@ class LightcurveService(BaseService):
                 **deepcopy(identity),
             }
 
-            with self.state.guard_lightcurve_source(name, expected_result_id):
+            with self.state.guard_lightcurve_source(name, parent_id):
                 if not self.state.add_lightcurve_data_if_absent(output_name, rebinned_lc):
                     raise ValueError(
                         f"Lightcurve '{output_name}' already exists; choose a new output name"
