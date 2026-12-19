@@ -115,6 +115,13 @@ TIMING_KINDS = {
 }
 
 
+def correlation_units(norm: str) -> dict[str, str]:
+    """Unnormalized sums of count products or a dimensionless variance ratio."""
+    if norm not in ("none", "variance"):
+        raise ValueError("Unknown correlation normalization")
+    return {"time_lags": "s", "corr": "ct2" if norm == "none" else ""}
+
+
 def _stored_kind(record: Any) -> Optional[str]:
     if isinstance(record, Bispectrum):
         return "bispectrum"

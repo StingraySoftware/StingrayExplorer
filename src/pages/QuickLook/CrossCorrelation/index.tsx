@@ -207,7 +207,9 @@ const CrossCorrelationPage: React.FC = () => {
                   <PlotlyChart workspaceKey={form.chart1}                     data={traces}
                     layout={{
                       xaxis: { title: { text: 'Time lag (s)' } },
-                      yaxis: { title: { text: 'Correlation' } },
+                      yaxis: {
+                        title: { text: result.norm === 'variance' ? 'Correlation (normalized)' : 'Correlation (counts²)' },
+                      },
                       shapes: hasTimeShift
                         ? [
                             {

@@ -73,7 +73,7 @@ from .spectrum_products import (
     dynamical_spectrum_table,
     spectrum_table,
 )
-from .stored_results import stored_identity
+from .stored_results import correlation_units, stored_identity
 from .state_manager import _enforce_precopy_caps
 from .utility_helpers import (
     MAX_ARRAY_INPUT,
@@ -1654,6 +1654,18 @@ def _apply_known_units(
 ) -> None:
     """Restore units that Stingray's ``to_astropy_table`` currently omits."""
     known_units: dict[str, u.UnitBase] = {}
+    if object_type == "analysis_result" and isinstance(obj, dict):
+        # Older correlation records label only the lag axis. Fill missing
+        # column units on the export table without editing the saved record.
+        source = obj.get("provenance")
+        if (
+            isinstance(source, dict)
+            and source.get("operation") in ("correlation_auto", "correlation_cross")
+            and obj.get("norm") in ("none", "variance")
+        ):
+            known_units.update(
+                {key: u.Unit(label) for key, label in correlation_units(obj["norm"]).items()}
+            )
     if object_type in {"event_list", "lightcurve"}:
         known_units["time"] = u.s
     if object_type == "event_list":

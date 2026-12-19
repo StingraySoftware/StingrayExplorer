@@ -57,7 +57,7 @@ from .analysis_helpers import (
     overlap_error,
 )
 from .base_service import BaseService
-from .stored_results import output_name_error, publish_record, stored_result_field
+from .stored_results import correlation_units, output_name_error, publish_record, stored_result_field
 
 # 'valid' is deliberately excluded: with equal-length inputs (which the shared
 # grid always produces) it degenerates to a single point.
@@ -409,7 +409,7 @@ class CorrelationService(BaseService):
                         "interval": [float(start), float(min(stop, start + edges[-1]))],
                         "source_interval": [float(start), float(stop)],
                     },
-                    units={"time_lags": "s"},
+                    units=correlation_units(norm),
                 )
             if stored_error:
                 return self.create_result(
@@ -594,7 +594,7 @@ class CorrelationService(BaseService):
                         # Positive time_shift: the first event list lags the second.
                         "time_shift_convention": "positive: first list lags second",
                     },
-                    units={"time_lags": "s"},
+                    units=correlation_units(norm),
                 )
             if stored_error:
                 return self.create_result(
