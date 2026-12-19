@@ -50,6 +50,13 @@ def _weights(events, name):
         raise ValueError(
             "Load a numeric weight column with one value per event in Additional Columns"
         )
+    # Selection has already removed excluded rows. Converting a remaining
+    # masked array with asarray would silently expose its underlying values.
+    if np.ma.is_masked(values):
+        raise ValueError(
+            "The selected weight column contains masked rows. "
+            "Select photons with valid weights before binning."
+        )
     values = np.asarray(values, dtype=float)
     if not np.isfinite(values).all() or not np.any(values):
         raise ValueError("Event weights must be finite and cannot all be zero")

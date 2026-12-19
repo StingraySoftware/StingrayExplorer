@@ -9,7 +9,50 @@ from stingray import EventList
 from services.state_manager import StateManager
 from services.weighted_events import WeightedRequest, WeightedService
 from tests.test_event_splits import install as install_events
-from tests.test_process_jobs import _client, _wait, app as app
+from tests.mission_rxte import observed_window
+from tests.test_process_jobs import _client, _wait, worker_application
+
+
+@pytest.fixture
+def app():
+    yield from worker_application(StateManager())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("background", [False, True])
+async def test_selected_masked_weights_cannot_be_published(app, background):
+    state = app.state.state_manager
+    events = observed_window()
+    events.weight = np.ma.masked_where(events.pi >= 64, events.energy / events.energy.max())
+    state.add_event_data("input", events)
+    original = events.weight.copy()
+    assert original.count() == 1084 and original.size == 2198
+    async with await _client(app) as client:
+        for name, cut in (("all", None), ("masked", [64, 256]), ("valid", [0, 64])):
+            response = await client.post("/api/lightcurve/weighted", json={
+                "event_list_name": "input",
+                "expected_dataset_id": state.get_event_identity("input"),
+                "selection": {"pi_range": cut} if cut else None,
+                "weight_column": "weight", "dt": 1.0,
+                "output_name": name, "background": background,
+            })
+            assert response.status_code == 200
+            body = response.json()
+            if background:
+                assert body["success"], body["message"]
+                job = await _wait(client, body["data"]["job_id"])
+                assert job["status"] == ("completed" if name == "valid" else "failed")
+                message = job.get("error")
+            else:
+                assert body["success"] == (name == "valid")
+                message = body["message"]
+            if name != "valid":
+                assert "masked" in message and not state.get_lightcurve_identity(name)
+    curve = state.get_lightcurve_data("valid")
+    assert curve.counts.sum() == pytest.approx(original.sum(), rel=2e-14)
+    assert np.sum(curve.counts_err**2) == pytest.approx(np.sum(original**2), rel=2e-14)
+    np.testing.assert_array_equal(events.weight.data, original.data)
+    np.testing.assert_array_equal(events.weight.mask, original.mask)
 
 
 def install(state):

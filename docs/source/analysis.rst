@@ -349,7 +349,8 @@ observation cannot silently apply a different observation's weights.
 Weighted binning runs as a cancellable job with a maximum of two million
 input events and two million complete observed bins. It accepts a scalar
 numeric column containing finite values with at least one nonzero
-contribution. The stored result includes the selected column name, a digest
+contribution. If the weight column has masked rows, select photons with
+valid weights before computing. The stored result includes the selected column name, a digest
 of its values and a warning about the error model. See :doc:`science`.
 
 Under **Segment variability**, enter a whole number of bins in seconds.
