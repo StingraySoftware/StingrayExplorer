@@ -779,6 +779,43 @@ must recover the original numbers. Allow 10⁻⁷ relative error for
 single-precision FITS values. This checks the response and spectra
 on disk. Loading the bundle in XSPEC remains a separate release check.
 
+Native energy forms and missing measurements
+---------------------------------------------
+
+Load the original RXTE PCA M82 event file as ``m82`` with OGIP/FITS.
+Leave all photon selections empty. Follow the
+`Stingray energy spectrum methods <https://docs.stingray.science/en/stable/_modules/stingray/varenergyspectrum.html>`_
+with five linear bands over 0.5–10 keV, 8 s segments and 0.1–1 Hz.
+
+#. In **RMS Energy Spectrum** use 0.1 s bins and fractional normalization.
+   Store as ``rms run``. Expect four finite points and a low-count warning.
+   Submit the same name again. Check the original ID and plot remain
+   visible when Explorer refuses the second request.
+#. In **Lag-Energy Spectrum** use 0.01 s bins. Store as ``lag_default``
+   with no reference limits. Enter 2 keV for the lower limit alone.
+   Check **Compute** is disabled. Enter 4 keV for the upper limit
+   and store as ``lag_reference``. Expect five lags in seconds with
+   three missing uncertainties.
+#. In **Variable Energy Spectrum** use 0.1 s bins and leave both
+   reference limits empty. Store the default result as ``bands_default``.
+   Change the energy limits to 106–110 keV and store as ``bands_sparse``.
+   Expect counts of 3, 0, 9, 0 and 6, one finite lag and no finite rms.
+   Store a 0.5–1.1 keV result as ``bands_empty``. Check all five zero
+   counts remain visible and both missing panels have explanations.
+#. Save a new project. From ``python-backend``, run the following check.
+
+.. code-block:: console
+
+   python -m tests.check_rxte_energy_forms PROJECT.srproj
+
+Compare the six records and three visible results to the original
+photons, direct Stingray results and independent histograms and FFTs.
+Require matching identities, axes, units, selections and missing values.
+Use the Fourier tolerances above. The full GTI contributes 3,415 photons
+to the count spectrum before energy cuts. The twelve complete segments
+use 3,311 of those photons before per-band filtering. See :doc:`analysis`
+for the low-count rule and the version differences in lag uncertainties.
+
 RMS and covariance amplitude units
 ----------------------------------
 
