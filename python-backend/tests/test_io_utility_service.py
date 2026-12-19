@@ -9,6 +9,7 @@ import os
 import time
 import warnings
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 import httpx
@@ -31,7 +32,7 @@ from services.io_utility_service import IOUtilityService
 from services.state_manager import StateManager
 from tests.file_grants import sign_grant, rename_pinned
 from tests.mission_rxte import observed_window, reference_events
-from tests.mission_session import grant, grant_session as grant_session
+from tests.mission_session import grant, grant_session as grant_session, run_async
 from stingray import EventList, Lightcurve, Powerspectrum, AveragedCrossspectrum
 from stingray.io import pi_to_energy
 
@@ -106,21 +107,34 @@ def write_rmf(
     fits.HDUList(hdus).writeto(path, checksum=True)
 
 
+def measured_fits_hdus():
+    """A two-row extract of the exact measured M82 timing and PI columns."""
+    from tests.mission_rxte import OBSERVATION, checked_observation
+
+    checked_observation()
+    with fits.open(OBSERVATION) as source:
+        primary = source[0].copy()
+        original = source["XTE_SE"]
+        rows = original.data[:2]
+        events = fits.BinTableHDU.from_columns(
+            [
+                fits.Column(name="TIME", format="D", unit="s", array=rows["TIME"]),
+                fits.Column(name="PI", format="J", array=rows["PHA"]),
+            ],
+            name="EVENTS",
+            header=original.header.copy(),
+        )
+        # Preserve the literal numeric card, rather than a float-valued
+        # reformatting of the actual observation's epoch fraction.
+        events.header.remove("MJDREFF")
+        events.header.append(fits.Card.fromstring(original.header.cards["MJDREFF"].image))
+        for field in ("OBJECT", "TELESCOP", "INSTRUME"):
+            primary.header[field] = original.header[field]
+    return primary, events
+
+
 def write_event_fits(path: Path) -> None:
-    primary = fits.PrimaryHDU()
-    events = fits.BinTableHDU.from_columns(
-        [
-            fits.Column(name="TIME", format="D", unit="s", array=[1.0, 2.0]),
-            fits.Column(name="PI", format="J", array=[0, 1]),
-        ],
-        name="EVENTS",
-    )
-    events.header["MJDREFI"] = 58_000
-    events.header["MJDREFF"] = "0.123456789012345678"
-    events.header["TIMESYS"] = "TT"
-    events.header["TIMEUNIT"] = "s"
-    events.header["TSTART"] = 1.0
-    events.header["TSTOP"] = 2.0
+    primary, events = measured_fits_hdus()
     fits.HDUList([primary, events]).writeto(path, checksum=True)
 
 
@@ -265,13 +279,16 @@ def measured_response_copy(
     fits.HDUList([primary, table]).writeto(path, checksum=True)
 
 
-def test_inspect_fits_reports_lazy_hdu_structure_and_exact_mjdref(
-    service: IOUtilityService, tmp_path: Path
-):
+def test_inspect_fits_reports_lazy_hdu_structure_and_exact_mjdref(tmp_path, grant_session):
+    grant_session.submit(_inspect_fits_reports_lazy_hdu_structure_and_exact_mjdref, tmp_path).result(timeout=60)
+
+
+def _inspect_fits_reports_lazy_hdu_structure_and_exact_mjdref(tmp_path):
+    service = IOUtilityService(StateManager())
     path = tmp_path / "events.fits"
     write_event_fits(path)
 
-    result = service.inspect_file(str(path), make_grant(path, "read"))
+    result = service.inspect_file(str(path), grant(path, "read"))
 
     assert result["success"], result
     data = result["data"]
@@ -286,38 +303,50 @@ def test_inspect_fits_reports_lazy_hdu_structure_and_exact_mjdref(
     assert "header-only inspection" in data["warnings"][0]
     timing = events["timing"]
     assert timing["status"] == "available"
-    assert timing["mjdref"]["decimal"] == "58000.123456789012345678"
+    assert Decimal(timing["mjdref"]["decimal"]) == Decimal("49353.000696574074")
     assert timing["mjdref"]["source_keywords"] == {
-        "MJDREFI": "58000",
-        "MJDREFF": "0.123456789012345678",
+        "MJDREFI": "49353",
+        "MJDREFF": "6.965740740000000E-04",
     }
-    assert timing["keywords"]["TIMESYS"] == "TT"
+    assert timing["keywords"]["TIMESYS"] == "TDB"
     json.dumps(result, allow_nan=False)
 
 
-def test_inspect_fits_uses_original_numeric_mjd_card_digits(service, tmp_path):
-    path = tmp_path / "numeric-mjd.fits"
-    primary = fits.PrimaryHDU()
-    primary.header["MJDREFI"] = 58_000
-    primary.header.append(fits.Card.fromstring("MJDREFF = 0.123456789012345678"))
-    primary.writeto(path)
+def test_inspect_fits_uses_original_numeric_mjd_card_digits(tmp_path, grant_session):
+    grant_session.submit(_inspect_fits_uses_original_numeric_mjd_card_digits, tmp_path).result(timeout=60)
 
-    result = service.inspect_file(str(path), make_grant(path, "read"))
+
+def _inspect_fits_uses_original_numeric_mjd_card_digits(tmp_path):
+    service = IOUtilityService(StateManager())
+    path = tmp_path / "numeric-mjd.fits"
+    primary, events = measured_fits_hdus()
+    primary.header["MJDREFI"] = events.header["MJDREFI"]
+    # Re-encode the actual fractional epoch with finer decimal precision
+    # than the photon clock can resolve, exercising lexical preservation.
+    primary.header.append(fits.Card.fromstring("MJDREFF = 0.000696574074000000001"))
+    fits.HDUList([primary, events]).writeto(path, checksum=True)
+
+    result = service.inspect_file(str(path), grant(path, "read"))
 
     assert result["success"], result
     mjdref = result["data"]["hdus"][0]["timing"]["mjdref"]
-    assert mjdref["decimal"] == "58000.123456789012345678"
-    assert mjdref["source_keywords"]["MJDREFF"] == "0.123456789012345678"
+    assert mjdref["decimal"] == "49353.000696574074000000001"
+    assert mjdref["source_keywords"]["MJDREFF"] == "0.000696574074000000001"
 
 
-def test_inspect_fits_nulls_and_warns_on_nonfinite_timing_cards(service, tmp_path):
+def test_inspect_fits_nulls_and_warns_on_nonfinite_timing_cards(tmp_path, grant_session):
+    grant_session.submit(_inspect_fits_nulls_and_warns_on_nonfinite_timing_cards, tmp_path).result(timeout=60)
+
+
+def _inspect_fits_nulls_and_warns_on_nonfinite_timing_cards(tmp_path):
+    service = IOUtilityService(StateManager())
     path = tmp_path / "nonfinite-timing.fits"
-    primary = fits.PrimaryHDU()
+    primary, events = measured_fits_hdus()
     primary.header["MJDREF"] = "NaN"
     primary.header["TSTART"] = "Infinity"
-    primary.writeto(path)
+    fits.HDUList([primary, events]).writeto(path, checksum=True)
 
-    result = service.inspect_file(str(path), make_grant(path, "read"))
+    result = service.inspect_file(str(path), grant(path, "read"))
 
     assert result["success"], result
     timing = result["data"]["hdus"][0]["timing"]
@@ -329,45 +358,61 @@ def test_inspect_fits_nulls_and_warns_on_nonfinite_timing_cards(service, tmp_pat
     json.dumps(result, allow_nan=False)
 
 
-def test_inspect_unsupported_and_malformed_files_are_clean(service, tmp_path):
+def test_inspect_unsupported_and_malformed_files_are_clean(tmp_path, grant_session):
+    grant_session.submit(_inspect_unsupported_and_malformed_files_are_clean, tmp_path).result(timeout=60)
+
+
+def _inspect_unsupported_and_malformed_files_are_clean(tmp_path):
+    service = IOUtilityService(StateManager())
     text_path = tmp_path / "notes.txt"
-    text_path.write_text("not scientific data", encoding="utf-8")
-    unsupported = service.inspect_file(str(text_path), make_grant(text_path, "read"))
+    # Text representation of real source cards is not an ingestible FITS.
+    _, events = measured_fits_hdus()
+    text_path.write_text(events.header.tostring(), encoding="utf-8")
+    unsupported = service.inspect_file(str(text_path), grant(text_path, "read"))
     assert unsupported["success"]
     assert unsupported["data"]["supported"] is False
     assert "Data Ingestion" in unsupported["data"]["warnings"][0]
 
     malformed_path = tmp_path / "broken.fits"
-    malformed_path.write_bytes(b"SIMPLE  = definitely-not-a-valid-FITS")
+    write_event_fits(malformed_path)
+    with malformed_path.open("r+b") as stream:
+        stream.truncate(100)
     malformed = service.inspect_file(
-        str(malformed_path), make_grant(malformed_path, "read")
+        str(malformed_path), grant(malformed_path, "read")
     )
     assert malformed["success"] is False
     assert "Inspecting selected file" in malformed["message"]
 
 
-def test_inspect_fits_reports_conflicting_time_references(service, tmp_path):
-    path = tmp_path / "ambiguous.fits"
-    primary = fits.PrimaryHDU()
-    primary.header["MJDREF"] = 58_000.0
-    events = fits.BinTableHDU.from_columns(
-        [fits.Column(name="TIME", format="D", array=[1.0])], name="EVENTS"
-    )
-    events.header["MJDREF"] = 59_000.0
-    fits.HDUList([primary, events]).writeto(path)
+def test_inspect_fits_reports_conflicting_time_references(tmp_path, grant_session):
+    grant_session.submit(_inspect_fits_reports_conflicting_time_references, tmp_path).result(timeout=60)
 
-    result = service.inspect_file(str(path), make_grant(path, "read"))
+
+def _inspect_fits_reports_conflicting_time_references(tmp_path):
+    service = IOUtilityService(StateManager())
+    path = tmp_path / "ambiguous.fits"
+    primary, events = measured_fits_hdus()
+    epoch = events.header["MJDREFI"] + events.header["MJDREFF"]
+    primary.header["MJDREF"] = epoch + 1
+    fits.HDUList([primary, events]).writeto(path, checksum=True)
+
+    result = service.inspect_file(str(path), grant(path, "read"))
     assert result["success"], result
     assert any("ambiguous" in warning for warning in result["data"]["warnings"])
 
 
-def test_inspect_fits_rejects_incomplete_split_mjdref(service, tmp_path):
-    path = tmp_path / "incomplete-mjdref.fits"
-    primary = fits.PrimaryHDU()
-    primary.header["MJDREFI"] = 58_000
-    primary.writeto(path)
+def test_inspect_fits_rejects_incomplete_split_mjdref(tmp_path, grant_session):
+    grant_session.submit(_inspect_fits_rejects_incomplete_split_mjdref, tmp_path).result(timeout=60)
 
-    result = service.inspect_file(str(path), make_grant(path, "read"))
+
+def _inspect_fits_rejects_incomplete_split_mjdref(tmp_path):
+    service = IOUtilityService(StateManager())
+    path = tmp_path / "incomplete-mjdref.fits"
+    primary, events = measured_fits_hdus()
+    primary.header["MJDREFI"] = events.header["MJDREFI"]
+    fits.HDUList([primary, events]).writeto(path, checksum=True)
+
+    result = service.inspect_file(str(path), grant(path, "read"))
 
     assert result["success"], result
     timing = result["data"]["hdus"][0]["timing"]
@@ -377,65 +422,76 @@ def test_inspect_fits_rejects_incomplete_split_mjdref(service, tmp_path):
     assert any("invalid or non-finite" in warning for warning in result["warnings"])
 
 
-def test_inspect_fits_warns_on_conflicting_direct_and_split_mjdref(service, tmp_path):
-    path = tmp_path / "conflicting-cards.fits"
-    primary = fits.PrimaryHDU()
-    primary.header["MJDREF"] = 58_000.0
-    primary.header["MJDREFI"] = 59_000
-    primary.header["MJDREFF"] = 0.125
-    primary.writeto(path)
+def test_inspect_fits_warns_on_conflicting_direct_and_split_mjdref(tmp_path, grant_session):
+    grant_session.submit(_inspect_fits_warns_on_conflicting_direct_and_split_mjdref, tmp_path).result(timeout=60)
 
-    result = service.inspect_file(str(path), make_grant(path, "read"))
+
+def _inspect_fits_warns_on_conflicting_direct_and_split_mjdref(tmp_path):
+    service = IOUtilityService(StateManager())
+    path = tmp_path / "conflicting-cards.fits"
+    primary, events = measured_fits_hdus()
+    primary.header["MJDREF"] = float(events.header["MJDREFI"])
+    primary.header["MJDREFI"] = events.header["MJDREFI"]
+    primary.header["MJDREFF"] = events.header["MJDREFF"]
+    fits.HDUList([primary, events]).writeto(path, checksum=True)
+
+    result = service.inspect_file(str(path), grant(path, "read"))
 
     assert result["success"], result
     timing = result["data"]["hdus"][0]["timing"]
     assert timing["status"] == "available"
-    assert timing["mjdref"]["decimal"] == "58000.0"
+    assert timing["mjdref"]["decimal"] == "49353.0"
     assert any("conflicting MJDREF" in warning for warning in result["warnings"])
 
 
-def test_equivalent_mjdref_decimal_spellings_are_not_cross_hdu_ambiguous(
-    service, tmp_path
-):
-    path = tmp_path / "equivalent-mjdrefs.fits"
-    primary = fits.PrimaryHDU()
-    primary.header["MJDREF"] = "58000.1000"
-    events = fits.BinTableHDU.from_columns(
-        [fits.Column(name="TIME", format="D", array=[1.0])], name="EVENTS"
-    )
-    events.header["MJDREF"] = "58000.1"
-    fits.HDUList([primary, events]).writeto(path)
+def test_equivalent_mjdref_decimal_spellings_are_not_cross_hdu_ambiguous(tmp_path, grant_session):
+    grant_session.submit(_equivalent_mjdref_decimal_spellings_are_not_cross_hdu_ambiguous, tmp_path).result(timeout=60)
 
-    result = service.inspect_file(str(path), make_grant(path, "read"))
+
+def _equivalent_mjdref_decimal_spellings_are_not_cross_hdu_ambiguous(tmp_path):
+    service = IOUtilityService(StateManager())
+    path = tmp_path / "equivalent-mjdrefs.fits"
+    primary, events = measured_fits_hdus()
+    primary.header["MJDREF"] = "49353.000696574074000"
+    events.header["MJDREF"] = "49353.000696574074"
+    fits.HDUList([primary, events]).writeto(path, checksum=True)
+
+    result = service.inspect_file(str(path), grant(path, "read"))
 
     assert result["success"], result
     assert not any("ambiguous" in warning for warning in result["warnings"])
 
 
-def test_inspect_fits_combines_split_high_precision_timing_keywords(service, tmp_path):
-    path = tmp_path / "split-timing.fits"
-    primary = fits.PrimaryHDU()
-    primary.header["TSTARTI"] = 12_345
-    primary.header.append(fits.Card.fromstring("TSTARTF = 0.123456789012345678"))
-    primary.header["TSTOPI"] = 12_346
-    primary.header["TSTOPF"] = 0.25
-    primary.header["TIMEZERI"] = 2
-    primary.header["TIMEZERF"] = 0.5
-    primary.writeto(path)
+def test_inspect_fits_combines_split_high_precision_timing_keywords(tmp_path, grant_session):
+    grant_session.submit(_inspect_fits_combines_split_high_precision_timing_keywords, tmp_path).result(timeout=60)
 
-    result = service.inspect_file(str(path), make_grant(path, "read"))
+
+def _inspect_fits_combines_split_high_precision_timing_keywords(tmp_path):
+    service = IOUtilityService(StateManager())
+    path = tmp_path / "split-timing.fits"
+    primary, events = measured_fits_hdus()
+    # Split the original decimal bounds rather than inventing event times.
+    primary.header["TSTARTI"] = int(events.header["TSTART"])
+    primary.header.append(fits.Card.fromstring("TSTARTF = 0.716118000000000001"))
+    primary.header["TSTOPI"] = int(events.header["TSTOP"])
+    primary.header["TSTOPF"] = 0.720604
+    primary.header["TIMEZERI"] = 0
+    primary.header["TIMEZERF"] = 0.0
+    fits.HDUList([primary, events]).writeto(path, checksum=True)
+
+    result = service.inspect_file(str(path), grant(path, "read"))
 
     assert result["success"], result
     timing = result["data"]["hdus"][0]["timing"]
-    assert timing["keywords"]["TSTART"] == pytest.approx(12_345.123456789011)
-    assert timing["keywords"]["TSTOP"] == pytest.approx(12_346.25)
-    assert timing["keywords"]["TIMEZERO"] == pytest.approx(2.5)
+    assert timing["keywords"]["TSTART"] == pytest.approx(events.header["TSTART"], rel=0, abs=1e-7)
+    assert timing["keywords"]["TSTOP"] == pytest.approx(events.header["TSTOP"], rel=0, abs=1e-7)
+    assert timing["keywords"]["TIMEZERO"] == 0.0
     assert timing["high_precision_keywords"]["TSTART"]["decimal"] == (
-        "12345.123456789012345678"
+        "503797844.716118000000000001"
     )
     assert timing["high_precision_keywords"]["TSTART"]["source_keywords"] == {
-        "TSTARTI": "12345",
-        "TSTARTF": "0.123456789012345678",
+        "TSTARTI": "503797844",
+        "TSTARTF": "0.716118000000000001",
     }
     json.dumps(result, allow_nan=False)
 
@@ -448,16 +504,19 @@ def test_inspect_fits_combines_split_high_precision_timing_keywords(service, tmp
         ({"TSTARTI": 10}, "TSTART"),
     ],
 )
-def test_inspect_fits_nulls_invalid_timing_domains_and_incomplete_splits(
-    service, tmp_path, cards, invalid_keyword
-):
+def test_inspect_fits_nulls_invalid_timing_domains_and_incomplete_splits(tmp_path, cards, invalid_keyword, grant_session):
+    grant_session.submit(_inspect_fits_nulls_invalid_timing_domains_and_incomplete_splits, tmp_path, cards, invalid_keyword).result(timeout=60)
+
+
+def _inspect_fits_nulls_invalid_timing_domains_and_incomplete_splits(tmp_path, cards, invalid_keyword):
+    service = IOUtilityService(StateManager())
     path = tmp_path / f"invalid-{invalid_keyword.lower()}.fits"
-    primary = fits.PrimaryHDU()
+    primary, events = measured_fits_hdus()
     for keyword, value in cards.items():
         primary.header[keyword] = value
-    primary.writeto(path)
+    fits.HDUList([primary, events]).writeto(path, checksum=True)
 
-    result = service.inspect_file(str(path), make_grant(path, "read"))
+    result = service.inspect_file(str(path), grant(path, "read"))
 
     assert result["success"], result
     timing = result["data"]["hdus"][0]["timing"]
@@ -467,70 +526,109 @@ def test_inspect_fits_nulls_invalid_timing_domains_and_incomplete_splits(
     json.dumps(result, allow_nan=False)
 
 
-def test_inspect_file_size_cap_is_checked_before_fits_open(
-    service, tmp_path, monkeypatch
-):
+def test_inspect_file_size_cap_is_checked_before_fits_open(tmp_path, grant_session):
+    grant_session.submit(_inspect_file_size_cap, tmp_path).result(timeout=60)
+
+
+def _inspect_file_size_cap(tmp_path):
     import services.io_utility_service as module
 
     path = tmp_path / "large.fits"
-    path.write_bytes(b"SIMPLE  = " + b"x" * 32)
-    monkeypatch.setattr(module, "MAX_FITS_INSPECT_BYTES", 8)
-    result = service.inspect_file(str(path), make_grant(path, "read"))
+    write_event_fits(path)
+    with path.open("r+b") as output:
+        # A corrupt, oversized extension of a real FITS product. Sparse
+        # storage exercises the actual 8 GiB admission cap without a
+        # duplicate mission-scale allocation.
+        output.truncate(module.MAX_FITS_INSPECT_BYTES + 1)
+    opened = []
+    def observe(frame, event, result):
+        if event == "call" and frame.f_code is fits.open.__code__:
+            opened.append(True)
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        result = IOUtilityService(StateManager()).inspect_file(str(path), grant(path, "read"))
+    finally:
+        sys.setprofile(previous)
     assert result["success"] is False
     assert "supported cap" in result["message"]
+    assert not opened
 
 
 @pytest.mark.parametrize("case", ["malformed", "forged", "expired", "wrong_access"])
-def test_input_file_grants_are_enforced(service, rmf_path, tmp_path, case):
+def test_input_file_grants_are_enforced(tmp_path, case, grant_session):
+    grant_session.submit(_input_file_grants_are_enforced, tmp_path, case).result(timeout=60)
+
+
+def _input_file_grants_are_enforced(tmp_path, case):
+    service = IOUtilityService(StateManager())
+    rmf_path, _ = actual_response()
     if case == "malformed":
         token = "not-a-file-grant"
     elif case == "forged":
         other = tmp_path / "other.rmf"
-        write_rmf(other)
-        token = make_grant(rmf_path, "read", signed_path=other)
+        measured_response_copy(other, rows=slice(0, 3))
+        token = grant(other, "read")
     elif case == "expired":
-        token = make_grant(rmf_path, "read", expires_delta=-5)
+        from services.utility_helpers import issue_file_grant, _verify_file_grant_at_time
+
+        issued = issue_file_grant(str(rmf_path), access="read")
+        # An authentic native grant checked after its actual expiry using
+        # the validator's explicit time input.
+        with pytest.raises(PermissionError, match="expired"):
+            _verify_file_grant_at_time(
+                str(rmf_path), issued.grant, access="read", must_exist=True,
+                validation_time=issued.expires_at + 1,
+            )
+        # The HTTP/service preflight also rejects an expired token even
+        # before authenticating its digest.
+        fields = issued.grant.split(".")
+        fields[1] = str(int(time.time()) - 1)
+        token = ".".join(fields)
     else:
-        token = make_grant(rmf_path, "write")
+        token = grant(rmf_path, "write")
 
     result = service.inspect_rmf(str(rmf_path), token)
     assert result["success"] is False
     assert "grant" in result["message"].lower() or "path" in result["message"].lower()
 
 
-def test_rmf_path_swap_after_grant_open_cannot_redirect_public_reads(
-    service, rmf_path, tmp_path, monkeypatch
-):
+def test_rmf_path_swap_after_grant_open_cannot_redirect_public_reads(tmp_path, grant_session):
+    grant_session.submit(_rmf_path_swap_after_grant_open, tmp_path).result(timeout=60)
+
+
+def _rmf_path_swap_after_grant_open(tmp_path):
     import services.io_utility_service as module
 
+    _, (channels, _, _) = actual_response()
+    path = tmp_path / "response.rmf"
     replacement = tmp_path / "replacement.rmf"
-    write_rmf(
-        replacement,
-        channels=(10, 11, 12),
-        e_min=(1.0, 2.0, 3.0),
-        e_max=(2.0, 3.0, 4.0),
-    )
-    grant = make_grant(rmf_path, "read")
-    real_load = module._load_valid_rmf
+    measured_response_copy(path)
+    measured_response_copy(replacement, rows=slice(100, 103))
+    token = grant(path, "read")
+    swapped = []
 
-    def swap_then_load(stream, *, require_energy_unit):
-        if os.name == "nt":
-            rename_pinned(rmf_path, tmp_path / "blocked-original.rmf")
-        else:
-            os.replace(replacement, rmf_path)
-        return real_load(stream, require_energy_unit=require_energy_unit)
+    def observe(frame, event, result):
+        if event == "call" and frame.f_code is module._load_valid_rmf.__code__ and not swapped:
+            swapped.append(True)
+            if os.name == "nt":
+                rename_pinned(path, tmp_path / "blocked-original.rmf")
+            else:
+                os.replace(replacement, path)
 
-    monkeypatch.setattr(module, "_load_valid_rmf", swap_then_load)
-    result = service.inspect_rmf(str(rmf_path), grant)
-
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        result = IOUtilityService(StateManager()).inspect_rmf(str(path), token)
+    finally:
+        sys.setprofile(previous)
+    assert swapped == [True]
     assert result["success"], result
-    assert result["data"]["channel_min"] == 0
-    assert result["data"]["channel_max"] == 2
-    with fits.open(rmf_path) as hdul:
-        np.testing.assert_array_equal(
-            hdul["EBOUNDS"].data["CHANNEL"],
-            [0, 1, 2] if os.name == "nt" else [10, 11, 12],
-        )
+    assert result["data"]["channel_min"] == channels[0]
+    assert result["data"]["channel_max"] == channels[-1]
+    with fits.open(path) as hdul:
+        expected = channels if os.name == "nt" else channels[100:103]
+        np.testing.assert_array_equal(hdul["EBOUNDS"].data["CHANNEL"], expected)
 
 
 def test_inspect_rmf_returns_validated_bounds(grant_session):
@@ -1321,37 +1419,64 @@ def _convert_pi_rejects_invalid_arrays(values, error_text):
     assert error_text in result["message"]
 
 
-def test_convert_pi_enforces_output_cap(service, rmf_path, monkeypatch):
-    import services.io_utility_service as module
-
-    monkeypatch.setattr(module, "MAX_ARRAY_INPUT", 2)
-    result = service.convert_pi_values(
-        [0, 1, 2], str(rmf_path), make_grant(rmf_path, "read")
-    )
-    assert result["success"] is False
-    assert "cap is 2" in result["message"]
+NICER_TUTORIAL = Path(
+    "/Volumes/data/StingrayExplorer/mission-observations/nicer/1200120106-zenodo-v1/"
+    "ni1200120106_0mpu7_cl_bary.evt"
+)
 
 
-def test_convert_pi_bounds_generator_consumption_at_cap_plus_one(
-    service, rmf_path, monkeypatch
-):
-    import services.io_utility_service as module
+def tutorial_rows(count):
+    """Read only the required native rows of the independently verified tutorial FITS."""
+    record = json.loads(NICER_TUTORIAL.with_name("provenance.json").read_text())
+    assert record["decoded_sha256"] == "7d4f165bf6ba07339952ccfc8ef7cb25076a018ee83f51350a50648b437aed50"
+    assert NICER_TUTORIAL.stat().st_size == record["decoded_bytes"] == 4364369280
+    with fits.open(NICER_TUTORIAL, memmap=True) as hdus:
+        event_hdu = hdus["EVENTS"]
+        header = event_hdu.header
+        assert header["CHECKSUM"] == "5hUIAhRI6hRIAhRI"
+        assert header["OBS_ID"] == "1200120106" and header["NAXIS2"] == 111901188
+        assert header["TIMEZERO"] == 0 and header["TIMEPIXR"] == 0
+        assert hdus["GTI"].header["CHECKSUM"] == "GVcFGSZDGSbDGSZD"
+        rows = event_hdu.data[:count]
+        times = np.asarray(rows["TIME"], dtype=np.longdouble) + np.longdouble(header["TIMEDEL"]) / 2
+        return EventList(
+            time=times, pi=rows["PI"].copy(), detector_id=rows["DET_ID"].copy(),
+            gti=np.column_stack([hdus["GTI"].data[field] for field in ("START", "STOP")]),
+            mjdref=header["MJDREFI"] + header["MJDREFF"], dt=header["TIMEDEL"],
+            mission=header["TELESCOP"], instr=header["INSTRUME"],
+            timesys=header["TIMESYS"], timeref=header["TIMEREF"],
+        )
 
-    consumed: list[int] = []
+
+@pytest.mark.parametrize("as_generator", [False, True])
+def test_convert_pi_enforces_output_cap(as_generator, grant_session):
+    if not NICER_TUTORIAL.is_file():
+        pytest.skip("Optional verified NICER spectral timing tutorial observation unavailable")
+    grant_session.submit(_convert_pi_enforces_output_cap, as_generator).result(timeout=60)
+
+
+def _convert_pi_enforces_output_cap(as_generator):
+    from services.io_utility_service import MAX_ARRAY_INPUT
+
+    observed = tutorial_rows(MAX_ARRAY_INPUT + 2).pi.tolist()
+    path, _ = actual_response()
+    consumed = []
 
     def values():
-        for value in range(10):
+        for value in observed:
             consumed.append(value)
             yield value
 
-    monkeypatch.setattr(module, "MAX_ARRAY_INPUT", 2)
-    result = service.convert_pi_values(
-        values(), str(rmf_path), make_grant(rmf_path, "read")
+    # These are actual NICER PI values. The request must be refused before
+    # any calibration; no cross-mission energy conversion is asserted here.
+    result = IOUtilityService(StateManager()).convert_pi_values(
+        values() if as_generator else observed, str(path), grant(path, "read")
     )
-
     assert result["success"] is False
-    assert "at least 3 values; the cap is 2" in result["message"]
-    assert consumed == [0, 1, 2]
+    assert f"cap is {MAX_ARRAY_INPUT:,}" in result["message"]
+    if as_generator:
+        assert f"at least {MAX_ARRAY_INPUT + 1:,} values" in result["message"]
+        assert consumed == observed[:MAX_ARRAY_INPUT + 1]
 
 
 @pytest.mark.parametrize(
@@ -2970,19 +3095,27 @@ def _response_digest_normalizes_units_and_channel_order(tmp_path):
     assert results[0] == results[1] and results[0] != results[2]
 
 
-@pytest.mark.asyncio
-async def test_response_lookup_checks_all_channels_and_half_open_overlap(tmp_path):
+def test_response_lookup_checks_all_channels_and_half_open_overlap(tmp_path, grant_session):
+    grant_session.submit(run_async, _response_lookup_checks_all_channels, tmp_path).result(timeout=60)
+
+
+async def _response_lookup_checks_all_channels(tmp_path):
     path = tmp_path / "response.rmf"
-    write_rmf(
-        path, channels=tuple(range(501)) + (780, 782),
-        e_min=tuple(range(501)) + (500, 501),
-        e_max=tuple(range(1, 502)) + (502, 503),
-        units=("eV", "eV"),
+    _, (channels, lower, upper) = actual_response()
+    # Omit an actual response row to exercise gap lookup; re-encode genuine
+    # keV bounds in equivalent eV units. Every retained bound remains measured.
+    retained = channels != 781
+    lower = lower[retained].astype(float)
+    upper = upper[retained].astype(float)
+    observed = channels[retained]
+    measured_response_copy(
+        path, rows=np.flatnonzero(retained), units=("eV", "eV"),
+        mutate=lambda channels, lo, hi: (channels, lo * 1000, hi * 1000),
     )
     app = FastAPI()
     app.state.state_manager = StateManager()
     app.include_router(io_utility_routes.router)
-    base = dict(rmf_path=str(path), rmf_grant=make_grant(path, "read"))
+    base = dict(rmf_path=str(path), rmf_grant=grant(path, "read"))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         for query in ({"channel": -1}, {"channel": 1.5}, {"energy_kev": -1},
                       {"channel": 1, "energy_kev": 1}, {"channel": True}):
@@ -2990,32 +3123,37 @@ async def test_response_lookup_checks_all_channels_and_half_open_overlap(tmp_pat
         for query, wanted in (
             ({"channel": 782}, [782]),
             ({"channel": 781}, []),
-            ({"energy_kev": .501}, [780, 782]),
-            ({"energy_kev": .503}, []),
-            ({"energy_kev": 0.}, [0]),
+            ({"energy_kev": float(lower[781])}, observed[(lower <= lower[781]) & (lower[781] < upper)].tolist()),
+            ({"energy_kev": float(upper[781])}, observed[(lower <= upper[781]) & (upper[781] < upper)].tolist()),
+            ({"energy_kev": float(upper.max())}, []),
+            ({"energy_kev": float(lower.min())}, observed[(lower <= lower.min()) & (lower.min() < upper)].tolist()),
         ):
             result = (await client.post("/inspect-rmf", json={**base, **query})).json()
             assert result["success"], result
             data = result["data"]
             assert data["match_count"] == len(wanted)
-            assert not data["preview_truncated"] and data["channel_count"] == 503
+            assert not data["preview_truncated"] and data["channel_count"] == len(observed)
             assert data["lookup"] == query
             assert [item["channel"] for item in data["preview_rows"]] == wanted
 
 
-def test_response_lookup_unitless_and_bounded(service, tmp_path):
+def test_response_lookup_unitless_and_bounded(tmp_path, grant_session):
+    grant_session.submit(_response_lookup_unitless_and_bounded, tmp_path).result(timeout=60)
+
+
+def _response_lookup_unitless_and_bounded(tmp_path):
+    service = IOUtilityService(StateManager())
     path = tmp_path / "unitless.rmf"
-    write_rmf(path, units=(None, None))
-    args = (str(path), make_grant(path, "read"))
+    measured_response_copy(path, units=(None, None))
+    args = (str(path), grant(path, "read"))
     assert not service.inspect_rmf(*args, energy_kev=0.25)["success"]
     result = service.inspect_rmf(*args, channel=1)["data"]
     assert result["match_count"] == 1 and not result["provenance"]["calibrated"]
     assert result["ebounds_sha256"] is None
-    path = tmp_path / "overlap.rmf"
-    write_rmf(path, channels=tuple(range(512)), e_min=(0.,) * 512, e_max=(1.,) * 512)
-    data = service.inspect_rmf(str(path), make_grant(path, "read"), energy_kev=.5)["data"]
-    assert data["match_count"] == 512 and data["preview_truncated"]
-    assert len(data["preview_rows"]) == 500
+    response, (channels, _, _) = actual_response()
+    data = service.inspect_rmf(str(response), grant(response, "read"))["data"]
+    assert data["match_count"] == len(channels) and data["preview_truncated"]
+    assert [item["channel"] for item in data["preview_rows"]] == channels[:500].tolist()
 
 
 @pytest.mark.parametrize("fmt", ["ecsv", "json", "fits"])
