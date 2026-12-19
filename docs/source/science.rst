@@ -54,8 +54,13 @@ Good time intervals
   outside that exposure, and discard an incomplete final bin.
   A positive cross-correlation shift means the first list lags the second.
   Stingray selects the first maximum. Explorer shows a shift only if the
-  correlation is finite and one lag has the highest value. If several
-  lags tie, the result keeps the full lag axis, values and a warning.
+  correlation is finite and one lag has a numerically distinct maximum.
+  To allow for rounding in the sums and normalization, Explorer treats
+  peaks within :math:`8\epsilon \lceil\log_2 N\rceil \max |C|` of the
+  highest value as unresolved. Here :math:`N` counts lag samples,
+  :math:`C` is the correlation and :math:`\epsilon` is the double
+  precision machine epsilon. The result keeps the full lag axis, values
+  and a warning. This tolerance concerns numerical resolution only.
   A unique peak alone does not establish a significant delay.
 * The model dead-time correction derives its detected rate from the photons
   and exposure in the segments that actually contributed to the power

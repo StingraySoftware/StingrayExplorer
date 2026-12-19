@@ -106,6 +106,62 @@ def verify_peak(kind, *, service=None, state, event_ids=None):
         assert saved["provenance"]["parameters"]["source_interval"] == [float(start), float(stop)]
 
 
+@pytest.mark.parametrize("channel, dt, norm", [
+    (67, 4, "none"), (67, 4, "variance"), (141, 1 / 32, "none"),
+])
+def test_peak_roundoff(channel, dt, norm):
+    """Integer photon sums distinguish exact ties from close resolved peaks."""
+    state = StateManager()
+    load_observation(state)
+    raw = reference_events()
+    start, stop = raw.gti[0]
+    n = int((stop - start) // dt)
+    edges = start + np.arange(n + 1) * dt
+    curves, centered, cuts = [], [], []
+    for p in (channel, channel + 1):
+        times = raw.time[raw.pi == p]
+        counts = np.diff(np.searchsorted(times, edges))
+        # n * (counts - mean) is exactly integral. Even the worst possible
+        # product sum here is comfortably below int64 overflow.
+        assert n <= 3168 and counts.sum() <= 30
+        centered.append(counts * n - counts.sum())
+        curves.append(Lightcurve(
+            edges[:-1] + dt / 2, counts, dt=dt, mjdref=raw.mjdref,
+            gti=[[start, edges[-1]]],
+        ))
+        cuts.append(EventSelection(pi_range=(p, p + 1)))
+    scores = np.correlate(*centered, mode="full")
+    direct = CrossCorrelation(*curves, mode="full", norm=norm)
+    service = CorrelationService(state)
+    result = service.cross_correlation(
+        "m82", "m82", dt, mode="full", norm=norm, selection_1=cuts[0],
+        selection_2=cuts[1], output_name="roundoff",
+    )
+    assert result["success"], result
+    data = result["data"]
+    np.testing.assert_array_equal(data["time_lags"], np.arange(1 - n, n) * dt)
+    np.testing.assert_array_equal(data["time_lags"], direct.time_lags)
+    np.testing.assert_array_equal(data["corr"], direct.corr)
+    if norm == "none":
+        np.testing.assert_allclose(data["corr"], scores / n**2, atol=1e-14, rtol=0)
+    peaks = np.flatnonzero(scores == scores.max())
+    saved = state.get_analysis_result("roundoff")
+    view = service.inspect_stored("roundoff", result["stored_result"]["result_id"])
+    assert view["success"], view
+    for record in (data, saved, view["data"]):
+        if channel == 67:
+            np.testing.assert_array_equal(direct.time_lags[peaks], [16, 48])
+            assert scores.max() == 4944
+            assert np.isfinite(direct.corr).all()
+            assert record["time_shift"] is None
+            assert any("no unique" in warning for warning in record["warnings"])
+        else:
+            # A default np.isclose would falsely suppress this distinct maximum.
+            np.testing.assert_array_equal(np.sort(scores)[-2:], [9975012, 9975086])
+            assert len(peaks) == 1
+            assert record["time_shift"] == direct.time_shift == -2761 * dt
+
+
 def test_undefined_variance_shift_keeps_lags_and_warning():
     state = StateManager()
     load_observation(state)

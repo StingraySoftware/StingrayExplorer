@@ -232,10 +232,26 @@ def _shift_warning(corr) -> Optional[str]:
             "can be undefined for flat or low-count light curves. The time shift "
             "is unreliable and has been omitted."
         )
-    peaks = np.count_nonzero(values == np.max(values))
+    maximum = values.max()
+    peaks = np.count_nonzero(values == maximum)
     if peaks > 1:
         return (
             f"The correlation has no unique peak. {peaks:,} lags share the maximum, "
+            "so the time shift has been omitted."
+        )
+    # Subtracting non-binary means, summing the products and scaling by
+    # variance can separate mathematically identical maxima by a few ULPs.
+    # Use a scale-relative resolution floor for the whole column, including
+    # legacy records without the original count vectors. Allow eight epsilons
+    # per binary reduction stage. This is a numerical guard, not a significance
+    # threshold or an assertion that the underlying peaks are exactly equal.
+    scale = max(abs(maximum), abs(values.min()))
+    tolerance = scale * (8 * np.finfo(float).eps * (values.size - 1).bit_length())
+    unresolved = np.count_nonzero(values >= maximum - tolerance)
+    if unresolved > 1:
+        return (
+            "The correlation has no unique peak at numerical precision. "
+            f"{unresolved:,} lags lie within {tolerance:.3g} of the maximum, "
             "so the time shift has been omitted."
         )
     return None
