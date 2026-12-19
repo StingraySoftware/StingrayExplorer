@@ -7,6 +7,44 @@ Its two workbenches share the same recorded observing window and generator
 conventions. The PSD fits use the likelihood described in :doc:`modeling`;
 :doc:`assessment` describes the separate posterior-predictive assessment.
 
+Predicting a delayed signal from observations
+---------------------------------------------
+
+Use **QuickLook Analysis → Light Curve → Transform light curve →
+Predict delayed response**. This follows the impulse response section
+of the `Stingray simulator tutorial <https://docs.stingray.science/en/stable/notebooks/Simulator/Simulator%20Tutorial.html>`_
+with a measured driver. It calls ``Simulator.simple_ir`` and the
+deterministic convolution branch of ``Simulator.simulate``. There is
+no random draw, direct component or fitted physical geometry.
+
+For delay D, width W and weight a, the predicted count at index i is
+
+.. math::
+
+   y_i = a \sum_{j=0}^{W-1} x_{i-D-j}, \qquad
+   \sigma^2_{y_i} = a^2 \sum_{j=0}^{W-1}\sigma^2_{x_{i-D-j}}.
+
+The total gain is aW. The model uses the count as the Poisson variance
+or the supplied Gaussian measurement variance. The estimates assume
+independent driver measurements and fixed response weights. Overlapping
+predictions are correlated. The output is a model light curve with
+propagated Gaussian errors. Do not interpret it as new photon data.
+
+The calculation uses full convolution and keeps only indices from
+D + W − 1 through the last observed bin of each continuous run.
+This keeps the physical time axis and prevents padding or leakage
+across gaps. Correct partial exposures first. Select at most 262,144
+observed bins and 1,024 runs. Delay plus width must fit every run
+and cannot exceed 65,536 bins.
+
+For the :doc:`qualification` RXTE M82 example, view the full-band
+``m82_lc`` curve at 0.125 s. Use 80 bins of delay and a width of 40
+bins with weight 0.1 to match the tutorial's 10 s delay and 5 s
+width. Choose ``echo`` and **Apply transformation**. Expect 673
+predictions and gain 4. Use **View echo** to inspect them or
+**Export echo** to save an ECSV table with the source identity,
+response parameters, count errors and retained good times.
+
 Generating an observation
 ----------------------------------------
 

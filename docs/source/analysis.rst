@@ -337,6 +337,13 @@ links to view or export each product.
   run needs at least three bins. The limit is 1,024 runs and five million
   bins times iterations. Inspect the fitted values in the export and
   consider how detrending affects low-frequency variability.
+* **Predict delayed response** applies a rectangular impulse response
+  to the stored measurements. Set the delay and width in whole bins
+  and a positive weight per contributing bin. The panel shows the
+  corresponding seconds and total gain. For an average of four bins
+  starting two bins in the past, enter 2, 4 and 0.25. Only bins with
+  complete history in the same continuous run are retained. See
+  :doc:`simulator` for assumptions and an RXTE example.
 
 On **Power Spectrum**, choose **Light curve** and select a stored
 Poisson curve. **Compute GTI periodogram** fills internal gaps on a

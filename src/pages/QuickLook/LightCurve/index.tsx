@@ -467,6 +467,7 @@ const LightCurvePage: React.FC = () => {
               )}
               {result?.name && result.result_id && (
                 <Transforms name={result.name} id={result.result_id} curves={existingQuery.data}
+                  dt={result.dt} bins={result.n_bins}
                   disabled={running || !storedResultAvailable} onView={(name, id) => {
                     setExistingSelection(name);
                     setSelectedId(id);

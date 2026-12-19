@@ -13,6 +13,7 @@ from stingray import Lightcurve
 from .analysis_helpers import collect_warnings, event_gtis, timing_reference_error
 from .base_service import BaseService
 from .curve_corrections import subtract_background, subtract_baseline
+from .curve_response import predict_response
 from .curve_exposure import accepted_bins, exposure_selection, normalize_exposure, require_curve_samples
 from .lightcurve_service import _result_identity
 from .scientific_compatibility import stored_gti
@@ -31,6 +32,7 @@ class CurveTransformRequest(BaseModel):
         "exposure",
         "subtract_background",
         "baseline",
+        "impulse",
     ]
     name: str = Field(min_length=1)
     expected_result_id: str = Field(min_length=1)
@@ -46,6 +48,9 @@ class CurveTransformRequest(BaseModel):
     iterations: int | None = Field(default=None, ge=1, le=100)
     background_scale: float | None = Field(default=None, gt=0)
     min_exposure: float | None = Field(default=None, ge=0, le=1)
+    delay_bins: int | None = Field(default=None, ge=0, le=65_535)
+    width_bins: int | None = Field(default=None, ge=1, le=65_536)
+    intensity: float | None = Field(default=None, gt=0)
     background: bool = False
 
     @model_validator(mode="after")
@@ -55,6 +60,7 @@ class CurveTransformRequest(BaseModel):
             "split": set(),
             "exposure": {"min_exposure"},
             "baseline": {"smoothing", "asymmetry", "iterations"},
+            "impulse": {"delay_bins", "width_bins", "intensity"},
             "subtract_background": (
                 {"second_name", "second_result_id", "background_scale"}
                 if self.second_name is not None
@@ -72,6 +78,9 @@ class CurveTransformRequest(BaseModel):
                 "iterations",
                 "background_scale",
                 "min_exposure",
+                "delay_bins",
+                "width_bins",
+                "intensity",
                 "start",
                 "stop",
                 "offset",
@@ -83,6 +92,8 @@ class CurveTransformRequest(BaseModel):
         }
         if provided != required[self.method]:
             raise ValueError(f"Incorrect parameters for {self.method}")
+        if self.method == "impulse" and self.delay_bins + self.width_bins > 65_536:
+            raise ValueError("Delay plus response width cannot exceed 65,536 bins")
         if self.method == "trim" and self.start >= self.stop:
             raise ValueError("Trim start must precede stop")
         if (
@@ -268,6 +279,11 @@ def _parts(curves, request, warnings):
         return
 
     indices, edges = observed_runs(first, request.start, request.stop)
+    if request.method == "impulse":
+        prediction = predict_response(first, indices, edges, request, warnings)
+        _validate(prediction)
+        yield request.output_name, prediction
+        return
     if request.method == "baseline":
         times = t[indices]
         output = _build(curves, [indices], times, _edges(times, dt), epoch)
