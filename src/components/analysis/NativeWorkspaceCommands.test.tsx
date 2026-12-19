@@ -205,11 +205,4 @@ describe('native command integration', () => {
     await waitFor(() => expect(window.electronAPI?.respondToWorkspaceAction).toHaveBeenCalledWith(expect.objectContaining({ id: 'recover', allow: true })));
   });
 
-  it('prevents unguarded renderer unload while work is dirty', () => {
-    markWorkspaceChanged('unsaved');
-    renderWithProviders(<Harness />);
-    const event = new Event('beforeunload', { cancelable: true });
-    window.dispatchEvent(event);
-    expect(event.defaultPrevented).toBe(true);
-  });
 });

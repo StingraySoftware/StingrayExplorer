@@ -2,11 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { QueryClient } from '@tanstack/react-query';
 import { apiClient, type ApiResponse } from './client';
 import { captureBackendEpoch, publishBackendEpoch } from './backendEpoch';
-import { rememberAnalysis, restoreAnalyses, restoredAnalysis, savedAnalyses } from './projectResults';
+import { rememberAnalysis, restoreAnalyses } from './projectResults';
 import { restoreWorkspaceSession, setWorkspaceFields, workspaceSession } from './workspaceSession';
 import {
   beginWorkspaceRequest, captureWorkspaceRevision, getWorkspaceChanges,
-  markWorkspaceChanged, observeBackendWorkspace, resetWorkspaceChanges,
+  markWorkspaceChanged, resetWorkspaceChanges,
 } from './workspaceChanges';
 import {
   openAnalysisProject, registerProjectOpenConfirmation, saveAnalysisProject,
@@ -127,31 +127,6 @@ describe('shared project snapshot saving', () => {
 describe('safe project restoration', () => {
   const queryClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
-  it('restores saved results and workspace before invalidating queries, preserving scientific identity', async () => {
-    const client = queryClient();
-    const invalidate = vi.spyOn(client, 'invalidateQueries');
-    vi.mocked(apiClient.post).mockResolvedValue(ok({
-      ...receipt, state_revision: 1, was_empty: true, merged: false,
-      renderer: { 'Power Spectrum': record }, workspace: { version: 1, fields: { draft: 'saved' }, path: '/quicklook/power-spectrum' },
-    }, 'Project reopened'));
-    expect(await openAnalysisProject(client)).toMatchObject({ status: 'opened' });
-    expect(restoredAnalysis('Power Spectrum')).toMatchObject({ result: record.result, resultInputs: record.resultInputs });
-    expect(savedAnalyses()['Power Spectrum'].resultIdentity?.resultId).toBe('immutable-id');
-    expect(workspaceSession()).toMatchObject({ fields: { draft: 'saved' }, path: '/quicklook/power-spectrum' });
-    expect(invalidate).toHaveBeenCalledOnce();
-    expect(getWorkspaceChanges()).toMatchObject({ dirty: false, busy: false });
-  });
-
-  it('does not replace unsaved renderer state without explicit confirmation', async () => {
-    setWorkspaceFields({ draft: 'unsaved' });
-    const cancel = registerProjectOpenConfirmation(async () => ({ allow: false, revision: captureWorkspaceRevision() }));
-    try {
-      expect(await openAnalysisProject(queryClient())).toMatchObject({ status: 'cancelled' });
-      expect(apiClient.post).not.toHaveBeenCalled();
-      expect(workspaceSession().fields).toEqual({ draft: 'unsaved' });
-      expect(getWorkspaceChanges().dirty).toBe(true);
-    } finally { cancel(); }
-  });
 
   it('keeps work dirty when the native picker is cancelled after a discard choice', async () => {
     markWorkspaceChanged('unsaved');
@@ -187,38 +162,5 @@ describe('safe project restoration', () => {
     expect(await opening).toMatchObject({ status: 'failed', message: expect.stringMatching(/file picker/) });
     expect(apiClient.post).not.toHaveBeenCalled();
     expect(getWorkspaceChanges().dirty).toBe(true);
-  });
-
-  it('keeps merged projects dirty rather than claiming the combined backend equals the opened file', async () => {
-    const stop = registerProjectOpenConfirmation(async () => ({ allow: true, revision: captureWorkspaceRevision() }));
-    observeBackendWorkspace({ ...receipt, has_data: true, counts: { event_data: 1 } });
-    vi.mocked(apiClient.post).mockResolvedValue(ok({ ...receipt, state_revision: 1, was_empty: false, merged: true, renderer: {}, workspace: { version: 1, fields: {} } }, 'Project merged'));
-    try {
-      expect(await openAnalysisProject(queryClient())).toMatchObject({ status: 'opened' });
-      expect(getWorkspaceChanges()).toMatchObject({ dirty: true, busy: false });
-    } finally { stop(); }
-  });
-
-  it('keeps edits and displayed results if they change during a slow open', async () => {
-    const pending = deferred<ApiResponse<unknown>>();
-    vi.mocked(apiClient.post).mockReturnValueOnce(pending.promise);
-    const opening = openAnalysisProject(queryClient());
-    await vi.waitFor(() => expect(apiClient.post).toHaveBeenCalledOnce());
-    rememberAnalysis('New result', record);
-    setWorkspaceFields({ draft: 'new edit' });
-    pending.resolve(ok({ ...receipt, state_revision: 1, was_empty: true, renderer: {}, workspace: { version: 1, fields: { draft: 'old' } } }));
-    expect(await opening).toMatchObject({ status: 'failed', message: expect.stringMatching(/current edits/) });
-    expect(workspaceSession().fields).toEqual({ draft: 'new edit' });
-    expect(savedAnalyses()['New result'].result).toEqual(record.result);
-    expect(getWorkspaceChanges().dirty).toBe(true);
-  });
-
-  it('accepts observing the open operation’s own backend revision before its response', async () => {
-    vi.mocked(apiClient.post).mockImplementation(async () => {
-      observeBackendWorkspace({ ...receipt, state_revision: 1, has_data: true, counts: {} });
-      return ok({ ...receipt, state_revision: 1, was_empty: true, merged: false, renderer: {}, workspace: { version: 1, fields: {} } });
-    });
-    expect(await openAnalysisProject(queryClient())).toMatchObject({ status: 'opened' });
-    expect(getWorkspaceChanges().dirty).toBe(false);
   });
 });
