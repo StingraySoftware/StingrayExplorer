@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from tests.file_grants import sign_grant
 from tests.mission_rxte import OBSERVATION, observed_window, reference_events
+from tests.mission_astrosat import OBSERVATION as CRAB_OBSERVATION, checked_rows
+from tests.mission_session import grant, grant_session as grant_session
 
 import json
 import hashlib
+from decimal import Decimal
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +20,7 @@ from astropy.io import fits
 from pydantic import ValidationError
 from routes.mission_io_routes import MissionIdentifyRequest, RoughPiConversionRequest
 from services.mission_io_service import MissionIOService
+from services.state_manager import StateManager
 from services.utility_helpers import FILE_GRANT_SECRET_ENV
 from stingray import EventList
 from stingray.mission_support import (
@@ -28,6 +32,15 @@ from stingray.mission_support import (
 
 def _grant(secret: str, path: Path, access: str = "read") -> str:
     return sign_grant(secret, path, access)
+
+
+def _rxte_epoch_header():
+    with fits.open(OBSERVATION) as hdus:
+        header = hdus["XTE_SE"].header.copy()
+    epoch = header["MJDREFI"] + header["MJDREFF"] + (
+        header["TSTART"] + header["TIMEZERO"] + 0.5 * header["TIMEDEL"]
+    ) / 86400
+    return header, epoch
 
 
 def _write_identification_fits(
@@ -680,11 +693,7 @@ def test_xte_requested_detector_ids_are_saved_and_reproducibly_provenanced(
 def test_loaded_xte_epoch_honors_header_timeunit_days(service, state_manager):
     source = reference_events()
     # Re-encode the actual observation start, stop and resolution in days.
-    with fits.open(OBSERVATION) as hdus:
-        header = hdus["XTE_SE"].header.copy()
-    epoch = float(source.mjdref) + (
-        header["TSTART"] + header["TIMEZERO"] + 0.5 * header["TIMEDEL"]
-    ) / 86400
+    header, epoch = _rxte_epoch_header()
     for key in ("TSTART", "TSTOP", "TIMEZERO", "TIMEDEL"):
         header[key] /= 86400
     header["TIMEUNIT"] = "d"
@@ -695,7 +704,7 @@ def test_loaded_xte_epoch_honors_header_timeunit_days(service, state_manager):
 
     assert result["success"] is True
     assert result["data"]["dependencies"]["epoch_mjd"]["value"] == pytest.approx(
-        epoch, abs=1e-10
+        epoch, rel=0, abs=1e-10
     )
     expected = get_rough_conversion_function("XTE", "PCA", epoch)(
         source.pi, detector_id=source.detector_id
@@ -707,23 +716,18 @@ def test_loaded_xte_epoch_honors_header_timeunit_days(service, state_manager):
 def test_loaded_xte_epoch_and_timing_support_split_precision_cards(
     service, state_manager
 ):
-    source = EventList(
-        time=np.array([1.0, 2.0]),
-        pi=np.array([10, 11]),
-        mission="XTE",
-        instr="PCA",
-        detector_id=np.array([0, 1]),
-    )
-    header = fits.Header()
-    header["MJDREFI"] = 50_000
-    header["MJDREFF"] = 0.0
-    header["TSTARTI"] = 81.0
-    header["TSTARTF"] = 0.25
-    header["TSTOPI"] = 82.0
-    header["TSTOPF"] = 0.25
-    header["TIMEZERI"] = 0.0
+    source = reference_events()
+    header, epoch = _rxte_epoch_header()
+    shifted = {}
+    for key in ("TSTART", "TSTOP"):
+        shifted[key] = Decimal(str(header[key])) - Decimal("0.25")
+        integral = int(shifted[key])
+        header[key + "I"] = integral
+        header[key + "F"] = float(shifted[key] - integral)
+        del header[key]
+    del header["TIMEZERO"]
+    header["TIMEZERI"] = 0
     header["TIMEZERF"] = 0.25
-    header["TIMEUNIT"] = "d"
     source.header = header
     state_manager.add_event_data("xte-split-timing", source)
 
@@ -731,39 +735,29 @@ def test_loaded_xte_epoch_and_timing_support_split_precision_cards(
 
     assert result["success"] is True
     assert result["data"]["dependencies"]["epoch_mjd"]["value"] == pytest.approx(
-        50_081.5
+        epoch, rel=0, abs=1e-10
     )
-    expected = get_rough_conversion_function("XTE", "PCA", 50_081.5)(
+    expected = get_rough_conversion_function("XTE", "PCA", epoch)(
         source.pi, detector_id=source.detector_id
     )
-    np.testing.assert_allclose(
-        [row["energy_kev"] for row in result["data"]["rows"]], expected
-    )
+    rows = result["data"]["rows"]
+    np.testing.assert_allclose([row["energy_kev"] for row in rows], expected[:len(rows)], rtol=2e-13)
 
     identified = service.identify_source(event_list_name="xte-split-timing")
     timing = identified["data"]["timing_metadata"]
-    assert timing["tstart"]["value"] == pytest.approx(81.25)
-    assert timing["tstart"]["decimal"] == "81.25"
-    assert timing["tstop"]["value"] == pytest.approx(82.25)
+    assert timing["tstart"]["value"] == pytest.approx(float(shifted["TSTART"]), rel=0, abs=1e-7)
+    assert Decimal(timing["tstart"]["decimal"]) == shifted["TSTART"]
+    assert timing["tstop"]["value"] == pytest.approx(float(shifted["TSTOP"]), rel=0, abs=1e-7)
+    assert Decimal(timing["tstop"]["decimal"]) == shifted["TSTOP"]
     assert timing["timezero"]["value"] == pytest.approx(0.25)
 
 
 def test_loaded_xte_epoch_prefers_event_time_reference_over_conflicting_mjd_obs(
     service, state_manager
 ):
-    source = EventList(
-        time=np.array([0.0, 1.0]),
-        pi=np.array([10, 11]),
-        mission="XTE",
-        instr="PCA",
-        detector_id=np.array([0, 1]),
-    )
-    header = fits.Header()
-    header["MJD-OBS"] = 50_163.7
-    header["MJDREFI"] = 50_000
-    header["MJDREFF"] = 0.0
-    header["TSTART"] = 163.8
-    header["TIMEUNIT"] = "d"
+    source = reference_events()
+    header, epoch = _rxte_epoch_header()
+    header["MJD-OBS"] = epoch - 0.1
     source.header = header
     state_manager.add_event_data("xte-conflicting-epoch", source)
 
@@ -771,17 +765,16 @@ def test_loaded_xte_epoch_prefers_event_time_reference_over_conflicting_mjd_obs(
 
     assert result["success"] is True
     dependency = result["data"]["dependencies"]["epoch_mjd"]
-    assert dependency["value"] == pytest.approx(50_163.8)
+    assert dependency["value"] == pytest.approx(epoch, rel=0, abs=1e-10)
     assert any(
         "MJD-OBS" in warning and "conflicts" in warning
         for warning in result["warnings"]
     )
-    expected = get_rough_conversion_function("XTE", "PCA", 50_163.8)(
+    expected = get_rough_conversion_function("XTE", "PCA", epoch)(
         source.pi, detector_id=source.detector_id
     )
-    np.testing.assert_allclose(
-        [row["energy_kev"] for row in result["data"]["rows"]], expected
-    )
+    rows = result["data"]["rows"]
+    np.testing.assert_allclose([row["energy_kev"] for row in rows], expected[:len(rows)], rtol=2e-13)
 
 
 def test_loaded_xte_epoch_prefers_explicit_event_start_over_first_event(
@@ -829,37 +822,16 @@ def test_loaded_xte_in_memory_seconds_do_not_inherit_missing_header_start_unit(
     np.testing.assert_array_equal(state_manager.get_event_data("converted").energy, expected)
 
 
-@pytest.mark.parametrize(
-    ("timing_cards", "expected_epoch"),
-    [
-        ({"TSTART": 86_400.0, "TIMEZERO": 86_400.0}, 50_082.0),
-        (
-            {
-                "TSTART": 86_400.0,
-                "TIMEZERO": 0.0,
-                "TIMEDEL": 86_400.0,
-                "TIMEPIXR": 0.0,
-            },
-            50_081.5,
-        ),
-    ],
-)
+@pytest.mark.parametrize("timezero,timepixr", [(86400, 0), (0, 1)])
 def test_loaded_xte_epoch_matches_stingray_timezero_and_timepixr_adjustment(
-    service, state_manager, timing_cards, expected_epoch
+    service, state_manager, timezero, timepixr
 ):
-    source = EventList(
-        time=np.array([172_800.0, 172_801.0]),
-        pi=np.array([10, 11]),
-        mission="XTE",
-        instr="PCA",
-        detector_id=np.array([0, 1]),
-    )
-    header = fits.Header()
-    header["MJDREFI"] = 50_080
-    header["MJDREFF"] = 0.0
-    header["TIMEUNIT"] = "s"
-    for key, value in timing_cards.items():
-        header[key] = value
+    source = reference_events()
+    header, expected_epoch = _rxte_epoch_header()
+    for key in ("TSTART", "TSTOP"):
+        header[key] += timepixr * header["TIMEDEL"] - timezero
+    header["TIMEZERO"] = timezero
+    header["TIMEPIXR"] = timepixr
     source.header = header
     state_manager.add_event_data(f"xte-adjusted-{expected_epoch}", source)
 
@@ -869,14 +841,13 @@ def test_loaded_xte_epoch_matches_stingray_timezero_and_timepixr_adjustment(
 
     assert result["success"] is True
     assert result["data"]["dependencies"]["epoch_mjd"]["value"] == pytest.approx(
-        expected_epoch
+        expected_epoch, rel=0, abs=1e-10
     )
     expected = get_rough_conversion_function("XTE", "PCA", expected_epoch)(
         source.pi, detector_id=source.detector_id
     )
-    np.testing.assert_allclose(
-        [row["energy_kev"] for row in result["data"]["rows"]], expected
-    )
+    rows = result["data"]["rows"]
+    np.testing.assert_allclose([row["energy_kev"] for row in rows], expected[:len(rows)], rtol=2e-13)
 
 
 @pytest.mark.parametrize(
@@ -884,26 +855,19 @@ def test_loaded_xte_epoch_matches_stingray_timezero_and_timepixr_adjustment(
     [
         {"TIMEDEL": -2.0, "TIMEPIXR": 0.5},
         {"TIMEDEL": 2.0, "TIMEPIXR": 2.0},
-        {"TIMEPIXR": 0.0},
+        {"TIMEPIXR": 0.0, "TIMEDEL": None},
     ],
 )
 def test_loaded_xte_invalid_bin_timing_requires_explicit_epoch(
     service, state_manager, invalid_timing
 ):
-    source = EventList(
-        time=np.array([0.0, 1.0]),
-        pi=np.array([10, 11]),
-        mission="XTE",
-        instr="PCA",
-        detector_id=np.array([0, 1]),
-    )
-    header = fits.Header()
-    header["MJDREFI"] = 50_081
-    header["MJDREFF"] = 0.0
-    header["TSTART"] = 1.0
-    header["TIMEUNIT"] = "d"
+    source = reference_events()
+    header, _ = _rxte_epoch_header()
     for key, value in invalid_timing.items():
-        header[key] = value
+        if value is None:
+            del header[key]
+        else:
+            header[key] = value
     source.header = header
     name = f"xte-invalid-{len(state_manager.list_event_names())}"
     state_manager.add_event_data(name, source)
@@ -913,7 +877,7 @@ def test_loaded_xte_invalid_bin_timing_requires_explicit_epoch(
     assert result["success"] is False
     assert "requires the observation epoch" in result["message"]
     assert result["error"] is None
-    if invalid_timing.get("TIMEDEL", 0) < 0:
+    if invalid_timing.get("TIMEDEL") is not None and invalid_timing["TIMEDEL"] < 0:
         assert any("TIMEDEL" in warning for warning in result["warnings"])
     if invalid_timing.get("TIMEPIXR", 0.5) > 1:
         assert any("TIMEPIXR" in warning for warning in result["warnings"])
@@ -922,14 +886,12 @@ def test_loaded_xte_invalid_bin_timing_requires_explicit_epoch(
 def test_identification_omits_nonfinite_timing_cards_with_warnings(
     service, state_manager
 ):
-    source = EventList(time=[1.0, 2.0], pi=[1, 2], mission="NICER", instr="XTI")
-    header = fits.Header()
+    source = reference_events()
+    header, _ = _rxte_epoch_header()
     header["MJD-OBS"] = "NaN"
     header["TSTART"] = "Infinity"
     header["TSTOP"] = True
     header["TIMEZERO"] = "NaN"
-    header["TIMEDEL"] = 1.0
-    header["TIMEPIXR"] = 0.5
     source.header = header
     state_manager.add_event_data("nonfinite-timing", source)
 
@@ -941,8 +903,8 @@ def test_identification_omits_nonfinite_timing_cards_with_warnings(
     assert "tstart" not in timing
     assert "tstop" not in timing
     assert "timezero" not in timing
-    assert timing["timedel"]["value"] == 1.0
-    assert timing["timepixr"]["value"] == 0.5
+    assert timing["timedel"]["value"] == 2**-20
+    assert timing["timepixr"]["value"] == 0
     assert any("MJD-OBS" in warning for warning in result["warnings"])
     assert any("TSTART" in warning for warning in result["warnings"])
     assert any("TSTOP" in warning for warning in result["warnings"])
@@ -953,18 +915,9 @@ def test_identification_omits_nonfinite_timing_cards_with_warnings(
 def test_loaded_xte_rejects_malformed_mjdreff_for_epoch_derivation(
     service, state_manager
 ):
-    source = EventList(
-        time=np.array([0.0, 1.0]),
-        pi=np.array([10, 11]),
-        mission="XTE",
-        instr="PCA",
-        detector_id=np.array([0, 1]),
-    )
-    header = fits.Header()
-    header["MJDREFI"] = 50_000
+    source = reference_events()
+    header, _ = _rxte_epoch_header()
     header["MJDREFF"] = "not-a-number"
-    header["TSTART"] = 0.0
-    header["TIMEUNIT"] = "s"
     source.header = header
     state_manager.add_event_data("xte-bad-mjdreff", source)
 
@@ -976,17 +929,9 @@ def test_loaded_xte_rejects_malformed_mjdreff_for_epoch_derivation(
 
 
 def test_loaded_xte_rejects_incomplete_split_mjdref(service, state_manager):
-    source = EventList(
-        time=np.array([0.0, 1.0]),
-        pi=np.array([10, 11]),
-        mission="XTE",
-        instr="PCA",
-        detector_id=np.array([0, 1]),
-    )
-    header = fits.Header()
-    header["MJDREFI"] = 50_163
-    header["TSTART"] = 0.0
-    header["TIMEUNIT"] = "d"
+    source = reference_events()
+    header, _ = _rxte_epoch_header()
+    del header["MJDREFF"]
     source.header = header
     state_manager.add_event_data("xte-incomplete-mjdref", source)
 
@@ -998,13 +943,9 @@ def test_loaded_xte_rejects_incomplete_split_mjdref(service, state_manager):
 
 
 def test_identification_omits_overflowed_split_mjdref(service, state_manager):
-    source = EventList(
-        time=np.array([0.0, 1.0]),
-        pi=np.array([1, 2]),
-        mission="NICER",
-        instr="XTI",
-    )
-    header = fits.Header()
+    source = reference_events()
+    source.mjdref = None
+    header, _ = _rxte_epoch_header()
     header["MJDREFI"] = 1e308
     header["MJDREFF"] = 1e308
     source.header = header
@@ -1020,29 +961,34 @@ def test_identification_omits_overflowed_split_mjdref(service, state_manager):
     json.dumps(result, allow_nan=False)
 
 
-def test_fits_identification_requires_exact_read_grant(service, tmp_path, monkeypatch):
-    secret = "mission-io-test-file-grant-secret"
-    monkeypatch.setenv(FILE_GRANT_SECRET_ENV, secret)
-    selected = tmp_path / "selected.fits"
-    adjacent = tmp_path / "adjacent.fits"
-    _write_identification_fits(selected)
-    _write_identification_fits(adjacent, mission="XMM", instrument="EPN")
-    grant = _grant(secret, selected)
+def test_fits_identification_requires_exact_read_grant(grant_session):
+    grant_session.submit(_identify_actual_grants).result(timeout=60)
 
-    result = service.identify_source(file_path=str(selected), file_grant=grant)
+
+def _identify_actual_grants():
+    reference_events()
+    checked_rows()
+    selected, adjacent = OBSERVATION, CRAB_OBSERVATION
+    service = MissionIOService(StateManager())
+    selected_grant = grant(selected, "read")
+    result = service.identify_source(file_path=str(selected), file_grant=selected_grant)
     assert result["success"] is True
-    assert result["data"]["mission"]["value"] == "NICER"
+    assert result["data"]["mission"]["value"] == "XTE"
     assert result["data"]["mission"]["source_type"] == "fits_header"
     assert result["data"]["source"]["path"] == str(selected.resolve())
     assert result["data"]["timing_metadata"]["mjdref"]["value"] == pytest.approx(
-        56658.00077759259
+        49353.000696574074, rel=0, abs=1e-10
     )
     mjdref = result["data"]["timing_metadata"]["mjdref"]
-    assert mjdref["decimal"] == "56658.000777592592592593"
-    assert mjdref["components"]["integer"]["value"] == "56658"
-    assert mjdref["components"]["fraction"]["value"] == "0.000777592592592593"
+    header, _ = _rxte_epoch_header()
+    def card_value(key):
+        return Decimal(header.cards[key].image[10:].split("/", 1)[0].strip())
+    integer, fraction = card_value("MJDREFI"), card_value("MJDREFF")
+    assert Decimal(mjdref["decimal"]) == integer + fraction
+    assert Decimal(mjdref["components"]["integer"]["value"]) == integer
+    assert Decimal(mjdref["components"]["fraction"]["value"]) == fraction
 
-    substituted = service.identify_source(file_path=str(adjacent), file_grant=grant)
+    substituted = service.identify_source(file_path=str(adjacent), file_grant=selected_grant)
     assert substituted["success"] is False
     assert "does not match" in substituted["message"]
 
