@@ -117,6 +117,41 @@ Energy-resolved analyses sort times and every aligned photon attribute on a
 detached analysis copy. Reordering the same photons cannot change a spectrum,
 and the order and values in the loaded event list remain unchanged.
 
+Bayesian blocks on photon counts
+--------------------------------
+
+On **Light Curve**, generate or view a stored Poisson curve. Expand
+**Bayesian blocks** and choose a positive penalty per block. A larger
+penalty favors fewer changes. The default of 4 is an exploratory choice.
+It does not specify a false alarm probability.
+
+The fit uses the
+`Astropy Events fitness <https://docs.astropy.org/en/stable/api/astropy.stats.Events.html>`_
+for binned Poisson counts. For each candidate block, sum the observed
+photons N and the exposure T. The score is N ln(N/T) less the penalty,
+with zero log term for N = 0. Dynamic programming maximizes the total
+score within each continuous run. The time grid retains the full width
+of the first and last bins. Directly passing bin centres to Astropy's
+``bayesian_blocks`` instead places the outer boundaries at those centres.
+This changes the exposure and can change the best partition.
+
+Only complete bins within GTIs contribute. Missing bins, rejected bins
+and zero exposure separate runs. Measured zero counts remain in the fit.
+For raw fractional exposures, T includes only the observed portion of
+each bin. For previously scaled counts the original exposure is used
+to recover integer photon counts before fitting. Weighted events and
+Gaussian measurement errors are unsupported.
+
+Use at most 100,000 input bins and 20 million candidate intervals in
+total, counting n(n+1)/2 for each run of n bins. One continuous run
+can contain at most 6,324 bins. Trim or rebin longer observations.
+Name the table to retain counts, exposure, rates and central 68.27%
+Garwood limits in General I/O. Limits assume fixed boundaries and
+exclude the uncertainty of choosing change points. Block edges are
+seconds relative to the first retained bin centre, recorded as
+``origin`` in mission seconds. Original bin indices start at zero
+and the stop index is exclusive.
+
 GTI-corrected periodograms
 ---------------------------
 

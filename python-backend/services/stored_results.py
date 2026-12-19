@@ -36,6 +36,7 @@ from .utility_helpers import operation_provenance, validate_derived_name
 
 #: operation -> (registry key, label, default plot)
 STORED_OPERATIONS: Dict[str, tuple] = {
+    "bayesian_blocks": ("bayesian_blocks", "Bayesian blocks", "lightcurve"),
     "lightcurve_segments": ("lightcurve_segments", "Light curve segment variability", "lightcurve"),
     "complex_covariance": ("complex_covariance", "Complex covariance", "spectrum"),
     "cospectral_significance": ("cospectral_significance", "Cospectral significance", "spectrum"),

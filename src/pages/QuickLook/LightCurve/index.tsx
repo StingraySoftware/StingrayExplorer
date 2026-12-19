@@ -1,3 +1,4 @@
+import BayesianBlocks from './BayesianBlocks';
 import Segments from './Segments';
 import Transforms from './Transforms';
 import { plotSeries } from './plotSeries';
@@ -448,6 +449,10 @@ const LightCurvePage: React.FC = () => {
               )}
               {result?.name && result.result_id && (
                 <Segments name={result.name} id={result.result_id} dt={result.dt}
+                  disabled={running || !storedResultAvailable} />
+              )}
+              {result?.name && result.result_id && (
+                <BayesianBlocks name={result.name} id={result.result_id}
                   disabled={running || !storedResultAvailable} />
               )}
               {result?.name && result.result_id && (

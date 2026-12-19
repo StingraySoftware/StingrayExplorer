@@ -296,3 +296,25 @@ export the fixed-weight ECSV. Recheck the adaptive export against this
 second project and run
 ``python -m tests.check_rxte_multitaper BOTH.srproj m82_fixed.ecsv --fixed``.
 The products must have distinct IDs and the same input curve ID.
+
+Bayesian blocks comparison
+--------------------------
+
+Use the full-band RXTE curve above. On **Light Curve**, expand
+**Bayesian blocks**, leave the penalty at 4 and store as ``m82_blocks``.
+Expect nine blocks with 3,415 photons across 99 seconds. The first
+block spans the first two bins, has no counts and has a positive
+upper rate limit. Export the named result to ECSV, save a new project
+and reopen it. Check the source ID, plot and penalty before running
+``python -m tests.check_rxte_blocks PROJECT.srproj m82_blocks.ecsv``
+from ``python-backend``.
+
+The checker uses Stingray for event reading and binning. For this
+observation all eight interior change points agree with
+`Astropy Bayesian blocks <https://docs.astropy.org/en/stable/api/astropy.stats.bayesian_blocks.html>`_
+using event fitness and the same penalty. The measured bin edges extend
+the two outer boundaries by 0.0625 s each. See :doc:`science` for the
+exposure convention. Check the time axes and counts exactly. The
+independent chi-square limits allow a relative tolerance of 10⁻¹²
+for quantile evaluation. The short-interval regression separately
+compares every partition of twelve observed bins.
