@@ -21,6 +21,7 @@ import { useBackendContext } from '@/context/BackendContext';
 import { parsePositiveNumber } from '@/utils/numbers';
 import { nameError } from '@/utils/derivedName';
 import { exportRowWarning } from './sizeLimits';
+import { useLightcurveFeedback } from './useLightcurveFeedback';
 
 const FITS_FILTERS = [
   { name: 'Light-curve FITS', extensions: ['lc', 'fits', 'fit', 'fts', 'lcurve'] },
@@ -41,29 +42,9 @@ const LightcurveFilePanel: React.FC = () => {
   const [thresholds, setThresholds] = React.useState<Record<number, string>>({});
   const [outputName, setOutputName] = React.useState('');
   const [busy, setBusy] = React.useState(false);
-  const [outcome, setOutcome] = React.useState<
-    { severity: 'success' | 'error'; message: string; warnings?: string[] } | null
-  >(null);
 
   const inspection = React.useRef(0);
   const nameEdited = React.useRef(false);
-  React.useEffect(() => {
-    const unsubscribe = subscribeBackendEpoch(() => {
-      inspection.current += 1;
-      setFile(null);
-      setEpochs({});
-      setThresholds({});
-      setTables(null);
-      setTableIndex('');
-      setBusy(false);
-      setOutcome(null);
-    });
-    return () => {
-      inspection.current += 1;
-      unsubscribe();
-    };
-  }, []);
-
   const table = tables?.find((candidate) => candidate.index === tableIndex) ?? null;
   const exportWarning = table && exportRowWarning(table.n_rows, 'lightcurve');
   const nBands = table?.bands_by_column?.[rateColumn] ?? table?.n_bands ?? 1;
@@ -78,6 +59,32 @@ const LightcurveFilePanel: React.FC = () => {
   const limit = parsePositiveNumber(threshold);
   const limitValid = limit !== null && limit <= 1;
   const outputProblem = nameError(outputName);
+  const feedback = useLightcurveFeedback({
+    output_name: outputName,
+    hdu: table?.index ?? null,
+    rate_column: rateColumn,
+    band: band === '' ? null : band,
+    mjdref: needsEpoch ? (mjdrefValid ? mjdrefValue : mjdref) : null,
+    fracexp_limit: table?.has_fracexp ? (limitValid ? limit : threshold) : null,
+  });
+  const { outcome, clear: clearFeedback } = feedback;
+
+  React.useEffect(() => {
+    const unsubscribe = subscribeBackendEpoch(() => {
+      inspection.current += 1;
+      setFile(null);
+      setEpochs({});
+      setThresholds({});
+      setTables(null);
+      setTableIndex('');
+      setBusy(false);
+      clearFeedback();
+    });
+    return () => {
+      inspection.current += 1;
+      unsubscribe();
+    };
+  }, [clearFeedback]);
 
   const chooseFile = async (selection: GrantedFileSelection | null): Promise<void> => {
     const request = ++inspection.current;
@@ -87,7 +94,7 @@ const LightcurveFilePanel: React.FC = () => {
     setEpochs({});
     setTables(null);
     setTableIndex('');
-    setOutcome(null);
+    clearFeedback();
     if (!selection) return;
     const response = await lightcurveApi.inspectFile({
       file_path: selection.path,
@@ -105,7 +112,7 @@ const LightcurveFilePanel: React.FC = () => {
         setOutputName(base.replace(/\.[^.]+$/, '').replace(/[^A-Za-z0-9 _.-]/g, '_').slice(0, 64));
       }
     } else {
-      setOutcome({ severity: 'error', message: response.message || 'Not a light-curve file' });
+      feedback.inspectionFailed(response.message || 'Not a light-curve file');
     }
   };
 
@@ -124,7 +131,7 @@ const LightcurveFilePanel: React.FC = () => {
     const epoch = captureBackendEpoch();
     const request = inspection.current;
     setBusy(true);
-    setOutcome(null);
+    clearFeedback();
     const response = await lightcurveApi.loadFromFile({
       file_path: file.path,
       file_grant: file.grant,
@@ -152,14 +159,14 @@ const LightcurveFilePanel: React.FC = () => {
             : candidate) ?? null);
         }
       }
-      setOutcome({
+      feedback.submitted({
         severity: 'success',
         warnings: response.data.warnings,
         message: `${response.message} It is available on every page that uses stored light curves.`,
       });
       void queryClient.invalidateQueries({ queryKey: ['lightcurves'] });
     } else {
-      setOutcome({ severity: 'error', message: response.message || response.error || 'Failed' });
+      feedback.submitted({ severity: 'error', message: response.message || response.error || 'Failed' });
     }
   };
 

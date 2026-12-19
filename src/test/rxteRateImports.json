@@ -1,0 +1,52 @@
+[
+  {
+    "selection": {
+      "output_name": "m82bands",
+      "hdu": 1,
+      "rate_column": "RATE",
+      "band": 1,
+      "mjdref": null,
+      "fracexp_limit": 0.9
+    },
+    "warnings": [
+      "SIMON says: Stingray only uses poisson err_dist at the moment. All analysis in the light curve will assume Poisson errors. Sorry for the inconvenience.",
+      "1 bin failed exposure or value checks. The original grid retains flagged zeros. Use Correct exposure before analysis."
+    ],
+    "source": "m82bands.lc",
+    "sha256": "9d38316cea7dab8c10362296bdb301fd49a2028b91c8854bd8126a0cd8444db3",
+    "result_id": "0b2e22b3-4b3a-4cb2-823d-538058fbd0b9"
+  },
+  {
+    "selection": {
+      "output_name": "m82hard",
+      "hdu": 2,
+      "rate_column": "RATE",
+      "band": null,
+      "mjdref": null,
+      "fracexp_limit": 0.9
+    },
+    "warnings": [
+      "SIMON says: Stingray only uses poisson err_dist at the moment. All analysis in the light curve will assume Poisson errors. Sorry for the inconvenience.",
+      "1 bin failed exposure or value checks. The original grid retains flagged zeros. Use Correct exposure before analysis."
+    ],
+    "source": "m82bands.lc",
+    "sha256": "9d38316cea7dab8c10362296bdb301fd49a2028b91c8854bd8126a0cd8444db3",
+    "result_id": "950ec617-34bd-417d-aa52-6ae412912e60"
+  },
+  {
+    "selection": {
+      "output_name": "m82half",
+      "hdu": 2,
+      "rate_column": "RATE",
+      "band": null,
+      "mjdref": null,
+      "fracexp_limit": 0.5
+    },
+    "warnings": [
+      "SIMON says: Stingray only uses poisson err_dist at the moment. All analysis in the light curve will assume Poisson errors. Sorry for the inconvenience."
+    ],
+    "source": "m82bands.lc",
+    "sha256": "9d38316cea7dab8c10362296bdb301fd49a2028b91c8854bd8126a0cd8444db3",
+    "result_id": "a2479ffe-25bb-4a7f-994d-8905c30a6d04"
+  }
+]

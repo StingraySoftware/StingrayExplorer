@@ -1,6 +1,7 @@
 """Import the same RXTE PCA measurements as scalar and vector OGIP tables."""
 
 import argparse
+import json
 from hashlib import sha256
 from pathlib import Path
 from zipfile import ZipFile
@@ -102,17 +103,15 @@ def test_shared_exposure(tmp_path, hdu, band, override):
     )
 
 
-def check_project(path, project):
+def check_project(path, project, capture=None):
     """Check both desktop selections against the scalar OGIP reference and raw events."""
     with ZipFile(project) as archive:
         manifest = verify(archive, allocating=True)
         state = decode(manifest["state"], arrays=ArrayReader(archive, manifest))
-    direct = lcurve_from_fits(str(path), ratehdu=3, ratecolumn="RATE", fracexp_limit=0.9)
     with fits.open(path) as hdus:
         assert all(t.verify_checksum() == t.verify_datasum() == 1 for t in hdus)
         assert hdus["REFERENCE"].header["SRCSHA"] == SHA256
         exposure = hdus["REFERENCE"].data["FRACEXP"].copy()
-    accepted = exposure >= 0.9
     events = reference_events()
     times = events.time[events.pi >= 64]
     starts = events.gti[0, 0] + np.arange(100) / 2
@@ -121,14 +120,32 @@ def check_project(path, project):
         for start, live in zip(starts, exposure, strict=True)
     ])
     identities = set()
-    for name, hdu, band in [("m82bands", "BANDS", 1), ("m82hard", "HARD", None)]:
+    rows = []
+    selections = [("m82bands", "BANDS", 1, 0.9), ("m82hard", "HARD", None, 0.9)]
+    if capture or "m82half" in state["lightcurve_data"]:
+        selections.append(("m82half", "HARD", None, 0.5))
+    for name, hdu, band, limit in selections:
+        direct = lcurve_from_fits(str(path), ratehdu=3, ratecolumn="RATE", fracexp_limit=limit)
+        accepted = exposure >= limit
         curve = state["lightcurve_data"][name]
         identity = curve.result_identity
         identities.add(identity["result_id"])
         source = identity["inputs"][0]
         assert source["sha256"] == sha256(path.read_bytes()).hexdigest()
         assert source["hdu"]["name"] == hdu and source["band"] == band
-        assert source["fracexp_limit"] == 0.9 and source["excluded_bins"] == 1
+        assert source["fracexp_limit"] == limit
+        assert source["excluded_bins"] == np.count_nonzero(~accepted)
+        assert any("failed exposure" in w for w in identity["warnings"]) == (limit == 0.9)
+        rows.append({
+            "selection": {
+                key: identity["parameters"][key]
+                for key in ("output_name", "hdu", "rate_column", "band", "mjdref")
+            } | {"fracexp_limit": source["fracexp_limit"]},
+            "warnings": identity["warnings"],
+            "source": source["source_name"],
+            "sha256": source["sha256"],
+            "result_id": identity["result_id"],
+        })
         assert curve.err_dist == "gauss" and curve.dt == direct["dt"] == 0.5
         assert curve.mjdref == direct["mjdref"] == float(events.mjdref)
         assert (curve.timesys.upper(), curve.timeref.upper()) == ("TDB", "SOLARSYSTEM")
@@ -145,15 +162,21 @@ def check_project(path, project):
             )
         print(name, identity["result_id"], source["stingray_version"], measured.sum(),
               curve.counts.sum(), accepted.sum(), direct["err"][~accepted])
-    assert len(identities) == 2
+    assert len(identities) == len(selections)
+    if capture:
+        with capture.open("x", encoding="utf-8") as file:
+            print(json.dumps(rows, indent=2), file=file)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
     parser.add_argument("--project", type=Path)
+    parser.add_argument("--capture", type=Path)
     args = parser.parse_args()
     if args.project:
-        check_project(args.destination, args.project)
+        check_project(args.destination, args.project, args.capture)
+    elif args.capture:
+        parser.error("--capture requires --project")
     else:
         write_bands(args.destination)

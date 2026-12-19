@@ -283,6 +283,16 @@ the selected fraction. Of 817 photons, three fall in the rejected bin.
 Stingray retains its raw error of √3 counts. Explorer flags that bin
 and stores zero for both the measurement and its uncertainty.
 
+To check import feedback, switch tables before choosing the second
+name. The previous warning must disappear. Verify that trying to reuse
+the first name fails and renaming clears that error. After loading
+``m82hard``, change the exposure threshold to 0.5. The earlier warning
+must disappear again. Load as ``m82half`` and save a new project.
+Repeat the check with ``--capture DIRECTORY/imports.json`` and a new
+output path to record the selections and warnings for renderer tests.
+The three photons in bin 10 now contribute six corrected counts,
+giving 820 over all 100 bins.
+
 RXTE live fractions, background and baseline
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
