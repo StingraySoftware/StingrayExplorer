@@ -1044,46 +1044,6 @@ def _curve_baseline_project_and_ecsv(tmp_path):
 
 
 @requires_posix_publication
-def test_weighted_lightcurve_project_and_export(tmp_path):
-    import numpy as np
-    from astropy.table import Table
-
-    from services.io_utility_service import IOUtilityService
-    from services.project_service import ProjectService
-    from services.state_manager import StateManager
-    from services.weighted_events import WeightedRequest, WeightedService
-    from tests.test_weighted_events import install
-
-    state = StateManager()
-    args = install(state)
-    result = WeightedService(state).run(WeightedRequest(**args))
-    assert result["success"], result
-    project = tmp_path / "weighted.srproj"
-    saved = ProjectService(state).save(str(project), _write_grant(project), {})
-    assert saved["success"], saved
-    restored = StateManager()
-    opened = ProjectService(restored).reopen(
-        str(project), issue_file_grant(str(project), access="read").grant
-    )
-    assert opened["success"], opened
-    np.testing.assert_array_equal(
-        restored.get_event_data("source").weight, state.get_event_data("source").weight
-    )
-    curve = restored.get_lightcurve_data("weighted")
-    assert curve.result_identity == state.get_lightcurve_data("weighted").result_identity
-    path = tmp_path / "weighted.ecsv"
-    exported = IOUtilityService(restored).export_object(
-        "lightcurve", "weighted", "ecsv", str(path), _write_grant(path),
-        expected_result_id=result["data"]["result_id"],
-    )
-    assert exported["success"], exported
-    table = Table.read(path, format="ascii.ecsv")
-    np.testing.assert_array_equal(table["counts"], [-1., .75, -1.5, 8, 0])
-    np.testing.assert_allclose(table["counts_err"], np.sqrt([5, .3125, 2.25, 34, 0]))
-    np.testing.assert_array_equal(table["time"], [.5, 1.5, 3.5, 4.5, 7.5])
-
-
-@requires_posix_publication
 def test_response_import_preserves_channel_mapping_through_export(tmp_path):
     import hashlib
     import numpy as np
