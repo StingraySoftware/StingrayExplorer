@@ -19,6 +19,7 @@ module corrupts its light curves (see ``covariance_spectrum``).
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
+from stingray.gti import time_intervals_from_gtis
 from stingray.utils import excess_variance
 from stingray.varenergyspectrum import (
     CountSpectrum,
@@ -392,36 +393,48 @@ class VarEnergyService(BaseService):
             )
         return [float(ref_min), float(ref_max)], None
 
-    def _ref_band_events_error(self, event_list, ref_band) -> Optional[str]:
-        """Reject a reference band that holds no events.
+    def _ref_band_events_error(self, event_list, ref_band, segment_size) -> Optional[str]:
+        """Validate the reference PDS on the same clock as the Fourier calls.
 
-        stingray computes the reference PDS once, up front:
-        ``LagSpectrum._spectrum_function`` and
-        ``ComplexCovarianceSpectrum._spectrum_function`` call
-        ``avg_pds_from_timeseries(ref_events, ...)`` and immediately read
-        ``results.meta["m"]``/``results["power"]``.  Unlike the per-subject-band
-        loop a few lines below (which guards with ``if results_cross is None or
-        results_ps is None: continue``) that dereference is unguarded, and
-        ``avg_pds_from_timeseries`` returns ``None`` when the band is empty, so
-        an out-of-range reference band surfaces as ``'NoneType' object has no
-        attribute 'meta'`` / ``'NoneType' object is not subscriptable``.
+        The upstream reference calculation dereferences the PDS even when
+        every complete segment was skipped. Run after grid budgeting and
+        clock translation. A photon in a partial tail cannot form a pair.
         """
-        if ref_band is None:
-            return None
-        energies = getattr(event_list, "energy", None)
-        if energies is None:
-            return None
-        values = np.asarray(energies, dtype=float)
-        if values.size == 0:
-            return None
-        in_band = (values >= ref_band[0]) & (values < ref_band[1])
-        if np.any(in_band):
-            return None
+        low, high = ref_band if ref_band is not None else (0, np.inf)
+        values = np.asarray(event_list.energy)
+        times = np.asarray(event_list.time)
+        gti = event_list.gti
+
+        # A dense observation usually satisfies the check in its first
+        # segment. Avoid copying a full column or allocating a grid then.
+        start = np.longdouble(gti[0, 0])
+        stop = start + np.longdouble(segment_size)
+        if stop <= gti[0, 1]:
+            first, last = np.searchsorted(times, [start, stop])
+            band = values[first:min(first + 4096, last)]
+            if np.count_nonzero((band >= low) & (band < high)) >= 2:
+                return None
+
+        selected = times[(values >= low) & (values < high)]
+        if not len(selected):
+            if ref_band is None:
+                return "The default reference band contains no events with nonnegative finite energy."
+            return (
+                f"the reference band ({low:g}-{high:g} keV) contains "
+                f"no events; this event list covers {np.nanmin(values):g}-"
+                f"{np.nanmax(values):g} keV. Choose a reference band inside that "
+                "range, or leave ref_min/ref_max empty to use the full band"
+            )
+        if len(selected) >= 2:
+            starts, stops = time_intervals_from_gtis(gti, segment_size)
+            for offset in range(0, len(starts), 65536):
+                block = slice(offset, offset + 65536)
+                counts = selected.searchsorted(stops[block]) - selected.searchsorted(starts[block])
+                if np.any(counts >= 2):
+                    return None
         return (
-            f"the reference band ({ref_band[0]:g}-{ref_band[1]:g} keV) contains "
-            f"no events; this event list covers {np.nanmin(values):g}-"
-            f"{np.nanmax(values):g} keV. Choose a reference band inside that "
-            "range, or leave ref_min/ref_max empty to use the full band"
+            f"The reference band needs at least two photons in the same complete "
+            f"{segment_size:g} s segment. Check the energy range and the selected good times."
         )
 
     def _fit_segment_to_bins(
@@ -767,7 +780,6 @@ class VarEnergyService(BaseService):
             )
             for check in (
                 ref_error,
-                self._ref_band_events_error(event_list, ref_band),
                 self._energy_spec_error(energy_min, energy_max, n_bands, log_bands),
                 timing_error,
             ):
@@ -776,6 +788,9 @@ class VarEnergyService(BaseService):
 
             usage = _gti_usage(event_list, float(segment_size))
             fft_origin = localize_fft_clock(event_list.gti, segment_size, event_list)
+            error = self._ref_band_events_error(event_list, ref_band, segment_size)
+            if error:
+                return self.create_result(False, None, error, None)
             warnings: List[str] = list(notes)
             gti_note = _gti_usage_warning(usage, float(segment_size), False)
             if gti_note:
@@ -1017,7 +1032,6 @@ class VarEnergyService(BaseService):
             )
             for check in (
                 ref_error,
-                self._ref_band_events_error(event_list, ref_band),
                 self._energy_spec_error(energy_min, energy_max, n_bands, log_bands),
                 timing_error,
             ):
@@ -1028,6 +1042,9 @@ class VarEnergyService(BaseService):
             freq_interval = [float(freq_min), float(freq_max)]
             usage = _gti_usage(event_list, float(segment_size))
             fft_origin = localize_fft_clock(event_list.gti, segment_size, event_list)
+            error = self._ref_band_events_error(event_list, ref_band, segment_size)
+            if error:
+                return self.create_result(False, None, error, None)
             warnings: List[str] = list(notes)
             gti_note = _gti_usage_warning(usage, float(segment_size), False)
             if gti_note:
@@ -1296,7 +1313,6 @@ class VarEnergyService(BaseService):
             )
             for check in (
                 ref_error,
-                self._ref_band_events_error(event_list, ref_band),
                 self._norm_error(norm),
                 self._energy_spec_error(energy_min, energy_max, n_bands, log_bands),
                 timing_error,
@@ -1306,6 +1322,9 @@ class VarEnergyService(BaseService):
 
             usage = _gti_usage(event_list, float(segment_size))
             fft_origin = localize_fft_clock(event_list.gti, segment_size, event_list)
+            error = self._ref_band_events_error(event_list, ref_band, segment_size)
+            if error:
+                return self.create_result(False, None, error, None)
             warnings: List[str] = list(notes)
             gti_note = _gti_usage_warning(
                 usage, float(segment_size), segment_derived_from_longest_gti
