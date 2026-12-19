@@ -36,6 +36,7 @@ from .analysis_helpers import (
     continuous_event_lightcurve,
     overlap_error as _overlap_error,
     pair_binning_error,
+    single_event_cross_spectrum,
     segment_size_error as _segment_size_error,
 )
 from .power_color_helpers import (
@@ -530,7 +531,7 @@ class TimingService(BaseService):
                     False, message="dt must be a finite positive number of seconds"
                 )
 
-            from stingray import AveragedCrossspectrum, Crossspectrum
+            from stingray import AveragedCrossspectrum
 
             pair = self._event_pair(
                 event_list_1_name,
@@ -603,12 +604,13 @@ class TimingService(BaseService):
                         gti=gti,
                     )
                 else:
-                    cs = Crossspectrum.from_events(
+                    cs = single_event_cross_spectrum(
                         event_list_1,
                         event_list_2,
                         dt=dt,
                         norm="leahy",
                         gti=gti,
+                        warnings=scientific_warnings,
                     )
 
             result_data = lag_product(
@@ -629,6 +631,10 @@ class TimingService(BaseService):
                 freq_range=freq_range,
             )
 
+            if not averaged:
+                result_data["provenance"]["parameters"]["analysis_gti"] = (
+                    np.asarray(cs.gti, dtype=np.longdouble).astype(str).tolist()
+                )
             with (
                 self.state.guard_event_source(event_list_1_name, source_ids[0]),
                 self.state.guard_event_source(event_list_2_name, source_ids[1]),

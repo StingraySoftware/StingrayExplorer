@@ -14,7 +14,6 @@ import stingray
 from stingray import (
     AveragedCrossspectrum,
     AveragedPowerspectrum,
-    Crossspectrum,
     DynamicalPowerspectrum,
     Powerspectrum,
 )
@@ -40,6 +39,7 @@ from .analysis_helpers import (
     common_gtis,
     overlap_error as _overlap_error,
     pair_binning_error,
+    single_event_cross_spectrum,
     segment_size_error as _segment_size_error,
 )
 from .spectrum_products import (
@@ -525,12 +525,13 @@ class SpectrumService(BaseService):
             if band_warning:
                 warnings.append(band_warning)
             with collect_warnings(warnings):
-                cs = Crossspectrum.from_events(
-                    events1=analysis_event_copy(event_list_1),
-                    events2=analysis_event_copy(event_list_2),
+                cs = single_event_cross_spectrum(
+                    analysis_event_copy(event_list_1),
+                    analysis_event_copy(event_list_2),
                     dt=dt,
                     norm=norm,
                     gti=common_gtis(event_list_1, event_list_2),
+                    warnings=warnings,
                 )
             cs_data = self._complete(
                 cs,

@@ -305,6 +305,65 @@ def analysis_event_copy(events, *, filter_gtis=False):
     return detached
 
 
+def single_event_cross_spectrum(first, second, gti, dt, norm, warnings):
+    """Run Stingray on one common, complete-bin window of sorted photons.
+
+    With segment_size=None Stingray chooses an integer sample count but
+    histograms the *entire* GTI span. A fractional tail would therefore
+    stretch every sample without changing the Fourier frequency labels.
+    """
+    from stingray import Crossspectrum
+    from .scientific_compatibility import compatible_event_dt
+
+    if len(gti) != 1:
+        raise ValueError(
+            "A single cross spectrum needs one continuous common good-time "
+            "interval. Average over segments instead."
+        )
+    start, stop = gti[0]
+    width = np.longdouble(compatible_event_dt(first, dt))
+    ratio = (stop - start) / width
+    if not np.isfinite(ratio) or ratio >= 2**53:
+        raise ValueError("Cannot represent the common cross-spectrum grid")
+    nearest = np.rint(ratio)
+    tolerance = 8 * np.finfo(float).eps * max(1, ratio)
+    n = int(nearest if abs(ratio - nearest) <= tolerance else np.floor(ratio))
+    if n < 3:
+        raise ValueError("The common good-time interval needs at least 3 complete bins")
+    duration = n * width
+    end = min(start + duration, stop)
+    if end <= start:
+        raise ValueError("Insufficient time precision for the common cross-spectrum grid")
+    if ratio - n > tolerance:
+        warnings.append(
+            f"Excluded the incomplete final bin ({float(stop - end):.12g} s) "
+            f"from the common exposure. Used {n} complete bins."
+        )
+
+    def selected(events):
+        # A non-segmented histogram can include a photon exactly at STOP.
+        # Limit the detached inputs explicitly, including the other band's GTI.
+        lo, hi = np.searchsorted(events.time, [start, end])
+        if hi - lo < 2:
+            raise ValueError("Each band needs at least two photons in the common bins")
+        window = events.apply_mask(slice(lo, hi)) if lo or hi < len(events.time) else copy.copy(events)
+        # At a large mission epoch adding duration to start can round the
+        # absolute endpoint. Keep the requested duration on a relative grid.
+        window.time = np.asarray(window.time, dtype=np.longdouble) - start
+        window.gti = np.array([[0, duration]])
+        return window
+
+    spectrum = Crossspectrum.from_events(
+        selected(first), selected(second), dt=float(width), norm=norm,
+        gti=np.array([[0, duration]]),
+    )
+    if spectrum.n != n or not np.isclose(spectrum.dt, width, rtol=1e-12, atol=0):
+        raise ValueError("Stingray changed the common cross-spectrum grid")
+    for product in (spectrum, spectrum.pds1, spectrum.pds2):
+        product.gti = np.array([[start, end]])
+    return spectrum
+
+
 def continuous_event_lightcurve(
     events, dt, *, analysis="This analysis", check_bins=None
 ):

@@ -482,6 +482,22 @@ that can bias the cross spectrum and coherence.
   without uncertainties, because Stingray returns none. Event lists whose
   common exposure has gaps must be averaged instead.
 
+Single event cross spectra and their lags start at the common GTI start.
+They use only complete bins and exclude photons at the final right edge.
+The result records the interval used under ``analysis_gti`` and warns
+when a fractional tail was discarded. To compare in Python, select the
+same half-open interval in each band and pass that interval as ``gti``
+to ``Crossspectrum.from_events``. At large epochs, subtract the common
+start from both photon arrays and use a GTI from zero to the number of
+complete bins times the bin width.
+
+For example, the RXTE observation in :doc:`qualification` has 99.0043547 s
+of common exposure. With 0.125 s bins, the analysis uses 792 bins over
+99 s. Passing the full interval to Stingray 2.3.2 spreads those same
+792 bins over the longer duration while retaining the 99 s Fourier
+frequency grid. This can change every complex power. Older saved results
+remain unchanged. Recompute under a fresh name to compare the two grids.
+
 The raw coherence is that of Stingray 2.3, ``AveragedCrossspectrum.raw_coherence``
 (`Ingram 2019 <https://doi.org/10.1093/mnras/stz2409>`_): the noise bias of
 the m averaged segments is removed from the squared cross amplitude and the
