@@ -103,7 +103,7 @@ Tagged releases
 ---------------
 
 Pushing a tag made of ``v`` and the ``package.json`` version, for example
-``v2.0.0``, starts ``.github/workflows/release.yml``. It refuses a tag that
+``v2.0.0-alpha.1``, starts ``.github/workflows/release.yml``. It refuses a tag that
 differs from ``package.json`` (``scripts/release_tag.mjs``) or that points to a
 commit outside ``main``. It then builds and checks the packages with the
 packaged-beta workflow and attaches them to a draft GitHub release with a
@@ -111,14 +111,17 @@ packaged-beta workflow and attaches them to a draft GitHub release with a
 
 .. code-block:: bash
 
-   git tag -a v2.0.0 -m "Stingray Explorer 2.0.0"
-   git push origin v2.0.0
+   git tag -a v2.0.0-alpha.1 -m "Stingray Explorer 2.0.0-alpha.1"
+   git push origin v2.0.0-alpha.1
 
 The workflow never publishes. It also refuses to change a release that has
 already been published. Running it again for the same tag replaces the assets
 of the draft. The publishing job runs in the ``release`` environment, where
 required reviewers can be added to approve each upload. A version with a
-pre-release part, such as ``2.1.0-alpha.1``, is marked as a pre-release.
+pre-release part is marked as a pre-release. For the first preview, the
+application, backend and release archive use ``2.0.0-alpha.1``. Apple's
+numeric bundle version fields use ``2.0.0``; the app's complete version also
+appears in its packaged metadata and release evidence.
 
 Signing in the release workflow
 -------------------------------

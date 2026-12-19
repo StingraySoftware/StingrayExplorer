@@ -40,9 +40,19 @@ describe('release tags', () => {
     expect(release('v2.0.0+build.1', '2.0.0+build.1').error).toMatch(/not v followed by a semantic version/);
   });
 
-  it('matches the version this repository declares', () => {
-    const { version } = JSON.parse(readFileSync('package.json', 'utf8'));
-    expect(release(`v${version}`, version).value?.version).toBe(version);
+  it('matches the declared release, lockfile, archived ZIP name and numeric macOS metadata', () => {
+    const manifest = JSON.parse(readFileSync('package.json', 'utf8'));
+    const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'));
+    const notes = readFileSync('docs/source/macos_release_notes.rst', 'utf8');
+    const version = manifest.version;
+    const parsed = release(`v${version}`, version).value;
+    expect(parsed).toMatchObject({ version, prerelease: version.includes('-') });
+    expect(lock.version).toBe(version);
+    expect(lock.packages[''].version).toBe(version);
+    expect(notes).toContain(`${parsed?.archivePrefix}-mac-arm64.zip`);
+    expect(manifest.build.mac.bundleShortVersion).toBe(version.split('-')[0]);
+    expect(manifest.build.mac.bundleVersion).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(manifest.build.mac.extendInfo.StingrayExplorerVersion).toBe(version);
   });
 });
 

@@ -1,7 +1,7 @@
 {
   "name": "stingray-explorer",
   "desktopName": "stingray-explorer.desktop",
-  "version": "2.0.0",
+  "version": "2.0.0-alpha.1",
   "description": "X-ray Timing Analysis Desktop Application - Next Generation Spectral Timing Made Easy",
   "type": "module",
   "main": "dist-electron/main.js",
@@ -90,6 +90,11 @@
       "icon": "resources/icon.icns",
       "category": "public.app-category.developer-tools",
       "hardenedRuntime": true,
+      "bundleShortVersion": "2.0.0",
+      "bundleVersion": "2.0.0",
+      "extendInfo": {
+        "StingrayExplorerVersion": "2.0.0-alpha.1"
+      },
       "gatekeeperAssess": false,
       "entitlements": "resources/entitlements.mac.plist",
       "entitlementsInherit": "resources/entitlements.mac.plist"

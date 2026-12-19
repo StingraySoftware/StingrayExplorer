@@ -13,6 +13,7 @@ import shutil
 import subprocess
 
 from qualification_evidence import clean_environment, file_identity, load_json
+from release_version import macos_application_version
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -299,7 +300,7 @@ def collect_inventory(
     app_info = plist(app / "Contents/Info.plist", app)
     if app_info.get("CFBundleIdentifier") != "com.stingray.explorer":
         raise ValueError("Expected the Stingray Explorer application bundle")
-    release = app_info["CFBundleShortVersionString"]
+    release = macos_application_version(app_info)
     electron = plist(app / ELECTRON_PLIST, app)["CFBundleVersion"]
     archive = app / RESOURCE_PATH / "app.asar"
     archive_identity = data_file(archive, app)
@@ -416,6 +417,7 @@ def collect_inventory(
         "application": {
             "bundle_id": app_info["CFBundleIdentifier"],
             "version": release,
+            "bundle_short_version": app_info["CFBundleShortVersionString"],
             "declared_minimum_macos": app_info.get("LSMinimumSystemVersion"),
             "architecture_from_backend_receipt": receipt["architecture"],
             "asar": archive_identity,

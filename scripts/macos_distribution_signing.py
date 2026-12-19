@@ -24,6 +24,7 @@ from qualification_candidate import (
     write_json,
 )
 from qualification_evidence import clean_environment, utc_now
+from release_version import macos_application_version
 
 
 SCHEMA = "stingray-explorer.macos-distribution-signing.v1"
@@ -281,7 +282,7 @@ def signing_plan(app):
                     metadata.get("CFBundleIdentifier") == BUNDLE_IDENTIFIER,
                     "Application bundle identifier is not Stingray Explorer's",
                 )
-                version = metadata.get("CFBundleShortVersionString")
+                version = macos_application_version(metadata)
                 minimum_macos = metadata.get("LSMinimumSystemVersion")
                 role = "electron"
             elif bundle.name.endswith(" Helper (Renderer).app"):

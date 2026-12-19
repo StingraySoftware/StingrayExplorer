@@ -1,19 +1,21 @@
 :orphan:
 
-Stingray Explorer 2.0.0 for Apple Silicon
-=========================================
+Stingray Explorer 2.0.0-alpha.1 for Apple Silicon
+==================================================
 
 .. note::
 
-   Release notes draft. The distribution date, download location and supported
-   macOS versions depend on acceptance of the signed and notarized ZIP.
+   First public preview release notes draft. The distribution date, download
+   location and supported macOS versions depend on acceptance of the signed
+   and notarized ZIP. The application reports version 2.0.0-alpha.1. Finder
+   shows the numeric macOS bundle version 2.0.0.
 
 Stingray Explorer brings X-ray spectral-timing analysis to a desktop
 application. The Apple Silicon ZIP includes the scientific runtime. Installing
 the app requires no separate Python, Stingray, Node.js or Pixi installation.
 
-What's in 2.0.0
----------------
+What's in 2.0.0-alpha.1
+------------------------
 
 * Analyze event lists and light curves with power spectra, cross spectra,
   lags, coherence and related timing tools. Results retain scientific settings,
@@ -39,7 +41,7 @@ Install the ZIP
 
    .. code-block:: bash
 
-      shasum -a 256 ~/Downloads/stingray-explorer-2.0.0-mac-arm64.zip
+      shasum -a 256 ~/Downloads/stingray-explorer-2.0.0-alpha.1-mac-arm64.zip
 
 3. Open the ZIP in Finder. Move **Stingray Explorer.app** to **Applications**
    and open it from Finder. Leave Gatekeeper enabled. If macOS blocks the

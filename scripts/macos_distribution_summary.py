@@ -6,6 +6,8 @@ from pathlib import Path
 import re
 import sys
 
+from release_version import require_release_version
+
 from macos_distribution_validation import (
     FROZEN_GATES,
     SCHEMA as QUALIFICATION_SCHEMA,
@@ -29,11 +31,7 @@ def sha256_value(value):
 def public_summary(stage, qualification):
     """Select public values from live-verified stage and qualification reports."""
     binding = stage["binding"]
-    version = binding["version"]
-    if not isinstance(version, str) or not re.fullmatch(
-        r"\d+\.\d+\.\d+", version, re.ASCII
-    ):
-        raise ValueError("Invalid application version in distribution evidence")
+    version = require_release_version(binding["version"])
 
     mode = stage["mode"]
     if (
