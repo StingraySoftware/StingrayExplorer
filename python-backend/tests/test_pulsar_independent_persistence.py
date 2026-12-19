@@ -13,8 +13,6 @@ from uuid import uuid4
 import zipfile
 
 from astropy import units as u
-from astropy.io import fits
-from astropy.table import Table
 import numpy as np
 import pytest
 from stingray import EventList
@@ -23,6 +21,7 @@ from services.io_utility_service import IOUtilityService
 from services.project_service import ProjectService
 from services.result_registry import kind_of
 from services.state_manager import StateManager
+from tests.pulsar_export_reference import _assert_complete_export, _read_export
 from tests.test_io_utility_service import TEST_SECRET, make_grant
 
 
@@ -30,18 +29,6 @@ from tests.test_io_utility_service import TEST_SECRET, make_grant
 def file_grant_secret(monkeypatch):
     # Public synthetic fixture; no host credentials or environment values read.
     monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
-
-
-def _plain(value):
-    if isinstance(value, np.ndarray):
-        return [_plain(item) for item in value]
-    if isinstance(value, np.generic):
-        return value.item()
-    if isinstance(value, dict):
-        return {key: _plain(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_plain(item) for item in value]
-    return value
 
 
 def _exact_tree(actual, expected):
@@ -93,47 +80,6 @@ def _coherent_events(*, offset="0", with_gaps=True):
     event_list.ephem = "de440"
     event_list.mission = "synthetic coherent fixture"
     return event_list
-
-
-def _read_export(path, format_name):
-    """Independent readers, including FITS checksums and JSON matrix cells."""
-    if format_name == "ecsv":
-        table = Table.read(path, format="ascii.ecsv")
-        return table, table.meta
-    if format_name == "json":
-        payload = json.loads(path.read_text())
-        assert payload["schema"] == "stingray-explorer.tabular.v1"
-        table = Table()
-        for name, values in payload["columns"].items():
-            array = np.asarray(values)
-            if array.dtype.kind == "O":
-                mask = np.asarray(
-                    [item is None for item in array.flat], dtype=bool
-                ).reshape(array.shape)
-                assert np.any(mask), "Unexpected object-valued scientific export"
-                numeric = np.asarray(
-                    [0 if item is None else item for item in array.flat], dtype=float
-                ).reshape(array.shape)
-                table[name] = np.ma.array(numeric, mask=mask)
-            else:
-                table[name] = array
-            unit = payload["column_units"].get(name)
-            if unit:
-                table[name].unit = u.Unit(unit)
-        return table, payload["metadata"]
-    with fits.open(path, memmap=False, checksum=True) as archive:
-        for hdu in archive:
-            assert hdu.verify_checksum() == 1
-            assert hdu.verify_datasum() == 1
-        table = Table(archive[1].data)
-        for column in archive[1].columns:
-            values = np.asarray(table[column.name])
-            if values.dtype.kind == "f" and np.any(np.isnan(values)):
-                table[column.name] = np.ma.masked_invalid(values)
-            if column.unit:
-                table[column.name].unit = u.Unit(column.unit)
-        metadata = json.loads(archive["METADATA"].data["JSON"][0])
-    return table, metadata
 
 
 def _export(state, name, destination, format_name, *, expected_id=None):
@@ -254,80 +200,6 @@ def _renderer(state, names):
             "stale": False,
         }
     return wrappers
-
-
-def _assert_complete_export(record, table, metadata):
-    """Every numerical array must occur as an original column or auxiliary axis."""
-    assert metadata["schema"] == record["schema"]
-    full_metadata = metadata["pulsar_product"]
-    assert full_metadata["kind"] == record["kind"]
-    np.testing.assert_array_equal(table["index"], np.arange(len(table)))
-    for key in (
-        "name",
-        "result_id",
-        "backend_session_id",
-        "created_at",
-        "source_event_list",
-        "settings",
-        "algorithm",
-        "input_summary",
-        "inference",
-        "candidates",
-        "warnings",
-        "limitations",
-        "public_api_calls",
-        "provenance",
-    ):
-        assert full_metadata[key] == _plain(record[key])
-    auxiliary = full_metadata["axes_and_auxiliary_arrays"]
-    for key, values in record["arrays"].items():
-        if key in table.colnames:
-            assert np.shape(table[key]) == np.shape(values)
-            actual = np.ma.asarray(table[key])
-            mask = np.ma.getmaskarray(actual)
-            if np.any(mask):
-                assert key in {"rate", "rate_error", "rate_matrix", "rate_error_matrix"}
-                flag_key = (
-                    "valid_exposure_matrix"
-                    if key.endswith("_matrix")
-                    else "valid_exposure"
-                )
-                valid = np.asarray(record["arrays"][flag_key], dtype=bool)
-                np.testing.assert_array_equal(mask, ~valid)
-                np.testing.assert_array_equal(
-                    actual.data[valid], np.asarray(values)[valid]
-                )
-            else:
-                np.testing.assert_array_equal(np.asarray(actual), values)
-        else:
-            assert key in auxiliary, f"Full scientific array {key} omitted from export"
-            np.testing.assert_array_equal(auxiliary[key], values)
-    for key in ("time", "gti"):
-        expected = record["input_snapshot"][key]
-        encoded = full_metadata["input_snapshot"][key]
-        if expected is None:
-            assert encoded is None
-        else:
-            assert encoded["encoding"] == "exact-decimal-numeric-array.v1"
-            assert encoded["dtype"] == expected.dtype.str
-            assert encoded["shape"] == list(expected.shape)
-            assert all(isinstance(value, str) for value in encoded["decimal"])
-            restored = np.asarray(encoded["decimal"], dtype=expected.dtype).reshape(
-                expected.shape
-            )
-            np.testing.assert_array_equal(restored, expected)
-    for key in ("identity", "metadata", "source_digest"):
-        assert full_metadata["input_snapshot"][key] == _plain(
-            record["input_snapshot"][key]
-        )
-    if record["kind"] == "pulsar_search":
-        for key in ("local_p_values", "local_log_p_values"):
-            original = record["inference"][key]
-            actual = np.ma.asarray(table[key])
-            missing = np.asarray([item is None for item in original])
-            np.testing.assert_array_equal(np.ma.getmaskarray(actual), missing)
-            expected = np.asarray([0 if item is None else item for item in original])
-            np.testing.assert_array_equal(actual.data[~missing], expected[~missing])
 
 
 def _phase_exposure(gti, frequency, edges, reference_time):
@@ -1011,35 +883,6 @@ def test_spin_solution_and_conditional_search_draws_survive_export(
     assert record["refinement"]["status"] == "fitted"
     null = metadata["pulsar_product"]["inference"]["calibration"]
     assert len(null["maxima"]) == 99 and null["seed"] == 186
-
-
-@pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
-def test_arrival_export_preserves_masked_rows_and_offsets(tmp_path, format_name):
-    from services.pulsar_service import PulsarService
-
-    state = StateManager()
-    pulses = np.repeat([0.1875, 0.3125, 8.1875, 8.3125], 100)
-    state.add_event_data("source", EventList(time=pulses, gti=[[0, 4], [8, 12]]))
-    result = PulsarService(state).phaseogram({
-        "event_list_name": "source",
-        "expected_event_list_id": state.get_event_identity("source"),
-        "output_name": "pulse_times",
-        "frequency": 1.0, "nt": 3, "nbin": 8, "measure_arrivals": True,
-    })
-    assert result["success"], result["message"]
-    record = state.get_analysis_result("pulse_times")
-    path = tmp_path / f"pulse_times.{format_name}"
-    receipt = _export(state, "pulse_times", path, format_name)
-    assert receipt["success"], receipt
-    table, metadata = _read_export(path, format_name)
-    _assert_complete_export(record, table, metadata)
-    assert metadata["pulsar_product"]["arrival_times"] == record["arrival_times"]
-    for column in ("time_offset", "time_error", "phase", "phase_error", "cycle"):
-        values = np.ma.asarray(table["toa_" + column])
-        np.testing.assert_array_equal(np.ma.getmaskarray(values), [False, True, False])
-        np.testing.assert_array_equal(values.compressed(), [r[column] for r in record["arrival_times"] if column in r])
-    assert table["toa_time_error"].unit == u.s
-    np.testing.assert_allclose(table["toa_time_offset"][[0, 2]], [2.25, 10.25])
 
 
 @pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
