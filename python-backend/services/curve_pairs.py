@@ -276,8 +276,6 @@ def compute_curve_pair(payload, emit=None):
             spectrum_type="averaged" if request.segment_size else "single",
             freq_range=request.freq_range,
         )
-        if not data["freq"]:
-            raise ValueError("No sampled frequencies in the selected lag range")
     else:
         data = coherence_product(
             cs, **settings, intrinsic_adjust_bias=request.intrinsic_adjust_bias

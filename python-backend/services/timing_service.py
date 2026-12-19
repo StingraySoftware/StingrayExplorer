@@ -884,6 +884,13 @@ def lag_product(
 
     if freq_range:
         mask = (freq >= freq_range[0]) & (freq <= freq_range[1])
+        if not np.any(mask):
+            raise ValueError(
+                "No sampled frequencies in the selected lag range. "
+                f"The spectrum spans {freq[0]:.10g} to {freq[-1]:.10g} Hz "
+                f"with a spacing of {cs.df:.10g} Hz. "
+                "Widen the range or leave both limits blank."
+            )
         freq = freq[mask]
         time_lags = time_lags[mask]
         phase_lags = phase_lags[mask]
