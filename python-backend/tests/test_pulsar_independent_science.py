@@ -8,6 +8,7 @@ Poisson process with a coherent sinusoidal intensity, not the Simulator's
 stochastic damped oscillator.
 """
 
+from decimal import Decimal, localcontext
 from fractions import Fraction
 import math
 
@@ -23,6 +24,33 @@ from services.pulsar_math import (
     compute_pulsar_search,
     validate_pulsar_settings,
 )
+from tests.mission_rxte import empty_pi_band, local_epoch_events
+
+
+@pytest.fixture(scope="module")
+def arrivals():
+    events = local_epoch_events()
+    assert events.gti[0, 0] < -1 and events.gti[0, 1] > 64
+    events.time.flags.writeable = False
+    return events.time
+
+
+def _selected(times, gtis):
+    mask = np.zeros(len(times), dtype=bool)
+    for start, stop in gtis:
+        mask |= (times >= start) & (times < stop)
+    assert mask.any()
+    return times[mask]
+
+
+def _edge_epoch(photon, offset):
+    # Keep the measured arrival unchanged. Move the phase reference so its
+    # exact separation equals the binary64 representation of the test edge.
+    with localcontext() as context:
+        context.prec = 100
+        epoch = str(Decimal.from_float(float(photon)) - Decimal.from_float(float(offset)))
+    assert _rational(photon) - _rational(epoch) == _rational(offset)
+    return epoch
 
 
 def _rational(value):
@@ -125,10 +153,10 @@ def _search_settings(**changes):
 @pytest.mark.parametrize("frequency", [0.125, 0.7, 2.0, 7.125])
 @pytest.mark.parametrize("nbin", [4, 8, 17])
 def test_fold_counts_and_full_declared_exposure_match_rational_intersections(
-    frequency, nbin
+    arrivals, frequency, nbin
 ):
     gtis = np.asarray([[-0.125, 0.375], [0.625, 1.3125]])
-    times = np.asarray([-0.1, 0.0, 0.125, 0.3125, 0.7, 0.875, 1.0, 1.25])
+    times = _selected(arrivals, gtis)
     reference = "0.0625"
     result = compute_pulsar_fold(
         times,
@@ -156,18 +184,28 @@ def test_fold_counts_and_full_declared_exposure_match_rational_intersections(
     )
 
 
-def test_exact_binary_boundary_photons_are_not_rounded_into_another_phase_bin():
-    # Binary64 0.3 is just below 3/10, so its phase at 10 Hz is just below 1.
-    times = np.asarray([0.1, 0.2, 0.3, 0.4, 0.6, 0.7])
-    result = compute_pulsar_fold(times, [[0.0, 1.0]], _fold_settings(frequency=10.0))
-    expected = _phase_histogram(times, 10.0, "0", 8)
-    assert expected[-1] >= 1
+@pytest.mark.parametrize("offset", [0.1, 0.2, 0.3, 0.4, 0.6, 0.7])
+def test_exact_binary_boundary_photons_are_not_rounded_into_another_phase_bin(
+    arrivals, offset
+):
+    times = _selected(arrivals, [[0.0, 1.0]])
+    photon = times[np.searchsorted(times, offset)]
+    reference = _edge_epoch(photon, offset)
+    result = compute_pulsar_fold(
+        times, [[0.0, 1.0]], _fold_settings(frequency=10.0, reference_time=reference)
+    )
+    expected = _phase_histogram(times, 10.0, reference, 8)
+    if offset == 0.3:
+        # Binary64 0.3 is just below 3/10, so this photon precedes phase 1.
+        assert _exact_phase(photon, 10.0, reference) > Fraction(7, 8)
     np.testing.assert_array_equal(result["arrays"]["counts"], expected)
 
 
-def test_explicit_decimal_reference_epoch_does_not_round_through_float64():
+def test_explicit_decimal_reference_epoch_does_not_round_through_float64(arrivals):
     origin = 1_000_000_000_000.0
-    times = origin + np.asarray([0.000244140625, 0.00048828125, 0.25, 0.5])
+    # A clock this large has a 2^-13 s tick. Compare the same represented
+    # photon timestamps under two different interpretations of the epoch.
+    times = origin + _selected(arrivals, [[0.0, 1.0]]).astype(np.float64)
     reference = "1000000000000.0001"
     result = compute_pulsar_fold(
         times,
@@ -181,9 +219,9 @@ def test_explicit_decimal_reference_epoch_does_not_round_through_float64():
     )
 
 
-def test_default_reference_epoch_preserves_exact_binary_gti_start():
-    times = np.asarray([0.1, 0.2, 0.3, 0.4, 0.5])
-    gtis = np.asarray([[0.1, 0.6]])
+def test_default_reference_epoch_preserves_exact_binary_gti_start(arrivals):
+    times = _selected(arrivals, [[0.0, 0.5]])
+    gtis = np.asarray([[times[0], times[0] + 0.5]])
     result = compute_pulsar_fold(
         times, gtis, _fold_settings(frequency=10.0, reference_time=None)
     )
@@ -194,10 +232,13 @@ def test_default_reference_epoch_preserves_exact_binary_gti_start():
     )
 
 
-def test_translation_of_clock_origin_and_reference_epoch_preserves_all_products():
-    times = np.asarray([0.0, 0.03125, 0.125, 0.25, 0.5, 1.0, 1.5, 1.9375])
+def test_translation_of_clock_origin_and_reference_epoch_preserves_all_products(arrivals):
     gtis = np.asarray([[0.0, 0.75], [1.0, 2.0]])
     origin = 2.0**40
+    # Use the same binary64 resolution on both clocks.
+    measured = _selected(arrivals, gtis).astype(np.float64)
+    times = (measured + origin) - origin
+    assert np.max(np.abs(times - measured)) <= np.spacing(origin) / 2
     low = compute_pulsar_phaseogram(
         times, gtis, {**_fold_settings(reference_time="0.125"), "nt": 4}
     )
@@ -223,29 +264,41 @@ def test_translation_of_clock_origin_and_reference_epoch_preserves_all_products(
         )
 
 
-def test_half_open_gtis_merge_touching_edges_without_double_count_or_final_event_loss():
-    times = np.asarray([-0.125, 0.0, 0.125, 0.5, 0.75, 0.999, 1.0, 1.5])
-    result = compute_pulsar_fold(times, [[0.0, 0.5], [0.5, 1.0]], _fold_settings())
-    kept = times[(times >= 0) & (times < 1)]
+def test_half_open_gtis_merge_touching_edges_without_double_count_or_final_event_loss(
+    arrivals,
+):
+    times = _selected(arrivals, [[0.0, 2.0]])
+    start, boundary, stop = times[[1, 3, 6]]
+    result = compute_pulsar_fold(
+        times, [[start, boundary], [boundary, stop]], _fold_settings()
+    )
+    kept = times[1:6]
     np.testing.assert_array_equal(
         result["arrays"]["counts"], _phase_histogram(kept, 2.0, "0", 8)
     )
     assert sum(result["arrays"]["counts"]) == 5
-    assert sum(result["arrays"]["exposure"]) == pytest.approx(1)
+    assert sum(result["arrays"]["exposure"]) == pytest.approx(stop - start)
 
 
-@pytest.mark.parametrize("times", [np.asarray([]), np.asarray([0.0625])])
+@pytest.mark.parametrize("count", [0, 1])
 def test_zero_and_singleton_events_preserve_exposure_without_stingray_index_error(
-    times,
+    arrivals, count,
 ):
+    times = (
+        _selected(arrivals, [[0.0, 1.0]])[:1]
+        if count
+        else empty_pi_band([[0.0, 1.0]]).time
+    )
+    # Stingray stores an empty PI selection as time=None.
+    assert (0 if times is None else len(times)) == count
     result = compute_pulsar_fold(times, [[0.0, 1.0]], _fold_settings(frequency=1.0))
-    assert sum(result["arrays"]["counts"]) == len(times)
+    assert sum(result["arrays"]["counts"]) == count
     np.testing.assert_allclose(result["arrays"]["exposure"], np.full(8, 0.125))
 
 
-def test_unobserved_phase_bins_are_masked_and_never_made_zero_flux():
+def test_unobserved_phase_bins_are_masked_and_never_made_zero_flux(arrivals):
     result = compute_pulsar_fold(
-        [0.03125, 0.0625], [[0.0, 0.125]], _fold_settings(frequency=1.0)
+        _selected(arrivals, [[0.0, 0.125]]), [[0.0, 0.125]], _fold_settings(frequency=1.0)
     )
     np.testing.assert_array_equal(
         result["arrays"]["valid_exposure"], [True] + [False] * 7
@@ -254,9 +307,9 @@ def test_unobserved_phase_bins_are_masked_and_never_made_zero_flux():
     assert sum(result["arrays"]["counts"]) == 2
 
 
-def test_phaseogram_counts_and_exposure_match_independent_two_dimensional_integrals():
-    times = np.asarray([0.0, 0.0625, 0.375, 1.0, 1.0625, 1.5, 1.9375])
+def test_phaseogram_counts_and_exposure_match_independent_two_dimensional_integrals(arrivals):
     gtis = np.asarray([[0.0, 0.5], [1.0, 2.0]])
+    times = _selected(arrivals, gtis)
     frequency, reference, nbin = 1.5, "0.125", 8
     result = compute_pulsar_phaseogram(
         times,
@@ -503,8 +556,8 @@ def test_search_workload_is_rejected_before_allocating_its_trial_matrices():
         )
 
 
-def test_scientific_calculations_do_not_mutate_input_photons_or_gtis():
-    times = np.asarray([0.0, 0.0625, 0.375, 0.5, 1.0, 1.5, 1.9375])
+def test_scientific_calculations_do_not_mutate_input_photons_or_gtis(arrivals):
+    times = _selected(arrivals, [[0.0, 2.0]])
     gtis = np.asarray([[0.0, 0.5], [1.0, 2.0]])
     original_times, original_gtis = times.copy(), gtis.copy()
     compute_pulsar_fold(times, gtis, _fold_settings())
@@ -516,9 +569,13 @@ def test_scientific_calculations_do_not_mutate_input_photons_or_gtis():
 
 @pytest.mark.parametrize("origin", [0.0, 1_000_000_000_000.0])
 @pytest.mark.parametrize("epoch_fraction", ["0.0003", "0.3", "0.7"])
-def test_phaseogram_decimal_epoch_keeps_exact_gti_start_photon(origin, epoch_fraction):
+def test_phaseogram_decimal_epoch_keeps_exact_gti_start_photon(
+    arrivals, origin, epoch_fraction
+):
     reference = epoch_fraction if origin == 0 else str(int(origin)) + epoch_fraction[1:]
-    times = np.asarray([origin, origin + 0.5])
+    measured = _selected(arrivals, [[0.0, 1.0]])[[0, -1]].astype(np.float64)
+    times = (measured - measured[0]) + origin
+    assert times[0] == origin < times[1] < origin + 1
     gtis = np.asarray([[origin, origin + 1]])
     result = compute_pulsar_phaseogram(
         times, gtis, _fold_settings(frequency=1, nbin=8, nt=4, reference_time=reference)
