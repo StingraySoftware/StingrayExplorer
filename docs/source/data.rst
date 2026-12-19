@@ -177,7 +177,10 @@ Light Curve
    range depends on the selected column.
 
    The loader respects ``TIMEZERO``, ``MJDREF``, ``TIMEUNIT``, GTI
-   extensions, fractional exposure and error columns. A file in days without
+   extensions, fractional exposure and error columns. Column names are
+   case insensitive. For example, the generic FITS export's ``counts_err``
+   column supplies the count uncertainties on re-import.
+   A file in days without
    ``MJDREF`` loads with relative times. A file in seconds without ``MJDREF``
    asks you for the reference epoch. Each table keeps its own entry until
    you choose a different file.

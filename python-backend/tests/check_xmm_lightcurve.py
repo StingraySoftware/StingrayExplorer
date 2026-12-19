@@ -12,6 +12,7 @@ import stingray
 from stingray.io import lcurve_from_fits
 
 from services.curve_transforms import observed_runs
+from services.lightcurve_files import read_lightcurve_fits
 from services.project_archive import ArrayReader, verify
 from services.project_service import decode
 
@@ -80,6 +81,15 @@ def check(directory):
         assert identity["inputs"][0]["sha256"] == DIGEST
         assert identity["inputs"][0]["gti_extension"] == "STDGTI04"
         assert any("No single GTI" in item for item in identity["warnings"])
+
+    with (directory / "gx349_epn.fits").open("rb") as stream:
+        imported, record, _ = read_lightcurve_fits(stream)
+    assert record["error_column"] == "COUNTS_ERR" and imported.err_dist == "gauss"
+    assert imported.dt == 100 and imported.mjdref == 50814
+    assert (imported.timesys, imported.timeref) == ("TT", "LOCAL")
+    for key, values in expected.items():
+        np.testing.assert_array_equal(getattr(imported, key), values)
+    np.testing.assert_array_equal(imported.gti, intervals)
 
     for name in ("gx349.srproj", "gx349-reopened.srproj"):
         with ZipFile(directory / name) as archive:

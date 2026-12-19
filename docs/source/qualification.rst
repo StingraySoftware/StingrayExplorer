@@ -428,7 +428,9 @@ not distributed here.
    with ``gtistring="STDGTI04"``. It compares the timestamps and the
    RATE and ERROR columns multiplied by 100 s exactly. It checks all
    9,731 GTIs in each project and both copies in the export, including
-   units, identity, warnings and FITS checksums.
+   units, identity, warnings and FITS checksums. It also reads the
+   export back through the light curve importer and requires the same
+   per-bin errors, counts, time axis, clock and intervals.
 
 The GTIs span 10,181.67374241352 s in total. This differs from the
 9,958.76593266509 s header exposure. Neither is the duration of a

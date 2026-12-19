@@ -67,8 +67,13 @@ def _header_number(header, key):
     return None
 
 
+def _column_names(hdu):
+    """Match Astropy's case-insensitive field lookup for optional columns too."""
+    return {name.upper() for name in hdu.columns.names}
+
+
 def _rate_columns(hdu):
-    names = [name.upper() for name in hdu.columns.names]
+    names = _column_names(hdu)
     return [name for name in RATE_COLUMNS if name in names] if "TIME" in names else []
 
 
@@ -141,7 +146,7 @@ def describe_lightcurve_hdus(hdul):
                 "rate_columns": columns,
                 "n_rows": int(header["NAXIS2"]),
                 "n_bands": bands[columns[0]],
-                **({"has_fracexp": True} if "FRACEXP" in hdu.columns.names else {}),
+                **({"has_fracexp": True} if "FRACEXP" in _column_names(hdu) else {}),
                 **({"bands_by_column": bands} if len(set(bands.values())) > 1 else {}),
                 "timeunit": header.get("TIMEUNIT"),
                 "has_mjdref": _header_number(header, "MJDREF") is not None,
@@ -197,7 +202,7 @@ def _gti_extension(hdul, rate, reference):
         if len(matches) != 1 or not isinstance(matches[0], fits.BinTableHDU):
             raise LightcurveFileError("The referenced GTI table is missing or ambiguous.")
         table = matches[0]
-        if not {"START", "STOP"}.issubset(table.columns.names) or not table.header["NAXIS2"]:
+        if not {"START", "STOP"}.issubset(_column_names(table)) or not table.header["NAXIS2"]:
             raise LightcurveFileError("The referenced GTI needs START and STOP intervals.")
         for key in ("TIMESYS", "TIMEREF"):
             first, second = rate.header.get(key), table.header.get(key)
@@ -279,7 +284,7 @@ def _read_padded_scalar(hdul, candidate, column, gti_extension, fracexp_limit):
     rate = hdul[candidate["index"]]
     names = ["TIME", column]
     for name in ("ERROR1" if column == "RATE1" else "ERROR", "FRACEXP"):
-        if name in rate.columns.names:
+        if name in _column_names(rate):
             names.append(name)
     tables = [fits.PrimaryHDU(), projected(rate, names)]
     if gti_extension:
@@ -323,15 +328,14 @@ def _explicit(hdul, candidate, column, band, gti_extension, fracexp_limit, mjdre
     dt = float(timedel) if timedel is not None else float(np.median(np.diff(time)))
 
     values = column_values(column)
-    error_name = next(
-        (name for name in ERROR_COLUMNS[column] if name in hdu.columns.names), None
-    )
+    names = _column_names(hdu)
+    error_name = next((name for name in ERROR_COLUMNS[column] if name in names), None)
     errors = column_values(error_name) if error_name else None
     if column.startswith("RATE"):
         values = values * dt
         errors = errors * dt if errors is not None else None
     fracexp = (
-        column_values("FRACEXP") if "FRACEXP" in hdu.columns.names else np.ones_like(values)
+        column_values("FRACEXP") if "FRACEXP" in names else np.ones_like(values)
     )
     good = np.isfinite(values) & (fracexp >= fracexp_limit)
     values = np.where(good, values / np.where(good, fracexp, 1), 0.0)
@@ -367,7 +371,7 @@ def _sampling_columns(hdu, column, band, limit):
             raise LightcurveFileError(f"{name} must supply one value per selected bin")
         return values
 
-    names = {name.upper() for name in hdu.columns.names}
+    names = _column_names(hdu)
     error = next((name for name in ERROR_COLUMNS[column] if name in names), None)
     fractions = selected("FRACEXP").copy() if "FRACEXP" in names else None
     good = np.isfinite(selected(column))
