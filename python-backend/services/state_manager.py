@@ -669,22 +669,11 @@ class StateManager:
         """
         with self._lock:
             if name in self._event_data:
-                # Pop the object from dict (removes reference from dict)
-                event_list = self._event_data.pop(name)
+                # Drop the workspace's ownership. Concurrent catalogue
+                # readers may still hold this exact observation.
+                self._event_data.pop(name)
                 self._event_identities.pop(name, None)
                 self._workspace_changed_locked()
-                # Explicitly set internal arrays to None to help GC
-                # This breaks any internal references
-                if hasattr(event_list, "time"):
-                    event_list.time = None
-                if hasattr(event_list, "energy"):
-                    event_list.energy = None
-                if hasattr(event_list, "pi"):
-                    event_list.pi = None
-                if hasattr(event_list, "gti"):
-                    event_list.gti = None
-                # Delete the local reference
-                del event_list
                 # Force garbage collection
                 collected = _force_garbage_collection()
                 logger.debug(
@@ -709,17 +698,7 @@ class StateManager:
             count = len(self._event_data)
             if count:
                 self._workspace_changed_locked()
-            # Clear internal arrays for each event list to help GC
-            for event_list in self._event_data.values():
-                if hasattr(event_list, "time"):
-                    event_list.time = None
-                if hasattr(event_list, "energy"):
-                    event_list.energy = None
-                if hasattr(event_list, "pi"):
-                    event_list.pi = None
-                if hasattr(event_list, "gti"):
-                    event_list.gti = None
-            # Clear the dictionary
+            # Existing readers retain their observations until finished.
             self._event_data.clear()
             self._event_identities.clear()
             # Force garbage collection
@@ -921,17 +900,9 @@ class StateManager:
         """Remove a lightcurve from state and free memory."""
         with self._lock:
             if name in self._lightcurve_data:
-                lc = self._lightcurve_data.pop(name)
+                self._lightcurve_data.pop(name)
                 self._lightcurve_identities.pop(name, None)
                 self._workspace_changed_locked()
-                # Clear numpy arrays
-                if hasattr(lc, "time"):
-                    lc.time = None
-                if hasattr(lc, "counts"):
-                    lc.counts = None
-                if hasattr(lc, "count_err"):
-                    lc.count_err = None
-                del lc
                 _force_garbage_collection()
                 return True
             return False
@@ -1068,16 +1039,8 @@ class StateManager:
         """Remove a spectrum from state and free memory."""
         with self._lock:
             if name in self._spectrum_data:
-                spectrum = self._spectrum_data.pop(name)
+                self._spectrum_data.pop(name)
                 self._workspace_changed_locked()
-                # Clear numpy arrays (Powerspectrum/Crossspectrum have freq, power, etc.)
-                if hasattr(spectrum, "freq"):
-                    spectrum.freq = None
-                if hasattr(spectrum, "power"):
-                    spectrum.power = None
-                if hasattr(spectrum, "power_err"):
-                    spectrum.power_err = None
-                del spectrum
                 _force_garbage_collection()
                 return True
             return False
@@ -1907,23 +1870,9 @@ class StateManager:
                 )
             ):
                 self._workspace_changed_locked()
-            # Clear internal arrays for all objects to help GC
-            for event_list in self._event_data.values():
-                for attr in ["time", "energy", "pi", "gti"]:
-                    if hasattr(event_list, attr):
-                        setattr(event_list, attr, None)
-
-            for lc in self._lightcurve_data.values():
-                for attr in ["time", "counts", "count_err"]:
-                    if hasattr(lc, attr):
-                        setattr(lc, attr, None)
-
-            for spectrum in self._spectrum_data.values():
-                for attr in ["freq", "power", "power_err"]:
-                    if hasattr(spectrum, attr):
-                        setattr(spectrum, attr, None)
-
-            # Clear all dictionaries
+            # Release workspace references without mutating objects already
+            # captured by concurrent readers. Their own references keep the
+            # measurements alive only until those requests have finished.
             self._event_data.clear()
             self._event_identities.clear()
             self._lightcurve_data.clear()

@@ -7,6 +7,7 @@ import json
 import sys
 import threading
 import time
+import weakref
 import zipfile
 
 import httpx
@@ -18,6 +19,7 @@ from main import create_app
 from models.job import JobStatus
 from services.data_service import DataService
 from services.job_manager import JobManager
+from services.io_utility_service import IOUtilityService
 from services.project_service import ProjectService, decode, encode
 from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
@@ -83,13 +85,77 @@ def test_only_successful_publications_and_deletions_advance_revision(kind, facto
 
 def test_event_clear_and_preserved_identity_publication_are_counted_once():
     state = StateManager()
-    state.add_event_data_with_identity("restored", _events(), "existing-dataset-id")
+    events = _events()
+    expected = events.time.copy()
+    state.add_event_data_with_identity("restored", events, "existing-dataset-id")
     assert _revision(state) == 1
     assert state.get_event_identity("restored") == "existing-dataset-id"
     assert state.clear_event_data() == 1
     assert _revision(state) == 2
+    np.testing.assert_array_equal(events.time, expected)
     assert state.clear_event_data() == 0
     assert _revision(state) == 2
+
+
+@pytest.mark.parametrize("view", ["spectra", "exportable"])
+def test_catalogue_reader_keeps_coherent_measurements_during_clear(view):
+    state = StateManager()
+    events = _events()
+    curve = events.to_lc(dt=1)
+    state.add_event_data("input", events)
+    state.add_lightcurve_data("curve", curve)
+    service = SpectrumService(state)
+    saved = service.create_power_spectrum("input", dt=1 / 16, output_name="power")
+    assert saved["success"], saved
+    expected_rows = {
+        "input": len(events.time), "curve": len(curve.time),
+        "power": len(state.get_spectrum_data("power").freq),
+    }
+
+    def clear_after_snapshot(frame, event, result):
+        if event == "return" and frame.f_code is StateManager.get_spectrum_data.__code__:
+            state.clear_all()
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(clear_after_snapshot)
+        if view == "spectra":
+            response = service.list_spectra()
+        else:
+            response = IOUtilityService(state).list_exportable_objects()
+    finally:
+        sys.setprofile(previous)
+    assert response["success"], response["message"]
+    assert not state.workspace_status()["has_data"]
+    if view == "spectra":
+        entry, = response["data"]
+        assert entry["n_freq"] == expected_rows["power"]
+        assert entry["result_id"] == saved["data"]["result_id"]
+    else:
+        entries = response["data"]["objects"]
+        assert {item["name"]: item["row_count"] for item in entries} == expected_rows
+        assert all(item["exportable"] for item in entries)
+
+
+@pytest.mark.parametrize("kind,factory,field", [
+    ("event_data", _events, "time"),
+    ("lightcurve_data", _lightcurve, "counts"),
+    ("spectrum_data", lambda: Powerspectrum(_lightcurve(), norm="leahy"), "power"),
+])
+def test_deletion_releases_unreferenced_products_without_erasing_readers(kind, factory, field):
+    state = StateManager()
+    product = factory()
+    expected = getattr(product, field).copy()
+    add = getattr(state, "add_" + kind)
+    remove = getattr(state, "remove_" + kind)
+    add("held", product)
+    assert remove("held")
+    np.testing.assert_array_equal(getattr(product, field), expected)
+    ref = weakref.ref(product)
+    add("unreferenced", product)
+    del product
+    assert remove("unreferenced")
+    assert ref() is None
 
 
 def test_invalid_publication_does_not_advance_revision():
