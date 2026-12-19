@@ -19,11 +19,11 @@ from models.job import JobStatus
 from services.data_service import DataService
 from services.job_manager import JobManager
 from services.project_service import ProjectService, decode, encode
+from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
 from tests.backend_auth import TEST_BACKEND_AUTH_HEADERS, TEST_BACKEND_SESSION_SECRET
 from tests.mission_rxte import OBSERVATION, observed_window, reference_events
 from tests.mission_session import grant, grant_session as grant_session, run_async
-from tests.test_io_utility_service import TEST_SECRET, make_grant
 
 
 def _events(offset=0):
@@ -231,14 +231,14 @@ def _atomic_reopen(tmp_path):
     assert _revision(target) == 2
 
 
-def _renderer_archive(tmp_path, monkeypatch, renderer):
+def _renderer_archive(tmp_path, renderer, *, source=None):
     """Write real scientific arrays, then alter only unchecked renderer metadata."""
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
-    source = StateManager()
-    source.add_event_data("incoming", _events())
+    if source is None:
+        source = StateManager()
+        source.add_event_data("incoming", _events())
     original = tmp_path / "original.srproj"
     saved = ProjectService(source).save(
-        str(original), make_grant(original, "write"), {}
+        str(original), grant(original, "write"), {}
     )
     assert saved["success"], saved
     changed = tmp_path / "changed.srproj"
@@ -267,7 +267,7 @@ def _assert_renderer_rejected_atomically(path):
     original_times = original.time.copy()
     original_id = target.get_event_identity("existing")
     original_status = target.workspace_status()
-    opened = ProjectService(target).reopen(str(path), make_grant(path, "read"))
+    opened = ProjectService(target).reopen(str(path), grant(path, "read"))
     assert not opened["success"], opened
     assert "Invalid saved" in opened["message"], opened
     assert target.workspace_status() == original_status
@@ -299,25 +299,49 @@ def _assert_renderer_rejected_atomically(path):
     ],
 )
 def test_checksum_valid_bad_analysis_metadata_cannot_publish_backend_state(
-    tmp_path, monkeypatch, metadata
+    tmp_path, grant_session, metadata
 ):
+    grant_session.submit(_bad_analysis_metadata, tmp_path, metadata).result(timeout=60)
+
+
+def _bad_analysis_metadata(tmp_path, metadata):
+    spectrum = Powerspectrum(_lightcurve(), norm="leahy")
     renderer = {
-        "valid-first": {"result": {"power": [2]}},
-        "invalid": {"result": {"power": [3]}, **metadata},
+        "valid-first": {"result": {"power": spectrum.power.tolist()}},
+        "invalid": {"result": {"power": spectrum.power[:2].tolist()}, **metadata},
     }
-    path = _renderer_archive(tmp_path, monkeypatch, renderer)
+    path = _renderer_archive(tmp_path, renderer)
     _assert_renderer_rejected_atomically(path)
 
 
 def _diagnostic():
+    source = StateManager()
+    events = observed_window()
+    source.add_event_data("incoming", events)
+    service = SpectrumService(source)
+    parent = "observation-é"
+    created = service.create_averaged_power_spectrum(
+        "incoming", dt=1 / 64, segment_size=16.0, norm="frac", output_name="observation"
+    )
+    assert created["success"], created["message"]
+    # Older project files may have Unicode names that the current
+    # destination-name validator no longer accepts for new products.
+    source.add_spectrum_data(parent, source.copy_spectrum_data("observation"))
+    assert source.remove_spectrum_data("observation")
+    measured = service.band_rms(parent, 4, 6)
+    assert measured["success"], measured["message"]
+    data = measured["data"]
+    spectrum = source.get_spectrum_data(parent)
+    rms, error = spectrum.compute_rms(4, 6)
+    np.testing.assert_allclose([data["rms"], data["rms_err"]], [rms, error], rtol=2e-13)
     result = {
         "schema": "stingray-explorer.diagnostic.v1",
         "workspaceKey": "QuickLook/PowerSpectrum/index.tsx",
         "kind": "band-rms",
-        "parentName": "observation-é",
-        "parentResultId": "saved-parent",
-        "inputs": {"min_freq": 1, "max_freq": 2},
-        "data": {"name": "observation-é", "result_id": "saved-parent", "rms": 0.1},
+        "parentName": parent,
+        "parentResultId": data["result_id"],
+        "inputs": {"min_freq": 4, "max_freq": 6},
+        "data": data,
         "completedAt": "2026-11-12T12:00:00.000Z",
     }
     key = "__diagnostic__:" + json.dumps(
@@ -328,7 +352,7 @@ def _diagnostic():
         ensure_ascii=False,
         separators=(",", ":"),
     )
-    return key, {"result": result, "warnings": [], "stale": False}
+    return source, key, {"result": result, "warnings": measured["warnings"], "stale": False}
 
 
 @pytest.mark.parametrize(
@@ -348,35 +372,52 @@ def _diagnostic():
     ],
 )
 def test_checksum_valid_bad_diagnostic_cannot_publish_backend_state(
-    tmp_path, monkeypatch, field, value
+    tmp_path, grant_session, field, value
 ):
-    key, record = _diagnostic()
+    grant_session.submit(_bad_diagnostic, tmp_path, field, value).result(timeout=60)
+
+
+def _bad_diagnostic(tmp_path, field, value):
+    source, key, record = _diagnostic()
+    if field == "data" and value:
+        value = {**record["result"]["data"], **value}
+        if value["result_id"] == "saved-parent":
+            value["result_id"] = record["result"]["parentResultId"]
     record["result"][field] = value
-    path = _renderer_archive(tmp_path, monkeypatch, {key: record})
+    path = _renderer_archive(tmp_path, {key: record}, source=source)
     _assert_renderer_rejected_atomically(path)
 
 
 @pytest.mark.parametrize("change", ["key", "missing-warnings", "warning-value"])
 def test_checksum_valid_bad_diagnostic_wrapper_is_rejected(
-    tmp_path, monkeypatch, change
+    tmp_path, grant_session, change
 ):
-    key, record = _diagnostic()
+    grant_session.submit(_bad_wrapper, tmp_path, change).result(timeout=60)
+
+
+def _bad_wrapper(tmp_path, change):
+    source, key, record = _diagnostic()
     if change == "key":
         key += " "
     elif change == "missing-warnings":
         record.pop("warnings")
     else:
         record["warnings"] = [42]
-    path = _renderer_archive(tmp_path, monkeypatch, {key: record})
+    path = _renderer_archive(tmp_path, {key: record}, source=source)
     _assert_renderer_rejected_atomically(path)
 
 
 def test_legacy_analysis_defaults_and_unicode_diagnostic_remain_readable(
-    tmp_path, monkeypatch
+    tmp_path, grant_session
 ):
-    key, diagnostic = _diagnostic()
+    grant_session.submit(_legacy_diagnostic, tmp_path).result(timeout=60)
+
+
+def _legacy_diagnostic(tmp_path):
+    source, key, diagnostic = _diagnostic()
+    spectrum = source.get_spectrum_data("observation-é")
     renderer = {
-        "Legacy": {"result": {"power": [1]}, "settings": {"dt": 0.1}},
+        "Legacy": {"result": {"power": spectrum.power.tolist()}, "settings": {"dt": 1 / 64}},
         "Legacy identity": {
             "result": None,
             "resultIdentity": {
@@ -388,12 +429,15 @@ def test_legacy_analysis_defaults_and_unicode_diagnostic_remain_readable(
         key: diagnostic,
     }
     expected = deepcopy(renderer)
-    path = _renderer_archive(tmp_path, monkeypatch, renderer)
+    path = _renderer_archive(tmp_path, renderer, source=source)
     target = StateManager()
-    opened = ProjectService(target).reopen(str(path), make_grant(path, "read"))
+    opened = ProjectService(target).reopen(str(path), grant(path, "read"))
     assert opened["success"], opened
     assert opened["data"]["renderer"] == expected
     assert target.list_event_names() == ["incoming"]
+    restored = target.get_spectrum_data("observation-é")
+    np.testing.assert_array_equal(restored.power, spectrum.power)
+    assert restored.result_identity == spectrum.result_identity
     assert _revision(target) == 1
 
 
