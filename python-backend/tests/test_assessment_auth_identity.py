@@ -14,8 +14,8 @@ import pytest
 from services.modeling_service import ModelingService
 from services.posterior_service import PosteriorService
 from services.spectrum_service import SpectrumService
-from services.state_manager import StateManager
 from tests.mission_rxte import load_observation
+from tests.check_rxte_assessment import assessment_fits
 from tests.test_modeling_workflow import _assert_exact, _new_app, _refused
 from tests.test_spectrum_identity_routes import client_for
 
@@ -121,76 +121,12 @@ async def test_empty_assessment_catalogs_are_read_only_and_lookup_requires_ident
 
 def create_canonical_inputs():
     """Generate one genuine adequate null posterior and two actual MLE fits."""
-    state = StateManager()
-    load_observation(state, "events")
-    created = SpectrumService(state).create_averaged_power_spectrum(
-        "events", dt=0.125, segment_size=8, norm="leahy", output_name="spectrum"
-    )
-    assert created["success"], created
-    source = state.get_spectrum_data("spectrum")
-    assert any("resolution" in msg for msg in source.result_identity["warnings"])
-    common = {
-        "noise": {"value": 2.0, "lower": 0.01, "upper": 100.0, "fixed": False},
-        "continuum_amplitude": {
-            "value": 0.0,
-            "lower": 0.0,
-            "upper": 0.0,
-            "fixed": True,
-        },
-        "continuum_index": {
-            "value": 1.0,
-            "lower": 1.0,
-            "upper": 1.0,
-            "fixed": True,
-        },
-    }
-    request = {
-        "name": "spectrum",
-        "expected_result_id": source.result_identity["result_id"],
-        "output_name": "null_fit",
-        "model": "power_law_constant",
-        "parameters": common,
-        "min_freq": 0.25,
-        "max_freq": 3.0,
-        "max_iterations": 1000,
-        "starts": 3,
-        "background": False,
-    }
-    fitted = ModelingService(state).fit(request)
-    assert fitted["success"], fitted
-    alternative = ModelingService(state).fit(
-        {
-            **request,
-            "output_name": "alternative_fit",
-            "model": "power_law_lorentzian_constant",
-            "parameters": {
-                **common,
-                "lorentzian_amplitude": {
-                    "value": 0.5,
-                    "lower": 0.0,
-                    "upper": 10.0,
-                    "fixed": False,
-                },
-                "lorentzian_frequency": {
-                    "value": 1.5,
-                    "lower": 0.5,
-                    "upper": 2.75,
-                    "fixed": False,
-                },
-                "lorentzian_fwhm": {
-                    "value": 0.5,
-                    "lower": 0.25,
-                    "upper": 2.0,
-                    "fixed": False,
-                },
-            },
-        }
-    )
-    assert alternative["success"], alternative
+    state = assessment_fits()
+    fitted_id = state.get_analysis_result("null_fit")["result_id"]
     sampled = PosteriorService(state).sample(
         {
             "fit_name": "null_fit",
-            "expected_fit_id": fitted["data"]["result_id"],
+            "expected_fit_id": fitted_id,
             "output_name": "null_posterior",
             "priors": {"noise": {"kind": "log_uniform", "lower": 0.1, "upper": 10.0}},
             "walkers": 8,

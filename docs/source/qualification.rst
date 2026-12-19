@@ -1008,3 +1008,70 @@ original file is byte-identical, and the draft, photons, parent,
 fit and provenance survive. Verify exit code zero in the launcher.
 On macOS, closing the last clean window should keep the application
 and its backend running until explicitly quit.
+
+RXTE posterior and conditional QPO assessment
+---------------------------------------------
+
+Follow the likelihood, fitting and outlier sections of the
+`Stingray modeling examples <https://docs.stingray.science/en/stable/notebooks/Modeling/ModelingExamples.html>`_
+with the checksum-verified RXTE PCA M82 observation used above.
+The file lacks an observation ID. Identify the exposure by
+``GX_1e075750-1e0757b6_bary`` and SHA-256
+``34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d``.
+Use TDB seconds relative to MJD 49353.000696574074, photon centering
+at half a detector tick and the explicit GTI
+[503797844.7161176, 503797943.72047234). Keep all channels and detectors.
+
+From ``python-backend``, prepare the input in a new directory.
+Use the same directory for the three JSON exports and result project.
+
+.. code-block:: console
+
+   python -m tests.check_rxte_assessment qpo-input.srproj --prepare
+
+The input contains the photon list, twelve 8 s Leahy segments at
+0.125 s resolution (3311 photons), and two fits to the same 23 bins
+from 0.25 to 3 Hz. Both fix the power law at zero amplitude and index
+one, and fit constant noise starting at 2 within [0.01, 100]. The
+alternative adds a Lorentzian with initial amplitude 0.5, centroid
+1.5 Hz and FWHM 0.5 Hz, bounded by [0, 10], [0.5, 2.75] Hz and
+[0.25, 2] Hz. Use three starts with up to 1000 iterations.
+
+#. Open the input on the desktop. Under **MCMC Fitting** choose
+   ``null_fit`` and a log-uniform noise prior from 0.1 to 10. Run
+   eight walkers with 200 warmup steps, 2000 retained steps per
+   walker, 32 predictive draws and seed 123. Export ``psd_posterior``.
+#. Under **Model Comparison** select ``null_fit``, ``alternative_fit``
+   and ``psd_posterior``. Run 32 trials with seed 200, three starts and
+   500 iterations. Export ``psd_assessment``. Expand **Compare fits on
+   identical bins**, keep the same order and export ``m82_comparison``.
+#. Save as ``qpo-results.srproj``. Reopen in a fresh desktop profile.
+   Check result IDs, both statistics, parameter warnings, trial counts
+   and posterior summaries against the exports. Replay the saved data.
+
+.. code-block:: console
+
+   python -m tests.check_rxte_assessment qpo-results.srproj
+
+The replay compares Stingray arrays exactly, checks Fourier sums and
+Leahy errors to absolute precision 1e-12 and uses SciPy Gamma densities
+for the physical likelihood. For these averaged powers Stingray 2.3.2
+uses twice the model-dependent log likelihood. Center both series and
+halve the Stingray differences before comparing all 16,000 draws
+(absolute tolerance 1e-11 for floating-point cancellation). The fit
+gain is 3.32604. The assessment refits both models and reports twice
+the refit gain, 6.65208 here. The maximum outlier is 38.6394 at 0.25 Hz.
+Explorer includes the averaging factor of twelve in this statistic.
+Multiply the direct ``PSDParEst`` ratio by twelve and allow 1e-6 relative
+error for independent numerical optimization.
+
+Check the truncated inverse-Gamma posterior using 20 batches of 100
+steps and six estimated Monte Carlo standard errors plus one draw
+of discretization. For the predictive powers use the beta-prime
+mixture (excluded prior mass below 1e-12) and five binomial standard
+errors plus 0.015 for finite quantile interpolation. The analytic
+95% predictive-to-mean width ratio is 4.86 for these bins. Verify all
+trial rows, including fitted parameters, tail counts and exact binomial
+intervals. With only 32 trials and a parameter near a bound, the
+two likelihood and fourteen outlier exceedances are a conditional
+workflow check. They cannot establish a QPO detection.

@@ -55,14 +55,16 @@ export default function PSDAssessmentResults({ result, inputs, currentInputs, id
     { label: 'Null continuum', value: result.observed.null_fit },
     { label: 'Continuum plus Lorentzian', value: result.observed.alternative_fit },
   ];
+  const lrtLabel = '2 × Δ log likelihood';
+  const outlierScale = `2 × ${result.m} × power / fitted continuum`;
   const tailRows = [
-    { label: 'Likelihood improvement', value: result.tail.lrt },
+    { label: lrtLabel, value: result.tail.lrt },
     { label: 'Highest normalized outlier', value: result.tail.highest_outlier },
   ];
   const centroid = result.observed.alternative_fit.parameters.find((row) => row.name === 'lorentzian_frequency');
   const width = result.observed.alternative_fit.parameters.find((row) => row.name === 'lorentzian_fwhm');
-  const rangeText = (row: typeof centroid) => !row ? 'Unavailable' : row.fixed
-    ? `Fixed at ${assessmentNumber(row.value)} Hz`
+  const rangeText = (row: typeof centroid) => !row ? 'unavailable' : row.fixed
+    ? `${assessmentNumber(row.value)} Hz (fixed)`
     : `${assessmentNumber(row.lower)}–${assessmentNumber(row.upper)} Hz`;
 
   return <Card variant="outlined" component="section" role="region" aria-label="PSD assessment result"><CardContent><Stack spacing={2}>
@@ -98,14 +100,19 @@ export default function PSDAssessmentResults({ result, inputs, currentInputs, id
       <TableCell>{label}</TableCell><TableCell>{assessmentNumber(value.statistics.log_likelihood)}</TableCell>
       <TableCell>{value.statistics.n_free}</TableCell><TableCell>{assessmentNumber(value.statistics.aic)}</TableCell><TableCell>{assessmentNumber(value.statistics.bic)}</TableCell>
     </TableRow>)}</TableBody></Table></Box>
-    <Typography variant="body2">Observed likelihood improvement: {assessmentNumber(result.observed.lrt)}. It is calculated from stable Gamma model-ratio differences; the displayed absolute log likelihoods are rounded. AIC and BIC are descriptive comparisons of these same fitted bins. Adding a nonnegative Lorentzian has a boundary at zero amplitude; this assessment uses the simulated reference distribution.</Typography>
+    <Typography variant="body2">
+      The likelihood-ratio statistic ({lrtLabel}) is {assessmentNumber(result.observed.lrt)}.
+      It doubles the difference between the alternative and null log likelihoods from these refits.
+      The calculation uses unrounded Gamma model ratios. AIC and BIC describe the same fitted bins.
+      The Lorentzian amplitude has a boundary at zero, so this assessment uses the simulated reference distribution.
+    </Typography>
     <Box role="img" aria-label="Compared PSD models"><PlotlyChart workspaceKey={`${PSD_ASSESSMENT_WORKSPACE_KEY}:modelPlot`} data={modelData} height={440}
       layout={{ showlegend: true, margin: { l: 64, r: 24, t: 24, b: 140 }, legend: { orientation: 'h', y: -0.25, yanchor: 'top' },
         xaxis: { title: { text: 'Frequency (Hz)', standoff: 14 }, type: 'log', automargin: true }, yaxis: { title: { text: `Power (${result.norm})` }, type: 'log' } }} /></Box>
 
     <Typography variant="subtitle1">Declared search domains</Typography>
-    <Typography variant="body2">The highest-outlier check searches all {result.display.original_bins.toLocaleString()} fitted bins, from {assessmentNumber(result.freq[0])} to {assessmentNumber(result.freq.at(-1))} Hz. The observed maximum is {assessmentNumber(result.observed.highest_outlier)} at {assessmentNumber(result.observed.highest_outlier_frequency)} Hz.</Typography>
-    <Typography variant="body2">The likelihood-improvement check uses the alternative's Lorentzian centroid: {rangeText(centroid)}; FWHM: {rangeText(width)}. Fixed centroid or width values define a local template in those dimensions. Every trial repeats the captured deterministic-start procedure; it does not establish exhaustive or global optimization.</Typography>
+    <Typography variant="body2">The highest-outlier check takes the maximum of {outlierScale} across all {result.display.original_bins.toLocaleString()} fitted bins, from {assessmentNumber(result.freq[0])} to {assessmentNumber(result.freq.at(-1))} Hz. The observed maximum is {assessmentNumber(result.observed.highest_outlier)} at {assessmentNumber(result.observed.highest_outlier_frequency)} Hz.</Typography>
+    <Typography variant="body2">The likelihood-ratio test uses a Lorentzian centroid of {rangeText(centroid)} and FWHM of {rangeText(width)}. Fixed centroid or width values define a local template in those dimensions. Every trial repeats the captured deterministic-start procedure. This does not establish exhaustive or global optimization.</Typography>
 
     <Typography variant="subtitle1">{verified ? 'Posterior-predictive tail estimates' : 'Provisional recorded tail summaries'}</Typography>
     <Box sx={{ overflowX: 'auto' }}><Table size="small" aria-label="Assessment tail estimates"><TableHead><TableRow>
@@ -120,11 +127,11 @@ export default function PSDAssessmentResults({ result, inputs, currentInputs, id
     <Typography variant="body2">Simulation resolution is {assessmentNumber(result.tail.lrt.resolution)} per requested trial set. Histograms show only successful trial values from the bounded display projection; all requested trials contribute to the saved counts and conservative bounds.</Typography>
 
     <Box role="img" aria-label="Likelihood-ratio calibration"><PlotlyChart workspaceKey={`${PSD_ASSESSMENT_WORKSPACE_KEY}:lrtPlot`} data={lrtData} height={300}
-      layout={{ showlegend: false, xaxis: { title: { text: 'Likelihood improvement' }, range: lrtRange }, yaxis: { title: { text: 'Displayed successful trials' } },
+      layout={{ showlegend: false, xaxis: { title: { text: lrtLabel }, range: lrtRange }, yaxis: { title: { text: 'Displayed successful trials' } },
         shapes: [{ type: 'line', x0: result.observed.lrt, x1: result.observed.lrt, y0: 0, y1: 1, yref: 'paper', line: { color: '#f59e0b', width: 2 } }],
         annotations: [{ x: result.observed.lrt, y: 1, yref: 'paper', text: 'Observed', showarrow: false, yshift: 12 }] }} /></Box>
     <Box role="img" aria-label="Highest-outlier calibration"><PlotlyChart workspaceKey={`${PSD_ASSESSMENT_WORKSPACE_KEY}:outlierPlot`} data={outlierData} height={300}
-      layout={{ showlegend: false, xaxis: { title: { text: 'Highest normalized outlier' }, range: outlierRange }, yaxis: { title: { text: 'Displayed successful trials' } },
+      layout={{ showlegend: false, xaxis: { title: { text: 'Maximum of 2m × power / continuum' }, range: outlierRange }, yaxis: { title: { text: 'Displayed successful trials' } },
         shapes: [{ type: 'line', x0: result.observed.highest_outlier, x1: result.observed.highest_outlier, y0: 0, y1: 1, yref: 'paper', line: { color: '#f59e0b', width: 2 } }],
         annotations: [{ x: result.observed.highest_outlier, y: 1, yref: 'paper', text: 'Observed', showarrow: false, yshift: 12 }] }} /></Box>
     <Typography variant="caption">Display projection: {result.freq.length.toLocaleString()} of {result.display.original_bins.toLocaleString()} frequency bins; {result.trials.index.length.toLocaleString()} of {result.display.original_trials.toLocaleString()} trials. Display subsets are not used to calculate tail counts or intervals.</Typography>
