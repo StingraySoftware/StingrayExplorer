@@ -9,6 +9,7 @@ from services.state_manager import StateManager
 from services.utility_helpers import GrantedReadFile
 from tests import mission_astrosat as crab
 from tests import mission_rxte as m82
+from tests.mission_session import grant, grant_session as grant_session
 
 
 def _read(path, start, stop):
@@ -353,3 +354,108 @@ def test_unordered_photon_between_probes_and_isolated_distant_match(tmp_path, fu
         np.testing.assert_array_equal(getattr(events, attr), getattr(raw, attr)[rows])
     np.testing.assert_array_equal(events.gti, [[low, high]])
     assert result["data"]["lazy_loading_info"]["scanned_all_times"] is True
+
+
+def _detector_selection(path, variant):
+    """Use selected time windows, never assume a physical Crab exposure."""
+    times, energy, ids = crab.checked_rows()
+    # Restrict to a later part of the same file to bring detector 2 into
+    # the first 100 rows. In the complete excerpt it first appears at 313.
+    rows = slice(250, None) if variant == "early" else slice(None)
+    times, energy, ids = times[rows], energy[rows], ids[rows]
+    assert (2 in ids[:100]) == (variant == "early")
+    epoch = int(times[0])
+    with fits.open(crab.OBSERVATION) as hdus:
+        hdus[1].data = hdus[1].data[rows].copy()
+        hdus[1].data["TIME"] = times - epoch
+        hdus[1].header["TIMEZERO"] = epoch
+        # The third detector is absent. Its narrower selection must never
+        # remove any of the measured detector 1 and 2 events.
+        first_zero = epoch if variant == "late_detector_same_offset" else 0
+        for detector, offset, first, last in (
+            (1, first_zero, 20, -80), (2, epoch, 100, -20), (3, 0, 200, 450),
+        ):
+            table = fits.BinTableHDU.from_columns([
+                fits.Column(name="START", format="D", unit="s", array=[times[first] - offset]),
+                fits.Column(name="STOP", format="D", unit="s", array=[times[last] - offset]),
+            ], name=f"GTI{detector:02d}")
+            table.header.update(TIMEZERO=offset, TIMEUNIT="s")
+            hdus.append(table)
+        hdus.writeto(path, checksum=True)
+    return times, energy, ids
+
+
+@pytest.mark.parametrize("detectors", ["early", "late_detector", "late_detector_same_offset"])
+def test_preview_detector_selection_matches_photon_clock(tmp_path, detectors):
+    path = tmp_path / "detectors.evt"
+    times, _, _ = _detector_selection(path, detectors)
+    preview = _preview(path)
+    assert preview["total_events"] == len(times)
+    np.testing.assert_array_equal(preview["gti_list"], [times[[100, -80]]])
+    assert preview["total_gti_time"] == times[-80] - times[100]
+
+
+def _check_detector_import(path, mode, detectors):
+    times, energy, ids = _detector_selection(path, detectors)
+    state = StateManager()
+    service = DataService(state)
+    inputs = dict(file_path=str(path), file_grant=grant(path, "read"), name="selected")
+    if mode == "time":
+        start, stop = times[[180, 710]]
+        result = service.load_event_list_by_time_range(
+            start_time=start - times[100], end_time=stop - times[100], **inputs
+        )
+        # In the shorter early-detector cut, the requested end extends
+        # past detector 1's window. Clip to the actual intersection.
+        stop = min(stop, times[-80])
+        rows = (times >= start) & (times < stop)
+    else:
+        start, stop = times[[100, -80]]
+        if mode == "index":
+            rows = slice(37, 128)
+            result = service.load_event_list_by_event_count(start_index=37, count=91, **inputs)
+        else:
+            rows = slice(None)
+            result = service.load_event_list(**inputs)
+    assert result["success"], result
+    events = state.get_event_data("selected")
+    np.testing.assert_array_equal(events.gti, [[start, stop]])
+    np.testing.assert_array_equal(events.time, times[rows])
+    np.testing.assert_array_equal(events.energy, energy[rows])
+    np.testing.assert_array_equal(events.detector_id, ids[rows])
+    assert any("after the first 100" in note for note in result["data"]["gti_warnings"] or ()) == (
+        detectors != "early"
+    )
+    if mode != "full":
+        assert result["data"]["lazy_loading_info"]["total_file_duration"] == times[-80] - times[100]
+
+
+@pytest.mark.parametrize("mode", ["full", "time", "index"])
+@pytest.mark.parametrize("detectors", ["early", "late_detector", "late_detector_same_offset"])
+def test_detector_gtis_intersect_after_clock_alignment(grant_session, tmp_path, mode, detectors):
+    grant_session.submit(_check_detector_import, tmp_path / "detectors.evt", mode, detectors).result()
+
+
+def test_late_detector_across_mapped_windows_and_cancellation(tmp_path):
+    from services.data_service import _partial_fits_reader
+    from services.event_gti_clock import _selected_extensions
+
+    path = tmp_path / "mapped-detectors.evt"
+    _, _, ids = _detector_selection(path, "late_detector")
+    with _partial_fits_reader(str(path), data_kind="times") as reader, fits.open(path) as hdus:
+        table = hdus[1]
+        width = 71 * table.header["NAXIS1"]
+        assert np.flatnonzero(ids == 2)[0] == 100 + 3 * 71
+        checks = 0
+
+        def cancel():
+            nonlocal checks
+            checks += 1
+            return checks == 4
+
+        with pytest.raises(InterruptedError, match="cancelled"):
+            _selected_extensions(hdus, table, reader, cancel, window_bytes=width)
+        assert checks == 4
+        selected, late = _selected_extensions(hdus, table, reader, None, window_bytes=width)
+        assert late
+        assert [hdus[i].name for i in selected] == ["GTI01", "GTI02"]

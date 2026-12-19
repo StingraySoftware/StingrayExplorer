@@ -151,7 +151,7 @@ def gti_seconds(hdu, factors, offset):
     return values
 
 
-def _selected_extensions(hdus, events, metadata, cancellation_check):
+def _selected_extensions(hdus, events, metadata, cancellation_check, *, window_bytes=32 << 20):
     # Follow the mission reader's patterns. Only scan detector IDs when
     # additional detector-specific GTIs could change the intersection.
     names = metadata.gtistring.split(",")
@@ -187,7 +187,7 @@ def _selected_extensions(hdus, events, metadata, cancellation_check):
                     possible.update(int(digits[:n]) for n in range(2, len(digits) + 1))
         rows = int(events.header["NAXIS2"])
         width = max(1, int(events.header["NAXIS1"]))
-        batch = min(65536, max(1, (32 << 20) // width))
+        batch = min(65536, max(1, window_bytes // width))
         for start in range(100, rows, batch):
             if cancellation_check is not None and cancellation_check():
                 raise InterruptedError("The data operation was cancelled")

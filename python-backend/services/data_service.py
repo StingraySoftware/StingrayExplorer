@@ -3328,7 +3328,8 @@ class DataService(BaseService):
         """
         Get metadata from a FITS file without loading the full data.
 
-        Uses FITS headers and the GTI table to read metadata:
+        Uses FITS headers, GTI tables and, when needed, bounded detector
+        or endpoint reads to obtain metadata:
         - Total event count
         - Time range
         - GTI information
@@ -3420,7 +3421,18 @@ class DataService(BaseService):
                         time_min, time_max = sorted((float(first[0]), float(last[0])))
                         time_range_from_rows = True
 
-                original_gti = _preview_gtis(hdulist, events_hdu, clock)
+                # A detector can first appear after the upstream 100-row
+                # probe. Use the same mission and clock rules as the import
+                # before suggesting absolute or GTI-relative time bounds.
+                detector_gtis = events_hdu is not None and any(
+                    re.search(r"GTI[0-9]{2}", hdu.name.upper()) for hdu in hdulist
+                )
+                if not detector_gtis:
+                    original_gti = _preview_gtis(hdulist, events_hdu, clock)
+
+            if detector_gtis:
+                with _partial_fits_reader(file_stream, data_kind="times") as reader:
+                    original_gti = _fits_event_gtis(reader)
 
             # Calculate duration
             duration = (

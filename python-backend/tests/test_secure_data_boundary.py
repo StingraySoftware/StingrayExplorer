@@ -2020,54 +2020,6 @@ def test_independent_gti_clock_uses_event_seconds(tmp_path, mode, clock):
         assert result["data"]["lazy_loading_info"]["total_file_duration"] == 480
 
 
-@pytest.mark.parametrize("mode", ["full", "time", "index"])
-@pytest.mark.parametrize("detectors", ["early", "late_detector", "late_detector_same_offset"])
-def test_detector_gtis_intersect_after_clock_alignment(tmp_path, mode, detectors):
-    path = tmp_path / "detectors.evt"
-    times = _write_slice_observation(path, with_gti=False)
-    ids = np.arange(len(times)) % 2 + 1
-    if detectors != "early":
-        ids[:65536] = 1
-    with fits.open(path, mode="update") as hdus:
-        hdus[1] = fits.BinTableHDU.from_columns(
-            hdus[1].columns + fits.ColDefs([
-                fits.Column(name="CCDNR", format="J", array=ids),
-            ]), header=hdus[1].header,
-        )
-        for hdu in hdus:
-            hdu.header.update(TELESCOP="XMM", INSTRUME="EPN")
-        hdus[1].header["TIMEZERO"] = 12345.25
-        first_zero = 12345.25 if detectors == "late_detector_same_offset" else 0
-        for num, offset, start, stop in [
-            (1, first_zero, 0, 500), (2, 12345.25, 16, 512), (3, 0, 32, 48),
-        ]:
-            table = fits.BinTableHDU.from_columns([
-                fits.Column(name="START", format="D", array=[start + 12345.25 - offset]),
-                fits.Column(name="STOP", format="D", array=[stop + 12345.25 - offset]),
-            ], name=f"STDGTI{num:02d}")
-            table.header.update(TIMEZERO=offset, TIMEUNIT="s")
-            hdus.append(table)
-
-    state = StateManager()
-    result = _load_observation_slice(DataService(state), path, mode)
-    assert result["success"], result
-    events = state.get_event_data("selected")
-    if mode == "time":
-        selected = np.flatnonzero((times >= 144) & (times < 176))
-        expected_gti = [[144, 176]]
-    else:
-        selected = np.arange(len(times)) if mode == "full" else np.arange(65534, 65637)
-        expected_gti = [[16, 500]]
-    np.testing.assert_array_equal(events.gti, np.array(expected_gti) + 12345.25)
-    np.testing.assert_array_equal(events.time, times[selected] + 12345.25)
-    np.testing.assert_array_equal(events.detector_id, ids[selected])
-    assert any("after the first 100" in note for note in result["data"]["gti_warnings"]) == (
-        detectors != "early"
-    )
-    if mode != "full":
-        assert result["data"]["lazy_loading_info"]["total_file_duration"] == 484
-
-
 def test_import_gti_warnings_stay_with_dataset_after_summary_and_roundtrip(tmp_path):
     from services.project_service import decode, encode
 

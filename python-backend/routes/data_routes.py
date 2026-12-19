@@ -590,7 +590,8 @@ async def get_file_metadata(
     Get metadata from a FITS file without loading the full data.
 
     Returns file info, event count, time range, GTI, and loading recommendations
-    without loading any event data into memory.
+    without retaining a full event list. Detector-specific GTIs can
+    require a bounded scan of detector IDs.
 
     Uses asyncio.to_thread() to avoid blocking the event loop.
     """

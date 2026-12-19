@@ -86,8 +86,15 @@ Local File
    s, sec, ms, us, ns, ks and d. A GTI table can specify its own
    ``TIMEZERO``, including zero. A missing GTI offset inherits the photon
    offset. The loader applies these offsets before intersecting intervals.
-   When a file has detector-specific GTIs, the loader may scan detector
-   IDs beyond the first 100 rows even for partial loads.
+   When a file has detector-specific GTIs, **Get File Metadata** and the
+   loader may scan detector IDs beyond the first 100 rows even for
+   partial loads. They intersect selections for detectors present in
+   the file. An unused detector's narrower window should have no effect.
+
+   The import diagnostic counts events strictly outside the GTI boundaries.
+   A photon exactly at a stop boundary can pass this check. Good-time
+   rates and time-range selections use half-open intervals, so that
+   photon contributes only if a new interval includes it.
 
    In **Additional Columns**, use the FITS column names, for example
    ``ANODEID`` for the RXTE PCA event excerpt. OGIP already reads
