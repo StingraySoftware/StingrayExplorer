@@ -47,7 +47,9 @@ def _edge_epoch(photon, offset):
     # exact separation equals the binary64 representation of the test edge.
     with localcontext() as context:
         context.prec = 100
-        epoch = str(Decimal.from_float(float(photon)) - Decimal.from_float(float(offset)))
+        epoch = str(
+            Decimal.from_float(float(photon)) - Decimal.from_float(float(offset))
+        )
     assert _rational(photon) - _rational(epoch) == _rational(offset)
     return epoch
 
@@ -223,7 +225,9 @@ def test_default_reference_epoch_preserves_exact_binary_gti_start(arrivals):
     )
 
 
-def test_translation_of_clock_origin_and_reference_epoch_preserves_all_products(arrivals):
+def test_translation_of_clock_origin_and_reference_epoch_preserves_all_products(
+    arrivals,
+):
     gtis = np.asarray([[0.0, 0.75], [1.0, 2.0]])
     origin = 2.0**40
     # Use the same binary64 resolution on both clocks.
@@ -273,7 +277,8 @@ def test_half_open_gtis_merge_touching_edges_without_double_count_or_final_event
 
 @pytest.mark.parametrize("count", [0, 1])
 def test_zero_and_singleton_events_preserve_exposure_without_stingray_index_error(
-    arrivals, count,
+    arrivals,
+    count,
 ):
     times = (
         _selected(arrivals, [[0.0, 1.0]])[:1]
@@ -289,7 +294,9 @@ def test_zero_and_singleton_events_preserve_exposure_without_stingray_index_erro
 
 def test_unobserved_phase_bins_are_masked_and_never_made_zero_flux(arrivals):
     result = compute_pulsar_fold(
-        _selected(arrivals, [[0.0, 0.125]]), [[0.0, 0.125]], _fold_settings(frequency=1.0)
+        _selected(arrivals, [[0.0, 0.125]]),
+        [[0.0, 0.125]],
+        _fold_settings(frequency=1.0),
     )
     np.testing.assert_array_equal(
         result["arrays"]["valid_exposure"], [True] + [False] * 7
@@ -298,7 +305,9 @@ def test_unobserved_phase_bins_are_masked_and_never_made_zero_flux(arrivals):
     assert sum(result["arrays"]["counts"]) == 2
 
 
-def test_phaseogram_counts_and_exposure_match_independent_two_dimensional_integrals(arrivals):
+def test_phaseogram_counts_and_exposure_match_independent_two_dimensional_integrals(
+    arrivals,
+):
     gtis = np.asarray([[0.0, 0.5], [1.0, 2.0]])
     times = _selected(arrivals, gtis)
     frequency, reference, nbin = 1.5, "0.125", 8
@@ -356,7 +365,9 @@ def test_z2_search_matches_unbinned_fourier_sum_at_every_frequency(arrivals, har
     assert frequencies[np.argmax(expected)] == 3.875
 
 
-def test_epoch_folding_search_matches_pearson_count_statistic_including_last_photon(arrivals):
+def test_epoch_folding_search_matches_pearson_count_statistic_including_last_photon(
+    arrivals,
+):
     times = _selected(arrivals, [[0.0, 2.0]])
     settings = _search_settings(method="epoch_folding", nbin=8, frequency_count=5)
     result = compute_pulsar_search(times, [[0.0, 2.0]], settings)
@@ -411,7 +422,9 @@ def test_uneven_phase_exposure_never_receives_naive_chi_square_probability(arriv
     assert result["inference"]["global_p_value"] is None
 
 
-def test_search_does_not_invent_global_significance_from_oversampled_grid_length(arrivals):
+def test_search_does_not_invent_global_significance_from_oversampled_grid_length(
+    arrivals,
+):
     times = _selected(arrivals, [[0.0, 8.0]])
     result = compute_pulsar_search(
         times,
@@ -423,12 +436,12 @@ def test_search_does_not_invent_global_significance_from_oversampled_grid_length
 
 @pytest.mark.parametrize("frequency", [0, -1, np.nan, np.inf, -np.inf, True])
 def test_nonphysical_fold_frequency_is_rejected_before_scientific_calculation(
+    arrivals,
     frequency,
 ):
+    times = _selected(arrivals, [[0.0, 1.0]])
     with pytest.raises(ValueError):
-        compute_pulsar_fold(
-            [0.1, 0.2], [[0.0, 1.0]], _fold_settings(frequency=frequency)
-        )
+        compute_pulsar_fold(times, [[0.0, 1.0]], _fold_settings(frequency=frequency))
 
 
 @pytest.mark.parametrize(
@@ -446,21 +459,23 @@ def test_nonphysical_fold_frequency_is_rejected_before_scientific_calculation(
         {"method": "unspecified"},
     ],
 )
-def test_search_controls_and_resource_limits_are_strictly_validated(changes):
+def test_search_controls_and_resource_limits_are_strictly_validated(arrivals, changes):
     with pytest.raises(ValueError):
         validate_pulsar_settings(
-            "search", _search_settings(**changes), n_events=100, n_gtis=1
+            "search", _search_settings(**changes), n_events=len(arrivals), n_gtis=1
         )
 
 
 def test_empty_search_is_explicitly_refused_instead_of_nan_statistic():
-    with pytest.raises(ValueError):
-        compute_pulsar_search([], [[0.0, 1.0]], _search_settings())
+    events = empty_pi_band([[0.0, 1.0]])
+    with pytest.raises(ValueError, match="at least one photon"):
+        compute_pulsar_search(events.time, events.gti, _search_settings())
 
 
 @pytest.mark.parametrize("method", ["epoch_folding", "z2_n"])
 def test_dense_complete_cycle_local_probabilities_match_declared_chi_square_null(
-    arrivals, method,
+    arrivals,
+    method,
 ):
     times = _selected(arrivals, [[0.0, 16.0]])
     result = compute_pulsar_search(
@@ -484,7 +499,9 @@ def test_dense_complete_cycle_local_probabilities_match_declared_chi_square_null
     assert result["inference"]["global_p_value"] is None
 
 
-def test_uniform_phase_histogram_exposure_does_not_prove_continuous_phase_uniformity(arrivals):
+def test_uniform_phase_histogram_exposure_does_not_prove_continuous_phase_uniformity(
+    arrivals,
+):
     gtis = [[index / 8, index / 8 + 1 / 16] for index in range(8)]
     times = _selected(arrivals, gtis)
     result = compute_pulsar_search(
@@ -530,24 +547,29 @@ def test_exact_unbinned_z_statistic_is_independent_of_display_phase_bin_count(ar
         [[0.0, 1.0], [0.5, 1.5]],
     ],
 )
-def test_invalid_or_ambiguous_observation_windows_are_refused(gtis):
+def test_invalid_or_ambiguous_observation_windows_are_refused(arrivals, gtis):
+    times = _selected(arrivals, [[0.0, 1.0]])
     with pytest.raises(ValueError):
-        compute_pulsar_fold([0.1, 0.2], gtis, _fold_settings())
+        compute_pulsar_fold(times, gtis, _fold_settings())
 
 
 @pytest.mark.parametrize("time", [np.nan, np.inf, -np.inf])
-def test_nonfinite_photon_times_are_refused_instead_of_disappearing(time):
-    with pytest.raises(ValueError):
-        compute_pulsar_fold([0.1, time, 0.2], [[0.0, 1.0]], _fold_settings())
+def test_nonfinite_photon_times_are_refused_instead_of_disappearing(arrivals, time):
+    # Corrupt one value in a detached selection. The published file stays intact.
+    damaged = _selected(arrivals, [[0.0, 1.0]])
+    damaged[1] = time
+    with pytest.raises(ValueError, match="finite"):
+        compute_pulsar_fold(damaged, [[0.0, 1.0]], _fold_settings())
 
 
-def test_search_workload_is_rejected_before_allocating_its_trial_matrices():
-    with pytest.raises(ValueError):
+def test_search_workload_is_rejected_before_allocating_its_trial_matrices(arrivals):
+    assert len(arrivals) * 8192 * 16 > 100_000_000
+    with pytest.raises(ValueError, match="event-frequency-harmonic work budget"):
         validate_pulsar_settings(
             "search",
             _search_settings(frequency_count=8192, nharm=16),
-            n_events=1_000_000,
-            n_gtis=1024,
+            n_events=len(arrivals),
+            n_gtis=1,
         )
 
 
@@ -586,7 +608,9 @@ def test_phaseogram_decimal_epoch_keeps_exact_gti_start_photon(
     assert result["arrays"]["counts_matrix"].sum() == 2
 
 
-def test_strong_clock_alias_preserves_finite_log_probability_after_linear_underflow(arrivals):
+def test_strong_clock_alias_preserves_finite_log_probability_after_linear_underflow(
+    arrivals,
+):
     times = _quarter_second_ticks(arrivals)
     result = compute_pulsar_search(
         times,
@@ -650,35 +674,41 @@ def test_extreme_chi_square_log_tails_match_high_precision_incomplete_gamma(
 @pytest.mark.parametrize("nbin", [5, 6, 7, 10, 11, 17, 31, 63, 100, 255])
 @pytest.mark.parametrize("relative_index", [1, 2, 3])
 def test_singleton_at_non_dyadic_phase_bin_edge_has_one_nonnegative_count(
-    nbin, relative_index
+    arrivals, nbin, relative_index
 ):
     index = (1, nbin // 2, nbin - 1)[relative_index - 1]
-    times = np.asarray([index / nbin])
+    times = _selected(arrivals, [[0.0, 1.0]])[:1]
+    reference = _edge_epoch(times[0], index / nbin)
     result = compute_pulsar_fold(
-        times, [[0.0, 1.0]], _fold_settings(frequency=1.0, nbin=nbin)
+        times,
+        [[0.0, 1.0]],
+        _fold_settings(frequency=1.0, nbin=nbin, reference_time=reference),
     )
-    expected = _phase_histogram(times, 1.0, "0", nbin)
+    expected = _phase_histogram(times, 1.0, reference, nbin)
     np.testing.assert_array_equal(result["arrays"]["counts"], expected)
     assert np.all(np.asarray(result["arrays"]["counts"]) >= 0)
     assert np.sum(result["arrays"]["counts"]) == 1
 
 
 @pytest.mark.parametrize("nbin", [5, 6, 7, 10, 11, 17, 31, 63, 100, 255])
-def test_non_dyadic_edges_agree_between_raw_fold_and_full_phaseogram(nbin):
-    times = np.sort(
-        np.r_[
-            np.arange(1, nbin) / nbin,
-            np.linspace(0, 1, nbin + 1)[1:-1],
-            [0.3, 0.6, 0.7],
-        ]
+def test_non_dyadic_edges_agree_between_raw_fold_and_full_phaseogram(arrivals, nbin):
+    times = _selected(arrivals, [[0.0, 1.0]])
+    # Sweep the phase origin over both common floating-point representations
+    # of each edge, leaving the full measured one-second sample unchanged.
+    offsets = np.union1d(
+        np.arange(1, nbin) / nbin,
+        np.r_[np.linspace(0, 1, nbin + 1)[1:-1], 0.3, 0.6, 0.7],
     )
-    expected = _phase_histogram(times, 1.0, "0", nbin)
-    folded = compute_pulsar_fold(
-        times, [[0.0, 1.0]], _fold_settings(frequency=1.0, nbin=nbin)
-    )
-    phaseogram = compute_pulsar_phaseogram(
-        times, [[0.0, 1.0]], _fold_settings(frequency=1.0, nbin=nbin, nt=3)
-    )
+    for offset in offsets:
+        reference = _edge_epoch(times[0], offset)
+        _check_fold_edge(times, nbin, reference)
+
+
+def _check_fold_edge(times, nbin, reference):
+    settings = _fold_settings(frequency=1.0, nbin=nbin, reference_time=reference)
+    expected = _phase_histogram(times, 1.0, reference, nbin)
+    folded = compute_pulsar_fold(times, [[0.0, 1.0]], settings)
+    phaseogram = compute_pulsar_phaseogram(times, [[0.0, 1.0]], {**settings, "nt": 3})
     np.testing.assert_array_equal(folded["arrays"]["counts"], expected)
     np.testing.assert_array_equal(phaseogram["arrays"]["counts"], expected)
     np.testing.assert_array_equal(
@@ -689,8 +719,16 @@ def test_non_dyadic_edges_agree_between_raw_fold_and_full_phaseogram(nbin):
 
 @pytest.mark.parametrize("nbin", [5, 6, 7, 10, 11, 17, 31, 63, 100, 255])
 @pytest.mark.parametrize("method", ["epoch_folding", "z2_n"])
-def test_non_dyadic_edges_preserve_exact_profiles_across_frequency_search(nbin, method):
-    times = np.sort(np.r_[np.arange(1, nbin) / nbin, [0.3, 0.6, 0.7]])
+def test_non_dyadic_edges_preserve_exact_profiles_across_frequency_search(
+    arrivals, nbin, method
+):
+    times = _selected(arrivals, [[0.0, 1.0]])
+    for offset in np.union1d(np.arange(1, nbin) / nbin, [0.3, 0.6, 0.7]):
+        reference = _edge_epoch(times[0], offset)
+        _check_search_edge(times, nbin, method, reference)
+
+
+def _check_search_edge(times, nbin, method, reference):
     result = compute_pulsar_search(
         times,
         [[0.0, 1.0]],
@@ -699,11 +737,12 @@ def test_non_dyadic_edges_preserve_exact_profiles_across_frequency_search(nbin, 
             frequency_max=2.0,
             frequency_count=3,
             method=method,
+            reference_time=reference,
             nbin=nbin,
         ),
     )
     expected = [
-        _phase_histogram(times, frequency, "0", nbin)
+        _phase_histogram(times, frequency, reference, nbin)
         for frequency in result["arrays"]["frequencies"]
     ]
     np.testing.assert_array_equal(result["arrays"]["count_profiles"], expected)
@@ -714,7 +753,7 @@ def test_non_dyadic_edges_preserve_exact_profiles_across_frequency_search(nbin, 
         statistics = np.sum((expected - mean) ** 2 / mean, axis=1)
     else:
         statistics = [
-            _fourier_statistic(times, frequency, "0", 2)
+            _fourier_statistic(times, frequency, reference, 2)
             for frequency in result["arrays"]["frequencies"]
         ]
     np.testing.assert_allclose(
