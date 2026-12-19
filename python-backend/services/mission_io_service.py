@@ -1427,8 +1427,10 @@ class MissionIOService(BaseService):
                 )
         else:
             explicit_t_start = _safe_float(getattr(event_list, "t_start", None))
+            explicit_t_stop = _safe_float(getattr(event_list, "t_stop", None))
             explicit_gti = stored_gti(event_list)
             gti_start: Optional[float] = None
+            gti_stop: Optional[float] = None
             if explicit_gti is not None:
                 with np.errstate(over="ignore", invalid="ignore"):
                     gti_array = np.asarray(explicit_gti, dtype=float)
@@ -1438,7 +1440,25 @@ class MissionIOService(BaseService):
                     and gti_array.shape[1] == 2
                 ):
                     gti_start = _safe_float(gti_array[0, 0])
+                    gti_stop = _safe_float(gti_array[-1, 1])
             times = np.asarray(getattr(event_list, "time", []), dtype=float)
+            # Some Stingray releases retain the original t_start/t_stop
+            # attributes when change_mjdref translates time and GTIs. A
+            # disjoint declared interval cannot locate this observation on
+            # its current reference epoch.
+            if explicit_t_start is not None:
+                first, last = gti_start, gti_stop
+                if (first is None or last is None) and times.size and np.isfinite(times).all():
+                    first, last = float(np.min(times)), float(np.max(times))
+                if (
+                    (last is not None and explicit_t_start > last)
+                    or (first is not None and explicit_t_stop is not None and explicit_t_stop < first)
+                ):
+                    warning_list.append(
+                        "EventList.t_start/t_stop are outside the measured time range; "
+                        "calibration used the current event or GTI coordinates instead."
+                    )
+                    explicit_t_start = None
             if explicit_t_start is not None:
                 tstart = explicit_t_start
                 tstart_source = "EventList.t_start"

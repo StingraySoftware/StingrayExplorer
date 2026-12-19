@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from tests.file_grants import sign_grant
+from tests.mission_rxte import observed_window, reference_events
 
 import json
 import hashlib
@@ -539,14 +540,9 @@ def test_identification_snapshot_is_bounded(service, state_manager, monkeypatch)
 def test_derived_event_is_atomic_immutable_and_carries_serializable_provenance(
     service, state_manager
 ):
-    source = EventList(
-        time=np.array([0.0, 1.0, 2.0]),
-        pi=np.array([0, 100, 200]),
-        gti=[[0.0, 2.0]],
-        mission="NICER",
-        instr="XTI",
-        notes="original note",
-    )
+    source = reference_events()
+    source.energy = None
+    source.notes = "original note"
     state_manager.add_event_data("source", source)
     source_time = source.time.copy()
     source_pi = source.pi.copy()
@@ -562,7 +558,15 @@ def test_derived_event_is_atomic_immutable_and_carries_serializable_provenance(
 
     derived = state_manager.get_event_data("derived")
     np.testing.assert_array_equal(derived.pi, source_pi)
-    np.testing.assert_allclose(derived.energy, [0.0, 1.0, 2.0])
+    epoch = result["data"]["dependencies"]["epoch_mjd"]["value"]
+    expected = get_rough_conversion_function("XTE", "PCA", epoch)(
+        source_pi, detector_id=source.detector_id
+    )
+    np.testing.assert_array_equal(derived.energy, expected)
+    np.testing.assert_array_equal(derived.time, source_time)
+    np.testing.assert_array_equal(derived.gti, source.gti)
+    np.testing.assert_array_equal(derived.detector_id, source.detector_id)
+    assert result["data"]["preview_truncated"] is True
     assert not np.shares_memory(derived.pi, source.pi)
     assert derived.mission_io_conversion_type == "rough_approximate"
     attached = json.loads(derived.mission_io_provenance_json)
@@ -583,59 +587,92 @@ def test_derived_event_is_atomic_immutable_and_carries_serializable_provenance(
 
 
 def test_loaded_xte_derives_epoch_and_preserves_detector_ids(service, state_manager):
-    source = EventList(
-        time=np.array([442_845_936.0, 442_845_937.0]),
-        pi=np.array([10, 11]),
-        mission="XTE",
-        instr="PCA",
-        mjdref=49353.000696574074,
-        detector_id=np.array([0, 3]),
-    )
+    source = reference_events()
+    # A measured column-only extract with no declared observation range.
+    source.header = None
+    source.t_start = None
+    source._gti = None
     state_manager.add_event_data("xte", source)
 
     result = service.convert_pi_to_energy(event_list_name="xte")
 
     assert result["success"] is True
-    derived_epoch = 49353.000696574074 + 442_845_936.0 / 86400.0
+    derived_epoch = float(source.mjdref) + float(source.time.min()) / 86400.0
+    assert result["data"]["dependencies"]["epoch_mjd"]["value"] == derived_epoch
     expected = get_rough_conversion_function("XTE", "PCA", derived_epoch)(
         source.pi, detector_id=source.detector_id
     )
-    np.testing.assert_allclose(
-        [row["energy_kev"] for row in result["data"]["rows"]], expected
-    )
+    rows = result["data"]["rows"]
+    assert len(rows) == 500
+    np.testing.assert_array_equal([row["energy_kev"] for row in rows], expected[:len(rows)])
     assert "EventList.mjdref" in result["data"]["dependencies"]["epoch_mjd"]["source"]
+
+
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_loaded_xte_ignores_start_range_from_another_reference_epoch(
+    service, state_manager, direction,
+):
+    source = observed_window()
+    # Reproduce the stale range that Stingray 2.2 retains when rebasing.
+    # Remove the original header to exercise the stored EventList fallback.
+    source.header = None
+    raw = reference_events()
+    shift = raw.mjdref - source.mjdref
+    source.t_start = float(source.gti[0, 0]) - direction * shift * 86400
+    source.t_stop = float(source.gti[0, 1]) - direction * shift * 86400
+    state_manager.add_event_data("rebased", source)
+    result = service.convert_pi_to_energy(event_list_name="rebased", save_as="derived")
+    assert result["success"], result["message"]
+    epoch = float(source.mjdref)
+    dependency = result["data"]["dependencies"]["epoch_mjd"]
+    assert dependency["value"] == epoch
+    assert "EventList._gti start" in dependency["source"]
+    assert any("outside the measured time range" in warning for warning in result["warnings"])
+    derived = state_manager.get_event_data("derived")
+    np.testing.assert_array_equal(
+        derived.energy,
+        get_rough_conversion_function("XTE", "PCA", epoch)(
+            source.pi, detector_id=source.detector_id
+        ),
+    )
+    assert source.t_start != 0
+    assert source.t_stop != 64
 
 
 def test_xte_requested_detector_ids_are_saved_and_reproducibly_provenanced(
     service, state_manager
 ):
-    source = EventList(
-        time=np.array([0.0, 1.0]),
-        pi=np.array([10, 20]),
-        mission="XTE",
-        instr="PCA",
-    )
+    source = reference_events().apply_mask(slice(0, 17))
+    detector_ids = source.detector_id.copy()
+    source.detector_id = None
+    epoch = float(source.mjdref) + float(source.time.min()) / 86400.0
     state_manager.add_event_data("xte-no-detectors", source)
 
     result = service.convert_pi_to_energy(
         event_list_name="xte-no-detectors",
-        epoch_mjd=55_930.0,
-        detector_ids=[0, 3],
+        epoch_mjd=epoch,
+        detector_ids=detector_ids.tolist(),
         save_as="xte-with-detectors",
     )
 
     assert result["success"] is True
     derived = state_manager.get_event_data("xte-with-detectors")
-    np.testing.assert_array_equal(derived.detector_id, [0, 3])
+    np.testing.assert_array_equal(derived.detector_id, detector_ids)
+    np.testing.assert_array_equal(
+        derived.energy,
+        get_rough_conversion_function("XTE", "PCA", epoch)(
+            source.pi, detector_id=detector_ids
+        ),
+    )
     assert source.detector_id is None
     parameters = json.loads(derived.mission_io_provenance_json)["parameters"]
     detector_provenance = parameters["detector_ids"]
     assert detector_provenance["source"] == "request.detector_ids"
-    assert detector_provenance["count"] == 2
-    assert detector_provenance["values"] == [0, 3]
+    assert detector_provenance["count"] == len(detector_ids)
+    assert detector_provenance["values"] == detector_ids.tolist()
     assert detector_provenance["preview_truncated"] is False
     expected_digest = hashlib.sha256(
-        np.asarray([0, 3], dtype="<i8").tobytes(order="C")
+        np.asarray(detector_ids, dtype="<i8").tobytes(order="C")
     ).hexdigest()
     assert detector_provenance["sha256_int64_le"] == expected_digest
 
@@ -753,29 +790,25 @@ def test_loaded_xte_epoch_prefers_event_time_reference_over_conflicting_mjd_obs(
 def test_loaded_xte_epoch_prefers_explicit_event_start_over_first_event(
     service, state_manager
 ):
-    source = EventList(
-        time=np.array([172_800.0, 172_801.0]),
-        pi=np.array([10, 11]),
-        mission="XTE",
-        instr="PCA",
-        detector_id=np.array([0, 1]),
-        mjdref=51_258.0,
-    )
-    source.t_start = 86_400.0
+    source = reference_events()
+    source.t_start = float(source.gti[0, 0])
+    assert source.t_start < source.time.min()
+    source.header = None
+    source._gti = None
     state_manager.add_event_data("xte-explicit-start", source)
 
     result = service.convert_pi_to_energy(event_list_name="xte-explicit-start")
 
     assert result["success"] is True
     dependency = result["data"]["dependencies"]["epoch_mjd"]
-    assert dependency["value"] == pytest.approx(51_259.0)
+    epoch = float(source.mjdref) + source.t_start / 86400
+    assert dependency["value"] == epoch
     assert "EventList.t_start" in dependency["source"]
-    expected = get_rough_conversion_function("XTE", "PCA", 51_259.0)(
+    expected = get_rough_conversion_function("XTE", "PCA", epoch)(
         source.pi, detector_id=source.detector_id
     )
-    np.testing.assert_allclose(
-        [row["energy_kev"] for row in result["data"]["rows"]], expected
-    )
+    rows = result["data"]["rows"]
+    np.testing.assert_array_equal([row["energy_kev"] for row in rows], expected[:len(rows)])
 
 
 @pytest.mark.parametrize(
@@ -1284,9 +1317,7 @@ def test_mission_source_replaced_after_identification(service, state_manager, op
     import sys
 
     def replace():
-        state_manager.add_event_data("input", EventList(
-            time=[1., 2.], pi=[10, 20], mission="NICER", instr="XTI"
-        ))
+        state_manager.add_event_data("input", observed_window(pi=(0, 64)))
 
     replace()
     parent_id = state_manager.get_event_identity("input")
@@ -1313,7 +1344,7 @@ def test_mission_source_replaced_after_identification(service, state_manager, op
 
 
 def test_mission_conversion_refuses_superseded_source_id(service, state_manager):
-    state_manager.add_event_data("input", EventList(time=[1., 2.], pi=[10, 20], mission="NICER"))
+    state_manager.add_event_data("input", observed_window(pi=(64, 256)))
     params = dict(event_list_name="input", expected_dataset_id="previous")
     for result in (service.identify_source(**params), service.convert_pi_to_energy(**params, save_as="copy")):
         assert not result["success"]
