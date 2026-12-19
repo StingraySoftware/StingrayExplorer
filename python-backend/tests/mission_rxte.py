@@ -35,16 +35,18 @@ def checked_observation():
         return np.array([[start, stop]], dtype=np.longdouble)
 
 
-def reference_events():
+def reference_events(*, additional_columns=None):
     intervals = checked_observation()
     try:
-        events = EventList.read(str(OBSERVATION), fmt="ogip")
+        options = {"additional_columns": list(additional_columns)} if additional_columns else {}
+        events = EventList.read(str(OBSERVATION), fmt="ogip", **options)
     except KeyError as error:
         if error.args != ("Keyword 'TELESCOP' not found.",):
             raise
         # Early Stingray probes only the empty primary header by default.
         events = FITSTimeseriesReader(
-            str(OBSERVATION), output_class=EventList, force_hduname="XTE_SE"
+            str(OBSERVATION), output_class=EventList, force_hduname="XTE_SE",
+            additional_columns=list(additional_columns) if additional_columns else None,
         )[:]
     with fits.open(OBSERVATION) as hdus:
         table = hdus["XTE_SE"]

@@ -2,7 +2,6 @@
 
 from astropy.io import fits
 import numpy as np
-from stingray import EventList
 
 from services.data_service import DataService
 from services.state_manager import StateManager
@@ -20,7 +19,7 @@ def _check_full_columns():
     )
     assert result["success"], result["message"]
     observed = state.get_event_data("m82")
-    direct = EventList.read(str(OBSERVATION), fmt="ogip", additional_columns=["ANODEID"])
+    direct = reference_events(additional_columns=["ANODEID"])
     with fits.open(OBSERVATION) as hdus:
         hdu = hdus["XTE_SE"]
         centered = hdu.data["TIME"] + (0.5 - hdu.header["TIMEPIXR"]) * hdu.header["TIMEDEL"]
@@ -31,6 +30,9 @@ def _check_full_columns():
         np.testing.assert_array_equal(getattr(observed, field), getattr(direct, field))
     assert columns == ["TIME", "ANODEID"]
     assert observed.anodeid.flags.owndata
+    preview = DataService(state).get_event_list_full_preview("m82")
+    assert preview["success"], preview["message"]
+    assert preview["data"]["additional_columns"] == ["anodeid"]
 
 
 def test_rxte_additional_time_keeps_centered_photons(grant_session):

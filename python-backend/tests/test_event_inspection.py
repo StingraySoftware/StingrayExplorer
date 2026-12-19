@@ -76,6 +76,29 @@ def test_zero_width_selection_cannot_measure_a_rate(view):
     assert result["data"].get("good_time_count_rate") is None
 
 
+@pytest.mark.parametrize("view", ["get_event_list_info", "get_event_list_full_preview"])
+def test_overlapping_windows_allow_inspection_without_double_counting(view):
+    # Measured boundaries from two overlapping selections on the Crab excerpt.
+    observed = crab_events()
+    bounds = observed.time[[[0, 500], [490, 999]]]
+    observed.gti = bounds.copy()
+    state = StateManager()
+    state.add_event_data("crab", observed)
+    result = getattr(DataService(state), view)("crab")
+    assert result["success"], result["message"]
+    data = result["data"]
+    np.testing.assert_array_equal(data["gti_list"], bounds)
+    assert [row["events"] for row in data["per_gti_rates"]] == [500, 509]
+    assert data.get("total_gti_time") is None
+    assert data.get("good_time_count_rate") is None
+    assert any("overlap" in message for message in data["gti_warnings"])
+    if view == "get_event_list_full_preview":
+        assert data["additional_columns"] == []
+        validity, = (item for item in data["validation_issues"] if item["type"] == "gti_validity")
+        assert validity["status"] == "fail" and validity["count"] == 1
+    np.testing.assert_array_equal(stored_gti(observed), bounds)
+
+
 def test_inspection_does_not_invent_gti_or_modify_stored_events():
     state = StateManager()
     observation = crab_events()
@@ -85,6 +108,8 @@ def test_inspection_does_not_invent_gti_or_modify_stored_events():
     for view in (service.get_event_list_info, service.get_event_list_full_preview):
         data = view("example")["data"]
         assert data["gti_count"] == 0
+        if "additional_columns" in data:
+            assert data["additional_columns"] == []
         assert data.get("good_time_count_rate") is None
         assert stored_gti(observation) is None
     assert service.list_event_lists()["data"][0]["gti_count"] == 0

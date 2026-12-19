@@ -1093,10 +1093,23 @@ def _arrival_span(times):
     return _to_python_float(times.max() - times.min()) if len(times) else None
 
 
-def _inspection_rates(sorted_times, intervals):
+def _invalid_gti_count(intervals, cancellation_check=None):
+    """Count each bad row once, including conflicts across validation blocks."""
+    bounds = np.asarray(intervals)
+    count = 0
+    for first, block in _validation_blocks(bounds, cancellation_check):
+        bad = ~np.isfinite(block).all(axis=1) | (block[:, 1] <= block[:, 0])
+        bad[1:] |= block[1:, 0] < block[:-1, 1]
+        if first:
+            bad[0] |= block[0, 0] < bounds[first - 1, 1]
+        count += int(np.count_nonzero(bad))
+    return count
+
+
+def _inspection_rates(sorted_times, intervals, events):
     """Count half-open GTIs on the same ordered times used for arrival statistics."""
     if intervals is None or not len(intervals):
-        return {"gti_count": 0}
+        return {"gti_count": 0, **_import_gti_summary(events)}
     # Display inverted legacy bounds in chronological order without editing the
     # source. Retain the supplied precision until after each boundary search.
     bounds = np.sort(np.asarray(intervals), axis=1)
@@ -1118,12 +1131,18 @@ def _inspection_rates(sorted_times, intervals):
     result = {
         "gti_count": len(rows),
         "gti_list": [[row["start"], row["stop"]] for row in rows],
-        "total_gti_time": float(total),
+        **_import_gti_summary(events),
         "per_gti_rates": rows,
     }
     # Never present a doubly counted or malformed exposure as an aggregate.
-    original = np.asarray(intervals)
-    if np.all(original[:, 1] > original[:, 0]) and np.all(original[1:, 0] >= original[:-1, 1]):
+    if _invalid_gti_count(intervals):
+        result["gti_warnings"] = [
+            "GTIs overlap, are out of order or have nonpositive duration. "
+            "Combined exposure and good-time rate are unavailable.",
+            *result.get("gti_warnings", []),
+        ][:MAX_PUBLIC_SCIENTIFIC_WARNINGS]
+    else:
+        result["total_gti_time"] = float(total)
         result["good_time_count_rate"] = float(counts.sum() / total)
     return result
 
@@ -1412,21 +1431,18 @@ class DataService(BaseService):
                 }
             )
 
-        # Check 6: GTI validity (start < stop for all intervals)
+        # Check 6: GTI duration and order, including overlapping rows.
         intervals = stored_gti(event_list, fall_back_to_public=True)
         if intervals is not None and len(intervals) > 0:
-            invalid_gti = sum(
-                int(np.sum(block[:, 1] <= block[:, 0]))
-                for _, block in _validation_blocks(np.asarray(intervals), cancellation_check)
-            )
+            invalid_gti = _invalid_gti_count(intervals, cancellation_check)
             validations.append(
                 {
                     "type": "gti_validity",
                     "name": "GTI Interval Check",
-                    "description": "Check that all GTI intervals have valid start < stop times",
+                    "description": "Check for finite, ordered, nonoverlapping GTIs with positive durations",
                     "status": "fail" if invalid_gti > 0 else "pass",
                     "severity": "error" if invalid_gti > 0 else "pass",
-                    "message": f"Found {invalid_gti} invalid GTI intervals (stop <= start)"
+                    "message": f"Found {invalid_gti} invalid, overlapping or out-of-order GTI rows"
                     if invalid_gti > 0
                     else "All GTI intervals are valid",
                     "count": invalid_gti,
@@ -1438,7 +1454,7 @@ class DataService(BaseService):
                 {
                     "type": "gti_validity",
                     "name": "GTI Interval Check",
-                    "description": "Check that all GTI intervals have valid start < stop times",
+                    "description": "Check for finite, ordered, nonoverlapping GTIs with positive durations",
                     "status": "skip",
                     "severity": "skip",
                     "message": "No GTI data available",
@@ -2425,10 +2441,9 @@ class DataService(BaseService):
                 "has_energy": event_list.energy is not None,
                 "has_pi": event_list.pi is not None,
                 "mjdref": _to_python_float(event_list.mjdref),
-                **_import_gti_summary(event_list),
             }
 
-            info.update(_inspection_rates(sorted_times, intervals))
+            info.update(_inspection_rates(sorted_times, intervals, event_list))
 
             # Energy/PI range
             for column, cast in (("energy", float), ("pi", int)):
@@ -2763,8 +2778,7 @@ class DataService(BaseService):
                 "max_time_diff": None,
             }
 
-            preview.update(_inspection_rates(sorted_times, intervals))
-            preview.update(_import_gti_summary(event_list))
+            preview.update(_inspection_rates(sorted_times, intervals, event_list))
 
             # Calculate time statistics
             duration = preview["duration"]
@@ -2785,9 +2799,9 @@ class DataService(BaseService):
             # Check for additional columns
             additional_cols = []
             for attr in dir(event_list):
-                # The computed mask property calls create_gti_mask, which
-                # requires a nonempty time array even for valid exposure.
-                if attr == "mask" and not len(event_list.time):
+                # Stingray computes mask from GTIs on access. It is not a
+                # source column and can fail on the very rows being inspected.
+                if attr == "mask":
                     continue
                 if not attr.startswith("_") and attr not in [
                     "time",
