@@ -60,7 +60,7 @@ from .event_gti_clock import (
 from .event_selection import selection_mask
 from .event_tables import EventTableError, EventTableReader
 from .fits_nulls import check_gti_boundaries, missing_codes
-from .generic_event_fits import read_generic_events
+from .generic_event_fits import GenericEventTable, read_generic_events
 from .event_calibration import (
     IncompatibleResponse, calibration_status, channel_range, check_response_identity, mark_import,
 )
@@ -723,6 +723,23 @@ def _read_scientific_events(source, fmt, options, *, prepare_reader=False, cance
     return events
 
 
+@contextmanager
+def _selection_reader(source, fmt, details, columns, cancellation_check):
+    """Use one open snapshot for metadata and selected event records."""
+    if fmt == "fits" and details.get("generic_table"):
+        with fits.open(source, memmap=True) as hdus:
+            reader = GenericEventTable(hdus, cancellation_check)
+            observation = tuple(reader.meta.get(key) for key in ("mjdref", "mission", "instr"))
+            yield reader, reader.clock, reader.gti, [], observation
+        return
+    with _partial_fits_reader(
+        source, output_class=EventList, data_kind="events", additional_columns=columns,
+    ) as reader:
+        timing = read_event_timing(source, reader, cancellation_check=cancellation_check)
+        observation = tuple(getattr(reader, key, None) for key in ("mjdref", "mission", "instr"))
+        yield reader, *timing, observation
+
+
 def _event_row_count(reader) -> int:
     # NAXIS2 on the HDU selected by Stingray, not necessarily extension 1.
     rows = getattr(reader, "nphot", None)
@@ -785,7 +802,7 @@ def _exact_fits_time_slice(
             _raise_if_cancelled(cancellation_check)
             mid = (low + high) // 2
             values = reader.data_hdu.data[mid : mid + 1][reader.time_column]
-            if clock is not None and clock.changed:
+            if isinstance(reader, GenericEventTable) or (clock is not None and clock.changed):
                 values = clock.seconds(values)
             elif absolute:
                 values = values + reader.timezero
@@ -801,7 +818,7 @@ def _exact_fits_time_slice(
         return None
     _raise_if_cancelled(cancellation_check)
     selected = _read_fits_rows(reader, slice(start, stop), cancellation_check)
-    if clock is not None:
+    if clock is not None and not isinstance(reader, GenericEventTable):
         clock.apply(selected, reader.data_hdu, start, cancellation_check)
     selected.gti = intervals if absolute else np.asarray(intervals) + reader.timezero
     return selected
@@ -816,10 +833,13 @@ def _fits_time_chunks(
     Astropy caches the mapped FITS record array on the HDU until released.
     Dropping that cache periodically keeps old pages out of a long scan.
     """
-    if reader.data_kind != "times":
+    generic = isinstance(reader, GenericEventTable)
+    if not generic and reader.data_kind != "times":
         raise ValueError("A time-only FITS reader is required")
     hdu = reader.data_hdu
-    clock = EventClock.from_hdu(hdu, reader.time_column, reader_zero=reader.timezero)
+    clock = reader.clock if generic else EventClock.from_hdu(
+        hdu, reader.time_column, reader_zero=reader.timezero
+    )
     row_bytes = max(1, int(hdu.header["NAXIS1"]))
     batch = min(chunk_size, max(1, window_bytes // row_bytes))
     mapped_bytes = 0
@@ -832,19 +852,28 @@ def _fits_time_chunks(
         if fits.conf.use_memmap and mapped_bytes and mapped_bytes + size > window_bytes:
             del hdu.data
             mapped_bytes = 0
-        if clock is not None and clock.changed:
+        if generic or (clock is not None and clock.changed):
             yield clock.seconds(hdu.data[first:stop][reader.time_column])
         else:
             yield reader[first:stop]
         mapped_bytes += size
 
 
-def _duration_without_gtis(source, total_events, cancellation_check):
+@contextmanager
+def _selection_times(source, reader):
+    if isinstance(reader, GenericEventTable):
+        yield reader
+    else:
+        with _partial_fits_reader(source, data_kind="times") as times_reader:
+            yield times_reader
+
+
+def _duration_without_gtis(source, total_events, cancellation_check, *, reader=None):
     """Match max(time) - min(time), including TIMEZERO and unsorted inputs."""
     if total_events == 0:
         return 0.0
     low, high = np.inf, -np.inf
-    with _partial_fits_reader(source, data_kind="times") as times_reader:
+    with _selection_times(source, reader) as times_reader:
         for times in _fits_time_chunks(times_reader, total_events, cancellation_check):
             low = np.minimum(low, times.min())
             high = np.maximum(high, times.max())
@@ -898,7 +927,7 @@ def _scan_fits_time_range(source, reader, clock, start, stop, cancellation_check
     total = _event_row_count(reader)
     offset = 0
     pieces = []
-    with _partial_fits_reader(source, data_kind="times") as times_reader:
+    with _selection_times(source, reader) as times_reader:
         for times in _fits_time_chunks(times_reader, total, cancellation_check):
             finite = np.isfinite(times)
             if not np.all(finite):
@@ -927,7 +956,7 @@ def _scan_fits_time_range(source, reader, clock, start, stop, cancellation_check
             for piece in pieces
         ])
     selected = _read_fits_rows(reader, rows, cancellation_check)
-    if clock is not None:
+    if clock is not None and not isinstance(reader, GenericEventTable):
         clock.apply(selected, reader.data_hdu, rows.start if isinstance(rows, slice) else rows,
                     cancellation_check)
     if intervals is not None:
@@ -948,6 +977,8 @@ def _scan_fits_time_range(source, reader, clock, start, stop, cancellation_check
 
 def _read_fits_rows(reader, rows, cancellation_check):
     """Release mapped columns before clock adjustment or cancellation."""
+    if isinstance(reader, GenericEventTable):
+        return reader.read(rows, cancellation_check)
     # The mission reader can translate PHA codes in place. TNULLn always
     # refers to the raw stored integer, before translation or TSCAL/TZERO.
     masks = _fits_measurement_masks(reader, rows, cancellation_check)
@@ -1640,6 +1671,15 @@ class DataService(BaseService):
                     if (explicit or hdu_index == 1) and isinstance(hdu, fits.BinTableHDU):
                         names = {name.upper(): name for name in hdu.columns.names}
                         details = result["details"]
+                        # Keep mission-specific partial imports on Stingray's
+                        # reader, including products labelled only in PRIMARY.
+                        details["generic_table"] = hduclas1 == "GENERIC" or not (
+                            header.get("HDUCLASS", "").upper() == "OGIP"
+                            or any(
+                                key in cards for cards in (header, hdulist[0].header)
+                                for key in ("MISSION", "TELESCOP")
+                            )
+                        )
                         if "LAXPC_NO." in names:
                             details["prepare_reader"] = True
                         details["nullable_columns"] = [
@@ -2938,18 +2978,11 @@ class DataService(BaseService):
             if not isinstance(event_stream, str):
                 _rewind(event_stream)
             columns = _event_columns_to_read(file_type_info, additional_columns)
-            with _partial_fits_reader(
-                event_stream, output_class=EventList, data_kind="events",
-                additional_columns=columns,
-            ) as reader:
-                # Get file metadata
-                clock, aligned_gtis, timing_notes = read_event_timing(
-                    event_stream, reader, cancellation_check=cancellation_check
-                )
+            with _selection_reader(
+                event_stream, fmt, file_type_info["details"], columns, cancellation_check
+            ) as (reader, clock, aligned_gtis, timing_notes, observation):
                 original_gti = reader.gti if aligned_gtis is None else aligned_gtis
-                mjdref = getattr(reader, "mjdref", 0.0)
-                mission = getattr(reader, "mission", None)
-                instr = getattr(reader, "instr", None)
+                mjdref, mission, instr = observation
 
                 total_events = _event_row_count(reader)
                 _raise_if_cancelled(cancellation_check)
@@ -3311,18 +3344,11 @@ class DataService(BaseService):
             if not isinstance(event_stream, str):
                 _rewind(event_stream)
             columns = _event_columns_to_read(file_type_info, additional_columns)
-            with _partial_fits_reader(
-                event_stream, output_class=EventList, data_kind="events",
-                additional_columns=columns,
-            ) as reader:
-                # Get file metadata
-                clock, aligned_gtis, timing_notes = read_event_timing(
-                    event_stream, reader, cancellation_check=cancellation_check
-                )
+            with _selection_reader(
+                event_stream, fmt, file_type_info["details"], columns, cancellation_check
+            ) as (reader, clock, aligned_gtis, timing_notes, observation):
                 original_gti = reader.gti if aligned_gtis is None else aligned_gtis
-                mjdref = getattr(reader, "mjdref", 0.0)
-                mission = getattr(reader, "mission", None)
-                instr = getattr(reader, "instr", None)
+                mjdref, mission, instr = observation
 
                 total_events = _event_row_count(reader)
                 _raise_if_cancelled(cancellation_check)
@@ -3331,7 +3357,7 @@ class DataService(BaseService):
                     total_duration = float(np.sum(original_gti[:, 1] - original_gti[:, 0]))
                 else:
                     total_duration = _duration_without_gtis(
-                        event_stream, total_events, cancellation_check
+                        event_stream, total_events, cancellation_check, reader=reader
                     )
 
                 # Validate indices
@@ -3365,7 +3391,7 @@ class DataService(BaseService):
                         error="Empty event range",
                     )
 
-                if clock is not None:
+                if clock is not None and not isinstance(reader, GenericEventTable):
                     clock.apply(event_list, reader.data_hdu, start_index, cancellation_check)
                 if aligned_gtis is not None:
                     event_list.gti = aligned_gtis

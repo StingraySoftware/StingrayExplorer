@@ -138,3 +138,91 @@ def _plain(root):
 
 def test_generic_fits_column_units_without_gti(tmp_path, grant_session):
     grant_session.submit(_plain, tmp_path).result()
+
+
+def _partial(root, mode, exported):
+    state = StateManager()
+    path = root / "m82.fits"
+    if exported:
+        raw, identity = _export(state, path)
+        order = np.arange(len(raw.time))
+    else:
+        raw = load_observation(state)
+        order = np.arange(len(raw.time))[::-1]
+        table = Table(
+            {
+                "TIME": raw.time[order] - raw.time[0],
+                "ENERGY": raw.energy[order] * 1000,
+                "PI": raw.pi[order],
+                "DETECTOR_ID": raw.detector_id[order],
+            }
+        )
+        table["ENERGY"].unit = "eV"
+        table.meta.update(
+            MJDREF=float(raw.mjdref),
+            TIMEZERO=float(raw.time[0]),
+            TIMEDEL=float(raw.dt),
+            TIMESYS=raw.timesys,
+        )
+        table.write(path)
+    digest = sha256(path.read_bytes()).digest()
+    service = DataService(state)
+    opts = dict(fmt="fits", file_grant=grant(path, "read"))
+    if mode == "index":
+        rows = order[123:601]
+        result = service.load_event_list_by_event_count(
+            str(path), "read", start_index=123, count=478, **opts
+        )
+    else:
+        rows = order[(order >= 123) & (order < 601)]
+        limits = raw.time[[123, 601]]
+        offset = raw.gti[0, 0] if mode == "relative" else 0
+        result = service.load_event_list_by_time_range(
+            str(path),
+            "read",
+            start_time=float(limits[0] - offset),
+            end_time=float(limits[1] - offset),
+            time_origin="gti_start" if mode == "relative" else "absolute",
+            scan_all_times=mode == "scan",
+            **opts,
+        )
+    assert result["success"], result["message"]
+    info = result["data"]["lazy_loading_info"]
+    assert info["total_file_events"] == 3518
+    if mode != "index":
+        assert info["scanned_all_times"] == (mode == "scan" or not exported)
+    events = state.get_event_data("read")
+    for item in (events, decode(encode(events))):
+        for field in ("time", "pi", "detector_id"):
+            np.testing.assert_array_equal(
+                getattr(item, field), getattr(raw, field)[rows]
+            )
+        np.testing.assert_allclose(item.energy, raw.energy[rows], rtol=2e-15)
+        assert item.dt == raw.dt and item.mjdref == raw.mjdref
+        if exported:
+            assert item.event_export_history[-1]["result_id"] == identity
+            assert state.get_event_identity("read") != identity
+            assert item.energy_calibration["method"] == "reader_derived"
+        else:
+            assert info["total_file_duration"] == np.ptp(raw.time)
+        if mode != "index":
+            np.testing.assert_array_equal(item.gti, [limits])
+        elif exported:
+            np.testing.assert_array_equal(item.gti, raw.gti)
+        else:
+            assert item._gti is None
+    assert sha256(path.read_bytes()).digest() == digest
+
+
+@pytest.mark.parametrize("mode", ["index", "relative", "scan"])
+def test_partial_explorer_fits_keeps_measurements_and_history(
+    tmp_path, grant_session, mode
+):
+    grant_session.submit(_partial, tmp_path, mode, True).result()
+
+
+@pytest.mark.parametrize("mode", ["index", "time"])
+def test_partial_plain_fits_preserves_file_order_and_offset(
+    tmp_path, grant_session, mode
+):
+    grant_session.submit(_partial, tmp_path, mode, False).result()

@@ -77,9 +77,10 @@ def _intervals(hdus, header, clock, saved, cancellation_check):
     return intervals
 
 
-def read_generic_events(source, *, cancellation_check=None):
-    """Use Stingray's table conversion, without forwarding OGIP-only arguments."""
-    with fits.open(source, memmap=False) as hdus:
+class GenericEventTable:
+    """A single event table on an open private FITS snapshot."""
+
+    def __init__(self, hdus, cancellation_check):
         candidates = [
             hdu
             for hdu in hdus
@@ -109,10 +110,6 @@ def read_generic_events(source, *, cancellation_check=None):
         if clock is None:
             raise EventTableError("Unsupported generic FITS time unit.")
         _check_cancelled(cancellation_check)
-        table = Table.read(hdu, format="fits")
-        for key, name in names.items():
-            if name != key:
-                table.rename_column(name, key)
         # Discard FITS structural cards. Use column units first, then the
         # header time unit. TIMEDEL is independent of the TIME column unit.
         meta = {
@@ -155,14 +152,43 @@ def read_generic_events(source, *, cancellation_check=None):
         width = clock.keyword_seconds(header, "TIMEDEL")
         if width is not None:
             meta.update(dt=width, dt_unit="s")
-        if not table["time"].unit:
+        if not hdu.columns[names["time"]].unit:
             meta["time_unit"] = header.get("TIMEUNIT", "s")
         intervals = _intervals(hdus, header, clock, saved, cancellation_check)
         if intervals is not None:
             meta.update(gti=intervals, gti_time_unit="s")
-        table.meta = meta
+        self.data_hdu = hdu
+        self.names = names
+        self.time_column = names["time"]
+        self.clock = clock
+        self.gti = intervals
+        self.meta = meta
+
+    def read(self, rows, cancellation_check):
+        _check_cancelled(cancellation_check)
+        hdu = self.data_hdu
+        if rows is not None:
+            # Slice the FITS records before asking Astropy to decode columns.
+            # Only selected rows may outlive the private memory map.
+            hdu = fits.BinTableHDU(data=hdu.data[rows], header=hdu.header)
+        table = Table.read(hdu, format="fits")
+        for key, name in self.names.items():
+            if name != key:
+                table.rename_column(name, key)
+        if rows is not None:
+            table = table.copy(copy_data=True)
+        table.meta = self.meta.copy()
         _check_cancelled(cancellation_check)
         events = EventTableReader.from_astropy_table(table)
+        clock = self.clock
         if clock.offset:
             events.time = np.asarray(events.time, dtype=np.longdouble) + clock.offset
         return events
+
+
+def read_generic_events(source, *, cancellation_check=None):
+    """Use Stingray's table conversion, without forwarding OGIP-only arguments."""
+    with fits.open(source, memmap=False) as hdus:
+        return GenericEventTable(hdus, cancellation_check).read(
+            None, cancellation_check
+        )

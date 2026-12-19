@@ -13,8 +13,10 @@ Local File
    several files at once. **Reselect Last Files** shows the earlier paths
    and asks you to choose the files again to renew access.
 
-   For a generic event table, load the whole file. The reader expects one
-   binary table with a TIME column. It converts times to seconds and
+   For Explorer exports and plain event tables, choose the whole file
+   or select a time range or event count under **Advanced Options**.
+   The generic reader expects one binary table with a TIME column.
+   It converts times to seconds and
    energies to keV. A separate GTI or STDGTI table must use the same time
    reference. If there is no exposure table, verify exposure before using
    a rate. Explorer exports keep the original dataset ID as history and
