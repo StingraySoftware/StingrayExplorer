@@ -177,16 +177,28 @@ class GenericEventTable:
             ("timeref", "TIMEREF"),
             ("ephem", "PLEPHEM"),
         ):
-            if card in header:
+            label = header.get(card)
+            if field == "mission" and label is None:
+                label = header.get("MISSION")
+            if label is not None:
                 if (
                     field in meta
                     and str(meta[field]).strip().lower()
-                    != str(header[card]).strip().lower()
+                    != str(label).strip().lower()
                 ):
                     raise EventTableError(
                         "Conflicting generic FITS observation labels."
                     )
-                meta[field] = header[card]
+                meta[field] = label
+            elif field in ("mission", "instr") and field not in meta:
+                # Descriptive mission/instrument labels can live in PRIMARY.
+                # Preserve them when the event table has no own label.
+                primary = hdus[0].header
+                label = primary.get(card)
+                if field == "mission" and label is None:
+                    label = primary.get("MISSION")
+                if label is not None:
+                    meta[field] = label
         epoch = _header_number(header, "MJDREF")
         if epoch is not None:
             meta["mjdref"] = epoch

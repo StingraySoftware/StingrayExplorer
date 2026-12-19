@@ -1715,14 +1715,18 @@ class DataService(BaseService):
                     if (explicit or hdu_index == 1) and isinstance(hdu, fits.BinTableHDU):
                         names = {name.upper(): name for name in hdu.columns.names}
                         details = result["details"]
-                        # Keep mission-specific partial imports on Stingray's
-                        # reader, including products labelled only in PRIMARY.
+                        # Mission labels also belong to ordinary scientific
+                        # tables. An explicit generic import of a plain table
+                        # must use the same reader for full and partial data.
+                        # Retain mission-specific selection for declared OGIP
+                        # products, including labels carried only in PRIMARY.
+                        mission_labelled = any(
+                            key in cards for cards in (header, hdulist[0].header)
+                            for key in ("MISSION", "TELESCOP")
+                        )
                         details["generic_table"] = hduclas1 == "GENERIC" or not (
                             header.get("HDUCLASS", "").upper() == "OGIP"
-                            or any(
-                                key in cards for cards in (header, hdulist[0].header)
-                                for key in ("MISSION", "TELESCOP")
-                            )
+                            or (hduclas1 == "EVENTS" and mission_labelled)
                         )
                         if "LAXPC_NO." in names:
                             details["prepare_reader"] = True

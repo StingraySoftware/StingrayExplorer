@@ -16,8 +16,10 @@ Local File
    For Explorer exports and plain event tables, choose the whole file
    or select a time range or event count under **Advanced Options**.
    The generic reader expects one binary table with a TIME column.
-   It converts times to seconds and
-   energies to keV. A separate GTI or STDGTI table must use the same time
+   Plain tables may carry telescope and instrument labels in the event
+   extension or primary header. Those descriptive labels are preserved
+   through full and partial imports. The generic reader converts times
+   to seconds and energies to keV. A separate GTI or STDGTI table must use the same time
    reference. If there is no exposure table, verify exposure before using
    a rate. Explorer exports keep the original dataset ID as history and
    receive a new ID on import. The reader checks available FITS checksums

@@ -16,7 +16,8 @@ from services.generic_event_fits import _valid_checksums
 from services.io_utility_service import IOUtilityService
 from services.project_service import decode, encode
 from services.state_manager import StateManager
-from tests.mission_rxte import load_observation
+from services.utility_helpers import GrantedReadFile
+from tests.mission_rxte import OBSERVATION, load_observation, reference_events
 from tests.mission_session import grant, grant_session as grant_session
 
 
@@ -383,3 +384,113 @@ def test_partial_generic_fits_job_and_reopened_lightcurve(tmp_path, grant_sessio
     from tests.mission_session import run_async
 
     grant_session.submit(run_async, _partial_job, tmp_path).result()
+
+
+@pytest.mark.parametrize("label_location", ["extension", "primary", "primary-mission"])
+def test_mission_label_on_plain_generic_fits_does_not_change_partial_reader(
+    tmp_path, grant_session, label_location
+):
+    grant_session.submit(_plain_generic_with_mission, tmp_path, label_location).result(
+        timeout=60
+    )
+
+
+def _plain_generic_with_mission(root, label_location):
+    state = StateManager()
+    raw = load_observation(state)
+    table = Table(
+        {
+            "TIME": np.asarray(raw.time - raw.time[0], dtype=float),
+            "ENERGY": raw.energy * 1000,
+            "PI": raw.pi,
+            "DETECTOR_ID": raw.detector_id,
+        }
+    )
+    table["TIME"].unit = "s"
+    table["ENERGY"].unit = "eV"
+    table.meta.update(
+        TELESCOP=raw.mission,
+        INSTRUME=raw.instr,
+        TIMESYS=raw.timesys,
+        TIMEREF=raw.timeref,
+        MJDREF=float(raw.mjdref),
+        TIMEZERO=float(raw.time[0]),
+        TIMEDEL=float(raw.dt),
+    )
+    path = root / "plain-m82.fits"
+    table.write(path)
+    if label_location != "extension":
+        labelled = root / "primary-m82.fits"
+        with fits.open(path) as hdus:
+            for field in ("TELESCOP", "INSTRUME"):
+                card = (
+                    "MISSION"
+                    if field == "TELESCOP" and label_location == "primary-mission"
+                    else field
+                )
+                hdus[0].header[card] = hdus[1].header[field]
+                del hdus[1].header[field]
+            hdus.writeto(labelled, checksum=True)
+        path = labelled
+    digest = sha256(path.read_bytes()).hexdigest()
+    service = DataService(state)
+    full = _load(state, path, "full")
+    assert full["success"], full["message"]
+    full_events = state.get_event_data("full")
+    assert full_events.mission == raw.mission and full_events.instr == raw.instr
+    rows = slice(123, 601)
+    by_rows = service.load_event_list_by_event_count(
+        str(path),
+        "rows",
+        start_index=rows.start,
+        count=rows.stop - rows.start,
+        fmt="fits",
+        file_grant=grant(path, "read"),
+    )
+    by_time = service.load_event_list_by_time_range(
+        str(path),
+        "time",
+        start_time=float(raw.time[rows.start]),
+        end_time=float(raw.time[rows.stop]),
+        time_origin="absolute",
+        fmt="fits",
+        file_grant=grant(path, "read"),
+    )
+    for result, name in ((by_rows, "rows"), (by_time, "time")):
+        assert result["success"], result["message"]
+        events = state.get_event_data(name)
+        for field in ("time", "pi", "detector_id"):
+            np.testing.assert_array_equal(
+                getattr(events, field), getattr(raw, field)[rows]
+            )
+            np.testing.assert_array_equal(
+                getattr(events, field), getattr(full_events, field)[rows]
+            )
+        np.testing.assert_allclose(events.energy, raw.energy[rows], rtol=2e-15)
+        assert events.mission == raw.mission and events.instr == raw.instr
+        assert events.mjdref == raw.mjdref and events.dt == raw.dt
+        assert events.timesys == raw.timesys and events.timeref == raw.timeref
+    assert sha256(path.read_bytes()).hexdigest() == digest
+
+
+def test_declared_ogip_partial_generic_selection_keeps_existing_mission_reader():
+    raw = reference_events()
+    state = StateManager()
+    with OBSERVATION.open("rb") as stream:
+        source = GrantedReadFile(OBSERVATION, stream, OBSERVATION.stat().st_size)
+        response = DataService(state).load_event_list_by_event_count(
+            str(OBSERVATION),
+            "legacy",
+            start_index=123,
+            count=478,
+            fmt="fits",
+            _file_source=source,
+        )
+    assert response["success"], response["message"]
+    events = state.get_event_data("legacy")
+    for field in ("time", "energy", "pi", "detector_id"):
+        np.testing.assert_array_equal(
+            getattr(events, field), getattr(raw, field)[123:601]
+        )
+    np.testing.assert_array_equal(events.gti, raw.gti)
+    assert events.mission == raw.mission and events.instr == raw.instr
