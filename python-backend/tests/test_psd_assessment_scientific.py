@@ -8,11 +8,15 @@ code or assert uniformity of posterior-predictive tail probabilities.
 from copy import deepcopy
 from decimal import Decimal, localcontext
 from math import comb, floor
+from functools import lru_cache
 
 import numpy as np
 import pytest
 from scipy.optimize import brentq
 from scipy.stats import beta, chi2, gamma
+from stingray import AveragedPowerspectrum
+
+from tests.mission_rxte import reference_events
 
 from services.psd_assessment_math import (
     assess_psd,
@@ -28,6 +32,46 @@ from services.fit_products import build_psd_fit_record
 from services.posterior_products import build_psd_posterior_record
 from services.psd_fit_math import fit_psd
 from services.psd_posterior_math import sample_psd_posterior
+
+
+@lru_cache(maxsize=3)
+def _leahy(averages):
+    """Measured Fourier bins, checked against an independent timestamp histogram."""
+    events = reference_events()
+    origin = events.gti[0, 0]
+    dt = 1 / 16384 if averages in (1, 8) else 1 / 256
+    segment = 96 / averages if averages in (1, 8) else 1 / 16
+    bins = round(segment / dt)
+    # The short-segment reference must exclude empty FFTs, just as
+    # Stingray does. Stop exactly after the 1024th populated segment.
+    stops = origin + segment * np.arange(int(96 / segment) + 1)
+    sizes = np.diff(np.searchsorted(events.time, stops))
+    end = int(np.flatnonzero(sizes)[averages - 1] + 1) * bins
+    counts = np.bincount(
+        np.floor(
+            (
+                events.time[(events.time >= origin) & (events.time < origin + end * dt)]
+                - origin
+            )
+            / dt
+        ).astype(int),
+        minlength=end,
+    )
+    curve = events.to_lc(dt=dt)[:end]
+    np.testing.assert_array_equal(curve.counts, counts)
+    direct = AveragedPowerspectrum.from_lightcurve(
+        curve, segment_size=segment, norm="leahy", silent=True
+    )
+    assert direct.m == averages
+    # Empty segments contribute neither photons nor squared amplitudes.
+    fft = np.fft.rfft(counts.reshape(-1, bins))
+    reference = 2 * np.sum(abs(fft) ** 2, axis=0)[1:-1] / counts.sum()
+    np.testing.assert_array_equal(direct.freq, np.fft.rfftfreq(bins, dt)[1:-1])
+    np.testing.assert_allclose(direct.power, reference, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(
+        direct.power_err, reference / np.sqrt(averages), rtol=0, atol=1e-12
+    )
+    return np.asarray(direct.freq), np.asarray(direct.power, dtype=float)
 
 
 def _maximum_cdf(value, averages, bins):
@@ -71,14 +115,15 @@ def _counting_interval(exceedances, total, failures=0, confidence=0.95):
 
 @pytest.mark.parametrize("averages", [1, 8])
 def test_outlier_statistic_has_the_declared_averaging_scale_and_first_tie(averages):
-    frequency = np.array([1.0, 3.0, 6.0])
-    mean = np.array([0.3, 2.0, 10.0])
-    power = np.array([0.6, 8.0, 40.0])
+    frequency, power = (x[:3].copy() for x in _leahy(averages))
+    # Evaluate a relative model with equal largest residuals in two bins.
+    mean = power / 4
+    mean[0] *= 2
+    before = (power.copy(), mean.copy())
     record = highest_outlier(power, mean, averages, frequency)
-    assert record == {"value": 8.0 * averages, "index": 1, "frequency": 3.0}
-    # Neither the original arrays nor physical normalization may be changed.
-    np.testing.assert_array_equal(power, [0.6, 8.0, 40.0])
-    np.testing.assert_array_equal(mean, [0.3, 2.0, 10.0])
+    assert record == {"value": 8.0 * averages, "index": 1, "frequency": frequency[1]}
+    np.testing.assert_array_equal(power, before[0])
+    np.testing.assert_array_equal(mean, before[1])
     assert highest_outlier(power * 1e6, mean * 1e6, averages, frequency) == record
 
 
@@ -87,12 +132,19 @@ def test_outlier_statistic_has_the_declared_averaging_scale_and_first_tie(averag
 def test_known_continuum_maximum_matches_independent_gamma_trial_distribution(
     averages, bins
 ):
-    generator = np.random.default_rng(2026111506 + averages + bins)
-    means = np.geomspace(0.05, 300, bins)
-    powers = generator.gamma(averages, means / averages, size=(2048, bins))
-    frequency = np.arange(1, bins + 1, dtype=float)
+    # Nonoverlapping frequency groups in the observed Leahy spectrum.
+    # This is an empirical reference check for this exposure, not evidence
+    # that an arbitrary astrophysical spectrum has independent white noise.
+    freq, power = _leahy(averages)
+    means = np.full(bins, 2.0)
     statistics = np.array(
-        [highest_outlier(row, means, averages, frequency)["value"] for row in powers]
+        [
+            highest_outlier(row, means, averages, frequencies)["value"]
+            for row, frequencies in zip(
+                power[: 2048 * bins].reshape(-1, bins),
+                freq[: 2048 * bins].reshape(-1, bins),
+            )
+        ]
     )
     for probability in (0.1, 0.5, 0.9):
         threshold = chi2.ppf(probability ** (1 / bins), df=2 * averages)
@@ -105,15 +157,12 @@ def test_known_continuum_maximum_matches_independent_gamma_trial_distribution(
 
 
 def test_fitted_noise_maximum_has_a_simplex_law_rather_than_a_known_mean_law():
-    generator = np.random.default_rng(519709)
     bins, trials = 6, 4096
-    powers = generator.exponential(2.5, size=(trials, bins))
-    fitted_means = powers.mean(axis=1)
-    frequency = np.arange(1, bins + 1, dtype=float)
+    frequencies, powers = (x[: trials * bins].reshape(trials, bins) for x in _leahy(1))
     statistics = np.array(
         [
-            highest_outlier(row, np.full(bins, mean), 1, frequency)["value"]
-            for row, mean in zip(powers, fitted_means)
+            highest_outlier(row, np.full(bins, row.mean()), 1, frequency)["value"]
+            for row, frequency in zip(powers, frequencies)
         ]
     )
     for probability in (0.1, 0.5, 0.9):
@@ -133,41 +182,63 @@ def test_fitted_noise_maximum_has_a_simplex_law_rather_than_a_known_mean_law():
 
 @pytest.mark.parametrize("argument", [0, 1, 3])
 def test_outlier_refuses_complex_values_instead_of_silently_casting(argument):
-    arguments = [np.array([2.0, 3.0]), np.array([2.0, 2.0]), 2, np.array([1.0, 2.0])]
+    frequency, power = (x[:2].copy() for x in _leahy(8))
+    arguments = [power, np.full(len(power), power.mean()), 8, frequency]
     arguments[argument] = arguments[argument].astype(complex) + 0.1j
     with pytest.raises(ValueError):
         highest_outlier(*arguments)
 
 
 @pytest.mark.parametrize(
-    "arguments",
+    "damage",
     [
-        ([2.0], [2.0, 2.0], 1, [1.0]),
-        ([2.0], [0.0], 1, [1.0]),
-        ([0.0], [2.0], 1, [1.0]),
-        ([-1.0], [2.0], 1, [1.0]),
-        ([np.nan], [2.0], 1, [1.0]),
-        ([2.0], [np.inf], 1, [1.0]),
-        ([2.0], [2.0], 0, [1.0]),
-        ([2.0], [2.0], -1, [1.0]),
-        ([2.0], [2.0], True, [1.0]),
-        ([2.0], [2.0], np.nan, [1.0]),
-        ([2.0], [2.0], 1, [np.inf]),
-        ([], [], 1, []),
+        "mismatch",
+        "zero_model",
+        "zero",
+        "negative",
+        "nan",
+        "infinite_model",
+        "zero_m",
+        "negative_m",
+        "boolean_m",
+        "nan_m",
+        "frequency",
+        "empty",
     ],
 )
-def test_outlier_refuses_undefined_or_misaligned_statistical_inputs(arguments):
+def test_outlier_refuses_undefined_or_misaligned_statistical_inputs(damage):
+    frequency, power = (x[:2].copy() for x in _leahy(1))
+    model = np.full(len(power), power.mean())
+    m = {"zero_m": 0, "negative_m": -1, "boolean_m": True, "nan_m": np.nan}.get(
+        damage, 1
+    )
+    if damage == "mismatch":
+        model = model[:-1]
+    elif damage == "zero_model":
+        model[0] = 0
+    elif damage == "zero":
+        power[0] = 0
+    elif damage == "negative":
+        power[0] *= -1
+    elif damage == "nan":
+        power[0] = np.nan
+    elif damage == "infinite_model":
+        model[0] = np.inf
+    elif damage == "frequency":
+        frequency[0] = np.inf
+    elif damage == "empty":
+        power, model, frequency = power[:0], model[:0], frequency[:0]
     with pytest.raises(ValueError):
-        highest_outlier(*arguments)
+        highest_outlier(power, model, m, frequency)
 
 
 @pytest.mark.parametrize("averages", [1, 8, 1024])
 def test_likelihood_improvement_matches_the_complete_independent_gamma_density(
     averages,
 ):
-    powers = np.array([0.3, 1.2, 2.7, 9.0, 25.0])
-    null = np.array([0.5, 2.0, 2.0, 7.0, 22.0])
-    alternative = np.array([0.4, 1.4, 2.9, 8.0, 24.0])
+    frequency, powers = (x[:5] for x in _leahy(averages))
+    null = np.full_like(powers, 2.0)
+    alternative = null + 1 / (1 + ((frequency - frequency[2]) / frequency[0]) ** 2)
     expected = 2 * (
         gamma.logpdf(powers, a=averages, scale=alternative / averages).sum()
         - gamma.logpdf(powers, a=averages, scale=null / averages).sum()
@@ -185,9 +256,11 @@ def test_small_likelihood_improvement_survives_cancellation_of_huge_log_densitie
     exponent,
 ):
     baseline, epsilon = 2.0**40, 2.0**-exponent
-    powers = np.array([baseline * (1 + 2 * epsilon), baseline * (1 - 2 * epsilon)])
-    null = np.ones(2)
-    alternative = np.array([1 + epsilon, 1 - epsilon])
+    powers = _leahy(1)[1][:2]
+    # Compare two very low model hypotheses with opposing score terms.
+    offset = np.array([epsilon, -epsilon])
+    null = powers / (baseline * (1 + 2 * offset))
+    alternative = null * (1 + offset)
     with localcontext() as context:
         context.prec = 100
         expected = Decimal(0)
@@ -199,7 +272,11 @@ def test_small_likelihood_improvement_survives_cancellation_of_huge_log_densitie
             expected += 2 * (
                 (simple / complex_).ln() + observed * (1 / simple - 1 / complex_)
             )
-    assert expected > 0
+    # At this separation a single rounding step can reverse the preferred
+    # model. Orient the pair by the exact likelihood of the submitted floats.
+    if expected < 0:
+        null, alternative, expected = alternative, null, -expected
+    assert 0 < expected < Decimal("0.001")
     assert likelihood_ratio_statistic(powers, null, alternative, 1) == pytest.approx(
         float(expected), rel=5e-10, abs=1e-15
     )
@@ -211,9 +288,9 @@ def test_small_likelihood_improvement_survives_cancellation_of_huge_log_densitie
 def test_likelihood_improvement_handles_extreme_mean_ratios_without_delta_cancellation(
     ratio, scale, averages
 ):
-    null = np.full(3, scale)
-    alternative = np.full(3, ratio * scale)
-    powers = alternative.copy()
+    powers = _leahy(averages)[1][:3] * (ratio * scale)
+    alternative = np.full_like(powers, powers.mean())
+    null = alternative / ratio
     with localcontext() as context:
         context.prec = 100
         expected = Decimal(0)
