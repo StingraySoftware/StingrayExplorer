@@ -328,7 +328,7 @@ can result from sparse coverage or aliases. It carries no detection
 probability. Give the result a name for full grid export through General I/O.
 
 Calibrating a prespecified search
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Select **Conditional Poisson** under **Search-wide calibration** when the
 frequency grid, statistic, spin derivatives, selection and observing intervals

@@ -222,7 +222,7 @@ Poisson log probability of discrete counts directly to a Gaussian log density
 in rate units.
 
 Fitting a cross-spectrum delay
------------------------------
+------------------------------
 
 On **Cross Spectrum** or **Averaged Cross Spectrum**, compute an original
 complex spectrum from distinct channels. Choose an inclusive frequency band

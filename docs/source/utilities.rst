@@ -170,7 +170,7 @@ cospectrum. For the variable-energy overview, the vectors are counts,
 fractional rms and lag, in that order. ``READ SERR`` pairs the values
 with their recorded uncertainties. ``NO`` denotes missing data.
 
-Concatenate the text following ``! META64 `` in file order and decode
+Concatenate the text following ``! META64`` and its trailing space in file order and decode
 it as base64 JSON to obtain the original column order, units, calculation
 record and auxiliary columns. These comments are limited to 4 MiB.
 Use JSON for read-only re-import.
