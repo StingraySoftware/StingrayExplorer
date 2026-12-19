@@ -18,6 +18,8 @@ cd python-backend
 python -B -m tests.check_heasarc_live browse
 python -B -m tests.check_heasarc_live rxte
 python -B -m tests.check_heasarc_live mission-browse --mission IXPE
+python -B -m tests.check_heasarc_live crawl
+python -B -m tests.check_heasarc_live crawl-disconnect
 python -B -m tests.check_heasarc_live search
 python -B -m tests.check_heasarc_live search-timeout
 python -B -m tests.check_heasarc_live name
@@ -59,12 +61,24 @@ from XTEMASTER, traverses the official directory and identifies both measured
 PCA SE7 event files. Older records with the proposal number alone retain their
 estimated archive path. Search the exact observation again to obtain its catalog
 cycle. See the [RXTE archive guide](https://heasarc.gsfc.nasa.gov/docs/xte/archive.html).
-The mission-browse check also accepts `XMM-Newton`, `Swift`, `Chandra` and
-`NuSTAR`. It uses the exact original public event product metadata in
-`mission_channel_references.json`, verifies the live catalog and directory
-entry and checks the event classification and approximate listed size.
-It transfers catalog and directory metadata only. Qualification observations are XMM
-0123700401, IXPE 03250801, Swift 00375246000, Chandra 635 and NuSTAR 30001023002.
+The mission-browse check also accepts `XMM-Newton`, `Swift`, `Chandra`,
+`NuSTAR`, `ASCA`, `Suzaku`, `XRISM` and `Hitomi`. For XMM 0123700401, IXPE
+03250801, Swift 00375246000, Chandra 635 and NuSTAR 30001023002 it uses the
+original public event product metadata in `mission_channel_references.json`,
+verifies the live catalog and directory entry, checks event classification and
+the approximate listed size. The archive check transfers catalog and directory
+metadata only. It also checks screened ASCA sequence 60000000, Suzaku 401050020,
+XRISM 000126000 and Hitomi 100040030. The archived ASCA identifier is its catalog
+`sequence_number` and its archive directories use eight-digit names. See the
+[ASCA archive guide](https://heasarc.gsfc.nasa.gov/docs/asca/archive.html),
+[Suzaku data conventions](https://heasarc.gsfc.nasa.gov/docs/suzaku/analysis/abc/node6.html),
+[XRISM example](https://heasarc.gsfc.nasa.gov/docs/xrism/analysis/abc_guide/XRISM_Data_Analysis.html)
+and [Hitomi analysis guide](https://heasarc.gsfc.nasa.gov/docs/hitomi/analysis/hitomi_stepbystep_20161222c.pdf).
+The crawl check observes seven real bounded, pinned NICER archive GET hops,
+including the authenticated request-disconnect callback, and verifies all
+22 listed products. The crawl-disconnect check closes a genuine HTTP listing
+connection after the first real NASA directory response. The backend cancels
+the recursive child requests and preserves the workspace state.
 The disconnect check closes the real SSE response after the first progress
 event from NuSTAR observation 10002007001 (Vela X-1), FPMA cleaned event file
 (343,254,700 bytes). The backend must remove staging and join its writer

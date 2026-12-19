@@ -320,6 +320,7 @@ SUPPORTED_CATALOGS = {
     },
     "ASCA": {
         "catalog": "ascamaster",
+        "obsid_column": "sequence_number",
         "display_name": "ASCA",
         "description": "Advanced Satellite for Cosmology and Astrophysics",
     },
@@ -632,6 +633,8 @@ class ArchiveService(BaseService):
                     "time": str(get_column_value(row, time_cols, "")),
                     "catalog": catalog_name,
                 }
+                if catalog_name == "ASCA" and obs["obsid"].isascii() and obs["obsid"].isdigit():
+                    obs["obsid"] = obs["obsid"].zfill(8)
 
                 # Add mission-specific fields
                 # Swift: Include per-instrument exposures and pick the best
@@ -1031,7 +1034,8 @@ class ArchiveService(BaseService):
 
             # Sanitize obsid for ADQL
             safe_obsid = obsid.strip().replace("'", "''")
-            adql = f"SELECT * FROM {catalog_name} WHERE obsid = '{safe_obsid}'"
+            obsid_column = catalog_info.get("obsid_column", "obsid")
+            adql = f"SELECT * FROM {catalog_name} WHERE {obsid_column} = '{safe_obsid}'"
 
             budget = ArchiveSearchBudget.start()
             table = self._query_tap(adql, MAX_ARCHIVE_OBSID_REMOTE_ROWS, budget)
@@ -1185,7 +1189,7 @@ class ArchiveService(BaseService):
 
         elif mission == "ASCA":
             urls["browse"] = (
-                f"https://heasarc.gsfc.nasa.gov/cgi-bin/W3Browse/w3browse.pl?tablehead=name%3Dascamaster&obsid={obsid}"
+                f"https://heasarc.gsfc.nasa.gov/cgi-bin/W3Browse/w3browse.pl?tablehead=name%3Dascamaster&sequence_number={obsid}"
             )
 
         elif mission == "XRISM":
@@ -1411,7 +1415,7 @@ class ArchiveService(BaseService):
         ]
         if any(p in filename_lower for p in event_patterns):
             return "event"
-        if mission == "RXTE" and filename_lower.endswith(".evt"):
+        if mission in ("RXTE", "ASCA") and filename_lower.endswith(".evt"):
             return "event"
         if mission == "IXPE" and re.search(r"_evt2_v[0-9]+\.fits$", filename_lower):
             return "event"
@@ -1880,7 +1884,9 @@ class ArchiveService(BaseService):
 
         elif mission == "ASCA":
             # ASCA: /asca/data/rev2/OBSID/
-            # Flat structure, direct obsid directory
+            # The sequence number is an eight-digit archive directory name.
+            if obsid.isascii() and obsid.isdigit():
+                obsid = obsid.zfill(8)
             return f"{base_url}/asca/data/rev2/{obsid}/"
 
         elif mission == "XRISM":

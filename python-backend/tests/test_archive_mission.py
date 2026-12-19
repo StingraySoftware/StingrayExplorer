@@ -21,6 +21,7 @@ from services.archive_service import (
     MAX_AGGREGATE_ARCHIVE_DOWNLOAD_BYTES,
     MAX_ARCHIVE_DOWNLOAD_BYTES,
     MAX_CONCURRENT_ARCHIVE_DOWNLOADS,
+    SUPPORTED_CATALOGS,
     ArchiveArtifactWriter,
     ArchiveService,
 )
@@ -50,6 +51,19 @@ RXTE_PROPOSAL = "93087"
 def test_real_mission_archive_event_products_are_classified(mission):
     filename = urlsplit(channel_reference(mission)["url"]).path.rsplit("/", 1)[-1]
     assert ArchiveService(StateManager())._classify_file_type(filename, mission) == "event"
+
+
+def test_asca_archive_uses_catalog_sequence_number_and_screened_event_product():
+    # Actual public sequence from the HEASARC ASCA archive guide and its
+    # screened event file confirmed against the live directory.
+    service = ArchiveService(StateManager())
+    obsid = "60000000"
+    assert SUPPORTED_CATALOGS["ASCA"]["obsid_column"] == "sequence_number"
+    assert service._get_observation_directory_url("ASCA", obsid) == (
+        "https://heasarc.gsfc.nasa.gov/FTP/asca/data/rev2/60000000/"
+    )
+    assert service._construct_download_urls("ASCA", obsid)["browse"].endswith("&sequence_number=60000000")
+    assert service._classify_file_type("ad60000000g200170m.evt.gz", "ASCA") == "event"
 
 
 def test_rxte_archive_uses_measured_catalog_cycle_and_classifies_event_products():

@@ -43,12 +43,14 @@ from routes.archive_routes import (
 )
 
 from services.archive_service import (
+    ARCHIVE_CRAWL_HOP_SECONDS,
     ARCHIVE_DOWNLOAD_COORDINATOR,
     ARCHIVE_SEARCH_TOTAL_SECONDS,
     CDS_SESAME_URL,
     HEASARC_TAP_URL,
     MAX_AGGREGATE_ARCHIVE_DOWNLOAD_BYTES,
     MAX_ARCHIVE_DOWNLOAD_BYTES,
+    MAX_ARCHIVE_DIRECTORY_HTML_BYTES,
     MAX_CONCURRENT_ARCHIVE_DOWNLOADS,
     MAX_ARCHIVE_OBSID_REMOTE_ROWS,
     MAX_ARCHIVE_SEARCH_REMOTE_ROWS,
@@ -56,7 +58,7 @@ from services.archive_service import (
     MAX_ARCHIVE_SEARCH_RESPONSE_BYTES,
     ArchiveService,
 )
-from services.remote_source import RemoteSourceClient
+from services.remote_source import HEASARC_ARCHIVE_POLICY, RemoteSourceClient
 from services.secure_publication import PosixSecurePublication, WindowsSecurePublication, open_secure_publication
 from tests.mission_nicer import OBSERVATION, SHA256, checked_observation
 from tests.mission_channel_references import channel_reference
@@ -90,6 +92,13 @@ RXTE_BASE_URL = f"https://heasarc.gsfc.nasa.gov/FTP/xte/data/archive/AO12/P93087
 RXTE_EVENTS = {
     "SE7_1a654a70-1a654ad1.evt.gz": 48_638,
     "SE7_1a654af0-1a654fbe.evt.gz": 2_189_504,
+}
+GUIDE_EVENT_URLS = {
+    # Actual public entries reached through a HEASARC observation directory.
+    "ASCA": ("60000000", "https://heasarc.gsfc.nasa.gov/FTP/asca/data/rev2/60000000/screened/ad60000000g200170m.evt.gz"),
+    "Suzaku": ("401050020", "https://heasarc.gsfc.nasa.gov/FTP/suzaku/data/obs/4/401050020/xis/event_cl/ae401050020xi0_0_2x2b093a_cl.evt.gz"),
+    "XRISM": ("000126000", "https://heasarc.gsfc.nasa.gov/FTP/xrism/data/obs/0/000126000/resolve/event_cl/xa000126000rsl_p0px1000_cl.evt.gz"),
+    "Hitomi": ("100040030", "https://heasarc.gsfc.nasa.gov/FTP/hitomi/data/obs/1/100040030/sxs/event_cl/ah100040030sxs_p0px1010_cl.evt.gz"),
 }
 
 
@@ -188,9 +197,14 @@ async def browse_rxte(client):
 
 
 async def browse_mission(client, mission):
-    reference = channel_reference(mission)
-    obsid = reference["header"]["OBS_ID"]
-    url = reference["url"]
+    if mission in GUIDE_EVENT_URLS:
+        obsid, url = GUIDE_EVENT_URLS[mission]
+        size = None
+    else:
+        reference = channel_reference(mission)
+        obsid = reference["header"]["OBS_ID"]
+        url = reference["url"]
+        size = reference["compressed_size_bytes"]
     if mission == "Chandra":
         # The independently verified CDA N005 product also exists under
         # HEASARC's archive tree for the same observation and filename.
@@ -214,9 +228,132 @@ async def browse_mission(client, mission):
     measured = [entry for entry in files if entry["full_url"] == url]
     assert len(measured) == 1 and measured[0]["name"] == filename, measured
     assert measured[0]["file_type"] == "event", measured
-    size = reference["compressed_size_bytes"]
-    assert measured[0]["size_bytes"] is not None and abs(measured[0]["size_bytes"] - size) <= size * .06
+    assert measured[0]["size_bytes"] is not None and measured[0]["size_bytes"] > 0
+    if size is not None:
+        assert abs(measured[0]["size_bytes"] - size) <= size * .06
     print(mission, obsid, "actual listing:", len(files), "files; measured product:", measured[0], flush=True)
+
+
+async def crawl_contract(client):
+    clients = []
+    fetches = {}
+    sent = []
+    raw_clients = []
+
+    def observe(frame, event, result):
+        if event != "call":
+            return
+        code = frame.f_code
+        if code is RemoteSourceClient.__init__.__code__:
+            clients.append((frame.f_locals["policy"], frame.f_locals["timeouts"], frame.f_locals["max_redirects"]))
+        elif code is RemoteSourceClient.fetch_bytes.__code__:
+            callback = frame.f_locals["cancellation_check"]
+            fetches[frame.f_locals["url"]] = (
+                frame.f_locals["max_bytes"],
+                isinstance(getattr(callback, "__self__", None), Request)
+                and getattr(callback, "__func__", None) is Request.is_disconnected,
+            )
+        elif code is RemoteSourceClient._send.__code__:
+            sent.append(frame.f_locals["method"])
+        elif code is httpx.AsyncClient.__init__.__code__:
+            raw_clients.append((frame.f_back.f_code.co_filename if frame.f_back else ""))
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        response = await client.post("/api/archive/list-files", json={
+            "mission": "NICER", "obsid": OBSID, "obs_time": "58827.7332407407",
+            "recursive": True, "max_depth": 3,
+        })
+    finally:
+        sys.setprofile(previous)
+    response.raise_for_status()
+    listing = response.json()
+    assert listing["success"], listing
+    base = listing["data"]["base_url"]
+    expected_directories = {base + suffix for suffix in (
+        "", "auxil/", "log/", "xti/", "xti/event_cl/", "xti/event_uf/", "xti/hk/",
+    )}
+    assert set(fetches) == expected_directories, fetches
+    assert all(value == (MAX_ARCHIVE_DIRECTORY_HTML_BYTES, True) for value in fetches.values())
+    assert len(clients) == len(expected_directories)
+    assert all(policy == HEASARC_ARCHIVE_POLICY and 0 < limits.total <= ARCHIVE_CRAWL_HOP_SECONDS
+               and redirects == 3 for policy, limits, redirects in clients)
+    assert sent and set(sent) == {"GET"}, sent
+    assert len(raw_clients) == len(expected_directories)
+    assert all(Path(source).name == "remote_source.py" for source in raw_clients), raw_clients
+    files = list(files_beneath(listing["data"]["files"]))
+    assert len(files) == listing["data"]["total_files"] == 22
+    cleaned = [entry for entry in files if entry["full_url"] == ARCHIVE_URL]
+    assert len(cleaned) == 1 and cleaned[0]["file_type"] == "event"
+    print("Actual NICER recursive archive contract:", len(fetches), "bounded pinned GET hops, no extra navigation, 22 files, actual HTTP cancellation callback bound", flush=True)
+
+
+async def crawl_disconnect(app, client, address):
+    # A list response begins only after traversal. Close a genuine loopback
+    # HTTP connection after the first real NASA directory response arrives,
+    # without waiting for any JSON body or replacing the request callback.
+    from main import BACKEND_SESSION_HEADER
+
+    root = ARCHIVE_URL.split("xti/event_cl/")[0]
+    root_received = threading.Event()
+    connection_closed = threading.Event()
+    release = threading.Event()
+    fetches = set()
+    result = []
+
+    def observe(frame, event, returned):
+        code = frame.f_code
+        if code is RemoteSourceClient.fetch_bytes.__code__:
+            url = frame.f_locals["url"]
+            if event == "call":
+                fetches.add(url)
+            elif event == "return" and url == root and isinstance(returned, tuple) and len(returned) == 2:
+                body, info = returned
+                assert body and info.status_code == 200
+                root_received.set()
+                if not release.wait(10):
+                    raise TimeoutError("The listing client did not close")
+        elif event == "return" and code is ArchiveService.list_observation_files.__code__ and isinstance(returned, dict):
+            result.append(returned)
+
+    def close_listing_client():
+        try:
+            body = json.dumps({
+                "mission": "NICER", "obsid": OBSID, "obs_time": "58827.7332407407",
+                "recursive": True, "max_depth": 3,
+            }).encode()
+            port = urlsplit(address).port
+            header = (
+                "POST /api/archive/list-files HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{port}\r\n"
+                f"{BACKEND_SESSION_HEADER}: {client.headers[BACKEND_SESSION_HEADER]}\r\n"
+                "Content-Type: application/json\r\n"
+                f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+            ).encode()
+            with socket.create_connection(("127.0.0.1", port), timeout=30) as connection:
+                connection.sendall(header + body)
+                assert root_received.wait(30), "The actual archive listing did not arrive"
+                connection.shutdown(socket.SHUT_RDWR)
+            connection_closed.set()
+        finally:
+            release.set()
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        await asyncio.to_thread(close_listing_client)
+        async with asyncio.timeout(30):
+            while not result:
+                await asyncio.sleep(.01)
+    finally:
+        release.set()
+        sys.setprofile(previous)
+    assert connection_closed.is_set() and root_received.is_set()
+    assert len(result) == 1 and not result[0]["success"] and result[0]["message"] == "Archive directory listing cancelled", result
+    assert fetches == {root}, fetches
+    assert not app.state.state_manager.list_event_names()
+    print("Actual HTTP directory disconnect after one HEASARC root GET; recursive child fetches cancelled and workspace unchanged", flush=True)
 
 
 async def search(client, *, by_name=False):
@@ -747,6 +884,10 @@ async def main(mode, mission):
             await browse_rxte(client)
         elif mode == "mission-browse":
             await browse_mission(client, mission)
+        elif mode == "crawl":
+            await crawl_contract(client)
+        elif mode == "crawl-disconnect":
+            await crawl_disconnect(app, client, address)
         elif mode == "search":
             await search(client)
         elif mode == "search-timeout":
@@ -770,8 +911,8 @@ async def main(mode, mission):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("browse", "rxte", "mission-browse", "search", "search-timeout", "name", "download", "disconnect", "concurrency", "publication", "refusal"))
-    parser.add_argument("--mission", choices=("XMM-Newton", "IXPE", "Swift", "Chandra", "NuSTAR"))
+    parser.add_argument("mode", choices=("browse", "rxte", "mission-browse", "crawl", "crawl-disconnect", "search", "search-timeout", "name", "download", "disconnect", "concurrency", "publication", "refusal"))
+    parser.add_argument("--mission", choices=("XMM-Newton", "IXPE", "Swift", "Chandra", "NuSTAR", *GUIDE_EVENT_URLS))
     arguments = parser.parse_args()
     if (arguments.mode == "mission-browse") != (arguments.mission is not None):
         parser.error("--mission is required only for mission-browse")

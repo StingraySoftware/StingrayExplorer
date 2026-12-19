@@ -11,13 +11,11 @@ import services.archive_service as archive_module
 from main import BACKEND_SESSION_HEADER, create_app
 from routes.archive_routes import router as archive_router
 from services.archive_service import (
-    ARCHIVE_CRAWL_HOP_SECONDS,
     MAX_ARCHIVE_DIRECTORY_ENTRIES,
     MAX_ARCHIVE_DIRECTORY_HTML_BYTES,
     ArchiveService,
 )
 from services.remote_source import (
-    HEASARC_ARCHIVE_POLICY,
     RemoteSourceSizeError,
 )
 
@@ -163,54 +161,6 @@ async def test_benign_navigation_is_skipped_and_file_survives(
         }
     ]
     assert len(remote.calls) == 1
-
-
-@pytest.mark.asyncio
-async def test_every_crawl_hop_uses_bounded_remote_source_without_head(
-    state_manager,
-    monkeypatch,
-):
-    sub_url = ROOT_URL + "sub/"
-    remote = FakeListingRemote(
-        {
-            ROOT_URL: b'<a href="sub/">sub</a><a href="root.log">root.log</a>',
-            sub_url: b'<a href="child.evt">child.evt</a>',
-        }
-    )
-    constructions = install_listing_remote(monkeypatch, remote)
-
-    class ForbiddenRawClient:
-        def __init__(self, *_args, **_kwargs):
-            raise AssertionError("crawl must not construct a raw httpx client")
-
-    monkeypatch.setattr(httpx, "AsyncClient", ForbiddenRawClient)
-
-    def cancelled():
-        return False
-
-    result = await crawl(
-        ArchiveService(state_manager),
-        cancellation_check=cancelled,
-    )
-
-    assert result["success"] is True
-    assert [call["url"] for call in remote.calls] == [ROOT_URL, sub_url]
-    assert all(
-        call["max_bytes"] == MAX_ARCHIVE_DIRECTORY_HTML_BYTES
-        and call["cancellation_check"] is cancelled
-        for call in remote.calls
-    )
-    assert len(constructions) == 2
-    assert all(item["policy"] == HEASARC_ARCHIVE_POLICY for item in constructions)
-    assert all(
-        item["timeouts"].total <= ARCHIVE_CRAWL_HOP_SECONDS
-        and item["max_redirects"] == 3
-        for item in constructions
-    )
-    root_file = result["data"]["files"][1]
-    child_file = result["data"]["files"][0]["children"][0]
-    assert root_file["size_bytes"] is None
-    assert child_file["size_bytes"] is None
 
 
 @pytest.mark.asyncio
