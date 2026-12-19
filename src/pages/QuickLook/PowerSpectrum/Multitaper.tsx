@@ -25,23 +25,33 @@ interface MultitaperResult {
   nw: number;
   norm: keyof typeof units;
   half_bandwidth_hz: number;
+  df: number;
+  rebin_factor?: number;
+  dropped_frequency_bins?: number;
   warnings: string[];
 }
 
 function TaperPlots({ data, id }: { data: MultitaperResult; id: string }) {
   const xaxis = { title: { text: 'Frequency (Hz)' } };
+  const grouped = (data.rebin_factor ?? 1) > 1;
+  const mode = data.freq.length === 1 ? 'markers' : 'lines';
+  const varianceLabel = grouped ? 'Mean variance of ln(power)' : 'Variance of ln(power)';
   return <>
     <Typography variant="body2">
       {data.n} bins · {data.eigvals.length} tapers · NW {data.nw} · {data.adaptive ? 'Adaptive' : 'Fixed'} weights
       {' · '}Half-bandwidth {data.half_bandwidth_hz.toPrecision(5)} Hz
     </Typography>
+    {grouped && <Typography variant="body2">
+      {data.freq.length} groups of {data.rebin_factor} frequencies · Width {data.df.toPrecision(5)} Hz
+      {' · '}{data.dropped_frequency_bins} trailing bins omitted
+    </Typography>}
     <PlotlyChart workspaceKey={prefix + id + ':power'} data={[{
-      type: 'scattergl', mode: 'lines', name: 'Multitaper power', x: data.freq.slice(), y: data.power.slice(),
+      type: 'scattergl', mode, name: 'Multitaper power', x: data.freq.slice(), y: data.power.slice(),
     }]} layout={{ xaxis, yaxis: { title: { text: 'Power (' + units[data.norm] + ')' } } }} />
     <PlotlyChart workspaceKey={prefix + id + ':variance'} data={[{
-      type: 'scattergl', mode: 'lines', name: 'Jackknife variance',
+      type: 'scattergl', mode, name: grouped ? 'Mean jackknife variance' : 'Jackknife variance',
       x: data.freq.slice(), y: data.log_power_variance.slice(),
-    }]} layout={{ xaxis, yaxis: { title: { text: 'Variance of ln(power)' } } }} />
+    }]} layout={{ xaxis, yaxis: { title: { text: varianceLabel } } }} />
   </>;
 }
 
@@ -51,10 +61,14 @@ export default function Multitaper({ name, id, norm }: { name: string; id: strin
   const [output, setOutput] = useWorkspaceState(prefix + 'name', '');
   const [nw, setNw] = useWorkspaceState(prefix + 'nw', 4);
   const [adaptive, setAdaptive] = useWorkspaceState(prefix + 'adaptive', false);
+  const [factorText, setFactorText] = useWorkspaceState(prefix + 'rebinFactor', '1');
   const [cancelError, setCancelError] = useState('');
   const problem = storeAsError(output);
-  const settings = { name, expected_result_id: id, norm, nw, adaptive, ...storeAsParam(output) };
-  const ready = name && id && backendAvailable && !running && !problem;
+  const factor = Number(factorText);
+  const validFactor = Number.isInteger(factor) && factor >= 1 && factor <= 32767;
+  const settings = { name, expected_result_id: id, norm, nw, adaptive,
+    ...(factor === 1 ? {} : { rebin_factor: validFactor ? factor : null }), ...storeAsParam(output) };
+  const ready = name && id && backendAvailable && !running && !problem && validFactor;
   function compute() {
     if (!ready) return;
     setCancelError('');
@@ -86,6 +100,12 @@ export default function Multitaper({ name, id, norm }: { name: string; id: strin
       <FormControlLabel label="Use adaptive weights" control={
         <Switch checked={adaptive} onChange={event => setAdaptive(event.target.checked)} />
       } />
+      <TextField label="Multitaper rebin factor" type="number" size="small"
+        value={factorText} onChange={event => setFactorText(event.target.value)}
+        slotProps={{ htmlInput: { min: 1, step: 1, max: 32767 } }} error={!validFactor}
+        helperText={validFactor
+          ? 'Use 1 for the original spectrum. Larger factors average complete groups of adjacent frequencies.'
+          : 'Enter an integer from 1 to 32,767 that fits the frequency grid.'} />
       <TextField label="Store multitaper spectrum as (optional)" size="small" value={output}
         onChange={event => setOutput(event.target.value)} error={Boolean(problem)}
         helperText={problem ?? 'Save powers, Stingray errors and log-power variance for General I/O export.'} />

@@ -57,7 +57,7 @@ def independent_spectrum(curve, adaptive):
     return bins / (n * float(curve.dt)), power, variance
 
 
-def check(project, export, *, fixed=False):
+def check(project, export, *, fixed=False, rebinned=False):
     with zipfile.ZipFile(project) as archive:
         manifest = verify(archive, allocating=True)
         state = decode(manifest["state"], arrays=ArrayReader(archive, manifest))
@@ -85,7 +85,8 @@ def check(project, export, *, fixed=False):
     for field in ("time", "counts", "counts_err", "dt", "gti", "mjdref"):
         np.testing.assert_array_equal(getattr(saved, field), getattr(curve, field))
     assert len(curve.time) == 792 and curve.counts.sum() == 3415
-    record = state["analysis_results"]["m82_fixed" if fixed else "m82_adaptive"]
+    name = "m82_fixed" if fixed else "m82_rebin" if rebinned else "m82_adaptive"
+    record = state["analysis_results"][name]
     if fixed:
         original = state["analysis_results"]["m82_adaptive"]
         assert original["provenance"]["result_id"] != record["provenance"]["result_id"]
@@ -111,8 +112,16 @@ def check(project, export, *, fixed=False):
     direct = Multitaper(
         curve, norm="abs", adaptive=not fixed, NW=4, low_bias=True, jackknife=True
     )
+    factor = 7 if rebinned else 1
+    assert params.get("rebin_factor", 1) == factor
+    if rebinned:
+        assert params["rebin_method"] == "mean" and params["rebin_grid"] == "Hz"
+        assert params["native_df"] == direct.df
+        assert params["dropped_frequency_bins"] == 3
+        direct = direct.rebin(f=factor, method="mean")
+        assert params["df"] == direct.df == record["df"]
     table = Table.read(export, format="ascii.ecsv")
-    assert len(table) == 395 and table.meta["provenance"] == provenance
+    assert len(table) == 395 // factor and table.meta["provenance"] == provenance
     for data in (record, table.meta):
         np.testing.assert_array_equal(data["eigvals"], direct.eigvals)
         assert data["half_bandwidth_hz"] == 4 / 99
@@ -127,10 +136,16 @@ def check(project, export, *, fixed=False):
         assert (table[field].unit or u.one) == unit
     print("Direct and ECSV arrays exact", len(table), "rows", provenance["result_id"])
     # The dense trigonometric sums differ in summation order from FFTs.
-    for field, expected in zip(
-        ("freq", "power", "log_power_variance"),
-        independent_spectrum(curve, not fixed),
-        strict=True,
+    freq, power, variance = independent_spectrum(curve, not fixed)
+
+    def groups(values):
+        return values[:len(table) * factor].reshape(-1, factor)
+
+    for field, expected in (
+        ("freq", groups(freq).mean(axis=1)),
+        ("power", groups(power).mean(axis=1)),
+        ("log_power_variance", groups(variance).mean(axis=1)),
+        ("power_err", np.linalg.norm(groups(power), axis=1) / factor),
     ):
         print(
             field,
@@ -144,6 +159,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", type=Path)
     parser.add_argument("export", type=Path)
-    parser.add_argument("--fixed", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--fixed", action="store_true")
+    mode.add_argument("--rebinned", action="store_true")
     args = parser.parse_args()
-    check(args.project, args.export, fixed=args.fixed)
+    check(args.project, args.export, fixed=args.fixed, rebinned=args.rebinned)

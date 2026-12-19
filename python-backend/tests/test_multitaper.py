@@ -100,7 +100,8 @@ async def test_fixed_tapers(app, norm):
 
 
 @pytest.mark.asyncio
-async def test_adaptive_worker_record_and_ecsv(app):
+@pytest.mark.parametrize("factor", [1, 7])
+async def test_adaptive_worker_record_and_ecsv(app, factor):
     state = app.state.state_manager
     curve = reference_events().to_lc(dt=0.125)
     body = dict(
@@ -109,6 +110,7 @@ async def test_adaptive_worker_record_and_ecsv(app):
         norm="abs",
         output_name="tapers",
         background=True,
+        **({"rebin_factor": factor} if factor != 1 else {}),
     )
     async with await _client(app) as client:
         response = (await client.post(ENDPOINT, json=body)).json()
@@ -131,6 +133,14 @@ async def test_adaptive_worker_record_and_ecsv(app):
     assert "eigvals" not in table.colnames
     assert table.meta["provenance"]["result_id"] == job["result"]["result_id"]
     direct = Multitaper(curve, adaptive=True, norm="abs")
+    params = table.meta["provenance"]["parameters"]
+    assert params["rebin_factor"] == factor
+    assert params["dropped_frequency_bins"] == len(direct.freq) % factor
+    assert params["native_df"] == direct.df
+    if factor != 1:
+        assert params["rebin_method"] == "mean"
+        direct = direct.rebin(f=factor, method="mean")
+    assert params["df"] == direct.df == table.meta["df"]
     for key, ref in (
         ("freq", direct.freq),
         ("power", direct.power),
@@ -139,7 +149,7 @@ async def test_adaptive_worker_record_and_ecsv(app):
     ):
         np.testing.assert_array_equal(restored[key], ref)
         np.testing.assert_array_equal(table[key], ref)
-    assert len(table) == 395
+    assert len(table) == 395 // factor
     assert len(record["eigvals"]) == 7
     assert table["freq"].unit == "Hz"
     assert table["power"].unit == "ct2 / (Hz s2)"
@@ -228,3 +238,60 @@ def test_implicit_interval_odd_grid_leaves_source_untouched():
     direct = Multitaper(observed[:127], norm="leahy")
     np.testing.assert_array_equal(response["data"]["freq"], direct.freq)
     np.testing.assert_array_equal(response["data"]["power"], direct.power)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("samples,factor", [(128, 7), (98, 4), (100, 7), (128, 63)])
+async def test_rxte_rebin_complete_groups(app, samples, factor):
+    curve = reference_events().to_lc(dt=0.125)[:samples]
+    body = dict(**install(app.state.state_manager, curve), nw=3, norm="frac", rebin_factor=factor)
+    async with await _client(app) as client:
+        response = await client.post(ENDPOINT, json=body)
+    assert response.status_code == 200 and response.json()["success"], response.text
+    data = response.json()["data"]
+    raw = Multitaper(curve, NW=3, norm="frac", adaptive=False, jackknife=True, low_bias=True)
+    freq, power, variance, eigen = independent(curve, 3, "frac")
+    count, remainder = divmod(len(freq), factor)
+
+    def groups(values):
+        return values[:count * factor].reshape(count, factor)
+
+    assert data["rebin_factor"] == factor
+    assert data["dropped_frequency_bins"] == remainder
+    assert data["df"] == raw.df * factor
+    assert data["half_bandwidth_hz"] == 3 / (samples * curve.dt)
+    np.testing.assert_allclose(data["eigvals"], eigen, rtol=1e-13)
+    np.testing.assert_allclose(data["freq"], groups(freq).mean(axis=1), rtol=1e-14)
+    np.testing.assert_allclose(data["power"], groups(power).mean(axis=1), rtol=1e-11, atol=1e-12)
+    np.testing.assert_allclose(
+        data["power_err"], np.linalg.norm(groups(power), axis=1) / factor,
+        rtol=1e-11, atol=1e-12,
+    )
+    np.testing.assert_allclose(
+        data["log_power_variance"], groups(variance).mean(axis=1), rtol=1e-9, atol=1e-11
+    )
+    direct = raw.rebin(f=factor, method="mean")
+    if len(direct.freq) == count:
+        assert data["rebin_grid"] == "Hz"
+        for key in ("freq", "power", "power_err"):
+            np.testing.assert_array_equal(data[key], getattr(direct, key))
+        np.testing.assert_array_equal(data["log_power_variance"], direct.jk_var_deg_freedom)
+    else:
+        assert data["rebin_grid"] == "fourier_index"
+        assert any("rounding" in warning for warning in data["warnings"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("factor", [0, 1.5, 64])
+async def test_rxte_rebin_refusal(app, factor):
+    state = app.state.state_manager
+    curve = reference_events().to_lc(dt=0.125)[:128]
+    body = dict(**install(state, curve), output_name="m82_tapers", rebin_factor=factor)
+    async with await _client(app) as client:
+        response = await client.post(ENDPOINT, json=body)
+    if factor == 64:
+        assert response.status_code == 200 and not response.json()["success"]
+        assert "factor" in response.json()["message"].lower()
+    else:
+        assert response.status_code == 422
+    assert not state.list_analysis_result_names()

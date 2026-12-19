@@ -379,7 +379,7 @@ target_stingray = "2.3.2"
 "stingray.multitaper.Multitaper" = "panel:quicklook/power-spectrum"
 "stingray.multitaper.Multitaper.jackknifed_sdf_variance" = "not-exposed:internal step of the Stingray Multitaper calculation on Power Spectrum"
 "stingray.multitaper.Multitaper.psd_from_freq_response" = "not-exposed:internal step of the Stingray Multitaper calculation on Power Spectrum"
-"stingray.multitaper.Multitaper.rebin" = "planned:phase-7"
+"stingray.multitaper.Multitaper.rebin" = "option:quicklook/power-spectrum"
 
 # stingray.power_colors
 "stingray.power_colors.hue_from_logpower_color" = "not-exposed:called by hue_from_power_color, which the power-colors page calls on its linear PC1, PC2 about the same Heil centre"

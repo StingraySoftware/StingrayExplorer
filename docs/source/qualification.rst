@@ -414,6 +414,18 @@ second project and run
 ``python -m tests.check_rxte_multitaper BOTH.srproj m82_fixed.ecsv --fixed``.
 The products must have distinct IDs and the same input curve ID.
 
+For the rebinning example, enable adaptive weights with NW 4 and
+absolute normalization. Set **Multitaper rebin factor** to 7, store as
+``m82_rebin``, export ECSV and save a new project. Run
+``python -m tests.check_rxte_multitaper PROJECT.srproj m82_rebin.ecsv --rebinned``.
+Expect 56 rows, three omitted frequencies and seven tapers. The checker
+compares each row to ``Multitaper.rebin(f=7, method="mean")`` exactly
+and to independent grouped trigonometric sums with absolute and relative
+tolerances of 1e-12 for differing summation order. The short-grid tests
+also check 98 and 100 measured time bins. Stingray 2.3.2 on Apple silicon
+produced 13 groups instead of 12 for factor 4 and six instead of seven
+for factor 7, respectively. Require complete groups in both cases.
+
 Bayesian blocks comparison
 --------------------------
 

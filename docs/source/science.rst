@@ -290,11 +290,27 @@ power normalization. Avoid subtracting the usual Leahy level of two
 or applying ordinary periodogram significance calculations.
 
 Specify a name to retain the result for projects and General I/O.
-The exported ``power_err`` is Stingray's single-spectrum error field,
-equal to power in 2.3.2. The separate ``log_power_variance`` column is
-the dimensionless leave-one-taper-out variance of natural log power.
-The lower plot displays this variance. It is not a symmetric error bar
-in power units.
+At **Multitaper rebin factor** 1, the exported ``power_err`` is
+Stingray's single-spectrum error field, equal to power in 2.3.2.
+The lower plot displays ``log_power_variance``, the dimensionless
+leave-one-taper-out variance of natural log power.
+
+A larger integer factor averages consecutive frequencies and powers in
+complete groups. For example, 7 yields 56 groups of width 7/99 Hz for
+the RXTE curve. The final three frequencies are omitted. The taper
+half-width stays at 4/99 Hz. Stingray combines power errors in quadrature
+and divides by the group size. The lower plot now shows the mean of the
+original jackknife variances. Treat both as descriptive statistics.
+Nearby tapered powers can be correlated and the mean variance does
+not measure uncertainty in the grouped log power.
+
+Stingray 2.3.2 can gain or lose an entire group when a bin boundary
+rounds across the end of the grid. If the count differs from the number
+of complete groups, Explorer repeats ``Multitaper.rebin`` in units of
+the original Fourier spacing and converts the centres back to Hz. A
+warning and the saved ``rebin_grid`` field identify this correction.
+The provenance also records the native and grouped spacings, the factor
+and the number of omitted frequencies.
 
 Lomb–Scargle conventions
 -------------------------

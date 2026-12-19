@@ -25,8 +25,43 @@ class MultitaperRequest(BaseModel):
     norm: Literal["leahy", "frac", "abs", "none"] = "leahy"
     nw: int = Field(default=4, ge=3, le=6)
     adaptive: bool = False
+    rebin_factor: int = Field(default=1, ge=1, le=MAX_SAMPLES // 2 - 1)
     output_name: str | None = None
     background: bool = False
+
+
+def _frequency_groups(spectrum, factor, warnings):
+    """Keep complete groups of adjacent Fourier frequencies."""
+    groups, remainder = divmod(len(spectrum.freq), factor)
+    if not groups:
+        raise ValueError("The rebin factor exceeds the number of positive frequencies")
+    if factor == 1:
+        return spectrum, "Hz", 0
+    with collect_warnings(warnings):
+        grouped = spectrum.rebin(f=factor, method="mean")
+    grid = "Hz"
+    if len(grouped.freq) != groups:
+        # Stingray 2.3.2 uses a floating remainder and arange on the bin
+        # edges. An exactly divisible span can gain or lose an entire row.
+        # Repeat the same operation in units of the original Fourier step.
+        indexed = copy(spectrum)
+        indexed.freq = np.rint(spectrum.freq / spectrum.df)
+        indexed.df = 1.0
+        with collect_warnings(warnings):
+            grouped = indexed.rebin(f=factor, method="mean")
+        grouped.freq = grouped.freq * spectrum.df
+        grouped.df = factor * spectrum.df
+        grid = "fourier_index"
+        warnings.append(
+            "Frequency edge rounding changed the number of groups in Hz. "
+            "Rebinned in Fourier bins and converted the centers back to Hz."
+        )
+    warnings.append(
+        "Each output power averages adjacent frequencies. The log-power variance "
+        "is the mean of the input jackknife variances. It does not estimate "
+        "the variance of the grouped power. Adjacent tapered powers can be correlated."
+    )
+    return grouped, grid, remainder
 
 
 def calculate(payload, emit=None):
@@ -43,6 +78,8 @@ def calculate(payload, emit=None):
     if emit:
         emit("progress", (0.1, "Checking sampling and exposure"))
     n = len(curve.time)
+    if request.rebin_factor > n // 2 - 1:
+        raise ValueError("The rebin factor exceeds the number of positive frequencies")
     dt = np.longdouble(curve.dt)
     gti = stored_gti(curve)
     positions, counts = _observed_grid(curve, np.longdouble(curve.time[0]), dt)
@@ -70,28 +107,42 @@ def calculate(payload, emit=None):
         emit("progress", (0.9, "Verifying spectral estimates"))
     if spectrum.n != n or not np.isclose(spectrum.dt, dt, rtol=1e-12, atol=0):
         raise ValueError("Stingray changed the selected time grid")
-    columns = dict(
-        freq=spectrum.freq,
-        power=spectrum.power,
-        power_err=spectrum.power_err,
-        log_power_variance=spectrum.jk_var_deg_freedom,
-    )
     expected = np.fft.rfftfreq(n, float(dt))[1:-1]
-    if any(
-        np.shape(column) != expected.shape
-        or not np.isfinite(column).all()
-        or np.any(column < 0)
-        for column in columns.values()
-    ) or not np.allclose(columns["freq"], expected, rtol=1e-12, atol=0):
-        raise ValueError(
-            "Stingray returned an invalid multitaper grid, power or variance"
+
+    def checked_columns(result, frequencies):
+        columns = dict(
+            freq=result.freq,
+            power=result.power,
+            power_err=result.power_err,
+            log_power_variance=result.jk_var_deg_freedom,
         )
+        if any(
+            np.shape(column) != frequencies.shape
+            or not np.isfinite(column).all()
+            or np.any(column < 0)
+            for column in columns.values()
+        ) or not np.allclose(columns["freq"], frequencies, rtol=1e-12, atol=0):
+            raise ValueError(
+                "Stingray returned an invalid multitaper grid, power or variance"
+            )
+        return columns
+
+    columns = checked_columns(spectrum, expected)
     if len(spectrum.eigvals) < 3 or not np.isfinite(spectrum.eigvals).all():
         raise ValueError("Insufficient well-concentrated tapers")
+    factor = request.rebin_factor
+    grouped, grid, dropped = _frequency_groups(spectrum, factor, warnings)
+    if factor > 1:
+        centers = expected[:len(expected) - dropped].reshape(-1, factor).mean(axis=1)
+        columns = checked_columns(grouped, centers)
+    error_note = (
+        "Power errors combine the native errors in quadrature divided by the group size."
+        if factor > 1
+        else "Power error is the Stingray single-spectrum field. Jackknife variance is for natural log power."
+    )
     warnings.append(
         "Stingray multitaper normalization includes a one-sided factor before power normalization. "
-        "Do not assume the ordinary Leahy noise level of two. Power error is the Stingray single-spectrum field. "
-        "Jackknife variance is for natural log power."
+        "Do not assume the ordinary Leahy noise level of two. " + error_note
     )
     if n % 2:
         warnings.append(
@@ -106,7 +157,11 @@ def calculate(payload, emit=None):
         n=n,
         dt=float(dt),
         first_bin_center=_decimal(curve.time[0]),
-        df=float(spectrum.df),
+        df=float(grouped.df),
+        native_df=float(spectrum.df),
+        rebin_factor=factor,
+        rebin_grid=grid,
+        dropped_frequency_bins=dropped,
         half_bandwidth_hz=float(request.nw / (n * dt)),
         eigvals=np.asarray(spectrum.eigvals, dtype=float).tolist(),
         warnings=warnings,
@@ -168,7 +223,7 @@ class MultitaperService(BaseService):
                         or data["n"] != len(curve.time)
                         or any(
                             data[k] != getattr(request, k)
-                            for k in ("norm", "nw", "adaptive")
+                            for k in ("norm", "nw", "adaptive", "rebin_factor")
                         )
                     ):
                         raise ValueError("The selected multitaper input changed")
@@ -183,6 +238,11 @@ class MultitaperService(BaseService):
                             **request.model_dump(exclude={"background"}),
                             dt=data["dt"],
                             n=data["n"],
+                            df=data["df"],
+                            native_df=data["native_df"],
+                            rebin_method="mean" if request.rebin_factor > 1 else "none",
+                            rebin_grid=data["rebin_grid"],
+                            dropped_frequency_bins=data["dropped_frequency_bins"],
                             first_bin_center=data["first_bin_center"],
                             low_bias=True,
                             jackknife=True,
@@ -192,6 +252,7 @@ class MultitaperService(BaseService):
                                 "dt": "s",
                                 "first_bin_center": "s",
                                 "df": "Hz",
+                                "native_df": "Hz",
                                 "half_bandwidth_hz": "Hz",
                             },
                         ),
