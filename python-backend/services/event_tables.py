@@ -22,13 +22,18 @@ def _factor(unit, kind):
     return ratio
 
 
-def _rescale(values, ratio):
+def _rescale(values, ratio, *, time_coordinate=False):
     data = np.asarray(values)
     if data.dtype.kind not in "iuf" or np.any(np.ma.getmaskarray(values)):
         raise EventTableError("Event table measurements must be real and unmasked.")
     if ratio == (1, 1):
         return data
-    result = data.astype(np.longdouble if data.dtype.itemsize > 8 else float)
+    # Match the FITS selection clock when converting time coordinates.
+    # Integer ticks can exceed binary64's exact range even when the
+    # resulting seconds are well within the extended-precision range.
+    result = data.astype(
+        np.longdouble if time_coordinate or data.dtype.itemsize > 8 else float
+    )
     with np.errstate(over="raise", invalid="raise"):
         result *= ratio[0]
         result /= ratio[1]
@@ -46,7 +51,7 @@ def _axis(table, key, standard):
     # Channel masks are retained separately through Stingray's plain-array
     # conversion. Avoid scaling any hidden payload as a measurement.
     values = column.filled(0) if np.ma.is_masked(column) else column
-    converted = _rescale(values, ratio)
+    converted = _rescale(values, ratio, time_coordinate=key == "time")
     if ratio != (1, 1):
         table.meta.setdefault(key + "_input_unit", str(column.unit or declared))
         table[key] = converted
@@ -124,7 +129,7 @@ class EventTableReader(EventList):
             if meta.get(field) is None:
                 continue
             ratio = _factor(meta[key], field) if meta.get(key) else scale
-            values = _rescale(meta[field], ratio)
+            values = _rescale(meta[field], ratio, time_coordinate=True)
             if field == "gti" and (values.ndim != 2 or values.shape[1] != 2):
                 raise EventTableError("GTIs must be pairs of time bounds.")
             if field == "dt" and values.ndim:

@@ -1,5 +1,6 @@
 """Generic event FITS must round-trip real photon data and their exposure."""
 
+from fractions import Fraction
 from hashlib import sha256
 import sys
 from threading import Event
@@ -12,6 +13,7 @@ import pytest
 from stingray import EventList
 
 from services.data_service import DataService
+from services.event_tables import EventTableReader
 from services.generic_event_fits import _valid_checksums
 from services.io_utility_service import IOUtilityService
 from services.project_service import decode, encode
@@ -494,3 +496,103 @@ def test_declared_ogip_partial_generic_selection_keeps_existing_mission_reader()
         )
     np.testing.assert_array_equal(events.gti, raw.gti)
     assert events.mission == raw.mission and events.instr == raw.instr
+
+
+def _measured_nanoseconds(values):
+    return np.array(
+        [round(Fraction(float(value)) * 10**9) for value in values], dtype=np.int64
+    )
+
+
+def test_generic_integer_nanosecond_clock_matches_full_and_partial_ingestion(
+    tmp_path, grant_session
+):
+    grant_session.submit(_integer_ns, tmp_path).result(timeout=60)
+
+
+def _integer_ns(root):
+    raw = reference_events()
+    ticks = _measured_nanoseconds(raw.time)
+    assert ticks.min() > 2**53
+    physical = ticks.astype(np.longdouble) / 10**9
+    table = Table(
+        {
+            "TIME": ticks,
+            "ENERGY": raw.energy,
+            "PI": raw.pi,
+            "DETECTOR_ID": raw.detector_id,
+        }
+    )
+    table["TIME"].unit = "ns"
+    table["ENERGY"].unit = "keV"
+    table.meta.update(
+        TELESCOP=raw.mission,
+        INSTRUME=raw.instr,
+        TIMESYS=raw.timesys,
+        TIMEREF=raw.timeref,
+        MJDREF=float(raw.mjdref),
+        TIMEDEL=float(raw.dt),
+        TIMEUNIT="s",
+    )
+    path = root / "m82-nanosecond-ticks.fits"
+    fits.HDUList([fits.PrimaryHDU(), fits.BinTableHDU(table)]).writeto(
+        path, checksum=True
+    )
+    state = StateManager()
+    full = _load(state, path, "full")
+    assert full["success"], full["message"]
+    observed = state.get_event_data("full")
+    np.testing.assert_array_equal(observed.time, physical)
+    service = DataService(state)
+    opts = dict(fmt="fits", file_grant=grant(path, "read"))
+    first, last = 123, 601
+    by_rows = service.load_event_list_by_event_count(
+        str(path), "rows", start_index=first, count=last - first, **opts
+    )
+    start, stop = float(physical[first]), float(physical[last])
+    by_time = service.load_event_list_by_time_range(
+        str(path),
+        "time",
+        start_time=start,
+        end_time=stop,
+        time_origin="absolute",
+        **opts,
+    )
+    for result, name, indices in (
+        (by_rows, "rows", slice(first, last)),
+        (
+            by_time,
+            "time",
+            (physical >= np.longdouble(start)) & (physical < np.longdouble(stop)),
+        ),
+    ):
+        assert result["success"], result["message"]
+        events = state.get_event_data(name)
+        np.testing.assert_array_equal(events.time, physical[indices])
+        np.testing.assert_array_equal(events.energy, raw.energy[indices])
+        np.testing.assert_array_equal(events.pi, raw.pi[indices])
+        np.testing.assert_array_equal(events.detector_id, raw.detector_id[indices])
+        assert events.mjdref == float(raw.mjdref) and events.dt == raw.dt
+
+
+def test_event_table_nanosecond_metadata_uses_same_precise_time_units():
+    raw = reference_events()
+    ticks = _measured_nanoseconds(raw.time)
+    boundaries = _measured_nanoseconds(raw.gti.ravel()).reshape(raw.gti.shape)
+    table = Table({"time": ticks, "energy": raw.energy})
+    table["time"].unit = "ns"
+    table["energy"].unit = "keV"
+    resolution = float(raw.dt) * 10**9
+    table.meta.update(
+        gti=boundaries,
+        gti_time_unit="ns",
+        dt=resolution,
+        dt_unit="ns",
+        mjdref=float(raw.mjdref),
+    )
+    restored = EventTableReader.from_astropy_table(table)
+    np.testing.assert_array_equal(restored.time, ticks.astype(np.longdouble) / 10**9)
+    np.testing.assert_array_equal(
+        restored.gti, boundaries.astype(np.longdouble) / 10**9
+    )
+    assert restored.dt == np.longdouble(resolution) / 10**9
