@@ -29,7 +29,9 @@ from routes.io_utility_routes import (
 from services.io_utility_service import IOUtilityService
 from services.state_manager import StateManager
 from tests.file_grants import sign_grant, rename_pinned
-from stingray import EventList, Lightcurve
+from tests.mission_rxte import observed_window, reference_events
+from tests.mission_session import grant, grant_session as grant_session
+from stingray import EventList, Lightcurve, Powerspectrum, AveragedCrossspectrum
 from stingray.io import pi_to_energy
 
 from services.timing_service import TimingService
@@ -38,8 +40,9 @@ TEST_SECRET = "io-utility-test-file-grant-secret"
 
 
 @pytest.fixture(autouse=True)
-def file_grant_secret(monkeypatch):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+def file_grant_secret(request, monkeypatch):
+    if "grant_session" not in request.fixturenames:
+        monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
 
 
 def make_grant(
@@ -157,6 +160,48 @@ def io_state() -> StateManager:
 @pytest.fixture()
 def service(io_state: StateManager) -> IOUtilityService:
     return IOUtilityService(io_state)
+
+
+def actual_state():
+    """Verified M82 photons and their measured half-second count series."""
+    state = StateManager()
+    events = reference_events()
+    state.add_event_data("events", events)
+    selected = observed_window()
+    curve = selected.to_lc(dt=0.5)
+    np.testing.assert_array_equal(
+        curve.counts, np.histogram(selected.time, np.arange(129) / 2)[0],
+    )
+    for field in ("mission", "instr", "timesys", "timeref", "ephem", "header"):
+        setattr(curve, field, getattr(selected, field, getattr(events, field, None)))
+    state.add_lightcurve_data("curve", curve)
+    product = Powerspectrum(curve, norm="leahy")
+    expected = 2 * abs(np.fft.rfft(curve.counts)[1:-1]) ** 2 / len(selected.time)
+    np.testing.assert_allclose(product.power, expected, rtol=2e-13, atol=2e-13)
+    state.add_analysis_result(
+        "result", {"frequency": product.freq.tolist(), "power": product.power.tolist(), "norm": "leahy"},
+    )
+    return state
+
+
+def actual_lags(state):
+    """Honor the common FFT window of two genuine disjoint PCA PI bands."""
+    streams = [observed_window(pi=band) for band in ((0, 64), (64, 256))]
+    for name, stream in zip(("soft", "hard"), streams):
+        state.add_event_data(name, stream)
+    direct = AveragedCrossspectrum.from_events(*streams, dt=0.125, segment_size=8, silent=True)
+    lags, errors = direct.time_lag()
+    edges = np.arange(513) / 8
+    counts = [np.diff(np.searchsorted(stream.time, edges)) for stream in streams]
+    a, b = [np.fft.rfft(row.reshape(8, 64), axis=1)[:, 1:-1] for row in counts]
+    expected = np.angle(np.mean(a.conj() * b, axis=0)) / (2 * np.pi * direct.freq)
+    np.testing.assert_allclose(lags, expected, rtol=2e-13, atol=2e-13)
+    result = TimingService(state).calculate_time_lags(
+        "soft", "hard", dt=0.125, segment_size=8, output_name="timing lags",
+    )
+    assert result["success"], result["message"]
+    np.testing.assert_allclose(result["data"]["time_lags"], lags, rtol=2e-13, atol=2e-13)
+    return result["data"]
 
 
 def test_inspect_fits_reports_lazy_hdu_structure_and_exact_mjdref(
@@ -462,14 +507,21 @@ def test_convert_pi_rejects_missing_channel_before_upstream_zero_mapping(
     assert "99" in result["message"]
 
 
-def test_exports_preserve_known_units_except_explicitly_lossy_csv(service, tmp_path):
+def test_exports_preserve_known_units_except_explicitly_lossy_csv(tmp_path, grant_session):
+    grant_session.submit(_exports_preserve_known_units_except_explicitly_lossy_csv, tmp_path).result(timeout=60)
+
+
+def _exports_preserve_known_units_except_explicitly_lossy_csv(tmp_path):
+    io_state = actual_state()
+    service = IOUtilityService(io_state)
+    original = io_state.get_event_data("events")
     ecsv_path = tmp_path / "events.ecsv"
     ecsv_result = service.export_object(
         "event_list",
         "events",
         "ecsv",
         str(ecsv_path),
-        make_grant(ecsv_path, "write"),
+        grant(ecsv_path, "write"),
     )
     assert ecsv_result["success"], ecsv_result
     ecsv_table = Table.read(ecsv_path, format="ascii.ecsv")
@@ -483,7 +535,7 @@ def test_exports_preserve_known_units_except_explicitly_lossy_csv(service, tmp_p
         "events",
         "json",
         str(json_path),
-        make_grant(json_path, "write"),
+        grant(json_path, "write"),
     )
     assert json_result["success"], json_result
     payload = json.loads(json_path.read_text(encoding="utf-8"))
@@ -498,7 +550,7 @@ def test_exports_preserve_known_units_except_explicitly_lossy_csv(service, tmp_p
         "events",
         "fits",
         str(fits_path),
-        make_grant(fits_path, "write"),
+        grant(fits_path, "write"),
     )
     assert fits_result["success"], fits_result
     with fits.open(fits_path, checksum=True) as hdul:
@@ -508,9 +560,12 @@ def test_exports_preserve_known_units_except_explicitly_lossy_csv(service, tmp_p
         assert hdul["GTI"].columns["START"].unit == "s"
         assert hdul["GTI"].columns["STOP"].unit == "s"
         assert hdul["GTI"].header["TIMEUNIT"] == "s"
-        assert hdul["GTI"].header["MJDREF"] == pytest.approx(58_000.125)
-        assert hdul["GTI"].header["MJDREFI"] == 58_000
-        assert hdul["GTI"].header["MJDREFF"] == pytest.approx(0.125)
+        assert hdul["GTI"].header["MJDREF"] == pytest.approx(original.mjdref)
+        assert hdul["GTI"].header["MJDREFI"] == int(original.mjdref)
+        assert hdul["GTI"].header["MJDREFF"] == pytest.approx(original.mjdref % 1)
+        np.testing.assert_array_equal(hdul["EVENTS"].data["time"], original.time)
+        np.testing.assert_array_equal(hdul["GTI"].data["START"], original.gti[:, 0])
+        np.testing.assert_array_equal(hdul["GTI"].data["STOP"], original.gti[:, 1])
 
     lightcurve_path = tmp_path / "curve.ecsv"
     lightcurve_result = service.export_object(
@@ -518,7 +573,7 @@ def test_exports_preserve_known_units_except_explicitly_lossy_csv(service, tmp_p
         "curve",
         "ecsv",
         str(lightcurve_path),
-        make_grant(lightcurve_path, "write"),
+        grant(lightcurve_path, "write"),
     )
     assert lightcurve_result["success"], lightcurve_result
     lightcurve_table = Table.read(lightcurve_path, format="ascii.ecsv")
@@ -532,28 +587,31 @@ def test_exports_preserve_known_units_except_explicitly_lossy_csv(service, tmp_p
         "events",
         "csv",
         str(csv_path),
-        make_grant(csv_path, "write"),
+        grant(csv_path, "write"),
     )
     assert csv_result["success"], csv_result
     assert any("column units" in warning for warning in csv_result["warnings"])
 
 
 @pytest.mark.parametrize("export_format", ["json", "ecsv", "fits"])
-def test_lightcurve_background_and_exposure_arrays_are_not_dropped(
-    service, io_state, tmp_path, export_format
-):
-    curve = Lightcurve(
-        time=np.array([1.0, 2.0, 3.0]),
-        counts=np.array([10.0, 12.0, 11.0]),
-        dt=1.0,
-        bg_counts=np.array([1.0, 1.5, 1.25]),
-        bg_ratio=np.array([2.0, 2.0, 2.0]),
-        frac_exp=np.array([1.0, 0.8, 0.9]),
-    )
+def test_lightcurve_background_and_exposure_arrays_are_not_dropped(tmp_path, export_format, grant_session):
+    grant_session.submit(_lightcurve_background_and_exposure_arrays_are_not_dropped, tmp_path, export_format).result(timeout=60)
+
+
+def _lightcurve_background_and_exposure_arrays_are_not_dropped(tmp_path, export_format):
+    io_state = actual_state()
+    service = IOUtilityService(io_state)
+    from tests.test_curve_transforms import install, sampled_bands
+
+    install(io_state, "background curve")
+    curve = io_state.get_lightcurve_data("background curve")
+    _, _, live, source, control = sampled_bands(np.minimum(np.arange(10, 22), 16) / 16)
+    np.testing.assert_array_equal(curve.counts, source)
+    np.testing.assert_array_equal(curve.bg_counts, control)
+    np.testing.assert_array_equal(curve.frac_exp, live)
     # Installed Stingray only serializes these valid time-boundary arrays after
     # the lazy properties have been materialized.
     _ = curve.bin_lo, curve.bin_hi
-    io_state.add_lightcurve_data("background curve", curve)
     path = tmp_path / f"background-curve.{export_format}"
 
     result = service.export_object(
@@ -561,16 +619,15 @@ def test_lightcurve_background_and_exposure_arrays_are_not_dropped(
         "background curve",
         export_format,
         str(path),
-        make_grant(path, "write"),
+        grant(path, "write"),
     )
 
     assert result["success"], result
     if export_format == "json":
         payload = json.loads(path.read_text(encoding="utf-8"))
         columns = payload["columns"]
-        assert columns["bg_counts"] == pytest.approx([1.0, 1.5, 1.25])
-        assert columns["bg_ratio"] == pytest.approx([2.0, 2.0, 2.0])
-        assert columns["frac_exp"] == pytest.approx([1.0, 0.8, 0.9])
+        for field in ("counts", "bg_counts", "bg_ratio", "frac_exp", "bin_lo", "bin_hi"):
+            np.testing.assert_array_equal(columns[field], getattr(curve, field))
         assert payload["column_units"]["bg_counts"] == "ct"
         assert payload["column_units"]["bg_ratio"] == ""
         assert payload["column_units"]["frac_exp"] == ""
@@ -578,31 +635,38 @@ def test_lightcurve_background_and_exposure_arrays_are_not_dropped(
         assert payload["column_units"]["bin_hi"] == "s"
     elif export_format == "ecsv":
         table = Table.read(path, format="ascii.ecsv")
-        np.testing.assert_allclose(table["bg_counts"], [1.0, 1.5, 1.25])
-        np.testing.assert_allclose(table["bg_ratio"], [2.0, 2.0, 2.0])
-        np.testing.assert_allclose(table["frac_exp"], [1.0, 0.8, 0.9])
+        for field in ("counts", "bg_counts", "bg_ratio", "frac_exp", "bin_lo", "bin_hi"):
+            np.testing.assert_array_equal(table[field], getattr(curve, field))
         assert str(table["bg_counts"].unit) == "ct"
         assert str(table["bin_lo"].unit) == "s"
         assert str(table["bin_hi"].unit) == "s"
     else:
         with fits.open(path, checksum=True) as hdul:
-            np.testing.assert_allclose(hdul["DATA"].data["bg_counts"], [1.0, 1.5, 1.25])
-            np.testing.assert_allclose(hdul["DATA"].data["bg_ratio"], [2.0, 2.0, 2.0])
-            np.testing.assert_allclose(hdul["DATA"].data["frac_exp"], [1.0, 0.8, 0.9])
+            for field in ("counts", "bg_counts", "bg_ratio", "frac_exp", "bin_lo", "bin_hi"):
+                np.testing.assert_array_equal(hdul["DATA"].data[field], getattr(curve, field))
             assert u.Unit(hdul["DATA"].columns["bg_counts"].unit) == u.ct
             assert hdul["DATA"].columns["bin_lo"].unit == "s"
             assert hdul["DATA"].columns["bin_hi"].unit == "s"
 
 
-def test_variable_lightcurve_bin_widths_are_fits_columns_in_seconds(
-    service, io_state, tmp_path
-):
+def test_variable_lightcurve_bin_widths_are_fits_columns_in_seconds(tmp_path, grant_session):
+    grant_session.submit(_variable_lightcurve_bin_widths_are_fits_columns_in_seconds, tmp_path).result(timeout=60)
+
+
+def _variable_lightcurve_bin_widths_are_fits_columns_in_seconds(tmp_path):
+    io_state = actual_state()
+    service = IOUtilityService(io_state)
+    measured = observed_window(((0, 6),))
+    edges = np.asarray([0, 1, 3, 6])
+    counts = np.histogram(measured.time, edges)[0]
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         curve = Lightcurve(
-            time=np.array([0.5, 2.0, 4.5]),
-            counts=np.array([1.0, 2.0, 3.0]),
+            time=(edges[:-1] + edges[1:]) / 2,
+            counts=counts,
             dt=np.array([1.0, 2.0, 3.0]),
+            gti=measured.gti,
+            mjdref=measured.mjdref,
         )
     io_state.add_lightcurve_data("variable bins", curve)
     path = tmp_path / "variable-bins.fits"
@@ -612,19 +676,24 @@ def test_variable_lightcurve_bin_widths_are_fits_columns_in_seconds(
         "variable bins",
         "fits",
         str(path),
-        make_grant(path, "write"),
+        grant(path, "write"),
     )
 
     assert result["success"], result
     with fits.open(path, checksum=True) as hdul:
         np.testing.assert_allclose(hdul["DATA"].data["dt"], [1.0, 2.0, 3.0])
+        np.testing.assert_array_equal(hdul["DATA"].data["counts"], counts)
         assert hdul["DATA"].columns["dt"].unit == "s"
 
 
-def test_empty_gti_is_written_and_verified_as_zero_row_extension(
-    service, io_state, tmp_path
-):
-    empty_gti_events = EventList(time=np.array([1.0, 2.0]), pi=np.array([0, 1]))
+def test_empty_gti_is_written_and_verified_as_zero_row_extension(tmp_path, grant_session):
+    grant_session.submit(_empty_gti_is_written_and_verified_as_zero_row_extension, tmp_path).result(timeout=60)
+
+
+def _empty_gti_is_written_and_verified_as_zero_row_extension(tmp_path):
+    io_state = actual_state()
+    service = IOUtilityService(io_state)
+    empty_gti_events = reference_events()
     empty_gti_events.gti = np.empty((0, 2), dtype=float)
     io_state.add_event_data("empty gti", empty_gti_events)
     path = tmp_path / "empty-gti.fits"
@@ -634,7 +703,7 @@ def test_empty_gti_is_written_and_verified_as_zero_row_extension(
         "empty gti",
         "fits",
         str(path),
-        make_grant(path, "write"),
+        grant(path, "write"),
     )
 
     assert result["success"], result
@@ -642,14 +711,22 @@ def test_empty_gti_is_written_and_verified_as_zero_row_extension(
         assert "GTI" in hdul
         assert len(hdul["GTI"].data) == 0
         assert hdul["GTI"].header["TIMEUNIT"] == "s"
+        np.testing.assert_array_equal(hdul["EVENTS"].data["time"], empty_gti_events.time)
 
 
-def test_complex_analysis_columns_are_rejected_before_any_file_is_created(
-    service, io_state, tmp_path
-):
+def test_complex_analysis_columns_are_rejected_before_any_file_is_created(tmp_path, grant_session):
+    grant_session.submit(_complex_analysis_columns_are_rejected_before_any_file_is_created, tmp_path).result(timeout=60)
+
+def _complex_analysis_columns_are_rejected_before_any_file_is_created(tmp_path):
+    io_state = actual_state()
+    service = IOUtilityService(io_state)
+    spectra = AveragedCrossspectrum.from_events(
+        observed_window(pi=(0, 64)), observed_window(pi=(64, 256)),
+        dt=0.125, segment_size=8.0, silent=True,
+    )
     io_state.add_analysis_result(
         "complex result",
-        {"frequency": [1.0, 2.0], "amplitude": [1.0 + 2.0j, 3.0 + 4.0j]},
+        {"frequency": spectra.freq, "amplitude": spectra.power},
     )
     listed = service.list_exportable_objects()
     complex_entry = next(
@@ -664,22 +741,38 @@ def test_complex_analysis_columns_are_rejected_before_any_file_is_created(
         "complex result",
         "json",
         str(path),
-        make_grant(path, "write"),
+        grant(path, "write"),
     )
     assert result["success"] is False
     assert "separate real and imaginary columns" in result["message"]
     assert not path.exists()
 
 
-def test_nested_analysis_result_is_not_partially_advertised_or_exported(
-    service, io_state, tmp_path
-):
+def test_nested_analysis_result_is_not_partially_advertised_or_exported(tmp_path, grant_session):
+    grant_session.submit(_nested_analysis_result_is_not_partially_advertised_or_exported, tmp_path).result(timeout=60)
+
+def _nested_analysis_result_is_not_partially_advertised_or_exported(tmp_path):
+    io_state = actual_state()
+    service = IOUtilityService(io_state)
+    from tests.check_rxte_power_colors import BANDS, DT, DURATION, compare
+
+    original = io_state.get_event_data("events")
+    selected = original.apply_mask(original.pi < 64)
+    selected.gti = original.gti
+    io_state.add_event_data("soft", selected)
+    measured = TimingService(io_state).calculate_power_colors(
+        "soft", DT, DURATION, BANDS,
+    )
+    assert measured["success"], measured["message"]
+    compare(measured["data"], selected)
+    # A legacy, untyped copy lacks the provenance needed for a reliable
+    # power-colour projection. Do not silently drop its nested bands.
     io_state.add_analysis_result(
         "power colors",
         {
-            "time": [1.0, 2.0],
-            "power_colors": {"band_a": [3.0, 4.0]},
-            "freq_ranges": [[0.1, 0.2], [0.2, 0.4]],
+            "time": measured["data"]["time"],
+            "power_colors": measured["data"]["power_colors"],
+            "freq_ranges": list(measured["data"]["freq_ranges"].values()),
         },
     )
 
@@ -697,7 +790,7 @@ def test_nested_analysis_result_is_not_partially_advertised_or_exported(
         "power colors",
         "json",
         str(path),
-        make_grant(path, "write"),
+        grant(path, "write"),
     )
     assert result["success"] is False
     assert "losslessly represented" in result["message"]
@@ -705,15 +798,22 @@ def test_nested_analysis_result_is_not_partially_advertised_or_exported(
 
 
 @pytest.mark.parametrize(
-    "values",
-    [
-        np.asarray(["2020-01-01"], dtype="datetime64[D]"),
-        np.asarray([1], dtype="timedelta64[D]"),
-    ],
+    "kind", ["date", "delta"],
 )
-def test_datetime_analysis_columns_are_not_advertised_as_universally_exportable(
-    service, io_state, tmp_path, values
-):
+def test_datetime_analysis_columns_are_not_advertised_as_universally_exportable(tmp_path, kind, grant_session):
+    grant_session.submit(_datetime_analysis_columns_are_not_advertised_as_universally_exportable, tmp_path, kind).result(timeout=60)
+
+def _datetime_analysis_columns_are_not_advertised_as_universally_exportable(tmp_path, kind):
+    io_state = actual_state()
+    service = IOUtilityService(io_state)
+    from tests.mission_rxte import OBSERVATION
+    with fits.open(OBSERVATION) as hdus:
+        header = hdus["XTE_SE"].header
+        if kind == "date":
+            values = np.asarray([header["DATE-OBS"]], dtype="datetime64[s]")
+        else:
+            exposure = header["TSTOP"] - header["TSTART"]
+            values = np.asarray([round(exposure * 10**9)], dtype="timedelta64[ns]")
     name = f"unsupported-{values.dtype.kind}"
     io_state.add_analysis_result(name, Table({"value": values}))
 
@@ -728,7 +828,7 @@ def test_datetime_analysis_columns_are_not_advertised_as_universally_exportable(
         name,
         "json",
         str(path),
-        make_grant(path, "write"),
+        grant(path, "write"),
     )
     assert result["success"] is False
     assert "not losslessly supported" in result["message"]
@@ -736,19 +836,27 @@ def test_datetime_analysis_columns_are_not_advertised_as_universally_exportable(
 
 
 @pytest.mark.parametrize(
-    "values,error_text",
+    "kind,error_text",
     [
-        (
-            np.asarray([(1, 2.0)], dtype=[("index", "i4"), ("value", "f8")]),
-            "not losslessly supported",
-        ),
-        (np.asarray([b"abc"], dtype="S3"), "not losslessly supported"),
-        (np.asarray(["é"], dtype="U1"), "non-ASCII Unicode"),
+        ("structured", "not losslessly supported"),
+        ("bytes", "not losslessly supported"),
+        ("unicode", "non-ASCII Unicode"),
     ],
 )
-def test_structured_and_non_ascii_columns_are_not_advertised_for_all_formats(
-    service, io_state, tmp_path, values, error_text
-):
+def test_structured_and_non_ascii_columns_are_not_advertised_for_all_formats(tmp_path, kind, error_text, grant_session):
+    grant_session.submit(_structured_and_non_ascii_columns_are_not_advertised_for_all_formats, tmp_path, kind, error_text).result(timeout=60)
+
+def _structured_and_non_ascii_columns_are_not_advertised_for_all_formats(tmp_path, kind, error_text):
+    io_state = actual_state()
+    service = IOUtilityService(io_state)
+    source = io_state.get_event_data("events")
+    if kind == "structured":
+        values = np.asarray([(source.pi[0], source.time[0])], dtype=[("pi", "i4"), ("time", "f8")])
+    elif kind == "bytes":
+        values = np.asarray([source.instr.encode("ascii")], dtype="S3")
+    else:
+        # A deliberately non-ASCII annotation of a real selected measurement.
+        values = np.asarray(["M82 – " + source.instr])
     name = f"unsupported-{values.dtype.kind}"
     io_state.add_analysis_result(name, Table({"value": values}))
 
@@ -764,17 +872,22 @@ def test_structured_and_non_ascii_columns_are_not_advertised_for_all_formats(
         name,
         "json",
         str(path),
-        make_grant(path, "write"),
+        grant(path, "write"),
     )
     assert result["success"] is False
     assert error_text in result["message"]
     assert not path.exists()
 
 
-def test_masked_analysis_json_preserves_missing_values_as_null(
-    service, io_state, tmp_path
-):
-    table = Table([MaskedColumn([1.0, 2.0], mask=[False, True])], names=["statistic"])
+def test_masked_analysis_json_preserves_missing_values_as_null(tmp_path, grant_session):
+    grant_session.submit(_masked_analysis_json_preserves_missing_values_as_null, tmp_path).result(timeout=60)
+
+
+def _masked_analysis_json_preserves_missing_values_as_null(tmp_path):
+    io_state = actual_state()
+    service = IOUtilityService(io_state)
+    measured = io_state.get_analysis_result("result")["power"][:2]
+    table = Table([MaskedColumn(measured, mask=[False, True])], names=["statistic"])
     io_state.add_analysis_result("masked result", table)
     path = tmp_path / "masked-result.json"
 
@@ -783,24 +896,34 @@ def test_masked_analysis_json_preserves_missing_values_as_null(
         "masked result",
         "json",
         str(path),
-        make_grant(path, "write"),
+        grant(path, "write"),
     )
 
     assert result["success"], result
     payload = json.loads(path.read_text(encoding="utf-8"))
-    assert payload["columns"]["statistic"] == [1.0, None]
+    assert payload["columns"]["statistic"] == [measured[0], None]
     assert any("1 masked value" in warning for warning in result["warnings"])
 
 
-def test_json_export_uses_null_and_warning_for_nonfinite_analysis_values(
-    service, io_state, tmp_path
-):
+def test_json_export_uses_null_and_warning_for_nonfinite_analysis_values(tmp_path, grant_session):
+    grant_session.submit(_json_export_uses_null_and_warning_for_nonfinite_analysis_values, tmp_path).result(timeout=60)
+
+
+def _json_export_uses_null_and_warning_for_nonfinite_analysis_values(tmp_path):
+    io_state = actual_state()
+    service = IOUtilityService(io_state)
     sample_count = 10_000
+    spectrum = Powerspectrum(observed_window().to_lc(dt=1 / 512), norm="leahy")
+    assert len(spectrum.freq) >= sample_count
+    # Deliberately invalidate the selected measured spectral ordinates,
+    # exercising aggregate missing-value reporting without invented photons.
+    statistic = spectrum.power[:sample_count].copy()
+    statistic[:] = np.nan
     io_state.add_analysis_result(
         "nonfinite result",
         {
-            "frequency": np.arange(sample_count, dtype=float),
-            "statistic": np.full(sample_count, np.nan),
+            "frequency": spectrum.freq[:sample_count].copy(),
+            "statistic": statistic,
         },
     )
     path = tmp_path / "nonfinite.json"
@@ -810,13 +933,14 @@ def test_json_export_uses_null_and_warning_for_nonfinite_analysis_values(
         "nonfinite result",
         "json",
         str(path),
-        make_grant(path, "write"),
+        grant(path, "write"),
     )
 
     assert result["success"], result
     payload = json.loads(path.read_text(encoding="utf-8"))
     assert len(payload["columns"]["statistic"]) == sample_count
     assert set(payload["columns"]["statistic"]) == {None}
+    np.testing.assert_array_equal(payload["columns"]["frequency"], spectrum.freq[:sample_count])
     assert payload["column_units"]["frequency"] is None
     assert payload["column_units"]["statistic"] is None
     nonfinite_warnings = [
@@ -829,14 +953,20 @@ def test_json_export_uses_null_and_warning_for_nonfinite_analysis_values(
 
 
 @pytest.mark.parametrize("export_format", ["json", "ecsv", "fits"])
-def test_nullable_numeric_analysis_columns_remain_exportable(
-    service, io_state, tmp_path, export_format
-):
+def test_nullable_numeric_analysis_columns_remain_exportable(tmp_path, export_format, grant_session):
+    grant_session.submit(_nullable_numeric_analysis_columns_remain_exportable, tmp_path, export_format).result(timeout=60)
+
+
+def _nullable_numeric_analysis_columns_remain_exportable(tmp_path, export_format):
+    io_state = actual_state()
+    service = IOUtilityService(io_state)
+    measured = actual_lags(io_state)
+    available = measured["time_lags"][1]
     io_state.add_analysis_result(
         "nullable lags",
         {
-            "freq": [1.0, 2.0],
-            "time_lags": [None, 0.25],
+            "freq": measured["freq"][:2],
+            "time_lags": [None, available],
             "time_lags_err": [None, None],
             "metadata": {
                 "units": {
@@ -859,13 +989,13 @@ def test_nullable_numeric_analysis_columns_remain_exportable(
         "nullable lags",
         export_format,
         str(path),
-        make_grant(path, "write"),
+        grant(path, "write"),
     )
 
     assert result["success"], result
     if export_format == "json":
         payload = json.loads(path.read_text(encoding="utf-8"))
-        assert payload["columns"]["time_lags"] == [None, 0.25]
+        assert payload["columns"]["time_lags"] == [None, available]
         assert payload["columns"]["time_lags_err"] == [None, None]
         assert payload["column_units"]["time_lags"] == "s"
         assert not any("non-finite" in warning for warning in result["warnings"])
@@ -873,27 +1003,29 @@ def test_nullable_numeric_analysis_columns_remain_exportable(
     elif export_format == "ecsv":
         table = Table.read(path, format="ascii.ecsv")
         assert table["time_lags"].mask.tolist() == [True, False]
-        assert table["time_lags"][1] == pytest.approx(0.25)
+        assert table["time_lags"][1] == pytest.approx(available)
         assert str(table["time_lags"].unit) == "s"
     else:
         with fits.open(path, checksum=True) as hdul:
             assert np.isnan(hdul["DATA"].data["time_lags"][0])
-            assert hdul["DATA"].data["time_lags"][1] == pytest.approx(0.25)
+            assert hdul["DATA"].data["time_lags"][1] == pytest.approx(available)
             assert hdul["DATA"].columns["time_lags"].unit == "s"
 
 
-def test_saved_band_lags_export_nullable_values_and_parameter_metadata(
-    service, io_state, tmp_path
-):
-    times = np.arange(0.0, 64.0, 0.0625)
-    io_state.add_event_data("constant a", EventList(time=times, gti=[[0.0, 64.0]]))
-    io_state.add_event_data("constant b", EventList(time=times, gti=[[0.0, 64.0]]))
+def test_saved_band_lags_export_nullable_values_and_parameter_metadata(tmp_path, grant_session):
+    grant_session.submit(_saved_band_lags_export_nullable_values_and_parameter_metadata, tmp_path).result(timeout=60)
+
+
+def _saved_band_lags_export_nullable_values_and_parameter_metadata(tmp_path):
+    io_state = actual_state()
+    service = IOUtilityService(io_state)
+    _zero_coherence_pair(io_state)
     timing_result = TimingService(io_state).calculate_time_lags(
-        "constant a",
-        "constant b",
-        dt=0.0625,
-        segment_size=8.0,
-        freq_range=(0.5, 2.0),
+        "channel12",
+        "hard",
+        dt=4,
+        segment_size=16.0,
+        freq_range=(0.04, 0.1),
         output_name="band lags",
     )
     assert timing_result["success"], timing_result
@@ -911,28 +1043,32 @@ def test_saved_band_lags_export_nullable_values_and_parameter_metadata(
         "band lags",
         "json",
         str(path),
-        make_grant(path, "write"),
+        grant(path, "write"),
     )
 
     assert exported["success"], exported
     payload = json.loads(path.read_text(encoding="utf-8"))
     assert "freq_range" not in payload["columns"]
-    assert payload["metadata"]["freq_range"] == [0.5, 2.0]
+    assert payload["metadata"]["freq_range"] == [0.04, 0.1]
     assert payload["metadata"]["provenance"]["operation"] == "timing_time_lags"
     assert payload["column_units"]["freq"] == "Hz"
     assert payload["column_units"]["time_lags_err"] == "s"
     json.dumps(payload, allow_nan=False)
 
 
-def test_saved_nullable_coherence_result_is_exportable(service, io_state, tmp_path):
-    times = np.arange(0.0, 64.0, 0.0625)
-    io_state.add_event_data("constant c", EventList(time=times, gti=[[0.0, 64.0]]))
-    io_state.add_event_data("constant d", EventList(time=times, gti=[[0.0, 64.0]]))
+def test_saved_nullable_coherence_result_is_exportable(tmp_path, grant_session):
+    grant_session.submit(_saved_nullable_coherence_result_is_exportable, tmp_path).result(timeout=60)
+
+
+def _saved_nullable_coherence_result_is_exportable(tmp_path):
+    io_state = actual_state()
+    service = IOUtilityService(io_state)
+    _zero_coherence_pair(io_state)
     timing_result = TimingService(io_state).calculate_coherence(
-        "constant c",
-        "constant d",
-        dt=0.0625,
-        segment_size=8.0,
+        "channel12",
+        "hard",
+        dt=4,
+        segment_size=16.0,
         output_name="nullable coherence",
     )
     assert timing_result["success"], timing_result
@@ -951,7 +1087,7 @@ def test_saved_nullable_coherence_result_is_exportable(service, io_state, tmp_pa
         "nullable coherence",
         "json",
         str(path),
-        make_grant(path, "write"),
+        grant(path, "write"),
     )
 
     assert exported["success"], exported
@@ -963,11 +1099,27 @@ def test_saved_nullable_coherence_result_is_exportable(service, io_state, tmp_pa
     json.dumps(payload, allow_nan=False)
 
 
+def _zero_coherence_pair(state):
+    """Actual PI 12 photons whose four-bin fundamental vanishes exactly."""
+    soft = observed_window(((0, 16),), pi=(12, 13))
+    hard = observed_window(((0, 16),), pi=(64, 256))
+    counts = np.histogram(soft.time, np.arange(5) * 4)[0]
+    np.testing.assert_array_equal(counts, [4, 2, 4, 2])
+    assert np.fft.rfft(counts)[1] == 0
+    state.add_event_data("channel12", soft)
+    state.add_event_data("hard", hard)
+
+
 @pytest.mark.parametrize("export_format", ["json", "ecsv", "fits"])
-def test_explicitly_missing_event_gti_is_not_synthesized_during_export(
-    service, io_state, tmp_path, export_format
-):
-    no_gti = EventList(time=np.array([1.0, 2.0, 3.0]), pi=np.array([0, 1, 2]))
+def test_explicitly_missing_event_gti_is_not_synthesized_during_export(tmp_path, export_format, grant_session):
+    grant_session.submit(_explicitly_missing_event_gti_is_not_synthesized_during_export, tmp_path, export_format).result(timeout=60)
+
+
+def _explicitly_missing_event_gti_is_not_synthesized_during_export(tmp_path, export_format):
+    io_state = actual_state()
+    service = IOUtilityService(io_state)
+    no_gti = reference_events()
+    no_gti._gti = None
     assert no_gti._gti is None
     io_state.add_event_data("no explicit gti", no_gti)
     path = tmp_path / f"no-gti.{export_format}"
@@ -977,7 +1129,7 @@ def test_explicitly_missing_event_gti_is_not_synthesized_during_export(
         "no explicit gti",
         export_format,
         str(path),
-        make_grant(path, "write"),
+        grant(path, "write"),
     )
 
     assert result["success"], result
@@ -1470,16 +1622,21 @@ def test_list_exportable_objects_has_honest_capability_matrix(service):
 
 
 @pytest.mark.parametrize("export_format", ["csv", "ecsv", "json", "fits"])
-def test_event_list_export_is_exclusive_and_reopen_verified(
-    service, tmp_path, export_format
-):
+def test_event_list_export_is_exclusive_and_reopen_verified(tmp_path, export_format, grant_session):
+    grant_session.submit(_event_list_export_is_exclusive_and_reopen_verified, tmp_path, export_format).result(timeout=60)
+
+
+def _event_list_export_is_exclusive_and_reopen_verified(tmp_path, export_format):
+    io_state = actual_state()
+    service = IOUtilityService(io_state)
+    measured = io_state.get_event_data("events")
     path = tmp_path / f"events.{export_format}"
     result = service.export_object(
         "event_list",
         "events",
         export_format,
         str(path),
-        make_grant(path, "write"),
+        grant(path, "write"),
     )
     assert result["success"], result
     assert (
@@ -1487,7 +1644,7 @@ def test_event_list_export_is_exclusive_and_reopen_verified(
         | {
             "path": str(path.resolve()),
             "format": export_format,
-            "row_count": 3,
+            "row_count": len(measured.time),
             "object_type": "event_list",
             "object_name": "events",
             "verified": True,
@@ -1497,16 +1654,18 @@ def test_event_list_export_is_exclusive_and_reopen_verified(
     assert result["data"]["bytes"] == path.stat().st_size > 0
 
     if export_format == "csv":
-        assert len(Table.read(path, format="ascii.csv")) == 3
+        assert len(Table.read(path, format="ascii.csv")) == len(measured.time)
         assert result["data"]["warnings"]
     elif export_format == "ecsv":
-        assert len(Table.read(path, format="ascii.ecsv")) == 3
+        table = Table.read(path, format="ascii.ecsv")
+        for field in ("time", "pi", "energy", "detector_id"):
+            np.testing.assert_array_equal(table[field], getattr(measured, field))
     elif export_format == "fits":
         with fits.open(path, checksum=True) as hdul:
             assert hdul[1].name == "EVENTS"
-            assert len(hdul[1].data) == 3
-            np.testing.assert_allclose(hdul["GTI"].data["START"], [0.5])
-            np.testing.assert_allclose(hdul["GTI"].data["STOP"], [3.5])
+            assert len(hdul[1].data) == len(measured.time)
+            np.testing.assert_array_equal(hdul["GTI"].data["START"], measured.gti[:, 0])
+            np.testing.assert_array_equal(hdul["GTI"].data["STOP"], measured.gti[:, 1])
             assert hdul[1].header["HDUCLAS1"] == "GENERIC"
         # The installed generic Stingray reader can recover event columns only
         # when fmt='fits' is explicit.  GTI is preserved in our separate FITS
@@ -1514,16 +1673,18 @@ def test_event_list_export_is_exclusive_and_reopen_verified(
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", AstropyUserWarning)
             generic = EventList.read(str(path), fmt="fits")
-        np.testing.assert_allclose(generic.time, [1.0, 2.0, 3.0])
-        np.testing.assert_array_equal(generic.pi, [0, 1, 2])
-        np.testing.assert_allclose(generic.energy, [9.0, 9.0, 9.0])
-        assert generic.mjdref == pytest.approx(58_000.125)
+        np.testing.assert_array_equal(generic.time, measured.time)
+        np.testing.assert_array_equal(generic.pi, measured.pi)
+        np.testing.assert_array_equal(generic.energy, measured.energy)
+        assert generic.mjdref == pytest.approx(measured.mjdref)
         assert 'fmt="ogip"' not in inspect.getsource(service.export_object).lower()
     else:
         parsed = json.loads(path.read_text(encoding="utf-8"))
         assert parsed["schema"] == "stingray-explorer.tabular.v1"
-        assert parsed["row_count"] == 3
+        assert parsed["row_count"] == len(measured.time)
         assert set(parsed["column_units"]) == set(parsed["columns"])
+        for field in ("time", "pi", "energy", "detector_id"):
+            np.testing.assert_array_equal(parsed["columns"][field], getattr(measured, field))
         json.dumps(parsed, allow_nan=False)
 
 
@@ -1534,37 +1695,34 @@ def test_event_list_export_is_exclusive_and_reopen_verified(
         ("analysis_result", "result", "json"),
     ],
 )
-def test_other_tabular_objects_export(
-    service, tmp_path, object_type, object_name, export_format
-):
+def test_other_tabular_objects_export(tmp_path, object_type, object_name, export_format, grant_session):
+    grant_session.submit(_other_tabular_objects_export, tmp_path, object_type, object_name, export_format).result(timeout=60)
+
+
+def _other_tabular_objects_export(tmp_path, object_type, object_name, export_format):
+    io_state = actual_state()
+    service = IOUtilityService(io_state)
     path = tmp_path / f"output.{export_format}"
     result = service.export_object(
         object_type,
         object_name,
         export_format,
         str(path),
-        make_grant(path, "write"),
+        grant(path, "write"),
     )
     assert result["success"], result
     assert result["data"]["verified"] is True
 
 
 @pytest.mark.parametrize("export_format", ["json", "ecsv", "fits"])
-def test_analysis_units_metadata_and_provenance_are_preserved(
-    service, io_state, tmp_path, export_format
-):
-    io_state.add_analysis_result(
-        "timing lags",
-        {
-            "freq": [1.0, 2.0],
-            "time_lags": [0.1, 0.2],
-            "metadata": {
-                "units": {"freq": "Hz", "time_lags": "s"},
-                "method": "cross-spectrum",
-            },
-            "provenance": {"operation": "time_lag", "source": ["a", "b"]},
-        },
-    )
+def test_analysis_units_metadata_and_provenance_are_preserved(tmp_path, export_format, grant_session):
+    grant_session.submit(_analysis_units_metadata_and_provenance_are_preserved, tmp_path, export_format).result(timeout=60)
+
+
+def _analysis_units_metadata_and_provenance_are_preserved(tmp_path, export_format):
+    io_state = actual_state()
+    service = IOUtilityService(io_state)
+    measured = actual_lags(io_state)
     path = tmp_path / f"timing-lags.{export_format}"
 
     result = service.export_object(
@@ -1572,21 +1730,24 @@ def test_analysis_units_metadata_and_provenance_are_preserved(
         "timing lags",
         export_format,
         str(path),
-        make_grant(path, "write"),
+        grant(path, "write"),
     )
 
     assert result["success"], result
     if export_format == "json":
         payload = json.loads(path.read_text(encoding="utf-8"))
-        assert payload["column_units"] == {"freq": "Hz", "time_lags": "s"}
-        assert payload["metadata"]["metadata"]["method"] == "cross-spectrum"
-        assert payload["metadata"]["provenance"]["operation"] == "time_lag"
+        assert payload["column_units"]["freq"] == "Hz"
+        assert payload["column_units"]["time_lags"] == "s"
+        assert payload["metadata"]["metadata"] == measured["metadata"]
+        assert payload["metadata"]["provenance"] == measured["provenance"]
+        np.testing.assert_array_equal(payload["columns"]["time_lags"], measured["time_lags"])
     elif export_format == "ecsv":
         table = Table.read(path, format="ascii.ecsv")
         assert str(table["freq"].unit) == "Hz"
         assert str(table["time_lags"].unit) == "s"
-        assert table.meta["metadata"]["method"] == "cross-spectrum"
-        assert table.meta["provenance"]["operation"] == "time_lag"
+        assert table.meta["metadata"] == measured["metadata"]
+        assert table.meta["provenance"] == measured["provenance"]
+        np.testing.assert_array_equal(table["time_lags"], measured["time_lags"])
     else:
         with fits.open(path, checksum=True) as hdul:
             assert hdul["DATA"].columns["freq"].unit == "Hz"
@@ -1595,16 +1756,24 @@ def test_analysis_units_metadata_and_provenance_are_preserved(
             if isinstance(encoded, bytes):
                 encoded = encoded.decode("ascii")
             metadata = json.loads(encoded)
-            assert metadata["metadata"]["method"] == "cross-spectrum"
-            assert metadata["provenance"]["operation"] == "time_lag"
+            assert metadata["metadata"] == measured["metadata"]
+            assert metadata["provenance"] == measured["provenance"]
+            np.testing.assert_array_equal(hdul["DATA"].data["time_lags"], measured["time_lags"])
 
 
-def test_analysis_quantity_columns_keep_their_units(service, io_state, tmp_path):
+def test_analysis_quantity_columns_keep_their_units(tmp_path, grant_session):
+    grant_session.submit(_analysis_quantity_columns_keep_their_units, tmp_path).result(timeout=60)
+
+
+def _analysis_quantity_columns_keep_their_units(tmp_path):
+    io_state = actual_state()
+    service = IOUtilityService(io_state)
+    measured = actual_lags(io_state)
     io_state.add_analysis_result(
         "quantity lags",
         {
-            "frequency": np.asarray([1.0, 2.0]) * u.Hz,
-            "lag": np.asarray([0.1, 0.2]) * u.s,
+            "frequency": np.asarray(measured["freq"]) * u.Hz,
+            "lag": np.asarray(measured["time_lags"]) * u.s,
         },
     )
     path = tmp_path / "quantity-lags.json"
@@ -1614,12 +1783,13 @@ def test_analysis_quantity_columns_keep_their_units(service, io_state, tmp_path)
         "quantity lags",
         "json",
         str(path),
-        make_grant(path, "write"),
+        grant(path, "write"),
     )
 
     assert result["success"], result
     payload = json.loads(path.read_text(encoding="utf-8"))
     assert payload["column_units"] == {"frequency": "Hz", "lag": "s"}
+    np.testing.assert_array_equal(payload["columns"]["lag"], measured["time_lags"])
 
 
 def test_analysis_catalog_checks_row_cap_before_table_copy(
@@ -2387,16 +2557,22 @@ def test_saved_result_with_selection_exports_lineage_as_metadata(
         assert ranges == [[0.5, 3.0], [3.0, 10.0]]
 
 
-def test_event_export_rejects_reuse_of_selected_name(service, io_state, tmp_path):
+def test_event_export_rejects_reuse_of_selected_name(tmp_path, grant_session):
+    grant_session.submit(_event_export_rejects_reuse_of_selected_name, tmp_path).result(timeout=60)
+
+
+def _event_export_rejects_reuse_of_selected_name(tmp_path):
+    io_state = actual_state()
+    service = IOUtilityService(io_state)
     original_id = io_state.get_event_identity("events")
     io_state.remove_event_data("events")
-    replacement = EventList(time=np.array([19.0, 20.0]), gti=np.array([[18.0, 21.0]]))
+    replacement = observed_window(((18, 21),))
     io_state.add_event_data("events", replacement)
     path = tmp_path / "snapshot.ecsv"
 
     def export(identity):
         return service.export_object(
-            "event_list", "events", "ecsv", str(path), make_grant(path, "write"),
+            "event_list", "events", "ecsv", str(path), grant(path, "write"),
             expected_result_id=identity,
         )
 
@@ -2552,17 +2728,22 @@ def test_response_lookup_unitless_and_bounded(service, tmp_path):
 
 
 @pytest.mark.parametrize("fmt", ["ecsv", "json", "fits"])
-def test_export_preserves_active_curve_clock(service, tmp_path, fmt):
+def test_export_preserves_active_curve_clock(tmp_path, fmt, grant_session):
+    grant_session.submit(_export_preserves_active_curve_clock, tmp_path, fmt).result(timeout=60)
+
+
+def _export_preserves_active_curve_clock(tmp_path, fmt):
+    io_state = actual_state()
+    service = IOUtilityService(io_state)
     curve = service.state.get_lightcurve_data("curve")
-    curve.timesys = "TDB"
-    curve.timeref = "SOLARSYSTEM"
-    curve.ephem = "DE430"
-    curve.gti = np.array([[0.5, 3.5]])
+    assert curve.timesys.upper() == "TDB"
+    assert curve.timeref.upper() == "SOLARSYSTEM"
+    assert curve.ephem.upper() == "DE430"
     # An inherited FITS card is historical. The live clock governs the output.
     curve.header = fits.Header({"TIMESYS": "TT", "TIMEREF": "LOCAL"})
     path = tmp_path / f"curve.{fmt}"
     result = service.export_object(
-        "lightcurve", "curve", fmt, str(path), make_grant(path, "write")
+        "lightcurve", "curve", fmt, str(path), grant(path, "write")
     )
     assert result["success"], result
     if fmt == "json":
@@ -2573,22 +2754,31 @@ def test_export_preserves_active_curve_clock(service, tmp_path, fmt):
         with fits.open(path) as hdus:
             meta = json.loads(hdus["METADATA"].data["JSON"][0])
             for hdu in (hdus["DATA"], hdus["GTI"]):
-                assert hdu.header["TIMESYS"] == "TDB"
-                assert hdu.header["TIMEREF"] == "SOLARSYSTEM"
-                assert hdu.header["PLEPHEM"] == "DE430"
+                assert hdu.header["TIMESYS"].upper() == "TDB"
+                assert hdu.header["TIMEREF"].upper() == "SOLARSYSTEM"
+                assert hdu.header["PLEPHEM"].upper() == "DE430"
                 assert hdu.header["MJDREFI"] + hdu.header["MJDREFF"] == curve.mjdref
-    assert meta["timesys"] == "TDB"
-    assert meta["timeref"] == "SOLARSYSTEM"
-    assert meta["ephem"] == "DE430"
+    assert meta["timesys"] == curve.timesys
+    assert meta["timeref"] == curve.timeref
+    assert meta["ephem"] == curve.ephem
     assert "TT" in meta["header"]
     assert meta["mjdref"] == curve.mjdref
     assert curve.header["TIMESYS"] == "TT"
 
 
-def test_export_does_not_invent_clock_when_missing(service, tmp_path):
+def test_export_does_not_invent_clock_when_missing(tmp_path, grant_session):
+    grant_session.submit(_export_does_not_invent_clock_when_missing, tmp_path).result(timeout=60)
+
+
+def _export_does_not_invent_clock_when_missing(tmp_path):
+    io_state = actual_state()
+    service = IOUtilityService(io_state)
+    curve = io_state.get_lightcurve_data("curve")
+    for field in ("timesys", "timeref", "ephem", "header"):
+        setattr(curve, field, None)
     path = tmp_path / "unknown.fits"
     result = service.export_object(
-        "lightcurve", "curve", "fits", str(path), make_grant(path, "write")
+        "lightcurve", "curve", "fits", str(path), grant(path, "write")
     )
     assert result["success"], result
     with fits.open(path) as hdus:
@@ -2597,7 +2787,13 @@ def test_export_does_not_invent_clock_when_missing(service, tmp_path):
 
 
 @pytest.mark.parametrize("fmt", ["ecsv", "json", "fits", "hdf5"])
-def test_identified_event_file_retains_dataset_history(service, io_state, tmp_path, fmt):
+def test_identified_event_file_retains_dataset_history(tmp_path, fmt, grant_session):
+    grant_session.submit(_identified_event_file_retains_dataset_history, tmp_path, fmt).result(timeout=60)
+
+
+def _identified_event_file_retains_dataset_history(tmp_path, fmt):
+    io_state = actual_state()
+    service = IOUtilityService(io_state)
     import services.io_utility_service as io_module
     from services.data_service import DataService
 
@@ -2605,10 +2801,10 @@ def test_identified_event_file_retains_dataset_history(service, io_state, tmp_pa
         pytest.importorskip("h5py")
     original_id = io_state.get_event_identity("events")
     event = io_state.get_event_data("events")
-    event.timesys, event.timeref, event.ephem = "TDB", "SOLARSYSTEM", "DE430"
+    assert event.timesys.upper() == "TDB" and event.timeref.upper() == "SOLARSYSTEM"
     path = tmp_path / f"observation.{fmt}"
     result = service.export_object(
-        "event_list", "events", fmt, str(path), make_grant(path, "write"), original_id
+        "event_list", "events", fmt, str(path), grant(path, "write"), original_id
     )
     assert result["success"], result
     expected = result["data"]["result_identity"]
@@ -2626,19 +2822,19 @@ def test_identified_event_file_retains_dataset_history(service, io_state, tmp_pa
     assert meta["event_export_history"] == [expected]
     if fmt == "ecsv":
         loaded = DataService(io_state).load_event_list(
-            str(path), "copy", fmt="ascii.ecsv", file_grant=make_grant(path, "read")
+            str(path), "copy", fmt="ascii.ecsv", file_grant=grant(path, "read")
         )
         assert loaded["success"], loaded
         copy = io_state.get_event_data("copy")
         assert copy.event_export_history == [expected]
-        assert copy.timesys == "TDB" and copy.timeref == "SOLARSYSTEM"
+        assert copy.timesys.upper() == "TDB" and copy.timeref.upper() == "SOLARSYSTEM"
         np.testing.assert_array_equal(copy.time, event.time)
         np.testing.assert_array_equal(copy.gti, event.gti)
         copy_id = io_state.get_event_identity("copy")
         assert copy_id != original_id
         again = tmp_path / "copy.json"
         second = service.export_object(
-            "event_list", "copy", "json", str(again), make_grant(again, "write"), copy_id
+            "event_list", "copy", "json", str(again), grant(again, "write"), copy_id
         )
         assert second["success"], second
         assert json.loads(again.read_bytes())["metadata"]["event_export_history"] == [
@@ -2729,12 +2925,18 @@ def test_corrected_event_times_keep_active_clock_and_both_parent_ids(
     "First line\nSecond line", "π\n\n# 'quoted' \"text\"\nEnd\n",
     "never fold\r\nnext line", "  preserve\n leading indentation\n",
 ])
-def test_multiline_provenance_round_trips_in_ecsv(service, io_state, tmp_path, text):
+def test_multiline_provenance_round_trips_in_ecsv(tmp_path, text, grant_session):
+    grant_session.submit(_multiline_provenance_round_trips_in_ecsv, tmp_path, text).result(timeout=60)
+
+
+def _multiline_provenance_round_trips_in_ecsv(tmp_path, text):
+    io_state = actual_state()
+    service = IOUtilityService(io_state)
     events = io_state.get_event_data("events")
     events.event_lineage = {"operation": "custom", "parameters": {"notes": [text, text]}}
     path = tmp_path / "multiline.ecsv"
     result = service.export_object(
-        "event_list", "events", "ecsv", str(path), make_grant(path, "write"),
+        "event_list", "events", "ecsv", str(path), grant(path, "write"),
         io_state.get_event_identity("events"),
     )
     assert result["success"], result
