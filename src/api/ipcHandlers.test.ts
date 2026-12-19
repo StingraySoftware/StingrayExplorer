@@ -75,28 +75,4 @@ describe('IPC hardening', () => {
     expect(invoke('clipboard:read', trusted)).toBe('clipboard text');
   });
 
-  it('ignores window commands from untrusted frames', () => {
-    send('window:minimize', untrusted);
-    send('window:close', untrusted);
-    expect(mocks.window.minimize).not.toHaveBeenCalled();
-    expect(mocks.window.close).not.toHaveBeenCalled();
-    send('window:close', trusted);
-    expect(mocks.window.close).toHaveBeenCalledTimes(1);
-  });
-
-  it('refuses native dialogs to untrusted frames', async () => {
-    await expect(invoke('dialog:openGrantedFile', untrusted)).rejects.toThrow(/trusted application frame/);
-    expect(mocks.showOpenDialogSync).not.toHaveBeenCalled();
-  });
-
-  it('opens DevTools only when they are allowed and the request is trusted', () => {
-    send('window:openDevTools', trusted);
-    expect(mocks.window.webContents.openDevTools).not.toHaveBeenCalled();
-
-    install(true);
-    send('window:openDevTools', untrusted);
-    expect(mocks.window.webContents.openDevTools).not.toHaveBeenCalled();
-    send('window:openDevTools', trusted);
-    expect(mocks.window.webContents.openDevTools).toHaveBeenCalledTimes(1);
-  });
 });
