@@ -5,13 +5,13 @@ from hashlib import sha256
 from astropy.io import fits
 import numpy as np
 
-from services.curve_transforms import observed_runs
+from services.curve_transforms import CurveTransformRequest, CurveTransformService, observed_runs
 from services.io_utility_service import IOUtilityService
 from services.lightcurve_files import describe_lightcurve_hdus, read_lightcurve_fits
 from services.lightcurve_service import LightcurveService
 from services.state_manager import StateManager
 from tests.mission_session import grant, grant_session as grant_session
-from tests.test_curve_corrections import measured_fits
+from tests.test_curve_corrections import baseline_source, dense_baseline, measured_fits
 from tests.test_curve_transforms import apply, install
 from tests.test_lightcurve_gti_reference import selection
 
@@ -130,3 +130,61 @@ def _raw(directory):
     pick = [2, 3, 4, 8, 9, 10, 11]
     expected = original.counts[pick] / original.frac_exp[pick]
     np.testing.assert_allclose(result.counts, expected, rtol=2e-16, atol=0)
+
+
+def test_imported_baseline_cannot_be_subtracted_twice(grant_session, tmp_path):
+    grant_session.submit(_baseline, tmp_path).result(timeout=60)
+
+
+def _refuse_repeat(state, name, method, **options):
+    response = CurveTransformService(state).run(
+        CurveTransformRequest(
+            name=name, expected_result_id=state.get_lightcurve_identity(name),
+            method=method, output_name="again", **options,
+        )
+    )
+    assert not response["success"] and "already subtracted" in str(response)
+    assert not state.get_lightcurve_identity("again")
+
+
+def _baseline(directory):
+    state = StateManager()
+    args = baseline_source(state)
+    apply(state, args, "baseline", "residual")
+    copy = _export_import(state, "residual", directory)
+    _refuse_repeat(
+        state, "residual_copy", "baseline", smoothing=250.0, asymmetry=0.04, iterations=6
+    )
+    raw = state.get_lightcurve_data("signal").counts
+    expected = np.r_[dense_baseline(raw[:7]), dense_baseline(raw[9:])]
+    np.testing.assert_allclose(copy.baseline_counts, expected, rtol=1e-10)
+    np.testing.assert_array_equal(copy.baseline_counts, state.get_lightcurve_data("residual").baseline_counts)
+    np.testing.assert_array_equal(copy.counts_err, np.sqrt(np.r_[raw[:7], raw[9:]]))
+
+
+def test_background_controls_and_correction_survive_import(grant_session, tmp_path):
+    grant_session.submit(_background, tmp_path).result(timeout=60)
+
+
+def _background(directory):
+    state = StateManager()
+    install(state, "bands")
+    original = state.get_lightcurve_data("bands")
+    copy = _export_import(state, "bands", directory)
+    for key in ("bg_counts", "bg_ratio"):
+        np.testing.assert_array_equal(getattr(copy, key), getattr(original, key))
+    args = dict(name="bands_copy", expected_result_id=state.get_lightcurve_identity("bands_copy"))
+    (product,) = apply(state, args, "exposure", "scaled", min_exposure=0.75)
+    apply(state, dict(name="scaled", expected_result_id=product["result_id"]), "subtract_background", "net")
+    net = _export_import(state, "net", directory)
+    _refuse_repeat(state, "net_copy", "subtract_background")
+    pick = [2, 3, 4, 8, 9, 10, 11]
+    raw, control, live = (v[pick] for v in (original.counts, original.bg_counts, original.frac_exp))
+    for key, values in (
+        ("counts", (raw - control) / live),
+        ("counts_err", np.sqrt(raw + control) / live),
+        ("background_estimate", control / live),
+        ("background_error", np.sqrt(control) / live),
+    ):
+        np.testing.assert_allclose(getattr(net, key), values, rtol=1e-14, atol=1e-14)
+        np.testing.assert_array_equal(getattr(net, key), getattr(state.get_lightcurve_data("net"), key))

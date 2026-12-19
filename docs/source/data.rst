@@ -212,6 +212,9 @@ Light Curve
    original exclusions. The loader keeps raw ``frac_exp`` separate from
    previously applied ``input_frac_exp``. **Correct exposure** can apply
    a stricter threshold without dividing those counts and errors again.
+   The same tables preserve background counts and scale factors. If a
+   baseline or background has already been subtracted, its saved estimate
+   prevents applying that correction a second time.
 
 Check the energy origin in **View details** or **Full preview → Energy & PI**.
 The app distinguishes energies read from a FITS file, reader estimates,

@@ -419,6 +419,22 @@ def _exported_sampling(hdu, accepted):
     return saved
 
 
+def _exported_corrections(hdu, shape):
+    """Retain measured controls and the columns guarding repeated corrections."""
+    names = _column_names(hdu)
+    if ("BACKGROUND_ESTIMATE" in names) != ("BACKGROUND_ERROR" in names):
+        raise LightcurveFileError("Incomplete exported background correction.")
+    corrections = {}
+    for key in ("bg_counts", "bg_ratio", "baseline_counts", "background_estimate", "background_error"):
+        if key.upper() not in names:
+            continue
+        data = np.asarray(hdu.data[key])
+        if data.shape != shape or data.dtype.kind not in "iuf":
+            raise LightcurveFileError(f"Invalid exported {key} column.")
+        corrections[key] = data.copy()
+    return corrections
+
+
 def _center_time_bins(fields, header, gti_extension):
     """Convert FITS time tags to the bin centers required by Lightcurve."""
     pixel = header.get("TIMEPIXR")
@@ -476,6 +492,7 @@ def read_lightcurve_fits(
         )
         exported = _is_explorer_curve(hdul, rate_hdu, column)
         sampling = _exported_sampling(rate_hdu, accepted) if exported else {}
+        corrections = _exported_corrections(rate_hdu, accepted.shape) if exported else {}
         reference = _time_table_reference(header)
         gti_extension = _gti_extension(hdul, rate_hdu, reference)
         if gti_extension:
@@ -559,7 +576,7 @@ def read_lightcurve_fits(
             )
         # The generic exporter preserves measurements on the original grid.
         # Apply its flags after reading, without rescaling or erasing rows.
-        for key, values in sampling.items():
+        for key, values in {**sampling, **corrections}.items():
             setattr(lightcurve, key, values)
         accepted = sampling.get("exposure_accepted", accepted)
         excluded = int(np.count_nonzero(~accepted))
@@ -610,6 +627,8 @@ def read_lightcurve_fits(
         }
         if sampling:
             provenance["exported_sampling_columns"] = sorted(sampling)
+        if corrections:
+            provenance["exported_correction_columns"] = sorted(corrections)
         if padded:
             provenance["padded_rows"] = True
         if timepixr is not None:
