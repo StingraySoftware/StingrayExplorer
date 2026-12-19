@@ -19,6 +19,7 @@ from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Tuple
 from models.event_formats import (
     require_batch_input_formats,
     require_input_event_format,
+    shared_batch_formats,
 )
 from models.job import Job, JobStatus, JobType
 from services.job_memory import JobMemoryBudget
@@ -968,6 +969,10 @@ class JobManager:
             params = job.params
             private = self._private_resources(job.id)
             files = private["files"]
+            formats = (
+                shared_batch_formats(files, params.get("shared_fmt", "ogip"))
+                if params.get("use_same_settings") else []
+            )
             total = len(files)
             successful = []
             failed = []
@@ -983,7 +988,7 @@ class JobManager:
                     return
 
                 if params.get("use_same_settings"):
-                    fmt = params.get("shared_fmt", "ogip")
+                    fmt = formats[index]
                     rmf_file = private.get("shared_rmf_file")
                     columns = params.get("shared_additional_columns")
                     high_precision = params.get("shared_high_precision", False)

@@ -44,6 +44,7 @@ except ImportError:  # Optional format support must not prevent app startup.
 from models.event_formats import (
     require_batch_input_formats,
     require_input_event_format,
+    shared_batch_formats,
 )
 
 from models.event_selection import EventSelection
@@ -3656,11 +3657,13 @@ class DataService(BaseService):
                         )
                     )
 
+            formats = shared_batch_formats(files, shared_fmt) if use_same_settings else []
+
             def load_single(index: int) -> Dict[str, Any]:
                 item = files[index]
                 name = item["name"]
                 if use_same_settings:
-                    fmt = shared_fmt
+                    fmt = formats[index]
                     rmf_path = shared_rmf_file
                     columns = shared_additional_columns
                     high_precision = shared_high_precision
@@ -3671,7 +3674,6 @@ class DataService(BaseService):
                     range_end = shared_time_range_end
                     event_start = shared_event_start_index
                     event_count = shared_event_count
-                    notes = None
                 else:
                     fmt = item.get("fmt", "ogip")
                     rmf_path = item.get("rmf_file")
@@ -3684,7 +3686,7 @@ class DataService(BaseService):
                     range_end = item.get("time_range_end")
                     event_start = item.get("event_start_index")
                     event_count = item.get("event_count")
-                    notes = item.get("notes")
+                notes = item.get("notes")
 
                 try:
                     if use_partial and partial_mode == "time_range":

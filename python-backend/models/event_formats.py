@@ -68,3 +68,21 @@ def require_batch_input_formats(
                 raise ValueError(f"files[{index}].fmt: {exc}") from exc
         validated_files.append(validated_config)
     return validated_files, validated_shared
+
+
+def shared_batch_formats(files: list[dict[str, Any]], shared: InputEventFormat) -> list[InputEventFormat]:
+    """Resolve mixed selections before gzip decoding and partial-load routing."""
+    def recognized(path: str) -> InputEventFormat | None:
+        path = path.lower()
+        if path.endswith((".hdf5", ".h5")):
+            return "hdf5"
+        if path.endswith(".ecsv"):
+            return "ascii.ecsv"
+        if path.removesuffix(".gz").endswith((".evt", ".fits", ".fit", ".fts")):
+            return "fits" if shared == "fits" else "ogip"
+        return None
+
+    detected = [recognized(str(item["file_path"])) for item in files]
+    if len(set(detected) - {None}) < 2:
+        return [shared] * len(files)
+    return [fmt or shared for fmt in detected]
