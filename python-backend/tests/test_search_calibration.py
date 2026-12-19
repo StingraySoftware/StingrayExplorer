@@ -1,10 +1,11 @@
-"""Reproduce the conditional null without any search or pulse kernel."""
+"""Check numerical null outputs separately from clock eligibility for inference."""
 
 from copy import deepcopy
 
 import numpy as np
 import pytest
 from stingray import EventList
+from stingray.pulse.pulsar import ef_profile_stat, pulse_phase, z_n_events
 
 from services.pulsar_math import compute_pulsar_search
 from services.pulsar_products import (
@@ -14,23 +15,11 @@ from services.pulsar_products import (
 )
 from services.pulsar_service import PulsarService
 from services.state_manager import StateManager
+from tests.mission_rxte import local_epoch_events
 
 
-def setup(method="epoch_folding", dt=0.0):
-    state = StateManager()
-    # Two GTIs with unequal exposures, with one photon in the gap.
-    state.add_event_data(
-        "source",
-        EventList(
-            time=[0, 0.5, 0.82, 2.0, 4.1, 4.8, 5.0, 5.2, 6.125],
-            gti=[[0.0, 1.0], [4.0, 7.0]],
-            dt=dt,
-        ),
-    )
-    request = dict(
-        event_list_name="source",
-        expected_event_list_id=state.get_event_identity("source"),
-        output_name="calibrated",
+def settings_for(method="epoch_folding"):
+    return dict(
         frequency_min=0.5,
         frequency_max=1.5,
         frequency_count=5,
@@ -43,7 +32,31 @@ def setup(method="epoch_folding", dt=0.0):
             null_model="conditional_homogeneous_poisson", simulations=99, seed=186
         ),
     )
-    return state, request
+
+
+def request_for(state, settings):
+    return dict(
+        event_list_name="source",
+        expected_event_list_id=state.get_event_identity("source"),
+        output_name="calibrated",
+        **settings,
+    )
+
+
+def observed_rows():
+    raw = local_epoch_events()
+    # Three PCA rows in the first GTI, one excluded row, five in the second.
+    indices = np.concatenate(
+        [
+            np.flatnonzero((raw.time >= start) & (raw.time < stop))[:count]
+            for start, stop, count in [(0, 1, 3), (1, 4, 1), (4, 7, 5)]
+        ]
+    )
+    events = raw.apply_mask(np.isin(np.arange(len(raw.time)), indices), inplace=False)
+    events.gti = np.array([[0.0, 1.0], [4.0, 7.0]])
+    assert len(events.time) == 9 and events.dt == 2**-20
+    np.testing.assert_array_equal(events.time, raw.time[indices])
+    return events
 
 
 def independent(method):
@@ -69,7 +82,17 @@ def independent(method):
 
 @pytest.mark.parametrize("method", ["epoch_folding", "z2_n"])
 def test_conditional_window_maxima_and_probability(method):
-    state, request = setup(method)
+    # Legacy service round trip, pending an eligible continuous observation.
+    state = StateManager()
+    state.add_event_data(
+        "source",
+        EventList(
+            time=[0, 0.5, 0.82, 2.0, 4.1, 4.8, 5.0, 5.2, 6.125],
+            gti=[[0.0, 1.0], [4.0, 7.0]],
+            dt=0.0,
+        ),
+    )
+    request = request_for(state, settings_for(method))
     response = PulsarService(state).search(request)
     assert response["success"], response["message"]
     view = response["data"]
@@ -102,17 +125,58 @@ def test_conditional_window_maxima_and_probability(method):
                 validate(altered)
 
 
+@pytest.mark.parametrize("method", ["epoch_folding", "z2_n"])
+def test_rxte_conditional_kernel(method):
+    events = observed_rows()
+    settings = settings_for(method)
+    state = StateManager()
+    state.add_event_data("source", events)
+    service = PulsarService(state)
+    refused = service.search(request_for(state, settings))
+    assert not refused["success"] and "quantized" in refused["message"]
+    assert state.get_analysis_result("calibrated") is None
+
+    # Exercise numerical output only. No continuous-clock probability may
+    # be published for these intentionally selected, quantized photons.
+    result = compute_pulsar_search(events.time, events.gti, settings)
+    statistics = result["arrays"]["statistics"]
+    times = np.delete(events.time, 3) - 1
+    expected = []
+    for f in [0.5, 0.75, 1.0, 1.25, 1.5]:
+        phase = pulse_phase(times, f, 0.03125)
+        if method == "epoch_folding":
+            profile = np.histogram(phase, np.arange(5) / 4)[0]
+            expected.append(ef_profile_stat(profile))
+        else:
+            expected.append(z_n_events(phase, 2))
+    np.testing.assert_allclose(statistics, expected, rtol=0, atol=1e-12)
+    inference = result["inference"]
+    reference = independent(method)
+    trials = inference["calibration"]
+    np.testing.assert_allclose(trials["maxima"], reference, rtol=0, atol=1e-12)
+    observed = max(expected)
+    if method == "epoch_folding":
+        observed = round(2 * observed) / 2  # eight events across four bins
+    exceedances = np.count_nonzero(reference >= observed)
+    assert trials["exceedances"] == exceedances
+    assert inference["global_p_value"] == (1 + exceedances) / 100
+    assert inference["independent_trials"] is None
+    assert all(value is None for value in inference["local_p_values"])
+
+
 @pytest.mark.parametrize(
-    ("dt", "changes", "message"),
+    ("changes", "message"),
     [
-        (0.25, {}, "quantized"),
-        (0.0, {"simulations": 1}, "simulations"),
-        (0.0, {"null_model": "red_noise"}, "null_model"),
-        (0.0, {"seed": True}, "seed"),
+        ({}, "quantized"),
+        ({"simulations": 1}, "simulations"),
+        ({"null_model": "red_noise"}, "null_model"),
+        ({"seed": True}, "seed"),
     ],
 )
-def test_refuse_unsupported_null_models(dt, changes, message):
-    state, request = setup(dt=dt)
+def test_refuse_unsupported_null_models(changes, message):
+    state = StateManager()
+    state.add_event_data("source", observed_rows())
+    request = request_for(state, settings_for())
     request["calibration"].update(changes)
     response = PulsarService(state).search(request)
     assert not response["success"] and message in response["message"].lower()
@@ -122,21 +186,17 @@ def test_refuse_unsupported_null_models(dt, changes, message):
 def test_calibration_budget_and_cancellation():
     from services.psd_fit_math import FitCancelled
 
-    _, request = setup()
-    settings = {
-        k: v
-        for k, v in request.items()
-        if k not in {"event_list_name", "expected_event_list_id", "output_name"}
-    }
+    events = observed_rows()
+    settings = settings_for()
     with pytest.raises(ValueError, match="calibration"):
         compute_pulsar_search(
-            [0.1], [[0.0, 1.0]], {**settings, "frequency_count": 8192}
+            events.time, events.gti, {**settings, "frequency_count": 8192}
         )
     progress = []
     with pytest.raises(FitCancelled):
         compute_pulsar_search(
-            [0.1],
-            [[0.0, 1.0]],
+            events.time,
+            events.gti,
             settings,
             cancel_check=lambda: len(progress) > 10,
             progress_callback=lambda x, _: progress.append(x),
@@ -145,13 +205,27 @@ def test_calibration_budget_and_cancellation():
 
 
 def test_no_exceedances_has_finite_resolution_and_preserves_input():
-    state, request = setup()
-    events = EventList(time=np.arange(128) / 12800, gti=[[0.0, 4.0]], dt=0.0)
+    # Barycentering moves arrivals off the original PCA tick grid. Use the
+    # leading edges of measured quarter-second bins for a known clock alias.
+    raw = local_epoch_events()
+    events = raw.apply_mask((raw.time >= 0) & (raw.time < 4), inplace=False)
+    events.gti = np.array([[0.0, 4.0]])
+    original = events.time.copy()
+    assert len(original) == 129 and events.dt == 2**-20
+    ticks = np.floor(original * 4) / 4
+    assert np.all((ticks <= original) & (original < ticks + 0.25))
+    before = ticks.copy()
+    settings = settings_for()
+    settings.update(frequency_min=3.5, frequency_max=4.5, fdot=0)
+    state = StateManager()
     state.add_event_data("source", events)
-    request["expected_event_list_id"] = state.get_event_identity("source")
-    response = PulsarService(state).search(request)
-    assert response["success"], response["message"]
-    inference = response["data"]["inference"]
+    response = PulsarService(state).search(request_for(state, settings))
+    assert not response["success"] and "quantized" in response["message"]
+    assert state.get_analysis_result("calibrated") is None
+    result = compute_pulsar_search(ticks, events.gti, settings)
+    inference = result["inference"]
+    assert inference["calibration"]["observed_maximum"] == 3 * len(original)
     assert inference["calibration"]["exceedances"] == 0
     assert inference["global_p_value"] == inference["calibration"]["resolution"] == 0.01
-    np.testing.assert_array_equal(events.time, np.arange(128) / 12800)
+    np.testing.assert_array_equal(events.time, original)
+    np.testing.assert_array_equal(ticks, before)
