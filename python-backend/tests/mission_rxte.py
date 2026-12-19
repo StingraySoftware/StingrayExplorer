@@ -73,6 +73,21 @@ def local_epoch_events():
     return rebased
 
 
+def observed_window(intervals=((0, 64),), *, pi=None):
+    """Select measured photons and GTIs on the exactly rebased M82 clock."""
+    events = local_epoch_events()
+    gti = np.array(intervals, dtype=np.longdouble)
+    assert events.gti[0, 0] <= gti[0, 0] < gti[-1, 1] <= events.gti[0, 1]
+    keep = np.logical_or.reduce([
+        (events.time >= lo) & (events.time < hi) for lo, hi in gti
+    ])
+    if pi is not None:
+        keep &= (events.pi >= pi[0]) & (events.pi < pi[1])
+    selected = events.apply_mask(keep)
+    selected.gti = gti
+    return selected
+
+
 def empty_pi_band(intervals):
     """Native empty list from an unpopulated PI channel inside real exposure."""
     events = local_epoch_events()

@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from services.job_manager import JobManager
-from tests.test_color_service import _events
+from tests.mission_rxte import observed_window
 from tests.test_process_jobs import _client, _wait
 from tests.test_workspace_workflow import _empty_app
 
@@ -29,14 +29,14 @@ async def test_colour_destination_rejects_reused_observation_name(route, backgro
     app = _empty_app()
     state = app.state.state_manager
     jobs = app.state.job_manager = JobManager(state, None, max_workers=1)
-    state.add_event_data("obs", _events())
+    state.add_event_data("obs", observed_window())
     original = state.get_event_identity("obs")
     try:
         async with await _client(app) as client:
             diagram = (await client.post(COLOUR, json={"event_list_name": "obs", **PARAMS[COLOUR]})).json()
             assert diagram["success"], diagram
             assert state.remove_event_data("obs")
-            state.add_event_data("obs", _events(seed=22))
+            state.add_event_data("obs", observed_window(((8, 72),)))
             assert state.get_event_identity("obs") != original
             params = {**PARAMS[route], "event_list_name": "obs", "output_name": "followup",
                       "expected_dataset_id": original}
@@ -61,7 +61,7 @@ async def test_colour_sources_and_selected_photons_survive_handoffs(background):
     app = _empty_app()
     state = app.state.state_manager
     jobs = app.state.job_manager = JobManager(state, None, max_workers=1)
-    events = _events(n=40000)
+    events = observed_window()
     state.add_event_data("obs", events)
     dataset_id = state.get_event_identity("obs")
     try:
@@ -87,7 +87,8 @@ async def test_colour_sources_and_selected_photons_survive_handoffs(background):
             curve = await submit(CURVE, "curve", expected_dataset_id=diagram["source_dataset_id"])
             assert curve["inputs"][0]["dataset_id"] == dataset_id
             inside = (events.energy >= 1) & (events.energy < 7)
-            counts = np.histogram(events.time[inside], np.arange(9) * 8)[0]
+            assert len(events.time) == 2198
+            counts = np.diff(np.searchsorted(events.time[inside], np.arange(9) * 8))
             np.testing.assert_array_equal(curve["counts"], counts)
             np.testing.assert_array_equal(diagram["intensity"], counts / 8)
             power = await submit(POWER, "power", expected_dataset_id=diagram["source_dataset_id"])
@@ -122,7 +123,7 @@ def test_source_replaced_after_capture_prevents_publication(route):
     from services.timing_service import TimingService
 
     state = StateManager()
-    state.add_event_data("obs", _events())
+    state.add_event_data("obs", observed_window())
     dataset_id = state.get_event_identity("obs")
     methods = {
         COLOUR: ColorService(state).color_evolution,
@@ -134,7 +135,7 @@ def test_source_replaced_after_capture_prevents_publication(route):
         if event == "return" and frame.f_code is StateManager.copy_event_data_with_identity.__code__:
             assert arg[1] == dataset_id
             assert state.remove_event_data("obs")
-            state.add_event_data("obs", _events(seed=22))
+            state.add_event_data("obs", observed_window(((8, 72),)))
 
     params = {**PARAMS[route], "event_list_name": "obs", "output_name": "late"}
     if route != COLOUR:
