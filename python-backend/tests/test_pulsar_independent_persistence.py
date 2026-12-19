@@ -1,14 +1,15 @@
 """Independent saved Pulsar products and complete tabular export acceptance.
 
-These tests construct coherent event times independently of the Pulsar kernel,
-read projects and ECSV/JSON/FITS without production readers, and check the full
-scientific arrays rather than accepting a renderer projection as the product.
+Verify measured RXTE arrays and identity through independent project and table
+readers. The legacy continuous-calibration input remains separate until an
+observation with a suitable clock is available.
 """
 
 from copy import deepcopy
 import hashlib
 import io
 import json
+import sys
 from uuid import uuid4
 import zipfile
 
@@ -22,13 +23,8 @@ from services.project_service import ProjectService
 from services.result_registry import kind_of
 from services.state_manager import StateManager
 from tests.pulsar_export_reference import _assert_complete_export, _read_export
-from tests.test_io_utility_service import TEST_SECRET, make_grant
-
-
-@pytest.fixture(autouse=True)
-def file_grant_secret(monkeypatch):
-    # Public synthetic fixture; no host credentials or environment values read.
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+from tests.mission_rxte import empty_pi_band, local_epoch_events
+from tests.mission_session import grant, grant_session as grant_session
 
 
 def _exact_tree(actual, expected):
@@ -51,7 +47,7 @@ def _exact_tree(actual, expected):
         assert actual == expected
 
 
-def _coherent_events(*, offset="0", with_gaps=True):
+def _legacy_continuous_events(*, offset="0", with_gaps=True):
     """A declared 2-Hz pulse profile plus deterministic uniform background.
 
     Relative event offsets are exact binary fractions. Large-epoch tests use
@@ -82,6 +78,29 @@ def _coherent_events(*, offset="0", with_gaps=True):
     return event_list
 
 
+def _observed_events(*, with_gaps=True, large_clock=False):
+    raw = local_epoch_events()
+    intervals = np.array(
+        [[0, 6], [8, 16]] if with_gaps else [[0, 16]], dtype=np.longdouble
+    )
+    times = np.asarray(raw.time, dtype=np.longdouble)
+    keep = np.zeros(len(times), dtype=bool)
+    for start, stop in intervals:
+        keep |= (times >= start) & (times < stop)
+    if large_clock:
+        # Select only arrivals exactly representable even on binary64 hosts
+        # after changing the reference by 11,600 whole days.
+        keep &= (times * 2**23) % 1 == 0
+    events = raw.apply_mask(keep, inplace=False)
+    events.time = times[keep]
+    events.gti = intervals
+    if large_clock:
+        events = events.change_mjdref(events.mjdref - 11600)
+        np.testing.assert_array_equal(events.time - 11600 * 86400, times[keep])
+        np.testing.assert_array_equal(events.gti - 11600 * 86400, intervals)
+    return events
+
+
 def _export(state, name, destination, format_name, *, expected_id=None):
     record = state.get_analysis_result(name)
     return IOUtilityService(state).export_object(
@@ -89,7 +108,7 @@ def _export(state, name, destination, format_name, *, expected_id=None):
         name,
         format_name,
         str(destination),
-        make_grant(destination, "write"),
+        grant(destination, "write"),
         expected_result_id=record["result_id"] if expected_id is None else expected_id,
     )
 
@@ -142,19 +161,31 @@ def _read_project(path):
 
 
 def _make_product_state(
-    kind, *, with_gaps=True, offset="0", frequency_count=65, event_resolution=0.0
+    kind,
+    *,
+    with_gaps=True,
+    large_clock=False,
+    frequency_count=65,
+    event_resolution=None,
+    legacy_calibration=False,
 ):
     from services.pulsar_service import PulsarService
 
     state = StateManager()
-    source = _coherent_events(offset=offset, with_gaps=with_gaps)
-    source.dt = event_resolution
+    source = (
+        _legacy_continuous_events()
+        if legacy_calibration
+        else _observed_events(with_gaps=with_gaps, large_clock=large_clock)
+    )
+    if event_resolution is not None:
+        source.dt = event_resolution
+        source.time = np.floor(source.time / event_resolution) * event_resolution
     state.add_event_data("coherent", source)
     request = {
         "event_list_name": "coherent",
         "expected_event_list_id": state.get_event_identity("coherent"),
         "output_name": kind,
-        "reference_time": offset,
+        "reference_time": str(int(source.gti[0, 0])),
         "background": False,
         "nbin": 32,
     }
@@ -176,8 +207,13 @@ def _make_product_state(
 
 
 @pytest.fixture(params=["fold", "search", "phaseogram"])
-def product_state(request):
-    return _make_product_state(request.param)
+def product_kind(request):
+    return request.param
+
+
+@pytest.fixture
+def product_state(product_kind):
+    return _make_product_state(product_kind)
 
 
 def _renderer(state, names):
@@ -355,9 +391,15 @@ def _assert_phaseogram_physics(record):
 
 @pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
 def test_exports_every_array_and_exact_source_clock(
-    product_state, tmp_path, format_name
+    grant_session, product_kind, tmp_path, format_name
 ):
-    state, name = product_state
+    grant_session.submit(
+        _exports_every_array_and_exact_source_clock, product_kind, tmp_path, format_name
+    ).result()
+
+
+def _exports_every_array_and_exact_source_clock(product_kind, tmp_path, format_name):
+    state, name = _make_product_state(product_kind)
     record = deepcopy(state.get_analysis_result(name))
     path = tmp_path / f"complete.{format_name}"
     response = _export(state, name, path, format_name)
@@ -383,9 +425,15 @@ def test_exports_every_array_and_exact_source_clock(
 
 
 def test_project_bytes_contain_complete_immutable_pulsar_record(
-    product_state, tmp_path
+    grant_session, product_kind, tmp_path
 ):
-    state, name = product_state
+    grant_session.submit(
+        _project_bytes_contain_complete_immutable_pulsar_record, product_kind, tmp_path
+    ).result()
+
+
+def _project_bytes_contain_complete_immutable_pulsar_record(product_kind, tmp_path):
+    state, name = _make_product_state(product_kind)
     original = deepcopy(state.get_analysis_result(name))
     renderer = _renderer(state, [name])
     workspace = {
@@ -395,7 +443,7 @@ def test_project_bytes_contain_complete_immutable_pulsar_record(
     }
     path = tmp_path / "full.srproj"
     saved = ProjectService(state).save(
-        str(path), make_grant(path, "write"), renderer, workspace
+        str(path), grant(path, "write"), renderer, workspace
     )
     assert saved["success"], saved
     decoded = _read_project(path)
@@ -413,29 +461,57 @@ def test_project_bytes_contain_complete_immutable_pulsar_record(
 
 @pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
 def test_reopen_is_read_only_and_reexport_uses_exact_identity(
-    product_state, tmp_path, monkeypatch, format_name
+    grant_session, product_kind, tmp_path, format_name
+):
+    grant_session.submit(
+        _reopen_is_read_only_and_reexport_uses_exact_identity,
+        product_kind,
+        tmp_path,
+        format_name,
+    ).result()
+
+
+def _reopen_is_read_only_and_reexport_uses_exact_identity(
+    product_kind, tmp_path, format_name
 ):
     from services.pulsar_service import PulsarService
     from services import pulsar_math, pulsar_service
 
-    state, name = product_state
+    state, name = _make_product_state(product_kind)
     original = deepcopy(state.get_analysis_result(name))
     renderer = _renderer(state, [name])
     path = tmp_path / "pulsar.srproj"
-    saved = ProjectService(state).save(str(path), make_grant(path, "write"), renderer)
+    saved = ProjectService(state).save(str(path), grant(path, "write"), renderer)
     assert saved["success"], saved
 
-    def forbidden(*args, **kwargs):
-        raise AssertionError("Fresh reopening must not submit or rerun Pulsar analysis")
-
-    for method in ("fold", "search", "phaseogram"):
-        monkeypatch.setattr(PulsarService, method, forbidden)
+    # Observe the real call path, including any calls through imported aliases.
+    watched = {
+        getattr(PulsarService, method).__code__
+        for method in ("fold", "search", "phaseogram")
+    }
     for module in (pulsar_math, pulsar_service):
         for method in dir(module):
-            if method.startswith("compute_") and callable(getattr(module, method)):
-                monkeypatch.setattr(module, method, forbidden)
+            function = getattr(module, method)
+            if method.startswith("compute_") and hasattr(function, "__code__"):
+                watched.add(function.__code__)
+    calls = []
+
+    def observe(frame, event, result):
+        if event == "call" and frame.f_code in watched:
+            calls.append(frame.f_code.co_name)
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        _check_reexport(path, original, renderer, name, tmp_path, format_name)
+    finally:
+        sys.setprofile(previous)
+    assert not calls
+
+
+def _check_reexport(path, original, renderer, name, tmp_path, format_name):
     restored = StateManager()
-    opened = ProjectService(restored).reopen(str(path), make_grant(path, "read"))
+    opened = ProjectService(restored).reopen(str(path), grant(path, "read"))
     assert opened["success"], opened
     assert opened["data"]["renderer"] == renderer
     _exact_tree(restored.get_analysis_result(name), original)
@@ -460,20 +536,41 @@ def test_reopen_is_read_only_and_reexport_uses_exact_identity(
 
 @pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
 def test_export_never_overwrites_existing_scientific_file(
-    product_state, tmp_path, format_name
+    grant_session, product_kind, tmp_path, format_name
 ):
-    state, name = product_state
+    grant_session.submit(
+        _export_never_overwrites_existing_scientific_file,
+        product_kind,
+        tmp_path,
+        format_name,
+    ).result()
+
+
+def _export_never_overwrites_existing_scientific_file(
+    product_kind, tmp_path, format_name
+):
+    state, name = _make_product_state(product_kind)
     path = tmp_path / f"existing.{format_name}"
-    protected = b"previous independent scientific product\n"
-    path.write_bytes(protected)
+    first = _export(state, name, path, format_name)
+    assert first["success"], first
+    protected = path.read_bytes()
+    assert protected
     response = _export(state, name, path, format_name)
     assert not response["success"], response
     assert path.read_bytes() == protected
 
 
 @pytest.mark.parametrize("expected_id", ["", "stale-result-id"])
-def test_stale_export_identity_cannot_publish(product_state, tmp_path, expected_id):
-    state, name = product_state
+def test_stale_export_identity_cannot_publish(
+    grant_session, product_kind, tmp_path, expected_id
+):
+    grant_session.submit(
+        _stale_export_identity_cannot_publish, product_kind, tmp_path, expected_id
+    ).result()
+
+
+def _stale_export_identity_cannot_publish(product_kind, tmp_path, expected_id):
+    state, name = _make_product_state(product_kind)
     path = tmp_path / "stale.json"
     response = _export(state, name, path, "json", expected_id=expected_id)
     assert not response["success"], response
@@ -600,9 +697,20 @@ def test_saved_preview_cannot_disagree_with_complete_product(product_state, case
 
 @pytest.mark.parametrize("field", ["time", "gti", "mjdref", "timesys", "ephem"])
 def test_same_identity_source_mutation_cannot_authorize_export(
-    product_state, tmp_path, field
+    grant_session, product_kind, tmp_path, field
 ):
-    state, name = product_state
+    grant_session.submit(
+        _same_identity_source_mutation_cannot_authorize_export,
+        product_kind,
+        tmp_path,
+        field,
+    ).result()
+
+
+def _same_identity_source_mutation_cannot_authorize_export(
+    product_kind, tmp_path, field
+):
+    state, name = _make_product_state(product_kind)
     source = state.get_event_data("coherent")
     if field == "time":
         source.time[0] += 0.001
@@ -613,7 +721,8 @@ def test_same_identity_source_mutation_cannot_authorize_export(
     elif field == "timesys":
         source.timesys = "tt"
     else:
-        source.ephem = "de430"
+        assert source.ephem.lower() == "de430"
+        source.ephem = "de440"
     destination = tmp_path / "changed-parent.json"
     response = _export(state, name, destination, "json")
     assert not response["success"], response
@@ -622,14 +731,25 @@ def test_same_identity_source_mutation_cannot_authorize_export(
 
 @pytest.mark.parametrize("parent_state", ["removed", "replaced"])
 def test_historical_product_remains_exportable_after_source_identity_changes(
-    product_state, tmp_path, parent_state
+    grant_session, product_kind, tmp_path, parent_state
 ):
-    state, name = product_state
+    grant_session.submit(
+        _historical_product_remains_exportable_after_source_identity_changes,
+        product_kind,
+        tmp_path,
+        parent_state,
+    ).result()
+
+
+def _historical_product_remains_exportable_after_source_identity_changes(
+    product_kind, tmp_path, parent_state
+):
+    state, name = _make_product_state(product_kind)
     original = deepcopy(state.get_analysis_result(name))
     if parent_state == "removed":
         assert state.remove_event_data("coherent")
     else:
-        replacement = _coherent_events(offset="100")
+        replacement = _observed_events(with_gaps=False)
         state.add_event_data("coherent", replacement)
         assert (
             state.get_event_identity("coherent")
@@ -645,8 +765,16 @@ def test_historical_product_remains_exportable_after_source_identity_changes(
 
 
 @pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
-def test_large_native_clock_retains_exact_input_arrays_in_export(tmp_path, format_name):
-    state, name = _make_product_state("fold", offset="1000000000")
+def test_large_native_clock_retains_exact_input_arrays_in_export(
+    grant_session, tmp_path, format_name
+):
+    grant_session.submit(
+        _large_native_clock_retains_exact_input_arrays_in_export, tmp_path, format_name
+    ).result()
+
+
+def _large_native_clock_retains_exact_input_arrays_in_export(tmp_path, format_name):
+    state, name = _make_product_state("fold", large_clock=True)
     record = deepcopy(state.get_analysis_result(name))
     assert record["input_snapshot"]["time"].dtype == np.dtype(np.longdouble)
     _assert_fold_physics(record)
@@ -659,8 +787,14 @@ def test_large_native_clock_retains_exact_input_arrays_in_export(tmp_path, forma
 
 @pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
 def test_complete_search_grid_survives_a_bounded_renderer_preview(
-    tmp_path, format_name
+    grant_session, tmp_path, format_name
 ):
+    grant_session.submit(
+        _complete_search_grid_survives_a_bounded_renderer_preview, tmp_path, format_name
+    ).result()
+
+
+def _complete_search_grid_survives_a_bounded_renderer_preview(tmp_path, format_name):
     from services.pulsar_products import build_pulsar_view
 
     state, name = _make_product_state("search", frequency_count=1537)
@@ -726,12 +860,23 @@ def test_quantized_event_resolution_preserves_descriptive_results_without_probab
 @pytest.mark.parametrize("kind", ["fold", "phaseogram"])
 @pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
 def test_native_empty_event_list_preserves_exposure_and_missing_bins(
+    grant_session, kind, format_name, tmp_path
+):
+    grant_session.submit(
+        _native_empty_event_list_preserves_exposure_and_missing_bins,
+        kind,
+        format_name,
+        tmp_path,
+    ).result()
+
+
+def _native_empty_event_list_preserves_exposure_and_missing_bins(
     kind, format_name, tmp_path
 ):
     from services.pulsar_service import PulsarService
 
     state = StateManager()
-    source = EventList(time=np.array([], dtype=float), gti=[[0.0, 0.2], [1.0, 1.2]])
+    source = empty_pi_band([[0.0, 0.2], [1.0, 1.2]])
     assert source.time is None
     state.add_event_data("empty_events", source)
     request = {
@@ -765,9 +910,7 @@ def test_native_empty_event_list_cannot_publish_a_frequency_search():
     from services.pulsar_service import PulsarService
 
     state = StateManager()
-    state.add_event_data(
-        "empty", EventList(time=np.array([], dtype=float), gti=[[0, 1]])
-    )
+    state.add_event_data("empty", empty_pi_band([[0, 1]]))
     response = PulsarService(state).search(
         {
             "event_list_name": "empty",
@@ -786,17 +929,27 @@ def test_native_empty_event_list_cannot_publish_a_frequency_search():
 
 
 def test_historical_preview_without_full_record_cannot_authorize_export(
-    product_state, tmp_path
+    grant_session, product_kind, tmp_path
 ):
-    state, name = product_state
+    grant_session.submit(
+        _historical_preview_without_full_record_cannot_authorize_export,
+        product_kind,
+        tmp_path,
+    ).result()
+
+
+def _historical_preview_without_full_record_cannot_authorize_export(
+    product_kind, tmp_path
+):
+    state, name = _make_product_state(product_kind)
     original = deepcopy(state.get_analysis_result(name))
     renderer = _renderer(state, [name])
     assert state.remove_analysis_result(name)
     path = tmp_path / "preview-only.srproj"
-    saved = ProjectService(state).save(str(path), make_grant(path, "write"), renderer)
+    saved = ProjectService(state).save(str(path), grant(path, "write"), renderer)
     assert saved["success"], saved
     restored = StateManager()
-    reopened = ProjectService(restored).reopen(str(path), make_grant(path, "read"))
+    reopened = ProjectService(restored).reopen(str(path), grant(path, "read"))
     assert reopened["success"], reopened
     view = reopened["data"]["renderer"][name]["result"]
     assert view["result_id"] == original["result_id"]
@@ -808,7 +961,7 @@ def test_historical_preview_without_full_record_cannot_authorize_export(
         name,
         "json",
         str(destination),
-        make_grant(destination, "write"),
+        grant(destination, "write"),
         expected_result_id=original["result_id"],
     )
     assert not response["success"], response
@@ -819,11 +972,22 @@ def test_historical_preview_without_full_record_cannot_authorize_export(
     "case", ["reference_time", "source_identity", "global_probability"]
 )
 def test_checksum_valid_semantic_project_corruption_fails_atomically(
-    product_state, tmp_path, case
+    grant_session, product_kind, tmp_path, case
 ):
-    state, name = product_state
+    grant_session.submit(
+        _checksum_valid_semantic_project_corruption_fails_atomically,
+        product_kind,
+        tmp_path,
+        case,
+    ).result()
+
+
+def _checksum_valid_semantic_project_corruption_fails_atomically(
+    product_kind, tmp_path, case
+):
+    state, name = _make_product_state(product_kind)
     original = tmp_path / "original.srproj"
-    saved = ProjectService(state).save(str(original), make_grant(original, "write"), {})
+    saved = ProjectService(state).save(str(original), grant(original, "write"), {})
     assert saved["success"], saved
     changed = tmp_path / "changed.srproj"
     with zipfile.ZipFile(original) as archive:
@@ -846,32 +1010,50 @@ def test_checksum_valid_semantic_project_corruption_fails_atomically(
     # Our independent reader verifies every unchanged scientific-array checksum.
     _read_project(changed)
     target = StateManager()
-    target.add_analysis_result("existing", {"answer": [42]})
+    target.add_analysis_result("existing", deepcopy(state.get_analysis_result(name)))
     before = target.workspace_status()
-    response = ProjectService(target).reopen(str(changed), make_grant(changed, "read"))
+    response = ProjectService(target).reopen(str(changed), grant(changed, "read"))
     assert not response["success"], response
     assert target.workspace_status() == before
     assert target.list_analysis_result_names() == ["existing"]
+    _exact_tree(target.get_analysis_result("existing"), state.get_analysis_result(name))
     assert not target.list_event_names()
 
 
 @pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
 def test_spin_solution_and_conditional_search_draws_survive_export(
-    tmp_path, format_name
+    grant_session, tmp_path, format_name
 ):
+    grant_session.submit(
+        _spin_solution_and_conditional_search_draws_survive_export,
+        tmp_path,
+        format_name,
+    ).result()
+
+
+def _spin_solution_and_conditional_search_draws_survive_export(tmp_path, format_name):
     from services.pulsar_service import PulsarService
 
-    state, _ = _make_product_state("fold")
-    response = PulsarService(state).search({
-        "event_list_name": "coherent",
-        "expected_event_list_id": state.get_event_identity("coherent"),
-        "output_name": "calibrated",
-        "frequency_min": 1.99, "frequency_max": 2.01, "frequency_count": 5,
-        "fdot": -1e-5, "fddot": 2e-8, "method": "z2_n", "refine_peak": True,
-        "calibration": {
-            "null_model": "conditional_homogeneous_poisson", "simulations": 99, "seed": 186,
-        },
-    })
+    state, _ = _make_product_state("fold", legacy_calibration=True)
+    response = PulsarService(state).search(
+        {
+            "event_list_name": "coherent",
+            "expected_event_list_id": state.get_event_identity("coherent"),
+            "output_name": "calibrated",
+            "frequency_min": 1.99,
+            "frequency_max": 2.01,
+            "frequency_count": 5,
+            "fdot": -1e-5,
+            "fddot": 2e-8,
+            "method": "z2_n",
+            "refine_peak": True,
+            "calibration": {
+                "null_model": "conditional_homogeneous_poisson",
+                "simulations": 99,
+                "seed": 186,
+            },
+        }
+    )
     assert response["success"], response["message"]
     record = state.get_analysis_result("calibrated")
     path = tmp_path / f"calibrated.{format_name}"
@@ -886,17 +1068,28 @@ def test_spin_solution_and_conditional_search_draws_survive_export(
 
 
 @pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
-def test_harmonic_order_survives_search_export(tmp_path, format_name):
+def test_harmonic_order_survives_search_export(grant_session, tmp_path, format_name):
+    grant_session.submit(
+        _harmonic_order_survives_search_export, tmp_path, format_name
+    ).result()
+
+
+def _harmonic_order_survives_search_export(tmp_path, format_name):
     from services.pulsar_service import PulsarService
 
     state, _ = _make_product_state("fold")
-    result = PulsarService(state).search({
-        "event_list_name": "coherent",
-        "expected_event_list_id": state.get_event_identity("coherent"),
-        "output_name": "adaptive",
-        "frequency_min": 1.97, "frequency_max": 2.03, "frequency_count": 5,
-        "method": "h_test", "nharm": 4,
-    })
+    result = PulsarService(state).search(
+        {
+            "event_list_name": "coherent",
+            "expected_event_list_id": state.get_event_identity("coherent"),
+            "output_name": "adaptive",
+            "frequency_min": 1.97,
+            "frequency_max": 2.03,
+            "frequency_count": 5,
+            "method": "h_test",
+            "nharm": 4,
+        }
+    )
     assert result["success"], result["message"]
     record = state.get_analysis_result("adaptive")
     path = tmp_path / f"adaptive.{format_name}"
@@ -904,4 +1097,6 @@ def test_harmonic_order_survives_search_export(tmp_path, format_name):
     assert receipt["success"], receipt
     table, metadata = _read_export(path, format_name)
     _assert_complete_export(record, table, metadata)
-    np.testing.assert_array_equal(table["selected_harmonics"], record["arrays"]["selected_harmonics"])
+    np.testing.assert_array_equal(
+        table["selected_harmonics"], record["arrays"]["selected_harmonics"]
+    )
