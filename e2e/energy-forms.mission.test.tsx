@@ -2,12 +2,13 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { apiClient } from '@/api/client';
 import { dataApi } from '@/api/dataApi';
+import DataIngestionPage from '@/pages/DataIngestion';
 import EventListPage from '@/pages/QuickLook/EventList';
 import { savedAnalyses } from '@/api/projectResults';
 import type { CorrelationData } from '@/api/correlationApi';
@@ -33,6 +34,52 @@ import rms from '@/test/rxteRms.json';
 import variance from '@/test/rxteVariance.json';
 import threshold from '@/test/rxteAvgCovariance.json';
 import legacy from '@/test/rxteAvgCovariance22.json';
+
+it('opens both RXTE inspection dialogs and all seven preview tabs', async () => {
+  mountForm(<DataIngestionPage />);
+  const row = (await screen.findByText('m82')).closest('li');
+  if (!row) throw new Error('Missing RXTE catalogue row');
+  const actions = within(row);
+  await userEvent.click(actions.getByRole('button', { name: 'View details' }));
+  const detail = within(await screen.findByRole('dialog'));
+  expect(await detail.findByText('Event List Details: m82')).toBeVisible();
+  expect(detail.getByText('Basic Information')).toBeVisible();
+  expect(detail.getByText(/103 events .* fall outside/)).toBeVisible();
+  const bounds = [503797844.7161176, 503797943.72047234];
+  const detailCells = detail.getAllByRole('cell').map(cell => cell.textContent);
+  await userEvent.click(detail.getByLabelText('Close event details'));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  await userEvent.click(actions.getByRole('button', { name: 'Full preview with all attributes' }));
+  const preview = within(await screen.findByRole('dialog'));
+  expect(await preview.findByText('Full Preview: m82')).toBeVisible();
+  expect(preview.getByText('3,518')).toBeVisible();
+  expect(preview.getByText(/103 events .* fall outside/)).toBeVisible();
+  const tab = async (name: string) => {
+    await userEvent.click(preview.getByRole('tab', { name }));
+  };
+  await tab('Time Data');
+  const timeCells = preview.getAllByRole('cell').map(cell => cell.textContent);
+  expect(timeCells).toContain('3,415');
+  await tab('Energy & PI');
+  expect(preview.getByText('Energy Data')).toBeVisible();
+  expect(preview.getByText('PI (Pulse Invariant) Data')).toBeVisible();
+  await tab('GTIs');
+  const gtiCells = preview.getAllByRole('cell').map(cell => cell.textContent);
+  await tab('Metadata');
+  expect(preview.getByText('PCA')).toBeVisible();
+  expect(preview.queryByText('Additional Columns')).toBeNull();
+  await tab('Header');
+  expect(preview.getByText('Key FITS Headers')).toBeVisible();
+  await tab('Validation');
+  expect(preview.getByText('GTI Interval Check')).toBeVisible();
+  await userEvent.click(preview.getByLabelText('Close full preview'));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  for (const cells of [detailCells, timeCells, gtiCells]) {
+    expect(cells).toEqual(expect.arrayContaining(bounds.map(String)));
+  }
+  expect(timeCells).toContain('503797844.97051525');
+  expect(timeCells).toContain('503797844.9705248');
+});
 
 it('inspects RXTE distributions and deletes only the selected four-photon copy', async () => {
   await openForm(<EventListPage />, 'Refresh event lists');
@@ -565,11 +612,15 @@ const change = (field: string, value: string) => {
 };
 const compute = () => userEvent.click(screen.getByRole('button', { name: 'Compute' }));
 
-async function openForm(page: React.ReactNode, label = 'Event list 1') {
+function mountForm(page: React.ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   render(<QueryClientProvider client={client}>
     <MemoryRouter>{page}</MemoryRouter>
   </QueryClientProvider>);
+}
+
+async function openForm(page: React.ReactNode, label = 'Event list 1') {
+  mountForm(page);
   await waitFor(() => {
     expect(screen.getByLabelText(label)).not.toHaveAttribute('aria-disabled', 'true');
   });

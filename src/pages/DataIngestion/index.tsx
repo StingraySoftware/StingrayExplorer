@@ -2954,7 +2954,7 @@ const DataIngestionPage: React.FC = () => {
                     <Typography variant="caption" sx={{
                       color: "text.secondary"
                     }}>Photon span</Typography>
-                    <Typography variant="body1">{selectedEventListDetails.duration == null ? 'N/A' : selectedEventListDetails.duration.toFixed(6) + 's'}</Typography>
+                    <Typography variant="body1">{selectedEventListDetails.duration == null ? 'N/A' : formatSpanSeconds(selectedEventListDetails.duration, 6) + 's'}</Typography>
                   </Grid>
                   <Grid
                     size={{
@@ -3023,8 +3023,8 @@ const DataIngestionPage: React.FC = () => {
                     }}>
                     <Typography variant="caption" sx={{
                       color: "text.secondary"
-                    }}>Start Time</Typography>
-                    <Typography variant="body1">{selectedEventListDetails.time_range[0]?.toFixed(6) ?? 'N/A'}</Typography>
+                    }}>Start Time (s)</Typography>
+                    <Typography variant="body1">{selectedEventListDetails.time_range[0] ?? 'N/A'}</Typography>
                   </Grid>
                   <Grid
                     size={{
@@ -3033,8 +3033,8 @@ const DataIngestionPage: React.FC = () => {
                     }}>
                     <Typography variant="caption" sx={{
                       color: "text.secondary"
-                    }}>End Time</Typography>
-                    <Typography variant="body1">{selectedEventListDetails.time_range[1]?.toFixed(6) ?? 'N/A'}</Typography>
+                    }}>End Time (s)</Typography>
+                    <Typography variant="body1">{selectedEventListDetails.time_range[1] ?? 'N/A'}</Typography>
                   </Grid>
                   {selectedEventListDetails.min_time_diff !== undefined && (
                     <Grid
@@ -3085,7 +3085,7 @@ const DataIngestionPage: React.FC = () => {
                   <Box>
                     <Typography variant="subtitle2" color="primary" gutterBottom>
                       Good Time Intervals ({selectedEventListDetails.gti_count} GTI{selectedEventListDetails.gti_count !== 1 ? 's' : ''})
-                      {selectedEventListDetails.total_gti_time && (
+                      {selectedEventListDetails.total_gti_time != null && (
                         <Typography
                           component="span"
                           variant="body2"
@@ -3093,7 +3093,7 @@ const DataIngestionPage: React.FC = () => {
                             color: "text.secondary",
                             ml: 1
                           }}>
-                          Total: {selectedEventListDetails.total_gti_time.toFixed(6)}s
+                          Total: {selectedEventListDetails.total_gti_time}s
                         </Typography>
                       )}
                     </Typography>
@@ -3102,8 +3102,8 @@ const DataIngestionPage: React.FC = () => {
                         <TableHead>
                           <TableRow>
                             <TableCell>#</TableCell>
-                            <TableCell>Start</TableCell>
-                            <TableCell>Stop</TableCell>
+                            <TableCell>Start (s)</TableCell>
+                            <TableCell>Stop (s)</TableCell>
                             <TableCell>Duration</TableCell>
                           </TableRow>
                         </TableHead>
@@ -3111,9 +3111,9 @@ const DataIngestionPage: React.FC = () => {
                           {selectedEventListDetails.gti_list.map((gti, index) => (
                             <TableRow key={index}>
                               <TableCell>{index + 1}</TableCell>
-                              <TableCell>{gti[0].toFixed(6)}</TableCell>
-                              <TableCell>{gti[1].toFixed(6)}</TableCell>
-                              <TableCell>{(gti[1] - gti[0]).toFixed(6)}s</TableCell>
+                              <TableCell>{gti[0]}</TableCell>
+                              <TableCell>{gti[1]}</TableCell>
+                              <TableCell>{(gti[1] - gti[0])}s</TableCell>
                             </TableRow>
                           ))}
                         </TableBody>
@@ -3204,7 +3204,7 @@ const DataIngestionPage: React.FC = () => {
                       }}>
                       <Paper variant="outlined" sx={{ p: 2, textAlign: 'center' }}>
                         <Typography variant="h4" color="secondary">
-                          {fullPreviewData.duration == null ? 'N/A' : fullPreviewData.duration.toFixed(6) + 's'}
+                          {fullPreviewData.duration == null ? 'N/A' : formatSpanSeconds(fullPreviewData.duration, 6) + 's'}
                         </Typography>
                         <Typography variant="caption" sx={{
                           color: "text.secondary"
@@ -3270,11 +3270,11 @@ const DataIngestionPage: React.FC = () => {
                       }}>
                       <Typography variant="caption" sx={{
                         color: "text.secondary"
-                      }}>Start Time</Typography>
+                      }}>Start Time (s)</Typography>
                       <Typography variant="body1" sx={{
                         fontFamily: "monospace"
                       }}>
-                        {fullPreviewData.time_range[0]?.toFixed(6) ?? 'N/A'}
+                        {fullPreviewData.time_range[0] ?? 'N/A'}
                       </Typography>
                     </Grid>
                     <Grid
@@ -3284,11 +3284,11 @@ const DataIngestionPage: React.FC = () => {
                       }}>
                       <Typography variant="caption" sx={{
                         color: "text.secondary"
-                      }}>End Time</Typography>
+                      }}>End Time (s)</Typography>
                       <Typography variant="body1" sx={{
                         fontFamily: "monospace"
                       }}>
-                        {fullPreviewData.time_range[1]?.toFixed(6) ?? 'N/A'}
+                        {fullPreviewData.time_range[1] ?? 'N/A'}
                       </Typography>
                     </Grid>
                     <Grid
@@ -3406,10 +3406,10 @@ const DataIngestionPage: React.FC = () => {
                             {fullPreviewData.per_gti_rates.map((gti, index) => (
                               <TableRow key={index}>
                                 <TableCell>{index + 1}</TableCell>
-                                <TableCell sx={{ fontFamily: 'monospace' }}>{gti.start.toFixed(6)}</TableCell>
-                                <TableCell sx={{ fontFamily: 'monospace' }}>{gti.stop.toFixed(6)}</TableCell>
+                                <TableCell sx={{ fontFamily: 'monospace' }}>{gti.start}</TableCell>
+                                <TableCell sx={{ fontFamily: 'monospace' }}>{gti.stop}</TableCell>
                                 <TableCell>{gti.events.toLocaleString()}</TableCell>
-                                <TableCell sx={{ fontFamily: 'monospace' }}>{gti.duration.toFixed(6)}</TableCell>
+                                <TableCell sx={{ fontFamily: 'monospace' }}>{gti.duration}</TableCell>
                                 <TableCell sx={{ fontFamily: 'monospace' }}>{gti.rate?.toFixed(6) ?? 'N/A'}</TableCell>
                               </TableRow>
                             ))}
@@ -3436,7 +3436,7 @@ const DataIngestionPage: React.FC = () => {
                         {fullPreviewData.times_preview.map((time, index) => (
                           <TableRow key={index}>
                             <TableCell>{index + 1}</TableCell>
-                            <TableCell sx={{ fontFamily: 'monospace' }}>{time.toFixed(6)}</TableCell>
+                            <TableCell sx={{ fontFamily: 'monospace' }}>{time}</TableCell>
                           </TableRow>
                         ))}
                       </TableBody>
@@ -3545,11 +3545,11 @@ const DataIngestionPage: React.FC = () => {
                   <Typography variant="subtitle2" color="primary">
                     Good Time Intervals ({fullPreviewData.gti_count} GTI{fullPreviewData.gti_count !== 1 ? 's' : ''})
                   </Typography>
-                  {fullPreviewData.total_gti_time && (
+                  {fullPreviewData.total_gti_time != null && (
                     <Typography variant="body2" sx={{
                       color: "text.secondary"
                     }}>
-                      Total GTI Time: {fullPreviewData.total_gti_time.toFixed(6)}s
+                      Total GTI Time: {fullPreviewData.total_gti_time}s
                     </Typography>
                   )}
                   {fullPreviewData.gti_list && fullPreviewData.gti_list.length > 0 ? (
@@ -3567,9 +3567,9 @@ const DataIngestionPage: React.FC = () => {
                           {fullPreviewData.gti_list.map((gti, index) => (
                             <TableRow key={index}>
                               <TableCell>{index + 1}</TableCell>
-                              <TableCell sx={{ fontFamily: 'monospace' }}>{gti[0].toFixed(6)}</TableCell>
-                              <TableCell sx={{ fontFamily: 'monospace' }}>{gti[1].toFixed(6)}</TableCell>
-                              <TableCell sx={{ fontFamily: 'monospace' }}>{(gti[1] - gti[0]).toFixed(6)}</TableCell>
+                              <TableCell sx={{ fontFamily: 'monospace' }}>{gti[0]}</TableCell>
+                              <TableCell sx={{ fontFamily: 'monospace' }}>{gti[1]}</TableCell>
+                              <TableCell sx={{ fontFamily: 'monospace' }}>{(gti[1] - gti[0])}</TableCell>
                             </TableRow>
                           ))}
                         </TableBody>
