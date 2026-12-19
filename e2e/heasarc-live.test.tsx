@@ -66,6 +66,8 @@ it('browses and selects measured NICER archive files with actual HEASARC handler
     expect(screen.getByText(/Selected: 1 file/)).toBeInTheDocument();
     expect(cleaned).toBeChecked();
     expect(download).toBeEnabled();
+    const title = screen.getByRole('heading', { level: 2, name: /Browse Files/ });
+    expect(title.querySelector('h1,h2,h3,h4,h5,h6,div,p')).toBeNull();
     expect(screen.getByText(/Local File.*20 GiB.*8 GiB/)).toBeInTheDocument();
 
     const user = userEvent.setup();

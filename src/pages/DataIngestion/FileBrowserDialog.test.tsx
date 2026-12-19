@@ -21,23 +21,36 @@ vi.mock('@/store/uiStore', () => ({
 
 import FileBrowserDialog from './FileBrowserDialog';
 
-const OBS_DATA = { ra: 83.63, dec: 22.01 };
+// The remaining simulated adverse IPC and terminal-receipt scenarios retain
+// the measured NICER catalog entry and independently verified download receipt.
+// Real native chooser, archive API, selection and cancellation qualification
+// lives in the HEASARC integration and native Linux acceptance checks.
+const FILE_NAME = 'ni2300020114_0mpu7_cl.evt.gz';
+const BASE_URL = 'https://heasarc.gsfc.nasa.gov/FTP/nicer/data/obs/2019_12/2300020114/';
+const FILE_URL = `${BASE_URL}xti/event_cl/${FILE_NAME}`;
+const RECEIPT = {
+  type: 'complete', file_name: FILE_NAME, size_bytes: 2032317,
+  sha256: 'e66f8a675eccb2316c76cfa3cb8220a6d1aab23a4a959310db8271ae72ba3961', warnings: [],
+};
+const DESTINATION = `/verified/${FILE_NAME}`;
+const GRANT_MARKER = 'public-qualification-marker';
+const OBS_DATA = { ra: 49.8399, dec: 3.369774 };
 const FILE_TREE = {
   success: true,
   data: {
-    base_url: 'https://heasarc.gsfc.nasa.gov/FTP/nicer/data/obs/',
+    base_url: BASE_URL,
     mission: 'NICER',
-    obsid: '1234',
+    obsid: '2300020114',
     total_files: 1,
     files: [
       {
-        path: 'event.evt',
-        name: 'event.evt',
+        path: FILE_NAME,
+        name: FILE_NAME,
         is_directory: false,
         file_type: 'event',
-        size_bytes: 12,
-        size_display: '12 B',
-        full_url: 'https://heasarc.gsfc.nasa.gov/FTP/nicer/data/obs/event.evt',
+        size_bytes: 1992294,
+        size_display: '1.9 MB',
+        full_url: FILE_URL,
       },
     ],
   },
@@ -51,9 +64,9 @@ function renderDialog(onDownloadComplete = vi.fn()) {
       open
       onClose={vi.fn()}
       mission="NICER"
-      obsid="1234"
-      obsTime="60000"
-      targetName="Crab"
+      obsid="2300020114"
+      obsTime="58827.7332407407"
+      targetName="kap01_Cet"
       obsData={OBS_DATA}
       onDownloadComplete={onDownloadComplete}
     />
@@ -70,8 +83,8 @@ describe('FileBrowserDialog secure archive download', () => {
     vi.clearAllMocks();
     listObservationFiles.mockResolvedValue(FILE_TREE);
     saveGrantedFile.mockResolvedValue({
-      path: '/verified/download.evt',
-      grant: 'write-grant-secret',
+      path: DESTINATION,
+      grant: GRANT_MARKER,
     });
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
@@ -83,29 +96,20 @@ describe('FileBrowserDialog secure archive download', () => {
     });
   });
 
-  it('uses only a native write grant and renders no destination path or grant', async () => {
+  it('keeps a confirmed measured completion when an extra adverse terminal event follows it', async () => {
     downloadToDiskSSE.mockImplementation(async function* () {
       yield {
         type: 'progress',
-        bytes_downloaded: 12,
-        total_bytes: 12,
+        bytes_downloaded: RECEIPT.size_bytes,
+        total_bytes: RECEIPT.size_bytes,
         percent: 100,
       };
-      yield {
-        type: 'complete',
-        file_name: 'download.evt',
-        size_bytes: 12,
-        sha256: 'a'.repeat(64),
-        warnings: [],
-      };
+      yield RECEIPT;
       yield { type: 'error', error: 'must not replace confirmed completion' };
     });
     const onDownloadComplete = renderDialog();
 
-    expect(await screen.findByText('event.evt')).toBeInTheDocument();
-    const title = screen.getByRole('heading', { level: 2, name: /Browse Files/ });
-    expect(title.querySelector('h1,h2,h3,h4,h5,h6,div,p')).toBeNull();
-    expect(screen.getByText(/Local File.*20 GiB.*8 GiB/)).toBeInTheDocument();
+    expect(await screen.findByText(FILE_NAME)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Download' }));
 
     await waitFor(() => {
@@ -113,7 +117,7 @@ describe('FileBrowserDialog secure archive download', () => {
     });
     expect(saveGrantedFile).toHaveBeenCalledWith({
       title: 'Save Downloaded File',
-      defaultPath: 'event.evt',
+      defaultPath: FILE_NAME,
       filters: [
         { name: 'FITS Files', extensions: ['fits', 'fits.gz', 'evt', 'evt.gz'] },
         { name: 'All Files', extensions: ['*'] },
@@ -122,14 +126,14 @@ describe('FileBrowserDialog secure archive download', () => {
     expect(downloadToDiskSSE).toHaveBeenCalledWith(
       expect.objectContaining({
         url: FILE_TREE.data.files[0].full_url,
-        destination_path: '/verified/download.evt',
-        destination_grant: 'write-grant-secret',
+        destination_path: DESTINATION,
+        destination_grant: GRANT_MARKER,
         signal: expect.any(AbortSignal),
       })
     );
-    expect(await screen.findByText('Downloaded download.evt (12 B)')).toBeInTheDocument();
-    expect(screen.queryByText('/verified/download.evt')).not.toBeInTheDocument();
-    expect(screen.queryByText('write-grant-secret')).not.toBeInTheDocument();
+    expect(await screen.findByText(`Downloaded ${FILE_NAME} (1.9 MB)`)).toBeInTheDocument();
+    expect(screen.queryByText(DESTINATION)).not.toBeInTheDocument();
+    expect(screen.queryByText(GRANT_MARKER)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Show in Folder' })).not.toBeInTheDocument();
     expect(rawSaveFile).not.toHaveBeenCalled();
     expect(rawShowItemInFolder).not.toHaveBeenCalled();
@@ -143,7 +147,7 @@ describe('FileBrowserDialog secure archive download', () => {
     );
     renderDialog();
 
-    expect(await screen.findByText('event.evt')).toBeInTheDocument();
+    expect(await screen.findByText(FILE_NAME)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Download' }));
 
     await waitFor(() => {
@@ -157,7 +161,7 @@ describe('FileBrowserDialog secure archive download', () => {
     expect(screen.queryByText('/private/destination')).not.toBeInTheDocument();
   });
 
-  it('passes an AbortSignal and reports cancellation without publishing success', async () => {
+  it('reports cancellation and invokes the completion callback on a successful same-dialog retry', async () => {
     let observedSignal: AbortSignal | undefined;
     downloadToDiskSSE.mockImplementation(async function* (params: {
       signal: AbortSignal;
@@ -165,9 +169,9 @@ describe('FileBrowserDialog secure archive download', () => {
       observedSignal = params.signal;
       yield {
         type: 'progress',
-        bytes_downloaded: 4,
-        total_bytes: 12,
-        percent: 33.3,
+        bytes_downloaded: 262144,
+        total_bytes: RECEIPT.size_bytes,
+        percent: 12.9,
       };
       await new Promise<void>((_resolve, reject) => {
         params.signal.addEventListener(
@@ -179,7 +183,7 @@ describe('FileBrowserDialog secure archive download', () => {
     });
     const onDownloadComplete = renderDialog();
 
-    expect(await screen.findByText('event.evt')).toBeInTheDocument();
+    expect(await screen.findByText(FILE_NAME)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Download' }));
     expect(await screen.findByRole('button', { name: 'Cancel Download' })).toBeEnabled();
     await userEvent.click(screen.getByRole('button', { name: 'Cancel Download' }));
@@ -196,7 +200,7 @@ describe('FileBrowserDialog secure archive download', () => {
     expect(rawSaveFile).not.toHaveBeenCalled();
     expect(rawShowItemInFolder).not.toHaveBeenCalled();
     downloadToDiskSSE.mockImplementationOnce(async function* () {
-      yield { type: 'complete', file_name: 'retry.evt', size_bytes: 12, sha256: 'b'.repeat(64), warnings: [] };
+      yield RECEIPT;
     });
     await userEvent.click(screen.getByRole('button', { name: 'Download' }));
     await waitFor(() => expect(onDownloadComplete).toHaveBeenCalledOnce());

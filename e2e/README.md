@@ -1154,9 +1154,11 @@ validation reports and release archives remain separate evidence.
 
 ## Packaged Pulsar acceptance
 
-`pulsar-workflow.mjs` exercises the actual frozen application with an independent
-coherent Poisson event fixture, an explicit large mission-clock reference and
-gapped GTIs. It computes epoch-folding and unbinned Z-squared searches, selects a
+`pulsar-workflow.mjs` exercises the actual frozen application with a checked
+extraction of NuSTAR FPMA observation 30001023002 of 4U 0142+61. The 60-arcsec
+region, 3–79 keV energy band and 153 original GTIs retain 12,637 measured
+photons on the original TT LOCAL satellite clock, with `CLOCKAPP=False`.
+It computes epoch-folding and unbinned Z-squared searches, selects a
 candidate, creates a pulse profile and phaseogram, cancels another real worker,
 and preserves different unsent drafts on all three pages. Run it against a
 source-bound immutable application:
@@ -1170,22 +1172,43 @@ node e2e/pulsar-workflow.mjs \
   --disconnect-inspector-on-quit
 ```
 
-The native chooser is the automated boundary. Scientific services, workers,
-candidate handoffs, source authority, project archives and exports run through
-the shipped application. The independent `create_pulsar_fixture.py` generator
-declares its coherent phase model; Package 7's stochastic QPO oscillator is not
-used as coherent frequency truth.
+The harness drives the actual macOS or private Linux GTK chooser. Scientific
+services, workers, candidate handoffs, source authority, project archives and
+exports run through the shipped application. `create_pulsar_fixture.py` checks
+the original official archive SHA-256 and every HDU checksum before extracting
+the selected measured arrivals and PI values without clock correction. Supply
+`--fixture-source /path/to/nu30001023002A01_cl.evt.gz` if the original verified
+file is available outside the standard NAS path. The strongest candidate is
+a local timing-method comparison around the published approximate period,
+not an independently barycentered astrophysical spin determination. A second
+explicitly phase-selected extraction of 790 actual arrivals, restricted to
+complete observed eight-second cycles, exercises probability underflow without
+establishing detection significance.
+
+For Linux source qualification use a private Xvfb/D-Bus session, a built
+source checkout, locked Pixi backend and an unused output directory:
+
+```sh
+node e2e/pulsar-workflow.mjs --source-mode \
+  --source-revision '<the 40-character source revision>' \
+  --root /path/to/built-source --tools-dir /path/to/playwright-tools \
+  --fixture-source /path/to/nu30001023002A01_cl.evt.gz \
+  --output /tmp/stingray-pulsar-source-native
+```
 
 Native Save and Save As, backend restart and a separate fresh-profile reopen
 must preserve complete products and distinct drafts. The harness records all
 scientific POST counters; fresh reopening must leave them zero. The separate
 `verify_pulsar_exports.py` reader checks every frequency, phase bin and matrix
-cell against the declared photon times and GTIs using independent histograms,
-Fourier sums and exposure integration. It reads complete ECSV, JSON and FITS,
+cell against the verified measured photon times and GTIs using independent
+histograms, Fourier sums, exposure integration and matching public Stingray
+calculations. It reads complete ECSV, JSON and FITS,
 including full source snapshots and numerical arrays beyond display previews.
 
-Each report binds actual ASAR and executable bytes to the expected immutable
-manifest and records unchanged harness, reader and fixture-generator hashes.
+Packaged reports bind actual ASAR and executable bytes to the immutable
+manifest; source-mode reports record the source revision, built renderer and
+Electron entry-point digests. Both record unchanged harness, reader and
+fixture-generator hashes.
 Actual exit code zero, no exit signal, public zero-window quit markers and no
 owned child processes are required. Frozen-backend acceptance additionally uses
 `scripts/check_packaged_pulsar.py`; a source-only preflight is distinguished from
