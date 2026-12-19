@@ -1,12 +1,9 @@
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { createInterface } from 'node:readline';
+import { missionBackend } from './missionBackend';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { apiClient } from '@/api/client';
 import { lightcurveApi } from '@/api/lightcurveApi';
 import { dataApi } from '@/api/dataApi';
 import DataIngestionPage from '@/pages/DataIngestion';
@@ -598,33 +595,11 @@ it('submits the measured variable energy form and keeps zero counts visible', as
 let capture: typeof threshold | typeof legacy;
 
 const label = 'Averaged Covariance Spectrum';
-let stop: (() => Promise<void>) | undefined;
-
+const backend = missionBackend();
 beforeAll(async () => {
-  const prior = await apiClient.getPort();
-  const backend = spawn('python', ['-B', '-m', 'tests.serve_rxte_forms'], {
-    cwd: 'python-backend', stdio: ['pipe', 'pipe', 'inherit'],
-  });
-  const closed = once(backend, 'close');
-  stop = async () => {
-    backend.stdin.end();
-    await apiClient.setPort(prior);
-    expect((await closed)[0]).toBe(0);
-  };
-  const output = createInterface({ input: backend.stdout });
-  const [line] = await Promise.race([
-    once(output, 'line'),
-    closed.then(() => { throw new Error('RXTE form service stopped before startup'); }),
-  ]);
-  const [address, policy] = String(line).split(' ');
-  const port = Number(address);
-  expect(['threshold', 'legacy']).toContain(policy);
-  capture = policy === 'legacy' ? legacy : threshold;
-  expect(Number.isInteger(port) && port > 0 && port <= 65535).toBe(true);
-  await apiClient.setPort(port);
+  capture = await backend.start() === 'legacy' ? legacy : threshold;
 });
-
-afterAll(async () => { await stop?.(); });
+afterAll(() => backend.stop());
 
 const change = (field: string, value: string) => {
   fireEvent.change(screen.getByLabelText(field), { target: { value } });

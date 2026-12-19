@@ -72,8 +72,10 @@ async def run():
     app.add_api_route("/api/lightcurve/", list_lightcurves, methods=["GET"])
     app.add_api_route(named_curve, get_lightcurve_data, methods=["GET"])
     app.add_api_route(named_curve, delete_lightcurve, methods=["DELETE"])
+    app.add_api_route("/api/lightcurve/{name}", delete_lightcurve, methods=["DELETE"])
     allowed[create_curve] = [
-        dict(event_list_name="m82", expected_dataset_id=identity, dt=1, output_name=curve_label)
+        dict(event_list_name="m82", expected_dataset_id=identity, dt=dt, output_name=name)
+        for dt, name in ((1, curve_label), (1, "m82_lc"), (0.3, "m82_round"))
     ]
     correlations = correlation_cases(state)
     bispectrum = "/api/timing/bispectrum"
@@ -154,6 +156,10 @@ async def run():
                 or request.query_params.get("expected_result_id") != handle
             ):
                 return Response(status_code=403)
+        elif request.method == "DELETE" and request.url.path == "/api/lightcurve/m82_lc":
+            handle = state.get_lightcurve_identity("m82_lc")
+            if not handle or request.query_params.multi_items() != [("expected_result_id", handle)]:
+                return Response(status_code=403)
         elif request.method == "DELETE":
             if request.url.path != "/api/data/inspection" or request.query_params.multi_items() != [
                 ("expected_dataset_id", inspection)
@@ -178,7 +184,14 @@ async def run():
         return await call_next(request)
 
     with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
+        # A lifecycle regression relaunches this process on its own previous
+        # ephemeral port. Never share a listener or bind a public interface.
+        requested_port = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+        if requested_port and not 1024 <= requested_port <= 65535:
+            raise ValueError("Invalid mission service port")
+        if sys.platform != "win32":
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", requested_port))
         port = sock.getsockname()[1]
         server = uvicorn.Server(
             uvicorn.Config(app, access_log=False, log_level="warning")

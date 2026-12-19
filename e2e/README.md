@@ -7,7 +7,7 @@ It uses the harnesses documented below. The extracted-app smoke checks launch,
 runtime isolation, and clean shutdown. Named workflow acceptance also exercises
 the actual analysis, persistence, and export paths.
 
-## RXTE energy forms
+## RXTE analysis forms
 
 Run the following checks from the repository root with the project Python
 and Node dependencies available.
@@ -15,6 +15,8 @@ and Node dependencies available.
 ```sh
 python -m pytest -q python-backend/tests/test_rxte_averaged_covariance.py python-backend/tests/test_rxte_variance_views.py python-backend/tests/test_rxte_rms_views.py python-backend/tests/test_rxte_lag_views.py python-backend/tests/test_rxte_colour_views.py python-backend/tests/test_rxte_correlation_views.py
 node node_modules/vitest/vitest.mjs run --config e2e/mission.vitest.config.ts e2e/energy-forms.mission.test.tsx
+python -m pytest -q python-backend/tests/test_rxte_lightcurve_view.py
+node node_modules/vitest/vitest.mjs run --config e2e/mission.vitest.config.ts e2e/lightcurve.mission.test.tsx
 ```
 
 The Python check compares registered route responses with Stingray and
@@ -51,8 +53,27 @@ To regenerate the capture, run `python -m tests.test_rxte_correlation_views`
 from `python-backend` and direct stdout to a fresh JSON file. Session IDs
 change on each run.
 
-Closing the test process input stops the listener. Native window and
-package checks remain separate.
+The light curve check compares the 1 s and clock-adjusted 0.3 s bins with
+Stingray and independent photon counts. It exercises duplicate refusal,
+saved warnings and a fresh server on the same port through the desktop
+lifecycle and status store. Deletion requires the current identity and
+is limited to the disposable inspection selection and two test curves
+(`m82_lc` and `m82/01 + PCA`). Closing the test process input stops the
+listener. Native window and package checks remain separate.
+
+## Native bispectrum
+
+Open `xte_gx_test.evt.gz` in OGIP mode as `m82`. Select Bispectrum in
+QuickLook and use 0.001 s bins, maximum lag 4, a uniform window and
+unbiased scaling. Store as `m82_bis`, inspect magnitude and phase, then
+save to a fresh project. From `python-backend`, run
+
+```sh
+python -m tests.check_rxte_bispectrum /path/to/inspection.srproj
+```
+
+The check compares the saved view, bin grid, third moments and complex
+spectrum with the measurement at 1049 detector ticks per bin.
 
 ## Native correlations
 

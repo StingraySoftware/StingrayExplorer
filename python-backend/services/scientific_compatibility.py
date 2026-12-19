@@ -433,7 +433,10 @@ def compatible_event_dt(events, dt, *, warn=True):
     actual = dt
     if np.ndim(resolution) == 0 and np.isfinite(resolution) and resolution > 0:
         actual = float(resolution * max(np.rint(dt / resolution), 1))
-        if warn and not np.isclose(actual, dt, rtol=1e-4):
+        # A small per-bin change can move a boundary by many detector
+        # ticks over an observation. Older EventList.to_lc versions do
+        # not report this adjustment. Ignore only arithmetic roundoff.
+        if warn and not np.isclose(actual, dt, rtol=4 * np.finfo(float).eps, atol=0):
             warnings.warn(
                 f"The input event list has a time resolution of {resolution}. Using a multiple as dt ({actual}).",
                 UserWarning,

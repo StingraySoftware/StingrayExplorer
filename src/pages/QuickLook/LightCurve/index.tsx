@@ -48,6 +48,7 @@ import AnalysisResultIdentity from '@/components/analysis/AnalysisResultIdentity
 import { UtilityWarnings } from '@/components/utilities/UtilityResult';
 import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
 import { lightcurveApi, LightcurveData, LightcurveSummary } from '@/api/lightcurveApi';
+import { nameError } from '@/utils/derivedName';
 import { parsePositiveNumber } from '@/utils/numbers';
 import { useUIStore } from '@/store/uiStore';
 import { useBackendContext } from '@/context/BackendContext';
@@ -135,7 +136,12 @@ const LightCurvePage: React.FC = () => {
   }, [selectedAvailable, setSelectedId, existingQuery.data, existingQuery.isLoading, existingQuery.isFetching, existingSelection, setExistingSelection]);
 
   const dtNum = parsePositiveNumber(dt);
-  const canRun = validColumn && selectionError === null && eventList !== '' && dtNum !== null && !running && backendAvailable;
+  const destination = outputName || `${eventList}_lc`;
+  const destinationError = outputName !== outputName.trim()
+    ? 'Name must not start or end with whitespace'
+    : column && eventList ? nameError(destination) : null;
+  const canRun = validColumn && destinationError === null && selectionError === null &&
+    eventList !== '' && dtNum !== null && !running && backendAvailable;
   const rebinNum = parsePositiveNumber(rebinFactor);
 
   const creationInputs = {
@@ -143,7 +149,7 @@ const LightCurvePage: React.FC = () => {
     event_list_name: eventList, ...eventIdentity, ...weights,
     ...(selection ? { selection } : {}),
     dt: dtNum,
-    output_name: outputName.trim() || `${eventList}_lc`,
+    output_name: destination,
   };
   const currentInputs = resultInputs?.operation === 'rebin_lightcurve'
     ? { ...resultInputs, rebin_factor: rebinNum, creation_inputs: creationInputs }
@@ -164,7 +170,7 @@ const LightCurvePage: React.FC = () => {
     const params = {
       event_list_name: eventList, ...eventIdentity, dt: dtNum,
       ...(selection ? { selection } : {}),
-      output_name: outputName.trim() || `${eventList}_lc`,
+      output_name: destination,
     };
     if (column) {
       void runWithProgress(onJob => runBackgroundAnalysis<LightcurveData>(
@@ -289,6 +295,8 @@ const LightCurvePage: React.FC = () => {
                   label="Store as"
                   size="small"
                   value={outputName}
+                  error={destinationError !== null}
+                  helperText={destinationError}
                   onChange={(e) => setOutputName(e.target.value)}
                   placeholder={eventList ? `${eventList}_lc` : 'name'}
                 />
