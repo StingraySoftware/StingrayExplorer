@@ -487,6 +487,14 @@ def compatible_event_lightcurve(events, dt, *, budget=None):
     return events.to_lc(dt=width)
 
 
+def fft_segment_note(duration, requested, dt):
+    """Describe the effective integer-sample FFT window, ignoring numerical roundoff."""
+    if np.isclose(duration, requested, rtol=1e-12, atol=0):
+        return None
+    samples = round(duration / dt)
+    return f"FFT segments use {samples} bins ({duration} s), requested {requested} s."
+
+
 def align_dynamical_windows(spectrum, curve, requested):
     """Match the binned FFT columns to their actual sample windows.
 
@@ -516,8 +524,9 @@ def align_dynamical_windows(spectrum, curve, requested):
             raise ValueError("Dynamical power columns do not match nonempty windows")
         warnings.warn(f"Excluded {int((~keep).sum())} empty FFT windows. Their times remain gaps.")
         starts = starts[keep]
-    if not np.isclose(duration, requested, rtol=1e-12, atol=0):
-        warnings.warn(f"FFT segments use {samples} bins ({duration} s), requested {requested} s.")
+    note = fft_segment_note(duration, requested, dt)
+    if note:
+        warnings.warn(note)
     spectrum.time = np.asarray(curve.time)[starts] + (samples - 1) * dt / 2
     spectrum.sample_time = dt
     spectrum.segment_size = spectrum.dt = duration

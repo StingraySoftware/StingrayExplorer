@@ -31,6 +31,7 @@ from .scientific_compatibility import (
     align_dynamical_windows,
     compatible_event_lightcurve,
     compatible_modulation_upper_limit,
+    fft_segment_note,
     stored_gti,
 )
 from .analysis_helpers import (
@@ -322,6 +323,12 @@ class SpectrumService(BaseService):
         actual_segment = getattr(spectrum, "segment_size", None)
         if actual_segment is not None:
             parameters["segment_size"] = float(actual_segment)
+            if operation in ("averaged_power_spectrum", "averaged_cross_spectrum"):
+                note = fft_segment_note(
+                    parameters["segment_size"], parameters["requested_segment_size"], parameters["dt"]
+                )
+                if note and note not in warnings:
+                    warnings.append(note)
         parameters["norm"] = getattr(spectrum, "norm", parameters.get("norm"))
         averaging = getattr(spectrum, "m", None)
         if (
@@ -576,7 +583,7 @@ class SpectrumService(BaseService):
             return self.create_result(
                 success=True,
                 data=ps_data,
-                message=f"Averaged power spectrum created (segment={segment_size}s)",
+                message=f"Averaged power spectrum created (segment={ps_data['segment_size']}s)",
                 warnings=warnings,
             )
 
@@ -800,7 +807,7 @@ class SpectrumService(BaseService):
             return self.create_result(
                 success=True,
                 data=cs_data,
-                message=f"Averaged cross spectrum created (segment={segment_size}s)",
+                message=f"Averaged cross spectrum created (segment={cs_data['segment_size']}s)",
                 warnings=warnings,
             )
 
@@ -1088,7 +1095,7 @@ class SpectrumService(BaseService):
             return self.create_result(
                 success=True,
                 data=dps_data,
-                message=f"Dynamical power spectrum created (segment={segment_size}s)",
+                message=f"Dynamical power spectrum created (segment={dps_data['segment_size']}s)",
                 warnings=warnings,
             )
 
