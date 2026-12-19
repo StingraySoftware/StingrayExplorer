@@ -17,7 +17,7 @@ from services.process_jobs import run_process_job
 from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
 from tests.backend_auth import TEST_BACKEND_AUTH_HEADERS, TEST_BACKEND_SESSION_SECRET
-from tests.conftest import make_event_list
+from tests.mission_rxte import observed_window
 
 TARGETS = "tests.process_job_targets"
 
@@ -143,7 +143,7 @@ def test_memory_cap_also_covers_worker_imports_before_target_execution():
 @pytest.fixture
 def app():
     state = StateManager()
-    state.add_event_data("ev", make_event_list(5, n_events=40000, length=256.0))
+    state.add_event_data("ev", observed_window(((0, 80),)))
     yield from worker_application(state)
 
 
@@ -196,7 +196,7 @@ async def test_spectrum_handoff_rejects_replaced_events(app, path, background):
     state = app.state.state_manager
     expected = state.get_event_identity("ev")
     state.remove_event_data("ev")
-    state.add_event_data("ev", make_event_list(7, n_events=20000, length=256.0))
+    state.add_event_data("ev", observed_window(((8, 88),)))
     assert state.get_event_identity("ev") != expected
     request = {
         **BODY,
@@ -258,7 +258,17 @@ async def test_background_dynamical_power_spectrum_matches_the_direct_result(app
 
         partials = (await client.get(f"/api/jobs/{job['id']}/partials")).json()["data"]
         assert partials[0]["preview"] is True
-        assert partials[0]["n_segments"] <= 16
+        assert partials[0]["n_segments"] == 16
+        assert len(stored.time) == 20
+        np.testing.assert_array_equal(partials[0]["time"], stored.time[:16])
+        events = app.state.state_manager.get_event_data("ev")
+        counts = np.diff(np.searchsorted(events.time, np.arange(1281) / 16))
+        for size, data in ((16, partials[0]), (20, payload)):
+            blocks = counts.reshape(20, 64)[:size]
+            transform = np.fft.rfft(blocks, axis=1)[:, 1:-1]
+            power = 2 * BODY["dt"] * abs(transform)**2 / (64 * blocks.mean()**2)
+            np.testing.assert_allclose(data["dyn_ps"], power.T, rtol=1e-12, atol=1e-12)
+            np.testing.assert_array_equal(data["freq"], np.arange(1, 32) / 4)
         json.dumps(partials, allow_nan=False)
 
 
@@ -269,14 +279,14 @@ async def test_unnamed_direct_and_background_display_results_retain_full_matrice
         direct = (
             await client.post(
                 "/api/spectrum/dynamical-power-spectrum",
-                json={**BODY, "segment_size": 128.0},
+                json={**BODY, "dt": 1 / 64, "segment_size": 32.0},
             )
         ).json()
         assert direct["success"], direct
         submitted = (
             await client.post(
                 "/api/spectrum/dynamical-power-spectrum",
-                json={**BODY, "segment_size": 128.0, "background": True},
+                json={**BODY, "dt": 1 / 64, "segment_size": 32.0, "background": True},
             )
         ).json()
         assert submitted["success"], submitted
@@ -304,7 +314,7 @@ async def test_unnamed_direct_and_background_display_results_retain_full_matrice
 @pytest.mark.asyncio
 async def test_dynamical_worker_rechecks_source_before_publication(app):
     state = app.state.state_manager
-    replacement = make_event_list(8, n_events=20000, length=256.0)
+    replacement = observed_window(((8, 88),))
     original_id = state.get_event_identity("ev")
     # Hold the state lock through capture and replacement. The real worker
     # cannot publish until the original name has acquired its new identity.
@@ -329,9 +339,8 @@ async def test_dynamical_worker_rechecks_source_before_publication(app):
 
 @pytest.mark.asyncio
 async def test_cancelled_background_job_publishes_nothing(app):
-    app.state.state_manager.add_event_data(
-        "big", make_event_list(6, n_events=400000, length=4096.0)
-    )
+    # Keep a grid of more than four million bins without inventing photons.
+    app.state.state_manager.add_event_data("big", observed_window(((0, 80),)))
     async with await _client(app) as client:
         submitted = (
             await client.post(
@@ -339,7 +348,7 @@ async def test_cancelled_background_job_publishes_nothing(app):
                 json={
                     **BODY,
                     "event_list_name": "big",
-                    "dt": 0.001,
+                    "dt": 1 / 65536,
                     "segment_size": 2.0,
                     "output_name": "cancelled",
                     "background": True,
@@ -510,7 +519,7 @@ async def test_spectrum_worker_matches_direct(app, path, source, named):
         )
     else:
         if source == "pair":
-            state.add_event_data("ref", make_event_list(9, length=256))
+            state.add_event_data("ref", observed_window(((0, 80),), pi=(0, 64)))
         body.update(
             event_list_1_name="ev",
             event_list_2_name="ref" if source == "pair" else "ev",
@@ -570,7 +579,7 @@ async def test_spectrum_worker_revalidates_inputs_and_output(app, change):
     service = SpectrumService(state)
     curve = state.get_event_data("ev").to_lc(dt=BODY["dt"])
     state.add_lightcurve_data("lc", curve)
-    state.add_event_data("other", make_event_list(2, length=256))
+    state.add_event_data("other", observed_window(((0, 80),), pi=(0, 64)))
     operation = "averaged_power_spectrum"
     params = {"lightcurve_name": "lc", "segment_size": 4.0, "output_name": "target"}
     if change == "second":
@@ -587,7 +596,7 @@ async def test_spectrum_worker_revalidates_inputs_and_output(app, change):
         if change == "curve":
             state.add_lightcurve_data("lc", curve)
         elif change == "second":
-            state.add_event_data("other", make_event_list(3, length=256))
+            state.add_event_data("other", observed_window(((0, 80),), pi=(64, 256)))
         elif change == "session":
             state.session_id = StateManager().session_id
         else:
@@ -618,7 +627,7 @@ def _wait_for_condition(condition, timeout=30):
 @pytest.mark.parametrize("phase", ["queued", "running", "oversized"])
 def test_spectrum_cancellation_and_memory_cleanup(phase):
     state = StateManager()
-    state.add_event_data("ev", make_event_list(5, n_events=40000, length=256))
+    state.add_event_data("ev", observed_window(((0, 80),)))
     budget = JobMemoryBudget(
         1, budget_bytes=4096 if phase == "oversized" else 1024**3
     )
@@ -693,14 +702,16 @@ async def test_bad_segment_in_spectrum_job_does_not_replace_previous_result(app)
 @pytest.mark.parametrize("case", ["first", "second", "bands"])
 async def test_cross_spectrum_rejects_replaced_input_before_work(app, case, background):
     state = app.state.state_manager
-    state.add_event_data("other", make_event_list(9, length=256))
+    state.add_event_data("other", observed_window(((0, 80),), pi=(0, 64)))
     first, second = "ev", "ev" if case == "bands" else "other"
     ids = [state.get_event_identity(first), state.get_event_identity(second)]
     if case == "bands":
         # A stale second ID must not be hidden by deduplication in the queue.
         ids[1] = state.get_event_identity("other")
     else:
-        state.add_event_data(first if case == "first" else second, make_event_list(3, length=256))
+        state.add_event_data(
+            first if case == "first" else second, observed_window(((0, 80),), pi=(64, 256))
+        )
     body = {
         "event_list_1_name": first,
         "event_list_2_name": second,
@@ -725,13 +736,13 @@ def test_cross_spectrum_does_not_publish_a_pair_changed_during_analysis(app):
     import sys
 
     state = app.state.state_manager
-    state.add_event_data("other", make_event_list(9, length=256))
+    state.add_event_data("other", observed_window(((0, 80),), pi=(0, 64)))
     ids = (state.get_event_identity("ev"), state.get_event_identity("other"))
     service = SpectrumService(state)
 
     def replace_before_publication(frame, event, arg):
         if event == "call" and frame.f_code is SpectrumService._complete.__code__:
-            state.add_event_data("other", make_event_list(7, length=256))
+            state.add_event_data("other", observed_window(((0, 80),), pi=(64, 256)))
 
     previous = sys.getprofile()
     sys.setprofile(replace_before_publication)
