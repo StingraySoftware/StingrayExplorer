@@ -419,6 +419,65 @@ def _validate_refits(
     return null_config, alternate_config
 
 
+# Expected (null, alternative) optimizer outcomes at each return path of
+# _evaluate_dataset. None means the experiment has no fit for that stage.
+_FAILURE_OUTCOMES = {
+    "simulation_generation": (None, None),
+    "numerical_refit": (None, None),
+    "null_fit": (False, None),
+    "alternative_fit": (True, False),
+    "nested_likelihood": (True, True),
+}
+
+
+def _trial_index(value):
+    return isinstance(value, (int, np.integer)) and not isinstance(value, bool)
+
+
+def _failure_rows(failures, expected_indices):
+    if not isinstance(failures, list) or len(failures) != len(expected_indices):
+        _fail("complete failed-trial accounting")
+    rows = {}
+    for item in failures:
+        if (
+            not isinstance(item, dict)
+            or not _trial_index(item.get("index"))
+            or not _text(item.get("stage"))
+            or item["stage"] not in _FAILURE_OUTCOMES
+            or not _text(item.get("message"))
+        ):
+            _fail("failed trial identity, stage or message")
+        rows[item["index"]] = item
+    if rows.keys() != set(expected_indices):
+        _fail("complete failed-trial accounting")
+    return rows
+
+
+def _validate_outcomes(diagnostics, failures, count):
+    if not isinstance(diagnostics, list) or len(diagnostics) != count:
+        _fail("per-trial fit diagnostics")
+    for index, item in enumerate(diagnostics):
+        if (
+            not isinstance(item, dict)
+            or not _trial_index(item.get("index"))
+            or item["index"] != index
+        ):
+            _fail("per-trial fit diagnostics")
+        failure = failures.get(index)
+        outcomes = (
+            (True, True) if failure is None else _FAILURE_OUTCOMES[failure["stage"]]
+        )
+        for key, expected in zip(("null", "alternative"), outcomes):
+            fit = item.get(key)
+            if expected is None:
+                if fit is not None:
+                    _fail("unexpected trial optimizer diagnostics")
+            elif not isinstance(fit, dict) or fit.get("success") is not expected:
+                _fail("trial optimizer outcome")
+            elif not expected and fit.get("message") != failure["message"]:
+                _fail("trial optimizer failure message")
+
+
 def _validate_replay(record, null_fit, alternative_fit, snapshot, trials, success):
     n = len(success)
     rng = record["rng"]
@@ -467,16 +526,14 @@ def _validate_replay(record, null_fit, alternative_fit, snapshot, trials, succes
     _validate_trial_parameters(
         trials["alternative_parameters"][success], alternative_rows, "alternative trial"
     )
+    stages = {item["index"]: item["stage"] for item in record["failures"]}
     for index in range(n):
         mean = evaluate_model(
             frequency, "power_law_constant", dict(zip(NULL_NAMES, generated[index]))
         )
         simulated = power_rng.gamma(m, mean / m, size=frequency.shape)
         invalid_generation = not np.isfinite(simulated).all() or np.any(simulated <= 0)
-        failed_stage = next(
-            (item["stage"] for item in record["failures"] if item["index"] == index),
-            None,
-        )
+        failed_stage = stages.get(index)
         if invalid_generation:
             if success[index] or failed_stage != "simulation_generation":
                 _fail("replayed invalid Gamma generation accounting")
@@ -888,35 +945,8 @@ def validate_psd_assessment(record):
     for key in (*TRIAL_FLOATS, "null_parameters", "alternative_parameters"):
         if np.any(arrays[key][~success] != 0):
             _fail("failed trial zero placeholders")
-    failures = record.get("failures")
-    if (
-        not isinstance(failures, list)
-        or sorted(item.get("index", -1) for item in failures if isinstance(item, dict))
-        != np.flatnonzero(~success).tolist()
-        or any(
-            not isinstance(item, dict)
-            or not _text(item.get("stage"))
-            or not _text(item.get("message"))
-            for item in failures
-        )
-    ):
-        _fail("complete failed-trial accounting")
-    diagnostics = record.get("fit_diagnostics")
-    if (
-        not isinstance(diagnostics, list)
-        or len(diagnostics) != n
-        or any(
-            not isinstance(item, dict) or item.get("index") != i
-            for i, item in enumerate(diagnostics)
-        )
-    ):
-        _fail("per-trial fit diagnostics")
-    for i, item in enumerate(diagnostics):
-        if success[i] and any(
-            not isinstance(item.get(key), dict) or item[key].get("success") is not True
-            for key in ("null", "alternative")
-        ):
-            _fail("successful trial optimizer diagnostics")
+    failures = _failure_rows(record.get("failures"), np.flatnonzero(~success))
+    _validate_outcomes(record.get("fit_diagnostics"), failures, n)
     tail = record.get("tail")
     if not isinstance(tail, dict) or set(tail) != {"lrt", "highest_outlier"}:
         _fail("tail summaries")

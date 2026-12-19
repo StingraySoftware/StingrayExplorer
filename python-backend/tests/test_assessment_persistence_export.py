@@ -1,12 +1,12 @@
 """Independent PSD-assessment storage, project and full-trial export checks.
 
-The shared parent fixture uses a real Poisson averaged PSD and real seeded
+The shared parents use the RXTE PCA M82 averaged Leahy PSD and seeded
 MCMC in the analytical constant-noise limit of the continuum preset. Storage
-oracles below calculate likelihoods, tail counts and intervals independently;
-neither a bounded renderer preview nor the production validator is an oracle.
+oracles below calculate likelihoods, tail counts and intervals independently.
 """
 
 from copy import deepcopy
+from cProfile import Profile
 from functools import lru_cache
 import json
 import zipfile
@@ -25,15 +25,9 @@ from services.project_service import ProjectService, decode, encode
 from services.result_registry import kind_of
 from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
-from tests.conftest import make_event_list
-from tests.test_io_utility_service import TEST_SECRET, make_grant
+from tests.mission_rxte import load_observation, reference_events
+from tests.mission_session import grant as make_grant, grant_session as grant_session
 from tests.test_psd_fit_persistence_export import _read_independently
-
-
-@pytest.fixture(autouse=True)
-def file_grant_secret(monkeypatch):
-    # Public synthetic fixture value, not a read of host credentials or env.
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
 
 
 def _plain(value):
@@ -75,19 +69,32 @@ def _configured(value, lower, upper, *, fixed=False):
     }
 
 
-@lru_cache(maxsize=1)
-def _parent_template():
+@lru_cache(maxsize=3)
+def _parent_template(*, bins=17, dt=0.0625, search=False):
     """Real valid parents created once; every test receives detached copies."""
     state = StateManager()
-    state.add_event_data("observation", make_event_list(11))
+    load_observation(state, "observation")
     created = SpectrumService(state).create_averaged_power_spectrum(
-        "observation", 0.0625, 8, norm="leahy", output_name="parent"
+        "observation", dt, 8, norm="leahy", output_name="parent"
     )
     assert created["success"], created
     spectrum = state.get_spectrum_data("parent")
-    spectrum.result_identity["warnings"] = ["Recorded observation warning"]
-    frequency = np.asarray(spectrum.freq[:17])
-    power = np.asarray(spectrum.power[:17])
+    assert any("resolution" in msg for msg in spectrum.result_identity["warnings"])
+    assert spectrum.m == 12 and len(spectrum.freq) >= bins
+    events = reference_events()
+    edges = events.gti[0, 0] + np.arange(round(96 / dt) + 1) * dt
+    counts = np.diff(np.searchsorted(events.time, edges)).reshape(12, -1)
+    assert counts.sum() == 3311
+    expected = 2 * np.sum(abs(np.fft.rfft(counts)) ** 2, axis=0) / counts.sum()
+    np.testing.assert_array_equal(
+        spectrum.freq, np.fft.rfftfreq(counts.shape[1], dt)[1:-1]
+    )
+    np.testing.assert_allclose(spectrum.power, expected[1:-1], atol=1e-12, rtol=0)
+    np.testing.assert_allclose(
+        spectrum.power_err, expected[1:-1] / np.sqrt(12), atol=1e-12, rtol=0
+    )
+    frequency = np.asarray(spectrum.freq[:bins])
+    power = np.asarray(spectrum.power[:bins])
     noise = float(np.mean(power))
     continuum = {
         "noise": _configured(noise, noise / 2, noise * 2),
@@ -113,7 +120,6 @@ def _parent_template():
     )
     assert fitted["success"], fitted
     null_fit = state.get_analysis_result("null")
-    null_fit["warnings"].append("Recorded continuum-fit warning")
     centroid = float(frequency[8])
     width = float(2 * (frequency[1] - frequency[0]))
     alternative = {
@@ -122,6 +128,11 @@ def _parent_template():
         "lorentzian_frequency": _configured(centroid, centroid, centroid, fixed=True),
         "lorentzian_fwhm": _configured(width, width, width, fixed=True),
     }
+    if search:
+        alternative.update(
+            lorentzian_frequency=_configured(centroid, frequency[0], frequency[-1]),
+            lorentzian_fwhm=_configured(width, width / 2, frequency[-1]),
+        )
     fitted = ModelingService(state).fit(
         {
             **common,
@@ -132,7 +143,6 @@ def _parent_template():
     )
     assert fitted["success"], fitted
     alternative_fit = state.get_analysis_result("alternative")
-    alternative_fit["warnings"].append("Recorded alternative-fit warning")
     sampled = PosteriorService(state).sample(
         {
             "fit_name": "null",
@@ -157,7 +167,6 @@ def _parent_template():
     posterior = state.get_analysis_result("posterior")
     assert posterior["diagnostics"]["status"] == "adequate"
     assert posterior["diagnostics"]["reliable"] is True
-    posterior["warnings"].append("Recorded posterior warning")
     return deepcopy(
         {
             "spectrum": spectrum,
@@ -168,8 +177,8 @@ def _parent_template():
     )
 
 
-def _state_with_parents():
-    template = deepcopy(_parent_template())
+def _state_with_parents(**options):
+    template = deepcopy(_parent_template(**options))
     state = StateManager()
     state.add_spectrum_data("parent", template["spectrum"])
     for name, key in (
@@ -218,14 +227,23 @@ def _math_template():
 def _make_assessment(state, *, name="assessment", math_result=None):
     from services.assessment_products import build_psd_assessment_record
 
+    result = _math_template() if math_result is None else math_result
+    controls = {
+        key: result["protocol"][key]
+        for key in ("simulations", "max_iterations", "starts")
+    }
     return build_psd_assessment_record(
         name=name,
         backend_session_id=state.session_id,
         null_fit=deepcopy(state.get_analysis_result("null")),
         alternative_fit=deepcopy(state.get_analysis_result("alternative")),
         null_posterior=deepcopy(state.get_analysis_result("posterior")),
-        request_dict=_request(state, name),
-        math_result=deepcopy(_math_template() if math_result is None else math_result),
+        request_dict={
+            **_request(state, name),
+            **controls,
+            "seed": result["rng"]["seed"],
+        },
+        math_result=deepcopy(result),
     )
 
 
@@ -247,6 +265,10 @@ def _publish(state, record, *, name=None, session=None):
 
 @pytest.fixture()
 def assessment_state():
+    return _new_assessment_state()
+
+
+def _new_assessment_state():
     state = _state_with_parents()
     record = _make_assessment(state)
     assert _publish(state, record)
@@ -287,8 +309,17 @@ def _renderer(record):
 
 @pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
 def test_full_trial_export_preserves_numeric_rows_and_all_metadata(
-    assessment_state, tmp_path, format_name
+    grant_session, tmp_path, format_name
 ):
+    grant_session.submit(
+        _full_trial_export_preserves_numeric_rows_and_all_metadata,
+        tmp_path,
+        format_name,
+    ).result()
+
+
+def _full_trial_export_preserves_numeric_rows_and_all_metadata(tmp_path, format_name):
+    assessment_state = _new_assessment_state()
     original = deepcopy(assessment_state.get_analysis_result("assessment"))
     destination = tmp_path / f"assessment.{format_name}"
     result = _export(assessment_state, destination, format_name)
@@ -324,13 +355,15 @@ def test_full_trial_export_preserves_numeric_rows_and_all_metadata(
         name: _plain(value) for name, value in original.items() if name != "trials"
     }
     assert metadata["result_identity"]["result_id"] == original["result_id"]
-    for warning in (
-        "Recorded observation warning",
-        "Recorded continuum-fit warning",
-        "Recorded alternative-fit warning",
-        "Recorded posterior warning",
+    for parent in (
+        assessment_state.get_spectrum_data("parent").result_identity,
+        *(
+            assessment_state.get_analysis_result(name)
+            for name in ("null", "alternative", "posterior")
+        ),
     ):
-        assert warning in metadata["psd_assessment"]["warnings"]
+        assert parent["warnings"]
+        assert set(parent["warnings"]) <= set(metadata["psd_assessment"]["warnings"])
     assert table["success"].dtype.kind == "b"
     for name in ("index", "posterior_draw_index"):
         assert table[name].dtype.kind in "iu"
@@ -355,8 +388,15 @@ def test_full_trial_export_preserves_numeric_rows_and_all_metadata(
 
 @pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
 def test_project_fresh_reopen_and_export_never_rerun_assessment(
-    assessment_state, tmp_path, monkeypatch, format_name
+    grant_session, tmp_path, format_name
 ):
+    grant_session.submit(
+        _project_fresh_reopen_and_export_never_rerun_assessment, tmp_path, format_name
+    ).result()
+
+
+def _project_fresh_reopen_and_export_never_rerun_assessment(tmp_path, format_name):
+    assessment_state = _new_assessment_state()
     from services import psd_assessment_math
 
     original = deepcopy(assessment_state.get_analysis_result("assessment"))
@@ -374,26 +414,28 @@ def test_project_fresh_reopen_and_export_never_rerun_assessment(
     )
     assert saved["success"], saved
 
-    def forbidden_computation(*args, **kwargs):
-        raise AssertionError("Reopening must never recompute a saved assessment")
-
-    monkeypatch.setattr(psd_assessment_math, "assess_psd", forbidden_computation)
-    target = StateManager()
-    reopened = ProjectService(target).reopen(str(project), make_grant(project, "read"))
-    assert reopened["success"], reopened
-    assert reopened["data"]["renderer"] == renderer
-    assert (
-        reopened["data"]["workspace"]["fields"]["assessment:simulations"]
-        == "unfinished."
-    )
-    _assert_exact_tree(target.get_analysis_result("assessment"), original)
-    assert (
-        kind_of("analysis_results", target.get_analysis_result("assessment")).key
-        == "psd_assessment"
-    )
-    destination = tmp_path / f"restored.{format_name}"
-    exported = _export(target, destination, format_name)
-    assert exported["success"], exported
+    with Profile() as profile:
+        target = StateManager()
+        reopened = ProjectService(target).reopen(
+            str(project), make_grant(project, "read")
+        )
+        assert reopened["success"], reopened
+        assert reopened["data"]["renderer"] == renderer
+        assert (
+            reopened["data"]["workspace"]["fields"]["assessment:simulations"]
+            == "unfinished."
+        )
+        _assert_exact_tree(target.get_analysis_result("assessment"), original)
+        assert (
+            kind_of("analysis_results", target.get_analysis_result("assessment")).key
+            == "psd_assessment"
+        )
+        destination = tmp_path / f"restored.{format_name}"
+        exported = _export(target, destination, format_name)
+        assert exported["success"], exported
+    assert psd_assessment_math.assess_psd.__code__ not in {
+        stat.code for stat in profile.getstats()
+    }
     table, metadata = _read_independently(destination, format_name)
     assert len(table) == 32
     assert metadata["result_identity"]["result_id"] == original["result_id"]
@@ -411,17 +453,32 @@ def test_detached_assessment_copy_requires_immutable_identity(assessment_state):
 
 @pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
 def test_assessment_export_never_overwrites_an_existing_file(
-    assessment_state, tmp_path, format_name
+    grant_session, tmp_path, format_name
 ):
+    grant_session.submit(
+        _assessment_export_never_overwrites_an_existing_file, tmp_path, format_name
+    ).result()
+
+
+def _assessment_export_never_overwrites_an_existing_file(tmp_path, format_name):
+    assessment_state = _new_assessment_state()
     destination = tmp_path / f"original.{format_name}"
-    destination.write_bytes(b"Existing scientific file")
+    assert _export(assessment_state, destination, format_name)["success"]
+    original = destination.read_bytes()
     result = _export(assessment_state, destination, format_name)
     assert not result["success"], result
-    assert destination.read_bytes() == b"Existing scientific file"
+    assert destination.read_bytes() == original
     assert not list(tmp_path.glob(".stingray-export-*"))
 
 
-def test_stale_or_missing_export_identity_does_not_publish(assessment_state, tmp_path):
+def test_stale_or_missing_export_identity_does_not_publish(grant_session, tmp_path):
+    grant_session.submit(
+        _stale_or_missing_export_identity_does_not_publish, tmp_path
+    ).result()
+
+
+def _stale_or_missing_export_identity_does_not_publish(tmp_path):
+    assessment_state = _new_assessment_state()
     path = tmp_path / "stale.json"
     before = assessment_state.workspace_status()
     result = _export(assessment_state, path, "json", expected_id="stale-id")
@@ -438,17 +495,28 @@ def test_generic_registration_cannot_overwrite_assessment(assessment_state):
     original = deepcopy(assessment_state.get_analysis_result("assessment"))
     before = assessment_state.workspace_status()
     with pytest.raises(ValueError):
-        assessment_state.add_analysis_result("assessment", {"answer": [42]})
+        assessment_state.add_analysis_result(
+            "assessment", {"time": reference_events().time.copy()}
+        )
     _assert_exact_tree(assessment_state.get_analysis_result("assessment"), original)
     assert assessment_state.workspace_status() == before
 
 
 def test_stale_assessment_identity_cannot_export_generic_replacement(
-    assessment_state, tmp_path
+    grant_session, tmp_path
 ):
+    grant_session.submit(
+        _stale_assessment_identity_cannot_export_generic_replacement, tmp_path
+    ).result()
+
+
+def _stale_assessment_identity_cannot_export_generic_replacement(tmp_path):
+    assessment_state = _new_assessment_state()
     result_id = assessment_state.get_analysis_result("assessment")["result_id"]
     assert assessment_state.remove_analysis_result("assessment")
-    assessment_state.add_analysis_result("assessment", {"answer": [42]})
+    assessment_state.add_analysis_result(
+        "assessment", {"time": reference_events().time.copy()}
+    )
     before = assessment_state.workspace_status()
     path = tmp_path / "wrong-kind.json"
     result = _export(assessment_state, path, "json", expected_id=result_id)
@@ -465,7 +533,9 @@ def test_publication_rechecks_all_three_parents_source_and_session(changed_paren
     record = _make_assessment(state, name="late")
     if changed_parent in {"null", "alternative", "posterior"}:
         assert state.remove_analysis_result(changed_parent)
-        state.add_analysis_result(changed_parent, {"answer": [42]})
+        state.add_analysis_result(
+            changed_parent, {"time": reference_events().time.copy()}
+        )
     elif changed_parent == "spectrum":
         replacement = deepcopy(state.get_spectrum_data("parent"))
         replacement.result_identity["result_id"] = "replacement-source"
@@ -508,7 +578,7 @@ def test_malformed_assessment_claim_cannot_fall_back_to_a_generic_table(
     elif change == "nonfinite_metadata":
         record["extra"] = {"hidden": float("nan")}
     elif change == "executable_metadata":
-        record["extra"] = {"hidden": lambda: 42}
+        record["extra"] = {"hidden": reference_events}
     elif change == "timezone_missing":
         record["created_at"] = "2026-11-15T12:00:00"
     else:
@@ -554,8 +624,15 @@ def _rewrite_renderer(original, destination, renderer):
     "change", ["wrapper_id", "wrapper_session", "future_view", "warnings"]
 )
 def test_checksum_valid_renderer_corruption_rejects_project_atomically(
-    assessment_state, tmp_path, change
+    grant_session, tmp_path, change
 ):
+    grant_session.submit(
+        _checksum_valid_renderer_corruption_rejects_project_atomically, tmp_path, change
+    ).result()
+
+
+def _checksum_valid_renderer_corruption_rejects_project_atomically(tmp_path, change):
+    assessment_state = _new_assessment_state()
     renderer = _renderer(assessment_state.get_analysis_result("assessment"))
     original = tmp_path / "original.srproj"
     saved = ProjectService(assessment_state).save(
@@ -574,7 +651,7 @@ def test_checksum_valid_renderer_corruption_rejects_project_atomically(
     corrupt = tmp_path / "corrupt.srproj"
     _rewrite_renderer(original, corrupt, renderer)
     target = StateManager()
-    target.add_analysis_result("existing", {"answer": [42]})
+    target.add_analysis_result("existing", {"time": reference_events().time.copy()})
     before = target.workspace_status()
     reopened = ProjectService(target).reopen(str(corrupt), make_grant(corrupt, "read"))
     assert not reopened["success"], reopened
@@ -584,8 +661,15 @@ def test_checksum_valid_renderer_corruption_rejects_project_atomically(
 
 
 def test_historical_display_without_full_trials_is_explicitly_unverified(
-    assessment_state, tmp_path
+    grant_session, tmp_path
 ):
+    grant_session.submit(
+        _historical_display_without_full_trials_is_explicitly_unverified, tmp_path
+    ).result()
+
+
+def _historical_display_without_full_trials_is_explicitly_unverified(tmp_path):
+    assessment_state = _new_assessment_state()
     renderer = _renderer(assessment_state.get_analysis_result("assessment"))
     view = renderer["PSD Assessment"]["result"]
     assert view["display"]["full_calibration_verified"] is True
@@ -766,44 +850,45 @@ def _refresh_tails(value):
     }
 
 
-def _failed_math(indices):
-    result = deepcopy(_math_template())
-    assert bool(np.all(result["trials"]["success"]))
-    for index in indices:
-        result["trials"]["success"][index] = False
-        for key in (*STATISTIC_COLUMNS, "null_parameters", "alternative_parameters"):
-            result["trials"][key][index] = 0
-        result["failures"].append(
-            {
-                "index": index,
-                "stage": "alternative_fit",
-                "message": "Independent synthetic failed refit",
-            }
-        )
-        result["fit_diagnostics"][index]["alternative"] = {
-            "success": False,
-            "message": "Independent synthetic failed refit",
-        }
-    result["warnings"].append("Some simulated refits failed; point estimates withheld")
-    _refresh_tails(result)
-    return result
+@lru_cache(maxsize=2)
+def _failed_math(seed):
+    from services.psd_assessment_math import assess_psd
+
+    # A full centroid/width search with the actual minimum iteration
+    # allowance leaves some alternative fits unconverged on RXTE.
+    parents = _parent_template(search=True)
+    return assess_psd(
+        parents["null_fit"],
+        parents["alternative_fit"],
+        parents["null_posterior"],
+        simulations=32,
+        seed=seed,
+        max_iterations=20,
+        starts=2,
+    )
 
 
-@pytest.mark.parametrize("failed_indices", [(0,), (0, 7, 31), tuple(range(32))])
+@pytest.mark.parametrize(("seed", "count"), [(123, 1), (1729, 3)])
 def test_failed_refits_keep_original_denominator_and_conservative_tail_bounds(
-    failed_indices,
+    seed, count
 ):
     from services.assessment_products import validate_psd_assessment
 
-    state = _state_with_parents()
-    record = _make_assessment(state, math_result=_failed_math(failed_indices))
+    state = _state_with_parents(search=True)
+    record = _make_assessment(state, math_result=_failed_math(seed))
+    assert len(record["failures"]) == count
+    for failure in record["failures"]:
+        item = record["fit_diagnostics"][failure["index"]]
+        assert item["null"]["success"] and not item["alternative"]["success"]
+        assert failure["stage"] == "alternative_fit"
+        assert failure["message"] == item["alternative"]["message"]
     assert record["status"] == "incomplete"
     assert validate_psd_assessment(record) is record
     for key in ("lrt", "highest_outlier"):
         summary = record["tail"][key]
         assert summary["estimate"] is None
         assert summary["total_trials"] == 32
-        assert summary["failed_trials"] == len(failed_indices)
+        assert summary["failed_trials"] == count
         _assert_independent_tail(
             summary,
             record["observed"][key],
@@ -812,13 +897,51 @@ def test_failed_refits_keep_original_denominator_and_conservative_tail_bounds(
         )
 
 
+def test_only_failed_refits_span_the_entire_probability_range():
+    from services.psd_assessment_math import summarize_tail
+
+    # Exercise the all-unknown limit on genuine optimizer failures alone.
+    result = _failed_math(1729)
+    trials = result["trials"]
+    failed = ~trials["success"]
+    assert np.count_nonzero(failed) > 0
+    for key in ("lrt", "highest_outlier"):
+        observed = result["observed"][key]
+        values, mask = trials[key][failed], trials["success"][failed]
+        summary = summarize_tail(observed, values, mask)
+        _assert_independent_tail(summary, observed, values, mask)
+        assert list(summary["interval"]) == [0, 1]
+
+
 @pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
 def test_failed_trial_export_preserves_mask_parameters_and_zero_placeholder_convention(
+    grant_session, tmp_path, format_name
+):
+    grant_session.submit(
+        _failed_trial_export_preserves_mask_parameters_and_zero_placeholder_convention,
+        tmp_path,
+        format_name,
+    ).result()
+
+
+def _failed_trial_export_preserves_mask_parameters_and_zero_placeholder_convention(
     tmp_path, format_name
 ):
-    state = _state_with_parents()
-    record = _make_assessment(state, math_result=_failed_math((0, 7, 31)))
+
+    state = _state_with_parents(search=True)
+    record = _make_assessment(state, math_result=_failed_math(1729))
+    failed = ~record["trials"]["success"]
+    assert failed.sum() == 3
     assert _publish(state, record)
+    project = tmp_path / "incomplete.srproj"
+    saved = ProjectService(state).save(
+        str(project), make_grant(project, "write"), _renderer(record)
+    )
+    assert saved["success"], saved
+    state = StateManager()
+    opened = ProjectService(state).reopen(str(project), make_grant(project, "read"))
+    assert opened["success"], opened
+    _assert_exact_tree(state.get_analysis_result("assessment"), record)
     path = tmp_path / f"failed-refits.{format_name}"
     response = _export(state, path, format_name)
     assert response["success"], response
@@ -826,7 +949,7 @@ def test_failed_trial_export_preserves_mask_parameters_and_zero_placeholder_conv
     np.testing.assert_array_equal(table["success"], record["trials"]["success"])
     for key in STATISTIC_COLUMNS:
         np.testing.assert_array_equal(table[key], record["trials"][key])
-        assert np.all(np.asarray(table[key])[[0, 7, 31]] == 0)
+        assert np.all(np.asarray(table[key])[failed] == 0)
     for key, prefix, names in (
         ("null_parameters", "null_param", NULL_NAMES),
         ("alternative_parameters", "alternative_param", ALTERNATIVE_NAMES),
@@ -947,15 +1070,37 @@ def test_self_consistent_forged_trial_claims_fail_replayed_equations(
 
 @pytest.mark.parametrize(
     "change",
-    ["nonzero_placeholder", "excluded_failure", "missing_failure", "complete_label"],
+    [
+        "nonzero_placeholder",
+        "excluded_failure",
+        "missing_failure",
+        "complete_label",
+        "wrong_stage",
+        "unknown_stage",
+        "contradictory_success",
+        "wrong_diagnostic_message",
+        "noninteger_failure_index",
+    ],
 )
 def test_incomplete_trial_claims_cannot_hide_or_relabel_failed_refits(change):
     from services.assessment_products import validate_psd_assessment
 
-    state = _state_with_parents()
-    record = _make_assessment(state, math_result=_failed_math((0,)))
-    if change == "nonzero_placeholder":
-        record["trials"]["lrt"][0] = 1.0
+    state = _state_with_parents(search=True)
+    record = _make_assessment(state, math_result=_failed_math(123))
+    (failure,) = record["failures"]
+    index = failure["index"]
+    if change == "wrong_stage":
+        failure["stage"] = "null_fit"
+    elif change == "unknown_stage":
+        failure["stage"] = "unknown"
+    elif change == "contradictory_success":
+        record["fit_diagnostics"][index]["alternative"]["success"] = True
+    elif change == "wrong_diagnostic_message":
+        failure["message"] = record["fit_diagnostics"][index]["null"]["message"]
+    elif change == "noninteger_failure_index":
+        failure["index"] = float(index)
+    elif change == "nonzero_placeholder":
+        record["trials"]["lrt"][index] = 1.0
     elif change == "excluded_failure":
         record["tail"]["lrt"]["total_trials"] = 31
         record["tail"]["lrt"]["failed_trials"] = 0
@@ -1042,35 +1187,52 @@ def test_coherent_nonoptimal_refits_cannot_erase_a_positive_calibration_tail():
         validate_psd_assessment(forged)
 
 
-def test_metadata_budget_is_checked_before_table_allocation(
-    assessment_state, monkeypatch
-):
+def test_metadata_budget_is_checked_before_table_allocation(assessment_state):
     from services import assessment_products
 
-    record = assessment_state.get_analysis_result("assessment")
-    monkeypatch.setattr(assessment_products, "MAX_ASSESSMENT_METADATA_BYTES", 256)
-
-    def forbidden_table(*args, **kwargs):
-        raise AssertionError("Metadata must be bounded before allocating table rows")
-
-    monkeypatch.setattr(assessment_products, "Table", forbidden_table)
-    with pytest.raises(ValueError, match="metadata|limit|budget"):
-        assessment_products.assessment_table(record)
+    record = deepcopy(assessment_state.get_analysis_result("assessment"))
+    curve = reference_events().to_lc(dt=1 / 16384)
+    assert curve.counts.sum() == 3415
+    record["extra"] = {"counts": curve.counts}
+    with Profile() as profile:
+        with pytest.raises(ValueError, match="32 MiB export limit"):
+            assessment_products.assessment_table(record)
+    assert assessment_products.Table.__init__.__code__ not in {
+        item.code for item in profile.getstats()
+    }
 
 
 def test_bounded_projection_keeps_full_trial_counts_and_never_replaces_export(
-    assessment_state, tmp_path, monkeypatch
+    grant_session, tmp_path
 ):
-    from services import assessment_products
+    grant_session.submit(
+        _bounded_projection_keeps_full_trial_counts_and_never_replaces_export, tmp_path
+    ).result()
 
-    original = deepcopy(assessment_state.get_analysis_result("assessment"))
-    monkeypatch.setattr(assessment_products, "DISPLAY_FREQUENCIES", 5)
-    monkeypatch.setattr(assessment_products, "DISPLAY_TRIALS", 8)
+
+def _bounded_projection_keeps_full_trial_counts_and_never_replaces_export(tmp_path):
+
+    from services import assessment_products
+    from services.psd_assessment_math import assess_psd
+
+    bins, trials = 513, 513
+    assessment_state = _state_with_parents(bins=bins, dt=1 / 256)
+    result = assess_psd(
+        assessment_state.get_analysis_result("null"),
+        assessment_state.get_analysis_result("alternative"),
+        assessment_state.get_analysis_result("posterior"),
+        simulations=trials,
+        seed=1729,
+        max_iterations=100,
+        starts=1,
+    )
+    original = _make_assessment(assessment_state, math_result=result)
+    assert _publish(assessment_state, deepcopy(original))
     view = assessment_products.psd_assessment_projection(original)
-    assert len(view["freq"]) <= 5
-    assert len(view["trials"]["index"]) <= 8
-    assert view["display"]["original_bins"] == 17
-    assert view["display"]["original_trials"] == 32
+    assert len(view["freq"]) == assessment_products.DISPLAY_FREQUENCIES < bins
+    assert len(view["trials"]["index"]) == assessment_products.DISPLAY_TRIALS < trials
+    assert view["display"]["original_bins"] == bins
+    assert view["display"]["original_trials"] == trials
     np.testing.assert_array_equal(
         view["freq"], original["freq"][view["display"]["frequency_indices"]]
     )
@@ -1086,15 +1248,15 @@ def test_bounded_projection_keeps_full_trial_counts_and_never_replaces_export(
             ],
         )
     assert view["tail"] == original["tail"]
-    assert view["tail"]["lrt"]["total_trials"] == 32
+    assert view["tail"]["lrt"]["total_trials"] == trials
     assert set(view["rng"]) == {"seed", "bit_generator", "algorithm"}
     assert "input_snapshot" not in view
     destination = tmp_path / "full-after-preview.json"
     response = _export(assessment_state, destination, "json")
     assert response["success"], response
     table, metadata = _read_independently(destination, "json")
-    assert len(table) == 32
-    assert len(metadata["psd_assessment"]["freq"]) == 17
+    assert len(table) == trials
+    assert len(metadata["psd_assessment"]["freq"]) == bins
     np.testing.assert_array_equal(
         table["posterior_draw_index"], original["trials"]["posterior_draw_index"]
     )
@@ -1102,8 +1264,15 @@ def test_bounded_projection_keeps_full_trial_counts_and_never_replaces_export(
 
 
 def test_same_id_changed_source_powers_cannot_be_saved_with_assessment(
-    assessment_state, tmp_path
+    grant_session, tmp_path
 ):
+    grant_session.submit(
+        _same_id_changed_source_powers_cannot_be_saved_with_assessment, tmp_path
+    ).result()
+
+
+def _same_id_changed_source_powers_cannot_be_saved_with_assessment(tmp_path):
+    assessment_state = _new_assessment_state()
     record = assessment_state.get_analysis_result("assessment")
     source = assessment_state.get_spectrum_data("parent")
     source_id = source.result_identity["result_id"]
@@ -1118,8 +1287,16 @@ def test_same_id_changed_source_powers_cannot_be_saved_with_assessment(
 
 
 def test_checksum_valid_same_id_source_power_mutation_rejects_reopen_atomically(
-    assessment_state, tmp_path
+    grant_session, tmp_path
 ):
+    grant_session.submit(
+        _checksum_valid_same_id_source_power_mutation_rejects_reopen_atomically,
+        tmp_path,
+    ).result()
+
+
+def _checksum_valid_same_id_source_power_mutation_rejects_reopen_atomically(tmp_path):
+    assessment_state = _new_assessment_state()
     from services.project_archive import ArrayReader
 
     original = tmp_path / "original-source.srproj"
@@ -1166,7 +1343,7 @@ def test_checksum_valid_same_id_source_power_mutation_rejects_reopen_atomically(
     assert reopened_control["success"], reopened_control
     assert control_target.get_analysis_result("assessment") is not None
     target = StateManager()
-    target.add_analysis_result("existing", {"answer": [42]})
+    target.add_analysis_result("existing", {"time": reference_events().time.copy()})
     before = target.workspace_status()
     response = ProjectService(target).reopen(str(corrupt), make_grant(corrupt, "read"))
     assert not response["success"], response
