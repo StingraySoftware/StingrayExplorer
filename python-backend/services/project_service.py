@@ -628,9 +628,10 @@ class ProjectService(BaseService):
     def save(self, destination_path, destination_grant, renderer, workspace=None):
         try:
             validate_workspace(workspace)
-            _validate_renderer_fits(renderer)
-            _validate_dashboard(renderer)
             renderer = copy.deepcopy(renderer)
+            # A checksum-valid archive must also satisfy the reader's record
+            # contract. Check the exact snapshot before reserving an output.
+            validate_renderer_records(renderer)
             checked_version(stingray.__version__)
             from .project_archive import (
                 ArrayWriter,
