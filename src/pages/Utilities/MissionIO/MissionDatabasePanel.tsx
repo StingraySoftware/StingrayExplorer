@@ -70,9 +70,14 @@ const MissionDatabasePanel: React.FC = () => {
   const [mission, setMission] = useWorkspaceState(missionDatabaseFields.mission, '');
   const [instrument, setInstrument] = useWorkspaceState(missionDatabaseFields.instrument, '');
   const [mode, setMode] = useWorkspaceState(missionDatabaseFields.mode, '');
-  const { result, running, error, warnings, run } = useAnalysisRunner<MissionInfoData>(
+  const { result: runnerResult, running, error, warnings, run } = useAnalysisRunner<MissionInfoData>(
     'Mission mapping lookup'
   );
+  const [resultSignature, setResultSignature] = React.useState<string | null>(null);
+  const [requestSignature, setRequestSignature] = React.useState<string | null>(null);
+  const inputSignature = JSON.stringify({ mission, instrument, mode });
+  const result = resultSignature === inputSignature ? runnerResult : null;
+  const feedbackIsCurrent = requestSignature === inputSignature;
   const instrumentError =
     instrument.length > 128 ? 'Instrument must be at most 128 characters' : null;
   const modeError = mode.length > 256 ? 'Mode must be at most 256 characters' : null;
@@ -84,7 +89,13 @@ const MissionDatabasePanel: React.FC = () => {
     const selectedMode = optionalText(mode);
     if (selectedInstrument) params.instrument = selectedInstrument;
     if (selectedMode) params.mode = selectedMode;
-    void run(() => missionIoApi.getMissionInfo(params));
+    const submittedSignature = inputSignature;
+    setRequestSignature(submittedSignature);
+    void run(async () => {
+      const response = await missionIoApi.getMissionInfo(params);
+      if (response.success && response.data) setResultSignature(submittedSignature);
+      return response;
+    });
   };
 
   if (capabilities.isLoading) {
@@ -312,7 +323,10 @@ const MissionDatabasePanel: React.FC = () => {
         </CardContent>
       </Card>
 
-      <ResultFeedback error={error} warnings={mergeWarnings(warnings, result?.warnings)} />
+      <ResultFeedback
+        error={feedbackIsCurrent ? error : null}
+        warnings={feedbackIsCurrent ? mergeWarnings(warnings, result?.warnings) : []}
+      />
       {result ? (
         <ResultSection title={`Mapping for ${result.mission}`}>
           <MappingTable mapping={result.mapping} />
@@ -336,6 +350,10 @@ const MissionDatabasePanel: React.FC = () => {
           </Stack>
           <ProvenancePanel provenance={result.provenance} />
         </ResultSection>
+      ) : runnerResult && !running ? (
+        <Alert severity="warning">
+          Mapping inputs changed. Inspect the selected mission, instrument and mode again.
+        </Alert>
       ) : null}
     </Stack>
   );

@@ -230,7 +230,7 @@ async def run():
         original = dict(event_list_name="m82", expected_dataset_id=identity)
         allowed[mission_prefix + "info"] = [
             dict(mission=mission, instrument="PCA", **(dict(mode=mode) if mode else {}))
-            for mission in ("xte", "XTE") for mode in (None, "GoodXenon_2s")
+            for mission in ("xte", "XTE") for mode in (None, "GoodXenon_2s", "NOT_A_MODE")
         ]
         allowed[mission_prefix + "identify"] = [
             original, dict(original, mission_override="XMM"),

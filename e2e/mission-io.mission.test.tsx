@@ -109,10 +109,19 @@ it('identifies measured RXTE photons, incomplete metadata, and the installed mis
   await userEvent.click(screen.getByRole('button', { name: /inspect mission mapping/i }));
   expect(await screen.findByText('XTE_SA')).toBeVisible();
   change('Mode (optional)', 'GoodXenon_2s');
+  expect(screen.getByText(/Mapping inputs changed/)).toBeVisible();
+  expect(screen.queryByText('XTE_SA')).toBeNull();
   await userEvent.click(screen.getByRole('button', { name: /inspect mission mapping/i }));
   expect(await screen.findByText('XTE_SE')).toBeVisible();
   expect(screen.getByText(/Rough conversion: conditional/)).toBeVisible();
   expect(screen.getByText(/mission_io.get_mission_info/)).toBeVisible();
+  change('Mode (optional)', 'NOT_A_MODE');
+  await userEvent.click(screen.getByRole('button', { name: /inspect mission mapping/i }));
+  expect((await screen.findAllByText(/not defined for XTE\/PCA/i)).length).toBeGreaterThan(0);
+  expect(screen.queryByText('XTE_SE')).toBeNull();
+  change('Mode (optional)', 'GoodXenon_2s');
+  expect(screen.getByText('XTE_SE')).toBeVisible();
+  expect(screen.queryByText(/not defined for XTE\/PCA/i)).toBeNull();
 });
 
 it('converts real PCA channels, preserves the preview, and validates a detached save', async () => {
