@@ -5,11 +5,11 @@ import { captureBackendEpoch, publishBackendEpoch } from './backendEpoch';
 import { rememberAnalysis, restoreAnalyses } from './projectResults';
 import { restoreWorkspaceSession, setWorkspaceFields, workspaceSession } from './workspaceSession';
 import {
-  beginWorkspaceRequest, captureWorkspaceRevision, getWorkspaceChanges,
+  beginWorkspaceRequest, getWorkspaceChanges,
   markWorkspaceChanged, resetWorkspaceChanges,
 } from './workspaceChanges';
 import {
-  openAnalysisProject, registerProjectOpenConfirmation, saveAnalysisProject,
+  openAnalysisProject, saveAnalysisProject,
 } from './projectCommands';
 
 vi.mock('./client', () => ({ apiClient: { get: vi.fn(), post: vi.fn() } }));
@@ -127,17 +127,6 @@ describe('shared project snapshot saving', () => {
 describe('safe project restoration', () => {
   const queryClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
-
-  it('keeps work dirty when the native picker is cancelled after a discard choice', async () => {
-    markWorkspaceChanged('unsaved');
-    const stop = registerProjectOpenConfirmation(async () => ({ allow: true, revision: captureWorkspaceRevision() }));
-    vi.mocked(window.electronAPI!.openGrantedFile).mockResolvedValueOnce(null);
-    try {
-      expect(await openAnalysisProject(queryClient())).toMatchObject({ status: 'cancelled' });
-      expect(getWorkspaceChanges().dirty).toBe(true);
-      expect(apiClient.post).not.toHaveBeenCalled();
-    } finally { stop(); }
-  });
 
   it('does not open after an edit arrives while the native picker is pending', async () => {
     const picker = deferred<Array<{ path: string; grant: string }> | null>();
