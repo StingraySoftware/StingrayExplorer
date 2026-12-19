@@ -6,7 +6,6 @@ use SciPy distributions and explicit physical model equations, not the
 assessment implementation's likelihood or tail-summary helpers.
 """
 
-import asyncio
 from copy import deepcopy
 import hashlib
 import json
@@ -20,7 +19,12 @@ import pytest
 from scipy.stats import beta, gamma, invgamma
 
 from services.project_archive import verify
-from tests.test_io_utility_service import TEST_SECRET, make_grant
+from tests.mission_rxte import reference_events
+from tests.mission_session import (
+    grant as make_grant,
+    grant_session as grant_session,
+    run_async,
+)
 from tests.test_modeling_workflow import (
     _assert_exact,
     _new_app,
@@ -129,22 +133,57 @@ def _alternative_request(null_request, null_fit, **changes):
 def test_candidate_search_uses_actual_version_specific_frequency_grid(
     duration_bin, segment_bins, expected_bins, expected_first, expected_last
 ):
-    # These are the observed legacy/current grids for the same dt=0.06,
-    # segment_size=8 request. Older FITS readers do not retain TIMEDEL and
-    # therefore do not round dt to the instrument's 1/128-second clock.
-    frequency = np.fft.rfftfreq(segment_bins, d=duration_bin)[1:]
-    frequency = frequency[(frequency >= 0.5) & (frequency <= 7.0)]
-    assert len(frequency) == expected_bins
-    assert frequency[0] == pytest.approx(expected_first, rel=1e-14)
-    assert frequency[-1] == pytest.approx(expected_last, rel=1e-14)
+    from stingray import Lightcurve
+    from services.modeling_service import ModelingService
+    from services.spectrum_service import SpectrumService
+    from services.state_manager import StateManager
+
+    # Exercise both historical segment grids using explicit bin edges on
+    # actual RXTE photons. No change to the original instrument TIMEDEL.
+    raw = reference_events()
+    edges = raw.gti[0, 0] + np.arange(12 * segment_bins + 1) * np.longdouble(
+        duration_bin
+    )
+    assert edges[-1] <= raw.gti[0, 1]
+    counts = np.diff(np.searchsorted(raw.time, edges))
+    curve = Lightcurve(
+        edges[:-1] + duration_bin / 2,
+        counts,
+        dt=duration_bin,
+        gti=[[edges[0], edges[-1]]],
+        mjdref=raw.mjdref,
+    )
+    state = StateManager()
+    state.add_lightcurve_data("m82", curve)
+    parent = SpectrumService(state).create_averaged_power_spectrum(
+        lightcurve_name="m82",
+        segment_size=duration_bin * segment_bins,
+        norm="leahy",
+        output_name="parent",
+    )
+    assert parent["success"], parent
     null_request = _fit_request(
-        {"name": "parent", "result_id": "parent-id"},
+        parent["data"],
         output_name="continuum_fit",
         model="power_law_constant",
     )
+    fitted = ModelingService(state).fit(null_request)
+    assert fitted["success"], fitted
+    frequency = np.asarray(fitted["data"]["freq"])
+    expected = np.fft.rfftfreq(segment_bins, d=duration_bin)
+    selected = (expected >= 0.5) & (expected <= 7.0)
+    np.testing.assert_allclose(frequency, expected[selected], rtol=1e-14)
+    fft = np.fft.rfft(counts.reshape(12, segment_bins))
+    power = 2 * np.sum(abs(fft) ** 2, axis=0) / counts.sum()
+    np.testing.assert_allclose(
+        fitted["data"]["power"], power[selected], atol=1e-12, rtol=0
+    )
+    assert len(frequency) == expected_bins
+    assert frequency[0] == pytest.approx(expected_first, rel=1e-14)
+    assert frequency[-1] == pytest.approx(expected_last, rel=1e-14)
     original_request = deepcopy(null_request)
     original_frequency = frequency.copy()
-    alternative = _alternative_request(null_request, {"freq": frequency})
+    alternative = _alternative_request(null_request, fitted["data"])
     centroid = alternative["parameters"]["lorentzian_frequency"]
     width = alternative["parameters"]["lorentzian_fwhm"]
     assert centroid["lower"] == frequency[0]
@@ -229,132 +268,121 @@ async def _create_real_inputs(app, client, directory):
 
 
 async def _build_workspace(directory):
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
-        app = _new_app()
-        async with client_for(app) as client:
-            inputs = await _create_real_inputs(app, client, directory)
-            state = app.state.state_manager
-            originals = {
-                name: deepcopy(state.get_analysis_result(inputs[name]["name"]))
-                for name in ("null_fit", "alternative_fit", "posterior")
-            }
-            # Preserve the genuinely generated prerequisites independently of
-            # assessment publication. These data-only files also let the
-            # standalone native export reader verify selected parent draws.
-            for name, value in {
-                "continuum-fit": originals["null_fit"],
-                "candidate-fit": originals["alternative_fit"],
-                "continuum-posterior": originals["posterior"],
-            }.items():
-                (directory / f"{name}.json").write_text(
-                    json.dumps(_json_plain(value), allow_nan=False), encoding="utf-8"
-                )
-            posterior_export = directory / "continuum-posterior-samples.json"
-            await _success(
-                client,
-                "/api/utilities/io/export",
-                {
-                    "object_type": "analysis_result",
-                    "object_name": inputs["posterior"]["name"],
-                    "expected_result_id": inputs["posterior"]["result_id"],
-                    "format": "json",
-                    "destination_path": str(posterior_export),
-                    "destination_grant": make_grant(posterior_export, "write"),
-                },
+    app = _new_app()
+    async with client_for(app) as client:
+        inputs = await _create_real_inputs(app, client, directory)
+        state = app.state.state_manager
+        originals = {
+            name: deepcopy(state.get_analysis_result(inputs[name]["name"]))
+            for name in ("null_fit", "alternative_fit", "posterior")
+        }
+        # Preserve the genuinely generated prerequisites independently of
+        # assessment publication. These data-only files also let the
+        # standalone native export reader verify selected parent draws.
+        for name, value in {
+            "continuum-fit": originals["null_fit"],
+            "candidate-fit": originals["alternative_fit"],
+            "continuum-posterior": originals["posterior"],
+        }.items():
+            (directory / f"{name}.json").write_text(
+                json.dumps(_json_plain(value), allow_nan=False), encoding="utf-8"
             )
-            inputs_project = directory / "assessment-inputs.srproj"
-            await _success(
-                client,
-                "/api/projects/save",
-                {
-                    "destination_path": str(inputs_project),
-                    "destination_grant": make_grant(inputs_project, "write"),
-                    "renderer": {},
-                },
-            )
-            request = _assessment_request(
-                inputs["null_fit"], inputs["alternative_fit"], inputs["posterior"]
-            )
-            projection = (await _success(client, "/api/modeling/assess", request))[
-                "data"
-            ]
-            full = deepcopy(state.get_analysis_result(request["output_name"]))
-            assert full is not None
-            for name, original in originals.items():
-                _assert_exact(original, state.get_analysis_result(inputs[name]["name"]))
-            baseline_export = directory / "assessment-baseline.json"
-            await _success(
-                client,
-                "/api/utilities/io/export",
-                {
-                    "object_type": "analysis_result",
-                    "object_name": projection["name"],
-                    "expected_result_id": projection["result_id"],
-                    "format": "json",
-                    "destination_path": str(baseline_export),
-                    "destination_grant": make_grant(baseline_export, "write"),
-                },
-            )
-            renderer = _renderer_snapshot(projection, request)
-            workspace = {
-                "version": 1,
-                "path": "/modeling/comparison",
-                "fields": {
-                    "Modeling/assessment:seed": "unfinished.",
-                    "Modeling/assessment:simulations": "128",
-                },
-                "preferences": {"logPanelOpen": False},
-            }
-            project = directory / "assessment-workspace.srproj"
-            before = (await client.get("/api/projects/status")).json()["data"]
-            saved = await _success(
-                client,
-                "/api/projects/save",
-                {
-                    "destination_path": str(project),
-                    "destination_grant": make_grant(project, "write"),
-                    "renderer": renderer,
-                    "workspace": workspace,
-                },
-            )
-            assert saved["data"]["state_revision"] == before["state_revision"]
-            for name, value in {
-                "assessment-view": projection,
-                "assessment-product": full,
-            }.items():
-                (directory / f"{name}.json").write_text(
-                    json.dumps(_json_plain(value), allow_nan=False), encoding="utf-8"
-                )
-            return {
-                **inputs,
-                "directory": directory,
-                "project": project,
-                "project_sha256": hashlib.sha256(project.read_bytes()).hexdigest(),
-                "request": request,
-                "projection": projection,
-                "full": full,
-                "originals": originals,
+        posterior_export = directory / "continuum-posterior-samples.json"
+        await _success(
+            client,
+            "/api/utilities/io/export",
+            {
+                "object_type": "analysis_result",
+                "object_name": inputs["posterior"]["name"],
+                "expected_result_id": inputs["posterior"]["result_id"],
+                "format": "json",
+                "destination_path": str(posterior_export),
+                "destination_grant": make_grant(posterior_export, "write"),
+            },
+        )
+        inputs_project = directory / "assessment-inputs.srproj"
+        await _success(
+            client,
+            "/api/projects/save",
+            {
+                "destination_path": str(inputs_project),
+                "destination_grant": make_grant(inputs_project, "write"),
+                "renderer": {},
+            },
+        )
+        request = _assessment_request(
+            inputs["null_fit"], inputs["alternative_fit"], inputs["posterior"]
+        )
+        projection = (await _success(client, "/api/modeling/assess", request))["data"]
+        full = deepcopy(state.get_analysis_result(request["output_name"]))
+        assert full is not None
+        for name, original in originals.items():
+            _assert_exact(original, state.get_analysis_result(inputs[name]["name"]))
+        baseline_export = directory / "assessment-baseline.json"
+        await _success(
+            client,
+            "/api/utilities/io/export",
+            {
+                "object_type": "analysis_result",
+                "object_name": projection["name"],
+                "expected_result_id": projection["result_id"],
+                "format": "json",
+                "destination_path": str(baseline_export),
+                "destination_grant": make_grant(baseline_export, "write"),
+            },
+        )
+        renderer = _renderer_snapshot(projection, request)
+        workspace = {
+            "version": 1,
+            "path": "/modeling/comparison",
+            "fields": {
+                "Modeling/assessment:seed": "unfinished.",
+                "Modeling/assessment:simulations": "128",
+            },
+            "preferences": {"logPanelOpen": False},
+        }
+        project = directory / "assessment-workspace.srproj"
+        before = (await client.get("/api/projects/status")).json()["data"]
+        saved = await _success(
+            client,
+            "/api/projects/save",
+            {
+                "destination_path": str(project),
+                "destination_grant": make_grant(project, "write"),
                 "renderer": renderer,
                 "workspace": workspace,
-                "original_session": state.session_id,
-                "inputs_project": inputs_project,
-                "posterior_export": posterior_export,
-                "baseline_export": baseline_export,
-            }
+            },
+        )
+        assert saved["data"]["state_revision"] == before["state_revision"]
+        for name, value in {
+            "assessment-view": projection,
+            "assessment-product": full,
+        }.items():
+            (directory / f"{name}.json").write_text(
+                json.dumps(_json_plain(value), allow_nan=False), encoding="utf-8"
+            )
+        return {
+            **inputs,
+            "directory": directory,
+            "project": project,
+            "project_sha256": hashlib.sha256(project.read_bytes()).hexdigest(),
+            "request": request,
+            "projection": projection,
+            "full": full,
+            "originals": originals,
+            "renderer": renderer,
+            "workspace": workspace,
+            "original_session": state.session_id,
+            "inputs_project": inputs_project,
+            "posterior_export": posterior_export,
+            "baseline_export": baseline_export,
+        }
 
 
 @pytest.fixture(scope="module")
-def scientific_workspace(tmp_path_factory):
-    # This module's expensive scientific chain is genuinely generated once.
-    # Every subsequent acceptance case opens the numerical archive into a new
-    # application instead of replacing the sampler or constructing fake fits.
-    return asyncio.run(_build_workspace(tmp_path_factory.mktemp("assessment-http")))
-
-
-@pytest.fixture(autouse=True)
-def signed_grants(monkeypatch):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+def scientific_workspace(tmp_path_factory, grant_session):
+    directory = tmp_path_factory.mktemp("assessment-http")
+    return grant_session.submit(run_async, _build_workspace, directory).result()
 
 
 async def _reopen(client, fixture):
@@ -589,7 +617,6 @@ async def test_assessment_routes_require_the_actual_authenticated_session(
     assert not app.state.state_manager.get_analysis_result()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "changes",
     [
@@ -604,12 +631,25 @@ async def test_assessment_routes_require_the_actual_authenticated_session(
         {"output_name": "../escape"},
     ],
 )
-async def test_malformed_assessment_admission_does_not_publish_or_dirty(changes):
+def test_malformed_assessment_admission_does_not_publish_or_dirty(
+    grant_session, scientific_workspace, changes
+):
+    grant_session.submit(
+        run_async,
+        _malformed_assessment_admission_does_not_publish_or_dirty,
+        scientific_workspace,
+        changes,
+    ).result()
+
+
+async def _malformed_assessment_admission_does_not_publish_or_dirty(
+    scientific_workspace, changes
+):
     app = _new_app()
     request = _assessment_request(
-        {"name": "continuum", "result_id": "continuum-id"},
-        {"name": "candidate", "result_id": "candidate-id"},
-        {"name": "posterior", "result_id": "posterior-id"},
+        scientific_workspace["null_fit"],
+        scientific_workspace["alternative_fit"],
+        scientific_workspace["posterior"],
         **changes,
     )
     before = app.state.state_manager.workspace_status()
@@ -620,8 +660,18 @@ async def test_malformed_assessment_admission_does_not_publish_or_dirty(changes)
     assert not app.state.state_manager.get_analysis_result()
 
 
-@pytest.mark.asyncio
-async def test_authenticated_assessment_save_fresh_reopen_and_verified_exports(
+def test_authenticated_assessment_save_fresh_reopen_and_verified_exports(
+    grant_session, scientific_workspace, tmp_path
+):
+    grant_session.submit(
+        run_async,
+        _authenticated_assessment_save_fresh_reopen_and_verified_exports,
+        scientific_workspace,
+        tmp_path,
+    ).result()
+
+
+async def _authenticated_assessment_save_fresh_reopen_and_verified_exports(
     scientific_workspace, tmp_path
 ):
     fixture = scientific_workspace
@@ -697,8 +747,17 @@ async def test_authenticated_assessment_save_fresh_reopen_and_verified_exports(
     assert not list(tmp_path.glob(".stingray-export-*"))
 
 
-@pytest.mark.asyncio
-async def test_reopened_assessment_inputs_and_result_catalogs_keep_parent_identities(
+def test_reopened_assessment_inputs_and_result_catalogs_keep_parent_identities(
+    grant_session, scientific_workspace
+):
+    grant_session.submit(
+        run_async,
+        _reopened_assessment_inputs_and_result_catalogs_keep_parent_identities,
+        scientific_workspace,
+    ).result()
+
+
+async def _reopened_assessment_inputs_and_result_catalogs_keep_parent_identities(
     scientific_workspace,
 ):
     fixture = scientific_workspace
@@ -744,12 +803,22 @@ async def test_reopened_assessment_inputs_and_result_catalogs_keep_parent_identi
         assert (await client.get("/api/projects/status")).json()["data"] == before
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "identity_field",
     ["expected_null_fit_id", "expected_alternative_fit_id", "expected_posterior_id"],
 )
-async def test_stale_assessment_parent_identity_cannot_publish_or_replace(
+def test_stale_assessment_parent_identity_cannot_publish_or_replace(
+    grant_session, scientific_workspace, identity_field
+):
+    grant_session.submit(
+        run_async,
+        _stale_assessment_parent_identity_cannot_publish_or_replace,
+        scientific_workspace,
+        identity_field,
+    ).result()
+
+
+async def _stale_assessment_parent_identity_cannot_publish_or_replace(
     scientific_workspace, identity_field
 ):
     fixture = scientific_workspace
@@ -771,10 +840,15 @@ async def test_stale_assessment_parent_identity_cannot_publish_or_replace(
         assert state.workspace_status() == before
 
 
-@pytest.mark.asyncio
-async def test_short_posterior_cannot_authorize_assessment(
-    scientific_workspace,
+def test_short_posterior_cannot_authorize_assessment(
+    grant_session, scientific_workspace
 ):
+    grant_session.submit(
+        run_async, _short_posterior_cannot_authorize_assessment, scientific_workspace
+    ).result()
+
+
+async def _short_posterior_cannot_authorize_assessment(scientific_workspace):
     fixture = scientific_workspace
     app = _new_app()
     async with client_for(app) as client:
@@ -807,8 +881,17 @@ async def test_short_posterior_cannot_authorize_assessment(
         )
 
 
-@pytest.mark.asyncio
-async def test_same_source_with_different_actual_fit_bins_cannot_be_compared(
+def test_same_source_with_different_actual_fit_bins_cannot_be_compared(
+    grant_session, scientific_workspace
+):
+    grant_session.submit(
+        run_async,
+        _same_source_with_different_actual_fit_bins_cannot_be_compared,
+        scientific_workspace,
+    ).result()
+
+
+async def _same_source_with_different_actual_fit_bins_cannot_be_compared(
     scientific_workspace,
 ):
     fixture = scientific_workspace
@@ -842,12 +925,23 @@ async def test_same_source_with_different_actual_fit_bins_cannot_be_compared(
         assert state.workspace_status() == before
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "corruption",
     ["backend_schema", "renderer_wrapper_identity", "coherent_tail_forgery"],
 )
-async def test_checksum_valid_malformed_assessment_project_is_rejected_atomically(
+def test_checksum_valid_malformed_assessment_project_is_rejected_atomically(
+    grant_session, scientific_workspace, tmp_path, corruption
+):
+    grant_session.submit(
+        run_async,
+        _checksum_valid_malformed_assessment_project_is_rejected_atomically,
+        scientific_workspace,
+        tmp_path,
+        corruption,
+    ).result()
+
+
+async def _checksum_valid_malformed_assessment_project_is_rejected_atomically(
     scientific_workspace, tmp_path, corruption
 ):
     fixture = scientific_workspace
@@ -908,7 +1002,7 @@ async def test_checksum_valid_malformed_assessment_project_is_rejected_atomicall
         verify(archive)
     app = _new_app()
     state = app.state.state_manager
-    state.add_analysis_result("existing", {"value": [3, 4, 5]})
+    state.add_analysis_result("existing", {"pi": reference_events().pi.tolist()})
     before = state.workspace_status()
     async with client_for(app) as client:
         await _refused(
@@ -917,6 +1011,8 @@ async def test_checksum_valid_malformed_assessment_project_is_rejected_atomicall
             {"file_path": str(damaged), "file_grant": make_grant(damaged, "read")},
         )
     assert state.workspace_status() == before
-    assert state.get_analysis_result("existing") == {"value": [3, 4, 5]}
+    assert state.get_analysis_result("existing") == {
+        "pi": reference_events().pi.tolist()
+    }
     assert not state.has_spectrum_data(fixture["parent"]["name"])
     assert not state.has_analysis_result(fixture["full"]["name"])

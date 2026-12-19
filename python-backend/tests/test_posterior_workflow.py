@@ -19,7 +19,12 @@ from scipy.stats import gamma, invgamma
 from scipy.integrate import cumulative_trapezoid
 
 from services.project_archive import verify
-from tests.test_io_utility_service import TEST_SECRET, make_grant
+from tests.mission_rxte import reference_events
+from tests.mission_session import (
+    grant as make_grant,
+    grant_session as grant_session,
+    run_async,
+)
 from tests.test_modeling_workflow import (
     _assert_exact,
     _new_app,
@@ -242,7 +247,6 @@ def _assert_posterior_export(table, metadata, product):
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("model", "prior_kind"),
     [
@@ -252,10 +256,21 @@ def _assert_posterior_export(table, metadata, product):
         ("power_law_lorentzian_constant", "uniform"),
     ],
 )
-async def test_authenticated_posterior_save_fresh_reopen_and_verified_exports(
-    tmp_path, monkeypatch, model, prior_kind
+def test_authenticated_posterior_save_fresh_reopen_and_verified_exports(
+    grant_session, tmp_path, model, prior_kind
 ):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+    grant_session.submit(
+        run_async,
+        _authenticated_posterior_save_fresh_reopen_and_verified_exports,
+        tmp_path,
+        model,
+        prior_kind,
+    ).result()
+
+
+async def _authenticated_posterior_save_fresh_reopen_and_verified_exports(
+    tmp_path, model, prior_kind
+):
     app, restored_app = _new_app(), _new_app()
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
@@ -381,11 +396,17 @@ async def test_authenticated_posterior_save_fresh_reopen_and_verified_exports(
         )
 
 
-@pytest.mark.asyncio
-async def test_real_compound_posterior_exports_preserve_frequency_and_index_units(
-    tmp_path, monkeypatch
+def test_real_compound_posterior_exports_preserve_frequency_and_index_units(
+    grant_session, tmp_path
 ):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+    grant_session.submit(
+        run_async,
+        _real_compound_posterior_exports_preserve_frequency_and_index_units,
+        tmp_path,
+    ).result()
+
+
+async def _real_compound_posterior_exports_preserve_frequency_and_index_units(tmp_path):
     app = _new_app()
     async with client_for(app) as client:
         parent = await _parent_spectrum(app, client, tmp_path)
@@ -458,11 +479,17 @@ async def test_real_compound_posterior_exports_preserve_frequency_and_index_unit
             _assert_posterior_export(table, metadata, stored)
 
 
-@pytest.mark.asyncio
-async def test_posterior_refusals_preserve_existing_products_and_destinations(
-    tmp_path, monkeypatch
+def test_posterior_refusals_preserve_existing_products_and_destinations(
+    grant_session, tmp_path
 ):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+    grant_session.submit(
+        run_async,
+        _posterior_refusals_preserve_existing_products_and_destinations,
+        tmp_path,
+    ).result()
+
+
+async def _posterior_refusals_preserve_existing_products_and_destinations(tmp_path):
     app = _new_app()
     async with client_for(app) as client:
         parent, fitted = await _source_fit(app, client, tmp_path)
@@ -535,12 +562,21 @@ async def test_posterior_refusals_preserve_existing_products_and_destinations(
     assert not list(tmp_path.glob(".stingray-export-*"))
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("corruption", ["backend_schema", "renderer_wrapper_identity"])
-async def test_checksum_valid_malformed_posterior_project_is_rejected_atomically(
-    tmp_path, monkeypatch, corruption
+def test_checksum_valid_malformed_posterior_project_is_rejected_atomically(
+    grant_session, tmp_path, corruption
 ):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+    grant_session.submit(
+        run_async,
+        _checksum_valid_malformed_posterior_project_is_rejected_atomically,
+        tmp_path,
+        corruption,
+    ).result()
+
+
+async def _checksum_valid_malformed_posterior_project_is_rejected_atomically(
+    tmp_path, corruption
+):
     app = _new_app()
     async with client_for(app) as client:
         _, fitted = await _source_fit(app, client, tmp_path)
@@ -577,7 +613,9 @@ async def test_checksum_valid_malformed_posterior_project_is_rejected_atomically
     with zipfile.ZipFile(damaged) as archive:
         verify(archive)
     target = _new_app()
-    target.state.state_manager.add_analysis_result("existing", {"value": [3, 4, 5]})
+    target.state.state_manager.add_analysis_result(
+        "existing", {"pi": reference_events().pi.tolist()}
+    )
     before = target.state.state_manager.workspace_status()
     async with client_for(target) as client:
         await _refused(
@@ -587,7 +625,7 @@ async def test_checksum_valid_malformed_posterior_project_is_rejected_atomically
         )
     assert target.state.state_manager.workspace_status() == before
     assert target.state.state_manager.get_analysis_result("existing") == {
-        "value": [3, 4, 5]
+        "pi": reference_events().pi.tolist()
     }
     assert not target.state.state_manager.has_spectrum_data("parent_psd")
     assert not target.state.state_manager.has_analysis_result(product["name"])

@@ -23,7 +23,12 @@ from main import create_app
 from services.project_archive import verify
 from services.state_manager import StateManager
 from tests.backend_auth import TEST_BACKEND_SESSION_SECRET
-from tests.test_io_utility_service import TEST_SECRET, make_grant
+from tests.mission_rxte import reference_events, OBSERVATION
+from tests.mission_session import (
+    grant as make_grant,
+    grant_session as grant_session,
+    run_async,
+)
 from tests.test_spectrum_identity_routes import client_for
 
 
@@ -70,43 +75,6 @@ def _assert_exact(original, restored):
         assert restored == original
 
 
-def _write_white_observation(path):
-    random = np.random.default_rng(2026111204)
-    duration = 128.0
-    times = np.sort(random.uniform(0.0, duration, random.poisson(1000 * duration)))
-    channels = random.integers(100, 900, len(times), dtype=np.int32)
-    events = fits.BinTableHDU.from_columns(
-        [
-            fits.Column(name="TIME", format="D", unit="s", array=times),
-            fits.Column(name="PI", format="J", array=channels),
-        ],
-        name="EVENTS",
-    )
-    intervals = fits.BinTableHDU.from_columns(
-        [
-            fits.Column(name="START", format="D", unit="s", array=[0.0]),
-            fits.Column(name="STOP", format="D", unit="s", array=[duration]),
-        ],
-        name="GTI",
-    )
-    primary = fits.PrimaryHDU()
-    for hdu in (primary, events, intervals):
-        hdu.header.update(
-            TELESCOP="NICER",
-            INSTRUME="XTI",
-            MJDREFI=58000,
-            MJDREFF=0.0,
-            TIMESYS="TT",
-            TIMEREF="LOCAL",
-            TIMEUNIT="s",
-            TIMEDEL=1 / 128,
-            TSTART=0.0,
-            TSTOP=duration,
-        )
-    fits.HDUList([primary, events, intervals]).writeto(path, checksum=True)
-    return times, channels
-
-
 async def _success(client, path, body):
     response = await client.post(path, json=body)
     assert response.status_code == 200, response.text
@@ -125,27 +93,34 @@ async def _refused(client, path, body):
 
 
 async def _parent_spectrum(app, client, tmp_path):
-    observation = tmp_path / "white-observation.evt"
-    times, channels = _write_white_observation(observation)
+    reference = reference_events()
+    observation = tmp_path / OBSERVATION.name
+    with observation.open("xb") as stream:
+        stream.write(OBSERVATION.read_bytes())
     await _success(
         client,
         "/api/data/load",
         {
             "file_path": str(observation),
             "file_grant": make_grant(observation, "read"),
-            "name": "white_events",
+            "name": "m82_events",
             "fmt": "ogip",
         },
     )
-    loaded = app.state.state_manager.get_event_data("white_events")
-    np.testing.assert_array_equal(loaded.time, times)
-    np.testing.assert_array_equal(loaded.pi, channels)
+    loaded = app.state.state_manager.get_event_data("m82_events")
+    for key in ("time", "pi", "gti", "energy", "detector_id", "mjdref"):
+        np.testing.assert_array_equal(getattr(loaded, key), getattr(reference, key))
+    # Ask for a width a quarter of a clock tick short of 1/16 s.
+    # Older readers without TIMEDEL must still use the same measured photons.
+    dt = 0.0625 - float(loaded.dt or 0) / 4
     curve = await _success(
         client,
         "/api/lightcurve/from-event-list",
-        {"event_list_name": "white_events", "dt": 0.06, "output_name": "white_lc"},
+        {"event_list_name": "m82_events", "dt": dt, "output_name": "m82_lc"},
     )
-    assert sum(curve["data"]["counts"]) <= len(times)
+    direct = reference.to_lc(dt=0.0625)
+    np.testing.assert_array_equal(curve["data"]["counts"], direct.counts)
+    assert direct.counts.sum() == 3415
     if loaded.dt > 0:
         assert curve["data"]["dt"] == 0.0625
         assert any("time resolution" in item for item in curve["data"]["warnings"])
@@ -153,12 +128,20 @@ async def _parent_spectrum(app, client, tmp_path):
         client,
         "/api/spectrum/averaged-power-spectrum",
         {
-            "lightcurve_name": "white_lc",
+            "lightcurve_name": "m82_lc",
             "segment_size": 8.0,
             "norm": "leahy",
             "output_name": "parent_psd",
         },
     )
+    psd = app.state.state_manager.get_spectrum_data("parent_psd")
+    edges = reference.gti[0, 0] + np.arange(1537) / 16
+    photons = np.diff(np.searchsorted(reference.time, edges)).reshape(12, 128)
+    assert photons.sum() == 3311 and psd.m == 12
+    power = 2 * np.sum(abs(np.fft.rfft(photons)) ** 2, axis=0)[1:-1] / photons.sum()
+    np.testing.assert_array_equal(psd.freq, np.fft.rfftfreq(128, 1 / 16)[1:-1])
+    np.testing.assert_allclose(psd.power, power, atol=1e-12, rtol=0)
+    np.testing.assert_allclose(psd.power_err, power / np.sqrt(12), atol=1e-12, rtol=0)
     return parent["data"]
 
 
@@ -255,14 +238,21 @@ def _assert_export_matches(table, metadata, stored):
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "model", ["constant", "power_law_constant", "power_law_lorentzian_constant"]
 )
-async def test_authenticated_fit_save_fresh_reopen_and_verified_exports(
-    tmp_path, monkeypatch, model
+def test_authenticated_fit_save_fresh_reopen_and_verified_exports(
+    grant_session, tmp_path, model
 ):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+    grant_session.submit(
+        run_async,
+        _authenticated_fit_save_fresh_reopen_and_verified_exports,
+        tmp_path,
+        model,
+    ).result()
+
+
+async def _authenticated_fit_save_fresh_reopen_and_verified_exports(tmp_path, model):
     app, reopened_app = _new_app(), _new_app()
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
@@ -432,11 +422,17 @@ async def test_authenticated_fit_save_fresh_reopen_and_verified_exports(
     assert hashlib.sha256(project.read_bytes()).hexdigest() == original_digest
 
 
-@pytest.mark.asyncio
-async def test_fit_workflow_refusals_preserve_parent_results_and_existing_files(
-    tmp_path, monkeypatch
+def test_fit_workflow_refusals_preserve_parent_results_and_existing_files(
+    grant_session, tmp_path
 ):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+    grant_session.submit(
+        run_async,
+        _fit_workflow_refusals_preserve_parent_results_and_existing_files,
+        tmp_path,
+    ).result()
+
+
+async def _fit_workflow_refusals_preserve_parent_results_and_existing_files(tmp_path):
     app = _new_app()
     async with client_for(app) as client:
         parent = await _parent_spectrum(app, client, tmp_path)
@@ -495,11 +491,17 @@ async def test_fit_workflow_refusals_preserve_parent_results_and_existing_files(
     assert not list(tmp_path.glob(".stingray-export-*"))
 
 
-@pytest.mark.asyncio
-async def test_checksum_valid_malformed_fit_project_is_rejected_atomically(
-    tmp_path, monkeypatch
+def test_checksum_valid_malformed_fit_project_is_rejected_atomically(
+    grant_session, tmp_path
 ):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+    grant_session.submit(
+        run_async,
+        _checksum_valid_malformed_fit_project_is_rejected_atomically,
+        tmp_path,
+    ).result()
+
+
+async def _checksum_valid_malformed_fit_project_is_rejected_atomically(tmp_path):
     source = _new_app()
     async with client_for(source) as client:
         parent = await _parent_spectrum(source, client, tmp_path)
@@ -533,7 +535,9 @@ async def test_checksum_valid_malformed_fit_project_is_rejected_atomically(
     with zipfile.ZipFile(damaged) as archive:
         verify(archive)
     target = _new_app()
-    target.state.state_manager.add_analysis_result("existing", {"value": [1, 2, 3]})
+    target.state.state_manager.add_analysis_result(
+        "existing", {"pi": reference_events().pi.tolist()}
+    )
     before = target.state.state_manager.workspace_status()
     async with client_for(target) as client:
         await _refused(
@@ -543,7 +547,7 @@ async def test_checksum_valid_malformed_fit_project_is_rejected_atomically(
         )
     assert target.state.state_manager.workspace_status() == before
     assert target.state.state_manager.get_analysis_result("existing") == {
-        "value": [1, 2, 3]
+        "pi": reference_events().pi.tolist()
     }
     assert not target.state.state_manager.has_spectrum_data("parent_psd")
     assert not target.state.state_manager.has_analysis_result("constant_fit")

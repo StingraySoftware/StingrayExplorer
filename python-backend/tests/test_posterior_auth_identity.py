@@ -1,6 +1,6 @@
 """Authenticated posterior admission and immutable-source refusal regressions.
 
-These tests use the real routes, registered fit records and generated FITS
+These tests use the real routes, registered fit records and the RXTE PCA M82
 observation. They do not replace the sampler, state publication or services.
 """
 
@@ -11,7 +11,12 @@ import httpx
 import numpy as np
 import pytest
 
-from tests.test_io_utility_service import TEST_SECRET, make_grant
+from tests.mission_rxte import reference_events
+from tests.mission_session import (
+    grant as make_grant,
+    grant_session as grant_session,
+    run_async,
+)
 from tests.test_modeling_workflow import (
     _assert_exact,
     _new_app,
@@ -120,11 +125,17 @@ async def test_malformed_sampling_controls_cannot_enter_scientific_service(chang
     assert app.state.state_manager.workspace_status() == before
 
 
-@pytest.mark.asyncio
-async def test_valid_fit_catalog_and_admission_refusals_preserve_both_ancestors(
-    tmp_path, monkeypatch
+def test_valid_fit_catalog_and_admission_refusals_preserve_both_ancestors(
+    grant_session, tmp_path
 ):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+    grant_session.submit(
+        run_async,
+        _valid_fit_catalog_and_admission_refusals_preserve_both_ancestors,
+        tmp_path,
+    ).result()
+
+
+async def _valid_fit_catalog_and_admission_refusals_preserve_both_ancestors(tmp_path):
     app = _new_app()
     async with client_for(app) as client:
         parent, fitted = await _fit(app, client, tmp_path, bounded_noise=True)
@@ -188,11 +199,17 @@ async def test_valid_fit_catalog_and_admission_refusals_preserve_both_ancestors(
         assert state.list_analysis_result_names() == [fitted["name"]]
 
 
-@pytest.mark.asyncio
-async def test_all_fixed_fit_is_visible_with_reason_but_cannot_start_sampling(
-    tmp_path, monkeypatch
+def test_all_fixed_fit_is_visible_with_reason_but_cannot_start_sampling(
+    grant_session, tmp_path
 ):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+    grant_session.submit(
+        run_async,
+        _all_fixed_fit_is_visible_with_reason_but_cannot_start_sampling,
+        tmp_path,
+    ).result()
+
+
+async def _all_fixed_fit_is_visible_with_reason_but_cannot_start_sampling(tmp_path):
     app = _new_app()
     async with client_for(app) as client:
         _, fitted = await _fit(app, client, tmp_path, all_fixed=True)
@@ -207,7 +224,6 @@ async def test_all_fixed_fit_is_visible_with_reason_but_cannot_start_sampling(
         assert app.state.state_manager.workspace_status() == before
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "change",
     [
@@ -218,10 +234,20 @@ async def test_all_fixed_fit_is_visible_with_reason_but_cannot_start_sampling(
         "generic_fit",
     ],
 )
-async def test_fit_identity_never_authorizes_a_different_or_missing_ancestor(
-    tmp_path, monkeypatch, change
+def test_fit_identity_never_authorizes_a_different_or_missing_ancestor(
+    grant_session, tmp_path, change
 ):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+    grant_session.submit(
+        run_async,
+        _fit_identity_never_authorizes_a_different_or_missing_ancestor,
+        tmp_path,
+        change,
+    ).result()
+
+
+async def _fit_identity_never_authorizes_a_different_or_missing_ancestor(
+    tmp_path, change
+):
     app = _new_app()
     async with client_for(app) as client:
         parent, fitted = await _fit(app, client, tmp_path)
@@ -246,7 +272,9 @@ async def test_fit_identity_never_authorizes_a_different_or_missing_ancestor(
         else:
             assert state.remove_analysis_result(fitted["name"])
             if change == "generic_fit":
-                state.add_analysis_result(fitted["name"], {"value": [1, 2, 3]})
+                state.add_analysis_result(
+                    fitted["name"], {"pi": reference_events().pi.tolist()}
+                )
         before = state.workspace_status()
         refused = await _refused(client, "/api/modeling/sample", _request(fitted))
         if change == "changed_values":
@@ -263,11 +291,13 @@ async def test_fit_identity_never_authorizes_a_different_or_missing_ancestor(
             assert not entries
 
 
-@pytest.mark.asyncio
-async def test_likelihood_work_limit_is_checked_before_any_sampling(
-    tmp_path, monkeypatch
-):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+def test_likelihood_work_limit_is_checked_before_any_sampling(grant_session, tmp_path):
+    grant_session.submit(
+        run_async, _likelihood_work_limit_is_checked_before_any_sampling, tmp_path
+    ).result()
+
+
+async def _likelihood_work_limit_is_checked_before_any_sampling(tmp_path):
     app = _new_app()
     async with client_for(app) as client:
         await _parent_spectrum(app, client, tmp_path)
@@ -276,7 +306,7 @@ async def test_likelihood_work_limit_is_checked_before_any_sampling(
                 client,
                 "/api/spectrum/power-spectrum",
                 {
-                    "event_list_name": "white_events",
+                    "event_list_name": "m82_events",
                     "dt": 1 / 128,
                     "norm": "leahy",
                     "output_name": "dense_psd",
@@ -299,11 +329,17 @@ async def test_likelihood_work_limit_is_checked_before_any_sampling(
         assert not state.has_analysis_result("posterior")
 
 
-@pytest.mark.asyncio
-async def test_reopened_fit_remains_a_valid_identity_bound_sampling_source(
-    tmp_path, monkeypatch
+def test_reopened_fit_remains_a_valid_identity_bound_sampling_source(
+    grant_session, tmp_path
 ):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+    grant_session.submit(
+        run_async,
+        _reopened_fit_remains_a_valid_identity_bound_sampling_source,
+        tmp_path,
+    ).result()
+
+
+async def _reopened_fit_remains_a_valid_identity_bound_sampling_source(tmp_path):
     app, reopened_app = _new_app(), _new_app()
     async with client_for(app) as client:
         parent, fitted = await _fit(app, client, tmp_path)

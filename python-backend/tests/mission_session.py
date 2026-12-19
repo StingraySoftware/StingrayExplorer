@@ -1,5 +1,6 @@
 """Isolated file operations with fresh native grants for mission regressions."""
 
+import asyncio
 from concurrent.futures import ProcessPoolExecutor
 import multiprocessing
 import os
@@ -14,6 +15,11 @@ def _start_session():
     # A new backend session in a disposable child. No inherited grant is used
     # and the parent process does not change configuration between tests.
     os.environ[FILE_GRANT_SECRET_ENV] = secrets.token_hex(32)
+
+
+def run_async(workflow, *args):
+    """Create the coroutine inside the process that owns the file grants."""
+    return asyncio.run(workflow(*args))
 
 
 @pytest.fixture(scope="module")
