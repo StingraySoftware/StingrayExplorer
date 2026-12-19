@@ -192,12 +192,6 @@
     "reason": "native recent chooser cancellation verified"
   },
   {
-    "classname": "src/components/analysis/ProjectPanel.test.tsx",
-    "name": "shows Project reopened in the Analysis projects panel when a real project preserves that route (requires fresh native approval of the panel-saved measured archive; historical exact assertions in e2e/project-panel.legacy-reference.txt)",
-    "message": "",
-    "reason": "requires fresh native approval of the panel-saved measured archive; historical exact assertions in e2e/project-panel.legacy-reference.txt"
-  },
-  {
     "classname": "src/pages/DataIngestion/FileBrowserDialog.test.tsx",
     "name": "FileBrowserDialog secure archive download > keeps a confirmed measured completion when an extra adverse terminal event follows it",
     "message": "",

@@ -17,14 +17,16 @@ const { values } = parseArgs({ options: {
   'panel-only': { type: 'boolean' }, 'cross-project': { type: 'string' }, 'cross-evidence': { type: 'string' },
   'figure-panel': { type: 'string' },
   'panel-resume': { type: 'string' },
+  'panel-evidence': { type: 'string' }, 'panel-feedback-only': { type: 'boolean' },
 } });
 assert.ok(process.platform === 'linux' && values.output && values['tools-dir']);
 assert.ok(!values['reopen-only'] || values['existing-evidence'], 'Reopen-only requires verified existing archive evidence');
 assert.ok(!values['panel-only'] || values['existing-evidence'], 'Project controls need verified existing archive evidence');
 assert.equal(Boolean(values['cross-project']), Boolean(values['cross-evidence']), 'Both measured cross project and evidence are required');
-assert.ok([values['reopen-only'], values['panel-only'], values['cross-project']].filter(Boolean).length <= 1, 'Run a single focused native qualification mode');
+assert.ok([values['reopen-only'], values['panel-only'], values['cross-project'], values['panel-feedback-only']].filter(Boolean).length <= 1, 'Run a single focused native qualification mode');
 assert.ok(!values['figure-panel'] || (values['cross-project'] && ['magnitude', 'phase'].includes(values['figure-panel'])));
 assert.ok(!values['panel-resume'] || values['panel-only']);
+assert.ok(!values['panel-feedback-only'] || (values['existing-evidence'] && values['panel-evidence']));
 const root = values.root ? resolve(values.root) : resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const output = resolve(values.output);
 await mkdir(output);
@@ -411,9 +413,42 @@ async function exerciseCrossFigures() {
   await checkpoint();
 }
 
+async function exercisePanelFeedback() {
+  const baseline = JSON.parse(await readFile(resolve(values['existing-evidence']), 'utf8'));
+  const checkedPanel = JSON.parse(await readFile(resolve(values['panel-evidence']), 'utf8'));
+  for (const [profile, project, route] of [
+    ['same-route', checkedPanel.panelSave, '/utilities/io'],
+    ['different-route', baseline.projects.a, '/quicklook/power-spectrum'],
+  ]) {
+    assert.equal(await digest(project.path), project.sha256);
+    await launch(profile);
+    const panel = await openPanel();
+    await chooseNative(() => panel.getByRole('button', { name: 'Choose', exact: true }).click(), project.path);
+    await until(() => panel.getByRole('textbox', { name: 'Analysis project' }).inputValue(), path => path === project.path, 'actual native project selection');
+    await responseAfter('/api/projects/open', () => panel.getByRole('button', { name: 'Reopen analysis project' }).click());
+    const notification = page.getByRole('alert').filter({ hasText: 'Project reopened' });
+    await notification.waitFor();
+    assert.equal(await notification.count(), 1);
+    await until(() => page.evaluate(() => location.hash), hash => hash.includes(route), 'actual archived route restore');
+    await page.getByRole('button', { name: 'Notifications', exact: true }).click();
+    const history = page.getByRole('menu').getByText('Project reopened', { exact: false });
+    await history.waitFor();
+    assert.equal(await history.count(), 1);
+    await page.keyboard.press('Escape');
+    if (profile === 'same-route') await navigate('/quicklook/power-spectrum', 'Power Spectrum');
+    await checkRestoredPower(project);
+    assert.equal(await digest(project.path), project.sha256);
+    record('actual ProjectPanel successful ' + profile + ' reopen shows a single visible and recorded notification; measured identity and draft preserved');
+    await quit();
+    await checkpoint();
+  }
+}
+
 try {
   if (values['panel-only']) {
     await exercisePanel();
+  } else if (values['panel-feedback-only']) {
+    await exercisePanelFeedback();
   } else if (values['cross-project']) {
     await exerciseCrossFigures();
   } else {

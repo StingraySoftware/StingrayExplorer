@@ -3,9 +3,11 @@ import { Alert, Button, Stack, Typography } from '@mui/material';
 import { useQueryClient } from '@tanstack/react-query';
 import GrantedFileField, { GrantedFileSelection } from '@/components/utilities/GrantedFileField';
 import { openAnalysisProject, saveAnalysisProject, useProjectCommandState } from '@/api/projectCommands';
+import { useUIStore } from '@/store/uiStore';
 
 export default function ProjectPanel() {
   const queryClient = useQueryClient();
+  const notify = useUIStore((state) => state.addNotification);
   const [source, setSource] = useState<GrantedFileSelection | null>(null);
   const operation = useProjectCommandState();
   const busy = operation !== null;
@@ -17,7 +19,13 @@ export default function ProjectPanel() {
       ? await openAnalysisProject(queryClient, source ?? undefined)
       : await saveAnalysisProject();
     if (result.status === 'cancelled' || result.status === 'stale') return;
-    setMessage({ error: result.status !== 'opened' && result.status !== 'saved', text: result.message });
+    if (result.status === 'opened') {
+      // Restoring the workspace can remount this panel (even on the same
+      // route), so successful reopen feedback belongs to the app notification.
+      notify({ type: 'success', title: 'Analysis project', message: result.message });
+      return;
+    }
+    setMessage({ error: result.status !== 'saved', text: result.message });
   };
   return <Stack spacing={2} sx={{ mb: 3 }}>
     <Typography variant="h6">Analysis projects</Typography>
