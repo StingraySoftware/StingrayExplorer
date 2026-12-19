@@ -6,6 +6,7 @@ that a fitted periodogram Lorentzian equals the generator's oscillator inputs.
 """
 
 from copy import deepcopy
+from functools import lru_cache
 
 import numpy as np
 import pytest
@@ -19,13 +20,20 @@ from services.simulator_math import (
     validate_simulation_recipe,
 )
 from services.psd_fit_math import FitCancelled
+from tests.mission_rxte import observed_window
+
+
+@lru_cache(maxsize=1)
+def _rxte_count_rate():
+    measured = observed_window(((0, 32),))
+    return float(len(measured.time) / np.diff(measured.gti, axis=1).sum())
 
 
 def recipe(**changes):
     return {
         "duration": 32.0,
         "dt": 0.125,
-        "mean_rate": 40.0,
+        "mean_rate": _rxte_count_rate(),
         "red_rms": 0.4,
         "red_timescale": 0.5,
         "qpo_rms": 0.3,
@@ -280,9 +288,10 @@ def test_component_streams_preserve_the_same_red_realization_when_adding_an_osci
     oscillator = simulate_observation(recipe(red_rms=0.0), seed=601723)
     combined = simulate_observation(recipe(), seed=601723)
     vr, vq = np.log1p(0.4**2), np.log1p(0.3**2)
-    red_z = np.log(red["latent_rate"] / 40.0) + vr / 2
-    oscillator_z = np.log(oscillator["latent_rate"] / 40.0) + vq / 2
-    combined_z = np.log(combined["latent_rate"] / 40.0) + (vr + vq) / 2
+    rate = _rxte_count_rate()
+    red_z = np.log(red["latent_rate"] / rate) + vr / 2
+    oscillator_z = np.log(oscillator["latent_rate"] / rate) + vq / 2
+    combined_z = np.log(combined["latent_rate"] / rate) + (vr + vq) / 2
     np.testing.assert_allclose(combined_z, red_z + oscillator_z, rtol=1e-12, atol=1e-14)
     for observation in (red, oscillator):
         for name in ("red", "qpo"):
