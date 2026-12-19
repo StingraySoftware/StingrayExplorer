@@ -239,6 +239,28 @@ agreement for counts, time, frequency, Stingray powers and errors. The
 independent double-precision transforms allow absolute and relative errors
 of 10⁻¹² for roundoff in the order of summation and near Fourier nulls.
 
+Fractional light curve bins
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Follow the rebinning step in the Stingray
+`light curve tutorial <https://docs.stingray.science/en/stable/notebooks/Lightcurve/Lightcurve%20tutorial.html>`_
+with the same full-band RXTE curve. On **Light Curve**, select
+``m82_lc`` under **Stored light curves** and click **View**. Enter
+**Rebin factor** 1.5 and click **Rebin**. Expect 528 bins of 0.1875 s
+and a warning about correlations. Choose **Export result**, check
+the selected object is ``m82_lc_r1.5``, export as ECSV and save a new
+project. From ``python-backend``, run
+``python -m tests.check_rxte_rebin PROJECT.srproj CURVE.ecsv``.
+
+The checker compares all centres, GTIs, counts, units, clock metadata
+and parent IDs. Each group of three input bins yields two output bins,
+each taking half the middle count. The reference uses
+``Lightcurve.rebin(f=1.5)`` with floating-point counts and separately
+reports any truncation in the integer path. Independent one-sigma
+Garwood intervals and overlap-weighted quadrature allow relative
+error 2 × 10⁻¹⁴ for quantile evaluation and summation. The count
+and time arrays must agree exactly.
+
 Logarithmic power spectrum bins
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
