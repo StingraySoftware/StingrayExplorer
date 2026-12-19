@@ -178,6 +178,70 @@ Windows source installs need the Microsoft Visual C++ v14 runtime, which the
 scientific extension wheels use; without it NumExpr and PyTables may fail to
 import.
 
+Reading the API inventory
+-------------------------
+
+Run ``python scripts/parity_manifest.py`` against the installed release.
+The report includes older and future entries so its total can exceed the
+number of installed symbols. A page, panel, option or export identifies a
+renderer route with a matching backend identifier. Use
+``python scripts/parity_manifest.py --suggest-used`` to locate calls with
+the same name as a planned method. Check the receiver at the reported
+locations. Several unrelated classes implement methods such as ``rebin``.
+
+A ``workflow`` entry identifies a related calculation. It links the route
+to a separate backend function and makes no claim of numerical equivalence
+to every option of the upstream API. For example,
+
+* :doc:`pulsar` describes the acceleration grid evaluated at the arrival
+  times, the light-curve dispersion search with occupied phase bins, and
+  the exposure-corrected first-harmonic maximum. The acceleration grid
+  does not run an FFT acceleration search. The phaseogram measures a
+  maximum without fitting a template.
+* :doc:`modeling` describes the bounded PSD fits, including up to four
+  Lorentzians, and the constant Poisson rate with measured live time.
+  The complex delay fit uses a single nonnegative magnitude and one delay.
+  General user-defined models and arbitrary cross-spectrum likelihoods
+  remain outside those controls.
+* The complex covariance in :doc:`science` is a function of frequency
+  for a specified pair of inputs. An energy-resolved complex covariance
+  spectrum is a distinct calculation and remains listed separately.
+
+Internal helpers include constructors reached through other Stingray
+methods, exception classes, and file operations handled by the desktop
+permission and publication checks. The ``planned`` entries include options
+that still lack verified routes. Keep the entries for newer releases
+separate until qualification of that release. The inventory cannot
+establish release readiness or scientific agreement.
+
+Distribution and optional components
+------------------------------------
+
+The first distribution target is the Apple Silicon ZIP described in
+:doc:`macos_distribution`. The following choices apply to this target.
+
+* Intel macOS builds are deferred pending native dependency, installation
+  and scientific checks. Numeric archive tests under translation cover
+  only the tested representations.
+* A DMG is configured as a possible builder output. Distribution is
+  deferred until the disk image, copy to Applications, trust checks and
+  cleanup have been tested on a clean host.
+* Automatic updates are deferred. Keep project snapshots and install a
+  verified release manually. An updater would need its own authenticated
+  release channel, recovery checks and protection for unsaved work.
+* Windows installers and Linux packages require separate native
+  qualification, including dependencies, launch, file access and removal.
+  A project exchange or an unpacked build covers only part of that work.
+
+The dashboard runs several observations and exports a local Python
+replay script as described in :doc:`analysis`. Notebook generation and an
+unattended runner for new observations are deferred. The replay verifies
+an existing snapshot. For the scope of pandas,
+HENDRICS and the optional xarray and Lightkurve adapters see
+:doc:`utilities`. The latter two still need independent runtime
+round trips. Keep those dependencies outside the required desktop
+installation until their compatibility has been verified.
+
 Validation records
 ------------------
 
