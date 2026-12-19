@@ -123,6 +123,14 @@ memory admission. Compare the full matrix and both projections
 with `python -m pytest tests/test_rxte_dynamical_view.py` from
 `python-backend`.
 
+The legacy renderer check uses rebased M82 windows [0,21) and [26,64)
+with dt=1/128 s and 1/16 s segments. The actual result retains 834
+nonempty Fourier windows from 944 complete windows. The legacy view
+represents the 110 measured empty windows with explicit unavailable
+powers. The check compares all rendered finite means and verifies
+that the gap-crossing display group keeps its actual axis centers.
+Regenerate using `python -m tests.test_rxte_dynamical_gap_view`.
+
 ## Power Colors from the M82 PI selection
 
 Use the M82 event list with PI channels [0,64), a 1/64 s time bin,

@@ -1,76 +1,57 @@
-import { screen } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { renderWithProviders } from '@/test/testUtils';
-
-const { createDynamicalPowerSpectrum, startDynamicalPowerSpectrumJob, getJob, getJobPartials, getJobResult, cancelJob } =
-  vi.hoisted(() => ({
-    createDynamicalPowerSpectrum: vi.fn(),
-    startDynamicalPowerSpectrumJob: vi.fn(),
-    getJob: vi.fn(),
-    getJobPartials: vi.fn(),
-    getJobResult: vi.fn(),
-    cancelJob: vi.fn(),
-  }));
-vi.mock('@/api/dataApi', () => ({
-  dataApi: { listEventLists: async () => ({ success: true, data: [{ name: 'obs', n_events: 1000, time_range: [0, 10] }] }) },
-}));
-vi.mock('@/api/spectrumApi', () => ({
-  spectrumApi: { createDynamicalPowerSpectrum, startDynamicalPowerSpectrumJob },
-}));
-vi.mock('@/api/jobApi', () => ({ jobApi: { getJob, getJobPartials, getJobResult, cancelJob } }));
-vi.mock('@/components/plots/PlotlyChart', () => ({
-  default: (props: { workspaceKey: string }) => <div data-testid={props.workspaceKey.endsWith('previewChart') ? 'preview' : 'chart'} />,
-}));
+import { expect, it } from 'vitest';
+import { restoreAnalyses, savedAnalyses } from '@/api/projectResults';
+import { openEnergyForm } from '@/test/rxteEnergyForms';
+import capture from '@/test/rxteDynamicalGaps.json';
+import catalogue from '@/test/rxteLightcurve.json';
 import DynamicalPowerSpectrumPage from './index';
 
-const final = {
-  success: true,
-  data: { name: null, freq: [1], time: [0], dyn_ps: [[2]], norm: 'leahy', segment_size: 8, shape: [1, 1] },
-  message: 'done',
-  error: null,
-};
-
-async function prepare() {
-  renderWithProviders(<DynamicalPowerSpectrumPage />);
-  await userEvent.click(await screen.findByLabelText('Event list'));
-  await userEvent.click(await screen.findByRole('option', { name: /obs/ }));
-  await userEvent.click(screen.getByLabelText('Run in background (cancellable)'));
-}
-
-// The remaining case covers the combined gap and nonfinite legacy view.
-// Real worker progress, preview, publication, failure and both cancellation
-// phases now run in e2e/dynamical-power.mission.test.tsx. Keep this final
-// case pending replacement with a measured legacy capture.
-describe('DynamicalPowerSpectrumPage gap display', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    startDynamicalPowerSpectrumJob.mockResolvedValue({ success: true, data: { job_id: 'job-1' }, message: '', error: null });
-    getJobPartials.mockResolvedValue({
-      success: true,
-      data: [{ preview: true, n_segments: 2, freq: [1], time: [0, 8], dyn_ps: [[1, 2]] }],
-    });
+// Measured M82 GTIs [0,21) and [26,64) on the rebased clock. The
+// legacy view includes explicit nulls for the 110 complete windows
+// in which the source contains no photons, and actual powers elsewhere.
+it('shows actual missing RXTE Fourier windows and the observing gap in an older result', async () => {
+  const name = 'Dynamical Power Spectrum';
+  const record = {
+    result: capture.legacy,
+    resultInputs: { operation: 'dynamical_power_spectrum', ...capture.request },
+    warnings: capture.warnings, resultIdentity: null, stale: true,
+  };
+  restoreAnalyses({ [name]: record });
+  const original = savedAnalyses()[name];
+  openEnergyForm(<DynamicalPowerSpectrumPage />, catalogue.events);
+  expect(screen.getByText(/Displaying 3 × 512 averaged cells/)).toBeVisible();
+  expect(screen.getByText(/not a rebinned spectrum or a basis for statistical calculations/)).toBeVisible();
+  expect(screen.getByText(/330 nonfinite source powers were omitted/)).toBeVisible();
+  expect(screen.getByText(/both sides of a gap/)).toBeVisible();
+  expect(screen.getByText(/gaps between retained Fourier segments/)).toBeVisible();
+  expect(screen.getByText(/Excluded 110 empty FFT windows/)).toBeVisible();
+  expect(screen.getByText('Leave blank to generate a name and retain the full matrix.')).toBeVisible();
+  await userEvent.click(screen.getByLabelText('log color'));
+  const { freq, time, dyn_ps } = capture.legacy;
+  expect(time).toHaveLength(944);
+  expect(dyn_ps.flat().filter(value => value === null)).toHaveLength(330);
+  await waitFor(() => {
+    const plot = document.querySelector<HTMLElement & {
+      data: { x: number[]; y: number[]; z: (number | null)[][] }[];
+    }>('.js-plotly-plot');
+    const trace = plot?.data?.[0];
+    expect(trace?.y).toEqual(freq);
+    expect(trace?.x).toHaveLength(512);
+    for (let i = 0; i < 512; i++) {
+      const first = Math.floor(i * time.length / 512);
+      const stop = Math.floor((i + 1) * time.length / 512);
+      expect(trace!.x[i]).toBeCloseTo((time[first] + time[stop - 1]) / 2, 12);
+      for (let j = 0; j < freq.length; j++) {
+        const finite = dyn_ps[j].slice(first, stop).filter((value): value is number => value !== null);
+        const actual = trace!.z[j][i];
+        if (!finite.length) expect(actual).toBeNull();
+        else expect(actual).toBeCloseTo(finite.reduce((sum, value) => sum + value, 0) / finite.length, 12);
+      }
+    }
+    // This group combines the last centre before the selected GTI gap
+    // and the first centre after it, without filling the intervening time.
+    expect(trace!.x[182]).toBeCloseTo(23.5, 12);
   });
-
-  it('explains visual averaging, missing powers and observing gaps', async () => {
-    getJob.mockResolvedValue({ success: true, data: { id: 'job-1', status: 'completed', partial_count: 0 } });
-    getJobResult.mockResolvedValue({
-      ...final,
-      data: {
-        ...final.data,
-        display_projection: {
-          method: 'finite_mean', full_shape: [1024, 1024], display_shape: [1, 1],
-          time_gap_count: 1, time_groups_crossing_gaps: [0], omitted_nonfinite: 3,
-        },
-      },
-    });
-    await prepare();
-    await userEvent.click(screen.getByRole('button', { name: 'Compute' }));
-    expect(await screen.findByText(/Displaying 1 × 1 averaged cells/)).toBeInTheDocument();
-    expect(screen.getByText(/not a rebinned spectrum or a basis for statistical calculations/)).toBeInTheDocument();
-    expect(screen.getByText(/both sides of a gap/)).toBeInTheDocument();
-    expect(screen.getByText(/3 nonfinite source powers were omitted/)).toBeInTheDocument();
-    expect(screen.getByText('Leave blank to generate a name and retain the full matrix.')).toBeInTheDocument();
-  });
-
+  expect(savedAnalyses()[name]).toEqual(original);
 });

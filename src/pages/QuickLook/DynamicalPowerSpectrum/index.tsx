@@ -337,9 +337,9 @@ const DynamicalPowerSpectrumPage: React.FC = () => {
               )}
               {displayResult?.display_projection && displayResult.display_projection.time_gap_count > 0 && (
                 <Alert severity="warning" sx={{ mb: 1 }}>
-                  This observation contains time gaps. Axis ranges describe bin centers, not continuous exposure.
+                  This map has gaps between retained Fourier segments, including gaps in selected GTIs or omitted empty windows. Axis ranges describe bin centers, not continuous exposure.
                   {displayResult.display_projection.time_groups_crossing_gaps.length > 0
-                    ? ' Some display averages combine observed segments on both sides of a gap; missing exposure is not filled with zero powers.'
+                    ? ' Some display averages combine retained segments on both sides of a gap; absent segments do not contribute zero powers.'
                     : ''}
                 </Alert>
               )}
