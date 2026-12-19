@@ -146,6 +146,11 @@ Local File
    measurement or interpret eV as keV with an older Stingray reader.
    Re-import affected files under a new name before recalculating.
 
+   A missing photon time or detector ID in the selected rows prevents
+   OGIP import. Check the original file if a GTI boundary is marked
+   missing. The application cannot determine the exposure from that
+   interval.
+
    If ``TSTART`` is missing, the loader checks for split keywords and
    otherwise uses the first photon time for the calibration epoch. Check
    that the photons are in time order and that this epoch is appropriate
@@ -231,6 +236,12 @@ Light Curve
    reader assumes the times already mark centers. Older projects retain
    their original times. Reload a source file under a new name to
    compare it with a previously saved curve.
+
+   Integer null markers in rate, count and exposure columns flag the
+   affected bins on the original grid. Measured zeros remain valid.
+   The reader keeps explicit GTIs and excludes flagged bins when
+   inferring intervals. A missing time, GTI endpoint or uncertainty
+   in an otherwise accepted bin prevents import.
 
    For tables with ``FRACEXP``, **Minimum FITS exposure fraction** defaults
    to 0.9. A single fraction per row, including a one-element FITS

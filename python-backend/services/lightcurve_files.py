@@ -276,13 +276,21 @@ def _from_stingray(stream, candidate, column, gti_extension, fracexp_limit):
 def _bin_values(hdu, name, band=None):
     """Treat TDIM=(1) as one shared value even for a multi-band rate."""
     values = np.asarray(hdu.data[name])
+    missing = missing_codes(hdu, name, slice(None), None)
     if values.ndim == 2:
         index = 0 if values.shape[1] == 1 else band
         if index is None or index >= values.shape[1]:
             raise LightcurveFileError(f"{name} cannot be aligned to the selected band")
         values = values[:, index]
+        if missing is not None:
+            missing = missing[:, index]
     if values.ndim != 1 or len(values) != len(hdu.data):
         raise LightcurveFileError(f"{name} must supply one value per selected bin")
+    # Use the same rejected-bin and uncertainty checks as floating-point
+    # nulls. Never alter the original FITS data or another selected band.
+    if missing is not None and missing.any():
+        values = values.astype(float)
+        values[missing] = np.nan
     return values
 
 
@@ -537,8 +545,10 @@ def read_lightcurve_fits(
             if stingray_can_read:
                 # A one-element vector is a scalar measurement. Leaving a
                 # (rows, 1) field in place can broadcast it across all rows.
+                # A FITS_rec exposes integer nulls as normal values. Project
+                # them to floating nulls before Stingray infers any GTIs.
                 needs_projection = any(
-                    rate_hdu.data[name].ndim != 1
+                    rate_hdu.data[name].ndim != 1 or rate_hdu.columns[name].null is not None
                     for name in ("TIME", column, error_column, "FRACEXP")
                     if name and name in _column_names(rate_hdu)
                 )

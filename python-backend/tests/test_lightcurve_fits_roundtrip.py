@@ -4,6 +4,7 @@ from hashlib import sha256
 
 from astropy.io import fits
 import numpy as np
+import pytest
 from stingray.io import lcurve_from_fits
 
 from services.curve_exposure import measurement_variance
@@ -55,6 +56,56 @@ def _round_trip(directory):
     np.testing.assert_array_equal(result.counts, curve.counts)
     np.testing.assert_array_equal(result.counts_err, expected_err)
     assert result.err_dist == "gauss"
+
+
+@pytest.mark.parametrize(
+    "field,infer,explicit",
+    [("RATE", False, False), ("FRACEXP", False, False),
+     ("RATE", True, False), ("FRACEXP", True, True)],
+)
+def test_integer_missing_bins_keep_the_measured_grid(tmp_path, field, infer, explicit):
+    source = tmp_path / "m82.lc"
+    reference, counts, _ = measured_fits(source)
+    target = tmp_path / "missing.lc"
+    with fits.open(source) as hdus:
+        rate = hdus["RATE"]
+        columns = list(rate.columns)
+        index = rate.columns.names.index(field)
+        scale = 2 if field == "RATE" else 1 / 16
+        codes = (rate.data[field] / scale).astype(np.int32)
+        np.testing.assert_array_equal(codes * scale, rate.data[field])
+        columns[index] = fits.Column(
+            name=field, format="J", unit=columns[index].unit, array=codes
+        )
+        hdus["RATE"] = fits.BinTableHDU.from_columns(columns, header=rate.header)
+        hdus["RATE"].header[f"TSCAL{index + 1}"] = scale
+        hdus["RATE"].header[f"TNULL{index + 1}"] = int(codes[0])
+        if infer:
+            del hdus["GTI"]
+        hdus.writeto(target, checksum=True)
+    missing = codes == codes[0]
+    accepted = reference.exposure_accepted & ~missing
+    assert 0 < accepted.sum() < reference.exposure_accepted.sum()
+    with target.open("rb") as stream:
+        actual, record, _ = read_lightcurve_fits(
+            stream, mjdref=float(reference.mjdref) if explicit else None
+        )
+    np.testing.assert_array_equal(actual.time, reference.time)
+    if infer:
+        boundaries = np.flatnonzero(np.diff(np.r_[False, accepted, False]))
+        start = reference.time[0] - reference.dt / 2
+        expected = start + boundaries.reshape(-1, 2) * reference.dt
+        np.testing.assert_array_equal(actual.gti, expected)
+    else:
+        np.testing.assert_array_equal(actual.gti, reference.gti)
+    np.testing.assert_array_equal(actual.exposure_accepted, accepted)
+    assert record["excluded_bins"] == int((~accepted).sum())
+    np.testing.assert_array_equal(actual.counts[~accepted], 0)
+    np.testing.assert_array_equal(actual.counts_err[~accepted], 0)
+    np.testing.assert_array_equal(actual.counts[accepted], counts[accepted])
+    np.testing.assert_array_equal(actual.counts_err[accepted], np.sqrt(counts[accepted]))
+    if field == "FRACEXP":
+        assert np.isnan(actual.input_frac_exp[missing]).all()
 
 
 def test_mixed_case_exposure_matches_stingray(tmp_path):
