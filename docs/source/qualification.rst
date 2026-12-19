@@ -827,6 +827,52 @@ the acceleration and derivative units, the exact window boundaries
 in seconds from MJDREF and the ECSV missing values. Add ``--catalog``
 with a new JSON path to regenerate the renderer comparison inputs.
 
+Refine and fold a measured peak
+--------------------------------
+
+Use the two-harmonic grid from the
+`Stingray search guide <https://docs.stingray.science/en/stable/notebooks/Pulsar/Pulsar%20search%20with%20epoch%20folding%20and%20Z%20squared.html>`_
+with the measured RXTE M82 input and the frequency limits below.
+The guide uses ``z_n_search`` with binned phases. The desktop uses
+``pulse_phase`` and ``z_n_events`` on individual photons. Compare
+like-for-like with that unbinned statistic. This check assesses a
+selected maximum and its conditional error. It establishes no detection.
+
+From ``python-backend``, use new paths for every output.
+
+.. code-block:: console
+
+   python -m tests.check_rxte_refinement refine.srproj --prepare
+
+#. Open the project and choose **Pulsar → Period Search**. Select
+   ``m82_gap``. Of the 3,518 original photons, 720 fall in the two
+   selected intervals [0, 9) and [14, 25) s after the original GTI start.
+   Leave the epoch blank to use that TDB start. Leave both derivatives
+   zero and calibration off.
+#. Set 1.96–2.04 Hz with 21 samples. Choose **Z²ₙ (unbinned)**,
+   two harmonics, 16 bins and **Refine strongest peak**. Store as
+   ``refined`` and run **Search periods**. Expect a grid maximum at
+   2.024 Hz, a fit at 2.022310934 Hz and a conditional error near
+   0.002401224 Hz. Export this result as ``refined.ecsv``.
+#. Return to Period Search and use **Fold refined peak**. Check the
+   transferred frequency and epoch 503797844.7161176204681396484375 s
+   after MJDREF. Run **Fold events** as ``pulsar_fold``. Export to
+   ``pulsar_fold.ecsv`` and save both results as ``paired.srproj``.
+#. Compare every grid ordinate, phase profile, exposure and source ID.
+
+.. code-block:: console
+
+   python -m tests.check_rxte_refinement paired.srproj refined.ecsv --fold pulsar_fold.ecsv
+
+The check refits the local maximum by direct complex sums, omitting one
+photon at a time for the jackknife. Allow 10⁻⁹ Hz for optimizer convergence
+and 1.5% for the difference between the finite jackknife and first-order
+influence estimates. Use raw ``fold_events`` counts with square-root errors.
+Scale Stingray's relative ``phase_exposure`` over the two full GTIs to
+20 seconds. Compare with direct cycle intersections to 10⁻¹³ s, allowing
+for summing partial cycles. Check rates and errors in counts per second
+to 10⁻¹³ relative.
+
 Pulse recovery with recorded photons
 -------------------------------------
 
