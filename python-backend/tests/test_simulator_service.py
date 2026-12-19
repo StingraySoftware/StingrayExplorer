@@ -27,6 +27,7 @@ from services.state_manager import StateManager
 from tests.backend_auth import TEST_BACKEND_AUTH_HEADERS, TEST_BACKEND_SESSION_SECRET
 from tests.test_modeling_workflow import _assert_exact
 from tests.mission_rxte import observed_window
+from tests.rxte_simulator_cases import sparse_measured_rate
 from tests.mission_session import grant, grant_session as grant_session
 
 
@@ -435,7 +436,8 @@ def test_zero_count_observation_and_failed_recovery_remain_honest_products(
 ):
     state = StateManager()
     body = generation_body(
-        mean_rate=1e-6, red_rms=0, qpo_rms=0, generate_events=generate_events, gti=None
+        mean_rate=sparse_measured_rate() * 64e-6, red_rms=0, qpo_rms=0,
+        generate_events=generate_events, gti=None
     )
     body["seed"] = 1606
     response = SimulatorService(state).generate(body)

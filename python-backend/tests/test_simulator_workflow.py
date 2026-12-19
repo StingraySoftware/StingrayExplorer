@@ -1,4 +1,4 @@
-"""Independent authenticated synthetic-observation and recovery acceptance.
+"""Independent authenticated conditional observation and recovery acceptance.
 
 The generator, native scientific objects, PSD/fit services, recovery experiment,
 project codec and verified exports remain real. Expected random trajectories,
@@ -21,6 +21,7 @@ import pytest
 from scipy.stats import beta, gamma
 
 from services.project_archive import verify
+from tests.rxte_simulator_cases import conditional_measured_rate, measured_short_counts, sparse_measured_rate
 from tests.test_io_utility_service import TEST_SECRET, make_grant
 from tests.test_modeling_workflow import (
     _assert_exact,
@@ -34,10 +35,14 @@ from tests.test_spectrum_identity_routes import client_for
 
 
 def _recipe(**changes):
+    # Eight measured RXTE M82 photons in one 1/16 s bin supply the
+    # conditional model intensity, while preserving the original stress case.
+    rate = conditional_measured_rate(3.9375, 4.0)
+    assert rate == 128.0
     return {
         "duration": 128.0,
         "dt": 0.0625,
-        "mean_rate": 128.0,
+        "mean_rate": rate,
         "red_rms": 0.0,
         "red_timescale": 2.0,
         "qpo_rms": 0.15,
@@ -985,7 +990,7 @@ async def test_sparse_realizations_keep_failed_trials_and_unknown_outcomes(tmp_p
     app = _new_app()
     request = _generate_request(
         "sparse_observation",
-        recipe=_recipe(mean_rate=0.001, generate_events=False),
+        recipe=_recipe(mean_rate=sparse_measured_rate() * .064, generate_events=False),
     )
     async with client_for(app) as client:
         observation_view = (await _success(client, "/api/simulator/generate", request))[
@@ -1402,8 +1407,7 @@ async def test_native_name_collision_prevents_the_entire_generated_bundle():
             client,
             "/api/lightcurve/from-arrays",
             {
-                "times": [0.5, 1.5, 2.5, 3.5],
-                "counts": [5, 6, 7, 8],
+                **measured_short_counts(),
                 "dt": 1.0,
                 "output_name": "occupied_lc",
             },
@@ -1465,7 +1469,8 @@ async def test_checksum_valid_malformed_simulator_project_is_rejected_atomically
         verify(archive)
     app = _new_app()
     state = app.state.state_manager
-    state.add_analysis_result("existing", {"value": [3, 4, 5]})
+    existing = measured_short_counts()
+    state.add_analysis_result("existing", existing)
     before = state.workspace_status()
     async with client_for(app) as client:
         await _refused(
@@ -1474,7 +1479,7 @@ async def test_checksum_valid_malformed_simulator_project_is_rejected_atomically
             {"file_path": str(damaged), "file_grant": make_grant(damaged, "read")},
         )
     assert state.workspace_status() == before
-    assert state.get_analysis_result("existing") == {"value": [3, 4, 5]}
+    assert state.get_analysis_result("existing") == existing
     assert not state.has_analysis_result(fixture["observation"]["name"])
     assert not state.has_analysis_result(fixture["recovery"]["name"])
     assert not state.has_lightcurve_data(

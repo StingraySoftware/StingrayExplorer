@@ -8,9 +8,11 @@ oracle. Saved products must reopen without stochastic generation or fitting.
 """
 
 from copy import deepcopy
+from contextlib import contextmanager
 from fractions import Fraction
 from functools import lru_cache
 import json
+import sys
 import zipfile
 
 from astropy import units as u
@@ -25,6 +27,10 @@ from services.project_archive import verify
 from services.project_service import ProjectService, decode, encode
 from services.result_registry import kind_of
 from services.state_manager import StateManager
+from tests.rxte_simulator_cases import (
+    conditional_measured_rate, measured_short_counts, projection_generation_request, projection_recovery_request,
+    sparse_measured_rate,
+)
 from tests.test_io_utility_service import TEST_SECRET, make_grant
 from tests.test_psd_fit_persistence_export import _read_independently
 
@@ -45,6 +51,26 @@ def _plain(value):
     if isinstance(value, (list, tuple)):
         return [_plain(child) for child in value]
     return value
+
+
+@contextmanager
+def _observe_calls(*functions):
+    """Record real Python call events without substituting scientific code."""
+    calls = []
+    codes = {function.__code__: function.__name__ for function in functions}
+    previous = sys.getprofile()
+
+    def profile(frame, event, argument):
+        if event == "call" and frame.f_code in codes:
+            calls.append(codes[frame.f_code])
+        if callable(previous):
+            previous(frame, event, argument)
+
+    sys.setprofile(profile)
+    try:
+        yield calls
+    finally:
+        sys.setprofile(previous)
 
 
 def _assert_exact_tree(actual, expected):
@@ -78,10 +104,14 @@ def _export(state, name, destination, format_name, *, expected_id=None):
 
 
 def _recipe(*, colored=True, events=True):
+    # Six RXTE M82 photons in the declared 1/16 s bin. The controlled
+    # simulator intensity is conditional on this bin, not a source average.
+    rate = conditional_measured_rate(4.125, 4.1875)
+    assert rate == 96.0
     return {
         "duration": 8.0,
         "dt": 0.125,
-        "mean_rate": 96.0,
+        "mean_rate": rate,
         "red_rms": 0.25 if colored else 0.0,
         "red_timescale": 0.75,
         "qpo_rms": 0.2 if colored else 0.0,
@@ -266,20 +296,22 @@ def _fit_protocol():
     }
 
 
-@lru_cache(maxsize=2)
-def _recovery_template(*, empty_counts=False):
+@lru_cache(maxsize=3)
+def _recovery_template(*, empty_counts=False, bounded=False):
     from services.recovery_math import recover_qpo
 
     recipe = _recipe(colored=False, events=False)
     if empty_counts:
-        recipe["mean_rate"] = 1e-6
+        # Strongly attenuate the measured single-channel rate for the
+        # intentionally empty numerical-control experiment.
+        recipe["mean_rate"] = sparse_measured_rate() * 64e-6
     return recover_qpo(
         recipe,
         _fit_protocol(),
         injection_rms=[0.2, 0.4],
         calibration_trials=32,
-        null_trials=32,
-        injection_trials=32,
+        null_trials=256 if bounded else 32,
+        injection_trials=128 if bounded else 32,
         alpha=0.1,
         seed=2909,
         max_iterations=500,
@@ -584,7 +616,7 @@ def _generation_request(
 ):
     recipe = _recipe(colored=colored, events=events)
     if empty_counts:
-        recipe["mean_rate"] = 1e-6
+        recipe["mean_rate"] = sparse_measured_rate() * 64e-6
     return {"output_name": name, "recipe": recipe, "seed": 2909}
 
 
@@ -645,17 +677,20 @@ def _recovery_request(state, *, name="recovery"):
     )
 
 
-@lru_cache(maxsize=1)
-def _direct_recovery_template():
+@lru_cache(maxsize=2)
+def _direct_recovery_template(*, bounded=False):
     from services.simulator_products import build_qpo_recovery_record
 
     parent = deepcopy(_direct_observation_template(colored=False, events=False))
+    request = _recovery_request_for_parent(parent)
+    if bounded:
+        request.update(null_trials=256, injection_trials=128)
     return build_qpo_recovery_record(
         name="recovery",
         backend_session_id=StateManager().session_id,
         parent_observation=parent,
-        request_dict=_recovery_request_for_parent(parent),
-        math_result=deepcopy(_recovery_template()),
+        request_dict=request,
+        math_result=deepcopy(_recovery_template(bounded=bounded)),
     )
 
 
@@ -1244,7 +1279,7 @@ def test_historical_recovery_view_rejects_impossible_sampled_decisions_and_quali
 
 @pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
 def test_save_fresh_reopen_and_export_preserve_full_products_without_stochastic_work(
-    product_state, tmp_path, monkeypatch, format_name
+    product_state, tmp_path, format_name
 ):
     from services import (
         psd_assessment_math,
@@ -1267,17 +1302,11 @@ def test_save_fresh_reopen_and_export_preserve_full_products_without_stochastic_
     )
     assert saved["success"], saved
 
-    def forbidden_computation(*args, **kwargs):
-        raise AssertionError(
-            "Read-only reopening must not generate stochastic data or refit"
-        )
-
-    monkeypatch.setattr(simulator_math, "simulate_observation", forbidden_computation)
-    monkeypatch.setattr(recovery_math, "recover_qpo", forbidden_computation)
-    monkeypatch.setattr(psd_fit_math, "fit_psd", forbidden_computation)
-    monkeypatch.setattr(psd_assessment_math, "fit_psd", forbidden_computation)
     restored = StateManager()
-    opened = ProjectService(restored).reopen(str(path), make_grant(path, "read"))
+    with _observe_calls(simulator_math.simulate_observation, recovery_math.recover_qpo,
+                        psd_fit_math.fit_psd, psd_assessment_math.fit_psd) as calls:
+        opened = ProjectService(restored).reopen(str(path), make_grant(path, "read"))
+    assert calls == []
     assert opened["success"], opened
     assert opened["data"]["renderer"] == renderer
     assert opened["data"]["workspace"] == workspace
@@ -1288,7 +1317,10 @@ def test_save_fresh_reopen_and_export_preserve_full_products_without_stochastic_
         )
     _assert_native_observation(restored, originals["observation"])
     destination = tmp_path / f"reopened.{format_name}"
-    exported = _export(restored, name, destination, format_name)
+    with _observe_calls(simulator_math.simulate_observation, recovery_math.recover_qpo,
+                        psd_fit_math.fit_psd, psd_assessment_math.fit_psd) as calls:
+        exported = _export(restored, name, destination, format_name)
+    assert calls == []
     assert exported["success"], exported
     table, metadata = _read_independently(destination, format_name)
     assert len(table) == (64 if name == "observation" else 128)
@@ -1357,7 +1389,7 @@ def test_generic_registration_cannot_overwrite_simulator_product(product_state):
     original = deepcopy(state.get_analysis_result(name))
     before = state.workspace_status()
     with pytest.raises(ValueError):
-        state.add_analysis_result(name, {"answer": [42]})
+        state.add_analysis_result(name, measured_short_counts())
     assert state.workspace_status() == before
     _assert_exact_tree(state.get_analysis_result(name), original)
 
@@ -1368,7 +1400,7 @@ def test_old_product_identity_cannot_export_a_generic_name_replacement(
     state, name = product_state
     identity = state.get_analysis_result(name)["result_id"]
     assert state.remove_analysis_result(name)
-    state.add_analysis_result(name, {"answer": [42]})
+    state.add_analysis_result(name, measured_short_counts())
     before = state.workspace_status()
     path = tmp_path / "replacement.json"
     result = _export(state, name, path, "json", expected_id=identity)
@@ -1377,21 +1409,18 @@ def test_old_product_identity_cannot_export_a_generic_name_replacement(
     assert state.workspace_status() == before
 
 
-def test_metadata_budget_precedes_export_table_allocation(product_state, monkeypatch):
+def test_metadata_budget_precedes_export_table_allocation(product_state):
     from services import simulator_products
 
     state, name = product_state
-    record = state.get_analysis_result(name)
-    monkeypatch.setattr(simulator_products, "MAX_METADATA_BYTES", 256)
-
-    def forbidden_table(*args, **kwargs):
-        raise AssertionError(
-            "Metadata must be bounded before constructing a full table"
-        )
-
-    monkeypatch.setattr(simulator_products, "Table", forbidden_table)
-    with pytest.raises(ValueError, match="metadata|budget|limit"):
-        simulator_products.simulator_table(record)
+    record = deepcopy(state.get_analysis_result(name))
+    # Corrupt only metadata of the genuine product. The real conservative
+    # JSON budget accounts for up to six encoded bytes per input character.
+    record["warnings"].append("\u2605" * (simulator_products.MAX_METADATA_BYTES // 6 + 1))
+    with _observe_calls(simulator_products.Table.__init__) as calls:
+        with pytest.raises(ValueError, match="32 MiB metadata budget"):
+            simulator_products.simulator_table(record)
+    assert calls == []
 
 
 def _changed_hypothetical_count(parent):
@@ -1592,12 +1621,14 @@ def _rewrite_project_state_with_positive_control(original, directory, mutate):
 
 def _assert_atomic_reopen_failure(path):
     target = StateManager()
-    target.add_analysis_result("existing", {"answer": [42]})
+    existing = measured_short_counts()
+    target.add_analysis_result("existing", existing)
     before = target.workspace_status()
     response = ProjectService(target).reopen(str(path), make_grant(path, "read"))
     assert not response["success"], response
     assert target.workspace_status() == before
     assert target.list_analysis_result_names() == ["existing"]
+    assert target.get_analysis_result("existing") == existing
     assert not target.list_lightcurve_names()
     assert not target.list_event_names()
     assert not target.list_spectrum_names()
@@ -1703,46 +1734,57 @@ def test_same_id_native_output_changes_cannot_disagree_with_full_observation(
         _assert_atomic_reopen_failure(corrupt)
 
 
-def test_bounded_previews_preserve_full_export_authority_and_original_rows(
-    product_state, tmp_path, monkeypatch
-):
-    from services import simulator_products
+@pytest.mark.parametrize("kind", ["observation", "recovery"])
+def test_bounded_previews_preserve_full_export_authority_and_original_rows(kind, tmp_path):
+    from services.simulator_service import SimulatorService
 
-    state, name = product_state
+    state = StateManager()
+    service = SimulatorService(state)
+    request = projection_generation_request()
+    if kind == "observation":
+        # A measured bright conditional rate gives the large actual PSD and
+        # optional event product; the sparse model supplies recovery below.
+        request["recipe"].update(mean_rate=conditional_measured_rate(4.125, 4.1875),
+                                 red_rms=.1, qpo_rms=.2, generate_events=True)
+    generated = service.generate(dict(request, background=False))
+    assert generated["success"], generated
+    name = request["output_name"]
+    if kind == "recovery":
+        request = projection_recovery_request(state)
+        recovered = service.recover(dict(request, background=False))
+        assert recovered["success"], recovered
+        name = request["output_name"]
     record = state.get_analysis_result(name)
-    monkeypatch.setattr(simulator_products, "DISPLAY_TIME_BINS", 5)
-    monkeypatch.setattr(simulator_products, "DISPLAY_FREQUENCIES", 3)
-    monkeypatch.setattr(simulator_products, "DISPLAY_TRIALS", 8)
     view = _renderer(state, [name])[name]["result"]
     display = view["display"]
     assert display["export_full_product_available"] is True
     assert display["full_record_verified"] is True
-    assert display["original_bins"] == 64
-    assert len(display["time_indices"]) == 5
+    assert display["original_bins"] == 2304
+    assert len(display["time_indices"]) == 1024
     path = tmp_path / "complete.json"
     response = _export(state, name, path, "json")
     assert response["success"], response
     table, metadata = _read_independently(path, "json")
-    if name == "observation":
+    if kind == "observation":
         np.testing.assert_array_equal(
             view["time"], record["time"][display["time_indices"]]
         )
         assert "events" not in view
         assert set(view["rng"]) == {"algorithm", "seed", "stream_key", "stream_order"}
-        assert len(view["psd"]["data"]["freq"]) == 3
+        assert len(view["psd"]["data"]["freq"]) == 512
         np.testing.assert_array_equal(
             view["psd"]["data"]["power"],
             record["psd"]["data"]["power"][display["psd_frequency_indices"]],
         )
-        assert len(table) == len(record["counts"]) == 64
+        assert len(table) == len(record["counts"]) == 2304
         np.testing.assert_array_equal(table["counts"], record["counts"])
         assert metadata["simulated_observation"]["events"] == _plain(record["events"])
-        assert len(metadata["simulated_observation"]["psd"]["data"]["freq"]) == 7
+        assert len(metadata["simulated_observation"]["psd"]["data"]["freq"]) == 575
     else:
-        assert len(view["axes"]["time"]) == 5
-        assert len(view["axes"]["freq"]) == 3
-        assert len(view["trials"]["index"]) == 8
-        assert display["original_trials"] == 128
+        assert len(view["axes"]["time"]) == 1024
+        assert len(view["axes"]["freq"]) == 512
+        assert len(view["trials"]["index"]) == 512
+        assert display["original_trials"] == 528
         assert display["trajectory_matrices_included"] is False
         assert (
             not {
@@ -1761,10 +1803,10 @@ def test_bounded_previews_preserve_full_export_authority_and_original_rows(
             )
         assert view["metrics"] == _plain(record["metrics"])
         assert view["threshold"] == _plain(record["threshold"])
-        assert len(table) == 128
+        assert len(table) == 528
         for column, values in record["trials"].items():
             np.testing.assert_array_equal(table[column], values)
-        assert np.asarray(table["counts"]).shape == (128, 64)
+        assert np.asarray(table["counts"]).shape == (528, 2304)
         assert metadata["qpo_recovery"]["axes"] == _plain(record["axes"])
 
 
@@ -1810,7 +1852,7 @@ def test_historical_preview_without_full_product_cannot_authorize_export(
     ],
 )
 def test_partial_historical_recovery_summaries_respect_sampled_outcomes_and_subsets(
-    monkeypatch, change
+    change
 ):
     from services import simulator_products
     from services.recovery_math import summarize_recovery
@@ -1822,12 +1864,9 @@ def test_partial_historical_recovery_summaries_respect_sampled_outcomes_and_subs
         known = np.arange(total) < valid
         return summarize_recovery(detected, known)
 
-    monkeypatch.setattr(
-        simulator_products,
-        "DISPLAY_TRIALS",
-        127 if change == "sampled_heldout_contradiction" else 8,
-    )
-    view = simulator_products.qpo_recovery_projection(_direct_recovery_template())
+    # Actual larger recovery runs trigger the production preview limit; no
+    # global display cap or scientific routine is patched for the test.
+    view = simulator_products.qpo_recovery_projection(_direct_recovery_template(bounded=True))
     assert len(view["trials"]["index"]) < view["display"]["original_trials"]
     if change == "sampled_heldout_contradiction":
         trials = view["trials"]

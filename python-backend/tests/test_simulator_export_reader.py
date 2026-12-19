@@ -1,9 +1,9 @@
-"""Independent acceptance-reader checks using hand-written public file formats."""
+"""Independent export-reader checks with actual mission-conditioned products."""
 
 from copy import deepcopy
 import importlib.util
+from functools import lru_cache
 import json
-import math
 from pathlib import Path
 
 from astropy import units as u
@@ -14,6 +14,13 @@ import pytest
 from scipy.optimize import brentq
 from scipy.stats import binom
 
+from services.modeling_service import ModelingService
+from services.simulator_math import simulate_observation
+from services.simulator_products import qpo_recovery_table
+from tests.mission_rxte import observed_window
+from tests.rxte_simulator_cases import generation_request
+from tests.test_simulator_persistence_export import _direct_recovery_template, _make_generated_state, _plain, _recovery_template
+
 
 _PATH = Path(__file__).resolve().parents[2] / "e2e/check_simulator_exports.py"
 _SPEC = importlib.util.spec_from_file_location("check_simulator_exports", _PATH)
@@ -21,34 +28,33 @@ reader = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(reader)
 
 
-def _reference():
-    table = Table(
-        {
-            "index": np.arange(3, dtype=np.int64),
-            "success": np.array([True, False, True], dtype=bool),
-            "counts": np.array([2, 0, 4], dtype=np.int64),
-            "time": np.array([0.125, 0.375, 0.625], dtype=np.float64),
-            "trial_counts": np.array(
-                [[2, 1, 0, 3], [0, 0, 2, 5], [4, 1, 2, 0]], dtype=np.int64
-            ),
-            "trial_rate": np.array(
-                [[1.0, 2.0, 3.0, 4.0], [4.0, 3.0, 2.0, 1.0], [2.5] * 4],
-                dtype=np.float64,
-            ),
-        }
+@lru_cache(maxsize=1)
+def _reference_template():
+    recovery = _direct_recovery_template()
+    # Keep one actual failed fit and two successful rows from the same
+    # recovery record to exercise structured vector and logical columns.
+    successful = np.flatnonzero(recovery["trials"]["success"])
+    failed = np.flatnonzero(~recovery["trials"]["success"])
+    table = qpo_recovery_table(recovery)[[successful[0], failed[0], successful[-1]]]
+    table.meta.clear()
+    states = recovery["rng"]["trial_states"]
+    rng_integer = max(
+        state["initial_states"]["poisson"]["state"]["state"] for state in states
     )
-    table["counts"].unit = u.ct
-    table["time"].unit = u.s
-    table["trial_counts"].unit = u.ct
-    table["trial_rate"].unit = u.ct / u.s
     metadata = {
         "scientific_record": {
-            "large_rng_integer": 190372382013472343374930206483583483792,
-            "warnings": ["Retain every requested trial."],
-            "requested_trials": 3,
+            "large_rng_integer": rng_integer,
+            "warnings": recovery["warnings"],
+            "requested_trials": len(recovery["trials"]["index"]),
+            "result_id": recovery["result_id"],
         }
     }
     return table, metadata
+
+
+def _reference():
+    table, metadata = _reference_template()
+    return table.copy(copy_data=True), deepcopy(metadata)
 
 
 def _write(kind, path, table, metadata):
@@ -102,14 +108,14 @@ def test_public_format_reader_preserves_logical_columns_and_large_rng_state(
 
 def test_vector_mask_cannot_replace_an_explicit_failed_stage_placeholder(tmp_path):
     table, metadata = _reference()
-    mask = np.zeros(table["trial_counts"].shape, dtype=bool)
+    mask = np.zeros(table["counts"].shape, dtype=bool)
     mask[1, 2] = True
     table.replace_column(
-        "trial_counts", MaskedColumn(table["trial_counts"], mask=mask, unit=u.ct)
+        "counts", MaskedColumn(table["counts"], mask=mask, unit=u.ct)
     )
     path = tmp_path / "masked-vector.ecsv"
     _write("ecsv", path, table, metadata)
-    with pytest.raises(AssertionError, match="trial_counts"):
+    with pytest.raises(AssertionError, match="counts"):
         reader.read_export("ecsv", path)
 
 
@@ -118,102 +124,30 @@ def test_exact_comparison_rejects_scientific_or_provenance_change(mutation):
     reference, metadata = _reference()
     changed, changed_metadata = reference.copy(copy_data=True), deepcopy(metadata)
     if mutation == "numeric":
-        changed["counts"][0] += 1
+        changed["counts"][0, 0] += 1
     elif mutation == "logical":
         changed["success"][1] = True
     elif mutation == "unit":
-        changed["time"].unit = u.ms
+        changed["latent_rate"].unit = u.ct / u.ms
     else:
         changed_metadata["scientific_record"]["large_rng_integer"] += 1
     with pytest.raises(AssertionError):
         reader.assert_exact_export(reference, metadata, changed, changed_metadata)
 
 
-def _hand_observation(*, zero_components=False):
-    """Real-coordinate loops supply a separate reference for filter replay."""
-    recipe = {
-        "duration": 8.0,
-        "dt": 0.125,
-        "mean_rate": 40.0,
-        "red_rms": 0.0 if zero_components else 0.1,
-        "red_timescale": 2.0,
-        "qpo_rms": 0.0 if zero_components else 0.25,
-        "qpo_frequency": 1.25,
-        "qpo_fwhm": 0.5,
-        "segment_size": 2.0,
-        "generate_events": True,
-    }
-    size = 64
-    names = ["red", "qpo", "poisson", "events"]
-    streams = dict(
-        zip(
-            names,
-            [
-                np.random.Generator(np.random.PCG64(child))
-                for child in np.random.SeedSequence(901, spawn_key=(0,)).spawn(4)
-            ],
-            strict=True,
-        )
-    )
-    rng = {
-        "algorithm": "stationary_cox_test_reference",
-        "seed": 901,
-        "stream_key": [0],
-        "stream_order": names,
-        "initial_states": {
-            name: deepcopy(stream.bit_generator.state)
-            for name, stream in streams.items()
-        },
-    }
-    vr, vq = np.log1p(recipe["red_rms"] ** 2), np.log1p(recipe["qpo_rms"] ** 2)
-    phi = np.exp(-recipe["dt"] / recipe["red_timescale"])
-    rho = np.exp(-np.pi * recipe["qpo_fwhm"] * recipe["dt"])
-    angle = 2 * np.pi * recipe["qpo_frequency"] * recipe["dt"]
-    rotation = rho * np.array(
-        [[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]]
-    )
-    red = np.empty(size)
-    red[0] = np.sqrt(vr) * streams["red"].standard_normal()
-    red_noise = streams["red"].standard_normal(size - 1)
-    for index in range(1, size):
-        red[index] = (
-            phi * red[index - 1] + np.sqrt(vr * (1 - phi**2)) * red_noise[index - 1]
-        )
-    qpo = np.empty((size, 2))
-    qpo[0] = np.sqrt(vq) * streams["qpo"].standard_normal(2)
-    qpo_noise = streams["qpo"].standard_normal((size - 1, 2))
-    for index in range(1, size):
-        qpo[index] = (
-            rotation @ qpo[index - 1]
-            + np.sqrt(vq * (1 - rho**2)) * qpo_noise[index - 1]
-        )
-    rate = recipe["mean_rate"] * np.exp(red + qpo[:, 0] - (vr + vq) / 2)
-    counts = streams["poisson"].poisson(rate * recipe["dt"], size=size)
-    gti = np.array([[0.0, 3.0], [4.0, 8.0]])
-    mask = np.ones(size, dtype=bool)
-    mask[24:32] = False
-    events = []
-    for index in np.flatnonzero(mask):
-        offsets = streams["events"].random(int(counts[index]))
-        events.extend(sorted(index * recipe["dt"] + offsets * recipe["dt"]))
-    rng["final_states"] = {
-        name: deepcopy(stream.bit_generator.state) for name, stream in streams.items()
-    }
+def _actual_observation(*, zero_components=False):
+    """Use the production generator and an independently measured M82 rate."""
+    recipe = generation_request()["recipe"]
+    recipe.update(duration=8., dt=.125, segment_size=2., gti=[[0., 3.], [4., 8.]],
+                  red_rms=0. if zero_components else .1, qpo_rms=0. if zero_components else .25,
+                  qpo_frequency=1.25, qpo_fwhm=.5)
+    observation = simulate_observation(recipe, seed=901, stream_key=(0,))
     return {
         "recipe": recipe,
-        "time": (np.arange(size) + 0.5) * recipe["dt"],
-        "latent_rate": rate,
-        "counts": counts,
-        "observed_mask": mask,
-        "gti": gti,
-        "rng": rng,
-        "events": np.asarray(events),
-        "latent_initial_state": {"red": red[0], "qpo_x": qpo[0, 0], "qpo_y": qpo[0, 1]},
-        "latent_final_state": {
-            "red": red[-1],
-            "qpo_x": qpo[-1, 0],
-            "qpo_y": qpo[-1, 1],
-        },
+        **{key: observation[key] for key in (
+            "time", "latent_rate", "counts", "observed_mask", "gti", "rng", "events",
+            "latent_initial_state", "latent_final_state",
+        )},
     }
 
 
@@ -221,7 +155,7 @@ def _hand_observation(*, zero_components=False):
 def test_replay_recovers_stationary_intensity_poisson_events_and_gap_counts(
     zero_components,
 ):
-    observation = _hand_observation(zero_components=zero_components)
+    observation = _actual_observation(zero_components=zero_components)
     report = reader.replay_observation(**observation)
     assert report["poisson_bins_checked"] == 64
     assert report["event_times_checked"] == sum(
@@ -232,7 +166,7 @@ def test_replay_recovers_stationary_intensity_poisson_events_and_gap_counts(
 
 @pytest.mark.parametrize("mutation", ["latent_rate", "counts", "events", "namespace"])
 def test_replay_rejects_changed_trajectory_or_random_stream(mutation):
-    observation = _hand_observation()
+    observation = _actual_observation()
     if mutation == "latent_rate":
         observation["latent_rate"][3] *= 1.0001
     elif mutation == "counts":
@@ -247,7 +181,10 @@ def test_replay_rejects_changed_trajectory_or_random_stream(mutation):
 
 @pytest.mark.parametrize("segment_bins", [4, 5])
 def test_segment_fft_matches_direct_dft_with_common_photon_normalization(segment_bins):
-    counts = np.arange(1, 2 * segment_bins + 1, dtype=np.int64)
+    edges = np.arange(2 * segment_bins + 1) * .25
+    events = observed_window(((0, edges[-1]),))
+    counts = np.histogram(events.time, bins=edges)[0].astype(np.int64)
+    assert np.all(counts.reshape(2, segment_bins).sum(axis=1) > 0)
     recipe = {"dt": 0.25, "segment_size": 0.25 * segment_bins}
     gti = [[0.0, 0.25 * len(counts)]]
     frequency, power, segments = reader.observation_periodogram(
@@ -266,18 +203,27 @@ def test_segment_fft_matches_direct_dft_with_common_photon_normalization(segment
 
 
 def test_zero_complete_segment_is_not_silently_omitted():
+    # Actual [4,6) has no PI=32 arrivals and [6,8) has one.
+    selected = observed_window(((4, 8),), pi=(32, 33))
+    counts = np.histogram(selected.time, bins=4 + np.arange(17) * .25)[0].astype(np.int64)
+    assert not counts[:8].any() and counts[8:].sum() == 1
     with pytest.raises(ValueError, match="zero total counts"):
         reader.observation_periodogram(
-            np.array([0, 0, 0, 0, 1, 2, 3, 4], dtype=np.int64),
-            {"dt": 0.25, "segment_size": 1.0},
-            np.ones(8, dtype=bool),
-            [[0.0, 2.0]],
+            counts, {"dt": 0.25, "segment_size": 2.0},
+            np.ones(len(counts), dtype=bool), [[0.0, 4.0]],
         )
 
 
 def test_threshold_uses_exact_submitted_float_at_integer_rank_boundary():
     # Binary float0.3 is slightly below3/10. Its exact upper rank for39
     # calibration samples is29; rounded float multiplication would yield28.
+    # Calibration and held-out null realizations are independent draws of
+    # the same declared null recipe. Use 39 successful actual null scores.
+    trials = _direct_recovery_template()["trials"]
+    scores = np.asarray(trials["lrt"])[(trials["role"] < 2) & trials["success"]][:39]
+    assert len(scores) == 39
+    expected = float(np.sort(scores)[28])
+    assert expected != np.sort(scores)[27]
     threshold = {
         "status": "available",
         "alpha": 0.3,
@@ -285,7 +231,7 @@ def test_threshold_uses_exact_submitted_float_at_integer_rank_boundary():
         "successful_trials": 39,
         "failed_trials": 0,
         "rank": 29,
-        "value": 28.0,
+        "value": expected,
         "comparison": "strict_greater_than",
         "exchangeability_bound": 11 / 40,
         "method": "finite_upper_rank_v1",
@@ -293,18 +239,36 @@ def test_threshold_uses_exact_submitted_float_at_integer_rank_boundary():
     }
     assert (
         reader.verify_threshold(
-            threshold, np.arange(39, dtype=float), np.ones(39, dtype=bool), 0.3
+            threshold, scores, np.ones(39, dtype=bool), 0.3
         )
-        == 28
+        == expected
     )
 
 
 @pytest.mark.parametrize("unknown", [0, 1, 32])
 def test_unknown_outcome_interval_matches_direct_binomial_tail_inversion(unknown):
-    count = 32
-    detections = 3 if unknown == 0 else 0
-    valid = np.arange(count) < count - unknown
-    detected = np.arange(count) < detections
+    if unknown == 32:
+        recovered = _recovery_template(empty_counts=True)
+        mask = recovered["trials"]["role"] == 1
+        saved = recovered["metrics"]["heldout_null"]
+        trials = recovered["trials"]
+    else:
+        # A recorded real mission-conditioned fixed-centroid run has a
+        # genuinely incomplete held-out cohort and a complete injection cohort.
+        capture = json.loads((Path(__file__).parents[2] / "src/test/rxteSimulator.json").read_bytes())["fixed_outcome"]
+        trials = capture["trials"]
+        role = np.asarray(trials["role"])
+        if unknown == 1:
+            mask = role == 1
+            saved = capture["metrics"]["heldout_null"]
+        else:
+            mask = (role == 2) & (np.asarray(trials["injection_index"]) == 0)
+            saved = capture["metrics"]["injected"][0]
+    valid = np.asarray(trials["decision_valid"])[mask]
+    detected = np.asarray(trials["detected"])[mask]
+    count = len(valid)
+    detections = int(np.count_nonzero(detected & valid))
+    assert count == 32 and count - np.count_nonzero(valid) == unknown
     lower = (
         0.0
         if detections == 0
@@ -328,53 +292,35 @@ def test_unknown_outcome_interval_matches_direct_binomial_tail_inversion(unknown
         "status": "incomplete" if unknown else "complete",
     }
     reader.verify_metric(metric, detected, valid)
+    reader.verify_metric(saved, detected, valid)
 
 
 @pytest.mark.parametrize("wrong_parent", [False, True])
 def test_constant_fit_has_independent_closed_form_density_and_exact_parent(
     tmp_path, wrong_parent
 ):
-    parent = {
-        "name": "observed_psd",
-        "result_id": "psd-id",
-        "backend_session_id": "session",
+    state = _make_generated_state()
+    observation = state.get_analysis_result("observation")
+    parent = observation["native_outputs"]["spectrum"]
+    psd = state.get_spectrum_data(parent["name"])
+    request = {
+        "name": parent["name"], "expected_result_id": parent["result_id"],
+        "output_name": "constant_fit", "model": "constant",
+        "parameters": {"noise": {"value": 2., "lower": .1, "upper": 100., "fixed": False}},
+        "min_freq": float(psd.freq[0]), "max_freq": float(psd.freq[-1]),
+        "max_iterations": 500, "starts": 1, "background": False,
     }
-    likelihood = sum(
-        4 * math.log(2) - math.log(6) + 3 * math.log(power) - 2 * power
-        for power in (1, 2, 3)
-    )
-    fitted = {
-        "model": "constant",
-        "result_id": "fit-id",
-        "parent": parent,
-        "norm": "leahy",
-        "m": 4,
-        "freq": [1.0, 2.0, 3.0],
-        "power": [1.0, 2.0, 3.0],
-        "model_power": [2.0] * 3,
-        "ratio": [0.5, 1.0, 1.5],
-        "parameters": [
-            {
-                "name": "noise",
-                "value": 2.0,
-                "lower": 0.1,
-                "upper": 100.0,
-                "fixed": False,
-            }
-        ],
-        "statistics": {"log_likelihood": likelihood},
-        "convergence": {"success": True},
-    }
+    response = ModelingService(state).fit(request)
+    assert response["success"], response
+    fitted = state.get_analysis_result(request["output_name"])
     path = tmp_path / "constant-fit.json"
-    path.write_text(json.dumps(fitted))
-    observation = {"native_outputs": {"spectrum": parent}, "psd": {"data": {"m": 4}}}
-    table = Table({"freq": fitted["freq"], "power": fitted["power"]})
+    path.write_text(json.dumps(_plain(fitted)))
+    table = Table({"freq": psd.freq, "power": psd.power})
     if wrong_parent:
+        replacement = _make_generated_state().get_analysis_result("observation")
         with pytest.raises(AssertionError):
-            reader.verify_fit_related(
-                path, observation, table, {**parent, "result_id": "other-psd-id"}
-            )
+            reader.verify_fit_related(path, observation, table, replacement["native_outputs"]["spectrum"])
     else:
         report = reader.verify_fit_related(path, observation, table)
         assert report["fit_analytic_constant_mle_checked"] is True
-        assert report["fit_gamma_bins_checked"] == 3
+        assert report["fit_gamma_bins_checked"] == len(psd.freq)
