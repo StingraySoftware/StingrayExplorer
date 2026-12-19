@@ -18,6 +18,7 @@ cd python-backend
 python -B -m tests.check_heasarc_live browse
 python -B -m tests.check_heasarc_live rxte
 python -B -m tests.check_heasarc_live search
+python -B -m tests.check_heasarc_live search-timeout
 python -B -m tests.check_heasarc_live name
 python -B -m tests.check_heasarc_live download
 python -B -m tests.check_heasarc_live disconnect
@@ -42,6 +43,9 @@ observation identifier. It verifies the actual catalog coordinates and date and
 exposure filters, worker capacity, off-loop execution and the bounded TAP
 queries. HEASARC declares the `ra` and `dec` columns in degrees for all eleven
 supported catalogs. See the [HEASARC ADQL example](https://heasarc.gsfc.nasa.gov/docs/xrism/analysis/workshops/doc_feb23/Jaffe_HEASARC.pdf).
+The search-timeout check holds two admitted genuine NICER and RXTE searches
+past the real 35-second response limit. Their capacity remains reserved until
+the underlying catalog queries finish, after which an exact ObsID retry succeeds.
 The separate name check uses HD 20630, the SIMBAD identifier of the observed
 target. Name resolution requires the external CDS Sesame service. During the
 December 2026 qualification run its pinned primary endpoint returned a redirect, and

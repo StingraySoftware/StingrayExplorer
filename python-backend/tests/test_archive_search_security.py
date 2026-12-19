@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import threading
 import time
 from types import SimpleNamespace
@@ -13,9 +12,7 @@ import services.archive_service as archive_module
 from astropy.coordinates import SkyCoord
 from astropy.io import fits
 from routes.archive_routes import (
-    SearchByCoordinatesRequest,
     SearchByNameRequest,
-    search_by_coordinates,
     search_by_name,
 )
 from services.archive_service import (
@@ -55,14 +52,6 @@ class RouteSearchService:
     def search_by_name(self, **_kwargs):
         self.calls += 1
         return self.operation()
-
-    def search_by_coordinates(self, **_kwargs):
-        self.calls += 1
-        return self.operation()
-
-
-def coordinate_request() -> SearchByCoordinatesRequest:
-    return SearchByCoordinatesRequest(ra=83.633, dec=22.0145, mission="NICER")
 
 
 class FakeSecureArchiveClient:
@@ -189,40 +178,3 @@ async def test_name_search_route_runs_on_a_worker_thread(monkeypatch):
     result = await search_by_name(SearchByNameRequest(source_name="Crab", mission="NICER"), service)
     assert result["success"] is True
     assert worker_threads and worker_threads[0] != event_loop_thread
-
-
-@pytest.mark.asyncio
-async def test_timed_out_search_keeps_capacity_until_worker_finishes(monkeypatch):
-    monkeypatch.setattr(
-        route_module, "ARCHIVE_SEARCH_CAPACITY", threading.BoundedSemaphore(1)
-    )
-    monkeypatch.setattr(route_module, "ARCHIVE_SEARCH_RESPONSE_TIMEOUT_SECONDS", 0.02)
-    release = threading.Event()
-    started = threading.Event()
-
-    def blocking_operation():
-        started.set()
-        release.wait(timeout=1.0)
-        return result_envelope()
-
-    timed_out = await search_by_coordinates(
-        coordinate_request(), RouteSearchService(blocking_operation)
-    )
-    assert started.is_set()
-    assert timed_out["message"] == "The archive search timed out"
-
-    rejected_service = RouteSearchService(lambda: result_envelope("unexpected"))
-    rejected = await search_by_coordinates(coordinate_request(), rejected_service)
-    assert rejected["message"] == "Too many archive searches are already active"
-    assert rejected_service.calls == 0
-
-    release.set()
-    deadline = time.monotonic() + 1.0
-    while True:
-        retry = await search_by_coordinates(
-            coordinate_request(), RouteSearchService(result_envelope)
-        )
-        if retry["success"]:
-            break
-        assert time.monotonic() < deadline
-        await asyncio.sleep(0.01)

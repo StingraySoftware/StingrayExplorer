@@ -1,6 +1,6 @@
 """Opt-in HEASARC qualification with NASA's measured NICER observation.
 
-Run with ``python -m tests.check_heasarc_live browse``, ``rxte``, ``search``, ``name``, ``download``,
+Run with ``python -m tests.check_heasarc_live browse``, ``rxte``, ``search``, ``search-timeout``, ``name``, ``download``,
 ``disconnect``, ``concurrency``, ``publication`` or ``refusal`` from python-backend. The download checks cancel one genuine
 partial transfer, then complete one authenticated SSE download into an isolated
 temporary directory. The disconnect check closes a second, larger live transfer
@@ -35,6 +35,11 @@ from astropy.coordinates import SkyCoord
 from astropy.io import fits
 from astropy.time import Time
 from starlette.requests import Request
+from routes.archive_routes import (
+    ARCHIVE_SEARCH_RESPONSE_TIMEOUT_SECONDS,
+    MAX_CONCURRENT_ARCHIVE_SEARCHES,
+    _execute_archive_search,
+)
 
 from services.archive_service import (
     ARCHIVE_DOWNLOAD_COORDINATOR,
@@ -322,6 +327,60 @@ async def search(client, *, by_name=False):
                           MAX_ARCHIVE_OBSID_REMOTE_ROWS if query == obsid_query else MAX_ARCHIVE_SEARCH_REMOTE_ROWS,
                           MAX_ARCHIVE_SEARCH_RESPONSE_BYTES, MAX_ARCHIVE_SEARCH_REQUEST_BYTES), limits
     print("Actual search workers, pinned client and bounded ADQL requests verified", flush=True)
+
+
+async def search_timeout(client):
+    assert MAX_CONCURRENT_ARCHIVE_SEARCHES == 2
+    requests = (
+        {"mission": "NICER", "obsid": OBSID},
+        {"mission": "RXTE", "obsid": RXTE_OBSID},
+    )
+    entered = {request["obsid"]: threading.Event() for request in requests}
+    release = threading.Event()
+    completed = []
+
+    def observe(frame, event, result):
+        if event == "call" and frame.f_code is ArchiveService.search_by_obsid.__code__:
+            observation = frame.f_locals["obsid"]
+            if observation in entered and not entered[observation].is_set():
+                entered[observation].set()
+                if not release.wait(ARCHIVE_SEARCH_RESPONSE_TIMEOUT_SECONDS + 15):
+                    raise TimeoutError("The admitted search worker was not released")
+        elif event == "return" and frame.f_code is _execute_archive_search.__code__:
+            completed.append(result)
+
+    previous = threading.getprofile()
+    active = []
+    try:
+        threading.setprofile(observe)
+        started = time.monotonic()
+        active = [asyncio.create_task(client.post("/api/archive/search/obsid", json=request)) for request in requests]
+        async with asyncio.timeout(5):
+            while not all(event.is_set() for event in entered.values()):
+                await asyncio.sleep(.01)
+        # Both genuine worker functions remain admitted. Let the real route's
+        # response timeout elapse, without replacing the clock or its deadline.
+        responses = await asyncio.gather(*active)
+        assert time.monotonic() - started >= ARCHIVE_SEARCH_RESPONSE_TIMEOUT_SECONDS
+        assert all(response.json()["message"] == "The archive search timed out" for response in responses)
+        assert not completed
+        denied = await client.post("/api/archive/search/obsid", json=requests[0])
+        assert denied.json()["message"] == "Too many archive searches are already active"
+        assert not completed
+        release.set()
+        async with asyncio.timeout(ARCHIVE_SEARCH_TOTAL_SECONDS + 5):
+            while len(completed) < MAX_CONCURRENT_ARCHIVE_SEARCHES:
+                await asyncio.sleep(.02)
+        assert all(result["success"] for result in completed), completed
+        assert {result["data"]["obsid"] for result in completed} == {OBSID, RXTE_OBSID}
+        retry = await client.post("/api/archive/search/obsid", json=requests[0])
+        assert retry.json()["success"] and retry.json()["data"]["observations"][0]["obsid"] == OBSID
+    finally:
+        release.set()
+        if active:
+            await asyncio.gather(*active, return_exceptions=True)
+        threading.setprofile(previous)
+    print("Actual 35-second HEASARC route timeout retained both search slots until genuine mission queries finished; retry succeeded", flush=True)
 
 
 async def sse(client, payload):
@@ -654,6 +713,8 @@ async def main(mode):
             await browse_rxte(client)
         elif mode == "search":
             await search(client)
+        elif mode == "search-timeout":
+            await search_timeout(client)
         elif mode == "name":
             await search(client, by_name=True)
         else:
@@ -673,5 +734,5 @@ async def main(mode):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("browse", "rxte", "search", "name", "download", "disconnect", "concurrency", "publication", "refusal"))
+    parser.add_argument("mode", choices=("browse", "rxte", "search", "search-timeout", "name", "download", "disconnect", "concurrency", "publication", "refusal"))
     asyncio.run(main(parser.parse_args().mode))
