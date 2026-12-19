@@ -365,3 +365,21 @@ async def test_selection_rejects_replaced_sources(app, state, operation):
     else:
         assert data["lineage"]["parents"][-1]["dataset_id"] == current
         assert data["dataset_id"] == state.get_event_identity("output")
+
+
+@pytest.mark.parametrize("operation", ["sort", "deadtime"])
+@pytest.mark.parametrize("column", ["time", "gti"])
+def test_missing_clock_rows_prevent_derived_publication(state, service, column, operation):
+    source = state.get_event_data("a")
+    if column == "time":
+        source.time = np.ma.masked_where(source.pi < 5, source.time)
+    else:
+        source._gti = np.ma.masked_equal(source.gti, source.gti[0, 1])
+    assert np.ma.is_masked(getattr(source, column))
+    before = state.event_catalog()[1]
+    result = (service.derive_sorted("a", "child") if operation == "sort" else
+              service.derive_deadtime("a", 0.01, "child"))
+    assert not result["success"], result["message"]
+    assert "masked" in result["message"].lower()
+    assert state.event_catalog()[1] == before
+    assert np.ma.is_masked(getattr(source, column))

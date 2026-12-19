@@ -65,10 +65,6 @@ def _join_clock(reference, events, name, shifts):
 
 def _join_photons(first, second, strategy):
     """Keep row masks in Stingray's exact order, including tied arrival times."""
-    for source in (first, second):
-        if np.ma.is_masked(source.time) or np.ma.is_masked(stored_gti(source)):
-            raise ValueError("Joining requires event times and GTIs without masked rows.")
-
     # NumPy concatenate inside EventList.join drops active masks. Carry
     # each affected mask as a parallel column through the same permutation.
     # Use detached wrappers and never replace a user-supplied column.
@@ -136,6 +132,11 @@ class DerivedEventService(BaseService):
         )
         if captured is None:
             raise ValueError(f"EventList '{name}' not found")
+        # Check before any clock alignment, permutation or dead-time window
+        # calculation can use the underlying value of a masked timestamp.
+        source, _ = captured
+        if np.ma.is_masked(source.time) or np.ma.is_masked(stored_gti(source)):
+            raise ValueError("Deriving event lists requires event times and GTIs without masked rows.")
         return captured
 
     def _publish(self, output_name, events, operation, parents, parameters):
