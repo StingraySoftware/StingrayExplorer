@@ -81,11 +81,25 @@ def test_exact_extended_values_reopen_on_foreign_numeric_abi(kind, observed):
         assert manifest["origin"]["observation"] == SHA256
         ref = manifest["refs"][kind]
         record = manifest["arrays"][ref["$array_file"]]
-        restored = decode(ref, arrays=ArrayReader(archive, manifest))
+        allocations = []
+
+        def observe(frame, event, function):
+            if event == "call" and frame.f_code is np.lib.format.read_array.__code__:
+                allocations.append(frame.f_locals["fp"].name)
+
+        previous = sys.getprofile()
+        sys.setprofile(observe)
+        try:
+            restored = decode(ref, arrays=ArrayReader(archive, manifest))
+        finally:
+            sys.setprofile(previous)
         with archive.open(record["portable_file"]) as stream:
             portable = np.load(stream, allow_pickle=False)
         np.testing.assert_array_equal(restored, portable)
         native = project_archive.compatible_numeric_dtype(record)
+        assert allocations == [
+            ref["$array_file"] if native is not None else record["portable_file"]
+        ]
         assert restored.dtype == (native if native is not None else portable.dtype)
         if kind == "real":
             np.testing.assert_array_equal(restored, observed[kind])
@@ -164,3 +178,22 @@ def test_portable_projection_streams_multiple_chunks_in_array_order(layout):
             {"$array_file": name, "scalar": False}
         )
         np.testing.assert_array_equal(restored, value)
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_mismatched_portable_reference_is_rejected(nested):
+    # Both original members and their digests are intact. Damage only the
+    # link between the timestamps and the exact binary64 companion.
+    with intel_archive("portable") as archive:
+        manifest = verify(archive)
+        refs = manifest["refs"]
+        record = manifest["arrays"][refs["real"]["$array_file"]]
+        other = refs["complex"]["$array_file"]
+        record["portable_file"] = (
+            other if nested else manifest["arrays"][other]["portable_file"]
+        )
+        reader = ArrayReader(archive, manifest)
+        message = "nested portable" if nested else "portable array shape or dtype"
+        with pytest.raises(ValueError, match=message):
+            reader._read_portable(refs["real"]["$array_file"], record)
+        assert not reader.cache

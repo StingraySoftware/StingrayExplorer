@@ -154,6 +154,15 @@ class ArrayWriter:
         return name
 
 
+def _array_header(stream):
+    version = np.lib.format.read_magic(stream)
+    if version == (1, 0):
+        return np.lib.format.read_array_header_1_0(stream)
+    if version == (2, 0):
+        return np.lib.format.read_array_header_2_0(stream)
+    raise ValueError("Unsupported project array encoding")
+
+
 def _require_memory(total, archive_budget_bytes):
     import psutil
 
@@ -197,13 +206,7 @@ def verify(archive, *, allocating=False, archive_budget_bytes=None):
         if info.compress_type != zipfile.ZIP_STORED or info.file_size != record["size"]:
             raise ValueError("Invalid project array size or compression")
         with archive.open(info) as stream:
-            version = np.lib.format.read_magic(stream)
-            if version == (1, 0):
-                shape, _, dtype = np.lib.format.read_array_header_1_0(stream)
-            elif version == (2, 0):
-                shape, _, dtype = np.lib.format.read_array_header_2_0(stream)
-            else:
-                raise ValueError("Unsupported project array encoding")
+            shape, _, dtype = _array_header(stream)
             size = math.prod(shape) * dtype.itemsize
             if (
                 dtype.hasobject
@@ -252,6 +255,24 @@ class ArrayReader:
         self.manifest = manifest
         self.cache = {}
 
+    def _read_portable(self, name, record):
+        # verify() has already hashed both members. Only the original header
+        # is needed here, never a full allocation of the incompatible bytes.
+        portable_name = record["portable_file"]
+        if "numeric_dtype" in self.manifest["arrays"][portable_name]:
+            raise ValueError("Invalid nested portable array reference")
+        with self.archive.open(name) as stream:
+            shape, _, _ = _array_header(stream)
+        expected = np.dtype(
+            "complex128" if record["numeric_dtype"][1] == "c" else "float64"
+        )
+        with self.archive.open(portable_name) as stream:
+            portable_shape, _, dtype = _array_header(stream)
+        if portable_shape != shape or dtype != expected:
+            raise ValueError("Invalid portable array shape or dtype")
+        with self.archive.open(portable_name) as stream:
+            return np.lib.format.read_array(stream, allow_pickle=False)
+
     def __call__(self, reference):
         name = reference["$array_file"]
         if (
@@ -265,26 +286,15 @@ class ArrayReader:
         if ("numeric_dtype" in record) != (reference.get("numeric") is True):
             raise ValueError("Invalid project numeric array reference")
         if name not in self.cache:
-            with self.archive.open(name) as stream:
-                array = np.lib.format.read_array(stream, allow_pickle=False)
-            record = self.manifest["arrays"][name]
-            if "numeric_dtype" in record:
-                dtype = compatible_numeric_dtype(record)
-                if dtype is not None:
+            extended = "numeric_dtype" in record
+            dtype = compatible_numeric_dtype(record) if extended else None
+            if extended and dtype is None:
+                array = self._read_portable(name, record)
+            else:
+                with self.archive.open(name) as stream:
+                    array = np.lib.format.read_array(stream, allow_pickle=False)
+                if extended:
                     array = array.view(dtype)
-                else:
-                    portable_name = record["portable_file"]
-                    portable_record = self.manifest["arrays"][portable_name]
-                    if "numeric_dtype" in portable_record:
-                        raise ValueError("Invalid nested portable array reference")
-                    with self.archive.open(portable_name) as stream:
-                        portable = np.lib.format.read_array(stream, allow_pickle=False)
-                    expected = np.dtype(
-                        "complex128" if record["numeric_dtype"][1] == "c" else "float64"
-                    )
-                    if portable.shape != array.shape or portable.dtype != expected:
-                        raise ValueError("Invalid portable array shape or dtype")
-                    array = portable
             self.cache[name] = array
         array = self.cache[name]
         if reference["scalar"] and array.shape != ():
