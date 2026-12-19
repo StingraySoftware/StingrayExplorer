@@ -16,6 +16,7 @@ are built in float64 and the provenance records ``time_precision``.
 """
 
 import os
+import re
 import tempfile
 import warnings
 from copy import deepcopy
@@ -166,9 +167,66 @@ def _choose_hdu(hdul, hdu):
     raise LightcurveFileError(f"Extension {hdu!r} is not a light-curve table")
 
 
-def _gti_extension(hdul):
+def _time_table_reference(header):
+    """Resolve FITS data-subspace links on the selected rate HDU only.
+
+    https://heasarc.gsfc.nasa.gov/docs/journal/axaf7.html describes the
+    leading colon for a local table and numbered alternatives per detector.
+    """
+    axes = {
+        key[5:] for key, value in header.items()
+        if re.fullmatch(r"DSTYP[0-9]+", key) and str(value).strip().upper() == "TIME"
+    }
+    references = set()
+    for key, value in header.items():
+        match = re.fullmatch(r"([0-9]*)DSVAL([0-9]+)", key)
+        if not match or match[2] not in axes or str(value).strip().upper() != "TABLE":
+            continue
+        reference = str(header.get(f"{match[1]}DSREF{match[2]}", "")).strip()
+        if not re.fullmatch(r":[^:/\\]+", reference) or not reference[1:].strip():
+            raise LightcurveFileError("The TIME filter must identify a local GTI table.")
+        references.add(reference[1:].strip().upper())
+    if len(references) > 1:
+        raise LightcurveFileError("Multiple TIME filters refer to different GTI tables.")
+    return next(iter(references), None)
+
+
+def _gti_extension(hdul, rate, reference):
+    if reference is not None:
+        matches = [hdu for hdu in hdul if hdu.name.upper() == reference]
+        if len(matches) != 1 or not isinstance(matches[0], fits.BinTableHDU):
+            raise LightcurveFileError("The referenced GTI table is missing or ambiguous.")
+        table = matches[0]
+        if not {"START", "STOP"}.issubset(table.columns.names) or not table.header["NAXIS2"]:
+            raise LightcurveFileError("The referenced GTI needs START and STOP intervals.")
+        for key in ("TIMESYS", "TIMEREF"):
+            first, second = rate.header.get(key), table.header.get(key)
+            if first and second and str(first).strip().upper() != str(second).strip().upper():
+                raise LightcurveFileError(f"The referenced GTI has a different {key}.")
+        epochs = [_header_number(hdu.header, "MJDREF") for hdu in (rate, table)]
+        if None not in epochs and epochs[0] != epochs[1]:
+            raise LightcurveFileError("The referenced GTI has a different MJDREF.")
+        unit = table.header.get("TIMEUNIT", rate.header.get("TIMEUNIT", "s"))
+        if any(str(table.columns[k].unit or unit).strip().lower() != "s" for k in ("START", "STOP")):
+            raise LightcurveFileError("The referenced GTI must use seconds for START and STOP.")
+        if _header_number(table.header, "TIMEZERO"):
+            raise LightcurveFileError("The referenced GTI has an unsupported nonzero TIMEZERO.")
+        return reference
     names = {hdu.name.upper() for hdu in hdul}
     return next((name for name in GTI_EXTENSIONS if name in names), None)
+
+
+def _referenced_intervals(table):
+    """Keep the original bounds to detect silent inference in lcurve_from_fits."""
+    start, stop = table.data["START"], table.data["STOP"]
+    if any(
+        values.ndim != 1 or values.dtype.kind not in "iuf" or not np.isfinite(values).all()
+        for values in (start, stop)
+    ):
+        raise LightcurveFileError("The referenced GTI needs finite scalar START and STOP values.")
+    if np.any(stop <= start) or np.any(start[1:] < stop[:-1]):
+        raise LightcurveFileError("Referenced GTI rows must be positive, ordered and nonoverlapping.")
+    return start, stop
 
 
 def _epoch(header, timeunit, mjdref):
@@ -374,9 +432,11 @@ def read_lightcurve_fits(
         fractions, accepted, error_column, alternate = _sampling_columns(
             rate_hdu, column, band, fracexp_limit
         )
-        gti_extension = _gti_extension(hdul)
+        reference = _time_table_reference(header)
+        gti_extension = _gti_extension(hdul, rate_hdu, reference)
         if gti_extension:
             padded = _preserve_row_width(hdul[gti_extension]) or padded
+        bounds = _referenced_intervals(hdul[reference]) if reference else None
         timeunit = str(header.get("TIMEUNIT", "")).strip().lower() or None
         has_epoch = _header_number(header, "MJDREF") is not None
         # Days-unit files state absolute times, so Stingray derives seconds
@@ -408,6 +468,11 @@ def read_lightcurve_fits(
                     hdul, candidate, column, band, gti_extension, fracexp_limit, mjdref
                 )
                 reader = "application_ogip"
+            if bounds is not None and (
+                fields["gti"].shape != (len(bounds[0]), 2)
+                or not all(np.array_equal(fields["gti"][:, i], column) for i, column in enumerate(bounds))
+            ):
+                raise LightcurveFileError("The reader did not preserve the referenced GTI table.")
             timepixr, center_offset = _center_time_bins(fields, header, gti_extension)
             errors = fields.pop("err")
             # lcurve_from_fits reads ERROR/ERROR1 only. Apply the same unit
@@ -462,6 +527,11 @@ def read_lightcurve_fits(
             )
         span = np.asarray(lightcurve.gti, dtype=float)
         times = np.asarray(lightcurve.time, dtype=float)
+        if gti_extension and span.size and np.all(span[:, 1] - span[:, 0] < lightcurve.dt):
+            captured.append(
+                f"Every interval in {gti_extension} is shorter than one light-curve bin. "
+                "Check exposure before analysis. No single GTI contains a complete bin."
+            )
         if span.size and (times[0] > span[-1, 1] or times[-1] < span[0, 0]):
             captured.append(
                 "The light-curve times do not overlap the file's GTIs; check the "

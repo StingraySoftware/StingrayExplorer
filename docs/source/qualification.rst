@@ -404,6 +404,37 @@ relative error for independent chi-square quantiles and subtraction.
 The PRESTO count stream carries no error column. Reading the archive
 here does not test a PRESTO installation.
 
+XMM-Newton time filters
+-----------------------
+
+Use the local EPIC-pn timing light curve of GX 349+2,
+``PN_source_lightcurve_raw.lc``. The
+`ESA observation list <https://xmm-tools.cosmos.esa.int/external/xmm_mission_plan/odf_pps/catstrip_1501_1600.shtml>`_
+identifies observation 0506110101 on 19 March 2008. The local reduction
+has no FITS checksums. The checker pins its SHA-256 digest. The file is
+not distributed here.
+
+#. In **Data Ingestion → Light Curve** select HDU 1, RATE, all 226 bins
+   of 100 s, minimum exposure 0.9. Keep TT, LOCAL and MJDREF 50814.
+   Store as ``gx349_epn``. Check the warning about short GTIs.
+#. Save as ``gx349.srproj`` in the same directory as the input. Reopen
+   in an empty session. In **Utilities → I/O Functionality** export the
+   stored light curve as ``gx349_epn.fits``. Save the reopened project
+   as ``gx349-reopened.srproj``.
+#. From ``python-backend``, run
+   ``python -m tests.check_xmm_lightcurve DIRECTORY``. The checker follows
+   the `FITS TIME filter <https://heasarc.gsfc.nasa.gov/docs/journal/axaf7.html>`_
+   and calls `Stingray lcurve_from_fits <https://docs.stingray.science/en/stable/api.html#stingray.io.lcurve_from_fits>`_
+   with ``gtistring="STDGTI04"``. It compares the timestamps and the
+   RATE and ERROR columns multiplied by 100 s exactly. It checks all
+   9,731 GTIs in each project and both copies in the export, including
+   units, identity, warnings and FITS checksums.
+
+The GTIs span 10,181.67374241352 s in total. This differs from the
+9,958.76593266509 s header exposure. Neither is the duration of a
+continuous observation. The longest GTI is under ten seconds, so no
+single interval contains a complete 100 s bin.
+
 RXTE PCA binned light curves
 ----------------------------
 

@@ -182,6 +182,14 @@ Light Curve
    asks you for the reference epoch. Each table keeps its own entry until
    you choose a different file.
 
+   If a table's FITS time filter names a local GTI extension such as
+   ``DSREF2=':STDGTI04'``, that extension takes precedence over a generic
+   ``GTI`` or ``STDGTI``. The reference must identify one table with
+   ordered, nonoverlapping intervals in seconds on the same clock, with
+   zero GTI time offset. Explorer does not follow external references.
+   If every interval is shorter than one bin, you can inspect and export
+   the samples. Analyses requiring complete bins have no usable window.
+
    The time axis uses bin centers. For a table with ``TIMEPIXR``, the
    reader adds ``(0.5 - TIMEPIXR) × bin width`` to each timestamp,
    following the `RXTE timing convention <https://heasarc.gsfc.nasa.gov/docs/xte/abc/time.html>`_.
