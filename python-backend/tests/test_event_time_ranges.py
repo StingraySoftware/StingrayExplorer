@@ -107,6 +107,15 @@ def test_rxte_keeps_pi_with_energy(tmp_path, mode, stored):
         rows = slice(37, 128) if mode == "index" else slice(None)
         data, events = _read_rows(path, mode)
         np.testing.assert_array_equal(events.gti, raw.gti)
+    # A Python float loses part of the split reference epoch on platforms
+    # with extended precision. On arm64 the scalar type catches that cast
+    # even when both floating representations happen to have 53 bits.
+    assert type(events.mjdref) is type(raw.mjdref)
+    assert events.mjdref == raw.mjdref
+    with fits.open(path) as hdus:
+        header = hdus["XTE_SE"].header
+        epoch = np.longdouble(header["MJDREFI"]) + np.longdouble(header["MJDREFF"])
+        assert events.mjdref == epoch
     for attr in ("time", "energy", "pi", "detector_id"):
         np.testing.assert_array_equal(getattr(events, attr), getattr(raw, attr)[rows])
     assert data["has_pi"] and data["has_energy"]

@@ -2978,8 +2978,9 @@ class DataService(BaseService):
                     intervals = cross_two_gtis(original_gti, time_intervals)
                     event_list.gti = np.asarray(intervals) + offset
 
-            # Set metadata that might not be transferred
-            event_list.mjdref = _to_python_float(mjdref) or 0.0
+            # Keep the reader's split-epoch precision in scientific state.
+            # Only the JSON summary may narrow the reference to binary64.
+            event_list.mjdref = mjdref if mjdref is not None else 0.0
             if mission:
                 event_list.mission = mission
             if instr:
@@ -3246,8 +3247,9 @@ class DataService(BaseService):
                 if aligned_gtis is not None:
                     event_list.gti = aligned_gtis
 
-            # Set metadata that might not be transferred
-            event_list.mjdref = _to_python_float(mjdref) or 0.0
+            # Keep the reader's split-epoch precision in scientific state.
+            # Only the JSON summary may narrow the reference to binary64.
+            event_list.mjdref = mjdref if mjdref is not None else 0.0
             if mission:
                 event_list.mission = mission
             if instr:
