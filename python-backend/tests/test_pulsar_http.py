@@ -14,11 +14,13 @@ from uuid import uuid4
 import httpx
 import numpy as np
 import pytest
-from stingray import EventList, Lightcurve, Powerspectrum
+from stingray import Powerspectrum
+from stingray.pulse.pulsar import ef_profile_stat, fold_events
 
 from services.data_service import DataService
 from services.job_manager import JobManager
-from tests.test_io_utility_service import TEST_SECRET, make_grant
+from tests.mission_rxte import local_epoch_events
+from tests.mission_session import grant as make_grant, grant_session as grant_session, run_async
 from tests.test_modeling_workflow import _assert_exact, _new_app
 from tests.test_spectrum_identity_routes import client_for
 
@@ -31,32 +33,28 @@ KINDS = {
 }
 
 
-def _events(offset=0.0):
-    """Coherent photons specified independently of every Pulsar helper."""
-    times = np.sort(
-        (
-            np.arange(64, dtype=np.longdouble)[:, None] / 2
-            + np.array([0.05, 0.075, 0.1, 0.15], dtype=np.longdouble)
-        ).ravel()
-    )
-    times = times[(times < 8) | (times >= 12)] + np.longdouble(offset)
-    events = EventList(
-        time=times,
-        gti=np.array([[0, 8], [12, 32]], dtype=np.longdouble) + offset,
-        mjdref=np.longdouble("58000.125000000000001"),
-        dt=0,
-    )
-    events.timesys = "TDB"
-    events.timeref = "SOLARSYSTEM"
-    events.ephem = "DE440"
-    return events
+def _events(start=0):
+    """Two gapped selections from the same clock-preserving RXTE reduction."""
+    events = local_epoch_events()
+    gtis = np.array([[0, 8], [12, 32]], dtype=np.longdouble) + start
+    assert events.gti[0, 0] <= gtis[0, 0] < gtis[-1, 1] <= events.gti[0, 1]
+    indices = np.searchsorted(events.time, gtis)
+    rows = np.concatenate([np.arange(a, b) for a, b in indices])
+    selected = events.apply_mask(rows, inplace=False)
+    selected.gti = gtis
+    np.testing.assert_array_equal(selected.time, events.time[rows])
+    return selected
+
+
+def _pulsar_app():
+    app = _new_app()
+    app.state.state_manager.add_event_data("photons", _events())
+    return app
 
 
 @pytest.fixture
 def pulsar_app():
-    app = _new_app()
-    app.state.state_manager.add_event_data("photons", _events())
-    return app
+    return _pulsar_app()
 
 
 def _request(app, operation, **changes):
@@ -291,19 +289,19 @@ async def test_output_names_cannot_replace_any_native_scientific_product(
     state = pulsar_app.state.state_manager
     if store == "event":
         state.add_event_data("protected", _events())
-    elif store == "lightcurve":
-        state.add_lightcurve_data(
-            "protected", Lightcurve([0.25, 0.75], [2, 3], dt=0.5, gti=[[0, 1]])
-        )
-    elif store == "spectrum":
-        state.add_spectrum_data(
-            "protected",
-            Powerspectrum(
-                Lightcurve(np.arange(16) + 0.5, np.arange(16) + 1, dt=1, gti=[[0, 16]])
-            ),
-        )
+    elif store in ("lightcurve", "spectrum"):
+        events = state.get_event_data("photons")
+        if store == "lightcurve":
+            curve = events.to_lc(0.5, tstart=0, tseg=1)
+            assert len(curve.time) == 2
+            state.add_lightcurve_data("protected", curve)
+        else:
+            curve = events.to_lc(0.5, tstart=0, tseg=8)
+            assert len(curve.time) == 16
+            state.add_spectrum_data("protected", Powerspectrum(curve))
     else:
-        state.add_analysis_result("protected", {"counts": np.array([3, 5])})
+        async with client_for(pulsar_app) as client:
+            await _success(client, "fold", _request(pulsar_app, "fold", output_name="protected"))
     before = state.workspace_status()
     async with client_for(pulsar_app) as client:
         refused = await _post(
@@ -342,12 +340,15 @@ async def test_later_failure_and_name_reuse_leave_completed_product_unchanged(
     assert not state.has_analysis_result("failed_later")
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("operation", OPERATIONS)
-async def test_restarted_backend_rejects_source_and_result_handles_from_old_session(
-    pulsar_app, operation, tmp_path, monkeypatch
+def test_restarted_backend_rejects_source_and_result_handles_from_old_session(
+    grant_session, operation, tmp_path
 ):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+    grant_session.submit(run_async, _restart_check, operation, tmp_path).result()
+
+
+async def _restart_check(operation, tmp_path):
+    pulsar_app = _pulsar_app()
     replacement = _new_app()
     replacement.state.state_manager.add_event_data("photons", _events())
     async with client_for(pulsar_app) as old_client, client_for(replacement) as new_client:
@@ -399,13 +400,16 @@ def _mutate_source(state, field):
     assert state.get_event_identity("photons") == identity
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("operation", OPERATIONS)
 @pytest.mark.parametrize("field", ("time", "gti", "mjdref", "timesys", "timeref", "ephem", "dt"))
-async def test_matching_parent_mutation_invalidates_get_copy_and_export(
-    pulsar_app, operation, field, tmp_path, monkeypatch
+def test_matching_parent_mutation_invalidates_get_copy_and_export(
+    grant_session, operation, field, tmp_path
 ):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+    grant_session.submit(run_async, _mutation_check, operation, field, tmp_path).result()
+
+
+async def _mutation_check(operation, field, tmp_path):
+    pulsar_app = _pulsar_app()
     state = pulsar_app.state.state_manager
     async with client_for(pulsar_app) as client:
         created = await _success(client, operation, _request(pulsar_app, operation))
@@ -450,7 +454,7 @@ async def test_historical_product_remains_readable_after_source_removal_or_repla
         old_identity = state.get_event_identity("photons")
         assert state.remove_event_data("photons")
         if replacement:
-            state.add_event_data("photons", _events(offset=100))
+            state.add_event_data("photons", _events(start=40))
             assert state.get_event_identity("photons") != old_identity
         before = state.workspace_status()
         copied = state.copy_analysis_result(created["name"], expected_result_id=created["result_id"])
@@ -481,7 +485,7 @@ def test_finished_calculation_cannot_publish_across_changed_authority(
     assert outcome["success"], outcome
     if change == "replacement":
         assert state.remove_event_data("photons")
-        state.add_event_data("photons", _events(offset=100))
+        state.add_event_data("photons", _events(start=40))
     elif change == "session":
         state.session_id = str(uuid4())
     elif change == "name_collision":
@@ -530,11 +534,15 @@ async def test_invalid_source_and_resource_budget_refuse_before_worker_submissio
     if invalid == "missing_gti":
         source._gti = None
     elif invalid == "nonfinite_time":
-        source._time = np.array([0.1, np.inf])
+        source._time = source.time.copy()
+        source._time[1] = np.inf
     elif invalid == "masked_time":
-        source._time = np.ma.array([0.1, 0.2], mask=[False, True])
+        source._time = np.ma.array(source.time, copy=True)
+        source._time[1] = np.ma.masked
     else:
-        source._time = np.zeros(1_000_001, dtype=float)
+        # Corrupt the index by referencing the first measured row 1,000,001
+        # times. This allocation guard must run before any scientific work.
+        source._time = np.broadcast_to(source.time[:1], (1_000_001,))
     before = state.workspace_status()
     async with client_for(worker_app) as client:
         result = await _post(
@@ -565,6 +573,40 @@ async def test_unresolvable_frequency_refuses_before_worker_submission(worker_ap
     assert worker_app.state.job_manager.list_jobs() == []
 
 
+def _check_photons(operation, arrays):
+    # Rebuild the selection independently of the indexed HTTP input.
+    raw = local_epoch_events().time
+    times = raw[((raw >= 0) & (raw < 8)) | ((raw >= 12) & (raw < 32))]
+    frequencies = np.linspace(1.9, 2.1, 17) if operation == "search" else [2.0]
+    if operation == "search":
+        np.testing.assert_array_equal(arrays["frequencies"], frequencies)
+    for i, frequency in enumerate(frequencies):
+        phases = times * frequency % 1
+        counts = np.histogram(phases, bins=np.arange(17) / 16)[0]
+        centers, direct, errors = fold_events(
+            times, frequency, nbin=16, ref_time=0, gti=np.array([[0, 8], [12, 32]]),
+            expocorr=False,
+        )
+        np.testing.assert_array_equal(direct, counts)
+        if operation == "search":
+            np.testing.assert_array_equal(arrays["count_profiles"][i], counts)
+            statistic = np.sum((counts - len(times) / 16) ** 2) / (len(times) / 16)
+            np.testing.assert_allclose(arrays["statistics"][i], statistic, rtol=1e-14)
+            assert arrays["statistics"][i] == ef_profile_stat(direct)
+        else:
+            np.testing.assert_array_equal(arrays["phase_centers"], centers)
+            np.testing.assert_array_equal(arrays["counts"], direct)
+            np.testing.assert_array_equal(arrays["exposure"], 28 / 16)
+            np.testing.assert_array_equal(arrays["rate_error"], errors / (28 / 16))
+        if operation == "phaseogram":
+            edges = np.arange(9) * 4
+            matrix = np.histogram2d(times, phases, bins=[edges, np.arange(17) / 16])[0]
+            np.testing.assert_array_equal(arrays["time_edges"], edges)
+            np.testing.assert_array_equal(arrays["counts_matrix"], matrix)
+            np.testing.assert_array_equal(arrays["exposure_matrix"][2], 0)
+            np.testing.assert_array_equal(np.delete(arrays["exposure_matrix"], 2, axis=0), 4 / 16)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operation", OPERATIONS)
 async def test_real_spawned_worker_matches_direct_scientific_product(worker_app, operation):
@@ -592,6 +634,7 @@ async def test_real_spawned_worker_matches_direct_scientific_product(worker_app,
         # Scientific arrays, settings, provenance, diagnostics and warnings
         # must not depend on whether the same calculation used a worker.
         _assert_exact(worker_full, direct_full)
+        _check_photons(operation, worker_full["arrays"])
         assert result["result_id"] != direct["result_id"]
 
 
@@ -630,7 +673,7 @@ async def test_worker_source_replacement_is_a_failed_job_without_partial_publica
             _request(worker_app, "search", output_name="stale_worker", background=True),
         )
         state.remove_event_data("photons")
-        state.add_event_data("photons", _events(offset=100))
+        state.add_event_data("photons", _events(start=40))
         before = state.workspace_status()
         job = await _wait_job(client, submitted["job_id"])
         assert job["status"] == "failed", job
