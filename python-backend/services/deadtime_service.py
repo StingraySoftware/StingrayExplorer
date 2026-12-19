@@ -37,6 +37,36 @@ from .stored_results import output_name_error, publish_record, stored_result_fie
 MIN_FAD_SEGMENTS = 30
 
 
+def _single_counter(events) -> Optional[str]:
+    """Identify a single physical counter only for known detector columns.
+
+    Detector numbers alone are local to the instrument. For example NuSTAR
+    FPMA and FPMB can both contain DET_ID 0. A mixed list can also include
+    counters outside the common exposure, so do not infer a conflict there.
+    """
+    mission = str(getattr(events, "mission", "")).strip().lower()
+    instrument = str(getattr(events, "instr", "")).strip().lower()
+    if mission in ("xte", "rxte") and instrument == "pca":
+        label, valid = "RXTE PCA PCU", range(5)
+    elif mission == "astrosat" and instrument in ("laxpc", "laxpc1", "laxpc2", "laxpc3"):
+        label, valid = "AstroSat LAXPC", range(1, 4)
+    else:
+        return None
+
+    column = getattr(events, "detector_id", None)
+    ids = np.asarray(column)
+    if (
+        ids.shape != (len(events.time),)
+        or ids.dtype.kind not in "iu"
+        or np.ma.is_masked(column)
+    ):
+        return None
+    counter = int(ids.min())
+    if counter in valid and ids.max() == counter:
+        return f"{label} {counter}"
+    return None
+
+
 def _gti_exposure(event_list) -> float:
     """Total good time in seconds (sum of GTI durations, not last - first).
 
@@ -518,6 +548,20 @@ class DeadtimeService(BaseService):
                 return self.create_result(
                     success=False, data=None, message=ovl_error, error=None
                 )
+
+            # Keep the existing unselected self-comparison diagnostic. Separate
+            # names (e.g. saved PI bands) do not imply independent dead times.
+            if event_list_1_name != event_list_2_name:
+                counter = _single_counter(events1)
+                if counter is not None and counter == _single_counter(events2):
+                    return self.create_result(
+                        False,
+                        message=(
+                            f"FAD needs two independent detectors. Both inputs "
+                            f"come from {counter} and share its dead time. "
+                            "Choose a simultaneous observation from a different detector."
+                        ),
+                    )
 
             warning_messages: List[str] = []
             if not np.isclose(requested_segment_size, segment_size, rtol=1e-12, atol=0):

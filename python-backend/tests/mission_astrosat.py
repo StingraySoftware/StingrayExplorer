@@ -62,3 +62,37 @@ def crab_events():
     np.testing.assert_array_equal(events.energy, energy)
     np.testing.assert_array_equal(events.detector_id, detectors)
     return events
+
+
+def detector_pair():
+    """Split the common observed timestamp window for software comparisons.
+
+    The interval is an explicit user selection, not a measured live-time GTI.
+    """
+    from services.event_splits import EventSplitRequest, EventSplitService
+    from services.state_manager import StateManager
+    from tests.test_event_time_ranges import _read
+
+    time, _, ids = checked_rows()
+    start = max(time[ids == detector][0] for detector in (1, 2))
+    stop = min(time[ids == detector][-1] for detector in (1, 2))
+    response, events = _read(OBSERVATION, start, stop)
+    assert response["success"], response["message"]
+    state = StateManager()
+    state.add_event_data("crab", events)
+    split = EventSplitService(state).run(EventSplitRequest(
+        event_list_name="crab",
+        expected_dataset_id=state.get_event_identity("crab"),
+        prefix="laxpc",
+        method="detector",
+    ))
+    assert split["success"], split["message"]
+    first, second = [
+        state.get_event_data(product["name"]) for product in split["data"]["products"]
+    ]
+    for detector, stream in enumerate((first, second), 1):
+        keep = (time >= start) & (time < stop) & (ids == detector)
+        np.testing.assert_array_equal(stream.time, time[keep])
+        np.testing.assert_array_equal(stream.detector_id, detector)
+        np.testing.assert_array_equal(stream.gti, [[start, stop]])
+    return first, second

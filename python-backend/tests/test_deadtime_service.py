@@ -7,6 +7,7 @@ from stingray import EventList
 
 from models.event_selection import EventSelection
 from services.deadtime_service import DeadtimeService
+from tests.mission_rxte import observed_window
 from tests.backend_auth import (
     TEST_BACKEND_AUTH_HEADERS,
     TEST_BACKEND_SESSION_SECRET,
@@ -515,7 +516,7 @@ def test_fad_correction_rejects_zero_exposure_event_list(loaded_state):
     assert "ev_no_gti" in result["message"]
 
 
-def test_fad_correction_handles_nan_fad_delta_without_crashing(loaded_state):
+def test_fad_correction_handles_nan_fad_delta_without_crashing(state_manager):
     # Force fad_delta to NaN the same way a real user would trigger it: pick
     # the same event list for both "detectors" (e.g. testing with one loaded
     # file, or accidentally selecting the same detector twice). The smoothed
@@ -524,7 +525,8 @@ def test_fad_correction_handles_nan_fad_delta_without_crashing(loaded_state):
     # Without a finite-or-None guard, that NaN reaches `json.dumps(...,
     # allow_nan=False)` unguarded and turns a success:true result into an
     # unhandled 500 at the JSON-encoding layer.
-    svc = DeadtimeService(loaded_state)
+    state_manager.add_event_data("ev1", observed_window())
+    svc = DeadtimeService(state_manager)
     result = svc.calculate_fad_correction("ev1", "ev1", dt=1.0 / 512, segment_size=2.0)
 
     assert result["success"], result

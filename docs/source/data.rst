@@ -374,8 +374,13 @@ Where selections are restricted
   stored with **Store as** retain the original input ID. Older projects can
   still contain selections identified only by name.
 * The Fourier Amplitude Difference (FAD) dead-time correction needs two
-  independent detectors, each with its own selection. Two bands from one
-  detector are refused, because they share that detector's dead time.
+  independent detectors observing the same source simultaneously. Energy
+  bands from one detector share its dead time, even when saved separately.
+  Explorer refuses two selections of one list. It also checks separately
+  named lists when both identify a single RXTE PCA counter (PCUID) or
+  AstroSat counter (LAXPC_No.) and refuses a shared counter. For mixed
+  lists, missing IDs or other instruments, check the detector provenance
+  yourself. A passing FAD scatter check cannot establish independence.
 
 Derived event lists
 -------------------
