@@ -106,6 +106,8 @@ def _preflight(value):
                 or not np.isfinite(item).all()
             ):
                 _fail("array budget, type or finite values")
+            if np.ma.is_masked(item):
+                _fail("masked array")
             cells += int(item.size)
         elif item is None or isinstance(item, (str, bool, np.bool_, int, np.integer)):
             if isinstance(item, str) and len(item.encode("utf-8")) > 1_048_576:
@@ -1061,6 +1063,7 @@ def build_psd_assessment_record(
             **{key: value for key, value in math_result.items() if key != "trials"},
         }
     )
+    _preflight(math_result["trials"])
     record = deepcopy(math_result)
     for key, value in record["trials"].items():
         record["trials"][key] = np.array(value, copy=True)

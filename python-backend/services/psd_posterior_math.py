@@ -13,7 +13,7 @@ import warnings
 
 import numpy as np
 
-from . import bounded_priors
+from . import bounded_priors, psd_groups
 from . import psd_components as builder
 from .psd_fit_math import (
     FitCancelled,
@@ -160,7 +160,7 @@ def _coordinate_array(values, priors, parameter_order):
     names = list(priors) if parameter_order is None else list(parameter_order)
     if not names or len(set(names)) != len(names) or set(names) != set(priors):
         raise ValueError("Prior parameter order must match the declared priors")
-    if np.ma.isMaskedArray(values):
+    if np.ma.isMaskedArray(values) or np.ma.is_masked(values):
         raise ValueError("Masked prior coordinates are not supported")
     raw = np.asarray(values)
     if raw.dtype.kind not in "fiu" or np.iscomplexobj(raw):
@@ -303,6 +303,7 @@ def chain_diagnostics(chain, parameter_names, acceptance_fraction, priors=None):
     """Heuristic mean-sampling precision, never a proof of mode exploration."""
     import emcee
 
+    psd_groups.require_unmasked(chain, acceptance_fraction)
     if np.ma.isMaskedArray(chain):
         raise ValueError("Masked posterior chains are not supported")
     values = np.asarray(chain)
@@ -521,6 +522,7 @@ def posterior_predictive(
     """Full-frequency conditional bands using bounded temporary matrix tiles."""
     rows = _parameter_rows(model, parameters)
     names = list(parameter_order)
+    psd_groups.require_unmasked(chain, frequency)
     if np.ma.isMaskedArray(chain) or np.ma.isMaskedArray(frequency):
         raise ValueError("Masked predictive inputs are not supported")
     raw_chain = np.asarray(chain)
@@ -609,6 +611,7 @@ def sample_psd_posterior(
     rows = _parameter_rows(model, parameters)
     validated_priors = validate_priors(model, rows, priors)
     names = [row["name"] for row in rows if not row["fixed"]]
+    psd_groups.require_unmasked(frequency, power)
     if np.ma.isMaskedArray(frequency) or np.ma.isMaskedArray(power):
         raise ValueError("Masked posterior inputs are not supported")
     observed = np.asarray(power)

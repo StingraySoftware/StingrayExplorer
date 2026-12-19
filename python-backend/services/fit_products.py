@@ -676,7 +676,9 @@ def build_psd_fit_record(
         ("model_power", math_result["model_power"]),
         ("ratio", math_result["ratio"]),
     ):
+        psd_groups.require_unmasked(value)
         record[key] = np.array(value, copy=True)
+    psd_groups.require_unmasked(frequency_indices, *math_result["components"].values())
     record["components"] = {
         key: np.array(value, copy=True)
         for key, value in math_result["components"].items()

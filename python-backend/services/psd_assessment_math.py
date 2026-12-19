@@ -81,7 +81,7 @@ def _integer(value, label, lower, upper):
 
 
 def _positive_vector(value, label):
-    if np.ma.isMaskedArray(value):
+    if np.ma.isMaskedArray(value) or np.ma.is_masked(value):
         raise ValueError(f"{label} cannot contain masked values")
     values = np.asarray(value)
     if (
@@ -314,7 +314,7 @@ def validate_assessment_inputs(null_fit, alternative_fit, posterior):
             raise ValueError(
                 "Assessment requires continuum prior support contained within the declared continuum fit bounds; create a compatible fit/posterior without truncating this posterior"
             )
-    if np.ma.isMaskedArray(posterior.get("chain")):
+    if np.ma.isMaskedArray(posterior.get("chain")) or np.ma.is_masked(posterior.get("chain")):
         raise ValueError(
             "The full continuum posterior chain cannot contain masked values"
         )
@@ -485,6 +485,8 @@ def summarize_tail(observed, statistics, success, confidence=TAIL_CONFIDENCE):
     """Exact conditional binomial interval with failed trials as unknown outcomes."""
     observed = _number(observed, "Observed statistic")
     confidence = _number(confidence, "Monte Carlo confidence")
+    if np.ma.is_masked(statistics) or np.ma.is_masked(success):
+        raise ValueError("Tail statistics and trial outcomes cannot contain masked values")
     values = np.asarray(statistics)
     valid = np.asarray(success)
     if (

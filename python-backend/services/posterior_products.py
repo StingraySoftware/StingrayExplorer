@@ -91,6 +91,8 @@ def _preflight(value):
         elif isinstance(item, np.ndarray):
             if item.size > MAX_POSTERIOR_CELLS or item.dtype.kind not in "fiu":
                 _fail("array budget or dtype")
+            if np.ma.is_masked(item):
+                _fail("masked array")
             cells += int(item.size)
         else:
             cells += 1
@@ -764,6 +766,7 @@ def build_psd_posterior_record(
     *, name, backend_session_id, parent_fit, request_dict, math_result
 ):
     validate_psd_fit(parent_fit)
+    _preflight(math_result)
     record = deepcopy(math_result)
     for key in ("chain", *_DENSITIES):
         record[key] = np.array(record[key], copy=True)

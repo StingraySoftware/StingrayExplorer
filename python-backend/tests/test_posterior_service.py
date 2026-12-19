@@ -2,7 +2,7 @@
 
 import asyncio
 import time
-from uuid import uuid4
+
 
 import httpx
 import numpy as np
@@ -22,19 +22,19 @@ from services.posterior_service import (
 from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
 from tests.backend_auth import TEST_BACKEND_AUTH_HEADERS, TEST_BACKEND_SESSION_SECRET
-from tests.conftest import make_event_list
+from tests.mission_rxte import load_observation
 
 
 @pytest.fixture
 def state():
     current = StateManager()
-    current.add_event_data("events", make_event_list(91, 8000, 64))
+    load_observation(current, "events")
     response = SpectrumService(current).create_averaged_power_spectrum(
         "events", dt=0.125, segment_size=8, norm="leahy", output_name="spectrum"
     )
     assert response["success"], response
     parent = current.get_spectrum_data("spectrum")
-    parent.result_identity["warnings"].append("Inherited source sampling caution")
+    assert any("resolution" in warning for warning in parent.result_identity["warnings"])
     fitted = ModelingService(current).fit(
         {
             "name": "spectrum",
@@ -83,10 +83,12 @@ def test_capture_retains_exact_inputs_and_detaches_requests_and_arrays(state):
     np.testing.assert_array_equal(fit["power"], original["power"])
     indices = fit["input_snapshot"]["frequency_indices"]
     np.testing.assert_array_equal(fit["power"], source.power[indices])
-    fit["power"][0] = 1234
-    request["priors"]["noise"]["lower"] = 1234
-    assert original["power"][0] != 1234
-    assert source.power[indices[0]] != 1234
+    before = source.power[indices].copy()
+    fit["power"][:] = fit["power"][::-1]
+    request["priors"]["noise"]["lower"] = 0.2
+    assert not np.array_equal(fit["power"], before)
+    np.testing.assert_array_equal(original["power"], before)
+    np.testing.assert_array_equal(source.power[indices], before)
     assert captured["request"]["priors"]["noise"]["lower"] == 0.1
 
 
@@ -96,7 +98,8 @@ def test_catalog_explains_missing_parent_and_preserves_valid_fit_metadata(state)
     assert entry["eligible"] and entry["reason"] is None
     assert entry["parameters"][0]["name"] == "noise"
     assert entry["n_bins"] == len(state.get_analysis_result("fit")["freq"])
-    assert "Inherited source sampling caution" in entry["warnings"]
+    warnings = state.get_spectrum_data("spectrum").result_identity["warnings"]
+    assert set(warnings).issubset(entry["warnings"])
     state.remove_spectrum_data("spectrum")
     missing = service.list_fits()["data"][0]
     assert not missing["eligible"]
@@ -106,29 +109,27 @@ def test_catalog_explains_missing_parent_and_preserves_valid_fit_metadata(state)
 
 
 @pytest.mark.parametrize("field", ["total", "retained", "work"])
-def test_preallocation_limits_are_checked_by_integer_arithmetic(field):
-    request = PsdSampleRequest.model_validate(
-        {
-            "fit_name": "fit",
-            "expected_fit_id": "immutable-fit",
-            "output_name": "posterior",
-            "priors": {"noise": {"kind": "uniform", "lower": 0.1, "upper": 10}},
-            "walkers": 128 if field != "work" else 4,
-            "warmup_steps": 20,
-            "sample_steps": 2000
-            if field == "total"
-            else 1563
-            if field == "retained"
-            else 2500,
-            "seed": 1,
-        }
-    )
-    # Only lengths enter admission arithmetic; there is no scientific sampling
-    # or large allocation in this independent resource policy test.
-    fit = {
-        "parameters": [{"name": "noise", "fixed": False, "value": 2.0}],
-        "freq": range(100000 if field == "work" else 10),
-    }
+def test_preallocation_limits_are_checked_by_integer_arithmetic(state, field):
+    fit = state.get_analysis_result("fit")
+    if field == "work":
+        # A wider measured spectrum exercises the work budget without
+        # allocating a chain or substituting a made-up frequency vector.
+        wide = SpectrumService(state).create_averaged_power_spectrum(
+            "events", dt=1 / 512, segment_size=32, norm="leahy", output_name="wide"
+        )
+        assert wide["success"], wide["message"]
+        result = ModelingService(state).fit({
+            **fit["settings"]["requested"], "name": "wide", "output_name": "wide_fit",
+            "expected_result_id": wide["data"]["result_id"],
+            "min_freq": 0.0, "max_freq": 256., "background": False,
+        })
+        assert result["success"], result["message"]
+        fit = state.get_analysis_result("wide_fit")
+        assert len(fit["freq"]) == 8191
+    request = PsdSampleRequest.model_validate(body(
+        state, fit_name=fit["name"], expected_fit_id=fit["result_id"],
+        walkers=128, sample_steps={"total": 2000, "retained": 1563, "work": 1500}[field],
+    ))
     with pytest.raises(
         ValueError,
         match={
@@ -151,7 +152,7 @@ def test_publication_rechecks_both_scientific_parents_and_session(state, change)
     elif change == "spectrum":
         state.remove_spectrum_data("spectrum")
     else:
-        state.session_id = str(uuid4())
+        state.session_id = StateManager().session_id
     with pytest.raises(ValueError):
         service._publish(payload, outcome)
     assert state.get_analysis_result("posterior") is None
@@ -162,17 +163,20 @@ def test_name_race_keeps_the_existing_result_after_actual_sampling(state):
     payload = service._prepare(body(state))
     outcome = compute_psd_posterior(payload)
     assert outcome["success"], outcome
-    existing = {"value": np.array([7.0])}
-    state.add_analysis_result("posterior", existing)
+    existing = service.sample(body(state, seed=224))
+    assert existing["success"], existing["message"]
+    saved = state.get_analysis_result("posterior")
+    before = saved["chain"].copy()
     with pytest.raises(ValueError, match="already uses"):
         service._publish(payload, outcome)
-    np.testing.assert_array_equal(
-        state.get_analysis_result("posterior")["value"], [7.0]
-    )
+    assert state.get_analysis_result("posterior") is saved
+    assert saved["result_id"] != outcome["record"]["result_id"]
+    np.testing.assert_array_equal(before, saved["chain"])
 
 
 def test_source_data_cannot_change_behind_the_fit_identity(state):
-    state.get_spectrum_data("spectrum").power[2] *= 2
+    powers = state.get_spectrum_data("spectrum").power
+    powers[[2, 3]] = powers[[3, 2]]
     response = PosteriorService(state).sample(body(state))
     assert not response["success"]
     assert "disagree" in response["message"]
@@ -305,7 +309,8 @@ def test_posterior_requires_captured_bins_and_prior_at_publication(state, change
     outcome = compute_psd_posterior(worker)
     assert outcome["success"], outcome
     if change == "late_power":
-        state.get_spectrum_data("spectrum").power[2] *= 2
+        powers = state.get_spectrum_data("spectrum").power
+        powers[[2, 3]] = powers[[3, 2]]
     if change == "recorded_prior":
         outcome["record"]["settings"]["effective"]["priors"]["noise"]["upper"] = 15
     with pytest.raises(ValueError):
