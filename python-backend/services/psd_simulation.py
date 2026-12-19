@@ -195,7 +195,7 @@ class PsdSimulationService(BaseService):
             job = manager.submit_analysis_job(
                 target="services.psd_simulation:calculate",
                 payload=dict(request=settings, source=source),
-                display_name="Timmer–Koenig simulation", publish=publish,
+                display_name="Timmer-Koenig simulation", publish=publish,
             )
             return self.create_result(True, {"job_id": job.id}, "Submitted PSD simulation")
         except Exception as exc:

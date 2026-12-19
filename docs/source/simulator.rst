@@ -3,9 +3,49 @@ Simulator and injection recovery
 
 The **Simulator** page generates reproducible photon-counting observations and
 measures how a declared PSD fitting/search procedure behaves on synthetic data.
-Its two workbenches share the same recorded observing window and generator
-conventions. The PSD fits use the likelihood described in :doc:`modeling`;
-:doc:`assessment` describes the separate posterior-predictive assessment.
+**Generate observation** and **Injection recovery** share the same window
+and generator conventions. **Simulate from PSD** draws one Gaussian series
+on a stored spectrum's grid. The PSD fits use the likelihood described
+in :doc:`modeling`. See :doc:`assessment` for posterior-predictive checks.
+
+Simulating from a measured or fitted PSD
+----------------------------------------
+
+First store a single or averaged Poisson power spectrum in QuickLook.
+Use a full unrebinned grid with positive powers and an even length of
+8 to 32,768 time bins per segment. In **Simulator → Simulate from PSD**,
+select the spectrum and choose a shape.
+
+* **Measured powers** uses the recorded periodogram, including any
+  counting noise. Its fluctuations become part of the assumed shape.
+* **Power law** specifies power proportional to frequency raised to
+  the negative of the index. Index 1 gives flicker noise.
+* **Stored PSD fit** uses model powers from a fit of that exact
+  spectrum, including its constant component. There is no extrapolation
+  or sampling of fit uncertainty. Frequencies outside the fit are zero.
+
+The shape is divided by its maximum. The highest Fourier bin, at
+Nyquist, is set to zero because it was excluded from the observed
+spectrum. This keeps both quadratures of the highest observed frequency.
+The input series length, time bin and mean counts per bin come from
+one segment, using the average segment count for an averaged spectrum.
+The fractional rms sets the standard deviation divided by the mean.
+
+Following the user-defined spectrum example in the
+`Simulator tutorial <https://docs.stingray.science/en/stable/notebooks/Simulator/Simulator%20Tutorial.html>`_,
+Explorer calls ``Simulator.simulate(shape)``. It uses ``red_noise=1``
+to retain the original frequency spacing and ``poisson=False``.
+The worker sets both the simulator's random state and NumPy's seed
+because Stingray 2.3.2 uses the module generator for Fourier amplitudes.
+Replay with the recorded versions and seed. The time axis begins at zero.
+There is no observing window, instrumental response, independent count
+uncertainty or photon sampling. Negative model values are retained.
+
+Give each result a new name to save and export it. Read the exported
+table as two independent pairs of columns. ``time`` (s) and ``counts``
+(ct) contain the entire draw. ``frequency`` (Hz) and ``shape``
+(dimensionless) span half as many rows and have trailing blanks.
+The shape describes the input to the simulator.
 
 Predicting a delayed signal from observations
 ---------------------------------------------

@@ -66,6 +66,7 @@ async def test_m82_simulation(app, mode):
         assert response.status_code == 200 and response.json()["success"], response.text
         job = await _wait(client, response.json()["data"]["job_id"])
         assert job["status"] == "completed", job
+        assert job["display_name"] == "Timmer-Koenig simulation"
         outcome = (await client.get(f"/api/jobs/{job['id']}/result")).json()
         assert outcome["success"], outcome["message"]
         record = state.get_analysis_result("m82_tk")

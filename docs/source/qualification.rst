@@ -470,6 +470,45 @@ independent chi-square limits allow a relative tolerance of 10⁻¹²
 for quantile evaluation. The short-interval regression separately
 compares every partition of twelve observed bins.
 
+PSD simulation comparison
+-------------------------
+
+Start from the full-band RXTE M82 curve above (792 bins at 0.125 s).
+Store the single Leahy spectrum as ``m82_psd`` and its 8 s segment
+average as ``m82_average``. Use the original ungrouped bins. Fit a
+constant to the average over 0.5 through 3 Hz, starting at 2 with
+bounds 0.001 and 100. Store the fit as ``m82_fit``.
+
+In **Simulator → Simulate from PSD**, use fractional rms 0.4 and seed
+1909 throughout. Save the following results and export each to ECSV.
+
+* Use **Stored PSD fit** on the average with ``m82_fit`` and store
+  ``m82_tk``. Expect 64 samples with mean 4.31120 counts per bin.
+* Use **Measured powers** on the single spectrum for ``m82_measured``,
+  then **Power law** with index 1 for ``m82_powerlaw``. Each has 792
+  samples with mean 4.31187 counts per bin.
+
+Save a new project. From ``python-backend``, run the three comparisons.
+
+.. code-block:: console
+
+   python -m tests.check_rxte_psd_simulation PROJECT.srproj m82_tk.ecsv
+   python -m tests.check_rxte_psd_simulation PROJECT.srproj m82_measured.ecsv --name m82_measured
+   python -m tests.check_rxte_psd_simulation PROJECT.srproj m82_powerlaw.ecsv --name m82_powerlaw
+
+Follow the array-input method in the
+`Stingray Simulator tutorial <https://docs.stingray.science/en/stable/notebooks/Simulator/Simulator%20Tutorial.html>`_.
+Use one segment, no red-noise extension, zero power at Nyquist and no
+additional Poisson draw. Require exact time and count arrays for the
+same software versions and seed. The checker independently bins photons,
+reconstructs the Leahy powers and verifies the constant against the mean
+of the fitted powers (relative tolerance 10⁻⁶ for optimization). Explicit
+sine and cosine sums allow 10⁻¹¹ count absolute error for rounding across
+hundreds of terms. Check the relative time in seconds, frequencies in Hz,
+dimensionless shape, masked padding and source identities. These are
+model draws conditional on the measured spectrum or sampling. They
+have no per-bin measurement uncertainties.
+
 Energy-resolved excess variance comparison
 -------------------------------------------
 
