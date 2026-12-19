@@ -409,7 +409,12 @@ def spectrum_table(spectrum):
             [_decimal(start), _decimal(stop)] for start, stop in spectrum.gti
         ]
     table.meta["uncertainty_convention"] = (
-        "power_err is the upstream Stingray estimate; complex errors retain separate "
+        "Real and imaginary errors propagated separately in quadrature over "
+        "independent input bins using their fractional weights. "
+        "These errors describe individual components only."
+        if (identity.get("parameters") or {}).get("complex_error_propagation")
+        == "component_quadrature"
+        else "power_err is the upstream Stingray estimate; complex errors retain separate "
         "real/imaginary components and are not magnitude or phase uncertainties"
     )
     return table

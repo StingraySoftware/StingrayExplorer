@@ -112,6 +112,41 @@ def rebin_linear_spectrum(spectrum, factor, warnings):
     return result
 
 
+def propagate_cross_errors(source, result, factor):
+    """Propagate the two component errors stored in each complex number."""
+    from stingray.utils import rebin_data
+
+    def combine(values):
+        if float(factor).is_integer():
+            width = int(factor)
+            pairs = values[:len(result.freq) * width].reshape(-1, width)
+            return np.hypot.reduce(pairs, axis=1) / width
+        # Fractional groups share inputs. Apply Stingray's actual overlap
+        # weights independently to the two real-valued uncertainty columns.
+        _, _, errors, _ = rebin_data(
+            source.freq, values, result.df, yerr=values, dx=source.df, method="mean"
+        )
+        if errors.shape != result.freq.shape:
+            raise ValueError("Rebinned cross-spectrum uncertainties are misaligned")
+        return errors
+
+    applied = False
+    for field in ("power_err", "unnorm_power_err"):
+        error = getattr(source, field, None)
+        if error is None or not np.iscomplexobj(error):
+            continue
+        if np.ma.is_masked(error) or np.shape(error) != np.shape(source.freq):
+            raise ValueError("Use aligned, unmasked cross-spectrum uncertainties")
+        # Assign independently so one undefined component cannot contaminate
+        # the other through multiplication by a complex unit.
+        corrected = np.empty(result.freq.shape, dtype=np.result_type(error, complex))
+        corrected.real = combine(error.real)
+        corrected.imag = combine(error.imag)
+        setattr(result, field, corrected)
+        applied = True
+    return applied
+
+
 def require_unrebinned_frequencies(spectrum):
     """Keep sinusoidal amplitude limits separate from frequency averaging.
 

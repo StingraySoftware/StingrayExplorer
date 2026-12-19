@@ -405,6 +405,20 @@ by the same positive factor. Use the geometric mean of the two channels'
 mean counts per segment in the normalization formulas below. A conversion
 keeps the original frequency bins and their weights.
 
+For a linear rebin, real and imaginary standard errors propagate
+separately. For each component, multiply each error by its fractional
+overlap with the output bin, combine the weighted errors in quadrature
+and divide by the sum of the weights. This assumes independent input
+bins. Adjacent fractional groups share inputs, so their errors are
+correlated. The table contains marginal component uncertainties only.
+
+Stingray 2.3.2 stores both errors in one complex number. Its linear
+rebin squares that complex number, mixing the components. Explorer
+uses the real-valued propagation rule for each component and records
+``component_quadrature`` in the rebin parameters. The complex powers
+themselves still come from Stingray. Use the original measurement to
+repeat a rebin if an older result lacks this convention.
+
 The cospectrum is the real part of the cross spectrum. Under the independent
 white-noise Fourier model, each Leahy cospectral ordinate for one segment
 has a unit-scale Laplace distribution. For an average of ``m`` independent
