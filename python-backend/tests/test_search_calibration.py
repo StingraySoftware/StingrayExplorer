@@ -4,7 +4,6 @@ from copy import deepcopy
 
 import numpy as np
 import pytest
-from stingray import EventList
 from stingray.pulse.pulsar import ef_profile_stat, pulse_phase, z_n_events
 
 from services.pulsar_math import compute_pulsar_search
@@ -16,6 +15,7 @@ from services.pulsar_products import (
 from services.pulsar_service import PulsarService
 from services.state_manager import StateManager
 from tests.mission_rxte import local_epoch_events
+from tests.mission_nustar import EPOCH, FREQUENCY, magnetar_events
 
 
 def settings_for(method="epoch_folding"):
@@ -80,31 +80,99 @@ def independent(method):
     return np.array(maxima)
 
 
+def nustar_settings(method="epoch_folding", *, refine_peak=False):
+    """Local model test on the first eight recorded NuSTAR GTIs."""
+    settings = settings_for(method)
+    settings.update(
+        frequency_min=FREQUENCY - 0.0004,
+        frequency_max=FREQUENCY + 0.0004,
+        reference_time=EPOCH, nbin=32, fdot=1e-8, fddot=-1e-11,
+    )
+    if refine_peak:
+        settings["refine_peak"] = True
+    return settings
+
+
+def independent_nustar_null(events, settings):
+    """Recreate the declared conditional null from the actual GTI and count.
+
+    The draws are part of the estimator, not simulated observational fixture
+    data. Test the algorithm's numerical contract; NuSTAR's real deadtime and
+    uncorrected satellite clock preclude an astrophysical significance claim.
+    """
+    rng = np.random.Generator(np.random.PCG64(settings["calibration"]["seed"]))
+    intervals = np.asarray(events.gti - np.longdouble(EPOCH), dtype=float)
+    widths = intervals[:, 1] - intervals[:, 0]
+    limits = np.r_[0, np.cumsum(widths)]
+    frequencies = np.linspace(
+        settings["frequency_min"], settings["frequency_max"], settings["frequency_count"]
+    )
+    n = len(events.time)
+    maxima = []
+    for _ in range(settings["calibration"]["simulations"]):
+        x = rng.random(n) * limits[-1]
+        arrival = np.empty(n)
+        for i, (start, _) in enumerate(intervals):
+            keep = (x >= limits[i]) & (x < limits[i + 1])
+            # Use a separate output array: transformed values must not enter
+            # the selection of a later live interval.
+            arrival[keep] = start + x[keep] - limits[i]
+        arrival.sort()
+        stats = []
+        for f in frequencies:
+            phase = pulse_phase(arrival, f, settings["fdot"], settings["fddot"])
+            if settings["method"] == "epoch_folding":
+                bins = settings["nbin"]
+                profile, _ = np.histogram(phase, np.linspace(0, 1, bins + 1))
+                stats.append((bins * int(profile @ profile) - n * n) / n)
+            else:
+                stats.append(float(z_n_events(phase, settings["nharm"])))
+        maxima.append(max(stats))
+    return np.asarray(maxima)
+
+
 @pytest.mark.parametrize("method", ["epoch_folding", "z2_n"])
 def test_conditional_window_maxima_and_probability(method):
-    # Legacy service round trip, pending an eligible continuous observation.
+    # This file has no declared TIMEDEL. The model remains conditional on
+    # ideal homogeneous Poisson arrivals, a diagnostic rather than a measured
+    # NuSTAR search-wide false-alarm probability.
+    source = magnetar_events(initial_gtis=8)
+    assert len(source.time) == 212 and source.dt == 0
     state = StateManager()
-    state.add_event_data(
-        "source",
-        EventList(
-            time=[0, 0.5, 0.82, 2.0, 4.1, 4.8, 5.0, 5.2, 6.125],
-            gti=[[0.0, 1.0], [4.0, 7.0]],
-            dt=0.0,
-        ),
-    )
-    request = request_for(state, settings_for(method))
+    state.add_event_data("source", source)
+    settings = nustar_settings(method)
+    request = request_for(state, settings)
     response = PulsarService(state).search(request)
     assert response["success"], response["message"]
     view = response["data"]
     inference = view["inference"]
-    reference = independent(method)
+    reference = independent_nustar_null(source, settings)
     trials = inference["calibration"]
-    np.testing.assert_allclose(trials["maxima"], reference, rtol=0, atol=1e-12)
-    exceedances = np.count_nonzero(reference >= max(view["arrays"]["statistics"]))
+    np.testing.assert_allclose(trials["maxima"], reference, rtol=0, atol=2e-10)
+    frequencies = np.linspace(settings["frequency_min"], settings["frequency_max"], 5)
+    arrivals = np.asarray(source.time - np.longdouble(EPOCH), dtype=float)
+    expected = []
+    for frequency in frequencies:
+        phase = pulse_phase(arrivals, frequency, settings["fdot"], settings["fddot"])
+        if method == "epoch_folding":
+            profile = np.histogram(phase, np.linspace(0, 1, settings["nbin"] + 1))[0]
+            expected.append(ef_profile_stat(profile))
+        else:
+            expected.append(z_n_events(phase, settings["nharm"]))
+    np.testing.assert_allclose(view["arrays"]["statistics"], expected, rtol=0, atol=2e-10)
+    observed = max(expected)
+    if method == "epoch_folding":
+        n = len(arrivals)
+        bins = settings["nbin"]
+        squares = round((observed + n) * n / bins)
+        observed = (bins * squares - n * n) / n
+    exceedances = np.count_nonzero(reference >= observed)
     assert trials["exceedances"] == exceedances
     assert inference["global_p_value"] == (1 + exceedances) / 100
     assert inference["independent_trials"] is None
     assert all(value is None for value in inference["local_p_values"])
+    assert "excludes red noise, dead time" in inference["interpretation"]
+    assert any("TIMEREF places times at the observer" in warning for warning in view["warnings"])
     record = state.get_analysis_result("calibrated")
     validate_pulsar_view(view, record)
     assert pulsar_table(record).meta["pulsar_product"]["inference"] == inference
