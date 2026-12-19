@@ -62,6 +62,53 @@ def reference_events():
     return events
 
 
+def local_epoch_events():
+    """Rebase M82 onto an exact 1/4096 d step inside the common GTI."""
+    events = reference_events()
+    offset = np.ceil(events.gti[0, 0] * 4096 / 86400) / 4096
+    rebased = events.change_mjdref(events.mjdref + offset)
+    for field in ("time", "gti"):
+        np.testing.assert_array_equal(getattr(rebased, field) + offset * 86400, getattr(events, field))
+    assert rebased.gti[0, 0] < 0 and rebased.gti[0, 1] > 64
+    return rebased
+
+
+def geocentric_input(events):
+    """Express measured TDB arrivals as geocentric TT under the EPV00 model.
+
+    Invert the geometric delay at the FITS ICRS direction with Astropy.
+    This is a derived coordinate representation of these same photons,
+    not a reconstruction of RXTE's original spacecraft clock.
+    """
+    from astropy import units as u
+    from astropy.coordinates import EarthLocation, SkyCoord
+    from astropy.time import Time, TimeDelta
+    from astropy.utils import iers
+
+    with fits.open(OBSERVATION) as hdus:
+        header = hdus["XTE_SE"].header
+        assert header["RADECSYS"] == "ICRS"
+        direction = dict(ra_deg=header["RA_OBJ"], dec_deg=header["DEC_OBJ"])
+    sky = SkyCoord(direction["ra_deg"] * u.deg, direction["dec_deg"] * u.deg)
+    centre = EarthLocation.from_geocentric(0, 0, 0, unit=u.m)
+    day = int(events.mjdref)
+    epoch = Time(day, events.mjdref - day, format="mjd", scale="tdb")
+    tt = Time(day, events.mjdref - day, format="mjd", scale="tt")
+    values = np.concatenate([events.time, events.gti.ravel()])
+    arrival = epoch + TimeDelta(values, format="sec")
+    estimate = arrival
+    with iers.conf.set_temp("auto_download", False):
+        for _ in range(5):
+            delay = estimate.light_travel_time(sky, location=centre, ephemeris="builtin")
+            estimate = arrival - delay
+    seconds = (estimate.tt - tt).to_value("sec", subfmt="long")
+    source = events.apply_mask(np.ones(len(events.time), dtype=bool), inplace=False)
+    source.time = seconds[:len(events.time)]
+    source.gti = seconds[len(events.time):].reshape(events.gti.shape)
+    source.timesys, source.timeref, source.ephem = "tt", "geocenter", None
+    return source, direction
+
+
 def selected_clock(path, offset, gti_offset, unit="s", *, split=False, mixed=False):
     """Re-encode the same centered arrivals. Exclude one of 16 six-second spans."""
     raw = reference_events()
