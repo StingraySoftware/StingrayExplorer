@@ -470,6 +470,42 @@ independent chi-square limits allow a relative tolerance of 10⁻¹²
 for quantile evaluation. The short-interval regression separately
 compares every partition of twelve observed bins.
 
+Energy-resolved excess variance comparison
+-------------------------------------------
+
+With the original RXTE M82 events, use **Photon selection → More
+filters → Extra GTIs** on both **Light Curve** and **Excess Variance
+Spectrum**. Enter these four intervals in mission seconds. Use a
+time bin of 0.125 s on both pages.
+
+.. code-block:: text
+
+   503797844.716117620, 503797844.747367620
+   503797844.762992620, 503797844.778617620
+   503797844.809867620, 503797844.825492620
+   503797844.841117620, 503797864.841117620
+
+Generate ``m82_short``. Expect 744 photons over 160 complete bins and
+37.20 counts/s. The first three intervals contain no complete bins.
+Compute ``m82_xs`` with two linear bands from 1 to 27 keV and
+normalization ``none``. At 7.5 keV expect 2.292916 ± 0.590897 counts
+squared. At 20.5 keV expect −1.234165 counts squared and an undefined
+uncertainty. Change the draft to ``fvar`` and confirm the signed result
+keeps its axis, units and ID. Export it to ECSV and save a new project.
+From ``python-backend`` run the following command.
+
+.. code-block:: console
+
+   python -m tests.check_rxte_variance PROJECT.srproj m82_xs.ecsv
+
+The checker uses the band light curves from
+`Stingray ExcessVarianceSpectrum <https://docs.stingray.science/en/stable/_modules/stingray/varenergyspectrum.html#ExcessVarianceSpectrum>`_
+and calls ``excess_variance`` on the complete bins. In 2.3.2 the
+constructor discards the spectrum returned by its calculation, which
+also includes unobserved bins. Compare the selected counts and times
+exactly. Allow relative error of 10⁻¹² and absolute error of 10⁻¹⁴
+for the independent Poisson confidence limits and propagated errors.
+
 Bayesian excess variance comparison
 -----------------------------------
 

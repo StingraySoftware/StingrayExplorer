@@ -140,6 +140,24 @@ by the mean rate. Negative excess variance stays signed and its rms is
 undefined. A nonpositive mean also makes fractional variability undefined.
 Background and detector dead time require separate treatment.
 
+Energy-resolved excess variance
+-------------------------------
+
+**Excess Variance Spectrum** uses Stingray's ``excess_variance`` on the
+observed counts per bin for each energy band. With normalization
+``none``, it subtracts the mean squared count uncertainty from the
+variance of the counts (divisor N). The result and its uncertainty
+are in counts squared. The count uncertainties are the symmetric
+half-widths of the Poisson confidence intervals used by Stingray.
+
+A negative estimate means the measured scatter is below the estimated
+noise level. Its sign is retained. The propagated uncertainty can be
+undefined because Stingray uses the fractional rms in its calculation.
+A blank uncertainty is not a measurement of zero. With ``fvar``, the
+quantity plotted is the intrinsic rms divided by the mean count per bin.
+This ratio is dimensionless and is undefined for negative excess
+variance or zero mean.
+
 Photon selections
 -----------------
 

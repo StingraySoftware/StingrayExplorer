@@ -96,7 +96,7 @@ def _humanize_warnings(messages: List[str]) -> List[str]:
         if text.startswith(_NUMPY_WARNING_PREFIXES):
             text = (
                 "undefined maths while computing this spectrum "
-                f"(numpy: {text}); any affected energy bands are returned as null"
+                f"(numpy: {text}). Only non-finite values or uncertainties are left blank."
             )
         if text not in readable:
             readable.append(text)
@@ -860,6 +860,24 @@ class VarEnergyService(BaseService):
                     normalization=normalization,
                 )
             self._add_nan_advice(spectrum.spectrum, warnings, "excess variance")
+            units = {"energy": "keV"}
+            values = np.asarray(spectrum.spectrum)
+            errors = np.asarray(spectrum.spectrum_error)
+            if normalization == "none":
+                units.update(spectrum="ct2", spectrum_error="ct2")
+                missing = np.isfinite(values) & ~np.isfinite(errors)
+                if missing.any():
+                    warnings.append(
+                        f"The uncertainty is undefined in {int(missing.sum())} of "
+                        f"{int(np.isfinite(values).sum())} bands with a reported excess variance. The "
+                        "signed estimate is retained even when a negative value "
+                        "makes fractional rms undefined."
+                    )
+            elif not np.isfinite(values).all():
+                warnings.append(
+                    "A negative excess variance has no real fractional rms. "
+                    "Choose none to inspect the signed variance in counts squared."
+                )
 
             data = {
                 "energy": finite_list(spectrum.energy),
@@ -884,7 +902,7 @@ class VarEnergyService(BaseService):
                     "log_bands": bool(log_bands),
                     "normalization": normalization,
                 },
-                {"energy": "keV"},
+                units,
             )
             if stored_error:
                 return self.create_result(False, None, stored_error, None)

@@ -161,7 +161,7 @@ const ExcessVarianceSpectrumPage: React.FC = () => {
       ]
     : [];
 
-  const yAxisTitle = result?.normalization === 'fvar' ? 'F_var' : 'Excess variance';
+  const yAxisTitle = result?.normalization === 'fvar' ? 'F_var' : 'Excess variance (counts²)';
 
   return (
     <PageTemplate
