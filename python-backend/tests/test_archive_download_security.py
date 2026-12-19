@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import os
 import threading
 import time
 from contextlib import asynccontextmanager, contextmanager
@@ -34,7 +33,6 @@ from services.remote_source import (
 )
 from services.utility_helpers import (
     FILE_GRANT_SECRET_ENV,
-    FILE_GRANT_TTL_SECONDS,
     issue_file_grant,
 )
 
@@ -344,90 +342,6 @@ async def test_early_route_disconnect_cleans_staging_and_releases_claim(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("grant", ["malformed", "v2.1.2.3.bad"])
-async def test_malformed_grant_never_starts_remote_io(
-    grant, tmp_path, state_manager, monkeypatch
-):
-    destination = tmp_path / "download.evt"
-
-    def forbidden_client(*_args, **_kwargs):
-        raise AssertionError("remote client must not be constructed")
-
-    monkeypatch.setattr(archive_module, "RemoteSourceClient", forbidden_client)
-    events = await collect_download(
-        ArchiveService(state_manager),
-        url=APPROVED_URL,
-        destination_path=str(destination),
-        destination_grant=grant,
-    )
-
-    assert events == [
-        {
-            "type": "error",
-            "error": (
-                "The save authorization is invalid or expired; choose the "
-                "destination again"
-            ),
-        }
-    ]
-    assert not destination.exists()
-    assert list(tmp_path.glob(".stingray-export-*")) == []
-
-
-@pytest.mark.asyncio
-async def test_grant_for_another_destination_is_rejected(
-    tmp_path, state_manager, monkeypatch
-):
-    destination = tmp_path / "download.evt"
-    other_destination = tmp_path / "other.evt"
-    monkeypatch.setattr(
-        archive_module,
-        "RemoteSourceClient",
-        lambda *_args, **_kwargs: pytest.fail("remote I/O must not start"),
-    )
-
-    events = await collect_download(
-        ArchiveService(state_manager),
-        url=APPROVED_URL,
-        destination_path=str(destination),
-        destination_grant=write_grant(other_destination),
-    )
-
-    assert events[0]["type"] == "error"
-    assert "authorization" in events[0]["error"]
-    assert not destination.exists()
-
-
-@pytest.mark.asyncio
-async def test_expired_destination_grant_is_rejected_before_remote_io(
-    tmp_path, state_manager, monkeypatch
-):
-    destination = tmp_path / "download.evt"
-    issued = issue_file_grant(str(destination), access="write")
-    monkeypatch.setattr(
-        grant_module.time,
-        "time",
-        lambda: issued.expires_at + FILE_GRANT_TTL_SECONDS + 1,
-    )
-    monkeypatch.setattr(
-        archive_module,
-        "RemoteSourceClient",
-        lambda *_args, **_kwargs: pytest.fail("remote I/O must not start"),
-    )
-
-    events = await collect_download(
-        ArchiveService(state_manager),
-        url=APPROVED_URL,
-        destination_path=str(destination),
-        destination_grant=issued.grant,
-    )
-
-    assert events[-1]["type"] == "error"
-    assert "authorization" in events[-1]["error"]
-    assert not destination.exists()
-
-
-@pytest.mark.asyncio
 async def test_grant_expiry_after_admission_does_not_abort_long_download(
     tmp_path, state_manager, monkeypatch
 ):
@@ -460,57 +374,6 @@ async def test_grant_expiry_after_admission_does_not_abort_long_download(
     assert events[-1]["sha256"] == hashlib.sha256(body).hexdigest()
     assert grant_module.time.time() > issued.expires_at
     assert destination.read_bytes() == body
-    assert list(tmp_path.glob(".stingray-export-*")) == []
-
-
-@pytest.mark.asyncio
-async def test_read_grant_cannot_authorize_an_archive_destination(
-    tmp_path, state_manager, monkeypatch
-):
-    destination = tmp_path / "selected-input.evt"
-    destination.write_bytes(b"existing input")
-    read_grant = issue_file_grant(str(destination), access="read").grant
-    monkeypatch.setattr(
-        archive_module,
-        "RemoteSourceClient",
-        lambda *_args, **_kwargs: pytest.fail("remote I/O must not start"),
-    )
-
-    events = await collect_download(
-        ArchiveService(state_manager),
-        url=APPROVED_URL,
-        destination_path=str(destination),
-        destination_grant=read_grant,
-    )
-
-    assert events[-1]["type"] == "error"
-    assert "authorization" in events[-1]["error"]
-    assert destination.read_bytes() == b"existing input"
-
-
-@pytest.mark.asyncio
-async def test_existing_destination_is_never_overwritten(
-    tmp_path, state_manager, monkeypatch
-):
-    destination = tmp_path / "download.evt"
-    destination.write_bytes(b"user-owned")
-    monkeypatch.setattr(
-        archive_module,
-        "RemoteSourceClient",
-        lambda *_args, **_kwargs: pytest.fail("remote I/O must not start"),
-    )
-
-    events = await collect_download(
-        ArchiveService(state_manager),
-        url=APPROVED_URL,
-        destination_path=str(destination),
-        destination_grant=write_grant(destination),
-    )
-
-    assert events == [
-        {"type": "error", "error": "A file already exists at the selected destination"}
-    ]
-    assert destination.read_bytes() == b"user-owned"
     assert list(tmp_path.glob(".stingray-export-*")) == []
 
 
@@ -953,38 +816,6 @@ async def test_cancellation_check_after_transfer_prevents_publication(
     assert remote_client.calls[0]["cancellation_check"] is cancelled
     assert not destination.exists()
     assert list(tmp_path.glob(".stingray-export-*")) == []
-
-
-@pytest.mark.asyncio
-async def test_control_character_filename_is_rejected_before_remote_io(
-    tmp_path, state_manager, monkeypatch
-):
-    destination = tmp_path / "unsafe\nname.evt"
-    if os.name == "nt":
-        # NTFS rejects ambiguous names during native selection itself. Also
-        # exercise the download boundary with a valid grant for a safe sibling.
-        with pytest.raises(grant_module.FileGrantEligibilityError):
-            write_grant(destination)
-        grant = write_grant(tmp_path / "safe.evt")
-    else:
-        grant = write_grant(destination)
-    monkeypatch.setattr(
-        archive_module,
-        "RemoteSourceClient",
-        lambda *_args, **_kwargs: pytest.fail("remote I/O must not start"),
-    )
-
-    events = await collect_download(
-        ArchiveService(state_manager),
-        url=APPROVED_URL,
-        destination_path=str(destination),
-        destination_grant=grant,
-    )
-
-    assert events == [
-        {"type": "error", "error": "The download could not be published safely"}
-    ]
-    assert not destination.exists()
 
 
 @pytest.mark.asyncio

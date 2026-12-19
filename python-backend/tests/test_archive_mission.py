@@ -2,15 +2,27 @@
 
 import asyncio
 from hashlib import sha256
+import hmac
+import os
+import secrets
 import sys
 import threading
+import time
 
 import pytest
 
 from services.archive_service import ArchiveArtifactWriter, ArchiveService
-from services.remote_source import RemoteSourceCancelled
+from services.remote_source import RemoteSourceCancelled, RemoteSourceClient
 from services.secure_publication import open_secure_publication
 from services.state_manager import StateManager
+from services.utility_helpers import (
+    FILE_GRANT_SECRET_ENV,
+    FILE_GRANT_VERSION,
+    FileGrantEligibilityError,
+    _file_grant_message,
+    _windows_file_grant_message,
+    issue_file_grant,
+)
 from tests.mission_rxte import OBSERVATION, SHA256, checked_observation
 from tests.mission_session import grant, grant_session as grant_session, run_async
 
@@ -94,5 +106,97 @@ async def _publication(directory, stage):
             with pytest.raises(FileExistsError):
                 retry.assert_destination_available()
         assert target.read_bytes() == raw
+    else:
+        assert not list(directory.iterdir())
+
+
+def _expired_write_grant(target):
+    # Sign a genuine expired native selection with a newly generated credential
+    # in the disposable test session. This avoids replacing the system clock or
+    # reading the session's previous credential.
+    test_credential = secrets.token_hex(32)
+    os.environ[FILE_GRANT_SECRET_ENV] = test_credential
+    issued = issue_file_grant(str(target), access="write", secret=test_credential)
+    version, _, first, second, _ = issued.grant.split(".")
+    expiration = int(time.time()) - 1
+    if version == FILE_GRANT_VERSION:
+        message = _file_grant_message(
+            access="write", expires_at=expiration, path=issued.path,
+            device=int(first), inode=int(second),
+        )
+    else:
+        message = _windows_file_grant_message(
+            access="write", expires_at=expiration, path=issued.path,
+            volume_serial=int(first, 16), file_id=bytes.fromhex(second),
+        )
+    digest = hmac.new(test_credential.encode(), message, sha256).hexdigest()
+    return f"{version}.{expiration}.{first}.{second}.{digest}"
+
+
+@pytest.mark.parametrize("case", [
+    "malformed", "malformed_v2", "different_destination", "expired",
+    "read_grant", "existing", "invalid_filename",
+])
+def test_archive_refuses_before_staging_or_transport(grant_session, tmp_path, case):
+    grant_session.submit(run_async, _refused_archive, tmp_path, case).result(timeout=60)
+
+
+async def _refused_archive(directory, case):
+    checked_observation()
+    target = directory / OBSERVATION.name
+    error = "The save authorization is invalid or expired; choose the destination again"
+    if case == "malformed":
+        token = "malformed"
+    elif case == "malformed_v2":
+        token = "v2.1.2.3.bad"
+    elif case == "different_destination":
+        token = grant(directory / ("other-" + OBSERVATION.name), "write")
+    elif case == "expired":
+        token = _expired_write_grant(target)
+    elif case == "read_grant":
+        target.write_bytes(OBSERVATION.read_bytes())
+        token = grant(target, "read")
+    elif case == "existing":
+        target.write_bytes(OBSERVATION.read_bytes())
+        token = grant(target, "write")
+        error = "A file already exists at the selected destination"
+    else:
+        target = directory / ("unsafe\n" + OBSERVATION.name)
+        if os.name == "nt":
+            with pytest.raises(FileGrantEligibilityError):
+                grant(target, "write")
+            token = grant(directory / OBSERVATION.name, "write")
+        else:
+            token = grant(target, "write")
+        error = "The download could not be published safely"
+
+    opened = []
+
+    def observe(frame, event, _):
+        if event == "call" and (
+            frame.f_code is RemoteSourceClient.__init__.__code__
+            or frame.f_code is ArchiveArtifactWriter.start.__code__
+            or frame.f_code.co_name == "reserve_staging"
+        ):
+            opened.append(frame.f_code.co_name)
+
+    # A local URI names the real RXTE observation. Archive source policy
+    # additionally guarantees this test cannot create a network request if
+    # a preceding authorization or exclusive-publication check regresses.
+    service = ArchiveService(StateManager())
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        events = [event async for event in service.download_file_to_disk(
+            OBSERVATION.as_uri(), str(target), token,
+        )]
+    finally:
+        sys.setprofile(previous)
+    assert events == [{"type": "error", "error": error}], events
+    assert not opened, opened
+    assert not any(t.name == "archive-artifact-writer" for t in threading.enumerate())
+    if case in ("read_grant", "existing"):
+        assert list(directory.iterdir()) == [target]
+        assert sha256(target.read_bytes()).hexdigest() == SHA256
     else:
         assert not list(directory.iterdir())
