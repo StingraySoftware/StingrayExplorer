@@ -18,7 +18,10 @@ Pages
      - Light curves and single or averaged power spectra for up to eight
        event lists using the same settings and layout.
    * - Event List
-     - A summary of a loaded event list: times, energies, GTIs and metadata.
+     - Times, energies, GTIs and metadata. **Distributions** uses the first
+       10,000 rows in list order or the entire list if shorter. It includes
+       events outside GTIs and omits missing energies from the energy plot.
+       A short prefix may miss changes later in the observation.
    * - Light Curve
      - A binned light curve from an event list (``EventList.to_lc``), with
        rebinning and GTI handling.

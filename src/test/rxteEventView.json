@@ -1,0 +1,110 @@
+{
+  "observation_sha256": "34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d",
+  "stingray": "2.3.2",
+  "events": [
+    {
+      "name": "m82",
+      "calibration": {
+        "method": "reader_derived"
+      },
+      "dataset_id": "afeace27-6b6a-46bc-88b2-4dc96efc537f",
+      "pulsar_clock_warnings": [],
+      "n_events": 3518,
+      "time_range": [
+        503797844.97045517,
+        503797946.6809172
+      ],
+      "has_energy": true,
+      "has_pi": true,
+      "has_detector_id": true,
+      "lineage": null,
+      "gti_warnings": [
+        "Applied the GTI table's own time offset or units before intersecting intervals on the event clock. Verify the resulting GTIs before analysis.",
+        "103 events (2.93%) fall outside GTI boundaries"
+      ],
+      "mission": "xte",
+      "gti_count": 1
+    },
+    {
+      "name": "inspection",
+      "calibration": {
+        "method": "reader_derived"
+      },
+      "dataset_id": "bff73ee6-f907-420b-9921-35d122b023a3",
+      "pulsar_clock_warnings": [],
+      "n_events": 4,
+      "time_range": [
+        503797844.97051525,
+        503797844.97088623
+      ],
+      "has_energy": true,
+      "has_pi": true,
+      "has_detector_id": true,
+      "lineage": null,
+      "mission": "xte",
+      "gti_count": 2
+    }
+  ],
+  "info": {
+    "name": "inspection",
+    "calibration": {
+      "method": "reader_derived"
+    },
+    "dataset_id": "bff73ee6-f907-420b-9921-35d122b023a3",
+    "n_events": 4,
+    "time_range": [
+      503797844.97051525,
+      503797844.97088623
+    ],
+    "duration": 0.00037097930908203125,
+    "has_energy": true,
+    "has_pi": true,
+    "mjdref": 49353.000696574076,
+    "gti_count": 2,
+    "gti_list": [
+      [
+        503797844.97051525,
+        503797844.9705248
+      ],
+      [
+        503797844.9706049,
+        503797844.97089577
+      ]
+    ],
+    "total_gti_time": 0.00030040740966796875,
+    "per_gti_rates": [
+      {
+        "start": 503797844.97051525,
+        "stop": 503797844.9705248,
+        "events": 1,
+        "duration": 9.5367431640625e-06,
+        "rate": 104857.6
+      },
+      {
+        "start": 503797844.9706049,
+        "stop": 503797844.97089577,
+        "events": 3,
+        "duration": 0.00029087066650390625,
+        "rate": 10313.862295081968
+      }
+    ],
+    "good_time_count_rate": 13315.250793650794,
+    "energy_range": [
+      2.38,
+      4.09
+    ],
+    "pi_range": [
+      5,
+      9
+    ],
+    "mission": "xte",
+    "instrument": "PCA",
+    "mean_count_rate": 10782.272493573264,
+    "min_time_diff": 9.5367431640625e-06,
+    "max_time_diff": 0.00027179718017578125,
+    "mean_time_diff": 0.0001236597696940104,
+    "median_time_diff": 8.96453857421875e-05,
+    "std_time_diff": 0.0001097356458103168,
+    "notes": null
+  }
+}

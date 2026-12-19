@@ -44,6 +44,7 @@ import { useUIStore } from '@/store/uiStore';
 import { useBackendContext } from '@/context/BackendContext';
 
 const form = quickLookFields.EventList;
+const distributionLimit = 10_000; // Upper bound of the full-preview route.
 
 const mono = { fontFamily: '"JetBrains Mono", monospace' };
 
@@ -55,6 +56,9 @@ const formatNum = (v: number | null | undefined, digits = 3): string =>
     ? '—'
     : Number(v).toLocaleString(undefined, { maximumFractionDigits: digits });
 
+// Preserve the round-trippable API value even for sub-millisecond exposures.
+const formatTime = (value: number | null | undefined) => value == null ? '—' : String(value);
+
 const InfoRow: React.FC<{ label: string; value: React.ReactNode }> = ({ label, value }) => (
   <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2, py: 0.5 }}>
     <Typography variant="body2" sx={{
@@ -62,7 +66,7 @@ const InfoRow: React.FC<{ label: string; value: React.ReactNode }> = ({ label, v
     }}>
       {label}
     </Typography>
-    <Typography variant="body2" sx={mono}>
+    <Typography variant="body2" sx={{ ...mono, overflowWrap: 'anywhere' }}>
       {value}
     </Typography>
   </Box>
@@ -102,10 +106,10 @@ const EventListPage: React.FC = () => {
   });
 
   const previewQuery = useQuery({
-    queryKey: [...eventListPreviewKey(selected ?? ''), selectedId, generation],
+    queryKey: [...eventListPreviewKey(selected ?? ''), selectedId, generation, distributionLimit],
     enabled: available && tab === 1,
     queryFn: async (): Promise<EventListFullPreview> => {
-      const res = await dataApi.getEventListFullPreview(selected as string, undefined, selectedId || undefined);
+      const res = await dataApi.getEventListFullPreview(selected as string, distributionLimit, selectedId || undefined);
       if (!res.success || !res.data) throw new Error(res.error || res.message);
       return res.data;
     },
@@ -248,7 +252,7 @@ const EventListPage: React.FC = () => {
                   )}
                   {tab === 0 && infoQuery.isLoading && <CircularProgress size={24} />}
 
-                  {tab === 0 && info?.gti_warnings?.map((message) => (
+                  {(tab === 0 ? info?.gti_warnings : preview?.gti_warnings ?? info?.gti_warnings)?.map((message) => (
                     <Alert severity="warning" key={message} sx={{ mb: 1 }}>{message}</Alert>
                   ))}
                   {tab === 0 && info && (
@@ -259,12 +263,12 @@ const EventListPage: React.FC = () => {
                           sm: 6
                         }}>
                         <InfoRow label="Events" value={formatNum(info.n_events, 0)} />
-                        <InfoRow label="Photon span (s)" value={formatNum(info.duration)} />
+                        <InfoRow label="Photon span (s)" value={formatTime(info.duration)} />
                         <InfoRow
-                          label="Time range"
-                          value={`${formatNum(info.time_range?.[0])} – ${formatNum(info.time_range?.[1])}`}
+                          label="Time range (s)"
+                          value={`${formatTime(info.time_range?.[0])} – ${formatTime(info.time_range?.[1])}`}
                         />
-                        <InfoRow label="MJDREF" value={formatNum(info.mjdref, 6)} />
+                        <InfoRow label="MJDREF" value={formatTime(info.mjdref)} />
                         <InfoRow label="Elapsed-time rate (cts/s)" value={formatNum(info.mean_count_rate)} />
                         <InfoRow label="Good-time rate (cts/s)" value={formatNum(info.good_time_count_rate)} />
                         <InfoRow
@@ -276,7 +280,7 @@ const EventListPage: React.FC = () => {
                           }
                         />
                         <InfoRow label="GTI count" value={formatNum(info.gti_count, 0)} />
-                        <InfoRow label="Total GTI time (s)" value={formatNum(info.total_gti_time)} />
+                        <InfoRow label="Total GTI time (s)" value={formatTime(info.total_gti_time)} />
                       </Grid>
                       <Grid
                         size={{
@@ -307,8 +311,8 @@ const EventListPage: React.FC = () => {
                               <TableHead>
                                 <TableRow>
                                   <TableCell>#</TableCell>
-                                  <TableCell>Start</TableCell>
-                                  <TableCell>Stop</TableCell>
+                                  <TableCell>Start (s)</TableCell>
+                                  <TableCell>Stop (s)</TableCell>
                                   <TableCell>Dur. (s)</TableCell>
                                   <TableCell>Rate (cts/s)</TableCell>
                                 </TableRow>
@@ -319,9 +323,9 @@ const EventListPage: React.FC = () => {
                                   return (
                                     <TableRow key={i}>
                                       <TableCell>{i + 1}</TableCell>
-                                      <TableCell sx={mono}>{formatNum(g[0])}</TableCell>
-                                      <TableCell sx={mono}>{formatNum(g[1])}</TableCell>
-                                      <TableCell sx={mono}>{formatNum(rate?.duration ?? (g[1] - g[0]))}</TableCell>
+                                      <TableCell sx={mono}>{formatTime(g[0])}</TableCell>
+                                      <TableCell sx={mono}>{formatTime(g[1])}</TableCell>
+                                      <TableCell sx={mono}>{formatTime(rate?.duration ?? (g[1] - g[0]))}</TableCell>
                                       <TableCell sx={mono}>{formatNum(rate?.rate)}</TableCell>
                                     </TableRow>
                                   );
@@ -344,9 +348,15 @@ const EventListPage: React.FC = () => {
                   )}
                   {tab === 1 && preview && (
                     <Stack spacing={3}>
+                      <Typography variant="body2" color="text.secondary">
+                        {preview.times_preview.length === preview.n_events
+                          ? `All ${preview.n_events.toLocaleString()} events.`
+                          : `First ${preview.times_preview.length.toLocaleString()} of ${preview.n_events.toLocaleString()} events in list order.`}
+                        {' '}Events outside good time intervals are included.
+                      </Typography>
                       <Box>
                         <Typography variant="subtitle2" gutterBottom>
-                          Arrival time distribution (preview sample)
+                          Arrival time distribution
                         </Typography>
                         <PlotlyChart workspaceKey={form.chart1}                           data={[
                             {
@@ -366,7 +376,7 @@ const EventListPage: React.FC = () => {
                       {preview.has_energy && preview.energy_preview && (
                         <Box>
                           <Typography variant="subtitle2" gutterBottom>
-                            Energy distribution (preview sample)
+                            Energy distribution
                           </Typography>
                           {measuredEnergy.length === 0 ? (
                             <Alert severity="info">No measured energies in these preview rows.</Alert>

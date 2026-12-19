@@ -12,7 +12,13 @@ from stingray.varenergyspectrum import CovarianceSpectrum
 import uvicorn
 
 from routes.correlation_routes import auto_correlation, cross_correlation
-from routes.data_routes import list_event_lists, preview_event_selection
+from routes.data_routes import (
+    delete_event_list,
+    get_event_list_full_preview,
+    get_event_list_info,
+    list_event_lists,
+    preview_event_selection,
+)
 from routes.result_routes import list_stored_results
 from routes.schema_routes import get_form_schema
 from routes.timing_routes import calculate_coherence, calculate_time_lags, create_bispectrum
@@ -28,6 +34,7 @@ from services.state_manager import StateManager
 from tests.mission_rxte import load_observation
 from tests.rxte_bispectrum_cases import bispectrum_cases
 from tests.rxte_correlation_cases import correlation_cases
+from tests.rxte_event_cases import add_inspection
 from tests.rxte_timing_cases import timing_cases
 
 
@@ -39,11 +46,16 @@ async def run():
     state = StateManager()
     load_observation(state)
     identity = state.get_event_identity("m82")
+    add_inspection(state)
+    inspection = state.get_event_identity("inspection")
     root = Path(__file__).resolve().parents[2]
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.state_manager = state
     app.state.performance_monitor = None
     app.add_api_route("/api/data/", list_event_lists, methods=["GET"])
+    app.add_api_route("/api/data/{name}", get_event_list_info, methods=["GET"])
+    app.add_api_route("/api/data/{name}/full-preview", get_event_list_full_preview, methods=["GET"])
+    app.add_api_route("/api/data/{name}", delete_event_list, methods=["DELETE"])
     app.add_api_route("/api/results/stored", list_stored_results, methods=["GET"])
     app.add_api_route("/api/schemas/{form}", get_form_schema, methods=["GET"])
     allowed = {}
@@ -116,6 +128,20 @@ async def run():
             or "origin" in request.headers
         ):
             return Response(status_code=403)
+        # Only the disposable four-photon selection may be deleted.
+        if request.method == "DELETE":
+            if request.url.path != "/api/data/inspection" or request.query_params.multi_items() != [
+                ("expected_dataset_id", inspection)
+            ]:
+                return Response(status_code=403)
+        if request.method == "GET" and request.url.path.startswith("/api/data/") and request.url.path != "/api/data/":
+            expected = {
+                "/api/data/inspection": inspection,
+                "/api/data/m82": identity,
+                "/api/data/m82/full-preview": identity,
+            }.get(request.url.path)
+            if not expected or request.query_params.get("expected_dataset_id") != expected:
+                return Response(status_code=403)
         if request.method == "POST":
             if (
                 request.url.path not in allowed

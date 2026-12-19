@@ -7,6 +7,8 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { apiClient } from '@/api/client';
+import { dataApi } from '@/api/dataApi';
+import EventListPage from '@/pages/QuickLook/EventList';
 import { savedAnalyses } from '@/api/projectResults';
 import type { CorrelationData } from '@/api/correlationApi';
 import type { BispectrumData, CoherenceData, TimeLagsData } from '@/api/timingApi';
@@ -31,6 +33,38 @@ import rms from '@/test/rxteRms.json';
 import variance from '@/test/rxteVariance.json';
 import threshold from '@/test/rxteAvgCovariance.json';
 import legacy from '@/test/rxteAvgCovariance22.json';
+
+it('inspects RXTE distributions and deletes only the selected four-photon copy', async () => {
+  await openForm(<EventListPage />, 'Refresh event lists');
+  await userEvent.click(await screen.findByText('inspection'));
+  expect(await screen.findByText('Good Time Intervals')).toBeVisible();
+  expect(screen.getAllByRole('row')).toHaveLength(3);
+  await userEvent.click(screen.getByLabelText('Delete inspection'));
+  await userEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+  await waitFor(() => {
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByText('inspection')).toBeNull();
+  });
+  const retained = (await dataApi.listEventLists()).data ?? [];
+  expect(retained.some(item => item.name === 'inspection')).toBe(false);
+  const original = retained.find(item => item.name === 'm82');
+  expect(original?.n_events).toBe(3518);
+  const preview = (await dataApi.getEventListFullPreview('m82', 10000, original?.dataset_id)).data;
+  expect(preview?.times_preview).toHaveLength(3518);
+  await userEvent.click(screen.getByText('m82'));
+  await userEvent.click(await screen.findByRole('tab', { name: 'Distributions' }));
+  type Histogram = HTMLElement & { data: { x: number[]; type: string }[] };
+  const charts = () => document.querySelectorAll<Histogram>('.js-plotly-plot');
+  await waitFor(() => expect(charts()).toHaveLength(2));
+  for (const [index, values] of [preview?.times_preview, preview?.energy_preview].entries()) {
+    const trace = charts()[index].data[0];
+    expect(trace.type).toBe('histogram');
+    expect(trace.x).toHaveLength(3518);
+    expect(trace.x).toEqual(values);
+  }
+  expect(screen.getByText(/All 3,518 events/)).toBeVisible();
+  expect(screen.getByText(/103 events .* fall outside GTI boundaries/)).toBeVisible();
+});
 
 it('preserves the RXTE bispectrum and both binning warnings after a gap refusal', async () => {
   await openM82(<BispectrumPage />);
