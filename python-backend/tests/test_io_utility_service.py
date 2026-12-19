@@ -1719,24 +1719,77 @@ def _uint64_channel_cannot_alias_int64_max_without_warning(tmp_path):
     assert caught == []
 
 
-def test_rmf_unique_pi_work_cap_precedes_public_stingray_call(
-    service, rmf_path, monkeypatch
-):
+XRISM_OBSERVATION = Path(
+    "/Volumes/data/StingrayExplorer/mission-observations/xrism/201114010-jaxa-rev3"
+)
+XRISM_RMF = XRISM_OBSERVATION / "xa201114010rsl_p0px1000.rmf"
+XRISM_PI = XRISM_OBSERVATION / "xa201114010rsl_p0px1000_src.pi.gz"
+
+
+def test_rmf_unique_pi_work_cap_precedes_public_stingray_call(grant_session):
+    if not XRISM_RMF.is_file() or not XRISM_PI.is_file():
+        pytest.skip("Optional verified XRISM Resolve 201114010 native response and spectrum unavailable")
+    grant_session.submit(_rmf_unique_pi_work_cap).result(timeout=60)
+
+
+def _rmf_unique_pi_work_cap():
+    from hashlib import sha256
     import services.io_utility_service as module
 
-    monkeypatch.setattr(module, "MAX_RMF_PI_WORK", 5)
+    assert sha256(XRISM_RMF.read_bytes()).hexdigest() == "bd44fd475b8ca82da62a9d5b250d0bb54e58bf0752a9490dfa2da490e9a14e94"
+    assert sha256(XRISM_PI.read_bytes()).hexdigest() == "00a1eb088aeaa85ffe7ff1841c9014da650f385889f7c58de4a9bad63d043915"
+    with fits.open(XRISM_RMF, memmap=True) as hdus:
+        assert all(hdu.verify_checksum() == hdu.verify_datasum() == 1 for hdu in hdus)
+        table = hdus["EBOUNDS"]
+        assert table.header["TELESCOP"] == "XRISM"
+        assert table.header["INSTRUME"] == "RESOLVE"
+        assert table.header["OBS_ID"] == "201114010"
+        assert table.header["DETCHANS"] == 60000 and table.header["CHANTYPE"] == "PI"
+        channels, lower, upper = [table.data[name].copy() for name in ("CHANNEL", "E_MIN", "E_MAX")]
+    with fits.open(XRISM_PI) as hdus:
+        assert all(hdu.verify_checksum() == hdu.verify_datasum() == 1 for hdu in hdus)
+        measured = hdus["SPECTRUM"]
+        assert measured.header["OBS_ID"] == "201114010"
+        assert measured.header["TELESCOP"] == "XRISM" and measured.header["INSTRUME"] == "RESOLVE"
+        assert measured.header["OBJECT"] == "COMA_OFFSET_N" and measured.header["CHANTYPE"] == "PI"
+        np.testing.assert_array_equal(measured.data["CHANNEL"], channels)
+        counts = measured.data["COUNTS"].copy()
+    assert counts.sum() == 21991 and np.count_nonzero(counts) == 11992
+    positive = channels[counts > 0]
+    maximum = module.MAX_RMF_PI_WORK // len(channels)
+    reference = positive[:maximum]
+    over_limit = positive[:maximum + 1]
+    measured_pi = np.repeat(over_limit, counts[over_limit])
+    token = grant(XRISM_RMF, "read")
+    upstream = []
 
-    def forbidden_call(*args, **kwargs):
-        raise AssertionError("pi_to_energy must not run after the work cap fails")
+    def observe(frame, event, result):
+        if event == "call" and frame.f_code is pi_to_energy.__code__:
+            upstream.append(True)
 
-    monkeypatch.setattr(module, "pi_to_energy", forbidden_call)
-    result = service.convert_pi_values(
-        [0, 0, 1], str(rmf_path), make_grant(rmf_path, "read")
-    )
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        result = IOUtilityService(StateManager()).convert_pi_values(
+            measured_pi, str(XRISM_RMF), token
+        )
+    finally:
+        sys.setprofile(previous)
+    assert not result["success"], result
+    assert f"{len(channels):,} RMF channels x {maximum + 1:,} unique PI values" in result["message"]
+    assert f"work cap is {module.MAX_RMF_PI_WORK:,}" in result["message"]
+    assert upstream == []
 
-    assert result["success"] is False
-    assert "3 RMF channels x 2 unique PI values" in result["message"]
-    assert "work cap is 5" in result["message"]
+    # The adjacent accepted input retains its actual measured multiplicities
+    # and is independently compared with the native mission EBOUNDS midpoint.
+    accepted = np.repeat(reference, counts[reference])
+    assert len(accepted) > len(reference)
+    result = IOUtilityService(StateManager()).convert_pi_values(accepted, str(XRISM_RMF), token)
+    assert result["success"], result
+    rows = result["data"]["rows"]
+    np.testing.assert_array_equal([row["pi"] for row in rows], accepted)
+    expected = (lower[accepted].astype(float) + upper[accepted].astype(float)) / 2
+    np.testing.assert_array_equal([row["energy"] for row in rows], expected)
 
 
 def test_huge_finite_rmf_bounds_have_strict_json_safe_midpoints(tmp_path, grant_session):
@@ -1970,8 +2023,8 @@ def _event_list_without_pi_is_rejected():
     assert "no PI channel" in result["message"]
 
 
-def test_list_exportable_objects_has_honest_capability_matrix(service):
-    result = service.list_exportable_objects()
+def test_list_exportable_objects_has_honest_capability_matrix():
+    result = IOUtilityService(actual_state()).list_exportable_objects()
     assert result["success"], result
     data = result["data"]
     hdf5_supported = data["capability_matrix"]["event_list"]["hdf5"]["supported"]
@@ -2435,276 +2488,240 @@ def _loaded_time_row_cap_precedes_array_materialization():
     assert conversions == []
 
 
-def test_export_refuses_existing_destination_without_changing_it(service, tmp_path):
+def test_export_refuses_existing_destination_without_changing_it(tmp_path, grant_session):
+    grant_session.submit(_export_refuses_existing_destination, tmp_path).result(timeout=60)
+
+
+def _export_refuses_existing_destination(tmp_path):
+    service = IOUtilityService(actual_state())
     path = tmp_path / "existing.json"
     sentinel = b"user-owned sentinel"
     path.write_bytes(sentinel)
     result = service.export_object(
-        "event_list",
-        "events",
-        "json",
-        str(path),
-        make_grant(path, "write"),
+        "event_list", "events", "json", str(path), grant(path, "write"),
     )
-    assert result["success"] is False
+    assert not result["success"]
     assert "already exists" in result["message"]
     assert path.read_bytes() == sentinel
 
 
-def test_export_requires_exact_extension_and_exact_write_grant(service, tmp_path):
+def test_export_requires_exact_extension_and_exact_write_grant(tmp_path, grant_session):
+    grant_session.submit(_export_requires_exact_extension, tmp_path).result(timeout=60)
+
+
+def _export_requires_exact_extension(tmp_path):
+    service = IOUtilityService(actual_state())
     wrong_extension = tmp_path / "events.txt"
     extension_result = service.export_object(
-        "event_list",
-        "events",
-        "json",
-        str(wrong_extension),
-        make_grant(wrong_extension, "write"),
+        "event_list", "events", "json", str(wrong_extension), grant(wrong_extension, "write"),
     )
-    assert extension_result["success"] is False
+    assert not extension_result["success"]
     assert "exact '.json'" in extension_result["message"]
     assert not wrong_extension.exists()
 
     path = tmp_path / "events.json"
     other = tmp_path / "other.json"
-    grant = make_grant(path, "write", signed_path=other)
     grant_result = service.export_object(
-        "event_list", "events", "json", str(path), grant
+        "event_list", "events", "json", str(path), grant(other, "write"),
     )
-    assert grant_result["success"] is False
+    assert not grant_result["success"]
     assert not path.exists()
 
     unsupported = tmp_path / "events.pickle"
     unsupported_result = service.export_object(
-        "event_list",
-        "events",
-        "pickle",
-        str(unsupported),
-        make_grant(unsupported, "write"),
+        "event_list", "events", "pickle", str(unsupported), grant(unsupported, "write"),
     )
-    assert unsupported_result["success"] is False
+    assert not unsupported_result["success"]
     assert "format must be one of" in unsupported_result["message"]
     assert not unsupported.exists()
 
 
-def test_export_row_cap_and_failure_cleanup(service, tmp_path, monkeypatch):
-    import services.io_utility_service as module
+def test_export_row_cap(tmp_path, grant_session):
+    if not NICER_TUTORIAL.is_file():
+        pytest.skip("Optional verified NICER spectral timing tutorial observation unavailable")
+    grant_session.submit(_export_row_cap, tmp_path).result(timeout=60)
 
-    monkeypatch.setattr(module, "MAX_EXPORT_ROWS", 2)
-    capped = tmp_path / "capped.csv"
-    result = service.export_object(
-        "event_list",
-        "events",
-        "csv",
-        str(capped),
-        make_grant(capped, "write"),
+
+def _export_row_cap(tmp_path):
+    from services.io_utility_service import MAX_EXPORT_ROWS
+
+    state = StateManager()
+    state.add_event_data("events", tutorial_rows(MAX_EXPORT_ROWS + 1))
+    path = tmp_path / "capped.json"
+    result = IOUtilityService(state).export_object(
+        "event_list", "events", "json", str(path), grant(path, "write"),
     )
-    assert result["success"] is False
-    assert "operation cap is 2" in result["message"]
-    assert not capped.exists()
+    assert not result["success"]
+    assert f"operation cap is {MAX_EXPORT_ROWS:,}" in result["message"]
+    assert not path.exists() and not list(tmp_path.glob(".stingray-export-*"))
 
-    monkeypatch.setattr(module, "MAX_EXPORT_ROWS", 10)
-    failed = tmp_path / "failed.csv"
 
-    def fail_write(*args, **kwargs):
-        raise OSError("synthetic writer failure")
+@pytest.mark.skipif(os.name != "posix", reason="Native POSIX file-size limit")
+def test_export_writer_failure_cleanup(tmp_path, grant_session):
+    grant_session.submit(_export_writer_failure_cleanup, tmp_path).result(timeout=60)
 
-    monkeypatch.setattr(Table, "write", fail_write)
-    failed_result = service.export_object(
-        "event_list",
-        "events",
-        "csv",
-        str(failed),
-        make_grant(failed, "write"),
-    )
-    assert failed_result["success"] is False
-    assert "synthetic writer failure" in failed_result["message"]
-    assert not failed.exists()
-    assert list(tmp_path.glob(".stingray-export-*")) == []
+
+def _export_writer_failure_cleanup(tmp_path):
+    import resource
+    import signal
+
+    service = IOUtilityService(actual_state())
+    path = tmp_path / "failed.csv"
+    token = grant(path, "write")
+    original_size = resource.getrlimit(resource.RLIMIT_FSIZE)
+    original_signal = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    try:
+        # The real system rejects an actual CSV write after it reaches 128
+        # bytes. Scope the native limit to this disposable backend process.
+        resource.setrlimit(resource.RLIMIT_FSIZE, (128, original_size[1]))
+        result = service.export_object("event_list", "events", "csv", str(path), token)
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, original_size)
+        signal.signal(signal.SIGXFSZ, original_signal)
+    assert not result["success"], result
+    assert "File too large" in result["message"], result
+    assert not path.exists() and not list(tmp_path.glob(".stingray-export-*"))
+
+
+def _posix_export_at_boundary(state, path, boundary, action):
+    """Observe the real publication call and perform the actual private-path operation."""
+    token = grant(path, "write")
+    triggered = []
+
+    def observe(frame, event, result):
+        if event == "call" and frame.f_code is boundary and not triggered:
+            triggered.append(True)
+            action(frame)
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        result = IOUtilityService(state).export_object(
+            "event_list", "events", "json", str(path), token,
+        )
+    finally:
+        sys.setprofile(previous)
+    assert triggered == [True]
+    return result
 
 
 @pytest.mark.skipif(
     os.name != "posix",
-    reason="POSIX descriptor injection; NTFS races are tested in test_windows_secure_publication",
+    reason="POSIX descriptor race; NTFS races are tested in test_windows_secure_publication",
 )
-def test_export_detects_destination_replacement_and_does_not_delete_replacement(
-    service, tmp_path, monkeypatch
-):
+def test_export_detects_destination_replacement_and_does_not_delete_replacement(tmp_path, grant_session):
+    grant_session.submit(_export_detects_destination_replacement, tmp_path).result(timeout=60)
+
+
+def _export_detects_destination_replacement(tmp_path):
+    from services.secure_publication import PosixSecurePublication
+
     destination = tmp_path / "events.json"
     attacker_file = tmp_path / "replacement.json"
     replacement_bytes = b'{"user":"replacement"}'
     attacker_file.write_bytes(replacement_bytes)
 
-    real_link = os.link
-
-    def replace_before_publish(source, target, **kwargs):
-        os.replace(attacker_file, destination)
-        return real_link(source, target, **kwargs)
-
-    monkeypatch.setattr(os, "link", replace_before_publish)
-    result = service.export_object(
-        "event_list",
-        "events",
-        "json",
-        str(destination),
-        make_grant(destination, "write"),
+    result = _posix_export_at_boundary(
+        actual_state(), destination, PosixSecurePublication.publish.__code__,
+        lambda frame: os.replace(attacker_file, destination),
     )
-    assert result["success"] is False
+    assert not result["success"]
     assert "already exists" in result["message"]
-    # Atomic publication refuses the replacement, and cleanup touches only the
-    # private staging artifact rather than this user-visible destination.
     assert destination.read_bytes() == replacement_bytes
-    assert list(tmp_path.glob(".stingray-export-*")) == []
+    assert not list(tmp_path.glob(".stingray-export-*"))
 
 
 @pytest.mark.skipif(
     os.name != "posix",
-    reason="POSIX descriptor injection; NTFS races are tested in test_windows_secure_publication",
+    reason="POSIX descriptor race; NTFS races are tested in test_windows_secure_publication",
 )
-def test_export_parent_swap_cannot_redirect_staging_or_cleanup(
-    service, tmp_path, monkeypatch
-):
-    import services.io_utility_service as module
+def test_export_parent_swap_cannot_redirect_staging_or_cleanup(tmp_path, grant_session):
+    grant_session.submit(_export_parent_swap_cannot_redirect_staging_or_cleanup, tmp_path).result(timeout=60)
+
+
+def _export_parent_swap_cannot_redirect_staging_or_cleanup(tmp_path):
+    from services.secure_publication import PosixSecurePublication
 
     selected_parent = tmp_path / "selected-parent"
     selected_parent.mkdir()
     moved_parent = tmp_path / "moved-parent"
     destination = selected_parent / "events.json"
-    grant = make_grant(destination, "write")
-    real_mkdir = os.mkdir
-    swapped = False
 
-    def swap_before_staging(name, mode=0o777, *, dir_fd=None):
-        nonlocal swapped
-        if not swapped and str(name).startswith(".stingray-export-"):
-            swapped = True
-            os.rename(selected_parent, moved_parent)
-            real_mkdir(selected_parent, 0o755)
-            (selected_parent / "sentinel").write_bytes(b"replacement directory")
-        return real_mkdir(name, mode, dir_fd=dir_fd)
+    def swap(frame):
+        selected_parent.rename(moved_parent)
+        selected_parent.mkdir()
+        (selected_parent / "sentinel").write_bytes(b"replacement directory")
 
-    monkeypatch.setattr(module.os, "mkdir", swap_before_staging)
-    result = service.export_object(
-        "event_list",
-        "events",
-        "json",
-        str(destination),
-        grant,
+    result = _posix_export_at_boundary(
+        actual_state(), destination, PosixSecurePublication.reserve_staging.__code__, swap,
     )
-
-    assert result["success"] is False
+    assert not result["success"]
     assert (selected_parent / "sentinel").read_bytes() == b"replacement directory"
     assert not destination.exists()
     assert not (moved_parent / destination.name).exists()
-    assert list(moved_parent.glob(".stingray-export-*")) == []
+    assert not list(moved_parent.glob(".stingray-export-*"))
 
 
 @pytest.mark.skipif(
     os.name != "posix",
-    reason="POSIX descriptor injection; NTFS races are tested in test_windows_secure_publication",
+    reason="POSIX descriptor race; NTFS races are tested in test_windows_secure_publication",
 )
-def test_export_cleanup_uses_pinned_directories_after_parent_swap(
-    service, tmp_path, monkeypatch
-):
-    import services.io_utility_service as module
+def test_export_cleanup_uses_pinned_directories_after_parent_swap(tmp_path, grant_session):
+    grant_session.submit(_export_cleanup_uses_pinned_directories, tmp_path).result(timeout=60)
+
+
+def _export_cleanup_uses_pinned_directories(tmp_path):
+    from services.secure_publication import _unlink_owned_entry
 
     selected_parent = tmp_path / "selected-parent"
     selected_parent.mkdir()
     moved_parent = tmp_path / "moved-parent"
     destination = selected_parent / "events.json"
-    grant = make_grant(destination, "write")
     replacement_bytes = b"replacement staging artifact"
-    real_mkdir = os.mkdir
-    real_unlink = os.unlink
-    replacement_artifact: Path | None = None
+    replacement = []
 
-    def swap_before_cleanup(name, *, dir_fd=None):
-        nonlocal replacement_artifact
-        if replacement_artifact is None and str(name).startswith("artifact"):
-            os.rename(selected_parent, moved_parent)
-            real_mkdir(selected_parent, 0o755)
-            staging_name = next(moved_parent.glob(".stingray-export-*")).name
-            replacement_staging = selected_parent / staging_name
-            real_mkdir(replacement_staging, 0o700)
-            replacement_artifact = replacement_staging / str(name)
-            replacement_artifact.write_bytes(replacement_bytes)
-        return real_unlink(name, dir_fd=dir_fd)
+    def swap(frame):
+        selected_parent.rename(moved_parent)
+        selected_parent.mkdir()
+        staging_name = next(moved_parent.glob(".stingray-export-*")).name
+        replacement_staging = selected_parent / staging_name
+        replacement_staging.mkdir()
+        artifact = replacement_staging / frame.f_locals["name"]
+        artifact.write_bytes(replacement_bytes)
+        replacement.append(artifact)
 
-    monkeypatch.setattr(module.os, "unlink", swap_before_cleanup)
-    result = service.export_object(
-        "event_list",
-        "events",
-        "json",
-        str(destination),
-        grant,
-    )
-
+    result = _posix_export_at_boundary(actual_state(), destination, _unlink_owned_entry.__code__, swap)
     assert result["success"], result
-    assert replacement_artifact is not None
-    assert replacement_artifact.read_bytes() == replacement_bytes
+    assert len(replacement) == 1 and replacement[0].read_bytes() == replacement_bytes
     assert (moved_parent / destination.name).is_file()
     assert not destination.exists()
-    assert list(moved_parent.glob(".stingray-export-*")) == []
+    assert not list(moved_parent.glob(".stingray-export-*"))
 
 
 @pytest.mark.skipif(
     os.name != "posix",
-    reason="POSIX descriptor injection; NTFS races are tested in test_windows_secure_publication",
+    reason="POSIX descriptor race; NTFS races are tested in test_windows_secure_publication",
 )
-def test_export_cleanup_retains_replacement_staging_directory(
-    service, tmp_path, monkeypatch
-):
-    import services.io_utility_service as module
+def test_export_cleanup_retains_replacement_staging_directory(tmp_path, grant_session):
+    grant_session.submit(_export_cleanup_retains_replacement_staging_directory, tmp_path).result(timeout=60)
+
+
+def _export_cleanup_retains_replacement_staging_directory(tmp_path):
+    from services.secure_publication import _rmdir_owned_entry
 
     destination = tmp_path / "events.json"
-    real_open = os.open
-    real_close = os.close
-    real_mkdir = os.mkdir
-    real_rename = os.rename
-    parent_descriptor: int | None = None
-    staging_descriptor: int | None = None
-    staging_name: str | None = None
-    replacement_created = False
+    replacement = []
 
-    def tracked_open(name, flags, *args, **kwargs):
-        nonlocal parent_descriptor, staging_descriptor, staging_name
-        descriptor = real_open(name, flags, *args, **kwargs)
-        if Path(name) == tmp_path.resolve():
-            parent_descriptor = descriptor
-        elif str(name).startswith(".stingray-export-"):
-            staging_descriptor = descriptor
-            staging_name = str(name)
-        return descriptor
+    def swap(frame):
+        directory = tmp_path / frame.f_locals["name"]
+        original = directory.with_name(directory.name + ".original")
+        directory.rename(original)
+        directory.mkdir()
+        replacement.extend((directory, original))
 
-    def swap_before_staging_close(descriptor):
-        nonlocal replacement_created
-        if descriptor == staging_descriptor and not replacement_created:
-            assert parent_descriptor is not None
-            assert staging_name is not None
-            real_rename(
-                staging_name,
-                f"{staging_name}.original",
-                src_dir_fd=parent_descriptor,
-                dst_dir_fd=parent_descriptor,
-            )
-            real_mkdir(staging_name, 0o700, dir_fd=parent_descriptor)
-            replacement_created = True
-        return real_close(descriptor)
-
-    monkeypatch.setattr(module.os, "open", tracked_open)
-    monkeypatch.setattr(module.os, "close", swap_before_staging_close)
-    result = service.export_object(
-        "event_list",
-        "events",
-        "json",
-        str(destination),
-        make_grant(destination, "write"),
-    )
-
+    result = _posix_export_at_boundary(actual_state(), destination, _rmdir_owned_entry.__code__, swap)
     assert result["success"], result
-    assert replacement_created
-    assert staging_name is not None
-    assert (tmp_path / staging_name).is_dir()
-    assert (tmp_path / f"{staging_name}.original").is_dir()
+    assert len(replacement) == 2 and all(path.is_dir() for path in replacement)
     assert any("identity changed" in warning for warning in result["warnings"])
 
 
@@ -2778,10 +2795,16 @@ def test_export_closes_raw_descriptors_on_setup_failure(
         assert staging_entries == []
 
 
-def test_success_payloads_are_strict_json_serializable(service, rmf_path):
+def test_success_payloads_are_strict_json_serializable(grant_session):
+    grant_session.submit(_success_payloads_are_strict_json_serializable).result(timeout=60)
+
+
+def _success_payloads_are_strict_json_serializable():
+    service = IOUtilityService(actual_state())
+    path, (channels, _, _) = actual_response()
     results = [
-        service.inspect_rmf(str(rmf_path), make_grant(rmf_path, "read")),
-        service.convert_pi_values([0, 1], str(rmf_path), make_grant(rmf_path, "read")),
+        service.inspect_rmf(str(path), grant(path, "read")),
+        service.convert_pi_values(channels[[0, -1]].tolist(), str(path), grant(path, "read")),
         service.list_exportable_objects(),
     ]
     for result in results:
@@ -2830,66 +2853,102 @@ def test_all_routes_are_registered_and_offload_to_threads():
         assert "asyncio.to_thread" in inspect.getsource(route.endpoint), route.path
 
 
-@pytest.mark.asyncio
-async def test_io_route_remains_responsive_while_service_runs(monkeypatch):
-    def slow_list(self):
-        time.sleep(0.6)
-        return {"success": True, "data": {}, "message": "ok", "error": None}
+def test_io_route_remains_responsive_while_service_runs(grant_session):
+    grant_session.submit(run_async, _io_route_remains_responsive).result(timeout=60)
 
-    monkeypatch.setattr(IOUtilityService, "list_exportable_objects", slow_list)
+
+async def _io_route_remains_responsive():
+    import threading
+
+    app = FastAPI()
+    app.state.state_manager = actual_state()
+    app.state.performance_monitor = None
+    app.include_router(io_utility_routes.router, prefix="/api/utilities/io")
+    path, _ = actual_response()
+    data = {"rmf_path": str(path), "rmf_grant": grant(path, "read")}
+    entered = threading.Event()
+    release = threading.Event()
+    def observe(frame, event, result):
+        if event == "call" and frame.f_code is IOUtilityService.inspect_rmf.__code__:
+            entered.set()
+            assert release.wait(5), "real I/O worker remained blocked"
+
+    previous = threading.getprofile()
+    threading.setprofile(observe)
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            work = asyncio.create_task(client.post("/api/utilities/io/inspect-rmf", json=data))
+            try:
+                for _ in range(100):
+                    if entered.is_set():
+                        break
+                    await asyncio.sleep(.01)
+                assert entered.is_set() and not work.done()
+                response = await asyncio.wait_for(client.get("/api/utilities/io/exportable-objects"), timeout=2)
+                assert response.status_code == 200 and response.json()["success"]
+                assert not work.done()
+            finally:
+                release.set()
+            inspection = await work
+    finally:
+        threading.setprofile(previous)
+    assert inspection.status_code == 200 and inspection.json()["success"]
+    assert inspection.json()["data"]["channel_count"] == 4096
+
+
+def test_convert_pi_route_end_to_end(grant_session):
+    grant_session.submit(run_async, _convert_pi_route_end_to_end).result(timeout=60)
+
+
+async def _convert_pi_route_end_to_end():
     app = FastAPI()
     app.state.state_manager = StateManager()
     app.state.performance_monitor = None
     app.include_router(io_utility_routes.router, prefix="/api/utilities/io")
-
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        slow_task = asyncio.create_task(
-            client.get("/api/utilities/io/exportable-objects")
-        )
-        started = time.monotonic()
-        await asyncio.sleep(0)
-        await asyncio.sleep(0.05)
-        elapsed = time.monotonic() - started
-        response = await slow_task
-    assert response.status_code == 200
-    assert elapsed < 0.4, f"event loop was blocked for {elapsed:.2f}s"
-
-
-@pytest.mark.asyncio
-async def test_convert_pi_route_end_to_end(rmf_path):
-    app = FastAPI()
-    app.state.state_manager = StateManager()
-    app.state.performance_monitor = None
-    app.include_router(io_utility_routes.router, prefix="/api/utilities/io")
+    path, (channels, lower, upper) = actual_response()
+    selected = np.array([3, 781, 4095])
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.post(
             "/api/utilities/io/convert-pi",
             json={
-                "pi_values": [0, 2],
-                "rmf_path": str(rmf_path),
-                "rmf_grant": make_grant(rmf_path, "read"),
+                "pi_values": channels[selected].tolist(),
+                "rmf_path": str(path),
+                "rmf_grant": grant(path, "read"),
             },
         )
     assert response.status_code == 200
     body = response.json()
     assert body["success"], body
-    assert [row["pi"] for row in body["data"]["rows"]] == [0, 2]
+    rows = body["data"]["rows"]
+    assert [row["pi"] for row in rows] == channels[selected].tolist()
+    np.testing.assert_array_equal(
+        [row["energy"] for row in rows],
+        (lower[selected].astype(float) + upper[selected].astype(float)) / 2,
+    )
 
 
 @pytest.mark.parametrize("export_format", ["json", "ecsv", "fits", "hdf5"])
 def test_saved_result_with_selection_exports_lineage_as_metadata(
-    service, io_state, tmp_path, export_format
+    tmp_path, export_format, grant_session
 ):
+    grant_session.submit(_saved_result_with_selection_exports_lineage, tmp_path, export_format).result(timeout=60)
+
+
+def _saved_result_with_selection_exports_lineage(tmp_path, export_format):
     from models.event_selection import EventSelection
 
-    rng = np.random.default_rng(11)
-    times = np.sort(rng.uniform(0.0, 64.0, 20_000))
-    energy = rng.uniform(0.5, 10.0, 20_000)
-    io_state.add_event_data(
-        "banded", EventList(time=times, energy=energy, gti=[[0.0, 64.0]])
-    )
+    io_state = StateManager()
+    from tests.mission_nicer import reference_events as nicer_events
+
+    measured = nicer_events()
+    start, stop = measured.gti[np.argmax(np.diff(measured.gti, axis=1))]
+    stop = start + 1024
+    observed = measured.apply_mask((measured.time >= start) & (measured.time < stop))
+    observed.gti = np.array([[start, stop]])
+    io_state.add_event_data("banded", observed)
+    service = IOUtilityService(io_state)
     timing_result = TimingService(io_state).calculate_coherence(
         "banded",
         "banded",
@@ -2914,7 +2973,7 @@ def test_saved_result_with_selection_exports_lineage_as_metadata(
         "band coherence",
         export_format,
         str(path),
-        make_grant(path, "write"),
+        grant(path, "write"),
     )
     assert exported["success"], exported
     if export_format == "json":
@@ -3148,6 +3207,22 @@ def _response_lookup_unitless_and_bounded(tmp_path):
     data = service.inspect_rmf(str(response), grant(response, "read"))["data"]
     assert data["match_count"] == len(channels) and data["preview_truncated"]
     assert [item["channel"] for item in data["preview_rows"]] == channels[:500].tolist()
+
+    # Deliberately corrupt a genuine response copy by replacing each retained
+    # channel's bounds with the enclosing measured interval. The scientific
+    # calibration is invalid, but inspection must still bound a broad lookup.
+    path = tmp_path / "overlap.rmf"
+    def overlap(channels, lower, upper):
+        return channels, np.full_like(lower, lower.min()), np.full_like(upper, upper.max())
+    measured_response_copy(path, rows=slice(100, 612), mutate=overlap)
+    with fits.open(path) as hdus:
+        interval = hdus["EBOUNDS"].data[0]
+        energy = (float(interval["E_MIN"]) + float(interval["E_MAX"])) / 2
+    result = service.inspect_rmf(str(path), grant(path, "read"), energy_kev=energy)
+    assert result["success"], result
+    data = result["data"]
+    assert data["match_count"] == 512 and data["preview_truncated"]
+    assert [item["channel"] for item in data["preview_rows"]] == channels[100:600].tolist()
 
 
 @pytest.mark.parametrize("fmt", ["ecsv", "json", "fits"])
