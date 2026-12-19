@@ -95,8 +95,9 @@ const AnalysisResultIdentity: React.FC<AnalysisResultIdentityProps> = ({
     >
       {status === 'stale' ? (
         <Alert severity="warning">
-          This result belongs to a previous backend session and is read-only. Recompute it before
-          using backend objects.
+          This result belongs to a previous backend session and is read-only.
+          {' '}If you reopened a project, select the saved object again to use it.
+          To export it, match the result ID in General I/O.
         </Alert>
       ) : status === 'previous' && !latestRequestCancelled ? (
         <Alert severity="info">

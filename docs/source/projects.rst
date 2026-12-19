@@ -86,11 +86,14 @@ shown read-only: new calculations use the current Stingray, and may differ from
 the saved ones. Saved diagnostics stay attached to the same immutable parent
 result and remain visible without making new diagnostic requests. An older
 project without a recorded parent ID cannot use its snapshot to request a
-backend calculation by name alone.
+backend calculation by name alone. To use a saved light curve in a new
+analysis, select it under **Stored light curves** and click **View**.
+This retrieves the original curve without repeating the calculation.
 
 The native **File → Open Project** command opens the same workflow. To export a
 stored scientific object after reopening, choose **File → Export**, select the
-object and format, and choose a fresh destination. The export panel reports
+object and format, check the result ID against the saved analysis and
+choose a fresh destination. The export panel reports
 whether the written file passed its semantic round-trip check.
 
 Older projects

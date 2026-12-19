@@ -1,0 +1,116 @@
+{
+  "observation_sha256": "34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d",
+  "products": {
+    "original": {
+      "request": {
+        "event_list_name": "m82",
+        "expected_dataset_id": "2c005237-e56f-42c5-8e36-395908fd184a",
+        "dt": 0.125,
+        "norm": "leahy",
+        "output_name": "m82_power"
+      },
+      "product": {
+        "name": "m82_power",
+        "result_id": "91d163f2-b1ec-4f51-abac-552b3357a4dd",
+        "backend_session_id": "cce73c88-42e6-44e9-8060-5a8a682d0a68",
+        "created_at": "2026-12-19T02:03:56.631121+00:00",
+        "operation": "power_spectrum",
+        "inputs": [
+          {
+            "name": "m82",
+            "dataset_id": "2c005237-e56f-42c5-8e36-395908fd184a",
+            "n_events": 3518,
+            "time_range": [
+              "503797844.97045517",
+              "503797946.6809172"
+            ],
+            "gti": [
+              [
+                "503797844.7161176",
+                "503797943.72047234"
+              ]
+            ],
+            "timing": {
+              "mjdref": "49353.000696574076",
+              "timesys": "tdb",
+              "timeref": "solarsystem",
+              "ephem": "de430",
+              "mission": "xte",
+              "instr": "PCA"
+            },
+            "instrument_time_resolution": 9.5367431640625e-07,
+            "energy_range": [
+              1.95,
+              126.87
+            ],
+            "pi_range": [
+              2,
+              255
+            ],
+            "calibration": {
+              "method": "reader_derived"
+            }
+          }
+        ],
+        "parameters": {
+          "dt": 0.125,
+          "norm": "leahy",
+          "output_name": "m82_power",
+          "requested_dt": 0.125,
+          "segment_size": 99.0,
+          "analysis_gti": [
+            [
+              "503797844.7161176",
+              "503797943.7161176"
+            ]
+          ]
+        }
+      }
+    },
+    "alternate": {
+      "request": {
+        "event_list_name": "m82_reloaded",
+        "expected_dataset_id": "105f53b6-f6cb-47d3-94ba-be060e0322ca",
+        "dt": 0.125,
+        "norm": "frac",
+        "output_name": "m82_fractional"
+      },
+      "product": {
+        "name": "m82_fractional",
+        "result_id": "63bd310a-fb5e-4c8f-8cac-92340c27de84",
+        "backend_session_id": "cce73c88-42e6-44e9-8060-5a8a682d0a68",
+        "created_at": "2026-12-19T02:03:56.633392+00:00"
+      }
+    },
+    "anonymous": {
+      "request": {
+        "event_list_name": "m82",
+        "expected_dataset_id": "2c005237-e56f-42c5-8e36-395908fd184a",
+        "dt": 0.125,
+        "norm": "leahy",
+        "output_name": null
+      },
+      "product": {
+        "name": null,
+        "result_id": "84947909-6663-4b77-ac35-7d330de09d27",
+        "backend_session_id": "cce73c88-42e6-44e9-8060-5a8a682d0a68",
+        "created_at": "2026-12-19T02:03:56.634841+00:00"
+      }
+    },
+    "repeated": {
+      "request": {
+        "event_list_name": "m82",
+        "expected_dataset_id": "776568d9-8cbd-456f-b327-b9001e575c78",
+        "dt": 0.125,
+        "norm": "leahy",
+        "output_name": "m82_power"
+      },
+      "product": {
+        "name": "m82_power",
+        "result_id": "263ea99d-30eb-48e0-aed7-341956f0c5b2",
+        "backend_session_id": "b3de6308-ff37-402e-b13e-f3ba30f67f5a",
+        "created_at": "2026-12-19T02:03:56.635996+00:00"
+      }
+    }
+  }
+}
