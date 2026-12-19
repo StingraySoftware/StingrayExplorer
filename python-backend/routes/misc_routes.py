@@ -102,6 +102,7 @@ class EqualCountEnergyRangesRequest(UtilityRequest):
     n_ranges: StrictInt
     energies: Optional[NumericArray] = None
     event_list_name: Optional[StrictStr] = None
+    expected_dataset_id: Optional[StrictStr] = Field(default=None, min_length=1, max_length=128)
     energy_min: Optional[StrictFloat] = None
     energy_max: Optional[StrictFloat] = None
     energy_unit: StrictStr = "keV"
@@ -258,6 +259,7 @@ async def equal_count_ranges(
         n_ranges=request.n_ranges,
         energies=request.energies,
         event_list_name=request.event_list_name,
+        expected_dataset_id=request.expected_dataset_id,
         energy_min=request.energy_min,
         energy_max=request.energy_max,
         energy_unit=request.energy_unit,

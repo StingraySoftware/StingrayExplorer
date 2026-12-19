@@ -901,3 +901,44 @@ def test_limits_exported_by_capabilities_match_service_constants(service):
     assert limits["max_exact_output_values"] == MAX_EXACT_OUTPUT
     assert limits["max_fft_samples"] == MAX_FFT_SAMPLES
     assert limits["max_poisson_count"] == MAX_POISSON_LOOKUP_COUNT
+
+
+def test_equal_count_energy_source_replaced_during_real_calculation_is_refused(state_manager):
+    state_manager.add_event_data("science", observed_window(((0, 10),)))
+    identity = state_manager.get_event_identity("science")
+    replacement = observed_window(((12, 20),))
+
+    def replace_before_return(frame, event, _arg):
+        if event == "return" and frame.f_code is equal_count_energy_ranges.__code__:
+            state_manager.add_event_data("science", replacement)
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(replace_before_return)
+        result = MiscService(state_manager).equal_count_ranges(n_ranges=4, event_list_name="science")
+    finally:
+        sys.setprofile(previous)
+    assert state_manager.get_event_identity("science") != identity
+    assert not result["success"] and "replaced" in result["message"], result
+
+
+def test_equal_count_energy_pins_real_source_and_rejects_replaced_id(state_manager):
+    measured = observed_window(((0, 10),))
+    state_manager.add_event_data("science", measured)
+    identity = state_manager.get_event_identity("science")
+    service = MiscService(state_manager)
+    result = service.equal_count_ranges(n_ranges=4, event_list_name="science", expected_dataset_id=identity)
+    assert result["success"], result
+    data = result["data"]
+    assert data["source_dataset_id"] == identity
+    assert data["provenance"]["input_source"] == {"kind": "event_list", "name": "science", "dataset_id": identity}
+    np.testing.assert_allclose(data["bin_edges"], np.percentile(measured.energy, np.linspace(0, 100, 5)))
+    replacement = observed_window(((12, 20),))
+    state_manager.add_event_data("science", replacement)
+    stale = service.equal_count_ranges(n_ranges=4, event_list_name="science", expected_dataset_id=identity)
+    assert not stale["success"] and "replaced" in stale["message"]
+    legacy = service.equal_count_ranges(n_ranges=4, event_list_name="science")
+    assert legacy["success"] and legacy["data"]["source_dataset_id"] != identity
+    np.testing.assert_allclose(legacy["data"]["bin_edges"], np.percentile(replacement.energy, np.linspace(0, 100, 5)))
+    invalid = service.equal_count_ranges(n_ranges=4, energies=measured.energy, expected_dataset_id=identity)
+    assert not invalid["success"] and "only valid" in invalid["message"]

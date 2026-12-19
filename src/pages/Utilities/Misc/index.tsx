@@ -36,6 +36,9 @@ import {
   type ResultCell,
 } from '@/components/utilities/UtilityResult';
 import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
+import { useEventLists } from '@/hooks/useEventLists';
+import { useBackendContext } from '@/context/BackendContext';
+import { captureBackendEpoch } from '@/api/backendEpoch';
 import {
   miscApi,
   type BaselineData,
@@ -940,11 +943,19 @@ function EnergyRangesWorkbench({ capabilities }: { capabilities?: MiscCapabiliti
   const [source, setSource] = useWorkspaceState<'pasted' | 'event'>(energyRangesFields.source, 'pasted');
   const [energiesText, setEnergiesText] = useWorkspaceState(energyRangesFields.energiesText, '');
   const [eventList, setEventList] = useWorkspaceState(energyRangesFields.eventList, '');
+  const [datasetId, setDatasetId] = useWorkspaceState('Utilities/Misc/EnergyRangesWorkbench:datasetId', '');
+  const { data: eventLists } = useEventLists();
+  const selected = eventLists?.find(item => item.name === eventList);
+  const sourceId = datasetId || selected?.dataset_id;
   const [rangeCount, setRangeCount] = useWorkspaceState(energyRangesFields.rangeCount, '4');
   const [minimum, setMinimum] = useWorkspaceState(energyRangesFields.minimum, '');
   const [maximum, setMaximum] = useWorkspaceState(energyRangesFields.maximum, '');
   const [unit, setUnit] = useWorkspaceState(energyRangesFields.unit, 'keV');
   const runner = useAnalysisRunner<EnergyRangesData>('Equal-count energy ranges');
+  const onEventListChange = (name: string) => {
+    if (!name) setDatasetId('');
+    setEventList(name);
+  };
   const maxValues = capabilities?.limits.max_array_values;
   const energies = React.useMemo(() => parseNumericArray(energiesText, 'Energies', maxValues), [energiesText, maxValues]);
   const nRanges = parsePositiveInteger(rangeCount);
@@ -958,7 +969,7 @@ function EnergyRangesWorkbench({ capabilities }: { capabilities?: MiscCapabiliti
     if (!validationError && energies.value && nRanges !== null && energies.value.length < nRanges) validationError = `At least ${nRanges} energy values are required for ${nRanges} ranges`;
     if (!validationError && unit.trim().length === 0) validationError = 'Energy unit is required for pasted values';
   }
-  if (!validationError && source === 'event' && eventList === '') validationError = 'Choose an EventList with energy data';
+  if (!validationError && source === 'event' && (!selected || (datasetId && selected.dataset_id !== datasetId))) validationError = 'Choose an EventList with energy data';
   if (!validationError && lower.error) validationError = lower.error;
   if (!validationError && upper.error) validationError = upper.error;
   if (!validationError && lower.value !== null && upper.value !== null && lower.value >= upper.value) validationError = 'Minimum energy must be smaller than maximum energy';
@@ -988,7 +999,7 @@ function EnergyRangesWorkbench({ capabilities }: { capabilities?: MiscCapabiliti
       );
     } else if (source === 'event') {
       void runner.run(() =>
-        miscApi.equalCountEnergyRanges({ ...commonParams, event_list_name: eventList })
+        miscApi.equalCountEnergyRanges({ ...commonParams, event_list_name: eventList, ...(sourceId && { expected_dataset_id: sourceId }) })
       );
     }
   };
@@ -1019,7 +1030,9 @@ function EnergyRangesWorkbench({ capabilities }: { capabilities?: MiscCapabiliti
             <EventListSelector
               label="Energy EventList"
               value={eventList}
-              onChange={setEventList}
+              expectedDatasetId={datasetId}
+              onDatasetIdChange={setDatasetId}
+              onChange={onEventListChange}
               requiredCapability="energy"
             />
             <Alert severity="info">Loaded EventList energy follows Stingray's public keV convention. The source object is copied for read-only calculation and is not mutated.</Alert>
@@ -1039,8 +1052,13 @@ function EnergyRangesWorkbench({ capabilities }: { capabilities?: MiscCapabiliti
         }}>
         <ResultCard {...runner} emptyText="Choose exactly one energy source and calculate equal-count ranges.">
           {(result) => {
+            const resultSource = result.provenance.input_source;
+            const historicalSource = runner.resultStale || (source === 'event'
+              ? resultSource.kind !== 'event_list' || !sourceId || result.source_dataset_id !== sourceId || selected?.dataset_id !== sourceId
+              : resultSource.kind !== 'pasted_values');
             const rows = result.counts.map((count, index) => ({ bin: index + 1, lower: result.bin_edges[index], upper: result.bin_edges[index + 1], count }));
             return <>
+              {historicalSource ? <Alert severity="warning">Saved energy ranges are for a previous source. Run again to calculate ranges for the current selection.</Alert> : null}
               <Alert severity="info">Edges use {result.energy_unit}; counts are dimensionless event counts. {result.selected_count.toLocaleString()} selected and {result.excluded_count.toLocaleString()} excluded by the requested limits.</Alert>
               <PlotlyChart workspaceKey={energyRangesFields.chart} data={[{ x: previewValues(result.plot_preview, 'rank'), y: previewValues(result.plot_preview, 'energy'), type: 'scattergl', mode: 'markers', name: 'Sorted energy' } as Data]} layout={{ xaxis: { title: { text: 'Selected-event rank' } }, yaxis: { title: { text: `Energy (${result.energy_unit})` } } }} />
               <NumericResultTable title="Exact energy ranges" columns={[{ key: 'bin', label: 'Range' }, { key: 'lower', label: 'Lower edge', unit: result.energy_unit }, { key: 'upper', label: 'Upper edge', unit: result.energy_unit }, { key: 'count', label: 'Event count' }]} rows={rows} />
@@ -1057,8 +1075,11 @@ const MiscPage: React.FC = () => {
   const [visitedTabs, setVisitedTabs] = React.useState<Set<MainTab>>(
     () => new Set<MainTab>(['rebin'])
   );
+  const { generation, isReady } = useBackendContext();
+  const epoch = captureBackendEpoch().version;
   const capabilitiesQuery = useQuery({
-    queryKey: ['misc-utility-capabilities'],
+    queryKey: generation === null ? ['misc-utility-capabilities'] : ['misc-utility-capabilities', generation, epoch],
+    enabled: generation === null || isReady,
     queryFn: async () => {
       const response = await miscApi.capabilities();
       if (!response.success || !response.data) throw new Error(response.error || response.message || 'Failed to load Misc utility capabilities');

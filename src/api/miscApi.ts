@@ -9,6 +9,7 @@ export interface UtilityProvenance {
   input_source: {
     kind: 'installed_runtime' | 'pasted_values' | 'parameters' | 'pasted_matrix' | 'event_list';
     name?: string;
+    dataset_id?: string;
   };
   parameters: Record<string, string | number | boolean | null>;
   stingray_version: string;
@@ -167,6 +168,7 @@ export interface StandardErrorData extends UtilityData {
 }
 
 export interface EnergyRangesData extends UtilityData {
+  source_dataset_id?: string;
   bin_edges: NullableNumber[];
   counts: NullableNumber[];
   n_ranges: number;
@@ -212,8 +214,8 @@ interface EnergyRangesCommonParams {
 }
 
 export type EnergyRangesParams = EnergyRangesCommonParams & (
-  | { energies: number[]; event_list_name?: never }
-  | { energies?: never; event_list_name: string }
+  | { energies: number[]; event_list_name?: never; expected_dataset_id?: never }
+  | { energies?: never; event_list_name: string; expected_dataset_id?: string }
 );
 
 export const miscApi = {
@@ -297,6 +299,7 @@ export const miscApi = {
       n_ranges: params.n_ranges,
       energies: 'energies' in params ? params.energies : null,
       event_list_name: 'event_list_name' in params ? params.event_list_name : null,
+      ...(params.expected_dataset_id && { expected_dataset_id: params.expected_dataset_id }),
       energy_min: params.energy_min ?? null,
       energy_max: params.energy_max ?? null,
       energy_unit: params.energy_unit,

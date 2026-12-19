@@ -1693,6 +1693,7 @@ class MiscService(BaseService):
         energy_min: Optional[Any] = None,
         energy_max: Optional[Any] = None,
         energy_unit: str = "keV",
+        expected_dataset_id: Optional[str] = None,
     ) -> dict[str, Any]:
         """Create approximately equal-count energy ranges from one exact source."""
 
@@ -1704,6 +1705,9 @@ class MiscService(BaseService):
                     "provide exactly one energy source: energies or event_list_name"
                 )
 
+            if expected_dataset_id is not None and not has_event:
+                return self._invalid("expected_dataset_id is only valid for a loaded EventList")
+
             if not isinstance(energy_unit, str) or not energy_unit.strip():
                 return self._invalid("energy_unit must be a non-empty unit label")
             if energy_unit != energy_unit.strip() or len(energy_unit) > 32:
@@ -1713,6 +1717,7 @@ class MiscService(BaseService):
 
             source: dict[str, Any]
             source_snapshot = False
+            source_id = None
             if has_event:
                 if not isinstance(event_list_name, str) or not event_list_name:
                     return self._invalid("event_list_name must be a non-empty string")
@@ -1721,11 +1726,15 @@ class MiscService(BaseService):
                         "loaded EventList.energy values use keV by the public Stingray "
                         "contract; energy_unit must be 'keV' for this source"
                     )
+                source_id = expected_dataset_id or self.state.get_event_identity(event_list_name)
+                if source_id is None:
+                    return self._invalid(f"EventList '{event_list_name}' was not found")
                 event_list = self.state.copy_event_data(
                     event_list_name,
                     max_events=MAX_ARRAY_INPUT,
                     max_cells=MAX_STATE_SNAPSHOT_CELLS,
                     max_bytes=MAX_STATE_SNAPSHOT_BYTES,
+                    expected_dataset_id=source_id,
                 )
                 if event_list is None:
                     return self._invalid(f"EventList '{event_list_name}' was not found")
@@ -1740,7 +1749,7 @@ class MiscService(BaseService):
                     label=f"EventList '{event_list_name}' energy",
                     min_size=2,
                 )
-                source = {"kind": "event_list", "name": event_list_name}
+                source = {"kind": "event_list", "name": event_list_name, "dataset_id": source_id}
                 # Stingray's public EventList contract defines energy in keV.
                 energy_unit = "keV"
             else:
@@ -1841,9 +1850,13 @@ class MiscService(BaseService):
                     source_snapshot=source_snapshot,
                 ),
             }
-            return self._success(
-                data, "Equal-count energy ranges calculated", warning_list
-            )
+            if source_id is not None:
+                data["source_dataset_id"] = source_id
+            result = self._success(data, "Equal-count energy ranges calculated", warning_list)
+            with self.state.guard_event_source(event_list_name, source_id):
+                return result
+        except ValueError as exc:
+            return self._invalid(str(exc))
         except Exception as exc:  # pragma: no cover - defensive boundary
             return self.handle_error(exc, "equal-count energy-range calculation")
 
