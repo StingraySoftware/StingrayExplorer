@@ -1,0 +1,241 @@
+"""Opt-in HEASARC qualification with NASA's measured NICER observation.
+
+Run with ``python -m tests.check_heasarc_live browse``, ``download`` or
+``disconnect`` from python-backend. The download checks cancel one genuine
+partial transfer, then complete one authenticated SSE download into an isolated
+temporary directory. The disconnect check closes a second, larger live transfer
+after the first SSE progress event, before publication is possible.
+Ordinary pytest runs require no archive network access.
+"""
+
+import argparse
+import asyncio
+from contextlib import aclosing, asynccontextmanager
+from hashlib import sha256
+import json
+from pathlib import Path
+import secrets
+import socket
+import tempfile
+import threading
+
+import httpx
+import numpy as np
+import uvicorn
+
+from services.archive_service import ArchiveService
+from tests.mission_nicer import OBSERVATION, SHA256, checked_observation
+from tests.mission_session import _start_session, grant
+
+
+OBSID = "2300020114"
+ARCHIVE_URL = (
+    "https://heasarc.gsfc.nasa.gov/FTP/nicer/data/obs/2019_12/"
+    f"{OBSID}/xti/event_cl/{OBSERVATION.name}"
+)
+SIZE = 2_032_317
+NUSTAR_NAME = "nu10002007001A01_cl.evt.gz"
+NUSTAR_URL = (
+    "https://heasarc.gsfc.nasa.gov/FTP/nustar/data/obs/00/1/10002007001/"
+    f"event_cl/{NUSTAR_NAME}"
+)
+NUSTAR_SIZE = 343_254_700
+
+
+@asynccontextmanager
+async def backend():
+    # Only the disposable test process receives these new session credentials.
+    _start_session()
+    from main import BACKEND_SESSION_HEADER, create_app
+
+    token = secrets.token_hex(32)
+    app = create_app(session_secret=token, file_grant_secret=secrets.token_hex(32))
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        address = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level="warning"))
+        task = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            async with asyncio.timeout(30):
+                while not server.started:
+                    if task.done():
+                        await task
+                        raise RuntimeError("The test backend failed to start")
+                    await asyncio.sleep(0.01)
+            async with httpx.AsyncClient(
+                base_url=address, headers={BACKEND_SESSION_HEADER: token},
+                trust_env=False, timeout=120,
+            ) as client:
+                yield app, client, address
+        finally:
+            server.should_exit = True
+            await task
+
+
+def files_beneath(entries):
+    for entry in entries:
+        if entry["is_directory"]:
+            yield from files_beneath(entry.get("children", []))
+        else:
+            yield entry
+
+
+async def browse(client):
+    response = await client.post("/api/archive/search/obsid", json={"obsid": OBSID, "mission": "NICER"})
+    response.raise_for_status()
+    search = response.json()
+    assert search["success"], search
+    observations = search["data"]["observations"]
+    assert len(observations) == 1 and observations[0]["obsid"] == OBSID, observations
+    observation = observations[0]
+    print("HEASARC observation:", observation, flush=True)
+    response = await client.post("/api/archive/list-files", json={
+        "mission": "NICER", "obsid": OBSID, "obs_time": observation["time"],
+        "recursive": True, "max_depth": 3,
+    })
+    response.raise_for_status()
+    listing = response.json()
+    assert listing["success"], listing
+    files = list(files_beneath(listing["data"]["files"]))
+    assert len(files) == listing["data"]["total_files"]
+    cleaned = [entry for entry in files if entry["full_url"] == ARCHIVE_URL]
+    assert len(cleaned) == 1, files
+    assert cleaned[0]["file_type"] == "event" and cleaned[0]["name"] == OBSERVATION.name
+    if cleaned[0]["size_bytes"] is not None:
+        # Apache directory indices show rounded human-readable file sizes.
+        assert abs(cleaned[0]["size_bytes"] - SIZE) <= SIZE * 0.06, cleaned
+    print("HEASARC recursive index:", len(files), "files; cleaned event:", cleaned[0], flush=True)
+
+
+async def sse(client, payload):
+    async with client.stream("POST", "/api/archive/download-to-disk", json=payload) as response:
+        response.raise_for_status()
+        assert response.headers["content-type"].startswith("text/event-stream")
+        async for line in response.aiter_lines():
+            if line.startswith("data: "):
+                event = json.loads(line.removeprefix("data: "))
+                assert "destination_path" not in event and "destination_grant" not in event
+                yield event
+
+
+def assert_writer_joined():
+    assert not any(t.name == "archive-artifact-writer" for t in threading.enumerate())
+
+
+async def download(app, client, address, directory):
+    times, channels, detectors, gtis = checked_observation()
+    assert OBSERVATION.stat().st_size == SIZE
+    target = directory / OBSERVATION.name
+    payload = {
+        "url": ARCHIVE_URL, "destination_path": str(target),
+        "destination_grant": grant(target, "write"),
+    }
+    state = app.state.state_manager
+    service = ArchiveService(state)
+    cancel = asyncio.Event()
+    # Deterministic mid-transfer cancellation on measured remote bytes. The
+    # complete retry below uses the real HTTP SSE route, including publication.
+    async with aclosing(service.download_file_to_disk(
+        ARCHIVE_URL, str(target), payload["destination_grant"], cancel.is_set,
+    )) as stream:
+        first = await anext(stream)
+        assert first["type"] == "progress", first
+        assert 0 < first["bytes_downloaded"] < SIZE, first
+        cancel.set()
+        assert [event async for event in stream] == [{"type": "error", "error": "Download cancelled"}]
+    assert not list(directory.iterdir()) and not state.list_event_names()
+    assert_writer_joined()
+    print("Cancelled genuine HEASARC transfer after", first["bytes_downloaded"], "bytes; no staging, destination or state", flush=True)
+
+    payload["destination_grant"] = grant(target, "write")
+    events = [event async for event in sse(client, payload)]
+    assert len(events) >= 2, events
+    progress = events[:-1]
+    assert all(event["type"] == "progress" for event in progress), events
+    sizes = [event["bytes_downloaded"] for event in progress]
+    assert all(begin < end for begin, end in zip(sizes, sizes[1:])) and sizes[-1] == SIZE
+    assert events[-1] == {
+        "type": "complete", "file_name": target.name, "size_bytes": SIZE,
+        "sha256": SHA256, "warnings": [],
+    }, events[-1]
+    assert target.stat().st_size == SIZE and sha256(target.read_bytes()).hexdigest() == SHA256
+    assert list(directory.iterdir()) == [target] and not state.list_event_names()
+    assert_writer_joined()
+    print("Completed HTTP SSE download:", events[-1], flush=True)
+
+    duplicate = [event async for event in sse(client, payload)]
+    assert duplicate == [{"type": "error", "error": "A file already exists at the selected destination"}], duplicate
+    other = directory / ("other-" + target.name)
+    rejected = [event async for event in sse(client, {**payload, "destination_path": str(other)})]
+    assert rejected == [{
+        "type": "error", "error": "The save authorization is invalid or expired; choose the destination again",
+    }], rejected
+    outside_archive = [event async for event in sse(client, {
+        "url": "https://heasarc.gsfc.nasa.gov/docs/nicer/", "destination_path": str(other),
+        "destination_grant": grant(other, "write"),
+    })]
+    assert outside_archive == [{"type": "error", "error": "The selected URL is not an approved HEASARC archive download"}], outside_archive
+    async with httpx.AsyncClient(base_url=address, trust_env=False, timeout=10) as unauthenticated:
+        response = await unauthenticated.post("/api/archive/download-to-disk", json=payload)
+        assert response.status_code == 401
+    assert list(directory.iterdir()) == [target] and not state.list_event_names()
+    assert_writer_joined()
+
+    response = await client.post("/api/data/load", json={
+        "name": "nicer_archive", "file_path": str(target), "file_grant": grant(target, "read"),
+        "fmt": "ogip", "additional_columns": ["DET_ID"],
+    })
+    response.raise_for_status()
+    assert response.json()["success"], response.json()
+    assert state.list_event_names() == ["nicer_archive"]
+    loaded = state.get_event_data("nicer_archive")
+    for field, measured in (("time", times), ("pi", channels), ("detector_id", detectors),
+                            ("det_id", detectors), ("gti", gtis)):
+        np.testing.assert_array_equal(getattr(loaded, field), measured)
+    assert sha256(target.read_bytes()).hexdigest() == SHA256
+    assert list(directory.iterdir()) == [target]
+    print("No overwrite, mismatched grant, source-policy and authentication refusals verified.", flush=True)
+    print("Loaded", len(times), "photons and", len(gtis), "GTIs; exact time, PI, detector and GTI arrays.", flush=True)
+
+
+async def disconnect(app, client, directory):
+    target = directory / NUSTAR_NAME
+    payload = {
+        "url": NUSTAR_URL, "destination_path": str(target),
+        "destination_grant": grant(target, "write"),
+    }
+    async with aclosing(sse(client, payload)) as stream:
+        first = await anext(stream)
+        assert first["type"] == "progress", first
+        assert 0 < first["bytes_downloaded"] < NUSTAR_SIZE, first
+        if first["total_bytes"]:
+            assert first["total_bytes"] == NUSTAR_SIZE, first
+        assert not target.exists() and list(directory.iterdir())
+        # Closing the real HTTP response exercises StreamingResponse's
+        # disconnect and generator-close behavior, not a supplied callback.
+    async with asyncio.timeout(30):
+        while list(directory.iterdir()) or any(
+            thread.name == "archive-artifact-writer" for thread in threading.enumerate()
+        ):
+            await asyncio.sleep(.05)
+    assert not app.state.state_manager.list_event_names()
+    print("Closed NuSTAR HTTP SSE after", first["bytes_downloaded"], "bytes; no staging, destination or state", flush=True)
+
+
+async def main(mode):
+    async with backend() as (app, client, address):
+        if mode == "browse":
+            await browse(client)
+        else:
+            with tempfile.TemporaryDirectory(prefix="stingray-heasarc-check.") as temporary:
+                directory = Path(temporary).resolve()
+                if mode == "download":
+                    await download(app, client, address, directory)
+                else:
+                    await disconnect(app, client, directory)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("browse", "download", "disconnect"))
+    asyncio.run(main(parser.parse_args().mode))

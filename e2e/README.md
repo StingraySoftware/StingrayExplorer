@@ -7,6 +7,38 @@ It uses the harnesses documented below. The extracted-app smoke checks launch,
 runtime isolation, and clean shutdown. Named workflow acceptance also exercises
 the actual analysis, persistence, and export paths.
 
+## Live HEASARC archive qualification
+
+With NASA HEASARC network access and the repository's Python and Node
+dependencies, run the explicit live checks below. They are separate from
+ordinary offline test runs.
+
+```sh
+cd python-backend
+python -B -m tests.check_heasarc_live browse
+python -B -m tests.check_heasarc_live download
+python -B -m tests.check_heasarc_live disconnect
+cd ..
+node node_modules/vitest/vitest.mjs run --config e2e/heasarc-live.vitest.config.ts
+```
+
+The Python checks query NICER observation 2300020114 (kap01 Cet), traverse
+the actual HEASARC directory, cancel a real transfer after an initial chunk,
+and retry through the authenticated SSE download route. The retry downloads
+one complete 2,032,317-byte cleaned EVT product into a disposable directory.
+Its SHA256 must be identical to the original mission fixture. Exclusive-save,
+wrong-grant, source-policy and authentication refusals must preserve the file.
+A separate granted event load must preserve all 88,403 arrival times, PI and
+detector values, and 85 GTIs. The archive index presents rounded file sizes.
+The disconnect check closes the real SSE response after the first progress
+event from NuSTAR observation 10002007001 (Vela X-1), FPMA cleaned event file
+(343,254,700 bytes). The backend must remove staging and join its writer
+without publishing a file or adding a dataset.
+The renderer check queries the real archive routes and exercises file-tree
+selection, collapse and expansion, one-file admission and fail-closed behavior
+when a native save grant is unavailable. Native save-dialog acceptance and the
+Electron renderer's Cancel Download action remain separate checks.
+
 ## Toolbar accessibility and reduced motion
 
 Run the real source renderer in an isolated headless Chromium session using

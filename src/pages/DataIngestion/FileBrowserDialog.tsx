@@ -118,7 +118,12 @@ const FileTreeItem: React.FC<FileTreeItemProps> = ({
       >
         {/* Expand/collapse button for directories */}
         {entry.is_directory ? (
-          <IconButton size="small" sx={{ p: 0.25 }}>
+          <IconButton
+            size="small"
+            aria-label={`${isExpanded ? 'Collapse' : 'Expand'} ${entry.name}`}
+            aria-expanded={isExpanded}
+            sx={{ p: 0.25 }}
+          >
             {isExpanded ? <ExpandMoreIcon fontSize="small" /> : <ChevronRightIcon fontSize="small" />}
           </IconButton>
         ) : (
@@ -133,6 +138,7 @@ const FileTreeItem: React.FC<FileTreeItemProps> = ({
             disabled={selectionLocked}
             onChange={() => onToggleSelect(entry)}
             onClick={(e) => e.stopPropagation()}
+            slotProps={{ input: { 'aria-label': `Select ${entry.name}` } }}
             sx={{ p: 0.25 }}
           />
         )}
