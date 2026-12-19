@@ -7,7 +7,7 @@ const execute = promisify(execFile);
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 export async function nativeMacosPicker(pid, file, action, save = false) {
-  const script=`on run argv
+  const script = `on run argv
 set targetPid to item 1 of argv as integer
 set selectedPath to item 2 of argv
 set saveFile to item 3 of argv
@@ -42,12 +42,31 @@ end tell
 end tell
 end run`;
   if (process.platform !== 'darwin') throw new Error('The native macOS picker requires a graphical macOS session');
+  // Native menu commands and chooser actions can depend on the focused
+  // BrowserWindow. Activate this isolated process before invoking the action,
+  // including when another application used the display after Electron launch.
+  const focusScript = `on run argv
+set targetPid to item 1 of argv as integer
+tell application "System Events"
+set p to first application process whose unix id is targetPid
+set frontmost of p to true
+repeat 40 times
+  if frontmost of p then return true
+  delay 0.125
+end repeat
+error "The isolated Electron process could not become frontmost"
+end tell
+end run`;
+  await execute('/usr/bin/osascript', ['-e', focusScript, String(pid)], { timeout: 10_000 });
   let actionError;
-  const picking=Promise.resolve().then(action).catch(error=>{actionError=error;});
+  const picking = Promise.resolve().then(action).catch(error => { actionError = error; });
   await pause(500);
-  if(actionError) throw actionError;
-  try {await execute('/usr/bin/osascript',['-e',script,String(pid),save?dirname(file):file,String(save),basename(file)],{timeout:25000});}
-  catch (error) { throw new Error('Native picker: ' + error.message); }
+  if (actionError) throw actionError;
+  try {
+    await execute('/usr/bin/osascript', ['-e', script, String(pid), save ? dirname(file) : file, String(save), basename(file)], { timeout: 25_000 });
+  } catch (error) {
+    throw new Error('Native picker: ' + error.message);
+  }
   await picking;
-  if(actionError) throw actionError;
+  if (actionError) throw actionError;
 }

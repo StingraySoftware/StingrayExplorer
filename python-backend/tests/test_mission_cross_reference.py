@@ -15,8 +15,7 @@ from services.utility_helpers import GrantedReadFile
 from tests import mission_nicer, mission_nustar
 
 
-@pytest.mark.parametrize("mission", ["nicer", "nustar"])
-def test_measured_cross_spectrum_lag_and_coherence(mission):
+def measured_cross_workflow(mission):
     state = StateManager()
     if mission == "nicer":
         raw = mission_nicer.reference_events()
@@ -46,6 +45,7 @@ def test_measured_cross_spectrum_lag_and_coherence(mission):
     identity = state.get_event_identity(mission)
     spectrum_service = SpectrumService(state)
     timing_service = TimingService(state)
+    verified = {"source": source}
 
     for averaged in (False, True):
         selected = intervals if averaged else intervals[:1]
@@ -104,6 +104,7 @@ def test_measured_cross_spectrum_lag_and_coherence(mission):
         assert measured["metadata"]["units"]["phase_lags"] == "rad"
         np.testing.assert_array_equal(measured["freq"], frequency)
         np.testing.assert_allclose(measured["time_lags"], np.angle(power)/(2*np.pi*frequency), rtol=2e-13, atol=1e-12)
+        verified[output] = {"spectrum": stored, "view": data, "lag": measured}
         if averaged:
             phase, phase_error = direct.phase_lag()
             direct_lag, lag_error = direct.time_lag()
@@ -118,6 +119,7 @@ def test_measured_cross_spectrum_lag_and_coherence(mission):
             coherence = timing_service.calculate_coherence(**inputs, segment_size=duration, output_name="coherence")
             assert coherence["success"], coherence
             measured = coherence["data"]
+            verified["coherence"] = measured
             assert measured["provenance"]["input_source"]["dataset_ids"] == [identity, identity]
             assert measured["metadata"]["units"]["coherence"] == "1"
             px, py = [2*np.mean(abs(z)**2, axis=0)/count for z, count in zip((x,y), counts)]
@@ -148,3 +150,9 @@ def test_measured_cross_spectrum_lag_and_coherence(mission):
             assert measured["time_lags_err"] is None and measured["phase_lags_err"] is None
         for field in ("time", "pi", "gti"):
             np.testing.assert_array_equal(getattr(state.get_event_data(mission), field), getattr(raw, field))
+    return verified
+
+
+@pytest.mark.parametrize("mission", ["nicer", "nustar"])
+def test_measured_cross_spectrum_lag_and_coherence(mission):
+    measured_cross_workflow(mission)
