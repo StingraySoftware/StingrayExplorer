@@ -15,6 +15,7 @@ from stingray.utils import fix_segment_size_to_integer_samples
 
 from models.event_selection import EventSelection
 
+from .energy_grid import segment_counts
 from .event_selection import selection_record
 from .analysis_helpers import (
     analysis_event_copy,
@@ -27,7 +28,7 @@ from .analysis_helpers import (
     segment_size_error,
 )
 from .base_service import BaseService
-from .job_memory import JobMemoryBudget
+from .job_memory import JobMemoryBudget, MIB
 from .scientific_compatibility import (
     cached_zhang_deadtime_model,
     compatible_event_dt,
@@ -40,6 +41,41 @@ from .stored_results import deadtime_units, output_name_error, publish_record, s
 # (Bachetti & Huppenkothen 2018 / stingray docstring recommendation).
 MIN_FAD_SEGMENTS = 30
 FAD_TOLERANCE = 0.05  # Stingray default, a fraction of the theoretical scatter.
+
+
+def _deadtime_grid_error(gti, duration, dt, *, sigma, budget: int) -> Optional[str]:
+    """Estimate one FFT, live segment indexes and the model or FAD kernel.
+
+    Stingray keeps start/stop arrays, a dictionary of edge indices and
+    sorted unique times for each active generator. On RXTE one generator
+    peaked at 239 bytes per segment and a pair at 398. Allow for dictionary
+    growth and wider NumPy scalars. The FFT allowance includes the returned
+    frequency columns, copied powers, phase arrays and Python list storage.
+    """
+    paired = sigma is not None
+    with np.errstate(over="ignore"):
+        bins = np.rint(np.longdouble(duration) / dt)
+        windows = np.sum(segment_counts(np.asarray(gti, dtype=np.longdouble), duration))
+        estimates = [
+            (bins * (384 if paired else 256), "time bins", "Increase dt or shorten the segment"),
+            (windows * (512 if paired else 320), "segment boundaries",
+             "Use longer segments or a shorter time selection"),
+        ]
+        if paired:
+            # Four arrays for a Gaussian kernel spanning ±4 sigma.
+            estimates.append(((8 * sigma + 1) * 32, "FAD smoothing", "Reduce the smoothing sigma"))
+        else:
+            # Zhang samples up to the largest positive frequency in Hz,
+            # even if the original PDS has only a handful of frequencies.
+            samples = max(10, np.ceil(np.longdouble(0.5) / dt))
+            estimates.append((samples * 64, "Zhang model frequencies", "Increase dt"))
+        if sum(size for size, *_ in estimates) > budget:
+            _, axis, advice = max(estimates, key=lambda item: item[0])
+            return (
+                f"The dead-time grid exceeds the job memory budget ({budget // MIB:,} MiB). "
+                f"The largest allocation is for {axis}. {advice}."
+            )
+    return None
 
 
 def _check_fad_smoothing(sigma: float, warnings: List[str]) -> None:
@@ -279,6 +315,12 @@ class DeadtimeService(BaseService):
                 fft_origin = localize_fft_clock(
                     event_list.gti, actual_segment_size, event_list
                 )
+                grid_error = _deadtime_grid_error(
+                    event_list.gti, actual_segment_size, actual_dt, sigma=None,
+                    budget=JobMemoryBudget(1).worker_budget_bytes,
+                )
+                if grid_error:
+                    return self.create_result(False, message=grid_error, warnings=warning_messages)
                 # Match the event FFT's half-open complete segments and its
                 # exclusion of intervals containing fewer than two photons.
                 # This cheap preflight avoids upstream None-result dereferences
@@ -630,6 +672,13 @@ class DeadtimeService(BaseService):
                 first_input = _detached_copy(events1, shared)
                 second_input = _detached_copy(events2, shared)
                 fft_origin = localize_fft_clock(shared, segment_size, first_input, second_input)
+                grid_error = _deadtime_grid_error(
+                    first_input.gti, segment_size, dt,
+                    sigma=3 * segment_size if smoothing_length is None else float(smoothing_length),
+                    budget=JobMemoryBudget(1).worker_budget_bytes,
+                )
+                if grid_error:
+                    return self.create_result(False, message=grid_error, warnings=warning_messages)
                 if not _has_fad_segment(first_input, second_input, segment_size):
                     return self.create_result(
                         False,

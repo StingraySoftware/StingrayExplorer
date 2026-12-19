@@ -305,7 +305,13 @@ a width of 0.0144 frequency bins. Below 0.125 bins the Gaussian kernel
 samples only its centre, so a near-zero Fourier difference can produce
 extreme powers. Explorer warns about this case and keeps the original
 calculation. Choose an appropriate width in bins or longer segments.
-Kernels exceeding the job memory budget are refused before allocation.
+Explorer estimates memory before building either dead-time grid. The
+estimate includes the segment boundaries, FFT arrays and output columns,
+plus the FAD smoothing kernel or the Zhang model grid. Increase the time
+bin if one segment has too many samples. For many short segments, try
+longer segments or a shorter interval. A small input file can still
+produce a large grid. For example, a 96 s segment at the RXTE M82 clock
+resolution has 100,663,296 time bins.
 
 The FAD self-check compares the scatter of the averaged, corrected
 Fourier differences with the expected value of two divided by the square
