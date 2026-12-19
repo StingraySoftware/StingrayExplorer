@@ -46,6 +46,7 @@ def files(root, large_source=None):
         "nicer-zip": root / "ni2300020114_0mpu7_cl.evt.zip",
         "nicer-Z": root / "ni2300020114_0mpu7_cl.evt.Z",
         "nustar-det3": root / "nu30001023002A01_det3.evt",
+        "nustar-det3-alt": root / "alternate" / "nu30001023002A01_det3.evt",
         "response-gz": root / "nuAdet3_20100101v002.rmf.gz",
         "response-bz2": root / "nuAdet3_20100101v002.rmf.bz2",
         "response-xz": root / "nuAdet3_20100101v002.rmf.xz",
@@ -111,6 +112,11 @@ def prepare_selection(key, paths):
             assert len(events.data) == 7282
             events.header["DETNAM"] = "DET3"
             hdus.writeto(path, checksum=True)
+    elif key == "nustar-det3-alt":
+        original = prepare_selection("nustar-det3", paths)
+        path.parent.mkdir(exist_ok=True)
+        shutil.copyfile(original, path)
+        assert path.read_bytes() == original.read_bytes()
     elif key.startswith("response-"):
         from tests.test_io_utility_service import measured_response_copy
 
@@ -145,8 +151,15 @@ async def run():
         ("/api/data/check-size", data_routes.check_file_size, "POST"),
         ("/api/data/check-batch-size", data_routes.check_batch_file_size, "POST"),
         ("/api/data/metadata", data_routes.get_file_metadata, "POST"),
+        ("/api/data/load", data_routes.load_event_list, "POST"),
+        ("/api/data/load-by-time-range", data_routes.load_event_list_by_time_range, "POST"),
+        ("/api/data/load-by-event-count", data_routes.load_event_list_by_event_count, "POST"),
+        ("/api/data/load-batch", data_routes.load_batch_event_lists, "POST"),
+        ("/api/data/load-batch-stream", data_routes.load_batch_event_lists_stream, "POST"),
+        ("/api/data/load-url", data_routes.load_event_list_from_url, "POST"),
         ("/api/jobs/submit-load", job_routes.submit_load_job, "POST"),
         ("/api/jobs/submit-batch", job_routes.submit_batch_job, "POST"),
+        ("/api/jobs/submit-url", job_routes.submit_url_job, "POST"),
         ("/api/jobs/stream", job_routes.stream_job_updates, "GET"),
         ("/api/jobs/", job_routes.list_jobs, "GET"),
         ("/api/jobs/active", job_routes.get_active_jobs, "GET"),
@@ -165,6 +178,7 @@ async def run():
     held = {}
     armed = []
     response_bounds = None
+    rejected_remote = None
     output = sys.stdout
 
     def message(value):
@@ -183,11 +197,21 @@ async def run():
             if not 0 < int(request.headers.get("content-length", 0)) <= 65536:
                 return Response(status_code=403)
             body = await request.json()
-            for key, value in body.items():
-                if key in {"file_path", "destination_path"} and value not in map(str, paths.values()):
+            approved = set(map(str, paths.values()))
+            for row in [body, *body.get("files", [])]:
+                for key in {"file_path", "destination_path", "rmf_file", "shared_rmf_file"}:
+                    if row.get(key) is not None and row[key] not in approved:
+                        return Response(status_code=403)
+            if path in {"/api/data/load-url", "/api/jobs/submit-url"}:
+                from tests.mission_nustar import SOURCE
+
+                # Exercise actual native grant rejection before any external
+                # I/O. Only the known official observation and a deliberately
+                # mismatched authority from this private session may proceed.
+                expected_url = SOURCE + "/nu30001023002A01_cl.evt.gz"
+                if (body.get("url") != expected_url or rejected_remote is None
+                        or (body.get("rmf_file"), body.get("rmf_grant")) != rejected_remote):
                     return Response(status_code=403)
-            if any(row.get("file_path") not in map(str, paths.values()) for row in body.get("files", [])):
-                return Response(status_code=403)
         token = next((token for target, token in armed if target == path), None)
         if token:
             armed.remove((path, token))
@@ -199,7 +223,7 @@ async def run():
         return response
 
     async def command(value):
-        nonlocal response_bounds
+        nonlocal response_bounds, rejected_remote
         action = value["action"]
         if action == "select":
             selected = [prepare_selection(key, paths) for key in value["keys"]]
@@ -231,6 +255,12 @@ async def run():
             state.clear_all()
             requests.clear()
             paths["export"].unlink(missing_ok=True)
+            rejected_remote = None
+        elif action == "allow-rejected-remote":
+            assert value["response"]["path"] == str(paths["response-gz"])
+            assert value["wrong"]["path"] == str(paths["rxte"])
+            assert value["response"]["grant"] != value["wrong"]["grant"]
+            rejected_remote = (value["response"]["path"], value["wrong"]["grant"])
         elif action == "sizes":
             return {key: path.stat().st_size for key, path in paths.items() if path.exists()}
         elif action == "supports-lzw":
@@ -265,6 +295,34 @@ async def run():
             np.testing.assert_array_equal(events.pi, channels[selected])
             np.testing.assert_array_equal(events.detector_id, detectors[selected])
             np.testing.assert_allclose(events.energy, channels[selected] / 100, rtol=2e-15, atol=0)
+            return len(events.time)
+        elif action == "verify-mission-events":
+            events = state.get_event_data(value["name"])
+            if value["key"] == "rxte":
+                reference = mission_rxte.reference_events()
+                np.testing.assert_array_equal(events.time, reference.time)
+                np.testing.assert_array_equal(events.pi, reference.pi)
+                np.testing.assert_array_equal(events.gti, reference.gti)
+            else:
+                assert value["key"] == "nicer"
+                times, channels, detectors, intervals = mission_nicer.checked_observation()
+                selection = value["selection"]
+                selected = slice(None)
+                expected_gtis = intervals
+                if "start_index" in selection:
+                    start = selection["start_index"]
+                    selected = slice(start, start + selection["count"])
+                elif "start_time" in selection:
+                    start, stop = selection["start_time"], selection["end_time"]
+                    selected = (times >= start) & (times < stop)
+                    expected_gtis = np.column_stack((np.maximum(intervals[:, 0], start),
+                                                     np.minimum(intervals[:, 1], stop)))
+                    expected_gtis = expected_gtis[expected_gtis[:, 1] > expected_gtis[:, 0]]
+                np.testing.assert_array_equal(events.time, times[selected])
+                np.testing.assert_array_equal(events.pi, channels[selected])
+                np.testing.assert_array_equal(events.detector_id, detectors[selected])
+                np.testing.assert_array_equal(events.gti, expected_gtis)
+                np.testing.assert_allclose(events.energy, channels[selected] / 100, rtol=2e-15, atol=0)
             return len(events.time)
         elif action == "verify-calibrated-response":
             from tests.test_mission_response import checked_bounds
