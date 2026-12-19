@@ -5,6 +5,20 @@ import numpy as np
 from .scientific_compatibility import stored_gti
 
 
+def exact_bin_grid(time, dt):
+    """Can the regular grid be stepped exactly from its first centre?
+
+    Use the coarsest timestamp spacing across the ordered grid. A tolerance
+    on exactly representable edges can admit a photon outside the requested
+    interval. Keep the existing allowance on decimal and mixed precision grids.
+    """
+    half = np.longdouble(dt) / 2
+    scale = max(1, abs(np.longdouble(time[0])), abs(np.longdouble(time[-1]))) + half
+    dtype = time.dtype.type if time.dtype.kind == "f" and time.dtype.itemsize < 8 else float
+    spacing = np.spacing(dtype(scale))
+    return half >= spacing and half % spacing == 0 and time[0] % spacing == 0
+
+
 def require_curve_samples(curve, indices=slice(None), *, errors=False):
     """Reject missing measurements before array conversion drops their masks."""
     for label, column in (

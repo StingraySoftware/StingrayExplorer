@@ -14,7 +14,9 @@ from .analysis_helpers import collect_warnings, event_gtis, timing_reference_err
 from .base_service import BaseService
 from .curve_corrections import subtract_background, subtract_baseline
 from .curve_response import predict_response
-from .curve_exposure import accepted_bins, exposure_selection, normalize_exposure, require_curve_samples
+from .curve_exposure import (
+    accepted_bins, exact_bin_grid, exposure_selection, normalize_exposure, require_curve_samples,
+)
 from .lightcurve_service import _result_identity
 from .scientific_compatibility import stored_gti
 from .spectrum_products import _decimal, _public_lineage, attach_spectrum_identity
@@ -130,6 +132,8 @@ def _validate(curve):
     precision = np.finfo(time.dtype).eps if time.dtype.kind == "f" else 0
     tolerance = 4 * max(precision, np.finfo(float).eps) * max(1, np.max(np.abs(time)))
     t = time.astype(np.longdouble)
+    if exact_bin_grid(time, dt):
+        tolerance = 0
     if tolerance >= dt / 4 or np.any(np.diff(t) < dt - tolerance):
         raise ValueError(
             "The sampled bins overlap, are unordered or lack timestamp precision"
@@ -161,13 +165,10 @@ def observed_runs(curve, start=None, stop=None):
 
 
 def _edges(times, dt):
-    breaks = (
-        np.flatnonzero(
-            np.diff(times)
-            > dt + 4 * np.finfo(float).eps * max(1, np.max(np.abs(times)))
-        )
-        + 1
+    tol = 0 if exact_bin_grid(times, dt) else (
+        4 * np.finfo(float).eps * max(1, np.max(np.abs(times)))
     )
+    breaks = np.flatnonzero(np.diff(times) > dt + tol) + 1
     return np.column_stack(
         (
             times[np.r_[0, breaks]] - dt / 2,

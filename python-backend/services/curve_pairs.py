@@ -9,7 +9,7 @@ from stingray import AveragedCrossspectrum, Crossspectrum, Lightcurve
 from .analysis_helpers import collect_warnings, event_gtis, timing_reference_error
 from .base_service import BaseService
 from . import dynamical_cross
-from .curve_exposure import accepted_bins, require_curve_samples, scaled_fractions
+from .curve_exposure import accepted_bins, exact_bin_grid, require_curve_samples, scaled_fractions
 from .scientific_compatibility import stored_gti
 from .spectrum_service import SpectrumService
 from .state_manager import StateManager
@@ -99,6 +99,8 @@ def _observed_grid(curve, origin, dt):
         ):
             raise ValueError("The timestamp precision cannot resolve the bin edges.")
         tolerance[fine] = 0
+    if exact_bin_grid(raw, dt):
+        tolerance.fill(0)
     steps = np.rint((times - origin) / dt)
     if (
         np.any(np.abs(steps) >= 2**52)

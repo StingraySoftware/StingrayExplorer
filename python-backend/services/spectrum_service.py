@@ -68,6 +68,8 @@ _POWER_GAPS = (
 
 def _full_power_interval(curve):
     """Check a complete regular grid in chunks without an index per sample."""
+    from .curve_exposure import exact_bin_grid
+
     if any(
         getattr(curve, key, None) is not None
         for key in ("exposure_accepted", "frac_exp", "input_frac_exp")
@@ -93,7 +95,7 @@ def _full_power_interval(curve):
     scale = max(abs(origin), abs(time[-1]), 1)
     # Native RXTE clocks can be exactly resolved even when four times the
     # absolute timestamp roundoff would exceed a quarter of one sample.
-    tolerance = min(
+    tolerance = 0 if exact_bin_grid(time, dt) else min(
         dt / 8, 4 * max(np.finfo(time.dtype).eps, np.finfo(float).eps) * scale
     )
     if stored_gti(curve) is not None:
