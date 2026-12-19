@@ -128,6 +128,14 @@ Local File
    event counts and time ranges. If an older project lacks those channels,
    import the original observation under a new name to recover them.
 
+   OGIP reads the integer null marker (``TNULLn``) before scaling a
+   column or translating mission channel codes. A missing channel also
+   masks the energy calculated from it. Independently stored ``ENERGY``
+   and ``PI`` values retain their own masks. Check the validation counts
+   after importing. Earlier versions could show a null code as a real
+   measurement or interpret eV as keV with an older Stingray reader.
+   Re-import affected files under a new name before recalculating.
+
    If ``TSTART`` is missing, the loader checks for split keywords and
    otherwise uses the first photon time for the calibration epoch. Check
    that the photons are in time order and that this epoch is appropriate

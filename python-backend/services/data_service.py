@@ -32,6 +32,7 @@ from copy import deepcopy
 
 import numpy as np
 import psutil
+from astropy import units as u
 from astropy.io import fits
 from stingray import EventList
 from stingray.gti import cross_two_gtis
@@ -570,6 +571,15 @@ def _partial_fits_reader(source, **options):
         # Stingray needs TSTART in seconds for the PI calibration epoch
         # before it can return any photons, even from a later index slice.
         if reader.data_kind == "events":
+            hdu = reader.data_hdu
+            columns = hdu.data.columns if "data" in vars(hdu) else hdu.columns
+            # Early Stingray readers look for the lower-case literal even
+            # when the actual FITS field has a different spelling.
+            if reader.energy_column not in columns.names:
+                for name in columns.names:
+                    if name.upper() == "ENERGY":
+                        reader.energy_column = name
+                        break
             clock = EventClock.from_hdu(reader.data_hdu, reader.time_column)
             if clock is not None and (reader.t_start is None or clock.header_scale != (1, 1)):
                 reader.t_start = clock.observation_bound(reader.data_hdu, "TSTART")
@@ -601,11 +611,6 @@ def _prepare_laxpc_columns(reader):
         # The constructor already probed detector-specific GTIs without
         # the column. Repeat the native probe before selecting a time range.
         reader._read_gtis(reader.gti_file)
-    energy = names.get("ENERGY")
-    if energy and reader.energy_column not in columns.names and columns[energy].unit == "keV":
-        # Early readers test a lower-case name against case-sensitive
-        # FITS field names and do not convert the column's physical unit.
-        reader.energy_column = energy
 
 
 def _preview_event_hdu(hdus):
@@ -676,7 +681,7 @@ def _event_columns_to_read(file_type_info, requested=None):
     return columns or None
 
 
-def _read_scientific_events(source, fmt, options, *, prepare_reader=False):
+def _read_scientific_events(source, fmt, options, *, prepare_reader=False, cancellation_check=None):
     if fmt == "ascii.ecsv":
         # EventList forwards unknown keywords to StingrayObject.read, which
         # only accepts the source and format. ECSV already reads all columns.
@@ -705,7 +710,7 @@ def _read_scientific_events(source, fmt, options, *, prepare_reader=False):
     with _partial_fits_reader(
         source, output_class=EventList, additional_columns=columns, **reader_options
     ) as reader:
-        events = _read_fits_rows(reader, slice(None))
+        events = _read_fits_rows(reader, slice(None), cancellation_check)
     rmf = options.get("rmf_file")
     if rmf is not None:
         _rewind(rmf)
@@ -790,7 +795,7 @@ def _exact_fits_time_slice(
     if start >= stop:
         return None
     _raise_if_cancelled(cancellation_check)
-    selected = _read_fits_rows(reader, slice(start, stop))
+    selected = _read_fits_rows(reader, slice(start, stop), cancellation_check)
     if clock is not None:
         clock.apply(selected, reader.data_hdu, start, cancellation_check)
     selected.gti = intervals if absolute else np.asarray(intervals) + reader.timezero
@@ -916,7 +921,7 @@ def _scan_fits_time_range(source, reader, clock, start, stop, cancellation_check
             np.arange(piece.start, piece.stop) if isinstance(piece, slice) else piece
             for piece in pieces
         ])
-    selected = _read_fits_rows(reader, rows)
+    selected = _read_fits_rows(reader, rows, cancellation_check)
     if clock is not None:
         clock.apply(selected, reader.data_hdu, rows.start if isinstance(rows, slice) else rows,
                     cancellation_check)
@@ -936,34 +941,84 @@ def _scan_fits_time_range(source, reader, clock, start, stop, cancellation_check
     return selected, float(high - low)
 
 
-def _read_fits_rows(reader, rows):
+def _read_fits_rows(reader, rows, cancellation_check):
     """Release mapped columns before clock adjustment or cancellation."""
+    # The mission reader can translate PHA codes in place. TNULLn always
+    # refers to the raw stored integer, before translation or TSCAL/TZERO.
+    masks = _fits_measurement_masks(reader, rows, cancellation_check)
     events = reader[rows]
     if events is not None:
         _detach_fits_columns(events, reader.additional_columns)
-        _mask_fits_extra_columns(events, reader, rows)
+        _check_fits_energy_unit(events, reader, rows, cancellation_check)
+        for attr, missing in masks.items():
+            values = getattr(events, attr, None)
+            if isinstance(values, np.ndarray) and values.shape == missing.shape:
+                setattr(events, attr, np.ma.array(values, mask=missing, copy=False))
     return events
 
 
-def _mask_fits_extra_columns(events, reader, rows):
-    """Keep integer nulls in user-selected fields on the same row selection."""
+def _check_fits_energy_unit(events, reader, rows, cancellation_check):
+    """Normalize native ENERGY only when the upstream reader left it unscaled."""
+    name = reader.energy_column
+    if not name or events.energy is None:
+        return
+    hdu = reader.data_hdu
+    unit = hdu.data.columns[name].unit
+    if not unit or unit == "keV":
+        return
+    factor = u.Unit(unit).to(u.keV)
+    if factor == 1:
+        return
+    # Compare against the physical column, including FITS scaling. This
+    # covers backported readers without guessing behaviour from a version.
+    # Slice before accessing the column to avoid decoding unselected rows.
+    events.energy_input_unit = unit
+    for first, block in _validation_blocks(events.energy, cancellation_check):
+        end = first + len(block)
+        if isinstance(rows, slice):
+            start = rows.start or 0
+            indices = slice(start + first, start + end)
+        else:
+            indices = rows[first:end]
+        if not np.array_equal(block, hdu.data[indices][name], equal_nan=True):
+            return
+    events.energy = events.energy * factor
+
+
+def _fits_measurement_masks(reader, rows, cancellation_check):
+    """Follow the actual mission mapping, including PI-derived energies."""
+    hdu = reader.data_hdu
+    columns = hdu.data.columns if "data" in vars(hdu) else hdu.columns
+    fields = {}
+    if reader.energy_column in columns.names:
+        fields["energy"] = reader.energy_column
+    elif reader.pi_column in columns.names:
+        fields["pi"] = fields["energy"] = reader.pi_column
+    # Stingray assigns requested columns last, including the independent
+    # PI column requested alongside a calibrated energy measurement.
     for name in reader.additional_columns or ():
-        if name == reader.detector_key or name not in reader.data_hdu.columns.names:
+        if name != reader.detector_key and name in columns.names:
+            fields[name.lower().replace(".", "_")] = name
+
+    masks = {}
+    for name in set(fields.values()):
+        null = columns[name].null
+        if null is None:
             continue
-        attr = name.lower().replace(".", "_")
-        values = vars(events).get(attr)
-        column = reader.data_hdu.columns[name]
-        if column.null is None or not isinstance(values, np.ndarray):
+        # Select rows before allocating a mask even for a sparse read.
+        stored = np.asarray(hdu.data)[name][rows]
+        if stored.dtype.kind not in "iu":
             continue
-        # TNULLn describes the stored integer, before TSCALn and TZEROn.
-        # View the record buffer without FITS_rec's physical conversions,
-        # selecting rows before allocating a mask even for a sparse read.
-        stored = np.asarray(reader.data_hdu.data)[name][rows]
-        if stored.dtype.kind not in "iu" or stored.shape != values.shape:
-            continue
-        missing = stored == column.null
-        if missing.any():
-            setattr(events, attr, np.ma.array(values, mask=missing, copy=False))
+        missing = None
+        for first, block in _validation_blocks(stored, cancellation_check):
+            invalid = block == null
+            if invalid.any():
+                if missing is None:
+                    missing = np.zeros(stored.shape, dtype=bool)
+                missing[first : first + len(block)] = invalid
+        if missing is not None:
+            masks[name] = missing
+    return {attr: masks[name] for attr, name in fields.items() if name in masks}
 
 
 def _detach_fits_columns(events, additional_columns=None):
@@ -1860,12 +1915,13 @@ class DataService(BaseService):
                                 high_precision=high_precision,
                                 skip_checks=skip_checks,
                             ),
+                            cancellation_check=cancellation_check,
                             prepare_reader=fmt == "ogip" and (
                                 file_type_info["details"].get("prepare_reader", False)
-                                or any(
-                                    column in file_type_info["details"].get("nullable_columns", ())
-                                    for column in additional_columns or ()
-                                )
+                                or file_type_info["details"].get("energy_column", False)
+                                # Native channel names depend on mission and instrument.
+                                # Resolve them with the same reader as partial imports.
+                                or bool(file_type_info["details"].get("nullable_columns"))
                             ),
                         )
                         if fmt == "ogip":
@@ -3293,7 +3349,7 @@ class DataService(BaseService):
                     )
 
                 # Use slice to load only requested events
-                event_list = _read_fits_rows(reader, slice(start_index, end_index))
+                event_list = _read_fits_rows(reader, slice(start_index, end_index), cancellation_check)
 
                 if event_list is None or len(event_list.time) == 0:
                     return self.create_result(
