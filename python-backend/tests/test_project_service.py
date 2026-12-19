@@ -210,3 +210,66 @@ def _invalid_workspace(tmp_path, workspace):
     )
     assert not result["success"]
     assert not path.exists()
+
+
+@pytest.mark.parametrize("kind", ["numpy", "astropy"])
+def test_masked_detector_channels_survive_spectrum_project(
+    tmp_path, grant_session, kind
+):
+    grant_session.submit(_masked_spectrum_roundtrip, tmp_path, kind).result()
+
+
+def _masked_spectrum_roundtrip(tmp_path, kind):
+    from astropy.utils.masked import Masked
+    from astropy.table import Table
+    from models.event_selection import EventSelection
+    from services.event_selection import EventSelectionError
+    from services.io_utility_service import IOUtilityService
+
+    state = StateManager()
+    events = reference_events()
+    rejected = events.pi >= 64
+    channels = events.pi.copy()
+    events.pi = (
+        np.ma.masked_where(rejected, channels)
+        if kind == "numpy"
+        else Masked(channels, mask=rejected)
+    )
+    assert np.ma.is_masked(events.pi)
+    state.add_event_data("m82", events)
+    result = SpectrumService(state).create_averaged_power_spectrum(
+        "m82", 0.125, 8, "leahy", output_name="full", stream_segments=True
+    )
+    assert result["success"], result["message"]
+    spectrum = state.get_spectrum_data("full")
+    saved_id = spectrum.result_identity
+    file = tmp_path / "masked.srproj"
+    saved = ProjectService(state).save(str(file), grant(file, "write"), {})
+    assert saved["success"], saved["message"]
+    reopened = StateManager()
+    loaded = ProjectService(reopened).reopen(str(file), grant(file, "read"))
+    assert loaded["success"], loaded["message"]
+    pi = reopened.get_event_data("m82").pi
+    np.testing.assert_array_equal(np.ma.getmaskarray(pi), rejected)
+    np.testing.assert_array_equal(np.asarray(pi), channels)
+    assert reopened.get_spectrum_data("full").result_identity == saved_id
+    with pytest.raises(EventSelectionError, match="masked"):
+        SpectrumService(reopened).create_averaged_power_spectrum(
+            "m82", 0.125, 8, "leahy", selection=EventSelection(pi_range=(0, 256))
+        )
+    table = tmp_path / "masked.ecsv"
+    exported = IOUtilityService(reopened).export_object(
+        "spectrum",
+        "full",
+        "ecsv",
+        str(table),
+        grant(table, "write"),
+        expected_result_id=saved_id["result_id"],
+    )
+    assert exported["success"], exported["message"]
+    data = Table.read(table, format="ascii.ecsv")
+    assert data.meta["result_identity"] == saved_id
+    assert saved_id["inputs"][0]["pi_masked_rows"] == int(rejected.sum())
+    assert saved_id["inputs"][0]["pi_range"] == [2, 63]
+    np.testing.assert_array_equal(data["power"], spectrum.power)
+    np.testing.assert_array_equal(data["power_err"], spectrum.power_err)

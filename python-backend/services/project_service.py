@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 
 from astropy.io import fits
 from astropy.io.fits.header import _HeaderCommentaryCards
+from astropy.utils.masked import Masked
 import numpy as np
 import stingray
 from stingray import EventList, Lightcurve, DynamicalPowerspectrum
@@ -50,6 +51,11 @@ def encode(value, depth=0, budget=None, arrays=None):
         return child(list(value))
     if isinstance(value, fits.Header):
         return {"$fits_header": value.tostring(sep="\n", endcard=False, padding=False)}
+    if isinstance(value, Masked):
+        # Astropy's MaskedNDArray is not a numpy.ma.MaskedArray. Passing it
+        # directly to the ordinary array writer discards the rejection mask.
+        # Reuse the existing masked-array record so older readers retain it.
+        value = np.ma.array(value.unmasked, mask=value.mask, copy=False)
     if np.ma.isMaskedArray(value):
         return {
             "$masked": child(value.data),
