@@ -233,3 +233,51 @@ def _check_import_history(folder, reset):
 @pytest.mark.parametrize("reset", [False, True])
 def test_mission_project_history(tmp_path, grant_session, reset):
     grant_session.submit(_check_import_history, tmp_path, reset).result()
+
+
+def _check_destination_support(folder):
+    import errno
+    import os
+    from services.project_service import ProjectService
+    from tests.mission_rxte import OBSERVATION
+    from tests.mission_session import grant
+
+    source = StateManager()
+    events = load_observation(source)
+    target = folder / "m82.srproj"
+    probe = folder / "source.evt.gz"
+    with probe.open("xb") as file:
+        file.write(OBSERVATION.read_bytes())
+    # Check the real filesystem independently. A network volume can permit
+    # creation and verification of temporary files but refuse hard links.
+    supported = True
+    try:
+        if os.name == "posix":
+            os.link(probe, folder / "linked.evt.gz")
+    except OSError as error:
+        if error.errno not in {errno.ENOTSUP, errno.EOPNOTSUPP}:
+            raise
+        supported = False
+    before = set(folder.iterdir())
+    saved = ProjectService(source).save(str(target), grant(target, "write"), {})
+    if not supported:
+        assert not saved["success"]
+        assert set(folder.iterdir()) == before
+        assert "hard links" in saved["message"], saved["message"]
+        assert "different volume" in saved["message"]
+    else:
+        assert saved["success"], saved["message"]
+        assert set(folder.iterdir()) == before | {target}
+        restored = StateManager()
+        opened = ProjectService(restored).reopen(str(target), grant(target, "read"))
+        assert opened["success"], opened["message"]
+        assert restored.get_event_identity("m82") == source.get_event_identity("m82")
+        np.testing.assert_array_equal(restored.get_event_data("m82").time, events.time)
+    # Both filesystems must preserve a previously occupied destination.
+    rejected = ProjectService(source).save(str(probe), grant(probe, "write"), {})
+    assert not rejected["success"]
+    assert probe.read_bytes() == OBSERVATION.read_bytes()
+
+
+def test_mission_project_destination_support(tmp_path, grant_session):
+    grant_session.submit(_check_destination_support, tmp_path).result()

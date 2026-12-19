@@ -141,26 +141,34 @@ def test_posix_publication_rejects_grant_expired_before_admission(
 
 
 @requires_posix_publication
-def test_posix_publication_refuses_a_late_existing_target(tmp_path):
-    destination = tmp_path / "artifact.bin"
-    sentinel = b"user-owned target"
+def test_posix_publication_refuses_a_late_existing_target(tmp_path, grant_session):
+    grant_session.submit(_late_target, tmp_path).result()
 
+
+def _late_target(tmp_path):
+    from tests.mission_astrosat import OBSERVATION as crab, checked_rows
+    from tests.mission_rxte import OBSERVATION as m82, checked_observation
+
+    checked_rows()
+    checked_observation()
+    destination = tmp_path / "events.fits"
     with pytest.raises(FileExistsError, match="already exists"):
         with open_secure_publication(
             str(destination),
             _write_grant(destination),
         ) as publication:
             publication.assert_destination_available()
-            publication.reserve_staging(".bin")
+            publication.reserve_staging(".fits")
             with publication.open_writer("wb", encoding=None) as stream:
-                stream.write(b"new bytes")
+                stream.write(crab.read_bytes())
             with publication.open_reader("rb", encoding=None) as stream:
-                assert stream.read() == b"new bytes"
-            publication.verified_size()
-            destination.write_bytes(sentinel)
+                assert stream.read() == crab.read_bytes()
+            assert publication.verified_size() == crab.stat().st_size
+            with destination.open("xb") as file:
+                file.write(m82.read_bytes())
             publication.publish()
 
-    assert destination.read_bytes() == sentinel
+    assert destination.read_bytes() == m82.read_bytes()
     assert list(tmp_path.glob(".stingray-export-*")) == []
 
 
@@ -316,13 +324,14 @@ def _interrupt_project_save(destination, checkpoint):
     """Stop a real writer without unwinding its context managers."""
     import sys
 
-    import numpy as np
-    from stingray import EventList
+    from tests.mission_rxte import load_observation
+    from tests.mission_session import _start_session
     from services.project_service import ProjectService
     from services.state_manager import StateManager
 
+    _start_session()
     state = StateManager()
-    state.add_event_data("photons", EventList(time=np.arange(1024) + 0.125))
+    load_observation(state, "photons")
     grant = _write_grant(destination)
 
     def interrupt(frame, event, function):
@@ -343,7 +352,12 @@ def _interrupt_project_save(destination, checkpoint):
 
 @requires_posix_publication
 @pytest.mark.parametrize("checkpoint", ["c_call", "c_return"], ids=["before", "after"])
-def test_project_abrupt_exit_at_atomic_link(tmp_path, checkpoint):
+def test_project_abrupt_exit_at_atomic_link(tmp_path, checkpoint, grant_session):
+    grant_session.submit(_abrupt_exit, tmp_path, checkpoint).result()
+
+
+def _abrupt_exit(tmp_path, checkpoint):
+    from tests.mission_rxte import load_observation, reference_events
     import multiprocessing
 
     import numpy as np
@@ -371,13 +385,14 @@ def test_project_abrupt_exit_at_atomic_link(tmp_path, checkpoint):
     if checkpoint == "c_call":
         assert not destination.exists()
         # A retry must use its own private staging area.
+        load_observation(state, "photons")
         assert service.save(str(destination), _write_grant(destination), {})["success"]
         assert staging.is_dir()
     else:
         grant = issue_file_grant(str(destination), access="read").grant
         assert service.reopen(str(destination), grant)["success"]
         np.testing.assert_array_equal(
-            state.get_event_data("photons").time, np.arange(1024) + 0.125
+            state.get_event_data("photons").time, reference_events().time
         )
         original = destination.read_bytes()
         assert not service.save(str(destination), _write_grant(destination), {})["success"]
@@ -385,14 +400,23 @@ def test_project_abrupt_exit_at_atomic_link(tmp_path, checkpoint):
 
 
 @requires_posix_publication
-def test_project_save_reports_incomplete_cleanup_without_deleting_other_files(tmp_path):
+def test_project_save_reports_incomplete_cleanup_without_deleting_other_files(
+    tmp_path, grant_session
+):
+    grant_session.submit(_incomplete_cleanup, tmp_path).result()
+
+
+def _incomplete_cleanup(tmp_path):
+    from tests.mission_rxte import OBSERVATION, load_observation
     import sys
 
     from services.project_service import ProjectService
     from services.state_manager import StateManager
 
     destination = tmp_path / "session.srproj"
-    service = ProjectService(state_manager=StateManager())
+    state = StateManager()
+    load_observation(state)
+    service = ProjectService(state_manager=state)
 
     def add_other_file(frame, event, function):
         if (
@@ -401,7 +425,8 @@ def test_project_save_reports_incomplete_cleanup_without_deleting_other_files(tm
             and function is os.link
         ):
             staging, = tmp_path.glob(".stingray-export-*")
-            (staging / "unrelated").write_bytes(b"keep")
+            with (staging / "unrelated").open("xb") as file:
+                file.write(OBSERVATION.read_bytes())
 
     previous = sys.getprofile()
     sys.setprofile(add_other_file)
@@ -410,7 +435,7 @@ def test_project_save_reports_incomplete_cleanup_without_deleting_other_files(tm
     finally:
         sys.setprofile(previous)
     staging, = tmp_path.glob(".stingray-export-*")
-    assert (staging / "unrelated").read_bytes() == b"keep"
+    assert (staging / "unrelated").read_bytes() == OBSERVATION.read_bytes()
     assert receipt["success"] and destination.stat().st_size == receipt["data"]["bytes"]
     assert "private staging" in receipt["message"]
     assert receipt["data"]["warnings"][0] in receipt["message"]

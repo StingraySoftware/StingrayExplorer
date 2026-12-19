@@ -13,6 +13,12 @@ page so that reopening returns to it. The native **File → Save** and
 **File → Save As** commands use the same snapshot operation. Both ask for a
 new filename and refuse to overwrite an existing file.
 
+On macOS and Linux, the destination filesystem must support hard links.
+Some network shares let you write data but refuse the final link that
+publishes the verified file without overwriting an existing name. If this
+happens, choose a different volume. You can reopen a project from a
+readable share even if that share cannot be used for saving.
+
 A project contains:
 
 * the loaded event lists and light curves, the spectra, and other stored

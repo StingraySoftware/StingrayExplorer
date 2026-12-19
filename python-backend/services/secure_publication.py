@@ -7,6 +7,7 @@ publication, and best-effort identity-aware cleanup stay platform-specific.
 
 from __future__ import annotations
 
+import errno
 import io
 import os
 import secrets
@@ -76,6 +77,20 @@ class SecurePublication(ABC):
     @abstractmethod
     def close(self) -> None:
         """Close handles and remove only staging entries still believed owned."""
+
+
+@contextmanager
+def _explain_link_failure():
+    try:
+        yield
+    except OSError as error:
+        if error.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP):
+            raise
+        raise OSError(
+            error.errno,
+            "This destination does not support hard links. Choose a different volume "
+            "so the verified file can be saved without overwriting existing files.",
+        ) from error
 
 
 def _identity(file_stat: os.stat_result) -> FileIdentity:
@@ -296,6 +311,24 @@ class PosixSecurePublication(SecurePublication):
         self._artifact_identity = _identity(reserved_stat)
         self._writer_descriptor = descriptor
 
+        # Some network mounts allow the entire write and fsync but reject
+        # hard links. Treat a low reported limit as a hint only. Confirm
+        # against the still-empty artifact before serializing scientific data.
+        try:
+            link_limit = os.fpathconf(descriptor, "PC_LINK_MAX")
+        except (AttributeError, OSError, ValueError):
+            return  # Unknown capability. The final exclusive link still decides.
+        if link_limit in (0, 1):
+            stage = self._staging_descriptor
+            probe = "link-check"
+            with _explain_link_failure():
+                os.link(
+                    self._artifact_name, probe,
+                    src_dir_fd=stage, dst_dir_fd=stage, follow_symlinks=False,
+                )
+            _unlink_owned_entry(stage, probe, self._artifact_identity)
+            self._assert_staged_identity("The private staging artifact was replaced")
+
     def _require_artifact(self) -> tuple[str, FileIdentity]:
         if self._artifact_name is None or self._artifact_identity is None:
             raise RuntimeError("No private staging artifact is reserved")
@@ -424,13 +457,15 @@ class PosixSecurePublication(SecurePublication):
         self.revalidate("The selected destination path changed")
         artifact_name, artifact_identity = self._require_artifact()
         try:
-            os.link(
-                artifact_name,
-                self._filename,
-                src_dir_fd=self._staging_descriptor,
-                dst_dir_fd=self._parent_descriptor,
-                follow_symlinks=False,
-            )
+            self._assert_staged_identity("The verified artifact was replaced")
+            with _explain_link_failure():
+                os.link(
+                    artifact_name,
+                    self._filename,
+                    src_dir_fd=self._staging_descriptor,
+                    dst_dir_fd=self._parent_descriptor,
+                    follow_symlinks=False,
+                )
         except FileExistsError as exc:
             raise FileExistsError(f"Destination already exists: {self._path}") from exc
         published_stat = os.stat(
