@@ -1,5 +1,6 @@
 """Lossless detector partitions and half-open, exposure-aware time partitions."""
 
+from copy import copy
 from decimal import Decimal
 from typing import Literal
 
@@ -135,7 +136,9 @@ def _groups(events, request):
 
 def partition(payload, emit=None):
     request = EventSplitRequest.model_validate(payload["request"])
-    events = payload["events"]
+    # apply_mask can cache an inferred GTI while copying metadata. Keep it
+    # off the publication snapshot, even when running in this process.
+    events = copy(payload["events"])
     parent = parent_record(request.event_list_name, events, request.expected_dataset_id)
     products = {}
     for number, (indices, intervals, parameters) in enumerate(
@@ -217,7 +220,7 @@ class EventSplitService(BaseService):
                     else []
                 )
                 ids = self.state.publish_event_group(
-                    products, session, source, identity
+                    products, session, source, identity, events
                 )
                 for item in summaries:
                     item["dataset_id"] = ids[item["name"]]

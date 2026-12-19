@@ -26,6 +26,49 @@ from .scientific_compatibility import copy_stored_gti, stored_gti
 logger = logging.getLogger(__name__)
 
 
+def _same_input_value(a, b):
+    """Compare stored fields, including attached units, masks and FITS card values."""
+    if a is b:
+        return True
+    if a is None or b is None:
+        return a is b
+    if isinstance(a, dict) or isinstance(b, dict):
+        return (
+            isinstance(a, dict) and isinstance(b, dict)
+            and a.keys() == b.keys() and all(_same_input_value(a[k], b[k]) for k in a)
+        )
+    if isinstance(a, (list, tuple)) or isinstance(b, (list, tuple)):
+        return (
+            type(a) is type(b) and len(a) == len(b)
+            and all(_same_input_value(x, y) for x, y in zip(a, b))
+        )
+    if isinstance(a, Header) or isinstance(b, Header):
+        # Array coercion retains only FITS keywords, losing card values.
+        return isinstance(a, Header) and isinstance(b, Header) and a == b
+    if getattr(a, "unit", None) != getattr(b, "unit", None):
+        return False
+    mask_a, mask_b = getattr(a, "mask", None), getattr(b, "mask", None)
+    if mask_a is not mask_b and not np.array_equal(mask_a, mask_b):
+        return False
+    left, right = np.asarray(a), np.asarray(b)
+    if left.dtype != right.dtype:
+        return False
+    return np.array_equal(left, right, equal_nan=left.dtype.kind == "f")
+
+
+def _same_split_input(events, live):
+    """Every stored column and metadata field can be copied into a partition."""
+    if live is None or type(live) is not type(events):
+        return False
+
+    def fields(source):
+        # The derived membership cache may be populated by incidental reads.
+        # Array masks remain part of the corresponding column comparison.
+        return {key: value for key, value in vars(source).items() if key != "_mask"}
+
+    return _same_input_value(fields(events), fields(live))
+
+
 def _same_lightcurve_input(curve, live, *, transformed=False):
     """Compare the analysis inputs while the source lock is held, without inferring GTIs."""
     if live is None:
@@ -34,32 +77,6 @@ def _same_lightcurve_input(curve, live, *, transformed=False):
     # Stingray may cache derived counts or uncertainties on first access.
     # Leave the actual workspace object untouched even for rate inputs.
     live = copy.copy(live)
-
-    def equal(a, b):
-        if a is None or b is None:
-            return a is b
-        if isinstance(a, dict) or isinstance(b, dict):
-            return (
-                isinstance(a, dict) and isinstance(b, dict)
-                and a.keys() == b.keys() and all(equal(a[k], b[k]) for k in a)
-            )
-        if isinstance(a, (list, tuple)) or isinstance(b, (list, tuple)):
-            return (
-                type(a) is type(b) and len(a) == len(b)
-                and all(equal(x, y) for x, y in zip(a, b))
-            )
-        if isinstance(a, Header) or isinstance(b, Header):
-            # Array coercion retains only FITS keywords, losing card values.
-            return isinstance(a, Header) and isinstance(b, Header) and a == b
-        if getattr(a, "unit", None) != getattr(b, "unit", None):
-            return False
-        mask_a, mask_b = getattr(a, "mask", None), getattr(b, "mask", None)
-        if mask_a is not mask_b and not np.array_equal(mask_a, mask_b):
-            return False
-        left, right = np.asarray(a), np.asarray(b)
-        if left.dtype != right.dtype:
-            return False
-        return np.array_equal(left, right, equal_nan=left.dtype.kind == "f")
 
     fields = (
         "time",
@@ -93,8 +110,8 @@ def _same_lightcurve_input(curve, live, *, transformed=False):
         )
     ):
         fields += ("counts_err",)
-    return equal(stored_gti(curve), stored_gti(live)) and all(
-        equal(getattr(curve, key, None), getattr(live, key, None)) for key in fields
+    return _same_input_value(stored_gti(curve), stored_gti(live)) and all(
+        _same_input_value(getattr(curve, key, None), getattr(live, key, None)) for key in fields
     )
 
 
@@ -489,7 +506,7 @@ class StateManager:
             self._workspace_changed_locked()
             return True
 
-    def publish_event_group(self, products, session, source_name, source_id):
+    def publish_event_group(self, products, session, source_name, source_id, snapshot):
         """Check the parent and reserve all names before publishing a split."""
         if not products or not source_id:
             raise ValueError("An event split needs a source and at least one product")
@@ -499,6 +516,8 @@ class StateManager:
         with self._lock:
             if self.session_id != session or self._event_identities.get(source_name) != source_id:
                 raise ValueError("The original event list was deleted or replaced during the split")
+            if not _same_split_input(snapshot, self._event_data.get(source_name)):
+                raise ValueError("The original event list changed during the split")
             if self._event_data.keys() & products.keys():
                 raise ValueError("An output event list already exists. Choose a new prefix.")
             self._event_data.update(products)

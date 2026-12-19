@@ -316,3 +316,31 @@ def test_crab_detector_split_preserves_missing_energy_and_absent_gti():
             np.testing.assert_array_equal(np.asarray(column), values[kept])
         np.testing.assert_array_equal(np.ma.getmaskarray(child.energy), mask[kept])
     assert stored_gti(source) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["gti", "energy_mask"])
+async def test_split_worker_rejects_same_id_measurement_changes(app, change):
+    state = app.state.state_manager
+    args = install(state)
+    source = state.get_event_data("source")
+    if change == "energy_mask":
+        source.energy = np.ma.masked_where(source.pi >= 64, source.energy)
+    original = state.event_catalog()[1]
+    async with await _client(app) as client:
+        with state._lock:
+            submitted = EventSplitService(state).run(
+                EventSplitRequest(**args, method="gti", background=True),
+                app.state.job_manager,
+            )
+            assert submitted["success"], submitted["message"]
+            if change == "gti":
+                source.gti[0, 0] = source.time[1]
+            else:
+                # The underlying energy array stays identical.
+                source.energy.mask = source.pi >= np.median(source.pi)
+                assert np.any(source.energy.mask != (source.pi >= 64))
+        job = await _wait(client, submitted["data"]["job_id"])
+        assert job["status"] == "failed", job["status"]
+        assert "changed" in job["error"]
+        assert state.event_catalog()[1] == original
