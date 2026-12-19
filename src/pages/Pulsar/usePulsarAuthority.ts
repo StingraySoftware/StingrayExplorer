@@ -1,6 +1,7 @@
 import { useEffect, useInsertionEffect, useRef } from 'react';
 import { captureBackendEpoch, isBackendEpochCurrent } from '@/api/backendEpoch';
 import { pulsarSessions } from '@/api/pulsarSession';
+import type { PulsarAnalysisRequest, PulsarView } from '@/types/pulsar';
 
 type Session = typeof pulsarSessions.search;
 type Source = ReturnType<Session['captureSource']>;
@@ -31,3 +32,11 @@ function canonical(value: unknown): unknown {
   return value;
 }
 export const samePulsarRequest = (first: unknown, second: unknown): boolean => JSON.stringify(canonical(first)) === JSON.stringify(canonical(second));
+
+export function matchesReturnedPulsarProduct(result: PulsarView, kind: PulsarView['kind'], submitted: PulsarAnalysisRequest): boolean {
+  return result.schema === `stingray-explorer.${kind.replaceAll('_', '-')}-view.v1`
+    && result.kind === kind && result.name === submitted.output_name
+    && result.source_event_list?.name === submitted.event_list_name
+    && result.source_event_list?.result_id === submitted.expected_event_list_id
+    && samePulsarRequest(result.settings?.requested, submitted);
+}

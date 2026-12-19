@@ -16,7 +16,7 @@ import { useBackendContext } from '@/context/BackendContext';
 import type { EventListSummary } from '@/api/dataApi';
 import type { PulsarView } from '@/types/pulsar';
 import { pulsarInputs } from './validation';
-import { samePulsarRequest, usePulsarAuthority } from './usePulsarAuthority';
+import { matchesReturnedPulsarProduct, usePulsarAuthority } from './usePulsarAuthority';
 import PulsarResults from './PulsarResults';
 import PulsedFraction from './PulsedFraction';
 import SpinEphemeris from './SpinEphemeris';
@@ -67,9 +67,7 @@ export default function PulsarWorkbench({ operation }: { operation: PulsarOperat
       if (!isBackendEpochCurrent(ownedRun.epoch) || !session.isSourceCurrent(capturedSource)) return refusal('The source selection or workspace changed while the calculation was running. Its response was not attached to this workspace.');
       if (response.success && response.data) {
         const result = response.data;
-        if (result.schema !== `stingray-explorer.${KIND[operation].replaceAll('_', '-')}-view.v1` || result.kind !== KIND[operation] ||
-          result.name !== submitted.output_name || result.source_event_list?.name !== source.name || result.source_event_list?.result_id !== sourceId ||
-          !samePulsarRequest(result.settings?.requested, submitted)) {
+        if (!matchesReturnedPulsarProduct(result, KIND[operation], submitted)) {
           return refusal('The returned Pulsar result does not match the submitted source, timing solution or search settings. The previous successful result was kept.');
         }
         const currentCatalog = queryClient.getQueryData<EventListSummary[]>(queryKey);

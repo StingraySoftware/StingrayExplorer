@@ -193,3 +193,41 @@ def test_local_magnetar_search_fold_and_phaseogram(module, best_index, best_valu
         np.testing.assert_allclose(capture["phaseogram"]["arrays"]["time_edges"], time_edges, rtol=0, atol=2e-11)
         np.testing.assert_array_equal(capture["phaseogram"]["arrays"]["counts_matrix"], count_matrix)
         np.testing.assert_allclose(capture["phaseogram"]["arrays"]["exposure_matrix"], phaseogram["exposure_matrix"], rtol=2e-12, atol=2e-8)
+
+
+def test_real_sparse_local_window_has_missing_and_measured_zero_bins():
+    from tests.mission_nustar import magnetar_events
+
+    measured = magnetar_events(initial_gtis=8)
+    state = StateManager()
+    state.add_event_data("selected", measured)
+    service = PulsarService(state)
+    frequency = 1e-5  # Deliberately cover only part of one cycle in this real interval.
+    arrived = np.asarray(measured.time - np.longdouble(EPOCH), dtype=float)
+    gtis = np.asarray(measured.gti - np.longdouble(EPOCH), dtype=float)
+    fold = service.fold(dict(_request(state, "sparse-fold"), frequency=frequency))
+    phaseogram = service.phaseogram(dict(_request(state, "sparse-phaseogram"), frequency=frequency, nt=32))
+    assert fold["success"] and phaseogram["success"]
+    expected = independent_exposure(gtis, frequency, 32)
+    direct_phase = pulse_phase(arrived, frequency)
+    edges = np.linspace(0, 1, 33)
+    counts = np.histogram(direct_phase, edges)[0]
+    for result in (fold, phaseogram):
+        arrays = result["data"]["arrays"]
+        np.testing.assert_array_equal(arrays["counts"], counts)
+        np.testing.assert_allclose(arrays["exposure"], expected, atol=1e-9)
+        np.testing.assert_array_equal(arrays["valid_exposure"], expected > 0)
+        assert counts[0] == 212 and np.count_nonzero(expected == 0) == 31
+    matrix = phaseogram["data"]["arrays"]
+    time_edges = np.asarray(matrix["time_edges"])
+    expected_counts = np.histogram2d(arrived, direct_phase, bins=(time_edges, edges))[0]
+    expected_exposure = []
+    for start, stop in zip(time_edges[:-1], time_edges[1:], strict=True):
+        clipped = np.column_stack((np.maximum(gtis[:, 0], start), np.minimum(gtis[:, 1], stop)))
+        expected_exposure.append(independent_exposure(clipped[clipped[:, 1] > clipped[:, 0]], frequency, 32))
+    expected_exposure = np.asarray(expected_exposure)
+    np.testing.assert_array_equal(matrix["counts_matrix"], expected_counts)
+    np.testing.assert_allclose(matrix["exposure_matrix"], expected_exposure, atol=1e-9)
+    np.testing.assert_array_equal(matrix["valid_exposure_matrix"], expected_exposure > 0)
+    assert np.count_nonzero(expected_exposure == 0) == 1002
+    assert np.count_nonzero((expected_exposure > 0) & (expected_counts == 0)) == 2

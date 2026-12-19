@@ -3,6 +3,15 @@ import { afterEach, expect, it } from 'vitest';
 import { PULSAR_DEFAULTS, PULSAR_DRAFT_KEYS, usePulsarDraft } from '@/api/pulsarDraft';
 import { restoreWorkspaceSession, workspaceSession } from '@/api/workspaceSession';
 import { pulsarInputs } from './validation';
+import observed from '@/test/nustarPulsarUnderflow.json';
+
+const measured = {
+  name: observed.search.source_event_list.name,
+  dataset_id: observed.search.source_event_list.result_id,
+  time_range: [null, null] as [null, null],
+  n_events: observed.search.input_snapshot.event_count,
+  gti_count: observed.search.input_snapshot.gti_count,
+};
 
 afterEach(() => {
   cleanup();
@@ -32,8 +41,9 @@ it('keeps constant frequency for older drafts and preserves explicitly invalid d
 
 it('requires explicit calibration, validates the requested work and retains the unsent seed', () => {
   const { result } = renderHook(() => usePulsarDraft('search'));
-  const parsed = () => pulsarInputs('search', result.current, { name: 'obs', dataset_id: 'id', time_range: [0, 100], n_events: 48000 });
+  const parsed = () => pulsarInputs('search', result.current, measured);
   expect(parsed().request).not.toHaveProperty('calibration');
+  act(() => result.current.update('frequencyCount', '2000'));
   act(() => result.current.update('calibration', 'poisson'));
   expect(parsed().error).toMatch(/calibration work budget/);
   act(() => result.current.update('frequencyCount', '5'));
@@ -70,17 +80,18 @@ it('keeps arrival measurement opt-in for old phaseogram drafts', () => {
 
 it('charges every H-test harmonic to both budgets and omits the fixed-order fit', () => {
   const { result } = renderHook(() => usePulsarDraft('search'));
-  const parsed = () => pulsarInputs('search', result.current, { name: 'obs', dataset_id: 'id', time_range: [0, 100], n_events: 48000 });
+  const parsed = () => pulsarInputs('search', result.current, measured);
   act(() => result.current.update('method', 'h_test'));
   act(() => result.current.update('refinePeak', 'on'));
-  act(() => result.current.update('frequencyCount', '5'));
+  act(() => result.current.update('frequencyCount', '300'));
   act(() => result.current.update('nharm', '4'));
   act(() => result.current.update('calibration', 'poisson'));
   expect(parsed().request).toMatchObject({ method: 'h_test', nharm: 4 });
   expect(parsed().request).not.toHaveProperty('refine_peak');
   act(() => result.current.update('nharm', '5'));
   expect(parsed().error).toMatch(/calibration work budget/);
-  act(() => result.current.update('frequencyCount', '500'));
+  act(() => result.current.update('frequencyCount', '8192'));
+  act(() => result.current.update('nharm', '16'));
   expect(parsed().error).toMatch(/event-frequency work budget/);
 });
 

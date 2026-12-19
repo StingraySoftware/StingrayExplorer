@@ -7,7 +7,7 @@ import { apiClient } from '@/api/client';
 import type { BackendStatus, BackendStatusSource } from '@/types/backendStatus';
 
 /** Real, isolated worker service for the measured pulsar renderer workflows. */
-export function nustarPulsarBackend() {
+export function nustarPulsarBackend(authority = false) {
   const listeners = new Set<(status: BackendStatus) => void>();
   const status = new BackendStatusStore(next => {
     for (const listener of listeners) listener(next);
@@ -21,6 +21,8 @@ export function nustarPulsarBackend() {
   };
   let previous: number;
   let lastPort = 0;
+  let command: ((action: string, expected?: string | RegExp) => Promise<string | undefined>) | undefined;
+  let waitForLine: ((expected: string | RegExp) => Promise<string>) | undefined;
   const lifecycle = new BackendLifecycle({
     publish: transition => status.publish(transition),
     onError: error => { throw error; },
@@ -30,7 +32,7 @@ export function nustarPulsarBackend() {
       let close: (() => Promise<void>) | undefined;
       return {
         async start() {
-          const process = spawn('python', ['-B', '-m', 'tests.serve_nustar_pulsar_forms', String(lastPort)], {
+          const process = spawn('python', ['-B', '-m', 'tests.serve_nustar_pulsar_forms', String(lastPort), ...(authority ? ['authority'] : [])], {
             cwd: 'python-backend', stdio: ['pipe', 'pipe', 'inherit'],
           });
           const closed = once(process, 'close');
@@ -47,6 +49,19 @@ export function nustarPulsarBackend() {
           port = Number(line);
           if (!Number.isInteger(port) || port <= 0 || port > 65535 || (lastPort && port !== lastPort)) throw new Error('Invalid pulsar backend handshake');
           lastPort = port;
+          waitForLine = expected => new Promise<string>((resolve, reject) => {
+            const timeout = setTimeout(() => { cleanup(); reject(new Error(`Missing pulsar control acknowledgement: ${expected}`)); }, 45_000);
+            const listener = (value: string) => {
+              if (typeof expected === 'string' ? value === expected : expected.test(value)) { cleanup(); resolve(value); }
+            };
+            const cleanup = () => { clearTimeout(timeout); output.off('line', listener); };
+            output.on('line', listener);
+          });
+          command = async (action, expected) => {
+            const reply = expected === undefined ? undefined : waitForLine?.(expected);
+            process.stdin.write(`${action}\n`);
+            return reply;
+          };
           await apiClient.setPort(port);
           ready = true;
         },
@@ -58,6 +73,14 @@ export function nustarPulsarBackend() {
   });
   return {
     source,
+    async command(action: string, expected?: string | RegExp) {
+      if (!authority || !command) throw new Error('Pulsar authority controls are unavailable');
+      return command(action, expected);
+    },
+    waitForLine(expected: string | RegExp) {
+      if (!authority || !waitForLine) throw new Error('Pulsar authority controls are unavailable');
+      return waitForLine(expected);
+    },
     async start() {
       previous = await apiClient.getPort();
       await lifecycle.start();
