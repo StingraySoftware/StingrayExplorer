@@ -32,11 +32,13 @@ from .scientific_compatibility import (
     align_dynamical_windows,
     compatible_event_lightcurve,
     compatible_modulation_upper_limit,
+    stored_gti,
 )
 from .analysis_helpers import (
     analysis_event_copy,
     collect_warnings,
     common_gtis,
+    event_gtis,
     overlap_error as _overlap_error,
     pair_binning_error,
     single_event_cross_spectrum,
@@ -52,7 +54,126 @@ from .spectrum_products import (
 )
 from .spectrum_binning import frequency_bin_widths, rebin_history
 from .display_projection import dynamical_projection
-from .utility_helpers import validate_derived_name
+from .utility_helpers import MAX_GTI_ROWS, validate_derived_name
+
+
+_POWER_GAPS = (
+    "A single power spectrum requires continuous exposure. Select one interval, "
+    "use averaged power or choose the GTI periodogram on a stored light curve."
+)
+
+
+def _full_power_interval(curve):
+    """Check a complete regular grid in chunks without an index per sample."""
+    if any(
+        getattr(curve, key, None) is not None
+        for key in ("exposure_accepted", "frac_exp", "input_frac_exp")
+    ):
+        return None
+    time, counts = np.asarray(curve.time), np.asarray(curve.counts)
+    if (
+        time.ndim != 1
+        or len(time) < 3
+        or time.dtype.kind != "f"
+        or counts.shape != time.shape
+        or counts.dtype.kind not in "iuf"
+        or np.ndim(curve.dt)
+        or not np.isfinite(curve.dt)
+        or curve.dt <= 0
+    ):
+        return None
+    dt = np.longdouble(curve.dt)
+    origin = np.longdouble(time[0])
+    start, stop = origin - dt / 2, np.longdouble(time[-1]) + dt / 2
+    if not np.isfinite([start, stop]).all() or start >= stop:
+        return None
+    scale = max(abs(origin), abs(time[-1]), 1)
+    # Native RXTE clocks can be exactly resolved even when four times the
+    # absolute timestamp roundoff would exceed a quarter of one sample.
+    tolerance = min(
+        dt / 8, 4 * max(np.finfo(time.dtype).eps, np.finfo(float).eps) * scale
+    )
+    if stored_gti(curve) is not None:
+        gti = event_gtis(curve)
+        if (
+            len(gti) != 1
+            or gti[0, 0] > start + tolerance
+            or gti[0, 1] < stop - tolerance
+        ):
+            return None
+        start, stop = max(start, gti[0, 0]), min(stop, gti[0, 1])
+    for lo in range(0, len(time), 65_536):
+        hi = min(len(time), lo + 65_536)
+        offsets = time[lo:hi].astype(np.longdouble) - origin
+        expected = np.arange(lo, hi, dtype=np.longdouble) * dt
+        if (
+            not np.all(np.abs(offsets - expected) <= tolerance)
+            or not np.isfinite(counts[lo:hi]).all()
+        ):
+            return None
+    return np.array([[start, stop]])
+
+
+def _power_grid(curve, warnings, *, averaged):
+    """Constrain the detached FFT input to complete, accepted sampling runs."""
+    from .curve_exposure import scaled_fractions
+    from .curve_transforms import observed_runs
+
+    if any(
+        np.ma.isMaskedArray(getattr(curve, key, None))
+        for key in ("time", "counts", "frac_exp", "input_frac_exp", "exposure_accepted")
+    ):
+        raise ValueError("Resolve masked samples before computing power")
+    full_interval = _full_power_interval(curve)
+    if full_interval is not None:
+        curve.gti = full_interval
+        return curve
+    indices, edges = observed_runs(curve)
+    if not averaged and len(edges) != 2:
+        raise ValueError(_POWER_GAPS)
+    if len(edges) - 1 > MAX_GTI_ROWS:
+        raise ValueError(
+            "Too many separate Fourier windows. Select a shorter interval."
+        )
+    if len(indices) < 3:
+        raise ValueError("Power spectra require at least three complete bins")
+    fractions = getattr(curve, "frac_exp", None)
+    if fractions is not None and (
+        np.shape(fractions) != curve.time.shape
+        or np.any(np.asarray(fractions)[indices] != 1)
+    ):
+        raise ValueError(
+            "Use Correct exposure before computing power from partially exposed bins"
+        )
+    applied = scaled_fractions(curve, indices)
+    if applied is not None and np.any(applied != 1):
+        if curve.err_dist == "poisson":
+            raise ValueError(
+                "Use Correct exposure to propagate errors for exposure-scaled counts before computing power"
+            )
+        warnings.append("Exposure-scaled bins use their propagated measurement errors.")
+
+    # Powerspectrum(lc) reads every count even with an explicit GTI. The
+    # averaged estimator instead uses GTIs to restart its segment grid.
+    half = np.longdouble(curve.dt) / 2
+    times = np.asarray(curve.time, dtype=np.longdouble)
+    intervals = np.column_stack(
+        (
+            times[indices[edges[:-1]]] - half,
+            times[indices[edges[1:] - 1]] + half,
+        )
+    )
+    dropped = len(times) - len(indices)
+    if dropped:
+        warnings.append(
+            f"Excluded {dropped} bins outside complete GTIs or rejected by exposure checks."
+        )
+        if not averaged:
+            curve = curve.apply_mask(slice(indices[0], indices[-1] + 1), inplace=False)
+            curve.tstart = intervals[0, 0]
+            curve.tseg = intervals[0, 1] - intervals[0, 0]
+    curve.gti = intervals
+    return curve
 
 
 def _power_to_lists(power) -> tuple:
@@ -323,7 +444,10 @@ class SpectrumService(BaseService):
             )
             with collect_warnings(warnings):
                 if lc is None:
+                    if len(event_gtis(event_list)) != 1:
+                        raise ValueError(_POWER_GAPS)
                     lc = compatible_event_lightcurve(event_list, dt)
+                lc = _power_grid(lc, warnings, averaged=False)
                 ps = Powerspectrum(lc, norm=norm)
             ps_data = self._complete(
                 ps,
@@ -424,6 +548,8 @@ class SpectrumService(BaseService):
                 else:
                     if lc is None:
                         lc = compatible_event_lightcurve(event_list, dt)
+                    else:
+                        lc = _power_grid(lc, warnings, averaged=True)
                     ps = AveragedPowerspectrum.from_lightcurve(lc, segment_size, norm=norm)
             ps_data = self._complete(
                 ps,

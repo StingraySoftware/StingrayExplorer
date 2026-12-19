@@ -29,6 +29,12 @@ Good time intervals
 * GTI selections on a light curve are intersected with its own exposure, and
   only complete bins on the original grid are kept. Gaps are excluded from the
   stored product and from the mean rate.
+* **Power Spectrum** uses one continuous run of complete, accepted bins.
+  Selecting a shorter GTI trims the input before the FFT. For missing
+  samples or multiple runs, choose **Avg Power Spectrum** to start a new
+  segment grid at each run, or use the GTI periodogram on a stored curve.
+  Use **Correct exposure** first for partial bins. Check the propagated
+  errors and noise model before interpreting the powers.
 * Correlation and bispectrum need one continuous interval. Exactly adjacent
   intervals count as continuous; any positive gap is refused. Use GTI
   Functionality to choose a continuous interval before analyzing a gapped
