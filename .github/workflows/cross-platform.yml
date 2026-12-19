@@ -89,10 +89,10 @@ jobs:
           python scripts/qualify_release.py collect --profile ci-backend
           --output "${{ runner.temp }}/stingray-backend-qualification"
       - name: Write an actual project interchange fixture
-        if: matrix.stingray == '2.2.10'
+        if: matrix.stingray == '2.2.10' || matrix.os == 'macos-15'
         run: python scripts/project_platform_fixture.py write test-results/project-fixture
       - name: Upload project interchange fixture
-        if: matrix.stingray == '2.2.10'
+        if: matrix.stingray == '2.2.10' || matrix.os == 'macos-15'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: project-fixture-${{ matrix.os }}
@@ -154,7 +154,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.include_windows && '["ubuntu-24.04", "windows-2025"]' || '["ubuntu-24.04"]') }}
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.include_windows && '["ubuntu-24.04", "macos-15", "windows-2025"]' || '["ubuntu-24.04", "macos-15"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -178,4 +178,7 @@ jobs:
           pattern: project-fixture-*
           path: test-results/interchange
       - name: Verify saved data, identity, provenance and source file hashes
-        run: python scripts/project_platform_fixture.py read test-results/interchange
+        run: >-
+          python scripts/project_platform_fixture.py read test-results/interchange
+          --require-systems Darwin Linux
+          ${{ github.event_name == 'workflow_dispatch' && inputs.include_windows && 'Windows' || '' }}

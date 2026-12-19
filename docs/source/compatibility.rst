@@ -135,7 +135,13 @@ pull requests:
   macOS for 2.3.2, with a standalone qualification manifest for each job;
 * the renderer and Electron unit tests, type checking, ESLint and the
   production build, with a desktop source qualification manifest;
-* reopening project files written by the 2.2.10 backend jobs;
+* exchanging projects between Ubuntu (2.2.10) and macOS (2.3.2), with
+  Windows (2.2.10) included when selected. The readers use 2.2.10.
+  Every reader must restore the AstroSat Crab event columns, clock and
+  identity. The RXTE M82 project must also reopen unless the saved split
+  epoch requires an incompatible floating-point format. In that case the
+  check requires an explicit precision error, unchanged input and no
+  partial import. This refusal is recorded separately from successful reads;
 * a repository check that no ``AI_DOCS/`` or ``.claude/`` path is tracked.
 
 The scientific stack is pinned in ``ci/scientific-constraints.txt`` and the

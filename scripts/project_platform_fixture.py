@@ -1,6 +1,6 @@
 """Write/read real project interchange fixtures without recomputing saved results.
 
-Used in CI to exchange artifacts between independent Linux and Windows jobs.
+Used in CI to exchange artifacts between independent operating systems.
 """
 
 import argparse
@@ -84,35 +84,127 @@ def verify_fourier(state):
         np.testing.assert_allclose(spectrum.power, expected, rtol=2e-13, atol=2e-13)
 
 
+def exact_epoch(epoch):
+    # Decimal display text cannot distinguish some mission clock values.
+    return list(epoch.as_integer_ratio())
+
+
+def _requires_native_clock(record, epoch, saved):
+    from fractions import Fraction
+    from services.project_archive import compatible_numeric_dtype
+
+    if "numeric_dtype" not in record:
+        assert saved == Fraction(float(epoch))
+        return False
+    mantissa = record["numeric_format"]["mantissa"]
+    # The two FITS words add on a binary grid with this many fraction
+    # bits above the leading bit of the integer day.
+    scale = 1 << (mantissa - (int(epoch).bit_length() - 1))
+    assert saved == Fraction(round(epoch * scale), scale)
+    requires_native = saved != Fraction(float(saved))
+    assert ("portable_file" not in record) == requires_native
+    return requires_native and compatible_numeric_dtype(record) is None
+
+
+def needs_native_epoch(path, identity):
+    """Recognize only a proven nonportable M82 reference, before opening."""
+    from fractions import Fraction
+    import zipfile
+    from astropy.io import fits
+    from tests.mission_rxte import OBSERVATION, SHA256, checked_observation
+
+    checked_observation()
+    assert identity["observation_sha256"] == SHA256
+    with fits.open(OBSERVATION) as hdus:
+        header = hdus["XTE_SE"].header
+        epoch = Fraction(header["MJDREFI"]) + Fraction(header["MJDREFF"])
+    saved = Fraction(*identity["epoch"])
+    with zipfile.ZipFile(path) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+    entries = manifest["state"]["$dict"]["event_data"]["$dict"]
+    formats = []
+    for name in ("a", "b"):
+        ref = entries[name]["attributes"]["$dict"]["mjdref"]
+        record = manifest["arrays"][ref["$array_file"]]
+        formats.append(_requires_native_clock(record, epoch, saved))
+    assert formats[0] == formats[1]
+    return formats[0]
+
+
+def save_portable_observation(path):
+    """Independent interchange with a mission epoch exact on every host."""
+    from services.data_service import DataService
+    from services.project_service import ProjectService
+    from services.state_manager import StateManager
+    from tests import mission_astrosat as crab
+    from tests.mission_session import grant
+
+    crab.checked_rows()
+    state = StateManager()
+    result = DataService(state).load_event_list(
+        str(crab.OBSERVATION), "crab", file_grant=grant(crab.OBSERVATION, "read")
+    )
+    assert result["success"], result["message"]
+    saved = ProjectService(state).save(str(path), grant(path, "write"), {})
+    assert saved["success"], saved["message"]
+    return dict(
+        sha256=checksum(path),
+        observation_sha256=crab.SHA256,
+        event=state.get_event_identity("crab"),
+    )
+
+
+def check_portable_observation(path, identity):
+    import numpy as np
+    from services.project_service import ProjectService
+    from services.scientific_compatibility import stored_gti
+    from services.state_manager import StateManager
+    from tests import mission_astrosat as crab
+    from tests.mission_session import grant
+
+    assert checksum(path) == identity["sha256"]
+    assert identity["observation_sha256"] == crab.SHA256
+    state = StateManager()
+    opened = ProjectService(state).reopen(str(path), grant(path, "read"))
+    assert opened["success"], opened["message"]
+    assert state.get_event_identity("crab") == identity["event"]
+    events = state.get_event_data("crab")
+    assert events.mjdref == 55197 and events.timesys.lower() == "utc"
+    assert stored_gti(events) is None
+    for field, column in zip(("time", "energy", "detector_id"), crab.checked_rows()):
+        np.testing.assert_array_equal(getattr(events, field), column)
+    assert checksum(path) == identity["sha256"]
+    print("PASS reopened portable AstroSat observation", path.name)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["write", "read"])
     parser.add_argument("directory", type=Path)
+    parser.add_argument(
+        "--require-systems", nargs="+", choices=("Darwin", "Linux", "Windows")
+    )
     args = parser.parse_args()
+    if args.require_systems and args.mode != "read":
+        parser.error("--require-systems applies only to read")
     import numpy as np
     from tests.mission_rxte import SHA256, load_observation, reference_events
     from services.project_service import ProjectService
     from services.state_manager import StateManager
     from services.spectrum_service import SpectrumService
     from services.lightcurve_service import LightcurveService
-    from services.utility_helpers import issue_file_grant
+    from tests.mission_session import _start_session, grant
     import os
 
-    # Synthetic test-only secret, never part of the project or its evidence.
-    os.environ["STINGRAY_FILE_GRANT_SECRET"] = (
-        "platform-fixture-test-secret-at-least-32-bytes"
-    )
+    _start_session()
     directory = args.directory.resolve()
     directory.mkdir(parents=True, exist_ok=True)
-
-    def grant(path, access):
-        return issue_file_grant(str(path), access=access).grant
 
     if args.mode == "write":
         path = directory / f"{platform.system()}.srproj"
         # Refuse incomplete earlier exchanges before creating another member.
         # Keep exclusive creation for races after this preflight.
-        for suffix in ("", ".npz", ".json"):
+        for suffix in ("", ".npz", ".json", ".portable.srproj"):
             if os.path.lexists(str(path) + suffix):
                 raise FileExistsError(
                     f"Exchange output already exists: {path.name}{suffix}"
@@ -178,6 +270,8 @@ def main():
         identity = dict(
             sha256=checksum(path),
             observation_sha256=SHA256,
+            epoch=exact_epoch(events.mjdref),
+            portable=save_portable_observation(Path(str(path) + ".portable.srproj")),
             event={
                 name: state.get_event_identity(name)
                 for name in state.list_event_names()
@@ -193,16 +287,46 @@ def main():
             json.dump(identity, stream)
         print("PASS wrote", path.name, identity["sha256"])
         return
-    paths = sorted(directory.rglob("*.srproj"))
+    paths = sorted(
+        p
+        for p in directory.rglob("*.srproj")
+        if not p.name.endswith(".portable.srproj")
+    )
     assert paths, "No project fixtures found"
+    if args.require_systems:
+        actual = sorted(path.stem for path in paths)
+        assert actual == sorted(args.require_systems), (
+            f"Unexpected project systems: {actual}"
+        )
     for path in paths:
         expected = json.loads(Path(str(path) + ".json").read_text(encoding="utf-8"))
         assert checksum(path) == expected["sha256"]
+        incompatible = False
+        if args.require_systems:
+            assert "portable" in expected, f"Missing companion for {path.name}"
+        if "portable" in expected:
+            check_portable_observation(
+                Path(str(path) + ".portable.srproj"), expected["portable"]
+            )
+            incompatible = needs_native_epoch(path, expected)
         state = StateManager()
+        before = state.workspace_status()
         opened = ProjectService(state_manager=state).reopen(
             str(path), grant(path, "read")
         )
+        if incompatible:
+            assert not opened["success"], "Reader silently narrowed a stored epoch"
+            assert "cannot be represented exactly" in opened["message"]
+            assert state.workspace_status() == before
+            assert checksum(path) == expected["sha256"]
+            print("PASS refused incompatible M82 epoch before publication", path.name)
+            continue
         assert opened["success"], opened
+        if "epoch" in expected:
+            for name in ("a", "b"):
+                assert (
+                    exact_epoch(state.get_event_data(name).mjdref) == expected["epoch"]
+                )
         measured = "observation_sha256" in expected
         with np.load(str(path) + ".npz", allow_pickle=False) as arrays:
             np.testing.assert_array_equal(

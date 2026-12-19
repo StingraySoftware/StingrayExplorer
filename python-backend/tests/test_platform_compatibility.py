@@ -70,6 +70,11 @@ def test_full_suite_ci_matrix_matches_every_supported_stingray_release():
     assert "default: false" in workflow
     assert "scripts/scientific_compatibility.py" in workflow
     assert "scripts/project_platform_fixture.py read" in workflow
+    assert workflow.count("matrix.stingray == '2.2.10' || matrix.os == 'macos-15'") == 2
+    exchange = workflow.split("  project-interchange:", 1)[1]
+    assert "--require-systems Darwin Linux" in exchange
+    assert '["ubuntu-24.04", "macos-15"]' in exchange
+    assert '["ubuntu-24.04", "macos-15", "windows-2025"]' in exchange
 
 
 def test_platform_gate_cannot_certify_the_wrong_operating_system():
@@ -89,12 +94,18 @@ def test_project_interchange_tool_preserves_saved_arrays_and_complete_identities
     script = ROOT / "scripts/project_platform_fixture.py"
     for mode in ("write", "read"):
         result = subprocess.run(
-            [sys.executable, str(script), mode, str(tmp_path)],
+            [
+                sys.executable, str(script), mode, str(tmp_path),
+                *(["--require-systems", platform.system()] if mode == "read" else []),
+            ],
             capture_output=True,
             text=True,
         )
         assert result.returncode == 0, result.stdout + result.stderr
         assert "PASS" in result.stdout
+        if mode == "read":
+            assert "PASS reopened portable AstroSat observation" in result.stdout
+            assert "PASS reopened unchanged" in result.stdout
 
     # A previous interrupted exchange can leave only an identity file.
     # Refuse it before writing a project or array bundle alongside it.
