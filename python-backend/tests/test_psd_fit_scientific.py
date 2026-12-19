@@ -155,7 +155,8 @@ def test_large_averaging_mode_density_avoids_gamma_normalization_cancellation(
     # Directly subtracting m*log(m), gammaln(m) and m loses the entire density
     # near 2**53. scipy.stats.gamma.logpdf uses a similarly cancelling formula,
     # so a separately derived Stirling-series mode is the independent oracle.
-    model = 2.0
+    _, measured = _measured_bins(4, 1)
+    model = float(measured[0])
     correction = (
         1 / (12 * averages) - 1 / (360 * averages**3) + 1 / (1260 * averages**5)
     )
@@ -166,7 +167,9 @@ def test_large_averaging_mode_density_avoids_gamma_normalization_cancellation(
 
 @pytest.mark.parametrize("averages", [1e12, 9e15])
 def test_large_averaging_density_retains_resolved_near_mode_curvature(averages):
-    model = 2.0
+    _, measured = _measured_bins(4, 1)
+    model = float(measured[0])
+    # Stress the mathematical density near its mode using a measured scale.
     power = model * (1 + 0.5 / np.sqrt(averages))
     delta = (power - model) / model
     mode = 0.5 * np.log(averages / (2 * np.pi)) - np.log(model) - 1 / (12 * averages)
@@ -180,14 +183,17 @@ def test_large_averaging_density_retains_resolved_near_mode_curvature(averages):
 
 @pytest.mark.parametrize("averages", [1e12, 9e15])
 def test_large_averaging_saturated_deviance_retains_small_residuals(averages):
+    frequency, measured = _measured_bins(4, 2)
+    mean = float(measured.mean())
     offset = 0.5 / np.sqrt(averages)
-    power = 2 * np.array([1 - offset, 1 + offset])
+    # Contract the measured residuals to the numerical precision regime.
+    power = mean + (measured - mean) / abs(measured[0] - mean) * (mean * offset)
     result = fit_psd(
-        np.array([0.1, 0.2]),
+        frequency,
         power,
         averages,
         "constant",
-        _constant_parameters(2),
+        _constant_parameters(mean),
         starts=1,
     )
     fitted = power.mean()
@@ -293,37 +299,27 @@ def test_reported_statistics_use_the_declared_likelihood_and_free_count():
     assert statistics["saturated_deviance"] >= 0
 
 
-def test_multi_parameter_covariance_matches_an_independent_fisher_matrix():
-    # At powers equal to the model mean the score is exactly zero and the
-    # observed Hessian equals Fisher information, including cross terms.
-    frequency = np.linspace(0.1, 20.0, 256)
-    noise, amplitude, index, averages = 2.0, 10.0, 1.2, 16
-    continuum = frequency ** (-index)
-    power = noise + amplitude * continuum
+def test_multi_parameter_covariance_matches_independent_observed_information():
+    from tests.test_psd_assessment_scientific import _cyg_band
+
+    _, frequency, power, averages = _cyg_band()
     result = fit_psd(
-        frequency,
-        power,
-        averages,
-        "power_law_constant",
-        _continuum_parameters(noise, amplitude, index),
-        starts=1,
+        frequency, power, averages, "power_law_constant",
+        _continuum_parameters(noise=1.0, amplitude=0.4, index=1.2), starts=3,
     )
     assert result["convergence"]["success"] is True
     assert result["uncertainty"]["status"] == "available"
-    derivatives = {
-        "noise": np.ones_like(frequency),
-        "continuum_amplitude": continuum,
-        "continuum_index": -amplitude * continuum * np.log(frequency),
-    }
+    score, information = _independent_continuum_score_and_hessian(
+        frequency, power, averages, result
+    )
+    assert np.linalg.eigvalsh(information).min() > 0
+    expected_covariance = np.linalg.inv(information)
+    assert np.sqrt(score @ expected_covariance @ score) < 0.1
     order = result["uncertainty"]["parameter_order"]
-    jacobian = np.column_stack([derivatives[name] for name in order])
-    expected_information = jacobian.T @ ((averages / power**2)[:, None] * jacobian)
-    expected_covariance = np.linalg.inv(expected_information)
+    assert order == ["noise", "continuum_amplitude", "continuum_index"]
     np.testing.assert_allclose(
-        result["uncertainty"]["covariance"],
-        expected_covariance,
-        rtol=0.015,
-        atol=2e-7,
+        result["uncertainty"]["covariance"], expected_covariance,
+        rtol=0.015, atol=2e-7,
     )
     for position, name in enumerate(order):
         assert _row(result, name)["standard_error"] == pytest.approx(
@@ -354,19 +350,30 @@ def test_lorentzian_amplitude_is_peak_height_and_width_is_fwhm():
 
 
 def test_fixed_parameter_is_not_counted_or_given_a_fitted_uncertainty():
-    frequency = np.linspace(0.1, 10, 256)
-    power = 2 + 5 / frequency**1.5
-    parameters = _continuum_parameters(1.5, 4.0, 1.5)
+    from tests.test_psd_assessment_scientific import _cyg_band
+
+    _, frequency, power, averages = _cyg_band()
+    fixed_index = 1.2
+    parameters = _continuum_parameters(1, 0.4, fixed_index)
     parameters["continuum_index"]["fixed"] = True
-    result = fit_psd(frequency, power, 16, "power_law_constant", parameters, starts=1)
+    continuum = frequency ** -fixed_index
+
+    def objective(values):
+        model = values[0] + values[1] * continuum
+        return averages * np.sum(np.log(model) + power / model)
+
+    oracle = minimize(objective, [1, 0.4], jac="cs", method="SLSQP",
+                      bounds=[(0.05, 20), (0.01, 100)], options={"ftol": 1e-11})
+    assert oracle.success, oracle.message
+    result = fit_psd(frequency, power, averages, "power_law_constant", parameters, starts=1)
     assert result["convergence"]["success"] is True
     assert result["statistics"]["n_free"] == 2
-    assert _value(result, "continuum_index") == 1.5
+    assert _value(result, "continuum_index") == fixed_index
     assert _row(result, "continuum_index")["fixed"] is True
     assert _row(result, "continuum_index")["standard_error"] is None
     assert "continuum_index" not in result["uncertainty"]["parameter_order"]
-    assert _value(result, "noise") == pytest.approx(2, rel=2e-4)
-    assert _value(result, "continuum_amplitude") == pytest.approx(5, rel=2e-4)
+    assert _value(result, "noise") == pytest.approx(oracle.x[0], rel=2e-4)
+    assert _value(result, "continuum_amplitude") == pytest.approx(oracle.x[1], rel=2e-4)
 
 
 def test_all_fixed_model_evaluates_without_inventing_fit_parameters():
@@ -458,10 +465,11 @@ def test_fit_does_not_mutate_scientific_arrays_or_requested_parameters():
 
 @pytest.mark.parametrize("bad_power", [0.0, -1.0, np.nan, np.inf])
 def test_invalid_power_is_refused_before_optimization(bad_power):
-    power = np.array([1.0, bad_power, 3.0, 4.0])
+    frequency, power = _measured_bins(4, 4)
+    power[1] = bad_power
     with pytest.raises(ValueError):
         fit_psd(
-            np.array([0.1, 0.2, 0.3, 0.4]),
+            frequency,
             power,
             4,
             "constant",
@@ -472,29 +480,24 @@ def test_invalid_power_is_refused_before_optimization(bad_power):
 
 @pytest.mark.parametrize("averages", [0, -1, np.nan, np.inf])
 def test_invalid_averaging_is_refused(averages):
+    _, power = _measured_bins(4, 2)
     with pytest.raises(ValueError):
-        gamma_log_likelihood(np.array([1, 2]), np.array([2, 2]), averages)
+        gamma_log_likelihood(power, np.full(power.shape, 2), averages)
 
 
-@pytest.mark.parametrize(
-    "frequency",
-    [
-        [0.0, 0.1, 0.2, 0.3],
-        [0.1, 0.2, 0.2, 0.4],
-        [0.1, 0.3, 0.2, 0.4],
-        [0.1, np.nan, 0.3, 0.4],
-    ],
-)
-def test_nonphysical_frequency_coordinates_are_refused(frequency):
+@pytest.mark.parametrize("damage", ["zero", "duplicate", "descending", "nan"])
+def test_nonphysical_frequency_coordinates_are_refused(damage):
+    frequency, power = _measured_bins(4, 4)
+    if damage == "zero":
+        frequency[0] = 0
+    elif damage == "duplicate":
+        frequency[2] = frequency[1]
+    elif damage == "descending":
+        frequency[1:3] = frequency[1:3][::-1]
+    else:
+        frequency[1] = np.nan
     with pytest.raises(ValueError):
-        fit_psd(
-            np.asarray(frequency),
-            np.array([1.0, 2.0, 3.0, 4.0]),
-            4,
-            "constant",
-            _constant_parameters(),
-            starts=1,
-        )
+        fit_psd(frequency, power, 4, "constant", _constant_parameters(), starts=1)
 
 
 def test_seeded_constant_ensemble_has_the_expected_local_error_scale():
@@ -624,6 +627,24 @@ def test_lorentzian_covariance_matches_independent_observed_curvature():
         )
         return -gamma.logpdf(power, a=averages, scale=model / averages).sum()
 
+    # Stingray's averaged PSD likelihood omits its normalization and uses
+    # twice the Gamma log-likelihood difference. Compare its public model on
+    # the identical measured bins, keeping the 1 Hz pivot fixed.
+    from astropy.modeling.models import Const1D, Lorentz1D, PowerLaw1D
+    from stingray.modeling import PSDLogLikelihood
+
+    noise, amplitude, index, height, center, width = optimum
+    model = Const1D(noise) + PowerLaw1D(amplitude, x_0=1, alpha=index) + Lorentz1D(
+        height, x_0=center, fwhm=width
+    )
+    model.x_0_1.fixed = True
+    np.testing.assert_allclose(model(frequency), result["model_power"], rtol=2e-13)
+    likelihood = PSDLogLikelihood(frequency, power, model, m=averages)
+    start = np.array([parameters[name]["value"] for name in order])
+    assert likelihood(optimum) - likelihood(start) == pytest.approx(
+        2 * (independent_objective(start) - independent_objective(optimum)), rel=2e-12
+    )
+
     hessian = np.empty((len(order), len(order)))
     origin = independent_objective(optimum)
     for row in range(len(order)):
@@ -704,8 +725,7 @@ def test_nonlinear_fit_and_covariance_transform_between_power_units(scale):
 
 
 def test_cooperative_cancellation_cannot_return_a_successful_partial_fit():
-    frequency = np.linspace(0.05, 16.0, 256)
-    power = 2 + 3 / frequency**1.1 + 8 / (1 + 4 * ((frequency - 5) / 0.6) ** 2)
+    frequency, power = _measured_bins(16, 200)
     calls = 0
 
     def cancel():
@@ -830,9 +850,11 @@ def test_six_order_start_separation_recovers_the_same_physical_noise(
 
 
 def test_finite_extreme_powers_use_a_representable_constant_mean():
-    power = np.array([8e307, 9e307, 1e308, 1.1e308])
+    frequency, measured = _measured_bins(4, 4)
+    power = measured / measured.max() * 1.1e308
+    assert np.sum(power / 1e308) > np.finfo(float).max / 1e308
     result = fit_psd(
-        np.linspace(0.1, 0.4, power.size),
+        frequency,
         power,
         4,
         "constant",
@@ -930,9 +952,11 @@ def test_convergence_precision_uses_the_full_gamma_statistical_scale(averages):
 
 def test_exact_analytic_constant_remains_valid_at_maximum_averaging():
     averages = 2**53 - 1
+    frequency, power = _measured_bins(4, 4)
+    estimate = np.mean(power / power.max()) * power.max()
     result = fit_psd(
-        np.linspace(0.1, 0.4, 4),
-        np.array([1, 2, 3, 4], dtype=float),
+        frequency,
+        power,
         averages,
         "constant",
         _constant_parameters(),
@@ -941,9 +965,9 @@ def test_exact_analytic_constant_remains_valid_at_maximum_averaging():
     assert result["convergence"]["success"] is True
     assert result["convergence"]["precision"]["status"] == "passed"
     assert result["convergence"]["precision"]["newton_displacement"] < 1e-6
-    assert _value(result, "noise") == 2.5
+    assert _value(result, "noise") == pytest.approx(estimate, rel=2e-15)
     assert result["uncertainty"]["status"] == "available"
     assert _row(result, "noise")["standard_error"] == pytest.approx(
-        2.5 / np.sqrt(4 * averages), rel=1e-10
+        estimate / np.sqrt(4 * averages), rel=1e-10
     )
     json.dumps(result, allow_nan=False)

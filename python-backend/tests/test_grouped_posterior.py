@@ -4,10 +4,14 @@ from copy import deepcopy
 
 import numpy as np
 import pytest
+import httpx
 from scipy.stats import gamma, invgamma
 from stingray import AveragedPowerspectrum
 
 from services.modeling_service import ModelingService
+from main import create_app
+from services.data_service import DataService
+from services.job_manager import JobManager
 from services.assessment_service import AssessmentService
 from services.io_utility_service import IOUtilityService
 from services.posterior_products import (
@@ -24,6 +28,8 @@ from tests.mission_session import grant, grant_session as grant_session
 from tests.test_grouped_psd import rebinned
 from tests.test_psd_fit_persistence_export import _read_independently
 from tests.test_posterior_persistence_export import _renderer
+from tests.test_posterior_service import wait_job
+from tests.backend_auth import TEST_BACKEND_AUTH_HEADERS, TEST_BACKEND_SESSION_SECRET
 
 
 def _fit_grouped(factor, log):
@@ -146,9 +152,9 @@ def test_grouped_posterior_refuses_removed_original_and_corrupt_counts():
     with pytest.raises(ValueError):
         validate_psd_posterior(damaged)
     damaged = deepcopy(outcome["record"])
-    damaged["input_snapshot"]["fit_identity"]["settings"]["requested"]["grouped_parent_id"] = (
-        damaged["source_spectrum"]["result_id"]
-    )
+    damaged["input_snapshot"]["fit_identity"]["settings"]["requested"][
+        "grouped_parent_id"
+    ] = damaged["source_spectrum"]["result_id"]
     with pytest.raises(ValueError, match="grouped effective settings"):
         validate_psd_posterior(damaged)
     assert state.remove_spectrum_data("parent")
@@ -286,3 +292,51 @@ def test_grouped_posterior_projection_keeps_groups_aligned_with_sampled_frequenc
     damaged["grouping"]["bin_counts"][0] += 1
     with pytest.raises(ValueError):
         validate_psd_posterior_view(damaged)
+
+
+@pytest.mark.asyncio
+async def test_grouped_posterior_real_worker_matches_direct_and_releases_memory():
+    state, fit, _ = _fit_grouped(0.2, True)
+    app = create_app(session_secret=TEST_BACKEND_SESSION_SECRET)
+    app.state.state_manager = state
+    app.state.performance_monitor = None
+    manager = JobManager(state, DataService(state), max_workers=1)
+    app.state.job_manager = manager
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers=TEST_BACKEND_AUTH_HEADERS,
+        ) as client:
+            request = _request(fit, steps=20)
+            direct = (await client.post("/api/modeling/sample", json=request)).json()
+            assert direct["success"], direct
+            worker = (
+                await client.post(
+                    "/api/modeling/sample",
+                    json={
+                        **request,
+                        "output_name": "worker",
+                        "background": True,
+                    },
+                )
+            ).json()
+            assert worker["success"], worker
+            completed = await wait_job(
+                client,
+                worker["data"]["job_id"],
+                lambda job: job["status"] in {"completed", "failed"},
+            )
+            assert completed["status"] == "completed", completed
+            response = (await client.get(f"/api/jobs/{completed['id']}/result")).json()
+            assert response["success"], response
+            synchronous = state.get_analysis_result("posterior")
+            asynchronous = state.get_analysis_result("worker")
+            assert synchronous["grouping"] == asynchronous["grouping"]
+            assert synchronous["result_id"] != asynchronous["result_id"]
+            for field in ("chain", "log_likelihood", "log_prior", "log_posterior"):
+                np.testing.assert_array_equal(synchronous[field], asynchronous[field])
+            assert response["data"]["grouping"] == asynchronous["grouping"]
+    finally:
+        manager.shutdown()
+    assert manager.memory_status()["reserved_bytes"] == 0
