@@ -29,6 +29,7 @@ from stingray.varenergyspectrum import (
 
 from models.event_selection import NonSpectralEventSelection
 
+from .energy_grid import grid_error, segment_counts, segment_grid_error, variance_grid_error
 from .event_selection import selection_record
 from .analysis_helpers import (
     analysis_event_copy,
@@ -51,9 +52,6 @@ from .base_service import BaseService
 
 VALID_NORMS = ("frac", "abs")
 VALID_EXCESS_VARIANCE_NORMALIZATIONS = ("fvar", "none")
-
-# stingray's own tolerance in gti.time_intervals_from_gtis.
-_GTI_EPSILON = 1e-5
 
 # The all-NaN advisory has to be per spectrum kind: rms/lag/covariance are
 # computed against a reference band over segments of segment_size, but
@@ -190,20 +188,6 @@ def _longest_gti(event_list) -> Optional[float]:
     return float(times[-1] - times[0])
 
 
-def _segment_counts(spans: np.ndarray, segment_size: float) -> np.ndarray:
-    """Count Stingray's eligible start times without allocating the time grid.
-
-    time_intervals_from_gtis uses arange with an exclusive upper bound.
-    Preserve the order of its arithmetic at large mission elapsed times.
-    Individual energy bands can subsequently reject sparse segments.
-    """
-    start, stop = spans.T
-    step = np.longdouble(segment_size)
-    limit = stop - step + _GTI_EPSILON
-    eligible = (stop - start + _GTI_EPSILON >= step) & (limit > start)
-    return np.where(eligible, np.ceil((limit - start) / step), 0)
-
-
 def _gti_usage(event_list, segment_size: float) -> Dict[str, Any]:
     """How much of the exposure a given ``segment_size`` actually reaches.
 
@@ -224,7 +208,7 @@ def _gti_usage(event_list, segment_size: float) -> Dict[str, Any]:
         }
     spans = np.asarray(gti, dtype=np.longdouble)
     durations = spans[:, 1] - spans[:, 0]
-    segments = _segment_counts(spans, segment_size)
+    segments = segment_counts(spans, segment_size)
     # A GTI can end just short of the last nominal segment boundary. Its
     # missing time must not be counted as exposure or borrowed from another GTI.
     exposure = np.minimum(durations, segments * segment_size)
@@ -328,7 +312,7 @@ class VarEnergyService(BaseService):
                 f"energy_min ({energy_min} keV) must be above zero for "
                 "log-spaced energy bands"
             )
-        return None
+        return grid_error(bands=n_bands)
 
     def _freq_interval_error(
         self, freq_min: float, freq_max: float, bin_time: float
@@ -502,6 +486,7 @@ class VarEnergyService(BaseService):
         segment_size: float,
         freq_min: float,
         freq_max: float,
+        n_bands: int = 0,
     ) -> Tuple[float, List[str], Optional[str]]:
         """Validate bin_time, segment_size and the frequency window together.
 
@@ -516,11 +501,21 @@ class VarEnergyService(BaseService):
         if error:
             return segment_size, [], error
 
+        bins = segment_size / bin_time
+        # Guard even the rounding loop. Above float precision, decrementing
+        # an integer bin count may not change the duration for many steps.
+        error = grid_error(bins=bins)
+        if error:
+            return segment_size, [], error
         segment_size, note = self._fit_segment_to_bins(
             segment_size, bin_time, _longest_gti(event_list)
         )
         notes = [note] if note else []
-        error = self._freq_resolution_error(freq_min, freq_max, segment_size, bin_time)
+        error = segment_grid_error(
+            event_list.gti, segment_size, bins=round(segment_size / bin_time), bands=n_bands
+        )
+        if not error:
+            error = self._freq_resolution_error(freq_min, freq_max, segment_size, bin_time)
         return segment_size, notes, error
 
     def _energy_spec(
@@ -623,7 +618,7 @@ class VarEnergyService(BaseService):
 
             requested_segment_size = float(segment_size)
             segment_size, notes, timing_error = self._validate_timing(
-                event_list, bin_time, segment_size, freq_min, freq_max
+                event_list, bin_time, segment_size, freq_min, freq_max, n_bands
             )
             for check in (
                 self._norm_error(norm),
@@ -733,7 +728,7 @@ class VarEnergyService(BaseService):
             ref_band, ref_error = self._ref_band(ref_min, ref_max)
             requested_segment_size = float(segment_size)
             segment_size, notes, timing_error = self._validate_timing(
-                event_list, bin_time, segment_size, freq_min, freq_max
+                event_list, bin_time, segment_size, freq_min, freq_max, n_bands
             )
             for check in (
                 ref_error,
@@ -854,13 +849,14 @@ class VarEnergyService(BaseService):
                     f"of {', '.join(VALID_EXCESS_VARIANCE_NORMALIZATIONS)}",
                     None,
                 )
-            if bin_time <= 0:
+            if not np.isfinite(bin_time) or bin_time <= 0:
                 return self.create_result(
                     False, None, f"bin_time ({bin_time}s) must be positive", None
                 )
             energy_error = self._energy_spec_error(
                 energy_min, energy_max, n_bands, log_bands
             )
+            energy_error = energy_error or variance_grid_error(event_list.gti, bin_time, n_bands)
             if energy_error:
                 return self.create_result(False, None, energy_error, None)
 
@@ -975,7 +971,7 @@ class VarEnergyService(BaseService):
             ref_band, ref_error = self._ref_band(ref_min, ref_max)
             requested_segment_size = float(segment_size)
             segment_size, notes, timing_error = self._validate_timing(
-                event_list, bin_time, segment_size, freq_min, freq_max
+                event_list, bin_time, segment_size, freq_min, freq_max, n_bands
             )
             for check in (
                 ref_error,
@@ -1254,7 +1250,7 @@ class VarEnergyService(BaseService):
             ref_band, ref_error = self._ref_band(ref_min, ref_max)
             requested_segment_size = float(segment_size)
             segment_size, notes, timing_error = self._validate_timing(
-                event_list, bin_time, segment_size, freq_min, freq_max
+                event_list, bin_time, segment_size, freq_min, freq_max, n_bands
             )
             for check in (
                 ref_error,

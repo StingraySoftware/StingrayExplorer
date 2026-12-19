@@ -38,6 +38,7 @@ from models.event_selection import NonSpectralEventSelection
 
 from .analysis_helpers import analysis_event_copy, collect_warnings, finite_list
 from .base_service import BaseService
+from .energy_grid import GTI_EPSILON, segment_grid_error
 from .event_selection import selection_record
 from .scientific_compatibility import time_segmented_events
 from .stored_results import output_name_error, publish_record, stored_result_field
@@ -64,9 +65,6 @@ Band = Tuple[float, float]
 _NO_SEGMENT_MESSAGE = (
     "No segment holds more than one photon; use longer segments or a longer observation"
 )
-
-# stingray's own tolerance in gti.time_intervals_from_gtis.
-_GTI_EPSILON = 1e-5
 
 
 def _band_list(band: Sequence[float]) -> List[float]:
@@ -240,7 +238,7 @@ class ColorService(BaseService):
             gti = np.asarray(event_list.gti, dtype=float)
             durations = gti[:, 1] - gti[:, 0]
             if segment_size is not None and not np.any(
-                durations + _GTI_EPSILON >= segment_size
+                durations + GTI_EPSILON >= segment_size
             ):
                 return self.create_result(
                     False,
@@ -250,6 +248,11 @@ class ColorService(BaseService):
                     "choose a shorter segment or use whole GTIs",
                     None,
                 )
+
+            if segment_size is not None:
+                error = segment_grid_error(gti, segment_size)
+                if error:
+                    return self.create_result(False, None, error, None)
 
             warnings: List[str] = []
             for label, soft, hard in (
@@ -335,7 +338,7 @@ class ColorService(BaseService):
             exposure_total = float(np.sum(durations))
             exposure_used = float(np.sum(stops - starts))
             if segment_size is not None:
-                dropped = int(np.count_nonzero(durations + _GTI_EPSILON < segment_size))
+                dropped = int(np.count_nonzero(durations + GTI_EPSILON < segment_size))
                 if dropped:
                     warnings.append(
                         f"{dropped} good-time interval{'s are' if dropped != 1 else ' is'} "

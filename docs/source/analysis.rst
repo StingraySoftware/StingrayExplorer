@@ -195,6 +195,15 @@ does not count toward coverage. Individual energy bands may have too
 few photons for a measurement. Older results without exposure records
 show that coverage is unavailable.
 
+Before creating dense arrays for energy spectra and colour diagrams,
+Explorer estimates their working memory against the current single-worker
+budget. A short observation can still require too much memory. Increase
+the bin duration for a large FFT or reduce the number of energy bands.
+If the segment boundaries are too numerous, use longer segments or a
+shorter selection. Excess variance bins the elapsed time including gaps
+before excluding unexposed bins. The estimate cannot guarantee that the
+calculation will fit if other processes use more memory.
+
 **Variable Energy Spectrum** stores each measurement and its uncertainty
 in separate columns. The
 `Stingray count spectrum <https://docs.stingray.science/en/stable/_modules/stingray/varenergyspectrum.html#CountSpectrum>`_
