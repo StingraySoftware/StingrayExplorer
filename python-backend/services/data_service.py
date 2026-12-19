@@ -124,6 +124,28 @@ def _channel_preview(values, limit, cast):
     ]
 
 
+def _detector_coverage(detectors, selection):
+    """Keep the original inventory distinct from detectors in selected rows."""
+    if detectors is None:
+        return None, None
+    available, kept = set(), set()
+    for first in range(0, len(detectors), 65536):
+        block = slice(first, first + 65536)
+        channels = detectors[block]
+        values = np.asarray(channels)
+        selected = selection[block]
+        if np.ma.is_masked(channels):
+            valid = ~np.ma.getmaskarray(channels)
+            values, selected = values[valid], selected[valid]
+        ids = np.unique(values).tolist()
+        available.update(ids)
+        if selected.any():
+            if len(ids) > 1 and not selected.all():
+                ids = np.unique(values[selected]).tolist()
+            kept.update(ids)
+    return sorted(map(int, available)), sorted(map(int, kept))
+
+
 def _safe_scientific_warning(captured_warning: Any) -> str | None:
     """Keep useful bounded warnings while dropping locator-bearing details."""
     if issubclass(captured_warning.category, ResourceWarning):
@@ -2186,9 +2208,7 @@ class DataService(BaseService):
             events, dataset_id = captured
             mask, gti = selection_mask(events, selection)
 
-            detectors = getattr(events, "detector_id", None)
-            if np.ma.is_masked(detectors):
-                detectors = np.asarray(detectors)[~np.ma.getmaskarray(detectors)]
+            available, kept = _detector_coverage(getattr(events, "detector_id", None), mask)
             data = {
                 "event_list_name": event_list_name,
                 "dataset_id": dataset_id,
@@ -2196,12 +2216,10 @@ class DataService(BaseService):
                 "parent_n_events": int(mask.size),
                 "energy_coverage": _channel_bounds(events.energy, float, mask),
                 "pi_coverage": _channel_bounds(events.pi, int, mask),
-                "detector_ids": (
-                    None
-                    if detectors is None
-                    else [int(value) for value in np.unique(np.asarray(detectors))]
-                ),
-                "exposure": float(np.sum(np.diff(np.asarray(gti, dtype=float), axis=1))),
+                "detector_ids": available,
+                "detector_coverage": kept,
+                "exposure_inferred": stored_gti(events, fall_back_to_public=True) is None,
+                "exposure": float(np.sum(np.diff(gti, axis=1))),
             }
             return self.create_result(
                 success=True,

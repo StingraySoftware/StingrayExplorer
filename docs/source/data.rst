@@ -200,6 +200,10 @@ leaves the stored measurements and the calibration record unchanged.
 The selection field offers band presets for NuSTAR, NICER, RXTE, XMM-Newton,
 Chandra and Swift, a set of common bands, and bands you save yourself. A live
 preview shows how many events the selection keeps before you run anything.
+It lists the measured detector IDs contributing to those rows, or their
+count if there are more than eight. Without a source GTI the preview
+labels the interval inferred from the arrival times. Its duration cannot
+establish the instrument's live exposure.
 
 A selection is applied to a private copy of the event list; the loaded data is
 never changed. The result's record stores the exact selection and the event

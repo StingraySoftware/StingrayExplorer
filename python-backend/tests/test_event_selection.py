@@ -97,11 +97,59 @@ def test_pi_selection_uses_the_pi_column():
     np.testing.assert_array_equal(selected.energy, [30.0, 40.0, 50.0])
 
 
-def test_detector_selection_keeps_requested_detectors():
-    events = _events(energy=np.ones(10))
-    events.detector_id = np.array([0, 1, 2, 0, 1, 2, 0, 1, 2, 0])
-    selected = apply_event_selection(events, EventSelection(detector_ids=[0, 2]))
-    np.testing.assert_array_equal(selected.detector_id, [0, 2, 0, 2, 0, 2, 0])
+@pytest.mark.parametrize("detectors", [[1], [2], [1, 2]])
+def test_detector_selection_keeps_requested_detectors(detectors):
+    from tests.mission_astrosat import crab_events
+
+    events = crab_events()
+    keep = np.isin(events.detector_id, detectors)
+    selected = apply_event_selection(events, EventSelection(detector_ids=detectors))
+    direct = (
+        events.filter_detector_id(detectors)
+        if hasattr(events, "filter_detector_id")
+        else events.apply_mask(keep, inplace=False)
+    )
+    for field in ("time", "detector_id", "energy"):
+        np.testing.assert_array_equal(getattr(selected, field), getattr(events, field)[keep])
+        np.testing.assert_array_equal(getattr(selected, field), getattr(direct, field))
+    assert selected.event_selection["detector_ids"] == detectors
+    assert len(events.time) == 1000
+
+
+@pytest.mark.parametrize("mode", ["detector", "time", "both"])
+def test_crab_preview_distinguishes_available_and_kept_detectors(mode):
+    from services.data_service import DataService
+    from services.utility_helpers import GrantedReadFile
+    from tests.mission_astrosat import OBSERVATION, checked_rows
+
+    times, energy, ids = checked_rows()
+    state = StateManager()
+    service = DataService(state)
+    with OBSERVATION.open("rb") as stream:
+        source = GrantedReadFile(OBSERVATION, stream, OBSERVATION.stat().st_size)
+        response = service.load_event_list(str(OBSERVATION), "crab", _file_source=source)
+    assert response["success"], response["message"]
+    if mode == "detector":
+        selection = EventSelection(detector_ids=[2])
+        keep = ids == 2
+    elif mode == "time":
+        # Entirely before the first event from detector 2.
+        selection = EventSelection(time_intervals=[[times[0], times[10]]])
+        keep = times < times[10]
+    else:
+        selection = EventSelection(detector_ids=[2, 1])
+        keep = np.isin(ids, [1, 2])
+    preview = service.preview_event_selection("crab", selection)
+    assert preview["success"], preview["message"]
+    data = preview["data"]
+    assert data["n_events"] == np.count_nonzero(keep)
+    assert data["detector_ids"] == [1, 2]
+    assert data["detector_coverage"] == np.unique(ids[keep]).tolist()
+    assert data["exposure_inferred"] is True
+    assert state.get_event_data("crab")._gti is None
+    assert data["energy_coverage"] == [energy[keep].min(), energy[keep].max()]
+    if mode == "time":
+        assert data["exposure"] == times[10] - times[0] == 0.020199954509735107
 
 
 def test_time_intervals_and_extra_gti_restrict_events_and_exposure():
@@ -326,6 +374,8 @@ def test_masked_mission_previews_keep_row_positions_and_valid_coverage(column, l
     assert summary["data"].get(column + "_range") == bounds
     assert selection["data"][column + "_coverage"] == bounds
     assert selection["data"]["n_events"] == 3518
+    assert selection["data"]["exposure_inferred"] is False
+    assert selection["data"]["detector_coverage"] == [2]
     validation = {item["type"]: item for item in preview["data"]["validation_issues"]}
     assert validation["masked_" + column]["count"] == int(rejected.sum())
     assert validation["negative_" + column]["total"] == len(values)

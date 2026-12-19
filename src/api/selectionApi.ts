@@ -33,7 +33,11 @@ export interface SelectionPreview {
   parent_n_events: number;
   energy_coverage: [number, number] | null;
   pi_coverage: [number, number] | null;
+  /** Full detector inventory, retained for earlier consumers. */
   detector_ids: number[] | null;
+  /** Measured detector IDs in the selected rows. */
+  detector_coverage?: number[] | null;
+  exposure_inferred?: boolean;
   exposure: number;
 }
 

@@ -33,7 +33,7 @@ import {
   missionPresets,
   saveUserPresets,
 } from '@/utils/bandPresets';
-import { parseSelectionDraft, SelectionDraft } from '@/utils/eventSelection';
+import { parseSelectionDraft, SelectionDraft, selectionExposure } from '@/utils/eventSelection';
 
 interface EventSelectionFieldProps {
   /** The EventList this selection applies to; the preview counts its photons. */
@@ -160,10 +160,17 @@ const EventSelectionField: React.FC<EventSelectionFieldProps> = ({
       : data.pi_coverage
         ? ` · PI ${data.pi_coverage[0]}–${data.pi_coverage[1]}`
         : '';
+    const detectors = data.detector_coverage;
     status = (
       <Typography variant="caption" sx={{ color: 'text.secondary' }} data-testid="selection-preview">
         {formatCount(data.n_events)} of {formatCount(data.parent_n_events)} events (
-        {share.toFixed(1)}%){coverage} · {data.exposure.toFixed(1)} s exposure
+        {share.toFixed(1)}%){coverage}
+        {detectors && detectors.length > 0 && (
+          detectors.length > 8 ? ` · ${detectors.length} detectors`
+            : ` · Detector${detectors.length > 1 ? 's' : ''} ${detectors.join(', ')}`
+        )}
+        {' · '}{selectionExposure(data.exposure)} s {data.exposure_inferred
+          ? 'inferred interval (no source GTI)' : 'exposure'}
       </Typography>
     );
   } else {

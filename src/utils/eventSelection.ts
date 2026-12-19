@@ -1,5 +1,10 @@
 import type { EventSelection } from '@/api/selectionApi';
 
+/** A short, nonzero interval must not appear as zero seconds. */
+export function selectionExposure(seconds: number): string {
+  return seconds > 0 && seconds < 1 ? seconds.toPrecision(4) : seconds.toFixed(1);
+}
+
 /** Editable form of an EventSelection, stored as text like other page inputs. */
 export interface SelectionDraft {
   mode: 'none' | 'energy' | 'pi';
