@@ -171,8 +171,14 @@ async def run():
         "rxteVariable.json",
     )
 
+    # A test may hold one real response until the page changes. The control
+    # channel is the parent process pipe, never a network management route.
+    release = asyncio.Event()
+    hold = None
+
     @app.middleware("http")
     async def restrict(request: Request, call_next):
+        nonlocal hold
         if (
             request.headers.get("host") != f"127.0.0.1:{port}"
             or "origin" in request.headers
@@ -223,7 +229,12 @@ async def run():
                 accepted = allowed[request.url.path]
             if await request.json() not in accepted:
                 return Response(status_code=422)
-        return await call_next(request)
+        response = await call_next(request)
+        if hold and request.url.path == prefix + hold:
+            action, hold = hold, None
+            print("held", action, response.status_code, file=sys.__stdout__, flush=True)
+            await asyncio.wait_for(release.wait(), timeout=20)
+        return response
 
     with socket.socket() as sock:
         # A lifecycle regression relaunches this process on its own previous
@@ -252,8 +263,18 @@ async def run():
         print(port, policy, file=sys.__stdout__, flush=True)
         try:
             # EOF also closes the listener if the test worker exits early.
-            await asyncio.to_thread(sys.stdin.readline)
+            while command := await asyncio.to_thread(sys.stdin.readline):
+                action = command.strip()
+                if action == "release":
+                    release.set()
+                elif action in {"white-noise-level", "significant-powers", "modulation-upper-limit"}:
+                    release.clear()
+                    hold = action
+                    print("armed", action, file=sys.__stdout__, flush=True)
+                else:
+                    raise ValueError("Unexpected response synchronization command")
         finally:
+            release.set()
             server.should_exit = True
             await running
 

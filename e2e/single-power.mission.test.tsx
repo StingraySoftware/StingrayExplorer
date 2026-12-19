@@ -8,7 +8,9 @@ import { lightcurveApi } from '@/api/lightcurveApi';
 import { selectM82 } from '@/test/rxteEnergyForms';
 import { PULSAR_DRAFT_KEYS } from '@/api/pulsarDraft';
 import { spectrumApi, type PowerSpectrumData } from '@/api/spectrumApi';
-import { restoreAnalyses, savedAnalyses } from '@/api/projectResults';
+import { getWorkspaceChanges } from '@/api/workspaceChanges';
+import { savedDiagnostics } from '@/api/diagnosticResults';
+import { acceptAnalysisResult, beginAnalysisRequest, restoreAnalyses, savedAnalyses } from '@/api/projectResults';
 import {
   readWorkspaceField, restoreWorkspaceSession, setWorkspaceFields, workspaceSession,
 } from '@/api/workspaceSession';
@@ -384,10 +386,75 @@ it('explains an out-of-range RXTE custom rms band without printing exception con
   expect(screen.getByLabelText('Modulation upper limit result').textContent).toBe(summary[1]);
 });
 
+it('drops late RXTE noise and marker responses when the displayed spectrum changes and returns', async () => {
+  const { record } = await compute('m82_hold');
+  const noise = await backend.holdNext('white-noise-level');
+  try {
+    await userEvent.click(button('Show white-noise level'));
+    await noise.wait();
+    expect(getWorkspaceChanges().pending).toBe(true);
+    change('Store as (optional)', 'm82_next');
+    await userEvent.click(button('Compute'));
+    expect(await screen.findByText('Stored result: m82_next')).toBeVisible();
+  } finally {
+    noise.release();
+  }
+  await waitFor(() => expect(getWorkspaceChanges().pending).toBe(false));
+  expect(trace('White-noise level')).toBeUndefined();
+  expect(screen.queryByText(/Level 2.000/)).toBeNull();
+  expect(savedDiagnostics()).toEqual({});
+  const other = savedAnalyses()[label];
+  expect(other.resultIdentity?.resultId).not.toBe(record.resultIdentity?.resultId);
+  // Publish only the two actual results into the page store. Keep this page
+  // mounted so the same hook sees the full A -> B -> A transition.
+  async function display(saved: typeof record) {
+    act(() => {
+      expect(acceptAnalysisResult(beginAnalysisRequest(label), saved)).toBe(true);
+    });
+    await waitFor(() => expect(button('Find significant powers')).toBeEnabled());
+    expect(savedAnalyses()[label].resultIdentity?.resultId).toBe(saved.resultIdentity?.resultId);
+  }
+  await display(record);
+  change('False-alarm probability', '0');
+  expect(button('Find significant powers')).toBeDisabled();
+  change('False-alarm probability', '1.1');
+  expect(button('Find significant powers')).toBeDisabled();
+  change('False-alarm probability', '0.01');
+  await userEvent.click(screen.getByLabelText('Correct for every frequency bin'));
+  const peaks = await backend.holdNext('significant-powers');
+  try {
+    await findPeaks();
+    await peaks.wait();
+    expect(getWorkspaceChanges().pending).toBe(true);
+    await display(other);
+    await display(record);
+  } finally {
+    peaks.release();
+  }
+  await waitFor(() => expect(getWorkspaceChanges().pending).toBe(false));
+  expect(screen.queryByLabelText('Significant powers result')).toBeNull();
+  expect(trace('Significant powers')).toBeUndefined();
+  expect(savedDiagnostics()).toEqual({});
+  await findPeaks();
+  expect(await screen.findByText(/7 of 791 bins below/)).toBeVisible();
+  await waitFor(() => expect(trace('Significant powers')?.x).toHaveLength(7));
+});
+
 it('keeps the RXTE plot read-only through a real backend restart on the same port', async () => {
   const { data } = await compute('m82_restart');
   const original = await backend.source.getBackendStatus();
-  await act(async () => { await backend.restart(); });
+  const response = await backend.holdNext('modulation-upper-limit');
+  try {
+    await userEvent.click(button('Compute upper limit'));
+    await response.wait();
+    expect(getWorkspaceChanges().pending).toBe(true);
+    // Stopping the server releases the completed response during the restart.
+    await act(async () => { await backend.restart(); });
+  } finally {
+    response.release();
+  }
+  expect(screen.queryByLabelText('Modulation upper limit result')).toBeNull();
+  expect(savedDiagnostics()).toEqual({});
   const current = await backend.source.getBackendStatus();
   expect(current.port).toBe(original.port);
   expect(current.generation).toBeGreaterThan(original.generation);

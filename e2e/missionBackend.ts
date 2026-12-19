@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { createInterface } from 'node:readline';
+import { createInterface, type Interface } from 'node:readline';
 import { BackendLifecycle } from '../electron/backendLifecycle';
 import { BackendStatusStore } from '../electron/backendStatus';
 import { apiClient } from '@/api/client';
@@ -19,6 +19,7 @@ export function missionBackend() {
       return () => listeners.delete(listener);
     },
   };
+  let control: { output: Interface; send: (action: string) => void } | undefined;
   let port = 0;
   let policy: string;
   let previous: number;
@@ -35,6 +36,7 @@ export function missionBackend() {
           });
           const closed = once(backend, 'close');
           close = async () => {
+            control = undefined;
             backend.stdin.end();
             const [code] = await closed;
             if (code !== 0) throw new Error(`RXTE form service exited with ${code}`);
@@ -55,6 +57,7 @@ export function missionBackend() {
           }
           port = bound;
           policy = readerPolicy;
+          control = { output, send: action => { backend.stdin.write(action + '\n'); } };
           await apiClient.setPort(port);
           ready = true;
         },
@@ -70,6 +73,22 @@ export function missionBackend() {
       previous = await apiClient.getPort();
       await lifecycle.start();
       return policy;
+    },
+    async holdNext(action: 'white-noise-level' | 'significant-powers' | 'modulation-upper-limit') {
+      const current = control;
+      if (!current) throw new Error('Backend is unavailable');
+      const armed = once(current.output, 'line');
+      current.send(action);
+      const [ack] = await armed;
+      if (ack !== 'armed ' + action) throw new Error('Unexpected control reply');
+      const received = once(current.output, 'line');
+      return {
+        async wait() {
+          const [line] = await received;
+          if (line !== 'held ' + action + ' 200') throw new Error('Unexpected response ' + line);
+        },
+        release() { if (current === control) current.send('release'); },
+      };
     },
     restart: () => lifecycle.restart(),
     async stop() {
