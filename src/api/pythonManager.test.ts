@@ -28,8 +28,6 @@ vi.mock('http', () => ({
 
 import {
   DEFAULT_BACKEND_PORT,
-  parseBackendPortAnnouncement,
-  pixiPythonExecutable,
   PythonManager,
   PythonStartupCancelledError,
 } from '../../electron/pythonManager';
@@ -417,33 +415,6 @@ describe('PythonManager cancelled launches and owned process trees', () => {
 });
 
 describe('PythonManager backend announcement protocol', () => {
-  it.each([
-    ['win32', 'C:\\Science workspace', 'C:\\Science workspace\\.pixi\\envs\\default\\python.exe'],
-    ['linux', '/science workspace', '/science workspace/.pixi/envs/default/bin/python'],
-    ['darwin', '/science workspace', '/science workspace/.pixi/envs/default/bin/python'],
-  ] as const)('locates the native Pixi interpreter on %s', (platform, root, expected) => {
-    expect(pixiPythonExecutable(root, platform)).toBe(expected);
-  });
-  it.each([
-    ['BACKEND_PORT:1', 1],
-    ['BACKEND_PORT:8765', 8765],
-    ['BACKEND_PORT:65535', 65535],
-  ])('accepts canonical port line %s', (line, expected) => {
-    expect(parseBackendPortAnnouncement(line)).toBe(expected);
-  });
-
-  it.each([
-    'BACKEND_PORT:0',
-    'BACKEND_PORT:65536',
-    'BACKEND_PORT:+1',
-    'BACKEND_PORT:01',
-    'BACKEND_PORT:8765 ',
-    'BACKEND_PORT:８７６５',
-    'BACKEND_PORT:8765:extra',
-  ])('rejects malformed port line %s', (line) => {
-    expect(parseBackendPortAnnouncement(line)).toBeNull();
-  });
-
   it('passes the package.json application version to the backend', async () => {
     const child = new FakeChild();
     installHttpResponses((options) => (options.path === '/health' ? 404 : 200));

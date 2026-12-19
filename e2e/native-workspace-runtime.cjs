@@ -14,11 +14,11 @@ const { watchWorkspaceDocument } = require('./compiled/workspaceDocument.js');
 const { WorkspaceActionGate } = require('./compiled/workspaceActionGate.js');
 const { isTrustedRendererLocation } = require('./compiled/backendSessionPolicy.js');
 const { isAllowedExternalUrl } = require('./compiled/securityPolicy.js');
-const { PythonManager } = require('./compiled/pythonManager.js');
+const { parseBackendPortAnnouncement, pixiPythonExecutable, PythonManager } = require('./compiled/pythonManager.js');
 
 const scratch = __dirname;
 const mode = process.argv.at(-1);
-assert.ok(['allow', 'deny', 'manager'].includes(mode));
+assert.ok(['allow', 'deny', 'manager', 'protocol'].includes(mode));
 // Never use the real desktop clipboard, application profile or crash folder.
 assert.equal(process.platform, 'linux');
 app.setPath('userData', join(scratch, `profile-${mode}`));
@@ -73,6 +73,21 @@ function verifyMenu() {
   createAppMenu(win, command => commands.push(command), force => reload.push(force), false);
   assert.ok(!menuContainsRole('toggledevtools') && !menuContainsRole('toggleDevTools'));
   notes.push('actual menu items, accelerators, guarded reload callbacks, navigation, DevTools roles');
+}
+
+async function verifyLaunchProtocol() {
+  const native = pixiPythonExecutable(scratch, process.platform);
+  assert.equal(native, join(scratch, '.pixi/envs/default/bin/python'));
+  assert.ok((await fs.stat(native)).isFile());
+  // These are pure path and untrusted wire inputs to the production parser;
+  // they involve no fabricated observations or substituted runtime.
+  assert.equal(pixiPythonExecutable(scratch, 'darwin'), native);
+  assert.equal(pixiPythonExecutable('C:\\Science workspace', 'win32'), 'C:\\Science workspace\\.pixi\\envs\\default\\python.exe');
+  for (const port of [1, 8765, 65535]) assert.equal(parseBackendPortAnnouncement(`BACKEND_PORT:${port}`), port);
+  for (const invalid of ['0', '65536', '+1', '01', '8765 ', '８７６５', '8765:extra']) {
+    assert.equal(parseBackendPortAnnouncement('BACKEND_PORT:' + invalid), null);
+  }
+  notes.push('actual native runtime resolves its locked interpreter and refuses malformed backend port announcements');
 }
 async function verifyDocumentAndIpc() {
   win = new BrowserWindow({ show: false, webPreferences: {
@@ -288,6 +303,7 @@ app.whenReady().then(async () => {
   let status = 0;
   try {
     if (mode === 'manager') await verifyManager();
+    else if (mode === 'protocol') await verifyLaunchProtocol();
     else await verifyDocumentAndIpc();
     console.log(JSON.stringify({ mode, passed: notes, unverified }));
   } catch (error) {

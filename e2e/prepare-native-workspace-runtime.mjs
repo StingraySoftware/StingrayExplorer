@@ -14,7 +14,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, writeFile, copyFile, symlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const [, , sourceArgument, scratchArgument, runtimeArgument] = process.argv;
 assert.ok(sourceArgument && scratchArgument && runtimeArgument, 'Usage: node prepare-native-workspace-runtime.mjs SOURCE UNUSED_SCRATCH PIXI_RUNTIME');
@@ -30,7 +31,7 @@ const { version } = JSON.parse(await readFile(join(source, 'package.json'), 'utf
 await mkdir(scratch);
 const compiled = join(scratch, 'compiled');
 await mkdir(compiled);
-for (const mode of ['deny', 'allow', 'manager']) {
+for (const mode of ['deny', 'allow', 'manager', 'protocol']) {
   await mkdir(join(scratch, `profile-${mode}`), { mode: 0o700 });
   await mkdir(join(scratch, `crashes-${mode}`), { mode: 0o700 });
   await mkdir(join(scratch, `runtime-${mode}`), { mode: 0o700 });
@@ -46,7 +47,7 @@ for (const name of await readdir(join(source, 'electron'))) {
   assert.ok(!output.diagnostics?.some(issue => issue.category === ts.DiagnosticCategory.Error), `Could not transpile ${name}`);
   await writeFile(join(compiled, name.replace(/\.ts$/, '.js')), output.outputText);
 }
-await copyFile(join(source, 'e2e/native-workspace-runtime.cjs'), join(scratch, 'native-workspace-runtime.cjs'));
+await copyFile(join(dirname(fileURLToPath(import.meta.url)), 'native-workspace-runtime.cjs'), join(scratch, 'native-workspace-runtime.cjs'));
 await writeFile(join(scratch, 'package.json'), JSON.stringify({ name: 'stingray-workspace-runtime-verification', version, main: 'native-workspace-runtime.cjs' }));
 await writeFile(join(scratch, 'main.html'), `<!doctype html><meta charset="utf-8"><title>M82 RXTE PCA</title><p>Observation digest ${digest}</p><iframe id="child" src="child.html"></iframe>`);
 await writeFile(join(scratch, 'child.html'), '<!doctype html><meta charset="utf-8"><title>RXTE mission metadata</title><p>M82 PCA</p>');
