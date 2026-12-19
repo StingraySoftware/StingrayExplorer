@@ -80,14 +80,17 @@ def require_batch_input_formats(
 
 
 def shared_batch_formats(files: list[dict[str, Any]], shared: InputEventFormat) -> list[InputEventFormat]:
-    """Resolve mixed selections before gzip decoding and partial-load routing."""
+    """Resolve mixed selections before compressed FITS decoding and partial-load routing."""
     def recognized(path: str) -> InputEventFormat | None:
         path = path.lower()
         if path.endswith((".hdf5", ".h5")):
             return "hdf5"
         if path.endswith(".ecsv"):
             return "ascii.ecsv"
-        if path.removesuffix(".gz").endswith((".evt", ".fits", ".fit", ".fts")):
+        stem, _, suffix = path.rpartition(".")
+        if suffix in {"gz", "bz2", "xz", "z", "zip"}:
+            path = stem
+        if path.endswith((".evt", ".fits", ".fit", ".fts")):
             return "fits" if shared == "fits" else "ogip"
         return None
 

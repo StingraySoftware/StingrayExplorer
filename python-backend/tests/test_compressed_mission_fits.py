@@ -2,8 +2,13 @@
 
 import bz2
 import gzip
+import io
 import lzma
+import shutil
+import struct
+import subprocess
 import sys
+import zipfile
 from hashlib import sha256
 
 import numpy as np
@@ -11,12 +16,13 @@ import pytest
 from astropy.io import fits
 from stingray.io import pi_to_energy
 
-from services.data_service import DataService, _decoded_event_stream, _spooled_copy
+from services.data_service import COPY_CHUNK_SIZE, DataService, _decoded_event_stream, _spooled_copy
 from services.io_utility_service import IOUtilityService
 from services.state_manager import StateManager
-from services.utility_helpers import MAX_RMF_BYTES, open_verified_read_grant
+from services.utility_helpers import MAX_FITS_INSPECT_BYTES, MAX_RMF_BYTES, open_verified_read_grant
 from tests.mission_nicer import OBSERVATION, checked_observation
 from tests.mission_nustar import observation_path
+from tests.mission_rxte import OBSERVATION as RXTE_OBSERVATION, checked_observation as checked_rxte
 from tests.mission_session import grant, grant_session as grant_session
 from tests.test_io_utility_service import (
     XRISM_PI,
@@ -27,14 +33,40 @@ from tests.test_io_utility_service import (
 )
 
 
-ENCODERS = {"gzip": gzip.compress, "bzip2": bz2.compress, "xz": lzma.compress}
-SUFFIXES = {"gzip": ".gz", "bzip2": ".bz2", "xz": ".xz"}
+def _require_lzw():
+    pytest.importorskip("uncompresspy")
+    if shutil.which("compress") is None:
+        pytest.skip("UNIX compress encoder unavailable for re-encoding the measured FITS records")
+
+
+def _lzw_compress(data):
+    executable = shutil.which("compress")
+    assert executable is not None
+    result = subprocess.run([executable, "-c"], input=data, capture_output=True, check=True)
+    assert result.stdout.startswith(b"\x1f\x9d")
+    return result.stdout
+
+
+def _zip_compress(data):
+    with io.BytesIO() as output:
+        with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("events.evt", data)
+        return output.getvalue()
+
+
+ENCODERS = {
+    "gzip": gzip.compress, "bzip2": bz2.compress, "xz": lzma.compress, "lzw": _lzw_compress,
+}
+SUFFIXES = {"gzip": ".gz", "bzip2": ".bz2", "xz": ".xz", "lzw": ".Z"}
+EVENT_ENCODERS = {**ENCODERS, "zip": _zip_compress}
 
 
 @pytest.mark.parametrize("codec", ENCODERS)
 def test_compressed_response_inspection_and_calibration_match_real_bounds(
     tmp_path, codec, grant_session
 ):
+    if codec == "lzw":
+        _require_lzw()
     observation_path()
     grant_session.submit(_compressed_response_workflow, tmp_path, codec).result(timeout=90)
 
@@ -188,8 +220,10 @@ def _compressed_rmf_decoded_byte_cap(tmp_path):
     assert "Decompressed RMF input exceeds" in result["message"], result
 
 
-@pytest.mark.parametrize("codec", ENCODERS)
+@pytest.mark.parametrize("codec", EVENT_ENCODERS)
 def test_real_fits_decoder_exact_byte_limit_and_cancellation(tmp_path, codec, grant_session):
+    if codec == "lzw":
+        _require_lzw()
     grant_session.submit(_real_decoder_limits, tmp_path, codec).result(timeout=60)
 
 
@@ -198,15 +232,16 @@ def _real_decoder_limits(tmp_path, codec):
     plain = gzip.decompress(OBSERVATION.read_bytes())
     assert len(plain) > 1024**2
     path = tmp_path / "nicer.evt"
-    path.write_bytes(ENCODERS[codec](plain))
+    path.write_bytes(EVENT_ENCODERS[codec](plain))
+    options = dict(allow_zip=codec == "zip")
     with (
         open_verified_read_grant(str(path), grant(path, "read")) as selected,
         _spooled_copy(selected, max_bytes=len(plain)) as retained,
     ):
         with pytest.raises(ValueError, match="Decompressed event input exceeds"):
-            with _decoded_event_stream(retained, fmt="fits", max_bytes=len(plain) - 1):
+            with _decoded_event_stream(retained, fmt="fits", max_bytes=len(plain) - 1, **options):
                 pytest.fail("The decoded limit must reject before yielding a stream")
-        with _decoded_event_stream(retained, fmt="fits", max_bytes=len(plain)) as decoded:
+        with _decoded_event_stream(retained, fmt="fits", max_bytes=len(plain), **options) as decoded:
             assert decoded.read() == plain
         checks = 0
 
@@ -218,23 +253,26 @@ def _real_decoder_limits(tmp_path, codec):
         with pytest.raises(InterruptedError, match="cancelled"):
             with _decoded_event_stream(
                 retained, fmt="ogip", cancellation_check=cancellation_check,
+                **options,
             ):
                 pytest.fail("Cancellation must stop transport decoding")
         assert checks == 2
         assert not retained.closed
 
 
-@pytest.mark.parametrize("codec", ["bzip2", "xz"])
+@pytest.mark.parametrize("codec", ["bzip2", "xz", "lzw", "zip"])
 def test_disguised_compressed_observation_keeps_full_and_partial_selections(
     tmp_path, codec, grant_session,
 ):
+    if codec == "lzw":
+        _require_lzw()
     grant_session.submit(_disguised_nicer_selections, tmp_path, codec).result(timeout=90)
 
 
 def _disguised_nicer_selections(tmp_path, codec):
     times, channels, detectors, gtis = checked_observation()
     path = tmp_path / "nicer.evt"
-    path.write_bytes(ENCODERS[codec](gzip.decompress(OBSERVATION.read_bytes())))
+    path.write_bytes(EVENT_ENCODERS[codec](gzip.decompress(OBSERVATION.read_bytes())))
     options = dict(file_path=str(path), file_grant=grant(path, "read"))
     state = StateManager()
     data = DataService(state)
@@ -260,6 +298,162 @@ def _disguised_nicer_selections(tmp_path, codec):
         np.testing.assert_array_equal(events.pi, channels[rows])
         np.testing.assert_array_equal(events.detector_id, detectors[rows])
         np.testing.assert_array_equal(events.gti, expected_gti)
+
+
+def _zip64_member_descriptor(payload, declared_size):
+    """Re-encode the real member's size in a ZIP64 central-directory field."""
+    data = bytearray(payload)
+    end = data.rfind(b"PK\x05\x06")
+    assert end + 22 == len(data)
+    directory_size, directory_start = struct.unpack_from("<II", data, end + 12)
+    assert data[directory_start:directory_start + 4] == b"PK\x01\x02"
+    name_size, extra_size = struct.unpack_from("<HH", data, directory_start + 28)
+    assert extra_size == 0
+    struct.pack_into("<I", data, directory_start + 24, 0xffffffff)
+    extra = struct.pack("<HHQ", 1, 8, declared_size)
+    struct.pack_into("<H", data, directory_start + 30, len(extra))
+    name_end = directory_start + 46 + name_size
+    data[name_end:name_end] = extra
+    struct.pack_into("<I", data, end + len(extra) + 12, directory_size + len(extra))
+    return data
+
+
+def _zip64_end_records(payload):
+    """Write valid ZIP64 directory end records for a one-member archive."""
+    data = bytearray(payload)
+    end = data.rfind(b"PK\x05\x06")
+    assert end + 22 == len(data)
+    directory_size, directory_start = struct.unpack_from("<II", data, end + 12)
+    zip64 = struct.pack(
+        "<4sQ2H2L4Q", b"PK\x06\x06", 44, 45, 45, 0, 0, 1, 1,
+        directory_size, directory_start,
+    )
+    locator = struct.pack("<4sLQL", b"PK\x06\x07", 0, end, 1)
+    struct.pack_into("<HHII", data, end + 8, 0xffff, 0xffff, 0xffffffff, 0xffffffff)
+    data[end:end] = zip64 + locator
+    return data
+
+
+def _repeated_zip_directory(payload):
+    """Repeat one genuine member's directory record, without copying its payload."""
+    data = bytearray(payload)
+    end = data.rfind(b"PK\x05\x06")
+    assert end + 22 == len(data)
+    directory_size, directory_start = struct.unpack_from("<II", data, end + 12)
+    record = data[directory_start:end]
+    assert len(record) == directory_size
+    entries = COPY_CHUNK_SIZE // directory_size + 1
+    assert 1 < entries < 0xffff
+    repeated = record * entries
+    data[directory_start:end] = repeated
+    new_end = directory_start + len(repeated)
+    struct.pack_into("<HHI", data, new_end + 8, entries, entries, len(repeated))
+    return data
+
+
+def test_valid_zip64_member_preserves_genuine_event_selection(tmp_path, grant_session):
+    grant_session.submit(_valid_zip64_member, tmp_path).result(timeout=60)
+
+
+def _valid_zip64_member(tmp_path):
+    times, pi, detectors, gtis = checked_observation()
+    plain = gzip.decompress(OBSERVATION.read_bytes())
+    with io.BytesIO() as output:
+        with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            with archive.open("events.evt", mode="w", force_zip64=True) as member:
+                member.write(plain)
+        payload = output.getvalue()
+    path = tmp_path / "nicer.evt.zip"
+    path.write_bytes(_zip64_end_records(_zip64_member_descriptor(payload, len(plain))))
+    with zipfile.ZipFile(path) as archive:
+        member, = archive.infolist()
+        assert member.file_size == len(plain)
+        assert archive.read(member) == plain
+    state = StateManager()
+    result = DataService(state).load_event_list_by_event_count(
+        str(path), "nicer", start_index=123, count=478, file_grant=grant(path, "read"),
+    )
+    assert result["success"], result
+    restored = state.get_event_data("nicer")
+    rows = slice(123, 601)
+    np.testing.assert_array_equal(restored.time, times[rows])
+    np.testing.assert_array_equal(restored.pi, pi[rows])
+    np.testing.assert_array_equal(restored.detector_id, detectors[rows])
+    np.testing.assert_array_equal(restored.gti, gtis)
+
+
+@pytest.mark.parametrize("damage", ["oversized", "multiple-members", "oversized-directory"])
+def test_zip_event_archives_refuse_invalid_real_envelopes_before_fits_reader(
+    tmp_path, damage, grant_session,
+):
+    grant_session.submit(_invalid_real_zip_envelope, tmp_path, damage).result(timeout=60)
+
+
+def _invalid_real_zip_envelope(tmp_path, damage):
+    checked_observation()
+    plain = gzip.decompress(OBSERVATION.read_bytes())
+    path = tmp_path / "invalid.evt"
+    if damage == "oversized":
+        path.write_bytes(_zip64_member_descriptor(_zip_compress(plain), MAX_FITS_INSPECT_BYTES + 1))
+        with zipfile.ZipFile(path) as archive:
+            assert archive.infolist()[0].file_size == MAX_FITS_INSPECT_BYTES + 1
+        message = "Decompressed event input exceeds"
+    elif damage == "oversized-directory":
+        path.write_bytes(_repeated_zip_directory(_zip_compress(plain)))
+        with zipfile.ZipFile(path) as archive:
+            assert len(archive.infolist()) > 1
+        message = "ZIP event archive directory exceeds"
+    else:
+        checked_rxte()
+        with zipfile.ZipFile(path, "x", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("nicer.evt", plain)
+            archive.writestr("rxte.evt", gzip.decompress(RXTE_OBSERVATION.read_bytes()))
+        message = "exactly one FITS file"
+    assert path.stat().st_size < MAX_FITS_INSPECT_BYTES
+    state = StateManager()
+    service = DataService(state)
+    before = state.workspace_status()
+    entered = []
+
+    def observe(frame, event, result):
+        if event == "call" and frame.f_code is fits.open.__code__:
+            entered.append(True)
+            raise AssertionError("FITS reader entered before ZIP admission")
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        with pytest.raises(ValueError, match=message):
+            service.load_event_list(str(path), "full", file_grant=grant(path, "read"))
+        with pytest.raises(ValueError, match=message):
+            service.load_event_list_by_event_count(
+                str(path), "rows", start_index=123, count=478, file_grant=grant(path, "read")
+            )
+    finally:
+        sys.setprofile(previous)
+    assert entered == []
+    assert state.workspace_status() == before
+
+
+def test_lzw_invalid_code_width_rejected_before_decoder(tmp_path, grant_session):
+    _require_lzw()
+    grant_session.submit(_invalid_lzw_header, tmp_path).result(timeout=60)
+
+
+def _invalid_lzw_header(tmp_path):
+    response = tmp_path / "actual.rmf"
+    measured_response_copy(response)
+    encoded = bytearray(_lzw_compress(response.read_bytes()))
+    assert len(encoded) > 3 and encoded[2] & 0x1f <= 16
+    # UNIX compress defines a maximum dictionary code width of 16 bits.
+    # This adversarial header must not reach the variable-width decoder.
+    encoded[2] = (encoded[2] & 0xe0) | 31
+    path = tmp_path / "invalid.rmf"
+    path.write_bytes(encoded)
+    service = IOUtilityService(StateManager())
+    result = service.inspect_rmf(str(path), grant(path, "read"))
+    assert not result["success"], result
+    assert "Invalid UNIX compress LZW code width" in result["message"], result
 
 
 def test_official_compressed_xrism_response_has_measured_midpoint_parity(grant_session):

@@ -509,26 +509,85 @@ def _fits_compression(stream: BinaryIO) -> str | None:
         return "bzip2"
     if magic.startswith(b"\xfd7zXZ\x00"):
         return "xz"
+    if magic.startswith(b"\x1f\x9d"):
+        return "lzw"
+    if magic.startswith(b"PK\x03\x04"):
+        return "zip"
     return None
+
+
+class _SingleMemberZipInput:
+    """Keep ZIP directory reads within the existing input-copy chunk size.
+
+    ZipFile reads the entire central directory before exposing its entries.
+    A directory for one file has at most three 65535-byte variable fields
+    (name, extra metadata, comment) and small fixed ZIP/ZIP64 records.
+    """
+
+    def __init__(self, stream: BinaryIO):
+        self.stream = stream
+
+    def read(self, size: int = -1) -> bytes:
+        if size < 0:
+            position = self.stream.tell()
+            end = self.stream.seek(0, os.SEEK_END)
+            self.stream.seek(position)
+            size = max(0, end - position)
+        if size > COPY_CHUNK_SIZE:
+            raise ValueError("ZIP event archive directory exceeds the single-file metadata cap")
+        return self.stream.read(size)
+
+    def seek(self, offset: int, whence: int = os.SEEK_SET) -> int:
+        return self.stream.seek(offset, whence)
+
+    def tell(self) -> int:
+        return self.stream.tell()
+
+    def seekable(self) -> bool:
+        return self.stream.seekable()
 
 
 @contextmanager
 def _open_fits_compression(
-    stream: BinaryIO, compression: str,
+    stream: BinaryIO, compression: str, *, maximum: int, label: str,
 ) -> Generator[BinaryIO, None, None]:
     """Open one transport encoding for an already retained FITS input."""
-    if compression == "gzip":
-        reader = gzip.GzipFile(fileobj=stream, mode="rb")
-    elif compression == "bzip2":
-        import bz2
+    with ExitStack() as stack:
+        if compression == "gzip":
+            reader = gzip.GzipFile(fileobj=stream, mode="rb")
+        elif compression == "bzip2":
+            import bz2
 
-        reader = bz2.BZ2File(stream, mode="rb")
-    else:
-        import lzma
+            reader = bz2.BZ2File(stream, mode="rb")
+        elif compression == "xz":
+            import lzma
 
-        reader = lzma.LZMAFile(stream, mode="rb")
+            reader = lzma.LZMAFile(stream, mode="rb")
+        elif compression == "lzw":
+            try:
+                from uncompresspy import LZWFile
+            except ImportError as error:
+                raise ValueError("UNIX compress FITS inputs require uncompresspy") from error
 
-    with reader as compressed:
+            header = stream.read(3)
+            _rewind(stream)
+            if len(header) != 3 or not 9 <= (header[2] & 0x1f) <= 16:
+                raise ValueError("Invalid UNIX compress LZW code width")
+            # Sequential decoding does not need saved seek checkpoints.
+            reader = LZWFile(stream, mode="rb", save_checkpoints=False)
+        else:
+            import zipfile
+
+            archive = stack.enter_context(zipfile.ZipFile(_SingleMemberZipInput(stream)))
+            members = archive.infolist()
+            if len(members) != 1 or members[0].is_dir():
+                raise ValueError("A ZIP event archive must contain exactly one FITS file")
+            entry = members[0]
+            if entry.file_size > maximum:
+                raise ValueError(f"Decompressed {label} exceeds the scientific input cap")
+            reader = archive.open(entry)
+
+        compressed = stack.enter_context(reader)
         if _fits_compression(compressed) is not None:
             raise ValueError("Nested compressed FITS archives are unsupported")
         yield compressed
@@ -542,16 +601,19 @@ def _decoded_event_stream(
     cancellation_check=None,
     max_bytes: int = MAX_FITS_INSPECT_BYTES,
     label: str = "event input",
+    allow_zip: bool = False,
 ) -> Generator[BinaryIO, None, None]:
     """Decode compressed OGIP input into a capped anonymous spool."""
     _rewind(stream)
     compression = _fits_compression(stream) if fmt in {"ogip", "fits"} else None
-    if compression is None:
+    if compression is None or (compression == "zip" and not allow_zip):
         yield stream
         return
 
     maximum = min(max_bytes, MAX_FITS_INSPECT_BYTES)
-    with _open_fits_compression(stream, compression) as compressed:
+    with _open_fits_compression(
+        stream, compression, maximum=maximum, label=label,
+    ) as compressed:
         with tempfile.SpooledTemporaryFile(
             max_size=SPOOL_MEMORY_LIMIT, mode="w+b"
         ) as decoded:
@@ -684,7 +746,10 @@ def _partial_event_source(source: GrantedReadFile, fmt, cancellation_check):
                     )
                 )
                 stream = decoding.enter_context(
-                    _open_fits_compression(retained, compression)
+                    _open_fits_compression(
+                        retained, compression, maximum=MAX_FITS_INSPECT_BYTES,
+                        label="event input",
+                    )
                 )
                 retained_digest = None
             path = snapshot.enter_context(
@@ -2086,6 +2151,7 @@ class DataService(BaseService):
                     retained_stream,
                     fmt=fmt,
                     cancellation_check=_cancellation_check,
+                    allow_zip=True,
                 )
             )
             rmf_stream = None
@@ -2478,6 +2544,7 @@ class DataService(BaseService):
                     event_stream,
                     fmt=fmt,
                     cancellation_check=cancellation_check,
+                    allow_zip=True,
                 )
             )
             result = self._load_event_list_from_stream(

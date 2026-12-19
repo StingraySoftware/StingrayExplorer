@@ -649,7 +649,7 @@ def _pinned_rmf_stream(granted: GrantedReadFile) -> Generator[BinaryIO, None, No
     from .data_service import _fits_compression, _spooled_copy
 
     validate_file_size(granted.stream, MAX_RMF_BYTES, "RMF file")
-    if _fits_compression(granted.stream) is None:
+    if _fits_compression(granted.stream) in {None, "zip"}:
         yield granted.stream
         return
     with (
@@ -3715,7 +3715,7 @@ class IOUtilityService(BaseService):
                     granted.stream, MAX_FITS_INSPECT_BYTES, "Selected file"
                 )
                 suffix = path.suffix.lower()
-                transport_suffixes = {".gz", ".bz2", ".xz"}
+                transport_suffixes = {".gz", ".bz2", ".xz", ".z"}
                 fits_suffix = (
                     path.with_suffix("").suffix.lower() if suffix in transport_suffixes else suffix
                 )
@@ -3725,7 +3725,7 @@ class IOUtilityService(BaseService):
                 stream = granted.stream
                 magic = stream.read(30)
                 looks_like_fits = magic.startswith(b"SIMPLE  =")
-                compressed = _fits_compression(stream) is not None
+                compressed = _fits_compression(stream) not in {None, "zip"}
 
                 base_data: dict[str, Any] = {
                     "path": str(path),

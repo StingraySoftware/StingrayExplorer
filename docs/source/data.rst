@@ -46,7 +46,13 @@ Local File
    time range or by a starting index and event count. Indices start at zero.
    The reader works from a private snapshot of the entire decoded file.
    Only the selected rows enter the workspace. Allow temporary disk space
-   for the decoded file and, for gzip inputs, the compressed file as well.
+   for the decoded file and, for compressed inputs, the archive as well.
+   FITS event inputs can use gzip, bzip2, xz, UNIX compress (with the optional
+   uncompresspy runtime) or a ZIP archive containing one FITS file. Each
+   compressed input and its decoded FITS file must fit within 8 GiB.
+   The event file picker includes ZIP archives and ``.Z`` files. The response
+   matrix picker supports UNIX-compressed ``.Z`` files when uncompresspy is
+   available.
    When there are no GTIs, an index selection scans times in bounded chunks
    to determine the photon span. With GTIs an index selection retains
    the source intervals. The good-time rate divides the selected counts

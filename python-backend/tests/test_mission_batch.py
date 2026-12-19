@@ -20,7 +20,7 @@ def _wait_for_load(job):
         time.sleep(0.02)
 
 
-def _mixed_batch(root, mode, fmt, tabular_first):
+def _mixed_batch(root, mode, fmt, tabular_first, event_path=OBSERVATION):
     raw = reference_events()
     original = StateManager()
     original.add_event_data("m82", raw)
@@ -34,7 +34,7 @@ def _mixed_batch(root, mode, fmt, tabular_first):
         expected_result_id=original.get_event_identity("m82"),
     )
     assert result["success"], result["message"]
-    paths = [tabular, OBSERVATION] if tabular_first else [OBSERVATION, tabular]
+    paths = [tabular, event_path] if tabular_first else [event_path, tabular]
     settings = (
         "ogip" if not tabular_first else "ascii.ecsv" if fmt == "ecsv" else "hdf5"
     )
@@ -79,6 +79,30 @@ def test_mixed_m82_batch_keeps_notes_and_scientific_columns(
     if fmt == "hdf5":
         pytest.importorskip("h5py")
     grant_session.submit(_mixed_batch, tmp_path, mode, fmt, tabular_first).result()
+
+
+@pytest.mark.parametrize(
+    "codec,mode", [("bzip2", "direct"), ("xz", "job"), ("lzw", "direct"), ("zip", "job")]
+)
+def test_mixed_tabular_first_batch_recognizes_compressed_mission_fits(
+    tmp_path, grant_session, codec, mode,
+):
+    from tests.test_compressed_mission_fits import _require_lzw
+
+    if codec == "lzw":
+        _require_lzw()
+    grant_session.submit(_mixed_compressed_batch, tmp_path, codec, mode).result(timeout=90)
+
+
+def _mixed_compressed_batch(root, codec, mode):
+    import gzip
+    from tests.test_compressed_mission_fits import EVENT_ENCODERS, SUFFIXES
+    from tests.mission_rxte import checked_observation
+
+    checked_observation()
+    path = root / ("measured.evt" + SUFFIXES.get(codec, ".zip"))
+    path.write_bytes(EVENT_ENCODERS[codec](gzip.decompress(OBSERVATION.read_bytes())))
+    _mixed_batch(root, mode, "ecsv", True, event_path=path)
 
 
 def _partial_m82(route, mode, response):

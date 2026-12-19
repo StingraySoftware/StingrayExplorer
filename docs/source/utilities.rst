@@ -58,8 +58,9 @@ I/O Functionality
    projects* saves and reopens ``.srproj`` projects (see :doc:`projects`).
 
    The file inspector accepts native FITS-family products and FITS products
-   compressed with gzip, bzip2 or xz, for example ``.evt.gz``, ``.fits.bz2``
-   and ``.rmf.xz``. The compressed and decoded streams each obey the
+   compressed with gzip, bzip2, xz or UNIX compress (with the optional
+   uncompresspy runtime), for example ``.evt.gz``, ``.fits.bz2``,
+   ``.rmf.xz`` and ``.fits.Z``. The compressed and decoded streams each obey the
    8 GiB scientific input cap. Compressed products are decoded into temporary
    storage before reading the headers;
    scientific table and image arrays are not materialized. The displayed
