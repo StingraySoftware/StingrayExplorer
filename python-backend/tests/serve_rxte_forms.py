@@ -67,6 +67,12 @@ async def run():
     load_observation(state)
     identity = state.get_event_identity("m82")
     add_inspection(state)
+    if sys.argv[2:] == ["--diagnostic-curves"]:
+        from tests.mission_cyg import add_count_curve
+        from tests.rxte_power_cases import add_difference_curve
+
+        add_count_curve(state)
+        add_difference_curve(state)
     inspection = state.get_event_identity("inspection")
     root = Path(__file__).resolve().parents[2]
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)

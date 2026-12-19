@@ -7,7 +7,7 @@ import { apiClient } from '@/api/client';
 import type { BackendStatus, BackendStatusSource } from '@/types/backendStatus';
 
 /** Track real loopback launches through the desktop lifecycle and status store. */
-export function missionBackend() {
+export function missionBackend({ diagnosticCurves = false } = {}) {
   const listeners = new Set<(status: BackendStatus) => void>();
   const status = new BackendStatusStore(next => {
     for (const listener of listeners) listener(next);
@@ -31,7 +31,9 @@ export function missionBackend() {
       let ready = false;
       return {
         async start() {
-          const backend = spawn('python', ['-B', '-m', 'tests.serve_rxte_forms', String(port)], {
+          const args = ['-B', '-m', 'tests.serve_rxte_forms', String(port)];
+          if (diagnosticCurves) args.push('--diagnostic-curves');
+          const backend = spawn('python', args, {
             cwd: 'python-backend', stdio: ['pipe', 'pipe', 'inherit'],
           });
           const closed = once(backend, 'close');

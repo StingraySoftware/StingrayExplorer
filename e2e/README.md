@@ -84,6 +84,26 @@ the mean frequencies and powers, and the propagated errors. Regenerate
 the saved display with `python -m tests.test_rxte_log_power` from
 `python-backend` and direct stdout to a fresh JSON file.
 
+For the 95% limit on M82, restrict the single spectrum to
+6.493–6.497 Hz. The only included bin is 643/99 Hz. Its Leahy power
+is 0.1073583629. Compare with the direct complex sum and independent
+noncentral chi-square inversion in `tests.test_rxte_single_power`.
+Expect an amplitude limit of 0.01107651 on 2.3.2. On 2.2.10 the
+upstream solver misses the quantile, so check the warning and absence
+of a reported limit, including after reopening.
+
+Two other RXTE controls exercise real diagnostic boundaries. The
+first 16 complete 128 s integrations of PCA Cyg X-2 Standard 1 on
+2005-05-21 give three probabilities rounded to zero. Recheck the
+counts using `tests.check_rxte_red_noise`. Read the log probabilities
+and retain the warning when reopening. The other control uses two
+disjoint PCA M82 PI ranges [0,64) and [64,256) over the 64 s local
+window at 1/16 s resolution. Subtract a quarter of the second curve
+from the first. Verify that the propagated uncertainties prevent
+ideal Poisson diagnostics and that subtracting a user level of 1.9
+in Leahy units preserves the signed powers. These are numerical
+controls only.
+
 ## Native power peak to period search
 
 Open `xte_gx_test.evt.gz` in OGIP mode as `m82`. Compute `m82_ps` on

@@ -7,7 +7,7 @@ import { dataApi } from '@/api/dataApi';
 import { lightcurveApi } from '@/api/lightcurveApi';
 import { selectM82 } from '@/test/rxteEnergyForms';
 import { PULSAR_DRAFT_KEYS } from '@/api/pulsarDraft';
-import { spectrumApi, type PowerSpectrumData } from '@/api/spectrumApi';
+import { spectrumApi, type ModulationUpperLimitData, type PowerSpectrumData } from '@/api/spectrumApi';
 import { getWorkspaceChanges } from '@/api/workspaceChanges';
 import { savedDiagnostics } from '@/api/diagnosticResults';
 import { acceptAnalysisResult, beginAnalysisRequest, restoreAnalyses, savedAnalyses } from '@/api/projectResults';
@@ -22,7 +22,7 @@ import AvgPowerSpectrumPage from '@/pages/QuickLook/AvgPowerSpectrum';
 import capture from '@/test/rxteLightcurve.json';
 import { missionBackend } from './missionBackend';
 
-const backend = missionBackend();
+const backend = missionBackend({ diagnosticCurves: true });
 const label = 'Power Spectrum';
 beforeAll(async () => { await backend.start(); });
 afterAll(async () => {
@@ -49,7 +49,12 @@ function open(Page = PowerSpectrumPage) {
     restoreWorkspaceSession(workspace);
     view.rerender(content(<Page />));
   }
-  return { client, reopen };
+  function revisit() {
+    view.rerender(content(null));
+    client.removeQueries({ queryKey: ['spectra'] });
+    view.rerender(content(<Page />));
+  }
+  return { client, reopen, revisit };
 }
 
 async function makeCurve() {
@@ -387,7 +392,7 @@ it('explains an out-of-range RXTE custom rms band without printing exception con
 });
 
 it('drops late RXTE noise and marker responses when the displayed spectrum changes and returns', async () => {
-  const { record } = await compute('m82_hold');
+  const { record, data, revisit } = await compute('m82_hold');
   const noise = await backend.holdNext('white-noise-level');
   try {
     await userEvent.click(button('Show white-noise level'));
@@ -438,6 +443,153 @@ it('drops late RXTE noise and marker responses when the displayed spectrum chang
   await findPeaks();
   expect(await screen.findByText(/7 of 791 bins below/)).toBeVisible();
   await waitFor(() => expect(trace('Significant powers')?.x).toHaveLength(7));
+  const summary = screen.getByLabelText('Significant powers result').textContent;
+  revisit();
+  // Until the live catalogue has verified the parent identity, allow reading only.
+  const peak = button(`Search around ${data.freq[43]} Hz`);
+  expect(peak).toBeDisabled();
+  await waitFor(() => expect(peak).toBeEnabled());
+  expect(screen.getByLabelText('Significant powers result').textContent).toBe(summary);
+});
+
+async function curvePower(curve: string, name: string, norm: 'frac' | 'leahy') {
+  const parent = (await lightcurveApi.listLightcurves()).data?.find(c => c.name === curve);
+  if (!parent?.result_id) throw new Error('Missing RXTE control curve ' + curve);
+  const page = open();
+  await waitFor(() => expect(screen.getByLabelText('Event list')).not.toHaveAttribute('aria-disabled', 'true'));
+  act(() => setWorkspaceFields(lightcurveToSpectra(curve, parent.result_id)[0].fields));
+  const picker = await screen.findByRole('combobox', { name: 'Light curve' });
+  await waitFor(() => expect(picker).toHaveTextContent(curve + ' ('));
+  if (norm !== 'leahy') {
+    await userEvent.click(screen.getByLabelText('Normalization'));
+    await userEvent.click(await screen.findByRole('option', { name: norm }));
+  }
+  change('Store as (optional)', name);
+  await userEvent.click(button('Compute'));
+  await waitFor(() => expect(button('Rebin')).toBeEnabled());
+  const record = savedAnalyses()[label];
+  const data = record.result as PowerSpectrumData;
+  expect(record.resultInputs).toEqual({ operation: 'power_spectrum', lightcurve_name: curve,
+    expected_lightcurve_id: parent.result_id, norm, output_name: name });
+  return { ...page, record, data };
+}
+
+it('keeps RXTE Cyg X-2 log probabilities, annotations and warnings with the read-only parent', async () => {
+  const { data, reopen } = await curvePower('cyg', 'cyg_frac', 'frac');
+  await findPeaks();
+  const panel = await screen.findByLabelText('Significant powers result');
+  expect(panel).toHaveTextContent('7 of 7 bins below p = 0.01 (post-trial)');
+  expect(panel).toHaveTextContent('Detection level 13.1 (Leahy), 0.00314 (frac)');
+  expect(panel).toHaveTextContent('ln p = -11561.0');
+  expect(within(panel).getAllByText(/ln p = /)).toHaveLength(3);
+  expect(panel).toHaveTextContent('152');
+  expect(panel).toHaveTextContent(/rounded to zero/);
+  const indices = data.power.map((_, i) => i).sort((a, b) => Number(data.power[b]) - Number(data.power[a]));
+  await waitFor(() => expect(trace('Significant powers')).toMatchObject({
+    x: indices.map(i => data.freq[i]), y: indices.map(i => data.power[i]),
+  }));
+  await userEvent.click(screen.getByLabelText('Mark on plot'));
+  await waitFor(() => expect(trace('Significant powers')).toBeUndefined());
+  await userEvent.click(screen.getByLabelText('Mark on plot'));
+  await userEvent.click(button('Compute upper limit'));
+  const limit = await screen.findByLabelText('Modulation upper limit result');
+  const summary = [panel.textContent, limit.textContent];
+  expect(Object.values(savedDiagnostics())).toHaveLength(2);
+  reopen();
+  expect(screen.getByLabelText('Significant powers result').textContent).toBe(summary[0]);
+  expect(screen.getByLabelText('Modulation upper limit result').textContent).toBe(summary[1]);
+  expect(button('Compute upper limit')).toBeDisabled();
+  expect(button('Find significant powers')).toBeDisabled();
+  await waitFor(() => expect(trace('Significant powers')?.x).toHaveLength(7));
+});
+
+it('refuses ideal Poisson diagnostics on an RXTE difference curve and accepts a custom subtraction', async () => {
+  const { record, data } = await curvePower('lc', 'diff_ps', 'leahy');
+  await userEvent.click(button('Show white-noise level'));
+  expect(await screen.findByText(/ideal white-noise level assumes Poisson counts/)).toBeVisible();
+  expect(trace('White-noise level')).toBeUndefined();
+  await findPeaks();
+  expect(await screen.findByText(/Significances and upper limits assume Poisson counts/)).toBeVisible();
+  expect(savedDiagnostics()).toEqual({});
+  expect(screen.getByLabelText('Store noise-subtracted as')).toHaveValue('diff_ps_nsub');
+  change('Custom level (optional)', '-1');
+  expect(button('Subtract white noise')).toBeDisabled();
+  change('Custom level (optional)', '1.9');
+  const child = await derivative('Subtract white noise', 'diff_ps_nsub', data, record.resultInputs, {
+    operation: 'subtract_white_noise', level: 1.9,
+  });
+  expect(child.power).toEqual(data.power.map(p => Number(p) - 1.9));
+  expect(screen.queryByRole('button', { name: 'Subtract white noise' })).toBeNull();
+  expect(screen.getByLabelText('Noise')).toHaveTextContent('None (already subtracted)');
+  expect(screen.getByText(/before its white noise was subtracted/)).toBeVisible();
+  expect(button('Find significant powers')).toBeDisabled();
+  expect(button('Compute upper limit')).toBeDisabled();
+});
+
+it('preserves the RXTE weak M82 bin, solver outcome and white-noise line without recalculating', async () => {
+  const { data, reopen } = await compute('m82_weak');
+  await userEvent.click(button('Show white-noise level'));
+  const level = 'Level 2.000 (leahy) at 34.49 ct/s';
+  expect(await screen.findByText(level)).toBeVisible();
+  await waitFor(() => expect(trace('White-noise level')?.y).toEqual([2, 2]));
+  change('Search from (Hz)', '6.493');
+  change('Search to (Hz)', '6.497');
+  await userEvent.click(button('Compute upper limit'));
+  const panel = await screen.findByLabelText('Modulation upper limit result');
+  const original = savedDiagnostics();
+  const records = Object.values(original);
+  expect(records).toHaveLength(2);
+  const entry = records.find(item => Object.hasOwn(item.resultInputs ?? {}, 'confidence'));
+  expect(entry?.resultInputs).toEqual({
+    name: data.name, expected_result_id: data.result_id, confidence: 0.95, min_freq: 6.493, max_freq: 6.497,
+  });
+  const limit = (entry?.result as { data: ModulationUpperLimitData }).data;
+  expect(limit.peak_leahy_power).toBeCloseTo(0.10735836290471455, 11);
+  expect(limit.peak_frequency).toBe(data.freq[642]);
+  expect(panel).toHaveTextContent('0.107 (Leahy)');
+  if (limit.stingray_version === '2.2.10') {
+    expect(limit.amplitude_upper_limit).toBeNull();
+    expect(panel).toHaveTextContent('No upper limit is reported for this spectrum.');
+    expect(panel).toHaveTextContent(/solver did not converge/);
+  } else {
+    expect(limit.amplitude_upper_limit).toBeCloseTo(0.011076507276182477, 7);
+    expect(panel).toHaveTextContent('Amplitude < 0.0111');
+  }
+  const summary = panel.textContent;
+  reopen();
+  expect(screen.getByText(level)).toBeVisible();
+  expect(screen.getByLabelText('Modulation upper limit result').textContent).toBe(summary);
+  await waitFor(() => expect(trace('White-noise level')?.y).toEqual([2, 2]));
+  expect(button('Show white-noise level')).toBeDisabled();
+  expect(button('Compute upper limit')).toBeDisabled();
+  for (const [key, record] of Object.entries(original)) {
+    expect(savedDiagnostics()[key]).toEqual({ ...record, stale: true });
+  }
+});
+
+it('converts RXTE powers to absolute units and disables the restored tools', async () => {
+  const { data, record, reopen } = await compute('m82_units');
+  await userEvent.click(screen.getByLabelText('Convert to'));
+  expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['frac', 'abs', 'none']);
+  await userEvent.click(screen.getByRole('option', { name: 'abs' }));
+  expect(screen.getByLabelText('Store renormalised as')).toHaveValue('m82_units_abs');
+  const child = await derivative('Renormalise', 'm82_units_abs', data, record.resultInputs, {
+    operation: 'renormalize_spectrum', norm: 'abs',
+  });
+  expect(child.freq).toEqual(data.freq);
+  expect(child.power).toHaveLength(data.power.length);
+  child.power.forEach((v, i) => expect(v).toBeCloseTo(Number(data.power[i]) * 3415 / 99, 10));
+  await userEvent.click(screen.getByText('log 0.05'));
+  expect(screen.getByLabelText('Log rebin fraction f')).toHaveValue('0.05');
+  await userEvent.click(screen.getByText('×4'));
+  expect(screen.getByLabelText('Linear rebin factor (× df)')).toHaveValue('4');
+  change('From (Hz)', '1');
+  change('To (Hz)', '2');
+  await waitFor(() => expect(button('Compute rms')).toBeEnabled());
+  reopen();
+  for (const action of ['Rebin', 'Renormalise', 'Show white-noise level', 'Subtract white noise', 'Compute rms']) {
+    expect(button(action)).toBeDisabled();
+  }
 });
 
 it('keeps the RXTE plot read-only through a real backend restart on the same port', async () => {

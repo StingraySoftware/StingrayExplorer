@@ -145,3 +145,55 @@ def test_m82_single_custom_rms_and_limit():
     )
     if Version(stingray.__version__) >= Version("2.3.0"):
         np.testing.assert_allclose(direct.modulation_upper_limit(fmin=.25, fmax=1, c=.95), amp, rtol=2e-12)
+
+
+def test_m82_weak_bin_limit():
+    """The actual 643rd Fourier power exposes the 2.2.10 solver failure."""
+    state = StateManager()
+    load_observation(state)
+    service = SpectrumService(state)
+    request = single_request(state.get_event_identity("m82"), "m82_weak")
+    assert service.create_power_spectrum(**request)["success"]
+    inputs, = allowed_power_requests(state, "modulation-upper-limit")
+    response = service.modulation_upper_limit(**inputs)
+    assert response["success"]
+    result = response["data"]
+    events = reference_events()
+    times = events.time - events.gti[0, 0]
+    counts = np.diff(np.searchsorted(times, np.arange(1585) / 16))
+    photons = counts.sum()
+    # Direct complex projection of this bin, independent of the FFT.
+    phasors = np.exp(-2j * np.pi * ((643 * np.arange(len(counts))) % len(counts)) / len(counts))
+    power = 2 * abs(counts @ phasors) ** 2 / photons
+    direct = Powerspectrum(events.to_lc(1 / 16), norm="leahy")
+    np.testing.assert_array_equal(direct.freq[(direct.freq >= 6.493) & (direct.freq <= 6.497)],
+                                  [result["peak_frequency"]])
+    assert result["peak_frequency"] == direct.freq[642]
+    np.testing.assert_allclose([result["peak_leahy_power"], direct.power[642]], power, rtol=2e-13)
+    signal = brentq(lambda p: ncx2.cdf(power, 2, p) - .05, 0, 100)
+    amplitude = np.sqrt(2 * signal / photons / .773) / np.sinc(643 / 791 / 2)
+    assert amplitude == pytest.approx(.011076507276182477, rel=2e-10)
+    if Version(stingray.__version__) == Version("2.2.10"):
+        raw = stats.power_upper_limit(direct.power[642], 1, .95, summed_flag=True)
+        assert abs(ncx2.ppf(.05, 2, raw) - power) > .001
+        assert any("solver did not converge" in w for w in response["warnings"])
+        assert result["signal_power_upper_limit"] is None
+        assert result["amplitude_upper_limit"] is None
+        assert result["pulsed_fraction_upper_limit"] is None
+    else:
+        # Pre-2.3 minimize differentiates an absolute-value objective with a
+        # 1e-8 step. Check that release directly as well as bounding the
+        # discrepancy from independent inversion to one absolute step.
+        modern = Version(stingray.__version__) >= Version("2.3.0")
+        if not modern:
+            raw = stats.power_upper_limit(direct.power[642], 1, .95)
+            assert result["signal_power_upper_limit"] == pytest.approx(raw, rel=2e-12)
+        np.testing.assert_allclose(
+            [result["signal_power_upper_limit"], result["amplitude_upper_limit"],
+             result["pulsed_fraction_upper_limit"]],
+            [signal, amplitude, 2 * amplitude / (1 + amplitude)],
+            rtol=2e-10, atol=0 if modern else 1e-8,
+        )
+        if modern:
+            measured = direct.modulation_upper_limit(fmin=6.493, fmax=6.497, c=.95)
+            np.testing.assert_allclose(measured, amplitude, rtol=2e-10)

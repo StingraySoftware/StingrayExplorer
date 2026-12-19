@@ -27,6 +27,7 @@ def add_difference_curve(state_manager):
     assert state_manager.get_lightcurve_data("lc").err_dist == "gauss"
     return state_manager.get_lightcurve_data("lc")
 
+
 def averaged_request(dataset_id):
     return dict(
         event_list_name="m82",
@@ -62,7 +63,8 @@ def allowed_power_requests(state, action):
     if action == "power-spectrum":
         dataset = state.get_event_identity("m82")
         requests = [single_request(dataset, name) for name in (
-            "m82_hold", "m82_next", "m82_ps", "m82_norm", "m82_log", "m82_signed", "m82_again", "m82_restart", "m82_limits",
+            "m82_hold", "m82_next", "m82_ps", "m82_norm", "m82_log", "m82_signed", "m82_again", "m82_restart",
+            "m82_limits", "m82_weak", "m82_units",
         )]
         requests.append(single_request(dataset, "m82_ps", "frac"))
         requests.append(single_request(dataset, "m82_again", "frac"))
@@ -70,6 +72,11 @@ def allowed_power_requests(state, action):
         curve_id = state.get_lightcurve_identity("m82_lc")
         if curve_id:
             requests.append(dict(lightcurve_name="m82_lc", expected_lightcurve_id=curve_id, norm="leahy"))
+        for name, norm, target in (("cyg", "frac", "cyg_frac"), ("lc", "leahy", "diff_ps")):
+            if identity := state.get_lightcurve_identity(name):
+                requests.append(dict(
+                    lightcurve_name=name, expected_lightcurve_id=identity, norm=norm, output_name=target,
+                ))
         return requests
 
     def parent(name):
@@ -113,8 +120,23 @@ def allowed_power_requests(state, action):
         requests.append(dict(**source, confidence=.95))
     if action == "white-noise-level" and (source := parent("m82_hold")):
         requests.append(source)
+    if source := parent("diff_ps"):
+        if action == "white-noise-level":
+            requests.append(source)
+        if action == "subtract-white-noise":
+            requests.append(dict(**source, output_name="diff_ps_nsub", level=1.9))
+    if source := parent("cyg_frac"):
+        if action == "modulation-upper-limit":
+            requests.append(dict(**source, confidence=.95))
+    if action == "renormalize" and (source := parent("m82_units")):
+        requests.append(dict(**source, norm="abs", output_name="m82_units_abs"))
+    if source := parent("m82_weak"):
+        if action == "white-noise-level":
+            requests.append(source)
+        if action == "modulation-upper-limit":
+            requests.append(dict(**source, min_freq=6.493, max_freq=6.497, confidence=.95))
     if action == "significant-powers":
-        for name in ("m82_ps", "m82_band", "m82_hold"):
+        for name in ("m82_ps", "m82_band", "m82_hold", "cyg_frac", "diff_ps"):
             if source := parent(name):
                 for correct in (True, False):
                     requests.append(dict(**source, threshold=0.01, trial_correction=correct))
