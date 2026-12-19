@@ -6,6 +6,7 @@ Includes lazy loading support for large files.
 """
 
 import asyncio
+import gc
 import gzip
 import os
 import re
@@ -662,7 +663,10 @@ def _read_scientific_events(source, fmt, options, *, prepare_epoch=False):
     reader_options = {}
     if not prepare_epoch:
         try:
-            return EventList.read(source, fmt=fmt, **options)
+            events = EventList.read(source, fmt=fmt, **options)
+            if fmt == "ogip":
+                _detach_fits_columns(events, options.get("additional_columns"))
+            return events
         except KeyError as error:
             if fmt != "ogip" or not _event_extension_has_mission(source, error):
                 raise
@@ -675,8 +679,7 @@ def _read_scientific_events(source, fmt, options, *, prepare_epoch=False):
     with _partial_fits_reader(
         source, output_class=EventList, additional_columns=columns, **reader_options
     ) as reader:
-        events = reader[:]
-        _detach_fits_columns(events, columns)
+        events = _read_fits_rows(reader, slice(None))
     rmf = options.get("rmf_file")
     if rmf is not None:
         _rewind(rmf)
@@ -759,7 +762,7 @@ def _exact_fits_time_slice(
     if start >= stop:
         return None
     _raise_if_cancelled(cancellation_check)
-    selected = reader[start:stop]
+    selected = _read_fits_rows(reader, slice(start, stop))
     if clock is not None:
         clock.apply(selected, reader.data_hdu, start, cancellation_check)
     selected.gti = intervals if absolute else np.asarray(intervals) + reader.timezero
@@ -885,7 +888,7 @@ def _scan_fits_time_range(source, reader, clock, start, stop, cancellation_check
             np.arange(piece.start, piece.stop) if isinstance(piece, slice) else piece
             for piece in pieces
         ])
-    selected = reader[rows]
+    selected = _read_fits_rows(reader, rows)
     if clock is not None:
         clock.apply(selected, reader.data_hdu, rows.start if isinstance(rows, slice) else rows,
                     cancellation_check)
@@ -905,6 +908,14 @@ def _scan_fits_time_range(source, reader, clock, start, stop, cancellation_check
     return selected, float(high - low)
 
 
+def _read_fits_rows(reader, rows):
+    """Release mapped columns before clock adjustment or cancellation."""
+    events = reader[rows]
+    if events is not None:
+        _detach_fits_columns(events, reader.additional_columns)
+    return events
+
+
 def _detach_fits_columns(events, additional_columns=None):
     # The upstream reader can hand out PI and detector views into its mmap.
     # A retained view keeps the whole snapshot open past the granted read.
@@ -913,6 +924,11 @@ def _detach_fits_columns(events, additional_columns=None):
         values = getattr(events, attr, None)
         if isinstance(values, np.ndarray) and not values.flags.owndata:
             setattr(events, attr, values.copy())
+    if str(getattr(events, "mission", "")).lower() == "xte":
+        # PCA calibration parses an ASCII table. Astropy converter traceback
+        # cycles can retain Stingray's FITS slice even after every column is
+        # detached. Release those unreachable frames before NTFS cleanup.
+        gc.collect()
 
 
 def _stored_interval_count(events):
@@ -1798,8 +1814,6 @@ class DataService(BaseService):
                             )
                             if aligned_gtis is not None:
                                 event_list.gti = aligned_gtis
-                            if additional_columns:
-                                _detach_fits_columns(event_list, additional_columns)
 
                 if is_fits and bounds is None:
                     mark_import(event_list, file_type_info["details"])
@@ -2900,6 +2914,8 @@ class DataService(BaseService):
                 elif not scan_required:
                     for filtered_events in reader.filter_at_time_intervals(time_intervals):
                         event_list = filtered_events
+                        if event_list is not None:
+                            _detach_fits_columns(event_list, columns)
                         break  # Only one interval
 
                 if scan_required or (
@@ -2935,7 +2951,6 @@ class DataService(BaseService):
                     # Re-derive from the original to avoid a double shift.
                     intervals = cross_two_gtis(original_gti, time_intervals)
                     event_list.gti = np.asarray(intervals) + offset
-                _detach_fits_columns(event_list, columns)
 
             # Set metadata that might not be transferred
             event_list.mjdref = _to_python_float(mjdref) or 0.0
@@ -3190,7 +3205,7 @@ class DataService(BaseService):
                     )
 
                 # Use slice to load only requested events
-                event_list = reader[start_index:end_index]
+                event_list = _read_fits_rows(reader, slice(start_index, end_index))
 
                 if event_list is None or len(event_list.time) == 0:
                     return self.create_result(
@@ -3204,7 +3219,6 @@ class DataService(BaseService):
                     clock.apply(event_list, reader.data_hdu, start_index, cancellation_check)
                 if aligned_gtis is not None:
                     event_list.gti = aligned_gtis
-                _detach_fits_columns(event_list, columns)
 
             # Set metadata that might not be transferred
             event_list.mjdref = _to_python_float(mjdref) or 0.0

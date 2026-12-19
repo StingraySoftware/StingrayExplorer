@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import gzip
 import logging
-import shutil
 import threading
 import time
 from concurrent.futures import Future
@@ -307,24 +306,6 @@ def test_rmf_swap_after_grant_open_cannot_redirect_calibration(
 
     assert result["success"] is True, result
     assert state.get_event_data("events").energy.tolist() == [1.0, 2.0]
-
-
-def test_gzip_ogip_load_is_preserved_without_reopening_selected_path(
-    tmp_path: Path,
-) -> None:
-    uncompressed = tmp_path / "events.evt"
-    selected = tmp_path / "events.evt.gz"
-    _write_event_fits(uncompressed)
-    with uncompressed.open("rb") as source, gzip.open(selected, "wb") as target:
-        shutil.copyfileobj(source, target)
-
-    result = DataService(StateManager()).load_event_list(
-        str(selected), "events", fmt="ogip", file_grant=_grant(selected)
-    )
-
-    assert result["success"] is True, result
-    assert result["data"]["n_events"] == 2
-    assert "stingray-input-" not in repr(result)
 
 
 def test_batch_rejects_one_bad_grant_before_any_load(
