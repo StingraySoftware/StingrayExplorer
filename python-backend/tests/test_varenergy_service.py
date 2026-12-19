@@ -46,31 +46,13 @@ def modulated_event_list(
     return EventList(time=times, energy=energy, gti=[[0.0, length]])
 
 
-def sparse_event_list(
-    seed: int = 3, n_events: int = 400, length: float = 64.0
-) -> EventList:
-    """Pure-Poisson, low-count list: the legitimate all-NaN / low-count path."""
-    rng = np.random.default_rng(seed)
-    times = np.sort(rng.uniform(0.0, length, n_events))
-    energy = rng.uniform(0.5, 10.0, n_events)
-    return EventList(time=times, energy=energy, gti=[[0.0, length]])
+def sparse_event_list() -> EventList:
+    """Measured M82 window with low counts and negative reference excess."""
+    from tests.mission_rxte import observed_window
 
-
-def two_gti_constant_event_list(
-    seed: int = 11, n_per_gti: int = 20000, gti=((0.0, 100.0), (900.0, 1000.0))
-) -> EventList:
-    """Constant-rate Poisson source seen in two GTIs across a long slew gap.
-
-    There is no intrinsic variability whatsoever; the only structure a light
-    curve spanning gti[0][0]..gti[-1][-1] can show is the 800 s of dead time
-    between the two intervals.
-    """
-    rng = np.random.default_rng(seed)
-    times = np.concatenate(
-        [np.sort(rng.uniform(start, stop, n_per_gti)) for start, stop in gti]
-    )
-    energy = rng.uniform(0.5, 10.0, times.size)
-    return EventList(time=times, energy=energy, gti=[list(g) for g in gti])
+    events = observed_window(pi=(0, 15))
+    assert len(events.time) == 299
+    return events
 
 
 def gappy_modulated_event_list(gti=((0.0, 28.0), (36.0, 64.0)), **kwargs) -> EventList:
@@ -435,43 +417,42 @@ def test_excess_variance_rejects_unknown_normalization(modulated_state):
 
 
 def test_excess_variance_is_not_invented_by_inter_gti_gaps(state_manager):
-    # stingray's ExcessVarianceSpectrum builds ONE light curve from gti[0, 0]
-    # to gti[-1, -1], so every bin in the 800 s gap is a real 0-count bin and
-    # np.var(lc.counts) measures the gap, not the source. The service must
-    # restrict the statistic to bins that are actually inside a GTI.
+    # Two real M82 intervals 72 seconds apart. All four noise-subtracted
+    # variances are negative. Treating the gap as measured zeros instead
+    # produces apparent F_var above 1.5 in every band.
+    from scipy.special import gammaincinv, ndtr
     from stingray.varenergyspectrum import ExcessVarianceSpectrum
+    from tests.mission_rxte import observed_window
 
-    events = two_gti_constant_event_list()
+    events = observed_window(((0, 8), (80, 88)))
     state_manager.add_event_data("ev_gappy", events)
-
     raw, _ = ExcessVarianceSpectrum(
-        events=events,
-        freq_interval=[0.0, 0.5],
-        energy_spec=(0.5, 10.0, 4, "lin"),
+        events=events, freq_interval=[0.0, 0.5], energy_spec=(0.5, 40.0, 4, "lin"),
         bin_time=1.0,
     )._spectrum_function()
     assert np.all(raw > 1.5), (
-        "upstream stopped counting gap bins as data; revisit the workaround",
-        raw,
+        "upstream stopped counting gap bins as data; revisit the workaround", raw,
     )
 
     svc = VarEnergyService(state_manager)
-    result = svc.excess_variance_spectrum(
-        "ev_gappy", bin_time=1.0, energy_min=0.5, energy_max=10.0, n_bands=4
-    )
-    assert result["success"], result
-    json.dumps(result, allow_nan=False)
-    data = result["data"]
-    measured = [
-        (value, error)
-        for value, error in zip(data["spectrum"], data["spectrum_error"])
-        if value is not None
-    ]
-    # A constant Poisson source has no excess variance: every band that comes
-    # out finite must sit within a few sigma of zero, nowhere near F_var ~ 2.
-    for value, error in measured:
-        assert value < 0.2, measured
-        assert value < 5 * error, measured
+    params = dict(bin_time=1.0, energy_min=0.5, energy_max=40.0, n_bands=4)
+    result = svc.excess_variance_spectrum("ev_gappy", **params)
+    signed = svc.excess_variance_spectrum("ev_gappy", normalization="none", **params)
+    assert result["success"] and signed["success"], (result, signed)
+    json.dumps([result, signed], allow_nan=False)
+    assert result["data"]["spectrum"] == result["data"]["spectrum_error"] == [None] * 4
+    bands = np.linspace(0.5, 40, 5)
+    for i, (low, high) in enumerate(zip(bands[:-1], bands[1:], strict=True)):
+        times = events.time[(events.energy >= low) & (events.energy < high)]
+        counts = np.diff(np.searchsorted(times, np.arange(89)))
+        assert counts[8:80].sum() == 0
+        kept = np.r_[counts[:8], counts[80:]]
+        upper = gammaincinv(kept + 1, ndtr(1.0))
+        lower = np.zeros_like(upper)
+        lower[kept > 0] = gammaincinv(kept[kept > 0], ndtr(-1.0))
+        expected = np.var(kept) - np.mean(((upper - lower) / 2)**2)
+        assert expected < 0
+        assert signed["data"]["spectrum"][i] == pytest.approx(expected, rel=2e-12, abs=2e-14)
 
 
 def test_excess_variance_still_measures_real_variability_across_gtis(state_manager):
@@ -491,28 +472,34 @@ def test_excess_variance_still_measures_real_variability_across_gtis(state_manag
     assert np.all(np.abs(gappy_fvar - whole_fvar) < 0.1)
 
 
-def test_excess_variance_builds_each_light_curve_once(modulated_state, monkeypatch):
-    # VarEnergySpectrum.__init__ runs _spectrum_function() and discards the
-    # result; the service used to run it a second time to recover the numbers,
-    # doubling the heaviest allocation in this module.
+def test_excess_variance_builds_each_light_curve_once(state_manager):
+    # Observe the real constructor. No replacement method or patched return.
+    import sys
     from stingray import Lightcurve
+    from tests.mission_rxte import observed_window
 
-    original = Lightcurve.make_lightcurve
-    calls = []
+    events = observed_window()
+    state_manager.add_event_data("obs", events)
+    built = []
 
-    def counting_make_lightcurve(*args, **kwargs):
-        calls.append(1)
-        return original(*args, **kwargs)
+    def observe(frame, event, result):
+        if event == "return" and frame.f_code is Lightcurve.make_lightcurve.__code__:
+            built.append(result)
 
-    monkeypatch.setattr(
-        Lightcurve, "make_lightcurve", staticmethod(counting_make_lightcurve)
-    )
-    svc = VarEnergyService(modulated_state)
-    result = svc.excess_variance_spectrum(
-        "ev_mod", bin_time=0.0625, energy_min=0.5, energy_max=10.0, n_bands=3
-    )
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        result = VarEnergyService(state_manager).excess_variance_spectrum(
+            "obs", bin_time=0.0625, energy_min=0.5, energy_max=80.0, n_bands=3
+        )
+    finally:
+        sys.setprofile(previous)
     assert result["success"], result
-    assert len(calls) == 3, "one light curve per energy band, not two"
+    assert len(built) == 3, "one light curve per energy band, not two"
+    bands = np.linspace(0.5, 80, 4)
+    for lc, low, high in zip(built, bands[:-1], bands[1:], strict=True):
+        times = events.time[(events.energy >= low) & (events.energy < high)]
+        np.testing.assert_array_equal(lc.counts, np.diff(np.searchsorted(times, np.arange(1025) / 16)))
 
 
 def test_nan_advice_on_the_excess_variance_page_names_only_its_own_controls(
@@ -719,9 +706,11 @@ def test_segmented_endpoints_warn_when_a_gti_is_too_short_for_the_segment(
 
 
 def test_covariance_on_sparse_poisson_data_is_null_with_warnings(state_manager):
-    # Pure Poisson noise has no excess variance in the reference band, so the
-    # covariance is the sqrt of a negative number: legitimately all-NaN.
-    state_manager.add_event_data("ev_few", sparse_event_list())
+    events = sparse_event_list()
+    counts = np.diff(np.searchsorted(events.time, np.arange(1025) / 16)).reshape(8, 128)
+    fft = np.fft.rfft(counts)[:, 1:8]
+    assert np.mean(abs(fft)**2) < counts.sum() / 8
+    state_manager.add_event_data("ev_few", events)
     svc = VarEnergyService(state_manager)
     result = svc.avg_covariance_spectrum(
         "ev_few", bin_time=0.0625, segment_size=8.0, **FREQ, **ESPEC
