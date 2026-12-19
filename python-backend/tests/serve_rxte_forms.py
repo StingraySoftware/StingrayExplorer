@@ -204,8 +204,35 @@ async def run():
         {k: v for k, v in dynamic_request.items() if k != "output_name"},
     ]
     app.add_api_route(dynamic, create_dynamical_power_spectrum, methods=["POST"])
+    cross_children = {}
     if "--cross-workflows" in sys.argv[2:]:
-        from routes.spectrum_routes import create_averaged_cross_spectrum, create_cross_spectrum
+        from routes.spectrum_routes import (
+            complex_covariance, cospectral_significance, create_averaged_cross_spectrum,
+            create_cross_spectrum, lightcurve_pair, renormalize_cross,
+        )
+        from tests.test_curve_pairs import install
+
+        curve_request, _, _ = install(state)
+        pair_endpoint = prefix + "lightcurve-pair"
+        app.add_api_route(pair_endpoint, lightcurve_pair, methods=["POST"])
+        allowed[pair_endpoint] = [
+            dict(curve_request, operation="averaged_cross_spectrum", segment_size=2, norm="leahy",
+                 output_name="curve_pair_view"),
+            dict(curve_request, operation="dynamical_cross_spectrum", segment_size=2, norm="leahy",
+                 output_name="curve-map-view", background=True),
+            dict(curve_request, operation="time_lags", segment_size=2),
+            dict(curve_request, operation="coherence", segment_size=2, intrinsic_adjust_bias=False),
+        ]
+        for route, handler, fields in (
+            ("renormalize-cross", renormalize_cross, dict(norm="frac", output_name="curve-frac-view")),
+            ("cospectral-significance", cospectral_significance,
+             dict(alpha=0.05, independent_noise=True, output_name="curve-peaks-view", background=True)),
+            ("complex-covariance", complex_covariance, dict(reference_noise=None, output_name="curve-covariance-view")),
+        ):
+            endpoint = prefix + route
+            app.add_api_route(endpoint, handler, methods=["POST"])
+            allowed[endpoint] = []
+            cross_children[endpoint] = fields
 
         cross_capture = json.loads((root / "src/test/rxteCrossSpectrum.json").read_bytes())
         for key, route, handler in (
@@ -414,6 +441,12 @@ async def run():
                 return Response(status_code=403)
             if request.url.path in toolkit:
                 accepted = allowed_power_requests(state, request.url.path.removeprefix(prefix))
+            elif request.url.path in cross_children:
+                parent = state.get_spectrum_data("curve_pair_view")
+                accepted = [] if parent is None else [
+                    dict(cross_children[request.url.path], name="curve_pair_view",
+                         expected_result_id=parent.result_identity["result_id"])
+                ]
             elif simulator_workflows and request.url.path == simulator_prefix + "recover":
                 current = recovery_request(state)
                 accepted = [] if current is None else [

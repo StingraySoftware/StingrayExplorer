@@ -143,6 +143,7 @@ export default function CrossProducts({ norm, catalog, ...source }: Props) {
   const params = { name, expected_result_id: id, norm: target, ...storeAsParam(output) };
   const inputs = { operation: 'renormalize_cross_spectrum', ...params };
   const ready = !disabled && runner.backendAvailable && !running && target !== norm && !problem && output !== name;
+  const magnitudeLabels = [result?.norm, result?.metadata?.units?.power].filter(Boolean);
   const stored = catalog?.some(row => row.name === result?.name && row.result_id === result?.result_id);
   async function convert() {
     if (!ready) return;
@@ -174,7 +175,7 @@ export default function CrossProducts({ norm, catalog, ...source }: Props) {
         x: result.freq.slice(), y: result.power.slice(), type: 'scattergl', mode: 'lines',
       }]} layout={{
         xaxis: { title: { text: 'Frequency (Hz)' } },
-        yaxis: { title: { text: 'Cross magnitude (' + result.norm + ')' } },
+        yaxis: { title: { text: magnitudeLabels.length ? `Cross magnitude (${magnitudeLabels.join(', ')})` : 'Cross magnitude' } },
       }} height={280} />}
     </Stack>
     <Divider />
