@@ -17,6 +17,21 @@ export function partialInput(value: string): PartialInput {
   return Number.isFinite(parsed) ? parsed : '';
 }
 
+export const partialKeys = {
+  start: 'DataIngestion/index.tsx:timeRangeStart:12',
+  end: 'DataIngestion/index.tsx:timeRangeEnd:13',
+  index: 'DataIngestion/index.tsx:eventCountStart:14',
+  count: 'DataIngestion/index.tsx:eventCount:15',
+} as const;
+
+// Read at response time so edits during a scan and saved drafts both take priority.
+export function acceptsPreview(key: string, initial: number): boolean {
+  const automatic = readWorkspaceField(key + ':automatic');
+  const value = readWorkspaceField(key);
+  // Older projects predate the flag. Keep non-default values, including blank inputs.
+  return automatic === true || (automatic === undefined && (value === undefined || value === initial));
+}
+
 // Keep the original numeric workspace keys. An unfinished number must
 // survive navigation and reopening without turning back into a default.
 export function usePartialInput(key: string, initial: number) {
@@ -24,7 +39,9 @@ export function usePartialInput(key: string, initial: number) {
   const saved = useSyncExternalStore(subscribeWorkspaceFields, snapshot, snapshot);
   const input: PartialInput = saved === undefined ? initial :
     typeof saved === 'number' && Number.isFinite(saved) ? saved : '';
-  const update = useCallback((value: PartialInput) => setWorkspaceFields({ [key]: value }), [key]);
+  const update = useCallback((value: PartialInput, source: 'manual' | 'automatic' = 'manual') => {
+    setWorkspaceFields({ [key]: value, [key + ':automatic']: source === 'automatic' });
+  }, [key]);
   return [input, update] as const;
 }
 

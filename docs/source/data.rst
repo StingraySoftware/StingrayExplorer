@@ -52,6 +52,13 @@ Local File
    with the actual arrival times before interpreting a rate, especially
    when a file has no GTI table.
 
+   The preview fills untouched time bounds and, when available, a
+   recommended event count. Editing either time keeps both bounds on
+   refresh. Editing the start index or count keeps the row selection.
+   **Use suggested range** or **Use suggested count** reapplies a
+   recommendation. **Cancel metadata preview** stops the scan without
+   applying suggestions. Changing the files or format cancels it too.
+
    If the file lacks observation bounds, **Get File Metadata** estimates
    the span from the first and last photon rows. Other rows may fall
    outside that span. With no GTIs the suggested range covers up to

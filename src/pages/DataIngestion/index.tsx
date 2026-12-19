@@ -86,8 +86,8 @@ import type { BatchFileConfig } from '@/types/job';
 import DerivedEventListsPanel, { describeLineage } from '@/components/analysis/DerivedEventListsPanel';
 import type { GrantedFileSelection } from '@/components/utilities/GrantedFileField';
 import { batchFileOverLimit, exceedsEventLimit, exportRowWarning, recommendPartialLoading } from './sizeLimits';
-import { describeFileTiming, describeRowRequest } from './filePreview';
-import { partialInput, partialWindowError, usePartialInput, type PartialWindow } from './partialWindow';
+import { describeFileTiming, describeRowRequest, previewDefaults, suggestedWindow } from './filePreview';
+import { partialInput, partialKeys, partialWindowError, usePartialInput, type PartialWindow } from './partialWindow';
 import HeasarcBrowserPanel from './HeasarcBrowserPanel';
 import EnergyCalibration from '@/components/analysis/EnergyCalibration';
 import LightcurveFilePanel from './LightcurveFilePanel';
@@ -227,7 +227,7 @@ const DataIngestionPage: React.FC = () => {
   const nativeDialogRequest = useRef(0);
   const selectionRevision = useRef(0);
   const sizeRequest = useRef(0);
-  const metadataRequest = useRef(0);
+  const metadataRequest = useRef<AbortController | null>(null);
   const rmfDialogRequest = useRef(0);
   const perFileRmfRequests = useRef(new Map<string, number>());
   const eventListsRequest = useRef(0);
@@ -288,13 +288,18 @@ const DataIngestionPage: React.FC = () => {
   // True lazy loading options
   const [useTrueLazyLoading, setUseTrueLazyLoading] = useWorkspaceState<boolean>('DataIngestion:useTrueLazyLoading', false);
   const [trueLazyMode, setTrueLazyMode] = useWorkspaceState<'time_range' | 'event_count'>('DataIngestion/index.tsx:trueLazyMode:11', 'time_range');
-  const [timeRangeStart, setTimeRangeStart] = usePartialInput('DataIngestion/index.tsx:timeRangeStart:12', 0);
-  const [timeRangeEnd, setTimeRangeEnd] = usePartialInput('DataIngestion/index.tsx:timeRangeEnd:13', 100);
+  const [timeRangeStart, setTimeRangeStart] = usePartialInput(partialKeys.start, 0);
+  const [timeRangeEnd, setTimeRangeEnd] = usePartialInput(partialKeys.end, 100);
   const [scanAllTimes, setScanAllTimes] = useWorkspaceState('DataIngestion:scanAllTimes', false);
-  const [eventCountStart, setEventCountStart] = usePartialInput('DataIngestion/index.tsx:eventCountStart:14', 0);
-  const [eventCount, setEventCount] = usePartialInput('DataIngestion/index.tsx:eventCount:15', 10000);
+  const [eventCountStart, setEventCountStart] = usePartialInput(partialKeys.index, 0);
+  const [eventCount, setEventCount] = usePartialInput(partialKeys.count, 10000);
   const [fileMetadata, setFileMetadata] = useState<FileMetadata | null>(null);
   const [isLoadingMetadata, setIsLoadingMetadata] = useState<boolean>(false);
+  const cancelMetadata = useCallback(() => {
+    metadataRequest.current?.abort();
+    metadataRequest.current = null;
+    setIsLoadingMetadata(false);
+  }, []);
 
   // Tab state for data input method
   const [dataInputTab, setDataInputTab] = useWorkspaceState<number>('DataIngestion/index.tsx:dataInputTab:16', 0);
@@ -355,6 +360,8 @@ const DataIngestionPage: React.FC = () => {
   useEffect(() => {
     mounted.current = true;
     const invalidateTransfers = () => {
+      cancelMetadata();
+      setFileMetadata(null);
       detailsRequest.current += 1;
       previewRequest.current += 1;
       setDetailsOpen(false);
@@ -379,12 +386,13 @@ const DataIngestionPage: React.FC = () => {
       nativeDialogRequest.current += 1;
       selectionRevision.current += 1;
       sizeRequest.current += 1;
-      metadataRequest.current += 1;
+      metadataRequest.current?.abort();
+      metadataRequest.current = null;
       rmfDialogRequest.current += 1;
       eventListsRequest.current += 1;
       loadRequest.current += 1;
     };
-  }, []);
+  }, [cancelMetadata]);
 
   // Fetch loaded event lists on mount and after operations. The result is
   // applied from promise callbacks so the mount effect sets no state synchronously.
@@ -557,22 +565,25 @@ const DataIngestionPage: React.FC = () => {
 
   // Fetch file metadata for true lazy loading (uses first selected file as reference)
   const previewTiming = fileMetadata && describeFileTiming(fileMetadata);
+  const suggested = fileMetadata && suggestedWindow(fileMetadata);
   const fetchFileMetadata = async (): Promise<void> => {
     if (selectedFiles.length === 0) {
       showAlert('Please select a file first', 'warning');
       return;
     }
 
-    const request = ++metadataRequest.current;
+    if (!isBackendEpochCurrent(selectionEpoch.current)) {
+      showAlert('Select the files again after the backend changes.', 'warning');
+      return;
+    }
+    metadataRequest.current?.abort();
+    const request = new AbortController();
+    metadataRequest.current = request;
     const revision = selectionRevision.current;
     const epoch = captureBackendEpoch();
     const source = selectedFiles[0];
     const current = () => mounted.current && request === metadataRequest.current &&
       revision === selectionRevision.current && isBackendEpochCurrent(epoch);
-    if (!isBackendEpochCurrent(selectionEpoch.current)) {
-      showAlert('Select the files again after the backend changes.', 'warning');
-      return;
-    }
     setIsLoadingMetadata(true);
     try {
       await apiClient.getPort();
@@ -582,24 +593,16 @@ const DataIngestionPage: React.FC = () => {
         file_path: source.path,
         file_grant: source.grant,
         fmt: fileFormat,
-      });
+      }, request.signal);
       if (!current()) return;
       if (response.success && response.data) {
         setFileMetadata(response.data);
-        // A sampled last photon needs an exclusive upper bound.
-        if (response.data.suggested_time_range) {
-          setTimeRangeStart(response.data.suggested_time_range[0]);
-          setTimeRangeEnd(response.data.suggested_time_range[1]);
-        } else if (response.data.time_range[0] !== null && response.data.time_range[1] !== null) {
-          // Without GTIs the backend takes absolute bounds, even below 1000 s.
-          const start = response.data.gti_count === 0 ? response.data.time_range[0] : 0;
-          setTimeRangeStart(start);
-          setTimeRangeEnd(start + Math.min(response.data.duration, 100));
+        const { times, count } = previewDefaults(response.data, request.signal);
+        if (times) {
+          setTimeRangeStart(times[0], 'automatic');
+          setTimeRangeEnd(times[1], 'automatic');
         }
-        // Auto-populate event count with recommendation
-        if (response.data.recommended_loading.suggested_chunk_size) {
-          setEventCount(response.data.recommended_loading.suggested_chunk_size);
-        }
+        if (count) setEventCount(count, 'automatic');
         const summary = describeFileTiming(response.data).message;
         const message = selectedFiles.length > 1
           ? `First file has ${summary} Settings apply to all files.`
@@ -613,27 +616,28 @@ const DataIngestionPage: React.FC = () => {
       console.error('Failed to fetch file metadata:', error);
       showAlert('Failed to fetch file metadata', 'error', 'Metadata Error');
     } finally {
-      if (current()) setIsLoadingMetadata(false);
+      if (current()) {
+        metadataRequest.current = null;
+        setIsLoadingMetadata(false);
+      }
     }
   };
 
   const invalidateSelectionDetails = (): void => {
     selectionRevision.current += 1;
     sizeRequest.current += 1;
-    metadataRequest.current += 1;
+    cancelMetadata();
     setFileSizeInfo(null);
     setBatchSizeInfo(null);
     setBatchSizeSelectionPaths([]);
     setFileMetadata(null);
     setIsCheckingFileSize(false);
     setIsCheckingBatchSize(false);
-    setIsLoadingMetadata(false);
   };
 
   const changeFileFormat = (format: EventInputFormat): void => {
-    metadataRequest.current += 1;
+    cancelMetadata();
     setFileMetadata(null);
-    setIsLoadingMetadata(false);
     setFileFormat(format);
   };
 
@@ -1150,11 +1154,11 @@ const DataIngestionPage: React.FC = () => {
     setUseTrueLazyLoading(false);
     setHighPrecision(false);
     setSkipChecks(false);
-    setTimeRangeStart(0);
-    setTimeRangeEnd(100);
+    setTimeRangeStart(0, 'automatic');
+    setTimeRangeEnd(100, 'automatic');
     setScanAllTimes(false);
-    setEventCountStart(0);
-    setEventCount(10000);
+    setEventCountStart(0, 'automatic');
+    setEventCount(10000, 'automatic');
     // Batch result cleared (job queue handles results)
   };
 
@@ -1730,7 +1734,10 @@ const DataIngestionPage: React.FC = () => {
                           control={
                             <Checkbox
                               checked={useSameSettings}
-                              onChange={(e) => setUseSameSettings(e.target.checked)}
+                              onChange={(e) => {
+                                if (!e.target.checked) cancelMetadata();
+                                setUseSameSettings(e.target.checked);
+                              }}
                               size="small"
                             />
                           }
@@ -2113,7 +2120,10 @@ const DataIngestionPage: React.FC = () => {
               {useSameSettings && (
                 <Button
                   size="small"
-                  onClick={() => setShowAdvancedOptions(!showAdvancedOptions)}
+                  onClick={() => {
+                    if (showAdvancedOptions) cancelMetadata();
+                    setShowAdvancedOptions(!showAdvancedOptions);
+                  }}
                   startIcon={<SettingsIcon />}
                   endIcon={showAdvancedOptions ? <ExpandLessIcon /> : <ExpandMoreIcon />}
                   sx={{ mb: 2, textTransform: 'none' }}
@@ -2311,7 +2321,10 @@ const DataIngestionPage: React.FC = () => {
                       control={
                         <Checkbox
                           checked={useTrueLazyLoading}
-                          onChange={(e) => setUseTrueLazyLoading(e.target.checked)}
+                          onChange={(e) => {
+                            if (!e.target.checked) cancelMetadata();
+                            setUseTrueLazyLoading(e.target.checked);
+                          }}
                           size="small"
                           color="secondary"
                         />
@@ -2333,13 +2346,13 @@ const DataIngestionPage: React.FC = () => {
                         variant="outlined"
                         color="secondary"
                         size="small"
-                        onClick={fetchFileMetadata}
-                        disabled={isLoadingMetadata || selectedFiles.length === 0}
+                        onClick={isLoadingMetadata ? cancelMetadata : fetchFileMetadata}
+                        disabled={selectedFiles.length === 0}
                         startIcon={isLoadingMetadata ? <CircularProgress size={16} /> : <QueryStatsIcon />}
                         sx={{ mb: 2 }}
                         fullWidth
                       >
-                        {isLoadingMetadata ? 'Loading...' : 'Get File Metadata'}
+                        {isLoadingMetadata ? 'Cancel metadata preview' : 'Get File Metadata'}
                       </Button>
 
                       {/* File Metadata Display */}
@@ -2402,6 +2415,22 @@ const DataIngestionPage: React.FC = () => {
                               }}>
                               <strong>Mission:</strong> {fileMetadata.mission}
                             </Typography>
+                          )}
+                          {trueLazyMode === 'time_range' && suggested?.times && (
+                            <Button size="small" disabled={isLoadingMetadata} onClick={() => {
+                              if (!suggested.times) return;
+                              setTimeRangeStart(suggested.times[0], 'automatic');
+                              setTimeRangeEnd(suggested.times[1], 'automatic');
+                            }}>
+                              Use suggested range ({suggested.times[0]}–{suggested.times[1]} s)
+                            </Button>
+                          )}
+                          {trueLazyMode === 'event_count' && suggested?.count != null && (
+                            <Button size="small" disabled={isLoadingMetadata} onClick={() => {
+                              if (suggested.count) setEventCount(suggested.count, 'automatic');
+                            }}>
+                              Use suggested count ({suggested.count.toLocaleString()})
+                            </Button>
                           )}
                           <Chip
                             label={`Recommended: ${fileMetadata.recommended_loading.strategy}`}

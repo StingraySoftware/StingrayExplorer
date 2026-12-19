@@ -135,6 +135,9 @@ class ApiClient {
       return data;
     } catch (error) {
       if (!isBackendEpochCurrent(epoch)) return obsoleteResponse();
+      if (options.signal?.aborted) {
+        return { success: false, data: null, error: 'cancelled', message: 'Request cancelled' };
+      }
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
       console.error(`[ApiClient] Fetch error:`, error);
       return {
@@ -152,9 +155,10 @@ class ApiClient {
     return this.request<T>(endpoint, { method: 'GET' });
   }
 
-  async post<T>(endpoint: string, data?: unknown): Promise<ApiResponse<T>> {
+  async post<T>(endpoint: string, data?: unknown, signal?: AbortSignal): Promise<ApiResponse<T>> {
     return this.request<T>(endpoint, {
       method: 'POST',
+      ...(signal && { signal }),
       body: data ? JSON.stringify(data) : undefined,
     });
   }

@@ -1,4 +1,5 @@
 import type { FileMetadata } from '@/api/dataApi';
+import { acceptsPreview, partialKeys } from './partialWindow';
 
 type Timing = Pick<FileMetadata, 'duration' | 'total_events' | 'time_range_from_rows' | 'total_gti_time'> & {
   time_range: readonly (number | null)[];
@@ -13,6 +14,32 @@ export function describeFileTiming(metadata: Timing) {
     label, span, goodTime,
     message: `${metadata.total_events.toLocaleString()} events. ${label} ${span}. ` +
       (goodTime ? `GTI duration ${goodTime}.` : 'Verify exposure before measuring rates.'),
+  };
+}
+
+type PreviewMetadata = Timing & {
+  suggested_time_range?: readonly number[];
+  gti_count: number;
+  recommended_loading: Pick<FileMetadata['recommended_loading'], 'suggested_chunk_size'>;
+};
+
+export function suggestedWindow(data: PreviewMetadata) {
+  const [first, last] = data.time_range;
+  let times = data.suggested_time_range;
+  if (!times && first != null && last != null) {
+    // Without GTIs the backend takes absolute bounds, even below 1000 s.
+    const start = data.gti_count === 0 ? first : 0;
+    times = [start, start + Math.min(data.duration, 100)];
+  }
+  return { times, count: data.recommended_loading.suggested_chunk_size };
+}
+
+export function previewDefaults(data: PreviewMetadata, signal: AbortSignal) {
+  if (signal.aborted) return {};
+  const { times, count } = suggestedWindow(data);
+  return {
+    times: acceptsPreview(partialKeys.start, 0) && acceptsPreview(partialKeys.end, 100) ? times : undefined,
+    count: acceptsPreview(partialKeys.index, 0) && acceptsPreview(partialKeys.count, 10000) ? count : undefined,
   };
 }
 

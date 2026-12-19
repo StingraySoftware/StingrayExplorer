@@ -647,12 +647,12 @@ export const dataApi = {
     file_path: string;
     file_grant: string;
     fmt?: EventInputFormat;
-  }): Promise<ApiResponse<FileMetadata>> {
+  }, ...options: [signal?: AbortSignal]): Promise<ApiResponse<FileMetadata>> {
     return apiClient.post('/api/data/metadata', {
       file_path: params.file_path,
       file_grant: params.file_grant,
       fmt: params.fmt || 'ogip',
-    });
+    }, ...options);
   },
 
   // =========================================================================
