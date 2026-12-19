@@ -69,7 +69,7 @@ const AvgCrossSpectrumPage: React.FC = () => {
   const { result, running, error, warnings, run, runWithProgress, job, resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable } = useAnalysisRunner<PowerSpectrumData>('Averaged Cross Spectrum');
   const spectrumJob = useSpectrumJob<PowerSpectrumData>('averaged-cross-spectrum', running, job);
 
-  const sendTo = result && backendAvailable && !resultStale ? crossSpectrumSendTo(resultInputs, result.inputs) : null;
+  const sendTo = result && backendAvailable && !resultStale ? crossSpectrumSendTo(resultInputs, result.inputs, result.parameters) : null;
   const lastStoredName = result?.name ?? null;
   const existingSpectra = useQuery({
     queryKey: ['spectra'],

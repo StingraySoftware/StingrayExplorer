@@ -7,7 +7,7 @@ import { apiClient } from '@/api/client';
 import type { BackendStatus, BackendStatusSource } from '@/types/backendStatus';
 
 /** Track real loopback launches through the desktop lifecycle and status store. */
-export function missionBackend({ diagnosticCurves = false, dynamicalJobs = false, missionIO = false, crossWorkflows = false } = {}) {
+export function missionBackend({ diagnosticCurves = false, dynamicalJobs = false, missionIO = false, crossWorkflows = false, simulatorWorkflows = false } = {}) {
   const listeners = new Set<(status: BackendStatus) => void>();
   const status = new BackendStatusStore(next => {
     for (const listener of listeners) listener(next);
@@ -36,6 +36,7 @@ export function missionBackend({ diagnosticCurves = false, dynamicalJobs = false
           if (dynamicalJobs) args.push('--dynamical-jobs');
           if (missionIO) args.push('--mission-io');
           if (crossWorkflows) args.push('--cross-workflows');
+          if (simulatorWorkflows) args.push('--simulator-workflows');
           const backend = spawn('python', args, {
             cwd: 'python-backend', stdio: ['pipe', 'pipe', 'inherit'],
           });
@@ -104,7 +105,7 @@ export function missionBackend({ diagnosticCurves = false, dynamicalJobs = false
       if (ack !== action + ' done') throw new Error('Unexpected mission workspace response');
     },
     async reserveWorkerMemory() {
-      if (!dynamicalJobs || !control) throw new Error('Dynamical worker service is unavailable');
+      if ((!dynamicalJobs && !simulatorWorkflows) || !control) throw new Error('Worker service is unavailable');
       const current = control;
       const response = once(current.output, 'line');
       current.send('reserve-worker-memory');

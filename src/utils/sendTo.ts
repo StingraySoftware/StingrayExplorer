@@ -226,9 +226,17 @@ export function colorDiagramsSendTo(
 export function crossSpectrumSendTo(
   inputs: Readonly<Record<string, unknown>> | null,
   sources: unknown[] | undefined,
+  parameters?: Readonly<Record<string, unknown>>,
 ): { actions: SendAction[]; unavailable: UnavailableSendAction[] } | null {
   const averaged = inputs?.operation === 'averaged_cross_spectrum';
   if (!inputs || (!averaged && inputs.operation !== 'cross_spectrum')) return null;
+  // Event averaging can round the requested segment to a whole FFT grid.
+  // Use the physical settings saved with the result, falling back only when
+  // an older project has no effective parameter metadata.
+  const dt = parameters?.dt ?? inputs.dt;
+  const duration = parameters?.segment_size ?? inputs.segment_size;
+  const validWidth = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0;
+  const validDuration = !averaged || (validWidth(inputs.segment_size) && validWidth(duration));
   let pair: (page: 'TimeLags' | 'Coherence') => SendAction['fields'];
   const names = inputs.lightcurve_names;
   if (names != null) {
@@ -240,7 +248,7 @@ export function crossSpectrumSendTo(
           typeof names[i] === 'string' && names[i] && names[i] === curve.name &&
           typeof ids[i] === 'string' && ids[i] && ids[i] === curve.result_id &&
           typeof curve.dt === 'number' && Number.isFinite(curve.dt) && curve.dt > 0 && curve.dt === curves[0].dt) ||
-        (averaged && !(typeof inputs.segment_size === 'number' && Number.isFinite(inputs.segment_size) && inputs.segment_size > 0))) {
+        !validDuration || (parameters?.dt != null && parameters.dt !== curves[0].dt)) {
       return { actions: [], unavailable: [{
         label: 'Timing analysis', reason: 'Recompute the cross spectrum to verify both light curves and bin widths.',
       }] };
@@ -251,7 +259,7 @@ export function crossSpectrumSendTo(
       [`QuickLook/${page}:selected:curve1Id`]: ids[0],
       [`QuickLook/${page}:selected:curve2`]: names[1],
       [`QuickLook/${page}:selected:curve2Id`]: ids[1],
-      ...(averaged ? { [quickLookFields[page].segmentSize]: String(inputs.segment_size) } : {}),
+      ...(averaged ? { [quickLookFields[page].segmentSize]: String(duration) } : {}),
     });
   } else {
     const first = inputs.event_list_1_name;
@@ -266,7 +274,7 @@ export function crossSpectrumSendTo(
         (first === second && ids[0] !== ids[1]) ||
         (expected != null && (!Array.isArray(expected) || expected.length !== 2 ||
           expected[0] !== ids[0] || expected[1] !== ids[1])) ||
-        !Number.isFinite(inputs.dt) || (averaged && !Number.isFinite(inputs.segment_size))) {
+        !validWidth(inputs.dt) || !validWidth(dt) || !validDuration) {
       return { actions: [], unavailable: [{
         label: 'Timing analysis', reason: 'Recompute the cross spectrum to record both source identities and bin widths.',
       }] };
@@ -282,8 +290,8 @@ export function crossSpectrumSendTo(
         [`${key}:twoBand`]: first === second && Boolean(inputs.selection_1 && inputs.selection_2),
         [`${key}:selection1`]: selectionToDraft(inputs.selection_1 as EventSelection | undefined),
         [`${key}:selection2`]: selectionToDraft(inputs.selection_2 as EventSelection | undefined),
-        [form.dt]: String(inputs.dt),
-        ...(averaged ? { [form.segmentSize]: String(inputs.segment_size) } : {}),
+        [form.dt]: String(dt),
+        ...(averaged ? { [form.segmentSize]: String(duration) } : {}),
       };
     };
   }

@@ -485,6 +485,16 @@ to account for finite-difference precision. Expect only 11 finite lag
 uncertainties and no defined intrinsic coherence. Twelve segments give
 poor Gaussian statistics. Retain the low-count and low-segment warnings.
 
+To check the rounded-window handoff, repeat the same two-band selection
+with 0.0625 s bins, a requested 8.01 s segment and fractional
+normalization. The saved result uses 12 complete 8 s windows and 63
+positive frequencies. It records both requested and effective durations.
+Both timing destinations inherit 0.0625 s bins and 8 s segments when opened
+from this result. The request of 8.01 s remains in the original result's
+provenance. The measured source, exact time window, complex powers and
+error arrays can be checked independently by running
+``python -m tests.test_rxte_cross_handoff`` from ``python-backend``.
+
 Single cross spectrum and time lags
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

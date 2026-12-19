@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { crossSpectrumSendTo, FUTURE_SEND_TARGETS, colorDiagramsSendTo, lightcurveToSpectra, spectrumSendTo } from './sendTo';
 import { parseSelectionDraft, selectionToDraft } from './eventSelection';
+import handoff from '@/test/rxteCrossHandoff.json';
+import catalogue from '@/test/rxteEventCatalog.json';
+import crossSpectrum from '@/test/rxteCrossSpectrum.json';
 
 describe('send to', () => {
   it('opens spectra of a stored light curve', () => {
@@ -187,67 +190,78 @@ describe('colour-diagram send to', () => {
 });
 
 describe('cross-spectrum handoffs', () => {
-  const sources = [{ name: 'obs', dataset_id: 'a' }, { name: 'obs', dataset_id: 'a' }];
-  const inputs = {
-    operation: 'averaged_cross_spectrum', event_list_1_name: 'obs', event_list_2_name: 'obs',
-    dt: 1 / 64, segment_size: 16,
-    selection_1: { energy_range: [1, 3] }, selection_2: { energy_range: [3, 10] },
-  };
+  // These source snapshots come from actual RXTE M82 cross spectra, checked
+  // by tests.test_rxte_cross_handoff. Conflicting metadata is deliberately
+  // altered only in the refusal cases below.
+  const { request: inputs, sources, parameters } = handoff.rounded;
+  const id = sources[0].dataset_id;
 
-  it('pins both source IDs, selections and physical bin widths in each averaged destination', () => {
-    const send = crossSpectrumSendTo(inputs, sources);
+  it('pins both source IDs, selections and effective physical bin widths in each averaged destination', () => {
+    const send = crossSpectrumSendTo(inputs, sources, parameters);
     expect(send?.actions.map((action) => action.route)).toEqual(['/quicklook/time-lags', '/quicklook/coherence']);
     for (const [index, page] of ['TimeLags', 'Coherence'].entries()) {
       const fields = send!.actions[index].fields;
       const key = `QuickLook/${page}/index.tsx`;
       expect(fields[`QuickLook/${page}:useCurves`]).toBe(false);
       expect(fields[`${key}:twoBand`]).toBe(true);
-      expect(fields[`${key}:dt:3`]).toBe('0.015625');
-      expect(fields[`${key}:segmentSize:4`]).toBe('16');
-      expect(fields[`QuickLook/${page}:sourceIds`]).toEqual(['a', 'a']);
-      expect(fields[`${key}:selection1`]).toMatchObject({ low: '1', high: '3' });
-      expect(fields[`${key}:selection2`]).toMatchObject({ low: '3', high: '10' });
+      expect(fields[`${key}:dt:3`]).toBe('0.0625');
+      expect(fields[`${key}:segmentSize:4`]).toBe('8');
+      expect(fields[`QuickLook/${page}:sourceIds`]).toEqual([id, id]);
+      expect(fields[`${key}:selection1`]).toMatchObject({ mode: 'pi', low: '0', high: '64' });
+      expect(fields[`${key}:selection2`]).toMatchObject({ mode: 'pi', low: '64', high: '256' });
     }
   });
 
+  it('keeps the original request duration for legacy records without effective metadata', () => {
+    const send = crossSpectrumSendTo(inputs, sources);
+    expect(send?.actions[0].fields['QuickLook/TimeLags/index.tsx:segmentSize:4']).toBe('8.01');
+  });
+
+  it('refuses nonphysical values in a recorded effective grid', () => {
+    expect(crossSpectrumSendTo(inputs, sources, { ...parameters, segment_size: 0 })?.actions).toEqual([]);
+    expect(crossSpectrumSendTo(inputs, sources, { ...parameters, dt: NaN })?.actions).toEqual([]);
+    const { request, sources: curves, parameters: measured } = handoff.curve;
+    expect(crossSpectrumSendTo(request, curves, { ...measured, dt: measured.dt * 2 })?.actions).toEqual([]);
+  });
+
   it('pins stored light curves in order and refuses inconsistent identities or widths', () => {
-    const curves = ['soft', 'hard'].map(name => ({ kind: 'lightcurve', name, result_id: name + '-id', dt: 1 }));
-    const request = { operation: 'averaged_cross_spectrum', segment_size: 16,
-      lightcurve_names: ['soft', 'hard'], expected_lightcurve_ids: ['soft-id', 'hard-id'] };
-    const sent = crossSpectrumSendTo(request, curves);
+    const { sources: curves, request, parameters: measured } = handoff.curve;
+    const sent = crossSpectrumSendTo(request, curves, measured);
     expect(sent?.actions).toHaveLength(2);
     for (const [i, page] of ['TimeLags', 'Coherence'].entries()) {
       const prefix = 'QuickLook/' + page;
       expect(sent!.actions[i].fields).toMatchObject({
-        [prefix + ':useCurves']: true, [prefix + ':selected:curve1']: 'soft',
-        [prefix + ':selected:curve1Id']: 'soft-id', [prefix + ':selected:curve2']: 'hard',
-        [prefix + ':selected:curve2Id']: 'hard-id', [prefix + '/index.tsx:segmentSize:4']: '16',
+        [prefix + ':useCurves']: true, [prefix + ':selected:curve1']: curves[0].name,
+        [prefix + ':selected:curve1Id']: curves[0].result_id, [prefix + ':selected:curve2']: curves[1].name,
+        [prefix + ':selected:curve2Id']: curves[1].result_id, [prefix + '/index.tsx:segmentSize:4']: '2',
       });
     }
-    expect(crossSpectrumSendTo({ ...request, operation: 'cross_spectrum' }, curves)?.actions).toHaveLength(1);
-    for (const override of [{ dt: 2 }, { name: 'soft' }, { result_id: 'changed' }, { kind: 'event' }]) {
+    expect(crossSpectrumSendTo({ ...request, operation: 'cross_spectrum' }, curves, measured)?.actions).toHaveLength(1);
+    for (const override of [{ dt: curves[1].dt * 2 }, { name: curves[0].name }, { result_id: curves[0].result_id }, { kind: 'event' }]) {
       expect(crossSpectrumSendTo(request, [curves[0], { ...curves[1], ...override }])?.actions).toEqual([]);
     }
   });
 
   it('keeps single lags single and refuses missing or mismatched identities', () => {
-    const send = crossSpectrumSendTo({ ...inputs, operation: 'cross_spectrum' }, sources);
+    const single = { ...crossSpectrum.single.request, operation: 'cross_spectrum', expected_dataset_ids: [id, id] };
+    const send = crossSpectrumSendTo(single, sources);
     expect(send?.actions).toHaveLength(1);
     expect(send?.actions[0].fields['QuickLook/TimeLags/index.tsx:spectrumType:8']).toBe('single');
     expect(send?.unavailable[0].label).toBe('Coherence');
     expect(crossSpectrumSendTo(inputs, [])?.actions).toEqual([]);
-    expect(crossSpectrumSendTo(inputs, [sources[0], { ...sources[1], name: 'other' }])?.actions).toEqual([]);
+    expect(crossSpectrumSendTo(inputs, [sources[0], { ...sources[1], name: catalogue.original[1].name }])?.actions).toEqual([]);
     expect(crossSpectrumSendTo({ operation: 'rebin_spectrum' }, sources)).toBeNull();
   });
 
   it('refuses contradictory dataset IDs for the same observation or submitted pair', () => {
-    const another = { name: 'obs', dataset_id: 'b' };
-    expect(crossSpectrumSendTo(inputs, [sources[0], another])?.actions).toEqual([]);
-    const pair = { ...inputs, event_list_2_name: 'other', expected_dataset_ids: ['a', 'b'] };
-    expect(crossSpectrumSendTo(pair, [sources[0], { name: 'other', dataset_id: 'c' }])?.actions).toEqual([]);
-    const sent = crossSpectrumSendTo(pair, [sources[0], { name: 'other', dataset_id: 'b' }]);
+    const [, soft, hard] = catalogue.original;
+    const replacement = catalogue.replaced[2];
+    expect(crossSpectrumSendTo(inputs, [sources[0], { ...sources[1], dataset_id: hard.dataset_id }])?.actions).toEqual([]);
+    const pair = { ...inputs, event_list_1_name: soft.name, event_list_2_name: hard.name, expected_dataset_ids: [soft.dataset_id, hard.dataset_id] };
+    expect(crossSpectrumSendTo(pair, [soft, replacement])?.actions).toEqual([]);
+    const sent = crossSpectrumSendTo(pair, [soft, hard]);
     expect(sent?.actions).toHaveLength(2);
-    expect(sent?.actions[0].fields['QuickLook/TimeLags:sourceIds']).toEqual(['a', 'b']);
+    expect(sent?.actions[0].fields['QuickLook/TimeLags:sourceIds']).toEqual([soft.dataset_id, hard.dataset_id]);
     expect(sent?.actions[0].fields['QuickLook/TimeLags/index.tsx:twoBand']).toBe(false);
   });
 });

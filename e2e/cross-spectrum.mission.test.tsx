@@ -16,6 +16,7 @@ import AvgCrossSpectrum from '@/pages/QuickLook/AvgCrossSpectrum';
 import TimeLags from '@/pages/QuickLook/TimeLags';
 import Coherence from '@/pages/QuickLook/Coherence';
 import capture from '@/test/rxteCrossSpectrum.json';
+import handoff from '@/test/rxteCrossHandoff.json';
 import { missionBackend } from './missionBackend';
 
 const backend = missionBackend({ crossWorkflows: true, dynamicalJobs: true });
@@ -28,6 +29,66 @@ afterAll(async () => {
 function change(label: string, value: string) {
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 }
+
+it('hands off the measured effective averaged window rather than its rounded-away request', async () => {
+  const { request, parameters, freq, time_lags, coherence } = handoff.rounded;
+  const observation = (await dataApi.listEventLists()).data?.find(item => item.name === 'm82');
+  if (!observation?.dataset_id) throw new Error('Missing RXTE observation');
+  const id = observation.dataset_id;
+  const form = quickLookFields.AvgCrossSpectrum;
+  const first = selectionToDraft({ pi_range: [0, 64] });
+  const second = selectionToDraft({ pi_range: [64, 256] });
+  restoreWorkspaceSession({ version: 1, fields: {
+    [form.eventList1]: 'm82', 'QuickLook/AvgCrossSpectrum:sourceIds': [id, ''],
+    [`${form.prefix}:twoBand`]: true, [`${form.prefix}:selection1`]: first, [`${form.prefix}:selection2`]: second,
+    [form.dt]: String(request.dt), [form.segmentSize]: String(request.segment_size),
+    [form.norm]: request.norm, [form.outputName]: request.output_name,
+  } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  const route = '/quicklook/avg-cross-spectrum';
+  render(<QueryClientProvider client={client}>
+    <BackendStatusProvider source={backend.source}>
+      <MemoryRouter initialEntries={[route]}>
+        <Link to={route}>Back to spectrum</Link>
+        <Routes>
+          <Route path={route} element={<AvgCrossSpectrum />} />
+          <Route path="/quicklook/time-lags" element={<TimeLags />} />
+          <Route path="/quicklook/coherence" element={<Coherence />} />
+        </Routes>
+      </MemoryRouter>
+    </BackendStatusProvider>
+  </QueryClientProvider>);
+  const selector = await screen.findByLabelText('Event list');
+  await waitFor(() => expect(selector).not.toHaveAttribute('aria-disabled', 'true'));
+  await userEvent.click(selector);
+  await userEvent.click(await screen.findByRole('option', { name: /^m82 \(3,518 events\)/ }));
+  const compute = screen.getByRole('button', { name: 'Compute' });
+  await waitFor(() => expect(compute).toBeEnabled());
+  expect(screen.getByLabelText('Segment size (s)')).toHaveValue('8.01');
+  await userEvent.click(compute);
+  await waitFor(() => expect(savedAnalyses()['Averaged Cross Spectrum']?.result).toMatchObject({
+    name: request.output_name, freq, segment_size: 8, parameters,
+  }));
+  expect(screen.getByText('segment 8 s')).toBeVisible();
+  for (const [destination, page, axis, values] of [
+    ['Time lags', 'TimeLags', 'Time lag (s)', time_lags],
+    ['Coherence', 'Coherence', 'Coherence γ²', coherence],
+  ] as const) {
+    await userEvent.click(screen.getByRole('button', { name: 'Send to' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: destination }));
+    expect(screen.getByLabelText('Segment size (s)')).toHaveValue('8');
+    expect(screen.getByLabelText('Time bin dt (s)')).toHaveValue('0.0625');
+    expect(workspaceSession().fields[`QuickLook/${page}:sourceIds`]).toEqual([id, id]);
+    const target = screen.getByRole('button', { name: 'Compute' });
+    await waitFor(() => expect(target).toBeEnabled());
+    await userEvent.click(target);
+    await waitFor(() => expect(chart()?.data[0]).toMatchObject({ x: freq }), { timeout: 10_000 });
+    const ordinates = (chart()?.data[0] as { y: number[] }).y;
+    ordinates.forEach((value, i) => expect(value).toBeCloseTo(values[i], 11));
+    expect(chart()?.layout).toMatchObject({ yaxis: { title: { text: axis } } });
+    await userEvent.click(screen.getByRole('link', { name: 'Back to spectrum' }));
+  }
+}, 60_000);
 
 function chart(index = 0) {
   return document.querySelectorAll<HTMLElement & { data: unknown[]; layout: unknown }>('.js-plotly-plot')[index];

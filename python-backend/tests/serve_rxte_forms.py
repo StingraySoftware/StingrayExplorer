@@ -230,6 +230,15 @@ async def run():
             allowed["/api/timing/time-lags"].append(lag_request)
         allowed[preview].append(dict(event_list_name="m82", expected_dataset_id=identity,
                                      selection=dict(pi_range=[64, 256])))
+        rounded = json.loads((root / "src/test/rxteCrossHandoff.json").read_bytes())["rounded"]
+        request = {
+            k: v for k, v in rounded["request"].items() if k != "operation"
+        } | dict(expected_dataset_ids=[identity, identity])
+        allowed[prefix + "averaged-cross-spectrum"].append(request)
+        timing = {k: v for k, v in request.items() if k not in ("norm", "output_name")}
+        timing.update(dt=rounded["parameters"]["dt"], segment_size=rounded["parameters"]["segment_size"])
+        allowed["/api/timing/time-lags"].append(dict(timing, spectrum_type="averaged"))
+        allowed["/api/timing/coherence"].append(dict(timing, intrinsic_adjust_bias=False))
     mission_io = "--mission-io" in sys.argv[2:]
     mission_prefix = "/api/utilities/mission-io/"
     if mission_io:
@@ -275,10 +284,46 @@ async def run():
             dict(pi_values=nicer.pi[:3].tolist(), mission_override="NICER",
                  epoch_mjd=nicer_capture["epoch"]),
         ]
+    simulator_workflows = "--simulator-workflows" in sys.argv[2:]
+    simulator_prefix = "/api/simulator/"
+    if simulator_workflows:
+        from routes.simulator_routes import (
+            generate_simulated_observation, get_qpo_recovery, get_simulated_observation,
+            list_qpo_recoveries, list_simulated_observations, recover_simulated_qpo,
+        )
+        from services.simulator_service import SimulatorService
+        from tests.rxte_simulator_cases import (
+            fixed_recovery_request, generation_request, recovery_request,
+        )
+
+        measured_request = generation_request()
+        # A genuine generated product with deliberately damaged numerical
+        # contents exercises catalogue refusal without a fabricated response.
+        bad_name = "damaged_m82_model"
+        result = SimulatorService(state).generate(
+            dict(measured_request, output_name=bad_name, background=False)
+        )
+        if not result["success"]:
+            raise RuntimeError(result["message"])
+        state.get_analysis_result(bad_name)["counts"][0] += 1
+        for route, handler in (
+            ("observations", list_simulated_observations),
+            ("observations/{name}", get_simulated_observation),
+            ("recoveries", list_qpo_recoveries),
+            ("recoveries/{name}", get_qpo_recovery),
+        ):
+            app.add_api_route(simulator_prefix + route, handler, methods=["GET"])
+        app.add_api_route(simulator_prefix + "generate", generate_simulated_observation, methods=["POST"])
+        app.add_api_route(simulator_prefix + "recover", recover_simulated_qpo, methods=["POST"])
+        allowed[simulator_prefix + "generate"] = [measured_request]
+        # Bind the recovery request to the actual generated identity when
+        # it becomes available, never to a fabricated identifier.
+        allowed[simulator_prefix + "recover"] = []
+
     manager = None
     budget = None
     memory_release = None
-    if "--dynamical-jobs" in sys.argv[2:]:
+    if "--dynamical-jobs" in sys.argv[2:] or simulator_workflows:
         from routes.job_routes import cancel_job, get_job, get_job_partials, get_job_result, list_jobs
         from services.data_service import DataService
         from services.job_manager import JobManager
@@ -287,14 +332,15 @@ async def run():
         budget = JobMemoryBudget(1, budget_bytes=1024**3)
         manager = JobManager(state, DataService(state), max_workers=1, memory_budget=budget)
         app.state.job_manager = manager
-        allowed[dynamic].extend([
-            dict(dynamic_request, output_name=name, background=True)
-            for name in ("dynamic_background", "dynamic_pending", "dynamic_running")
-        ])
-        allowed[dynamic].append(dict(dynamic_request, output_name="dynamic_refused",
-                                     segment_size=512, background=True))
-        allowed[dynamic].append(dict(dynamic_request, output_name="dynamic_preview",
-                                     dt=1/32768, segment_size=1, norm="frac", background=True))
+        if "--dynamical-jobs" in sys.argv[2:]:
+            allowed[dynamic].extend([
+                dict(dynamic_request, output_name=name, background=True)
+                for name in ("dynamic_background", "dynamic_pending", "dynamic_running")
+            ])
+            allowed[dynamic].append(dict(dynamic_request, output_name="dynamic_refused",
+                                         segment_size=512, background=True))
+            allowed[dynamic].append(dict(dynamic_request, output_name="dynamic_preview",
+                                         dt=1/32768, segment_size=1, norm="frac", background=True))
         app.add_api_route("/api/jobs/", list_jobs, methods=["GET"])
         app.add_api_route("/api/jobs/{job_id}", get_job, methods=["GET"])
         app.add_api_route("/api/jobs/{job_id}/result", get_job_result, methods=["GET"])
@@ -368,6 +414,12 @@ async def run():
                 return Response(status_code=403)
             if request.url.path in toolkit:
                 accepted = allowed_power_requests(state, request.url.path.removeprefix(prefix))
+            elif simulator_workflows and request.url.path == simulator_prefix + "recover":
+                current = recovery_request(state)
+                accepted = [] if current is None else [
+                    current, dict(current, output_name="m82_renderer_cancel"),
+                    fixed_recovery_request(state),
+                ]
             else:
                 accepted = allowed[request.url.path]
             if await request.json() not in accepted:

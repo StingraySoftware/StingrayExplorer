@@ -341,6 +341,15 @@ uses the actual rate from accepted Fourier segments. The export includes
 without this column keep their original two curves. Recalculate under
 a new name to include the model.
 
+When available, **Show power uncertainties** displays the uncorrected and
+corrected periodogram standard errors returned by Stingray. These are stored and
+exported as ``power_uncorrected_err`` and ``power_corrected_err`` in the same
+Leahy units as the powers. The correction scales the measured errors by the
+same frequency-dependent factor as the powers. It does not propagate
+uncertainty in the assumed detector dead time, rate or background. Negative
+or undefined errors remain unavailable. Older saved results without these
+columns retain their original plots and exports.
+
 For **FAD correction**, choose two independent, simultaneous detectors
 and a bin width compatible with both time resolutions. A fractional
 number of time bins per segment is rounded to the nearest whole count
@@ -392,6 +401,98 @@ the spectrum. Use the same offset for both FAD inputs. The original times,
 reference epoch and selections are preserved. Older records without this
 parameter used the original mission seconds.
 
+.. rubric:: NuSTAR dead-time worked comparison
+
+NuSTAR has two focal plane modules, FPMA and FPMB. Each has a separate
+processor, shared among that module's four CdZnTe detectors. Use the same
+observation from the two modules for FAD. Two energy bands or two chips
+within FPMA still share that module's dead time. The
+`NuSTAR timing analysis paper <https://iopscience.iop.org/article/10.1088/0004-637X/800/2/109>`_
+describes their independent dead times. FAD returns corrected powers and
+the signed cospectrum. Its scatter diagnostic is separate from statistical
+errors on individual Fourier bins. Stingray's FAD table does not supply
+per-bin standard errors.
+
+For a reproducible small observation, download the two cleaned event files
+for the magnetar 4U 0142+61 from
+`the public HEASARC archive <https://heasarc.gsfc.nasa.gov/FTP/nustar/data/obs/00/3/30001023002/event_cl/>`_,
+``nu30001023002A01_cl.evt.gz`` and ``nu30001023002B01_cl.evt.gz``.
+The original files contain 47,410 and 44,943 photon rows, respectively.
+They have a TT LOCAL reference clock and declare ``CLOCKAPP=False``.
+The following comparisons concern local spacecraft timing. Before measuring
+absolute pulsar frequencies against a Solar System ephemeris, apply the
+mission's clock and barycentric corrections.
+
+First prepare source apertures from both original files. The example uses
+the measured WCS reference pixel (500.5, 500.5) and a 60 arcsec circular
+aperture, at 2.45810736 arcsec per sky pixel. The desktop currently accepts
+the resulting source event FITS files. Prepare them with the
+`NuSTARDAS source-region tools <https://heasarc.gsfc.nasa.gov/docs/software/lheasoft/help/nuproducts.html>`_
+or the following explicit extraction for this particular observation.
+It preserves the original GTI tables, photon times and metadata, excludes
+undefined sky coordinates, and writes new files with checksums.
+
+.. code-block:: python
+
+   from astropy.io import fits
+
+   radius_pixels = 60 / 2.45810736
+   for module in ("A", "B"):
+       original = f"nu30001023002{module}01_cl.evt.gz"
+       with fits.open(original, memmap=False) as hdus:
+           events = hdus["EVENTS"].data
+           keep = ((events["X"] - 500.5)**2
+                   + (events["Y"] - 500.5)**2 <= radius_pixels**2)
+           hdus["EVENTS"].data = events[keep].copy()
+           hdus.writeto(f"{module}-aperture.evt", checksum=True)
+
+Import both new files in Data Ingestion. In **FAD correction**, choose
+FPMA first and FPMB second. For each input choose 3 to 79 keV and the
+same half-open time interval
+[133624321.0, 133627821.02499427) in mission seconds. Choose a bin width of
+0.0625 s, a segment duration of 32 s, fractional normalization and a
+smoothing sigma of 3 frequency bins. The retained photons number
+1700 and 1631, respectively. The 109 complete segments yield a grid of
+255 frequencies from 0.03125 Hz to 7.96875 Hz. The FAD diagnostic is about
+-0.00349317 and passes the 5% tolerance. Full arrays were compared with
+Stingray 2.3.2 and independent half-open histograms and Fourier
+calculations.
+
+For the Zhang model use FPMA with the same energy range, interval and
+binning. The 109 complete segments keep 1695 photons over 3488 s, giving
+0.4859518348623853 counts/s. With a 0.0025 s model dead time and 200
+correction terms, specify an additional measured rate of
+1.258887614678899 counts/s. This rate is the difference between the
+full cleaned-module count rate and the selected source rate over those
+complete segments. Model powers and propagated standard errors match
+the corresponding direct Stingray arrays. The additional rate accounts
+for measured cleaned events outside the source selection. Vetoed and
+untelemetered events can also consume detector livetime. For absolute
+exposure, use NuSTAR's housekeeping-based livetime and exposure correction.
+The ``PRIOR`` column of the selected cleaned list alone is incomplete.
+
+A larger example uses the bright pulsar Vela X-1, observation 10002007001,
+from
+`HEASARC <https://heasarc.gsfc.nasa.gov/FTP/nustar/data/obs/00/1/10002007001/event_cl/>`_.
+Products ``nu10002007001A01_cl.evt.gz`` and
+``nu10002007001B01_cl.evt.gz`` contain 1,710,560 and 1,638,052 rows.
+Use a 120 arcsec source aperture around the same reference pixel and
+the same 3–79 keV band. Select the common half-open interval
+[79560481.25000381, 79560993.25000381), with dt=1/1024 s,
+16 s segments, fractional normalization and sigma=48. This example uses
+48,508 and 47,312 measured photons, all 32 segments, and 8191 frequency
+bins. FAD Δ is approximately 0.01189042 and passes the tolerance.
+The full corrected powers and signed cross-spectrum values matched
+independent and direct Stingray calculations. It exercises much higher
+count rates. Both detectors have about one third dead time from their
+original housekeeping-based headers.
+
+In the
+`Stingray NuSTAR Quicklook guide <https://docs.stingray.science/en/stable/notebooks/DataQuickLook/Quicklook%20NuSTAR%20data%20with%20Stingray.html>`_,
+the example assumes source-reduced events with barycentric times. The
+above two different official observations retain their recorded clock
+and reproduce the shared spectral workflow with explicit local selections.
+
 When a plot offers **Export result**, it opens General I/O with the
 displayed result selected. Editing a calculation form does not change
 which result the button exports. Check the result ID before saving.
@@ -432,6 +533,11 @@ eligible stored power spectrum can be sent to fitting. A peak from an
 unfiltered event-based power spectrum can seed a pulsar search around the
 measured frequency in Hz. A cross spectrum passes both event selections and
 the bin width to time lags. An averaged cross spectrum can also seed coherence.
+Both destinations use the actual bin width and complete-segment duration
+recorded with the source spectrum. For example, averaging a requested
+8.01 s segment on a 0.0625 s grid can use an 8 s window. The original
+request is retained in the source provenance. Older results that lack
+effective timing metadata use their recorded request.
 
 For event-based **Averaged Cross Spectrum**, averaged **Time Lags** and
 **Coherence**, the FFT uses a common clock for both detectors. Stingray
