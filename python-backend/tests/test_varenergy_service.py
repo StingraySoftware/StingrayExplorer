@@ -969,14 +969,10 @@ async def test_rms_spectrum_endpoint_end_to_end():
 
 
 def _noise_dominated_state(state_manager):
-    """Poisson photons with no common signal: the bias exceeds |C|^2 in some bands."""
-    rng = np.random.default_rng(11)
-    length = 512.0
-    times = np.sort(rng.uniform(0.0, length, int(50 * length)))
-    energy = rng.uniform(0.5, 10.0, times.size)
-    state_manager.add_event_data(
-        "noise", EventList(time=times, energy=energy, gti=[[0.0, length]])
-    )
+    """The measured 8–28 keV bands straddle the noise-bias threshold."""
+    from tests.mission_rxte import observed_window
+
+    state_manager.add_event_data("noise", observed_window())
     return state_manager
 
 
@@ -985,68 +981,90 @@ NOISE_LAG = dict(
     segment_size=16.0,
     freq_min=0.5,
     freq_max=1.0,
-    energy_min=3.0,
-    energy_max=10.0,
+    energy_min=8.0,
+    energy_max=28.0,
     n_bands=4,
     ref_min=0.5,
-    ref_max=2.0,
+    ref_max=8.0,
 )
 
 
-def test_lag_error_of_a_noise_dominated_band_is_undefined_on_every_release():
-    """g^2 is 0 where the bias exceeds |C|^2, as in Stingray 2.3 (reviewer case)."""
-    from services.scientific_compatibility import (
-        _error_on_averaged_cross_spectrum_2_3,
-    )
+def _measured_lags(events, *, common=False):
+    """Derive lag inputs and uncertainties from 4 × 256 RXTE count bins."""
+    edges = np.arange(1025) / 16
+    frequencies = np.fft.rfftfreq(256, 1 / 16)[8:16]
+    assert len(events.time) == 2198
+
+    def transform(lo, hi):
+        times = events.time[(events.energy >= lo) & (events.energy < hi)]
+        counts = np.diff(np.searchsorted(times, edges)).reshape(4, 256)
+        assert np.all(counts.sum(axis=1) > 1)
+        fft = np.fft.rfft(counts)[:, 8:16]
+        return fft, np.mean(abs(fft)**2), counts.sum() / 4
+
+    ref, reference, nr = transform(0.5, 28 if common else 8)
+    for lo in (8, 13, 18, 23):
+        fft, subject, ns = transform(lo, lo + 5)
+        cross = np.mean(fft.conj() * ref, axis=0)
+        omega = 2 * np.pi * np.average(frequencies, weights=abs(cross))
+        c = np.mean(cross)
+        m = fft.size
+        bias = (subject * nr + reference * ns - ns * nr) / m
+        g2 = max(0, abs(c)**2 - bias) / (subject * reference)
+        phase_error = np.sqrt((1 - g2) / (2 * g2 * m)) if g2 > 0 else np.inf
+        yield (c, subject, reference, m, ns, nr), phase_error, np.angle(c) / omega, omega
+
+
+def test_lag_error_of_a_noise_dominated_band_is_undefined_on_every_release(state_manager):
+    from services.scientific_compatibility import _error_on_averaged_cross_spectrum_2_3
     from stingray.fourier import error_on_averaged_cross_spectrum
 
-    args = (0.05 + 0.02j, 2.3, 2.4, 200, 2.0, 2.0)
-    *_, phase_error, _ = _error_on_averaged_cross_spectrum_2_3(*args)
-    assert np.isinf(phase_error)
-    # Where the bias does not exceed |C|^2, the installed release is unchanged.
-    strong = (4.0 + 1.0j, 9.0, 8.0, 200, 2.0, 2.0)
-    expected = error_on_averaged_cross_spectrum(*strong)
-    np.testing.assert_allclose(
-        _error_on_averaged_cross_spectrum_2_3(*strong), expected, rtol=1e-14
-    )
-    # The common-reference branch is left to the installed release.
-    for common in (args, strong):
+    events = _noise_dominated_state(state_manager).get_event_data("noise")
+    for args, expected, _, _ in _measured_lags(events):
+        actual = _error_on_averaged_cross_spectrum_2_3(*args)
+        if np.isinf(expected):
+            assert np.isinf(actual[2])
+        else:
+            assert actual[2] == pytest.approx(expected, rel=2e-13)
+            np.testing.assert_allclose(actual, error_on_averaged_cross_spectrum(*args), rtol=1e-14)
+    # A real shared reference follows the installed release in every band.
+    for args, *_ in _measured_lags(events, common=True):
         np.testing.assert_allclose(
-            _error_on_averaged_cross_spectrum_2_3(*common, common_ref=True),
-            error_on_averaged_cross_spectrum(*common, common_ref=True),
-            rtol=1e-14,
-            equal_nan=True,
+            _error_on_averaged_cross_spectrum_2_3(*args, common_ref=True),
+            error_on_averaged_cross_spectrum(*args, common_ref=True),
+            rtol=1e-14, equal_nan=True,
         )
 
 
-def test_rebound_lag_spectrum_matches_stingray_where_it_already_agrees(
-    state_manager, monkeypatch
-):
-    """On 2.3+ the rebound method and Stingray's own give identical spectra."""
+def test_rebound_lag_spectrum_matches_stingray_where_it_already_agrees(state_manager):
+    """Exercise the actual old or new release, including its finite errors."""
     from packaging.version import Version
     from services import scientific_compatibility
     import stingray
-
-    if Version(stingray.__version__) < Version("2.3.0"):
-        pytest.skip("Compares with the 2.3 LagSpectrum")
     from stingray.varenergyspectrum import LagSpectrum
 
     state = _noise_dominated_state(state_manager)
     events = state.get_event_data("noise")
     options = dict(
         freq_interval=[0.5, 1.0],
-        energy_spec=VarEnergyService(state)._energy_spec(3.0, 10.0, 4, False),
-        ref_band=[0.5, 2.0],
+        energy_spec=(8.0, 28.0, 4, "lin"),
+        ref_band=[0.5, 8.0],
         bin_time=1 / 16,
         segment_size=16.0,
     )
     direct = LagSpectrum(events, **options)
-    monkeypatch.setattr(scientific_compatibility, "_release", lambda: Version("2.2.10"))
     rebound = scientific_compatibility.compatible_lag_spectrum(events, **options)
     assert type(rebound) is LagSpectrum
     assert "_spectrum_function" not in vars(rebound)
     np.testing.assert_array_equal(rebound.spectrum, direct.spectrum)
-    np.testing.assert_array_equal(rebound.spectrum_error, direct.spectrum_error)
+    np.testing.assert_array_equal(rebound.energy, [10.5, 15.5, 20.5, 25.5])
+    if Version(stingray.__version__) >= Version("2.3.0"):
+        np.testing.assert_array_equal(rebound.spectrum_error, direct.spectrum_error)
+    else:
+        np.testing.assert_allclose(rebound.spectrum_error[::2], direct.spectrum_error[::2], rtol=2e-13)
+    for i, (_, phase_error, lag, omega) in enumerate(_measured_lags(events)):
+        assert rebound.spectrum[i] == pytest.approx(lag, rel=2e-12, abs=2e-14)
+        np.testing.assert_allclose(rebound.spectrum_error[i], phase_error / omega, rtol=2e-12)
 
 
 def test_null_lag_errors_are_explained(state_manager):
@@ -1054,10 +1072,6 @@ def test_null_lag_errors_are_explained(state_manager):
     result = VarEnergyService(state).lag_spectrum("noise", **NOISE_LAG)
     assert result["success"], result
     data = result["data"]
-    nulls = [
-        i
-        for i, (value, error) in enumerate(zip(data["spectrum"], data["spectrum_error"]))
-        if value is not None and error is None
-    ]
-    assert nulls, "the noise-dominated case should leave some error bars undefined"
+    assert all(v is not None for v in data["spectrum"])
+    assert [i for i, error in enumerate(data["spectrum_error"]) if error is None] == [1, 3]
     assert any("lag uncertainties are undefined" in w for w in data["warnings"])
