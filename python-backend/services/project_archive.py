@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+import platform
 import re
 import zipfile
 
@@ -63,6 +64,22 @@ class HashWriter:
         self.stream.flush()
 
 
+def _write_x87(writer, array, descriptor):
+    """Preserve each 80-bit payload without serializing unused storage."""
+    header = np.lib.format.header_data_from_array_1_0(array)
+    np.lib.format.write_array_header_2_0(writer, header)
+    # The array is already a void view. Copy bounded blocks in NPY order
+    # without any floating-point conversion, including for complex values.
+    values = array.T if header["fortran_order"] else array
+    width = array.itemsize // (2 if descriptor[1] == "c" else 1)
+    padding = slice(10, None) if descriptor[0] == "<" else slice(0, width - 10)
+    block = max(1, CHUNK // array.itemsize)
+    for start in range(0, values.size, block):
+        chunk = values.flat[start : start + block]
+        chunk.view(np.uint8).reshape(-1, width)[:, padding] = 0
+        writer.write(chunk.tobytes())
+
+
 class ArrayWriter:
     def __init__(self, archive):
         self.archive = archive
@@ -107,7 +124,13 @@ class ArrayWriter:
         name = f"arrays/{len(self.records):08d}.npy"
         with self.archive.open(name, "w", force_zip64=True) as stream:
             writer = HashWriter(stream)
-            if cast_dtype is None:
+            if (
+                metadata
+                and metadata.get("numeric_format") == {"mantissa": 63, "maxexp": 16384}
+                and platform.machine().lower() in {"x86_64", "amd64", "i386", "i686"}
+            ):
+                _write_x87(writer, array, metadata["numeric_dtype"])
+            elif cast_dtype is None:
                 np.lib.format.write_array(writer, array, allow_pickle=False)
             else:
                 np.lib.format.write_array_header_2_0(

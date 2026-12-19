@@ -137,28 +137,7 @@ def _precision_skips(identity, coverage):
                 "Platform longdouble has no extra precision",
                 ("test_precision_loss_is_explicit_and_original_source_unchanged",),
             )
-        if coverage == "full":
-            expected += _cases(
-                "test_project_numeric_platforms",
-                "This runtime has no additional floating precision",
-                (
-                    "test_unrepresentable_extended_value_fails_before_allocation",
-                    "test_portable_complex_nan_does_not_hide_loss_of_the_other_component",
-                ),
-            )
-    if coverage == "full":
-        expected += _cases(
-            "test_project_numeric_platforms",
-            "This runtime has no extended floating storage; actual Linux artifacts are exchanged in CI",
-            (
-                f"test_exact_extended_values_reopen_on_foreign_numeric_abi[{dtype}]"
-                for dtype, size, base_size in (
-                    ("real", identity["longdouble_itemsize"], 8),
-                    ("complex", identity["clongdouble_itemsize"], 16),
-                )
-                if size <= base_size
-            ),
-        )
+    # The project codec now exchanges captured x87 arrays on all platforms.
     return expected
 
 

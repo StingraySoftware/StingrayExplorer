@@ -138,7 +138,9 @@ release refused to reopen a project because its compatibility history was
 too long, try opening the original file here and saving to a new name.
 The reader can recover the earlier flat list of versioned receipts.
 
-Extended-precision arrays keep their original bytes and floating-point format.
+Extended-precision arrays keep their original numerical bits and
+floating-point format. For Intel 80-bit numbers the writer zeroes unused
+padding bytes in each real and imaginary component.
 A portable 64-bit copy is stored as well, when every value fits exactly in 64
 bits. A reader with the same format restores the original type; other readers
 use the exact copy. If a value needs precision the reader does not have, it
