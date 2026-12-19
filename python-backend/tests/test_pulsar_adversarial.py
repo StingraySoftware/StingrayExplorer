@@ -2,12 +2,12 @@
 
 The oracles use native finite binary ratios, explicit decimal reference epochs,
 and rational interval intersections. Production phase/exposure/validators do
-not supply expected values. This file is owned by the adversarial reviewer.
+not supply expected values. All time samples originate in the M82 PCA file.
 """
 
 from bisect import bisect_right
 from copy import deepcopy
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from fractions import Fraction
 import math
 
@@ -20,6 +20,21 @@ from services.pulsar_math import (
     compute_pulsar_search,
     validate_pulsar_settings,
 )
+from tests.mission_rxte import local_epoch_events
+
+
+@pytest.fixture(scope="module")
+def arrivals():
+    times = local_epoch_events().time
+    times.flags.writeable = False
+    return times
+
+
+def _epoch_for_offset(time, offset):
+    """Choose an exact reference so a measured photon lands on the target edge."""
+    with localcontext() as context:
+        context.prec = 100
+        return str(Decimal.from_float(float(time)) - Decimal.from_float(float(offset)))
 
 
 def _binary(value):
@@ -73,9 +88,14 @@ def test_reference_exponent_is_refused_before_exact_integer_scaling(epoch):
 
 @pytest.mark.parametrize("frequency", [0.5, 0.1, 1.125])
 @pytest.mark.parametrize("epoch", ["0", "0.100000000000000000001", "-0.125"])
-def test_negative_and_gapped_gtis_use_exact_native_boundaries(frequency, epoch):
-    gtis = np.asarray([[-1.125, -0.875], [-0.25, 0.375], [0.5, 1.0]])
-    times = np.asarray([-2, -1.125, -1, -0.875, -0.25, 0, 0.1, 0.375, 0.5, 0.75, 1])
+def test_negative_and_gapped_gtis_use_exact_native_boundaries(
+    arrivals, frequency, epoch
+):
+    # Three disjoint selections, each beginning and ending exactly on a
+    # measured photon. The middle interval straddles the rebased clock zero.
+    times = arrivals[236:287]
+    gtis = arrivals[[[237, 239], [264, 267], [283, 285]]]
+    assert gtis[0, 1] < gtis[1, 0] < 0 < gtis[1, 1] < gtis[2, 0]
     result = compute_pulsar_fold(
         times, gtis, {"frequency": frequency, "reference_time": epoch, "nbin": 8}
     )
@@ -92,17 +112,24 @@ def test_negative_and_gapped_gtis_use_exact_native_boundaries(frequency, epoch):
 
 
 @pytest.mark.parametrize("side", ["start", "stop"])
-def test_phaseogram_outer_edges_cover_extended_precision_observing_window(side):
+def test_phaseogram_outer_edges_cover_extended_precision_observing_window(
+    arrivals, side
+):
     if np.finfo(np.longdouble).nmant <= np.finfo(float).nmant:
         pytest.skip("This platform has no extended native timing precision")
     one = np.longdouble(1)
     step = np.ldexp(one, -60)
+    # Re-express a real photon near a non-binary64 boundary by moving
+    # the local origin. Demand that the translation be exactly reversible.
+    measured = arrivals[np.searchsorted(arrivals, 0.5)]
+    shift = measured - one + (-step / 2 if side == "stop" else step / 2)
+    times = np.array([measured - shift], dtype=np.longdouble)
+    assert _binary(times[0]) + _binary(shift) == _binary(measured)
+    assert _binary(times[0]) != _binary(float(times[0]))
     if side == "stop":
         gtis = np.asarray([[np.longdouble(0), one + step]], dtype=np.longdouble)
-        times = np.asarray([one + step / 2], dtype=np.longdouble)
     else:
         gtis = np.asarray([[one - step, np.longdouble(2)]], dtype=np.longdouble)
-        times = np.asarray([one - step / 2], dtype=np.longdouble)
     result = compute_pulsar_phaseogram(
         times,
         gtis,
@@ -123,16 +150,23 @@ def test_phaseogram_outer_edges_cover_extended_precision_observing_window(side):
 
 
 @pytest.mark.parametrize(
-    "gtis,times,epoch",
-    [
-        ([[0.0, 0.1]], [np.nextafter(0.1, 0.0)], "-1000000"),
-        ([[0.1, 1.0]], [np.nextafter(0.1, 1.0)], "-1000000.3"),
-    ],
+    "side,epoch",
+    [("stop", "-1000000"), ("start", "-1000000.3")],
 )
 def test_phaseogram_outer_edges_do_not_drop_binary64_photons_after_epoch_shift(
-    gtis, times, epoch
+    arrivals, side, epoch
 ):
-    gtis, times = np.asarray(gtis), np.asarray(times)
+    photon = float(arrivals[np.searchsorted(arrivals, 0)])
+    times = np.asarray([photon])
+    if side == "stop":
+        edge = np.nextafter(photon, np.inf)
+        gtis = np.asarray([[0, edge]])
+    else:
+        edge = np.nextafter(photon, -np.inf)
+        gtis = np.asarray([[edge, 1]])
+    exact = _binary(edge) - Fraction(epoch)
+    rounded = _binary(float(exact))
+    assert rounded < exact if side == "stop" else rounded > exact
     result = compute_pulsar_phaseogram(
         times,
         gtis,
@@ -148,9 +182,9 @@ def test_phaseogram_outer_edges_do_not_drop_binary64_photons_after_epoch_shift(
     )
 
 
-def test_epoch_change_rotates_counts_and_exposure_consistently():
-    times = np.asarray([0, 0.125, 0.25, 0.75, 1.0, 1.125, 1.5])
+def test_epoch_change_rotates_counts_and_exposure_consistently(arrivals):
     gtis = np.asarray([[0, 0.8], [1, 1.7]])
+    times = arrivals[(arrivals >= 0) & (arrivals < 1.7)]
     results = [
         compute_pulsar_fold(
             times, gtis, {"frequency": 2.0, "reference_time": epoch, "nbin": 16}
@@ -166,12 +200,17 @@ def test_epoch_change_rotates_counts_and_exposure_consistently():
         )
 
 
-def test_phaseogram_uses_actual_stored_internal_edges_after_large_epoch_shift():
+def test_phaseogram_uses_actual_stored_internal_edges_after_large_epoch_shift(arrivals):
     # This needs only binary64 native times. Adding the distant exact epoch
     # rounds the photon onto a stored edge, whose placement itself differs
     # from the ideal one-third partition. Its exact row is still recoverable.
     stored_edge = np.linspace(1e8, 1e8 + 1, 4)[1]
-    photon = np.nextafter(stored_edge - 1e8, -np.inf)
+    measured = float(arrivals[np.searchsorted(arrivals, 0.3)])
+    offset = np.nextafter(stored_edge - 1e8, -np.inf)
+    shift = measured - offset
+    photon = measured - shift
+    assert _binary(photon) + _binary(shift) == _binary(measured)
+    assert photon == offset and photon + 1e8 == stored_edge
     times = np.asarray([photon])
     result = compute_pulsar_phaseogram(
         times,
@@ -190,14 +229,19 @@ def test_phaseogram_uses_actual_stored_internal_edges_after_large_epoch_shift():
 
 
 @pytest.mark.parametrize("nbin", [10, 12, 15, 24])
-@pytest.mark.parametrize("photon", [0.3, 0.6, 0.7, 1 / 3])
-def test_non_power_of_two_phase_bins_preserve_singleton_exact_membership(nbin, photon):
+@pytest.mark.parametrize("edge", [0.3, 0.6, 0.7, 1 / 3])
+def test_non_power_of_two_phase_bins_preserve_singleton_exact_membership(
+    arrivals, nbin, edge
+):
+    photon = float(arrivals[np.searchsorted(arrivals, edge)])
     times, gtis = np.asarray([photon]), np.asarray([[0.0, 1.0]])
+    epoch = _epoch_for_offset(photon, edge)
+    assert _phase(photon, 1.0, epoch) == _binary(edge)
     result = compute_pulsar_fold(
-        times, gtis, {"frequency": 1.0, "reference_time": "0", "nbin": nbin}
+        times, gtis, {"frequency": 1.0, "reference_time": epoch, "nbin": nbin}
     )
     np.testing.assert_array_equal(
-        result["arrays"]["counts"], _counts(times, gtis, 1.0, "0", nbin)
+        result["arrays"]["counts"], _counts(times, gtis, 1.0, epoch, nbin)
     )
     assert result["arrays"]["counts"].sum() == 1
     assert np.all(result["arrays"]["counts"] >= 0)
@@ -231,10 +275,21 @@ def test_admission_rejects_duplicate_grid_or_expensive_work_before_data_copy(bud
         validate_pulsar_settings(kind, settings, events, gtis)
 
 
-def test_strong_coherence_preserves_finite_asymptotic_log_tail():
+@pytest.mark.parametrize("tick", [1, 32])
+def test_strong_coherence_preserves_finite_asymptotic_log_tail(arrivals, tick):
+    # Check 1 and 2 Hz on both a one-second clock and a single coarse tick.
+    # This is an alias, not a significance claim. The service withholds
+    # probabilities for quantized clocks (see test_pulsar_service).
+    selected = arrivals[(arrivals >= 0) & (arrivals < 32)][:1000]
+    assert len(np.unique(selected)) == 1000
+    ticks = np.floor(selected / tick) * tick
+    if tick == 32:
+        assert (ticks == 0).all()
+    else:
+        assert len(np.unique(ticks)) > 1
     result = compute_pulsar_search(
-        np.zeros(1000),
-        np.asarray([[0.0, 1.0]]),
+        ticks,
+        np.asarray([[0.0, 32.0]]),
         {
             "frequency_min": 1.0,
             "frequency_max": 2.0,
@@ -257,15 +312,16 @@ def test_strong_coherence_preserves_finite_asymptotic_log_tail():
     assert result["inference"]["global_p_value"] is None
 
 
-def test_nonuniform_phase_window_withholds_asymptotic_z2_probability():
-    gtis = np.asarray([[0.0, 0.01], [1.0, 1.01]])
-    times = np.concatenate([np.linspace(a, b, 80, endpoint=False) for a, b in gtis])
+def test_nonuniform_phase_window_withholds_asymptotic_z2_probability(arrivals):
+    gtis = np.asarray([[0.0, 3.0], [32.0, 35.0]])
+    times = np.asarray(_selected(arrivals, gtis))
+    assert len(times) == 182
     result = compute_pulsar_search(
         times,
         gtis,
         {
-            "frequency_min": 1.0,
-            "frequency_max": 1.01,
+            "frequency_min": 1 / 32,
+            "frequency_max": 1.01 / 32,
             "frequency_count": 3,
             "method": "z2_n",
             "nharm": 2,
@@ -274,27 +330,35 @@ def test_nonuniform_phase_window_withholds_asymptotic_z2_probability():
         },
     )
     assert result["inference"]["local_p_values"] == [None] * 3
+    assert (
+        result["inference"]["local_probability_status"]
+        == ["unavailable_nonuniform_phase_exposure"] * 3
+    )
     assert result["inference"]["global_p_value"] is None
     assert result["inference"]["independent_trials"] is None
 
 
 def test_source_digest_binds_nested_scientific_digest_metadata():
-    from stingray import EventList
-
     from services.pulsar_products import capture_pulsar_source_snapshot
+    from tests.test_pulsar_service import event_state
 
-    events = EventList(time=np.asarray([0.1, 0.2]), gti=np.asarray([[0.0, 1.0]]))
-    events.event_lineage = {
-        "operation": "synthetic_parent",
-        "parents": [{"source_digest": "a" * 64}],
-    }
+    state = event_state()
+    events = state.get_event_data("photons")
     identity = {
-        "name": "events",
-        "result_id": "independent-source-id",
-        "backend_session_id": "independent-session",
+        "name": "photons",
+        "result_id": state.get_event_identity("photons"),
+        "backend_session_id": state.session_id,
     }
+    # Bind two independently captured selections into existing lineage.
+    whole = capture_pulsar_source_snapshot(events, identity)
+    narrower = capture_pulsar_source_snapshot(
+        events.filter_energy_range([2, 8]), identity
+    )
+    assert narrower["source_digest"] != whole["source_digest"]
+    parent = events.event_lineage["parents"][0]
+    parent["source_digest"] = whole["source_digest"]
     original = capture_pulsar_source_snapshot(events, identity)
-    events.event_lineage["parents"][0]["source_digest"] = "b" * 64
+    parent["source_digest"] = narrower["source_digest"]
     altered = capture_pulsar_source_snapshot(events, identity)
     assert original["metadata"] != altered["metadata"]
     assert original["source_digest"] != altered["source_digest"]
