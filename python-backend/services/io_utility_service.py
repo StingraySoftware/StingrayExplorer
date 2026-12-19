@@ -2008,7 +2008,17 @@ def _export_table_for_object(
     )
 
 
-def _object_row_count(obj: Any, object_type: str) -> int:
+class DynamicalExportBudget(NamedTuple):
+    """Optional tighter ceilings for a session's long-form grid expansion."""
+
+    columns: int = MAX_EXPORT_COLUMNS
+    cells: int = MAX_EXPORT_CELLS
+    bytes: int = MAX_EXPORT_ESTIMATED_BYTES
+
+
+def _object_row_count(
+    obj: Any, object_type: str, *, dynamical_budget: DynamicalExportBudget | None = None
+) -> int:
     if object_type == "event_list":
         values = getattr(obj, "time", None)
         if (
@@ -2027,11 +2037,17 @@ def _object_row_count(obj: Any, object_type: str) -> int:
                 return row_count
             # Long-form export repeats axes and indices. Bound that expansion
             # before allocating it, as well as the scientific source copy.
+            # A local budget may restrict the projection further. It cannot
+            # relax any application-wide limit or the source snapshot checks.
+            limits = dynamical_budget or DynamicalExportBudget()
+            max_columns = min(MAX_EXPORT_COLUMNS, limits.columns)
+            max_cells = min(MAX_EXPORT_CELLS, limits.cells)
+            max_bytes = min(MAX_EXPORT_ESTIMATED_BYTES, limits.bytes)
             columns = 8 if np.iscomplexobj(matrix) else 5
-            if columns > MAX_EXPORT_COLUMNS:
+            if columns > max_columns:
                 raise ValueError(
                     f"Dynamical export has {columns:,} projected columns; "
-                    f"the export column cap is {MAX_EXPORT_COLUMNS:,}"
+                    f"the export column cap is {max_columns:,}"
                 )
             projected_bytes = row_count * (
                 16
@@ -2043,15 +2059,15 @@ def _object_row_count(obj: Any, object_type: str) -> int:
                     else matrix.dtype.itemsize
                 )
             )
-            if row_count * columns > MAX_EXPORT_CELLS:
+            if row_count * columns > max_cells:
                 raise ValueError(
                     f"Dynamical export has {row_count * columns:,} projected cells; "
-                    f"the export cell cap is {MAX_EXPORT_CELLS:,}"
+                    f"the export cell cap is {max_cells:,}"
                 )
-            if projected_bytes > MAX_EXPORT_ESTIMATED_BYTES:
+            if projected_bytes > max_bytes:
                 raise ValueError(
                     "Dynamical export projection exceeds the export size cap of "
-                    f"{MAX_EXPORT_ESTIMATED_BYTES / 1024**2:.1f} MiB"
+                    f"{max_bytes / 1024**2:.1f} MiB"
                 )
             _enforce_precopy_caps(
                 obj,
@@ -3627,6 +3643,16 @@ def _verify_json_export(table, payload, reopened_json, semantic_projection):
 class IOUtilityService(BaseService):
     """General I/O Utilities service with exact native-file grant checks."""
 
+    def __init__(
+        self, state_manager, performance_monitor=None, *,
+        dynamical_budget: DynamicalExportBudget | None = None,
+    ):
+        super().__init__(state_manager, performance_monitor)
+        self._dynamical_budget = dynamical_budget
+
+    def _export_rows(self, obj: Any, object_type: str) -> int:
+        return _object_row_count(obj, object_type, dynamical_budget=self._dynamical_budget)
+
     def inspect_file(self, file_path: str, file_grant: str) -> dict[str, Any]:
         try:
             with open_verified_read_grant(file_path, file_grant) as granted:
@@ -4031,7 +4057,7 @@ class IOUtilityService(BaseService):
                     reason: str | None = None
                     projection = None
                     try:
-                        row_count = _object_row_count(obj, object_type)
+                        row_count = self._export_rows(obj, object_type)
                         if row_count > MAX_EXPORT_ROWS:
                             reason = (
                                 f"Object has {row_count:,} rows; the export cap is "
@@ -4304,7 +4330,7 @@ class IOUtilityService(BaseService):
                     object_name, expected_result_id=expected_result_id
                 )
                 if candidate is not None:
-                    rows = _object_row_count(candidate, object_type)
+                    rows = self._export_rows(candidate, object_type)
                     if rows > MAX_EXPORT_ROWS:
                         raise ValueError(
                             f"Object has {rows:,} rows; the export cap is {MAX_EXPORT_ROWS:,}"
@@ -4406,7 +4432,7 @@ class IOUtilityService(BaseService):
                 or claims_simulator_product(obj)
                 or claims_pulsar_product(obj)
             )
-            row_count = _object_row_count(obj, object_type)
+            row_count = self._export_rows(obj, object_type)
             if row_count > MAX_EXPORT_ROWS:
                 raise ValueError(
                     f"Object has {row_count:,} rows; the export cap is {MAX_EXPORT_ROWS:,}"
