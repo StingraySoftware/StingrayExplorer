@@ -2,6 +2,7 @@
 
 import asyncio
 from copy import deepcopy
+from decimal import Decimal
 import json
 import time
 from uuid import uuid4
@@ -9,10 +10,10 @@ from uuid import uuid4
 import httpx
 import numpy as np
 import pytest
-from stingray import AveragedPowerspectrum, DynamicalPowerspectrum, Powerspectrum
+from stingray import AveragedPowerspectrum
 
 from main import create_app
-from services import modeling_service
+from services.psd_fit_math import parameter_definitions
 from services.data_service import DataService
 from services.job_manager import JobManager
 from services.modeling_service import ModelingService, compute_psd_fit, eligible_psd
@@ -131,23 +132,30 @@ def test_fixed_equal_bounds_and_zero_continuum_are_valid_route_settings(state):
     np.testing.assert_array_equal(response["data"]["model_power"], 2)
 
 
+def default_parameters(model):
+    return {
+        p["name"]: dict(value=p["default"], lower=p["lower"], upper=p["upper"], fixed=False)
+        for p in parameter_definitions(model)
+    }
+
+
 @pytest.mark.parametrize(
     "change,reason",
     [
-        (lambda ps: setattr(ps, "m", np.ones(ps.freq.size)), "scalar"),
+        (lambda ps: setattr(ps, "m", np.broadcast_to(ps.m, ps.freq.shape)), "scalar"),
         (lambda ps: setattr(ps, "m", 1.5), "averaging"),
-        (lambda ps: setattr(ps, "m", "8"), "real numbers"),
+        (lambda ps: setattr(ps, "m", str(ps.m)), "real numbers"),
         (lambda ps: setattr(ps, "k", 2), "averaging"),
         (lambda ps: setattr(ps, "df", ps.df * 2), "uniform"),
         (lambda ps: setattr(ps, "err_dist", "gauss"), "Poisson"),
         (lambda ps: setattr(ps, "norm", "unknown"), "normalization"),
         (lambda ps: setattr(ps, "power", ps.power.astype(complex)), "numeric"),
-        (lambda ps: setattr(ps, "power", np.zeros_like(ps.power)), "positive"),
-        (lambda ps: setattr(ps, "power", np.full(ps.power.shape, np.nan)), "finite"),
+        (lambda ps: setattr(ps, "power", ps.power - ps.power.min()), "positive"),
+        (lambda ps: setattr(ps, "power", np.ma.masked_equal(ps.power, ps.power.max()).filled(np.nan)), "finite"),
         (lambda ps: setattr(ps, "white_noise_subtracted", True), "noise subtraction"),
         (lambda ps: setattr(ps, "deadtime_corrected", True), "deadtime"),
         (
-            lambda ps: setattr(ps, "power", np.ones(ps.power.shape, dtype=bool)),
+            lambda ps: setattr(ps, "power", ps.power > ps.power.mean()),
             "numeric",
         ),
         (lambda ps: setattr(ps, "power", np.ma.array(ps.power, mask=False)), "masked"),
@@ -170,27 +178,38 @@ def test_unsupported_inputs_have_consistent_catalog_and_compute_refusal(
     "ancestor", ["rebin_spectrum", "subtract_white_noise", "deadtime_correct"]
 )
 def test_renormalization_cannot_hide_unsupported_ancestry(state, ancestor):
-    parent = state.get_spectrum_data("parent")
-    root = deepcopy(parent.result_identity["provenance"])
-    parent.result_identity["provenance"] = {
-        "operation": "renormalize_spectrum",
-        "parent_provenance": {"operation": ancestor, "parent_provenance": root},
-    }
-    with pytest.raises(ValueError, match="corrections"):
-        eligible_psd(parent)
+    service = SpectrumService(state)
+    if ancestor == "rebin_spectrum":
+        result = service.rebin_spectrum("parent", 2., output_name="derived")
+    else:
+        result = service.subtract_white_noise("parent", output_name="derived")
+    assert result["success"], result["message"]
+    converted = service.renormalize_spectrum("derived", "frac", output_name="fractional")
+    assert converted["success"], converted["message"]
+    provenance = state.get_spectrum_data("fractional").result_identity["provenance"]
+    assert provenance["operation"] == "renormalize_spectrum"
+    if ancestor == "deadtime_correct":
+        # A legacy correction tag in an otherwise valid derived lineage.
+        # Dead-time products today are analysis results, not PSD parents.
+        provenance["parent_provenance"]["operation"] = ancestor
+    assert provenance["parent_provenance"]["operation"] == ancestor
+    with pytest.raises(ValueError, match="corrections|noise subtraction"):
+        eligible_psd(state.get_spectrum_data("fractional"))
 
 
 def test_unknown_original_creation_and_wrong_classes_are_not_inferred(state):
-    parent = state.get_spectrum_data("parent")
-    parent.result_identity["provenance"] = {"operation": "renormalize_spectrum"}
+    service = SpectrumService(state)
+    assert service.renormalize_spectrum("parent", "frac", output_name="fractional")["success"]
+    converted = state.get_spectrum_data("fractional")
+    del converted.result_identity["provenance"]["parent_provenance"]
     with pytest.raises(ValueError, match="creation record"):
-        eligible_psd(parent)
+        eligible_psd(converted)
+    assert service.create_dynamical_power_spectrum("ev", 0.125, 8, output_name="dynamic")["success"]
     with pytest.raises(ValueError, match="single or averaged"):
-        eligible_psd(DynamicalPowerspectrum())
-    single = Powerspectrum()
-    single.__dict__.update(deepcopy(parent.__dict__))
-    single.result_identity = deepcopy(parent.result_identity)
-    single.result_identity["provenance"]["operation"] = "power_spectrum"
+        eligible_psd(state.get_spectrum_data("dynamic"))
+    assert service.create_power_spectrum("ev", 0.125, output_name="single")["success"]
+    single = state.get_spectrum_data("single")
+    single.m = state.get_spectrum_data("parent").m
     with pytest.raises(ValueError, match="factor one"):
         eligible_psd(single)
 
@@ -200,7 +219,8 @@ def test_precision_loss_is_explicit_and_original_source_unchanged(state):
         pytest.skip("Platform longdouble has no extra precision")
     parent = state.get_spectrum_data("parent")
     parent.power = parent.power.astype(np.longdouble)
-    parent.power[0] = np.longdouble(1) + np.finfo(np.longdouble).eps
+    # Move one measured power by the smallest native step, invisible in float64.
+    parent.power[0] = np.nextafter(parent.power[0], np.longdouble(np.inf))
     snapshot = parent.power.copy()
     entry = ModelingService(state).list_spectra()["data"][0]
     assert not entry["eligible"]
@@ -211,7 +231,10 @@ def test_precision_loss_is_explicit_and_original_source_unchanged(state):
 
 def test_integer_powers_beyond_float64_exactness_are_refused_on_every_platform(state):
     parent = state.get_spectrum_data("parent")
-    parent.power = np.full(parent.power.shape, 2**53 + 1, dtype=np.int64)
+    # Fixed-point storage of the measured decimal powers at 17 places.
+    scaled = [int(Decimal(str(value)) * 10**17) for value in parent.power]
+    assert any(int(float(value)) != value for value in scaled)
+    parent.power = np.array(scaled, dtype=np.int64)
     with pytest.raises(ValueError, match="represented exactly"):
         eligible_psd(parent)
 
@@ -221,47 +244,43 @@ def test_atomic_publication_refuses_stale_parent_session_and_output_races(state,
     service = ModelingService(state)
     payload = service._prepare(body(state))
     original_power = state.get_spectrum_data("parent").power.copy()
+    previous = None
     if race == "parent":
-        replacement = deepcopy(state.get_spectrum_data("parent"))
-        replacement.result_identity["result_id"] = str(uuid4())
-        state.remove_spectrum_data("parent")
-        state.add_spectrum_data("parent", replacement)
+        assert state.remove_spectrum_data("parent")
+        assert SpectrumService(state).create_averaged_power_spectrum(
+            "ev", dt=0.125, segment_size=8, norm="leahy", output_name="parent"
+        )["success"]
+        assert body(state)["expected_result_id"] != payload["request"]["expected_result_id"]
     elif race == "session":
-        state.session_id = str(uuid4())
+        state.session_id = StateManager().session_id
     else:
-        state.add_analysis_result("fit", {"previous": "result"})
+        assert service.fit(body(state, max_freq=2.5))["success"]
+        previous = state.get_analysis_result("fit")
+        assert previous is not None
     # The detached snapshot must remain usable even after a parent name changes.
     np.testing.assert_array_equal(payload["power"], original_power[1:24])
     outcome = compute_psd_fit(payload)
     with pytest.raises(ValueError, match="changed|output name"):
         service._publish(payload, outcome)
-    assert state.get_analysis_result("fit") == (
-        {"previous": "result"} if race == "output" else None
-    )
+    assert state.get_analysis_result("fit") is previous
 
 
-def test_nonconvergence_and_invalid_projection_never_publish(state, monkeypatch):
+def test_nonconvergence_and_invalid_projection_never_publish(state):
     service = ModelingService(state)
     previous = service.fit(body(state, output_name="previous"))["data"]
-    original_math = modeling_service.fit_psd
-
-    def failed_math(*args, **kwargs):
-        result = original_math(*args, **kwargs)
-        result["convergence"].update(
-            success=False, message="Iteration budget exhausted"
-        )
-        return result
-
-    monkeypatch.setattr(modeling_service, "fit_psd", failed_math)
-    response = service.fit(body(state))
+    model = "components_bend_2"
+    response = service.fit(body(
+        state, model=model, parameters=default_parameters(model), starts=1, max_iterations=20,
+    ))
     assert not response["success"]
-    assert "Iteration budget exhausted" in response["message"]
+    assert "did not converge" in response["message"]
+    assert response["convergence"]["iterations"] == 20
+    assert response["convergence"]["message"] in response["message"]
     assert state.get_analysis_result("fit") is None
     assert (
         state.copy_psd_fit("previous", previous["result_id"])["result_id"]
         == previous["result_id"]
     )
-    monkeypatch.setattr(modeling_service, "fit_psd", original_math)
     payload = service._prepare(body(state))
     outcome = compute_psd_fit(payload)
     outcome["record"]["model_power"][0] = np.nan
@@ -389,10 +408,10 @@ def test_fit_rejects_mismatched_worker_or_changed_parent_bins(state, change):
     if change == "request":
         worker["request"]["parameters"]["noise"]["upper"] = 20
     elif change == "worker_power":
-        worker["power"][0] *= 2
+        worker["power"] = worker["power"][::-1].copy()
     outcome = compute_psd_fit(worker)
     if change == "parent_power":
-        state.get_spectrum_data("parent").power[1] *= 2
+        state.get_spectrum_data("parent").power = state.get_spectrum_data("parent").power[::-1]
     with pytest.raises(ValueError, match="changed|captured"):
         service._publish(payload, outcome)
     assert state.get_analysis_result("fit") is None
@@ -412,10 +431,10 @@ def test_fit_rejects_mismatched_worker_or_changed_parent_bins(state, change):
 )
 def test_component_request_requires_complete_physical_bounds(state, bad):
     from models.modeling import PsdFitRequest
-    from tests.test_psd_components import parameters
+
 
     model = "components_bend_3"
-    request = body(state, model=model, parameters=parameters(model))
+    request = body(state, model=model, parameters=default_parameters(model))
     PsdFitRequest.model_validate(request)
     if bad == "unknown":
         request["model"] = "components_bend_5"
