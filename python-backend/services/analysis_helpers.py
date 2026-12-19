@@ -401,6 +401,39 @@ def isolate_fft_gtis(segment_size, notes, *streams):
     return {"fft_gti_guard": {"before_gti": boundaries.tolist(), "step_s": step}}
 
 
+def cross_grid_error(gti, dt, segment_size, *, budget=None):
+    """Bound paired FFT working arrays and live boundary dictionaries.
+
+    Both auto powers are retained alongside the complex cross spectrum.
+    On M82, the larger grids needed 182–195 traced bytes per time bin
+    through conversion to display arrays. Allow for FFT workspace as well.
+    """
+    from .energy_grid import fft_segment_bytes, segment_counts
+    from .job_memory import JobMemoryBudget, MIB
+
+    if budget is None:
+        budget = JobMemoryBudget(1).worker_budget_bytes
+    spans = np.asarray(gti, dtype=np.longdouble)
+    with np.errstate(over="ignore"):
+        if segment_size is None:
+            duration = spans[0, 1] - spans[0, 0]
+            boundaries = 0
+        else:
+            duration = np.longdouble(segment_size)
+            boundaries = fft_segment_bytes(
+                segment_counts(spans, duration).sum(), paired=True
+            )
+        transform = np.ceil(duration / dt) * 256
+    if transform + boundaries > budget:
+        reason = (
+            "Too many time bins. Increase dt or use shorter segments."
+            if transform >= boundaries else
+            "Too many segment boundaries. Use longer segments or a shorter selection."
+        )
+        return f"The cross spectrum exceeds the working memory budget ({budget // MIB:,} MiB). {reason}"
+    return None
+
+
 def averaged_event_cross_spectrum(
     first, second, gti, dt, segment_size, norm, *, silent=False, clock_parameters=None
 ):
@@ -410,6 +443,9 @@ def averaged_event_cross_spectrum(
     from .scientific_compatibility import compatible_event_dt
 
     duration, _ = fix_segment_size_to_integer_samples(segment_size, compatible_event_dt(first, dt))
+    problem = cross_grid_error(gti, dt, duration)
+    if problem:
+        raise ValueError(problem)
     # Restrict both streams before binning. One counter can have valid
     # photons inside the other counter's gap or at its excluded stop.
     def screened(source):
@@ -469,6 +505,9 @@ def single_event_cross_spectrum(first, second, gti, dt, norm, warnings):
     n = int(nearest if abs(ratio - nearest) <= tolerance else np.floor(ratio))
     if n < 3:
         raise ValueError("The common good-time interval needs at least 3 complete bins")
+    problem = cross_grid_error(gti, width, None)
+    if problem:
+        raise ValueError(problem)
     duration = n * width
     end = min(start + duration, stop)
     if end <= start:
