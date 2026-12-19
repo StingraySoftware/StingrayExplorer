@@ -272,12 +272,25 @@ def _from_stingray(stream, candidate, column, gti_extension, fracexp_limit):
     }
 
 
-def _read_padded_scalar(hdul, candidate, column, gti_extension, fracexp_limit):
+def _bin_values(hdu, name, band=None):
+    """Treat TDIM=(1) as one shared value even for a multi-band rate."""
+    values = np.asarray(hdu.data[name])
+    if values.ndim == 2:
+        index = 0 if values.shape[1] == 1 else band
+        if index is None or index >= values.shape[1]:
+            raise LightcurveFileError(f"{name} cannot be aligned to the selected band")
+        values = values[:, index]
+    if values.ndim != 1 or len(values) != len(hdu.data):
+        raise LightcurveFileError(f"{name} must supply one value per selected bin")
+    return values
+
+
+def _read_projected_scalar(hdul, candidate, column, gti_extension, fracexp_limit):
     """Give Stingray correctly aligned columns when it must reopen a table."""
     def projected(hdu, names):
         # Values have already been scaled by Astropy. Preserve the physical
         # timing metadata without applying structural or scaling cards twice.
-        arrays = [hdu.data[name] for name in names]
+        arrays = [_bin_values(hdu, name) for name in names]
         header = hdu.header.copy(strip=True)
         for key in ("CHECKSUM", "DATASUM", "THEAP"):
             header.remove(key, ignore_missing=True)
@@ -312,12 +325,9 @@ def _explicit(hdul, candidate, column, band, gti_extension, fracexp_limit, mjdre
     epoch, epoch_source = _epoch(header, timeunit, mjdref)
 
     def column_values(name):
-        values = np.asarray(hdu.data[name], dtype=float)
-        if values.ndim == 2:
-            values = values[:, band]
-        return values
+        return np.asarray(_bin_values(hdu, name, band), dtype=float)
 
-    time = np.asarray(hdu.data["TIME"], dtype=np.longdouble)
+    time = np.asarray(_bin_values(hdu, "TIME"), dtype=np.longdouble)
     timezero = _header_number(header, "TIMEZERO") or np.longdouble(0)
     tstart = _header_number(header, "TSTART")
     # Same convention as stingray.io.lcurve_from_fits: TIME is relative to
@@ -363,15 +373,7 @@ def _explicit(hdul, candidate, column, band, gti_extension, fracexp_limit, mjdre
 def _sampling_columns(hdu, column, band, limit):
     """Retain the original exposure before the FITS reader scales accepted bins."""
     def selected(name):
-        values = np.asarray(hdu.data[name], dtype=float)
-        if values.ndim == 2:
-            index = 0 if values.shape[1] == 1 else band
-            if index is None or index >= values.shape[1]:
-                raise LightcurveFileError(f"{name} cannot be aligned to the selected band")
-            values = values[:, index]
-        if values.ndim != 1 or len(values) != len(hdu.data):
-            raise LightcurveFileError(f"{name} must supply one value per selected bin")
-        return values
+        return np.asarray(_bin_values(hdu, name, band), dtype=float)
 
     names = _column_names(hdu)
     error = next((name for name in ERROR_COLUMNS[column] if name in names), None)
@@ -525,8 +527,15 @@ def read_lightcurve_fits(
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             if stingray_can_read:
-                if padded:
-                    fields = _read_padded_scalar(
+                # A one-element vector is a scalar measurement. Leaving a
+                # (rows, 1) field in place can broadcast it across all rows.
+                needs_projection = any(
+                    rate_hdu.data[name].ndim != 1
+                    for name in ("TIME", column, error_column, "FRACEXP")
+                    if name and name in _column_names(rate_hdu)
+                )
+                if padded or needs_projection:
+                    fields = _read_projected_scalar(
                         hdul, candidate, column, gti_extension, fracexp_limit
                     )
                 else:

@@ -215,7 +215,10 @@ Light Curve
    compare it with a previously saved curve.
 
    For tables with ``FRACEXP``, **Minimum FITS exposure fraction** defaults
-   to 0.9. Bins exactly at the threshold are included. The reader divides
+   to 0.9. A single fraction per row, including a one-element FITS
+   vector, applies to every band. For a vector of band fractions the
+   reader uses the selected band's value. Bins exactly at the threshold
+   are included. The reader divides
    counts and standard errors by the live fraction once and flags bins
    below the threshold as zeros on the original grid. Use **Correct exposure**
    on the Light Curve page to remove flagged bins and keep the gaps.

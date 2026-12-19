@@ -261,6 +261,28 @@ Garwood intervals and overlap-weighted quadrature allow relative
 error 2 × 10⁻¹⁴ for quantile evaluation and summation. The count
 and time arrays must agree exactly.
 
+RXTE bands with one exposure per row
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+From ``python-backend``, run
+``python -m tests.test_rxte_rate_bands DIRECTORY/m82bands.lc``.
+This bins the first 50 s of the common M82 GTI at 0.5 s in TDB.
+The first bin keeps its first 15/16 and bin 10 its first half.
+These are time selections in both bands. In **Data Ingestion → Light
+Curve**, load **BANDS**, Band 1 (PHA ≥ 64) as ``m82bands``. Then select
+**HARD** and load it as ``m82hard``. Keep the 0.9 exposure threshold.
+Save as ``bands.srproj`` and run
+``python -m tests.test_rxte_rate_bands DIRECTORY/m82bands.lc --project DIRECTORY/bands.srproj``.
+
+The checker matches the two distinct results to the input digest
+and to ``stingray.io.lcurve_from_fits`` on the equivalent scalar
+**REFERENCE** extension. Require exact agreement on times, GTIs,
+counts and the 99 accepted uncertainties. Count photons directly in
+each selected interval and divide counts and their square roots by
+the selected fraction. Of 817 photons, three fall in the rejected bin.
+Stingray retains its raw error of √3 counts. Explorer flags that bin
+and stores zero for both the measurement and its uncertainty.
+
 RXTE live fractions, background and baseline
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
