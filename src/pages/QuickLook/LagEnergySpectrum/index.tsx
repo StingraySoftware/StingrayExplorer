@@ -108,8 +108,9 @@ const LagEnergySpectrumPage: React.FC = () => {
     energy_max: energyMaxNum,
     n_bands: nBandsNum,
     log_bands: logBands,
-    ref_min: useRefBand ? refMinNum : null,
-    ref_max: useRefBand ? refMaxNum : null,
+    // A partial reference is an edited draft even though it cannot run.
+    ref_min: refBandValid ? refMinNum : refMin,
+    ref_max: refBandValid ? refMaxNum : refMax,
   };
 
   const canRun = selectionError === null &&

@@ -123,6 +123,8 @@ it('submits the measured lag with either a full or 2–4 keV reference', async (
     if (key === 'reference') {
       change('Ref min (keV)', '2');
       expect(screen.getByRole('button', { name: 'Compute' })).toBeDisabled();
+      expect(screen.getByText(/Inputs have changed/)).toBeInTheDocument();
+      expect(savedAnalyses()[label]?.resultIdentity?.resultId).toBe(previous);
       change('Ref max (keV)', '4');
     } else if (key === 'empty') {
       change('Ref min (keV)', '');

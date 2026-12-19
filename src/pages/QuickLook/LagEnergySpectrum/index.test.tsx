@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { checkEnergyPlot, openEnergyForm, reopenEnergyForm, selectM82 } from '@/test/rxteEnergyForms';
+import { savedAnalyses } from '@/api/projectResults';
 import capture from '@/test/rxteLag.json';
 import LagEnergySpectrumPage from './index';
 
@@ -26,6 +27,19 @@ describe('RXTE M82 lag spectrum', () => {
     expect(button).toBeDisabled();
     await userEvent.type(screen.getByLabelText('Ref max (keV)'), '4');
     expect(button).toBeEnabled();
+  });
+
+  it('marks a partial reference edit without relabelling the original spectrum', async () => {
+    await reopen('default');
+    const before = savedAnalyses()['Lag-Energy Spectrum'];
+    const field = screen.getByLabelText('Ref min (keV)');
+    await userEvent.type(field, '2');
+    expect(screen.getByRole('button', { name: 'Compute' })).toBeDisabled();
+    expect(screen.getByText(/Inputs have changed/)).toBeInTheDocument();
+    expect(savedAnalyses()['Lag-Energy Spectrum']).toEqual(before);
+    await userEvent.clear(field);
+    expect(screen.queryByText(/Inputs have changed/)).not.toBeInTheDocument();
+    expect(savedAnalyses()['Lag-Energy Spectrum']).toEqual(before);
   });
 
   it('shows all five measured delays using the default reference', async () => {
