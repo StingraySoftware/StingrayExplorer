@@ -12,7 +12,8 @@ from stingray.varenergyspectrum import CovarianceSpectrum
 import uvicorn
 
 from routes.data_routes import list_event_lists
-from routes.varenergy_routes import avg_covariance_spectrum, excess_variance
+from routes.result_routes import list_stored_results
+from routes.varenergy_routes import avg_covariance_spectrum, excess_variance, rms_spectrum
 from services.state_manager import StateManager
 from tests.mission_rxte import load_observation
 
@@ -20,7 +21,8 @@ from tests.mission_rxte import load_observation
 async def run():
     # Keep the packaged app and its private workspace entirely separate.
     # Expose no file, job or management endpoints. Only the exact recorded
-    # read-only requests with this session's observation ID are permitted.
+    # requests for this session's observation ID are permitted. Named
+    # results exist only in this process's disposable in-memory state.
     state = StateManager()
     load_observation(state)
     identity = state.get_event_identity("m82")
@@ -29,6 +31,7 @@ async def run():
     app.state.state_manager = state
     app.state.performance_monitor = None
     app.add_api_route("/api/data/", list_event_lists, methods=["GET"])
+    app.add_api_route("/api/results/stored", list_stored_results, methods=["GET"])
     allowed = {}
 
     def add_form(path, handler, filename):
@@ -46,6 +49,7 @@ async def run():
         "rxteAvgCovariance.json",
     )
     add_form("/api/varenergy/excess-variance", excess_variance, "rxteVariance.json")
+    add_form("/api/varenergy/rms-spectrum", rms_spectrum, "rxteRms.json")
 
     @app.middleware("http")
     async def restrict(request: Request, call_next):

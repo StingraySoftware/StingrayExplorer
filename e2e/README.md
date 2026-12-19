@@ -13,7 +13,7 @@ Run the following checks from the repository root with the project Python
 and Node dependencies available.
 
 ```sh
-python -m pytest -q python-backend/tests/test_rxte_averaged_covariance.py python-backend/tests/test_rxte_variance_views.py
+python -m pytest -q python-backend/tests/test_rxte_averaged_covariance.py python-backend/tests/test_rxte_variance_views.py python-backend/tests/test_rxte_rms_views.py
 node node_modules/vitest/vitest.mjs run --config e2e/mission.vitest.config.ts e2e/energy-forms.mission.test.tsx
 ```
 
@@ -23,11 +23,14 @@ for the older and current low-count policies described in
 [QuickLook analysis](../docs/source/analysis.rst).
 
 The renderer check uses jsdom and real HTTP requests. It starts an
-isolated loopback service on a temporary port. The event list, averaged
-covariance and excess variance handlers use measured M82 photons. The
+isolated loopback service on a temporary port. The event list, RMS,
+averaged covariance and excess variance handlers use measured M82 photons. The
 test submits the default covariance form, a rejected fractional run, a
 2–6 keV reference and two 6–7 Hz windows. For excess variance, it tests
 fractional rms and signed results at 0.1 s and fractional rms at 1 s.
+The RMS form submits the default fractional calculation, rejects a name
+with leading whitespace, stores a named result and checks that a second
+submission cannot overwrite it. Only this process holds the result.
 Closing the test process input stops the listener. Native window and
 package checks remain separate.
 

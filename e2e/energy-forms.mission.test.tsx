@@ -10,6 +10,8 @@ import { apiClient } from '@/api/client';
 import { savedAnalyses } from '@/api/projectResults';
 import AvgCovarianceSpectrumPage from '@/pages/QuickLook/AvgCovarianceSpectrum';
 import ExcessVarianceSpectrumPage from '@/pages/QuickLook/ExcessVarianceSpectrum';
+import RmsEnergySpectrumPage from '@/pages/QuickLook/RmsEnergySpectrum';
+import rms from '@/test/rxteRms.json';
 import variance from '@/test/rxteVariance.json';
 import threshold from '@/test/rxteAvgCovariance.json';
 import legacy from '@/test/rxteAvgCovariance22.json';
@@ -55,6 +57,50 @@ it('submits excess variance and retains its previous units until recomputation',
   change('Time bin dt (s)', '1');
   await submit('coarse');
   expect(screen.getByRole('region', { name: 'Fractional rms by energy' })).toBeVisible();
+});
+
+it('submits the default RMS form, verifies the stored identity and refuses reuse', async () => {
+  const name = 'RMS Energy Spectrum';
+  await openM82(<RmsEnergySpectrumPage />);
+  async function submit(key: 'default' | 'stored') {
+    const { request, data } = rms[key];
+    const previous = savedAnalyses()[name]?.resultIdentity?.resultId;
+    await compute();
+    await waitFor(() => {
+      const current = savedAnalyses()[name];
+      expect(current?.resultIdentity?.resultId).toBeTruthy();
+      expect(current.resultIdentity?.resultId).not.toBe(previous);
+      expect(current.resultInputs).toEqual({ operation: 'rms_energy_spectrum',
+        ...request, expected_dataset_id: expect.any(String) });
+      const result = current.result as typeof data;
+      expect(result.norm).toBe('frac');
+      expect(result.energy).toEqual(data.energy);
+      for (const axis of ['spectrum', 'spectrum_error'] as const) {
+        data[axis].forEach((value, i) => {
+          if (value === null) expect(result[axis][i]).toBeNull();
+          else expect(result[axis][i]).toBeCloseTo(value, 11);
+        });
+      }
+    });
+  }
+  await submit('default');
+  const first = savedAnalyses()[name];
+  const storeAs = screen.getByLabelText('Store as (optional)');
+  await userEvent.type(storeAs, ' bad');
+  expect(screen.getByRole('button', { name: 'Compute' })).toBeDisabled();
+  await userEvent.keyboard('{Enter}');
+  expect(savedAnalyses()[name]).toEqual(first);
+  await userEvent.clear(storeAs);
+  await userEvent.type(storeAs, rms.stored.request.output_name);
+  await submit('stored');
+  expect(await screen.findByText(/Stored as 'rms run'/)).toBeInTheDocument();
+  const stored = savedAnalyses()[name];
+  await compute();
+  expect(await screen.findByText(/latest request failed/)).toBeInTheDocument();
+  expect(screen.getByText(/already exists/)).toBeInTheDocument();
+  expect(savedAnalyses()[name]).toEqual(stored);
+  await userEvent.clear(storeAs);
+  expect(screen.getByText(/Stored as 'rms run'/)).toBeInTheDocument();
 });
 let capture: typeof threshold | typeof legacy;
 

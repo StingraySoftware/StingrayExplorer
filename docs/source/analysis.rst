@@ -184,6 +184,17 @@ second (``ct / s``). Fractional amplitudes and errors are dimensionless.
 Export uses the recorded normalization to supply missing column units
 in older projects. A blank FITS unit for a fractional amplitude is expected.
 
+For a single event list, Stingray's ``RmsSpectrum`` takes the absolute
+difference between mean power and Poisson noise before computing the
+square root. The **RMS Energy Spectrum** and **Variable Energy Spectrum**
+pages preserve that convention. A positive rms alone does not establish
+variability. For example, use the bundled RXTE M82 data with 0.1 s bins,
+8 s segments, 0.1–1 Hz and five linear bands from 0.5 to 10 keV. Mean
+power falls below noise in the 6.2–8.1 and 8.1–10 keV bands, yet the
+fractional rms estimates are about 0.328 and 0.409. Explorer omits rms
+estimates in bands averaging fewer than ten photons per complete segment,
+including on older Stingray releases that would return a value.
+
 **Covariance Spectrum** uses the longest good-time interval (GTI) to
 choose a segment length in whole time bins. Multiple GTIs can fit that
 length. **Averaged Covariance Spectrum** lets you choose the length.
@@ -195,7 +206,7 @@ does not count toward coverage. Individual energy bands may have too
 few photons for a measurement. Older results without exposure records
 show that coverage is unavailable.
 
-Check the Stingray version when comparing sparsely populated bands.
+Check the Stingray version when comparing sparsely populated covariance bands.
 For example, the bundled RXTE M82 observation with 0.01 s bins, 8 s
 segments and five linear bands from 0.5 to 10 keV has 74 photons in
 the first band over 12 complete segments. Stingray 2.3.2 skips this

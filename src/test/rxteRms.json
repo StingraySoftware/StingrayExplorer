@@ -1,0 +1,190 @@
+{
+  "observation_sha256": "34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d",
+  "stingray": "2.3.2",
+  "events": [
+    {
+      "name": "m82",
+      "calibration": {
+        "method": "reader_derived"
+      },
+      "dataset_id": "5417f06f-5195-448a-88e1-4cc942f08ee4",
+      "pulsar_clock_warnings": [],
+      "n_events": 3518,
+      "time_range": [
+        503797844.97045517,
+        503797946.6809172
+      ],
+      "has_energy": true,
+      "has_pi": true,
+      "has_detector_id": true,
+      "lineage": null,
+      "gti_warnings": [
+        "Applied the GTI table's own time offset or units before intersecting intervals on the event clock. Verify the resulting GTIs before analysis.",
+        "103 events (2.93%) fall outside GTI boundaries"
+      ],
+      "mission": "xte",
+      "gti_count": 1
+    }
+  ],
+  "default": {
+    "request": {
+      "event_list_name": "m82",
+      "expected_dataset_id": "5417f06f-5195-448a-88e1-4cc942f08ee4",
+      "bin_time": 0.1,
+      "segment_size": 8,
+      "freq_min": 0.1,
+      "freq_max": 1,
+      "energy_min": 0.5,
+      "energy_max": 10,
+      "n_bands": 5,
+      "log_bands": false,
+      "norm": "frac"
+    },
+    "data": {
+      "energy": [
+        1.45,
+        3.3499999999999996,
+        5.25,
+        7.1499999999999995,
+        9.05
+      ],
+      "spectrum": [
+        null,
+        1.0935366543367218,
+        0.28812463690765217,
+        0.32764289759009496,
+        0.40928284741403875
+      ],
+      "spectrum_error": [
+        null,
+        0.07770409403751213,
+        0.16528646321278603,
+        0.15480138457243237,
+        0.18884967806288575
+      ],
+      "freq_range": [
+        0.1,
+        1.0
+      ],
+      "norm": "frac",
+      "n_segments_hint": 12,
+      "warnings": [
+        "Low count rate in the 0.5-2.4 subject band: 6.16667 ct/segment (<10). Skipping. If you know what you're doing, you can set the `min_phot_per_segment` parameter to a lower value, but in general, we recommend to use fewer subject bands"
+      ],
+      "selection": null
+    }
+  },
+  "absolute": {
+    "request": {
+      "event_list_name": "m82",
+      "expected_dataset_id": "5417f06f-5195-448a-88e1-4cc942f08ee4",
+      "bin_time": 0.1,
+      "segment_size": 8,
+      "freq_min": 0.1,
+      "freq_max": 1,
+      "energy_min": 0.5,
+      "energy_max": 10,
+      "n_bands": 5,
+      "log_bands": false,
+      "norm": "abs"
+    },
+    "data": {
+      "energy": [
+        1.45,
+        3.3499999999999996,
+        5.25,
+        7.1499999999999995,
+        9.05
+      ],
+      "spectrum": [
+        null,
+        2.4490664654416165,
+        0.6272713449343676,
+        0.6791764231294676,
+        0.5798173671698882
+      ],
+      "spectrum_error": [
+        null,
+        0.17402479393817824,
+        0.35984240428616954,
+        0.32089037010327126,
+        0.26753704392242145
+      ],
+      "freq_range": [
+        0.1,
+        1.0
+      ],
+      "norm": "abs",
+      "n_segments_hint": 12,
+      "warnings": [
+        "Low count rate in the 0.5-2.4 subject band: 6.16667 ct/segment (<10). Skipping. If you know what you're doing, you can set the `min_phot_per_segment` parameter to a lower value, but in general, we recommend to use fewer subject bands"
+      ],
+      "selection": null
+    }
+  },
+  "stored": {
+    "request": {
+      "event_list_name": "m82",
+      "expected_dataset_id": "5417f06f-5195-448a-88e1-4cc942f08ee4",
+      "bin_time": 0.1,
+      "segment_size": 8,
+      "freq_min": 0.1,
+      "freq_max": 1,
+      "energy_min": 0.5,
+      "energy_max": 10,
+      "n_bands": 5,
+      "log_bands": false,
+      "norm": "frac",
+      "output_name": "rms run"
+    },
+    "data": {
+      "energy": [
+        1.45,
+        3.3499999999999996,
+        5.25,
+        7.1499999999999995,
+        9.05
+      ],
+      "spectrum": [
+        null,
+        1.0935366543367218,
+        0.28812463690765217,
+        0.32764289759009496,
+        0.40928284741403875
+      ],
+      "spectrum_error": [
+        null,
+        0.07770409403751213,
+        0.16528646321278603,
+        0.15480138457243237,
+        0.18884967806288575
+      ],
+      "freq_range": [
+        0.1,
+        1.0
+      ],
+      "norm": "frac",
+      "n_segments_hint": 12,
+      "warnings": [
+        "Low count rate in the 0.5-2.4 subject band: 6.16667 ct/segment (<10). Skipping. If you know what you're doing, you can set the `min_phot_per_segment` parameter to a lower value, but in general, we recommend to use fewer subject bands"
+      ],
+      "selection": null
+    },
+    "identity": {
+      "name": "rms run",
+      "kind": "rms_energy_spectrum",
+      "result_id": "210deb9f32484995ae63c5d0b94d05a6",
+      "backend_session_id": "c7124cbc-f5b4-4e20-8451-6c26d8a84a4a",
+      "created_at": "2026-12-19T16:29:30.871313+00:00"
+    }
+  },
+  "records": [
+    {
+      "name": "rms run",
+      "kind": "rms_energy_spectrum",
+      "result_id": "210deb9f32484995ae63c5d0b94d05a6",
+      "backend_session_id": "c7124cbc-f5b4-4e20-8451-6c26d8a84a4a",
+      "created_at": "2026-12-19T16:29:30.871313+00:00"
+    }
+  ]
+}

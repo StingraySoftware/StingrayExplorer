@@ -26,6 +26,7 @@ import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import type { Data } from 'plotly.js';
 import PageTemplate from '@/components/common/PageTemplate';
 import PlotlyChart from '@/components/plots/PlotlyChart';
+import RmsNoiseNote from '@/components/analysis/RmsNoiseNote';
 import EventListSelector from '@/components/analysis/EventListSelector';
 import EventSelectionField from '@/components/analysis/EventSelectionField';
 import { useEventListInput } from '@/hooks/useEventListInput';
@@ -384,12 +385,15 @@ const RmsEnergySpectrumPage: React.FC = () => {
                     </Typography>
                   </Box>
                 ) : (
-                  <PlotlyChart workspaceKey={form.chart1}                     data={traces}
-                    layout={{
-                      xaxis: { title: { text: 'Energy (keV)' } },
-                      yaxis: { title: { text: yAxisLabel }, type: 'linear' },
-                    }}
-                  />
+                  <Box component="section" aria-label={yAxisLabel + ' by energy'}>
+                    <PlotlyChart workspaceKey={form.chart1} data={traces}
+                      layout={{
+                        xaxis: { title: { text: 'Energy (keV)' } },
+                        yaxis: { title: { text: yAxisLabel }, type: 'linear' },
+                      }}
+                    />
+                    <RmsNoiseNote />
+                  </Box>
                 )
               ) : (
                 <Box sx={{ py: 10, textAlign: 'center' }}>
