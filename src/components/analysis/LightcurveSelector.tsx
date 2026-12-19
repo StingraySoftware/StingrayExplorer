@@ -41,7 +41,7 @@ export function useSelectedLightcurve(name: string, expectedId: string, active: 
     setLegacy({ name, id: measuredId });
   }
   const id = expectedId || (legacy?.name === name ? legacy.id : measuredId);
-  return { id, available: !!row && (!id || id === measuredId) };
+  return { id, available: !!row && (!id || id === measuredId), dt: row?.dt };
 }
 
 /** Dropdown of light curves stored in the backend (computed or loaded from files). */
