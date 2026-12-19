@@ -2,7 +2,7 @@ import { quickLookFields } from '@/api/quickLookFields';
 import { useTimingJob } from '@/hooks/useTimingJob';
 import { useEventListInput } from '@/hooks/useEventListInput';
 import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
-import { StoredResultNotice } from '@/components/analysis/StoredResult';
+import { StoreAsField, StoredResultNotice, storeAsError, storeAsParam } from '@/components/analysis/StoredResult';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, { useMemo } from 'react';
 import {
@@ -63,10 +63,10 @@ const BispectrumPage: React.FC = () => {
 
   const timingJob = useTimingJob<BispectrumData>('bispectrum', running, job);
   const dtNum = parsePositiveNumber(dt);
-  const maxlagNum = parsePositiveNumber(maxlag);
-  const maxlagInt = maxlagNum === null ? null : Math.round(maxlagNum);
-  const maxlagValid = maxlagInt !== null && maxlagInt >= 1 && maxlagInt <= MAXLAG_CAP;
-  const canRun = selectionError === null && eventList !== '' && dtNum !== null && maxlagValid && !running && backendAvailable;
+  const maxlagInt = parsePositiveNumber(maxlag);
+  const maxlagValid = maxlagInt !== null && Number.isInteger(maxlagInt) && maxlagInt <= MAXLAG_CAP;
+  const canRun = selectionError === null && eventList !== '' && dtNum !== null && maxlagValid &&
+    storeAsError(outputName) === null && !running && backendAvailable;
   const requestParams = {
     event_list_name: eventList,
     ...identity,
@@ -75,7 +75,7 @@ const BispectrumPage: React.FC = () => {
     maxlag: maxlagInt,
     scale,
     window: windowFn,
-    output_name: outputName.trim() || undefined,
+    ...storeAsParam(outputName),
   };
   const currentInputs = { operation: 'bispectrum', ...requestParams };
 
@@ -193,12 +193,7 @@ const BispectrumPage: React.FC = () => {
                     ))}
                   </Select>
                 </FormControl>
-                <TextField
-                  label="Store as (optional)"
-                  size="small"
-                  value={outputName}
-                  onChange={(e) => setOutputName(e.target.value)}
-                />
+                <StoreAsField value={outputName} onChange={setOutputName} />
                 {timingJob.controls}
                 <Button
                   variant="contained"

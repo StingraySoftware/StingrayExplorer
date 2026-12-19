@@ -9,7 +9,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { apiClient } from '@/api/client';
 import { savedAnalyses } from '@/api/projectResults';
 import type { CorrelationData } from '@/api/correlationApi';
-import type { CoherenceData, TimeLagsData } from '@/api/timingApi';
+import type { BispectrumData, CoherenceData, TimeLagsData } from '@/api/timingApi';
+import BispectrumPage from '@/pages/QuickLook/Bispectrum';
+import bispectrum from '@/test/rxteBispectrum.json';
 import CoherencePage from '@/pages/QuickLook/Coherence';
 import TimeLagsPage from '@/pages/QuickLook/TimeLags';
 import timing from '@/test/rxteTiming.json';
@@ -29,6 +31,44 @@ import rms from '@/test/rxteRms.json';
 import variance from '@/test/rxteVariance.json';
 import threshold from '@/test/rxteAvgCovariance.json';
 import legacy from '@/test/rxteAvgCovariance22.json';
+
+it('preserves the RXTE bispectrum and both binning warnings after a gap refusal', async () => {
+  await openM82(<BispectrumPage />);
+  expect(screen.getByText(/Requires one continuous good-time interval/)).toBeVisible();
+  change('Time bin dt (s)', String(bispectrum.request.dt));
+  change('Max lag (bins)', String(bispectrum.request.maxlag));
+  await compute();
+  const expected = bispectrum.data;
+  const checkWarnings = () => {
+    expect(screen.getByText(`dt = ${expected.dt} s`)).toBeVisible();
+    expect(screen.getByLabelText('Time bin dt (s)')).toHaveValue('0.001');
+    for (const warning of expected.warnings) expect(screen.getAllByText(warning)).toHaveLength(1);
+  };
+  await screen.findByText(`dt = ${expected.dt} s`);
+  checkWarnings();
+  const previous = savedAnalyses().Bispectrum;
+  expect(previous.resultInputs).toEqual({ operation: 'bispectrum', ...bispectrum.request,
+    expected_dataset_id: expect.any(String) });
+  const result = previous.result as BispectrumData;
+  compareBands(result.freq, expected.freq);
+  compareBands(result.bispec_mag.flat(), expected.bispec_mag.flat());
+  compareBands(result.bispec_phase.flat(), expected.bispec_phase.flat());
+  const checkMap = () => waitFor(() => {
+    const plot = document.querySelector<HTMLElement & { data: unknown[] }>('.js-plotly-plot');
+    expect(plot?.data[0]).toMatchObject({
+      type: 'heatmap', x: result.freq, y: result.freq, z: result.bispec_mag.map(row => row.map(Math.log10)),
+    });
+  });
+  await checkMap();
+  await userEvent.click(screen.getByLabelText('Event list'));
+  await userEvent.click(await screen.findByRole('option', { name: /gapped/ }));
+  await compute();
+  expect(await screen.findByText(/multiple disjoint intervals would treat gaps as exposure/)).toBeVisible();
+  expect(screen.getByText(/latest request failed/)).toBeVisible();
+  expect(savedAnalyses().Bispectrum).toEqual(previous);
+  await checkMap();
+  checkWarnings();
+});
 
 async function openTiming(page: React.ReactNode, dt: number) {
   await openForm(page);

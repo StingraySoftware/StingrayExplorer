@@ -15,7 +15,7 @@ from routes.correlation_routes import auto_correlation, cross_correlation
 from routes.data_routes import list_event_lists, preview_event_selection
 from routes.result_routes import list_stored_results
 from routes.schema_routes import get_form_schema
-from routes.timing_routes import calculate_coherence, calculate_time_lags
+from routes.timing_routes import calculate_coherence, calculate_time_lags, create_bispectrum
 from routes.varenergy_routes import (
     avg_covariance_spectrum,
     color_evolution,
@@ -26,6 +26,7 @@ from routes.varenergy_routes import (
 )
 from services.state_manager import StateManager
 from tests.mission_rxte import load_observation
+from tests.rxte_bispectrum_cases import bispectrum_cases
 from tests.rxte_correlation_cases import correlation_cases
 from tests.rxte_timing_cases import timing_cases
 
@@ -47,6 +48,9 @@ async def run():
     app.add_api_route("/api/schemas/{form}", get_form_schema, methods=["GET"])
     allowed = {}
     correlations = correlation_cases(state)
+    bispectrum = "/api/timing/bispectrum"
+    allowed[bispectrum] = list(bispectrum_cases(state).values())
+    app.add_api_route(bispectrum, create_bispectrum, methods=["POST"])
     timings = timing_cases(state)
     for name, handler in (("coherence", calculate_coherence), ("time-lags", calculate_time_lags)):
         route = f"/api/timing/{name}"
