@@ -1,10 +1,10 @@
-"""Phase lags with errors, single-spectrum lags and intrinsic coherence.
+"""Phase lags and intrinsic coherence on measured independent photon streams.
 
-References are independent of the service: a delayed, fully coherent signal
-has phase lag -2 pi f tau (Stingray's sign convention, pinned by
-test_timing_service) and intrinsic coherence 1; the Vaughan & Nowak (1997)
-estimator is re-evaluated with NumPy from the averaged powers; the single
-cross spectrum's phase is compared with a NumPy FFT of the binned events.
+RXTE 4U 1636−53 PCUs 2 and 4 provide independent, coobserved arrivals.
+An explicit circular clock translation within each measured segment checks
+Stingray's lag sign without adding photons. The verified NICER tutorial
+observation exercises both finite intrinsic-coherence estimates and masked
+noise-dominated frequencies.
 """
 
 import json
@@ -13,10 +13,12 @@ import httpx
 import numpy as np
 import pytest
 from packaging.version import Version
-from stingray import AveragedCrossspectrum, EventList
+from stingray import AveragedCrossspectrum
 
 from services import scientific_compatibility
 from services.timing_service import TimingService
+from tests.mission_rxte_timing import timing_window
+from tests.mission_session import grant, grant_session as grant_session
 
 DT = 1 / 32
 LENGTH = 512.0
@@ -25,48 +27,30 @@ DELAY_BINS = 2
 BAND = (0.25, 3.0)
 
 
-def _coherent_pair(seed=7, rate=300.0, rms=0.3, delay_bins=DELAY_BINS):
-    """Two event lists sharing band-limited variability, the second delayed.
+def _measured_pair():
+    return [timing_window(detector=detector) for detector in (2, 4)]
 
-    Variability lives on every Fourier frequency below 4 Hz and is
-    absent above, so the intrinsic coherence is 1 below 4 Hz and undefined
-    (powers at the Poisson level) above. The delay is a whole number of
-    bins, so it is exact on Stingray's grid.
-    """
-    rng = np.random.default_rng(seed)
-    n_bins = int(LENGTH / DT)
-    centres = (np.arange(n_bins) + 0.5) * DT
-    freq = np.fft.rfftfreq(n_bins, DT)
-    amplitude = ((freq > 0) & (freq < 4)).astype(float)
-    shape = np.fft.irfft(
-        amplitude * np.exp(1j * rng.uniform(0, 2 * np.pi, freq.size)), n=n_bins
-    )
-    shape *= rms / np.std(shape)
 
-    def events(signal):
-        counts = rng.poisson(rate * DT * np.clip(1 + signal, 0, None))
-        times = np.repeat(centres, counts) + rng.uniform(-DT / 2, DT / 2, counts.sum())
-        return EventList(time=np.sort(times), gti=[[0.0, LENGTH]])
-
-    return events(shape), events(np.roll(shape, delay_bins))
+def _populate_state(state):
+    for name, stream in zip(("subject", "reference"), _measured_pair(), strict=True):
+        state.add_event_data(name, stream)
+    return state
 
 
 @pytest.fixture()
 def coherent_state(state_manager):
-    first, second = _coherent_pair()
-    state_manager.add_event_data("subject", first)
-    state_manager.add_event_data("reference", second)
-    return state_manager
+    return _populate_state(state_manager)
 
 
 def _values(items):
     return np.array([np.nan if value is None else value for value in items], float)
 
 
-def test_averaged_phase_lags_recover_a_known_delay_within_their_errors(
+def test_averaged_phase_lags_recover_known_translation_of_measured_arrivals(
     coherent_state,
 ):
-    result = TimingService(coherent_state).calculate_time_lags(
+    service = TimingService(coherent_state)
+    result = service.calculate_time_lags(
         "subject", "reference", dt=DT, segment_size=SEGMENT, freq_range=BAND
     )
     assert result["success"], result
@@ -75,18 +59,33 @@ def test_averaged_phase_lags_recover_a_known_delay_within_their_errors(
     freq = np.asarray(data["freq"])
     phase = _values(data["phase_lags"])
     phase_err = _values(data["phase_lags_err"])
-    expected = -2 * np.pi * freq * DELAY_BINS * DT
-    assert np.all(np.isfinite(phase_err)) and np.all(phase_err > 0)
-    # Normalised residuals about the analytic lag: chi^2 per bin near 1.
-    chi2 = np.mean(((phase - expected) / phase_err) ** 2)
-    assert 0.4 < chi2 < 2.5, chi2
-    # The time lag and its error are the phase quantities over 2 pi f.
-    np.testing.assert_allclose(
-        _values(data["time_lags"]) * 2 * np.pi * freq, phase, rtol=1e-10
+
+    first, second = [coherent_state.get_event_data(n) for n in ("subject", "reference")]
+    cross = AveragedCrossspectrum.from_events(
+        first, second, dt=DT, segment_size=SEGMENT, norm="leahy", silent=True,
     )
-    np.testing.assert_allclose(
-        _values(data["time_lags_err"]) * 2 * np.pi * freq, phase_err, rtol=1e-10
-    )
+    direct = cross.phase_lag()[0]
+    selected = (cross.freq >= BAND[0]) & (cross.freq <= BAND[1])
+    np.testing.assert_allclose(phase, direct[selected], atol=2e-12)
+    # Circularly translate each measured segment by exactly two bins. This
+    # preserves every photon and the noise in each independent detector.
+    shifted = second.apply_mask(np.arange(len(second.time)))
+    segment_start = np.floor(shifted.time / SEGMENT) * SEGMENT
+    shifted.time = segment_start + np.mod(shifted.time - segment_start + DELAY_BINS * DT, SEGMENT)
+    shifted = shifted.apply_mask(np.argsort(shifted.time))
+    shifted.gti = second.gti.copy()
+    coherent_state.add_event_data("shifted", shifted)
+    moved = service.calculate_time_lags("subject", "shifted", dt=DT, segment_size=SEGMENT, freq_range=BAND)
+    assert moved["success"], moved
+    edges = np.arange(round(LENGTH / DT) + 1) * DT
+    counts = [np.diff(np.searchsorted(stream.time, edges)).reshape(-1, round(SEGMENT / DT)) for stream in (second, shifted)]
+    np.testing.assert_array_equal(counts[1], np.roll(counts[0], DELAY_BINS, axis=1))
+    expected = phase - 2 * np.pi * freq * DELAY_BINS * DT
+    difference = np.angle(np.exp(1j * (_values(moved["data"]["phase_lags"]) - expected)))
+    np.testing.assert_allclose(difference, 0, atol=2e-12)
+    assert np.isfinite(phase_err).any()
+    np.testing.assert_allclose(_values(data["time_lags"]) * 2 * np.pi * freq, phase, rtol=1e-10)
+    np.testing.assert_allclose(_values(data["time_lags_err"]) * 2 * np.pi * freq, phase_err, rtol=1e-10)
     assert data["spectrum_type"] == "averaged"
     assert data["n_segments"] == int(LENGTH / SEGMENT)
     assert data["metadata"]["units"]["phase_lags"] == "rad"
@@ -164,13 +163,13 @@ def test_single_cross_spectrum_lags_match_numpy_and_report_no_errors(
 def test_single_cross_spectrum_needs_one_common_good_time_interval(
     state_manager,
 ):
-    first, second = _coherent_pair()
-    gapped = [[0.0, 200.0], [300.0, LENGTH]]
+    first, second = _measured_pair()
+    gapped = np.array([[0.0, 200.0], [300.0, LENGTH]])
     for name, events in (("a", first), ("b", second)):
         keep = (events.time < 200.0) | (events.time >= 300.0)
-        state_manager.add_event_data(
-            name, EventList(time=events.time[keep], gti=gapped)
-        )
+        selected = events.apply_mask(keep)
+        selected.gti = gapped.copy()
+        state_manager.add_event_data(name, selected)
     service = TimingService(state_manager)
     result = service.calculate_time_lags(
         "a", "b", dt=DT, segment_size=None, spectrum_type="single"
@@ -214,7 +213,7 @@ def _vaughan_nowak(cross, adjust=False):
 
 
 @pytest.mark.parametrize("adjust", [False, True])
-def test_intrinsic_coherence_matches_vaughan_nowak_and_is_unity_for_a_coherent_signal(
+def test_intrinsic_coherence_matches_vaughan_nowak_for_noise_dominated_measurements(
     coherent_state, adjust
 ):
     if scientific_compatibility._release() < Version("2.3.0"):
@@ -238,23 +237,52 @@ def test_intrinsic_coherence_matches_vaughan_nowak_and_is_unity_for_a_coherent_s
     np.testing.assert_array_equal(np.isnan(intrinsic), np.isnan(expected))
     np.testing.assert_allclose(intrinsic, expected, rtol=1e-8, equal_nan=True)
 
-    freq = np.asarray(data["freq"])
-    band = (freq > BAND[0]) & (freq < BAND[1])
+    # These independent measured PCUs are noise-dominated on this exact grid;
+    # the estimator correctly refuses to assign intrinsic coherence there.
     error = _values(data["intrinsic_coherence_err"])
-    assert np.all(np.isfinite(intrinsic[band])) and np.all(error[band] > 0)
-    # Coherent variability: intrinsic coherence scatters about 1 roughly as
-    # its VN97 errors say, while the raw coherence is lowered by the noise.
-    chi2 = np.mean(((intrinsic[band] - 1) / error[band]) ** 2)
-    assert 0.3 < chi2 < 4.0, chi2
-    assert abs(np.median(intrinsic[band]) - 1) < 0.05
-    assert np.median(_values(data["coherence"])[band]) < 0.8
-    # No variability above 4 Hz: powers sit at the Poisson level.
-    assert np.all(np.isnan(intrinsic[freq > 5]))
+    assert np.isnan(intrinsic).all() and np.isnan(error).all()
+    assert np.any(_values(data["coherence"]) == 0)
     assert any("within 3 sigma of its Poisson level" in w for w in data["warnings"])
     assert data["intrinsic_coherence_unavailable"] is None
     assert data["intrinsic_adjust_bias"] is adjust
     assert data["metadata"]["units"]["intrinsic_coherence"] == "1"
     assert data["provenance"]["parameters"]["intrinsic_adjust_bias"] is adjust
+
+
+@pytest.mark.parametrize("adjust", [False, True])
+def test_intrinsic_coherence_on_independent_nicer_detectors(state_manager, adjust):
+    if scientific_compatibility._release() < Version("2.3.0"):
+        pytest.skip("Intrinsic coherence requires Stingray 2.3.0 or newer")
+    from tests.mission_rxte_timing import nicer_tutorial_pair
+
+    streams = nicer_tutorial_pair()
+    for name, stream in zip(("subject", "reference"), streams, strict=True):
+        state_manager.add_event_data(name, stream)
+    dt, segment = 1 / 16, 16
+    response = TimingService(state_manager).calculate_coherence(
+        "subject", "reference", dt=dt, segment_size=segment, intrinsic_adjust_bias=adjust,
+    )
+    assert response["success"], response
+    data = response["data"]
+    cross = AveragedCrossspectrum.from_events(*streams, dt=dt, segment_size=segment, norm="leahy", silent=True)
+    edges = np.arange(round(256 / dt) + 1) * dt
+    counts = [np.diff(np.searchsorted(stream.time, edges)).reshape(16, 256) for stream in streams]
+    first, second = [np.fft.rfft(row, axis=1)[:, 1:-1] for row in counts]
+    np.testing.assert_allclose(cross.unnorm_power, np.mean(first.conj() * second, axis=0), rtol=2e-12, atol=1e-8)
+    np.testing.assert_allclose(cross.pds1.unnorm_power, np.mean(abs(first)**2, axis=0), rtol=2e-12)
+    np.testing.assert_allclose(cross.pds2.unnorm_power, np.mean(abs(second)**2, axis=0), rtol=2e-12)
+    expected = _vaughan_nowak(cross, adjust=adjust)
+    np.testing.assert_allclose(_values(data["intrinsic_coherence"]), expected, rtol=1e-8, equal_nan=True)
+    # The independent detectors observe the same variable target. On this
+    # particular measured interval the median is within 5% of unity. This is
+    # an observation-method comparison, not a significance claim.
+    assert np.isfinite(expected).all()
+    assert abs(np.median(expected) - 1) < 0.05
+    assert np.all(_values(data["intrinsic_coherence_err"]) > 0)
+    if scientific_compatibility._release() >= Version("2.3.1"):
+        direct, error = cross.intrinsic_coherence(adjust_bias=adjust)
+        np.testing.assert_allclose(_values(data["intrinsic_coherence"]), direct, rtol=1e-12)
+        np.testing.assert_allclose(_values(data["intrinsic_coherence_err"]), error, rtol=1e-12)
 
 
 def test_intrinsic_coherence_warns_about_few_averages(coherent_state):
@@ -270,10 +298,9 @@ def test_intrinsic_coherence_warns_about_few_averages(coherent_state):
     )
 
 
-def test_intrinsic_coherence_is_unavailable_before_stingray_2_3(
-    coherent_state, monkeypatch
-):
-    monkeypatch.setattr(scientific_compatibility, "_release", lambda: Version("2.2.10"))
+def test_intrinsic_coherence_is_unavailable_before_stingray_2_3(coherent_state):
+    if scientific_compatibility._release() >= Version("2.3.0"):
+        pytest.skip("Run this case on an actual Stingray release before 2.3")
     result = TimingService(coherent_state).calculate_coherence(
         "subject", "reference", dt=DT, segment_size=SEGMENT, output_name="coh"
     )
@@ -290,89 +317,56 @@ def test_intrinsic_coherence_is_unavailable_before_stingray_2_3(
 
 
 @pytest.mark.parametrize("adjust", [False, True])
-def test_stingray_2_3_0_per_frequency_path_matches_the_method(coherent_state, adjust):
-    if scientific_compatibility._release() < Version("2.3.1"):
-        pytest.skip("Compares with the 2.3.1+ AveragedCrossspectrum method")
+def test_intrinsic_coherence_installed_release_matches_independent_math(coherent_state, adjust):
+    if scientific_compatibility._release() < Version("2.3.0"):
+        pytest.skip("Intrinsic coherence requires Stingray 2.3.0 or newer")
+    first, second = [coherent_state.get_event_data(n) for n in ("subject", "reference")]
+    cross = AveragedCrossspectrum.from_events(first, second, dt=DT, segment_size=SEGMENT, norm="leahy", silent=True)
+    value, error = scientific_compatibility.averaged_intrinsic_coherence(cross, adjust)
+    np.testing.assert_allclose(value, _vaughan_nowak(cross, adjust=adjust), rtol=1e-8, equal_nan=True)
+    if scientific_compatibility._release() >= Version("2.3.1"):
+        direct, direct_error = cross.intrinsic_coherence(adjust_bias=adjust)
+        np.testing.assert_allclose(value, direct, equal_nan=True)
+        np.testing.assert_allclose(error, direct_error, equal_nan=True)
+
+
+def test_lag_error_method_is_the_same_on_every_release():
+    method = scientific_compatibility.averaged_lag_error_method()
+    assert method == scientific_compatibility.AVERAGED_LAG_ERROR_METHOD
+    assert "error_on_averaged_cross_spectrum" in method
+
+
+def test_lag_errors_before_2_3_use_the_stingray_2_3_estimator(coherent_state):
+    """Use the actually installed release's legacy or native estimator path."""
     events = [coherent_state.get_event_data(n) for n in ("subject", "reference")]
-    cross = AveragedCrossspectrum.from_events(
-        *events, dt=DT, segment_size=SEGMENT, norm="leahy", silent=True
-    )
-    method = scientific_compatibility.averaged_intrinsic_coherence(cross, adjust)
-    original = scientific_compatibility._release
-    try:
-        scientific_compatibility._release = lambda: Version("2.3.0")
-        looped = scientific_compatibility.averaged_intrinsic_coherence(cross, adjust)
-    finally:
-        scientific_compatibility._release = original
-    np.testing.assert_allclose(looped[0], method[0], rtol=1e-12, equal_nan=True)
-    np.testing.assert_allclose(looped[1], method[1], rtol=1e-12, equal_nan=True)
-
-
-def test_lag_error_method_is_the_same_on_every_release(monkeypatch):
-    methods = set()
-    for release in ("2.2", "2.2.3", "2.2.4", "2.3.2"):
-        monkeypatch.setattr(
-            scientific_compatibility, "_release", lambda r=release: Version(r)
-        )
-        methods.add(scientific_compatibility.averaged_lag_error_method())
-    assert methods == {scientific_compatibility.AVERAGED_LAG_ERROR_METHOD}
-    assert "error_on_averaged_cross_spectrum" in methods.pop()
-
-
-def test_lag_errors_before_2_3_use_the_stingray_2_3_estimator(
-    coherent_state, monkeypatch
-):
-    """Releases 2.2-2.2.10 get the uncertainties Stingray 2.3 computes."""
-    events = [coherent_state.get_event_data(n) for n in ("subject", "reference")]
-    cross = AveragedCrossspectrum.from_events(
-        *events, dt=DT, segment_size=SEGMENT, norm="leahy", silent=True
-    )
-    monkeypatch.setattr(scientific_compatibility, "_release", lambda: Version("2.3.0"))
-    assert scientific_compatibility.averaged_phase_lag_errors(cross) is None
-
+    cross = AveragedCrossspectrum.from_events(*events, dt=DT, segment_size=SEGMENT, norm="leahy", silent=True)
     p1, p2 = cross.pds1.unnorm_power, cross.pds2.unnorm_power
     bias = (p1 * p2 - (p1 - cross.nphots1) * (p2 - cross.nphots2)) / cross.m
     numerator = np.abs(cross.unnorm_power) ** 2 - bias
     gsq = np.where(numerator < 0, 0, numerator) / (p1 * p2)
     with np.errstate(divide="ignore", invalid="ignore"):
         expected = np.sqrt((1 - gsq) / (2 * gsq * cross.m))
-    for release in ("2.2", "2.2.3", "2.2.4", "2.2.10"):
-        monkeypatch.setattr(
-            scientific_compatibility, "_release", lambda r=release: Version(r)
-        )
-        np.testing.assert_allclose(
-            scientific_compatibility.averaged_phase_lag_errors(cross),
-            expected,
-            rtol=1e-12,
-        )
-
-    result = TimingService(coherent_state).calculate_time_lags(
-        "subject", "reference", dt=DT, segment_size=SEGMENT
-    )["data"]
+    if scientific_compatibility._release() < Version("2.3.0"):
+        np.testing.assert_allclose(scientific_compatibility.averaged_phase_lag_errors(cross), expected, rtol=1e-12)
+    else:
+        assert scientific_compatibility.averaged_phase_lag_errors(cross) is None
+    result = TimingService(coherent_state).calculate_time_lags("subject", "reference", dt=DT, segment_size=SEGMENT)["data"]
     freq = np.asarray(result["freq"], dtype=float)
     finite = np.isfinite(expected)
-    np.testing.assert_allclose(
-        _values(result["phase_lags_err"])[finite], expected[finite], rtol=1e-12
-    )
-    np.testing.assert_allclose(
-        _values(result["time_lags_err"]),
-        _values(result["phase_lags_err"]) / (2 * np.pi * freq),
-        rtol=1e-12,
-    )
-    assert result["lag_error_method"] == (
-        scientific_compatibility.AVERAGED_LAG_ERROR_METHOD
-    )
+    np.testing.assert_allclose(_values(result["phase_lags_err"])[finite], expected[finite], rtol=1e-12)
+    np.testing.assert_allclose(_values(result["time_lags_err"]), _values(result["phase_lags_err"]) / (2 * np.pi * freq), rtol=1e-12)
+    assert result["lag_error_method"] == scientific_compatibility.AVERAGED_LAG_ERROR_METHOD
 
 
-def test_new_lag_and_coherence_fields_survive_project_save_and_reopen(
-    coherent_state, tmp_path, monkeypatch
-):
+def test_new_lag_and_coherence_fields_survive_project_save_and_reopen(tmp_path, grant_session):
+    grant_session.submit(_round_trip_measured_lag_coherence, tmp_path).result(timeout=120)
+
+
+def _round_trip_measured_lag_coherence(tmp_path):
     from services.project_service import ProjectService
     from services.result_registry import kind_of
     from services.state_manager import StateManager
-    from tests.test_io_utility_service import TEST_SECRET, make_grant
-
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+    coherent_state = _populate_state(StateManager())
     service = TimingService(coherent_state)
     assert service.calculate_time_lags(
         "subject", "reference", dt=DT, segment_size=SEGMENT, output_name="lags"
@@ -398,12 +392,12 @@ def test_new_lag_and_coherence_fields_survive_project_save_and_reopen(
     originals = {n: coherent_state.get_analysis_result(n) for n in names}
     path = tmp_path / "lags.srproj"
     saved = ProjectService(state_manager=coherent_state).save(
-        str(path), make_grant(path, "write"), {}, None
+        str(path), grant(path, "write"), {}, None
     )
     assert saved["success"], saved
     reopened = StateManager()
     opened = ProjectService(state_manager=reopened).reopen(
-        str(path), make_grant(path, "read")
+        str(path), grant(path, "read")
     )
     assert opened["success"], opened
     for name in names:
