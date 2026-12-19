@@ -719,13 +719,15 @@ def _event_row_count(reader) -> int:
     return int(rows)
 
 
-def _fits_event_gtis(reader, interval=None):
+def _fits_event_gtis(reader, interval=None, *, cancellation_check=None):
     """Match the clock of the events returned by Stingray's slice reader.
 
     The reader searches unshifted file times and keeps its GTIs on that
     clock. Both event slices and time-only chunks include reader.timezero.
     """
-    clock, aligned, _ = read_event_timing(reader.fname, reader)
+    clock, aligned, _ = read_event_timing(
+        reader.fname, reader, cancellation_check=cancellation_check
+    )
     if clock is None:
         raise ValueError("Check FITS time units and reference frames before a segmented scan")
     if aligned is not None:
@@ -3351,6 +3353,7 @@ class DataService(BaseService):
         file_grant: str | None = None,
         *,
         _file_source: GrantedReadFile | None = None,
+        _cancellation_check=None,
     ) -> Dict[str, Any]:
         """Inspect metadata only through the exact granted input."""
         fmt = require_input_event_format(fmt)
@@ -3358,14 +3361,20 @@ class DataService(BaseService):
             selected = stack.enter_context(
                 _open_granted_source(file_path, file_grant, _file_source)
             )
-            stream = stack.enter_context(_partial_event_source(selected, fmt, None))
-            return self._get_file_metadata_from_stream(stream, selected.size_bytes, fmt)
+            stream = stack.enter_context(
+                _partial_event_source(selected, fmt, _cancellation_check)
+            )
+            return self._get_file_metadata_from_stream(
+                stream, selected.size_bytes, fmt, cancellation_check=_cancellation_check
+            )
 
     def _get_file_metadata_from_stream(
         self,
         file_stream: BinaryIO | str,
         file_size: int,
         fmt: str,
+        *,
+        cancellation_check=None,
     ) -> Dict[str, Any]:
         """
         Get metadata from a FITS file without loading the full data.
@@ -3389,6 +3398,7 @@ class DataService(BaseService):
             Result dictionary with file metadata
         """
         try:
+            _raise_if_cancelled(cancellation_check)
             # Check format
             is_fits = fmt in ("ogip", "fits")
             if not is_fits:
@@ -3472,9 +3482,13 @@ class DataService(BaseService):
                 if not detector_gtis:
                     original_gti = _preview_gtis(hdulist, events_hdu, clock)
 
+            _raise_if_cancelled(cancellation_check)
             if detector_gtis:
                 with _partial_fits_reader(file_stream, data_kind="times") as reader:
-                    original_gti = _fits_event_gtis(reader)
+                    original_gti = _fits_event_gtis(
+                        reader, cancellation_check=cancellation_check
+                    )
+            _raise_if_cancelled(cancellation_check)
 
             # Calculate duration
             duration = (
@@ -3538,6 +3552,13 @@ class DataService(BaseService):
                 message=f"Metadata retrieved: {total_events} events, {file_size_mb:.1f} MB, {gti_count} GTI",
             )
 
+        except InterruptedError:
+            return self.create_result(
+                success=False,
+                data=None,
+                message="File metadata preview cancelled",
+                error="metadata_cancelled",
+            )
         except Exception:
             return self.create_result(
                 success=False,

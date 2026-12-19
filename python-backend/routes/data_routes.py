@@ -5,6 +5,7 @@ API routes for EventList data operations.
 import asyncio
 import json
 import logging
+import threading
 from typing import Annotated, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -584,6 +585,7 @@ async def load_event_list_by_event_count(
 @router.post("/metadata")
 async def get_file_metadata(
     request: GetFileMetadataRequest,
+    connection: Request,
     service: DataService = Depends(get_data_service),
 ):
     """
@@ -595,13 +597,30 @@ async def get_file_metadata(
 
     Uses asyncio.to_thread() to avoid blocking the event loop.
     """
-    return await _run_data_operation(
-        "metadata",
-        service.get_file_metadata,
-        file_path=request.file_path,
-        file_grant=request.file_grant,
-        fmt=request.fmt,
-    )
+    cancelled = threading.Event()
+
+    async def watch_disconnect():
+        # FastAPI has already consumed and validated the complete JSON body.
+        while True:
+            if (await connection.receive())["type"] == "http.disconnect":
+                cancelled.set()
+                return
+
+    watcher = asyncio.create_task(watch_disconnect())
+    try:
+        return await _run_data_operation(
+            "metadata",
+            service.get_file_metadata,
+            file_path=request.file_path,
+            file_grant=request.file_grant,
+            fmt=request.fmt,
+            _cancellation_check=cancelled.is_set,
+        )
+    finally:
+        # A cancelled coroutine cannot interrupt a running to_thread call.
+        cancelled.set()
+        watcher.cancel()
+        await asyncio.gather(watcher, return_exceptions=True)
 
 
 # =========================================================================
