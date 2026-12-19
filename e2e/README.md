@@ -28,6 +28,15 @@ relative and absolute error for rounding. The exported arrays must match
 the stored values exactly. This check also covers the RXTE step of
 `--bundled-example` separately from the legacy harness.
 
+## Native RXTE correction workflow
+
+Follow **RXTE live fractions, background and baseline** in the
+[qualification guide](../docs/source/qualification.rst). Use
+`create_workspace_fixture.py DIRECTORY --corrections` on its own for
+the measured inputs. The checker accepts `--correction-project PATH`
+for each native save. It compares five stored curves and the edited
+iteration count without invoking the broader workspace harness.
+
 ## Native AstroSat time selections
 
 Prepare the two files in a fresh directory with

@@ -1,4 +1,4 @@
-"""Prepare measured Crab rows or legacy workspace inputs for desktop checks."""
+"""Prepare measured mission rows or legacy workspace inputs for desktop checks."""
 
 from hashlib import sha256
 from pathlib import Path
@@ -153,29 +153,59 @@ def create_rate_fixtures(directory: Path) -> None:
 
 
 def create_correction_fixtures(directory: Path) -> None:
-    """Two independent rates on a common grid with a low-exposure bin."""
-    bins = np.arange(32)
+    """Use disjoint RXTE PCA pulse-height bands for correction arithmetic."""
+    source = Path(__file__).resolve().parents[1] / "files/data/xte_gx_test.evt.gz"
+    digest = sha256(source.read_bytes()).hexdigest()
+    if digest != "34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d":
+        raise ValueError("Unexpected M82 observation")
+    starts = np.arange(32)
     fractions = np.ones(32)
     fractions[[0, 7, 15]] = [0.9375, 0.8125, 0.5]
-    for name, rate in (
-        ("raw_signal", 10 + bins % 7 + 4 * (bins > 15)),
-        ("raw_sky", 5 + bins % 3),
-    ):
+    with fits.open(source) as hdus:
+        for hdu in hdus:
+            if hdu.verify_checksum() != 1 or hdu.verify_datasum() != 1:
+                raise ValueError("Invalid M82 FITS checksum")
+        photons = hdus["XTE_SE"]
+        header = photons.header
+        assert header["TIMEPIXR"] == 0 and header["TIMEZERO"] == 0
+        # Exact binary shift inside the common GTI. The half-tick shift
+        # applies to individual photon times, never to the GTI edges.
+        days = 5830.99365234375
+        offset = days * 86400
+        assert all(
+            h.data["START"][0] <= offset and h.data["STOP"][0] >= offset + 32
+            for h in hdus if h.name == "GTI"
+        )
+        times = photons.data["TIME"] + header["TIMEDEL"] / 2 - offset
+        pha = photons.data["PHA"].copy()
+        clock = dict(
+            MJDREFI=header["MJDREFI"] + int(days),
+            MJDREFF=header["MJDREFF"] + (days - int(days)),
+            TIMESYS=header["TIMESYS"], TIMEREF=header["TIMEREF"],
+            PLEPHEM=header["PLEPHEM"], TIMEUNIT="s", TIMEZERO=0.0,
+        )
+    for name, select in (("raw_signal", pha < 64), ("raw_sky", pha >= 64)):
+        # Take a measured leading interval per bin. These are selection
+        # fractions, not an instrument live-time calibration or a sky region.
+        band = times[select]
+        rate = np.searchsorted(band, starts + fractions) - np.searchsorted(band, starts)
         table = fits.BinTableHDU.from_columns([
-            fits.Column(name="TIME", format="D", unit="s", array=bins + 0.5),
+            fits.Column(name="TIME", format="D", unit="s", array=starts + 0.5),
             fits.Column(name="RATE", format="D", unit="count/s", array=rate),
-            fits.Column(name="RATE_ERR", format="D", array=rate / 8),
+            fits.Column(name="RATE_ERR", format="D", unit="count/s", array=np.sqrt(rate)),
             fits.Column(name="FRACEXP", format="D", array=fractions),
         ], name="RATE")
         table.header.update(
-            TELESCOP="NICER", INSTRUME="XTI", MJDREFI=58000, MJDREFF=0.0,
-            TIMESYS="TT", TIMEREF="LOCAL", TIMEUNIT="s", TIMEDEL=1.0,
-            TSTART=0.0, TSTOP=32.0,
+            **clock, TIMEDEL=1.0, TSTART=0.0, TSTOP=32.0, TIMEPIXR=0.5,
+            TELESCOP=header["TELESCOP"], INSTRUME=header["INSTRUME"],
+            OBJECT=header["OBJECT"], SRCSHA=digest,
+            PHACUT="PHA < 64" if name == "raw_signal" else "PHA >= 64",
         )
         gti = fits.BinTableHDU.from_columns([
-            fits.Column(name="START", format="D", array=[0.0]),
-            fits.Column(name="STOP", format="D", array=[32.0]),
+            fits.Column(name="START", format="D", unit="s", array=starts[:1]),
+            fits.Column(name="STOP", format="D", unit="s", array=starts[-1:] + 1),
         ], name="GTI")
+        gti.header.update(**clock)
         fits.HDUList([fits.PrimaryHDU(), table, gti]).writeto(
             directory / f"{name}.fits", checksum=True
         )

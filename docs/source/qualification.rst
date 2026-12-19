@@ -261,6 +261,49 @@ Garwood intervals and overlap-weighted quadrature allow relative
 error 2 × 10⁻¹⁴ for quantile evaluation and summation. The count
 and time arrays must agree exactly.
 
+RXTE live fractions, background and baseline
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Continue with the same M82 observation in an empty session. From the
+repository root, run
+``python e2e/create_workspace_fixture.py DIRECTORY --corrections``
+in an empty output directory. The two tables use pulse heights below
+64 and at least 64. Both sample the first 32 whole seconds after
+shifting MJDREF by 5830.99365234375 days to 55183.994348917826,
+TDB, SOLARSYSTEM, JPL-DE430. Photon times include the half-tick
+correction. Both source GTIs cover the selected interval. Keep the
+first 15/16, 13/16 and 1/2 second in bins 0, 7 and 15 respectively
+and the entire second in all other bins. These are selection cuts.
+The control band tests arithmetic only. It cannot determine the
+physical sky background or detector live time.
+
+#. Load ``raw_signal.fits`` and ``raw_sky.fits`` through **Data Ingestion
+   → Light Curve** with minimum exposure 0.75. Keep the suggested names.
+   Each should report one excluded bin. Check that zero disables loading.
+#. In **QuickLook Analysis → Light Curve**, view ``raw_signal``.
+   **Correct exposure** with minimum 0.8 should yield ``clean`` with
+   31 bins and a gap from 15 to 16 s. Check that 1.1 disables submission.
+#. View ``clean`` and use **Subtract background → Separate light curve**.
+   The same curve cannot be used twice. Choose ``raw_sky``, scale 0.25
+   and output ``net``. View it and **Subtract baseline** with smoothing
+   250, asymmetry 0.04 and six iterations. Check that 5.5 disables
+   submission. View ``residual`` and change the draft to eight iterations
+   without recalculating. Save as ``corrections.srproj``.
+#. Run ``python e2e/check_workspace_products.py DIRECTORY --correction-project DIRECTORY/corrections.srproj``.
+   Repeat the project option to check later saves.
+
+The checker counts photons from both bands independently, then uses
+`lcurve_from_fits <https://docs.stingray.science/en/stable/api.html#stingray.io.lcurve_from_fits>`_
+on the same measurements with the ``RATE_ERR`` label changed in memory
+to ``ERROR``. Accepted errors match exactly. Explorer zeros the rejected
+error. Stingray leaves it unscaled. For the retained bins the net error
+is the quadrature sum of the two scaled standard errors. Compare
+`baseline_als <https://docs.stingray.science/en/stable/api.html#stingray.utils.baseline_als>`_
+with offset correction disabled and a separate dense solve on each
+side of the gap. Allow 10⁻¹⁰ relative and 10⁻⁹ counts absolute for
+solver differences and cancellation near zero. Reported errors omit
+baseline fit uncertainty and detrending correlations.
+
 Logarithmic power spectrum bins
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

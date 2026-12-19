@@ -942,7 +942,99 @@ def check_weighted(directory, archive, manifest, result_id):
     np.testing.assert_array_equal(_array(archive, original["_counts"]), np.histogram(times, edges)[0])
 
 
-def check_corrections(directory, archive, manifest, ids):
+def check_rxte_correction_inputs(directory, archive, manifest, ids):
+    """Count accepted photons from the original mission, independently of bin generation."""
+    from stingray.io import lcurve_from_fits
+
+    path = Path(__file__).resolve().parents[1] / "files/data" / RXTE_SAMPLE
+    assert sha256(path.read_bytes()).hexdigest() == RXTE_SHA256
+    with fits.open(path) as hdus:
+        for hdu in hdus:
+            assert hdu.verify_checksum() == hdu.verify_datasum() == 1
+        raw = hdus["XTE_SE"]
+        assert raw.header["TIMEPIXR"] == 0 and raw.header["TIMEDEL"] == 2**-20
+        assert raw.header["TIMESYS"] == "TDB" and raw.header["TIMEZERO"] == 0
+        stamps = raw.data["TIME"] + 2**-21
+        pha = raw.data["PHA"].copy()
+        intervals = [h.data[0] for h in hdus if h.name == "GTI"]
+        assert len(intervals) == 2
+        days = np.ceil(max(g["START"] for g in intervals) * 4096 / 86400) / 4096
+        origin = days * 86400
+        assert origin + 32 <= min(g["STOP"] for g in intervals)
+        epoch = raw.header["MJDREFI"] + raw.header["MJDREFF"] + days
+    fractions = np.ones(32)
+    fractions[[0, 7, 15]] = [15/16, 13/16, 1/2]
+    valid = fractions >= 0.75
+    curves = manifest["state"]["$dict"]["lightcurve_data"]["$dict"]
+    for name, selected, total in (("raw_signal", pha < 64, 521), ("raw_sky", pha >= 64, 536)):
+        measured = np.array([
+            np.count_nonzero(selected & (stamps >= origin+i) & (stamps < origin+i+fraction))
+            for i, fraction in enumerate(fractions)
+        ])
+        assert measured.sum() == total
+        filename = directory / f"{name}.fits"
+        with fits.open(filename) as hdus:
+            for hdu in hdus:
+                assert hdu.verify_checksum() == hdu.verify_datasum() == 1
+            table = hdus["RATE"]
+            assert table.header["SRCSHA"] == RXTE_SHA256
+            assert table.header["PHACUT"] == ("PHA < 64" if name == "raw_signal" else "PHA >= 64")
+            assert table.columns["TIME"].unit == "s"
+            assert table.columns["RATE"].unit == table.columns["RATE_ERR"].unit == "count/s"
+            np.testing.assert_array_equal(table.data["RATE"], measured)
+            np.testing.assert_array_equal(table.data["RATE_ERR"], np.sqrt(measured))
+            np.testing.assert_array_equal(table.data["FRACEXP"], fractions)
+            # Stingray reads ERROR, not RATE_ERR. Change only that label in
+            # memory so its uncertainty path sees the same measurements.
+            table.columns.change_name("RATE_ERR", "ERROR")
+            stream = BytesIO()
+            hdus.writeto(stream, checksum=True)
+        stream.seek(0)
+        direct = lcurve_from_fits(stream, ratehdu=1, ratecolumn="RATE", gtistring="GTI", fracexp_limit=0.75)
+        assert direct["mjdref"] == epoch and direct["dt"] == 1
+        curve = curves[name]["attributes"]["$dict"]
+        identity = curve["result_identity"]["$dict"]
+        assert identity["result_id"] == ids[name] == manifest["lightcurve_ids"][name]
+        record = identity["inputs"][0]["$dict"]
+        assert record["sha256"] == sha256(filename.read_bytes()).hexdigest()
+        assert record["fracexp_limit"] == 0.75 and record["error_column"] == "RATE_ERR"
+        assert record["excluded_bins"] == 1 and record["reader"] == "stingray.io.lcurve_from_fits"
+        np.testing.assert_array_equal(_array(archive, curve["exposure_accepted"]), valid)
+        np.testing.assert_array_equal(_array(archive, curve["input_frac_exp"]), fractions)
+        for key, values in (("time", np.arange(32) + 0.5), ("gti", [[0, 32]]),
+                            ("counts", np.where(valid, measured / fractions, 0))):
+            np.testing.assert_array_equal(direct[key], values)
+            np.testing.assert_array_equal(_array(archive, curve["_" + key]), values)
+        # Rejected errors are zero placeholders in Explorer. Stingray
+        # leaves those slots unscaled. Compare the usable samples only.
+        errors = _array(archive, curve["_counts_err"])
+        np.testing.assert_array_equal(errors[valid], direct["err"][valid].astype(float))
+        np.testing.assert_array_equal(errors, np.where(valid, np.sqrt(measured) / fractions, 0))
+    names = ("raw_signal", "raw_sky", "clean", "net", "residual")
+    assert len({ids[name] for name in names}) == len(names)
+    for name in names:
+        obj = curves[name]["attributes"]["$dict"]
+        reference = obj["mjdref"]
+        if isinstance(reference, dict):
+            assert reference["scalar"] is True
+            reference = _array(archive, reference).item()
+        assert reference == epoch and obj["dt"] == 1 and obj["err_dist"] == "gauss"
+        assert (obj["timesys"], obj["timeref"], obj["ephem"]) == ("TDB", "SOLARSYSTEM", "JPL-DE430")
+        assert (obj["mission"], obj["instr"]) == ("XTE", "PCA")
+        params = obj["result_identity"]["$dict"]["parameters"]["$dict"]
+        assert params["output_name"] == name
+        if name == "clean":
+            assert params["min_exposure"] == 0.8
+        if name == "net":
+            assert params["background_scale"] == 0.25 and params["second_result_id"] == ids["raw_sky"]
+        if name == "residual":
+            assert params["smoothing"] == 250 and params["asymmetry"] == 0.04
+
+
+def check_corrections(directory, archive, manifest, ids, *, require_rxte=False):
+    rxte = fits.getheader(directory / "raw_signal.fits", "RATE").get("SRCSHA") is not None
+    if require_rxte or rxte:
+        check_rxte_correction_inputs(directory, archive, manifest, ids)
     source, sky = [
         fits.getdata(directory / f"{name}.fits", extname="RATE")
         for name in ("raw_signal", "raw_sky")
@@ -968,6 +1060,20 @@ def check_corrections(directory, archive, manifest, ids):
             weights = np.where(values > baseline, 0.04, np.where(values < baseline, 0.96, 0))
         fitted.append(baseline)
     baseline = np.concatenate(fitted)
+    if require_rxte or rxte:
+        from stingray.utils import baseline_als
+
+        times = source["TIME"][keep]
+        native = np.concatenate([
+            baseline_als(times[run], net[run], lam=250, p=0.04, niter=6,
+                         return_baseline=True, offset_correction=False)[1]
+            for run in (slice(0, 15), slice(15, None))
+        ])
+        np.testing.assert_allclose(native, baseline, atol=1e-9, rtol=1e-10)
+        residual = manifest["state"]["$dict"]["lightcurve_data"]["$dict"]["residual"]["attributes"]["$dict"]
+        stored = _array(archive, residual["baseline_counts"])
+        np.testing.assert_allclose(stored, native, atol=1e-9, rtol=1e-10)
+        print("Maximum baseline differences (counts)", np.max(abs(stored-native)), np.max(abs(stored-baseline)))
     for name, parents, data, uncertainty in (
         ("clean", ["raw_signal"], counts, error),
         ("net", ["clean", "raw_sky"], net, combined),
@@ -2150,9 +2256,21 @@ if __name__ == "__main__":
     group.add_argument("--rxte-project", type=Path, action="append",
                        help="Check only a manual first-run snapshot. Repeat for later saves.")
     group.add_argument("--crab-project", type=Path, help="Check only the two AstroSat time selections.")
+    group.add_argument("--correction-project", type=Path, action="append",
+                       help="Check measured RXTE exposure, background and baseline corrections.")
     args = parser.parse_args()
     if args.rxte_project:
         check_rxte_snapshots(args.directory, args.rxte_project)
+    elif args.correction_project:
+        first_ids = None
+        for project in args.correction_project:
+            with ZipFile(project) as archive:
+                assert archive.testzip() is None
+                manifest = json.loads(archive.read("manifest.json"))
+                if first_ids is None:
+                    first_ids = manifest["lightcurve_ids"]
+                check_corrections(args.directory, archive, manifest, first_ids, require_rxte=True)
+                print(project.name, "RXTE inputs, corrections, uncertainties, provenance and draft verified")
     elif args.crab_project:
         with ZipFile(args.crab_project) as archive:
             assert archive.testzip() is None
