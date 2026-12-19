@@ -68,7 +68,7 @@ async function open(label: string) {
 
 async function choose(label: string, name: string) {
   await open(label);
-  await userEvent.click(await screen.findByRole('option', { name, exact: true }));
+  await userEvent.click(await screen.findByRole('option', { name }));
 }
 
 const assessButton = () => screen.getByRole('button', { name: /^Assess QPO candidate$/ });

@@ -841,6 +841,32 @@ procedure; they do not establish observation-window calibration, a posterior
 probability that a QPO exists or uniform frequentist posterior-predictive
 tail probabilities.
 
+Run the measured M82 renderer controls and worker authority regressions with
+the project Python and Node dependencies available.
+
+```sh
+node node_modules/vitest/vitest.mjs run --config e2e/mission.vitest.config.ts e2e/assessment-controls.mission.test.tsx e2e/assessment-races.mission.test.tsx
+node node_modules/vitest/vitest.mjs run src/api/assessmentSession.identity.test.ts src/components/modeling/PSDAssessmentResults.tails.test.tsx
+```
+
+The loopback service builds the fits and adequate posterior from measured
+RXTE M82 photons, then uses the registered assessment and worker routes.
+The authority checks delay completed, unaltered worker responses while
+changing selections, restoring saved state, replacing real parents or
+restarting the service. They also reserve the worker memory budget to make
+queued cancellation reproducible.
+
+The saved tail views contain the actual 32-trial Cyg X-2 low-frequency
+test (first 33 measured Fourier bins, 80 averages, seed 59127), the M82
+iteration-limited 32-trial assessment (seed 1729), an M82 calibration with
+513 trials and 512 displayed rows, and the M82 native capture validated
+without an available full product. Regenerate the data by running
+`python -B -m tests.capture_assessment_tail_views /path/to/new/tail-views.json`
+from `python-backend` with the test dependencies installed. New result IDs
+and creation times are assigned on each capture. All scientific arrays,
+tail counts and displayed intervals originate from the actual assessment
+calculations.
+
 
 ## Packaged observation simulation and injection recovery
 

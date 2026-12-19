@@ -15,12 +15,11 @@ import {
   type PSDAssessmentRequest, type PSDAssessmentView,
 } from '@/api/assessmentApi';
 import {
-  assessmentJob, beginAssessmentJob, captureAssessmentSource, invalidateAssessmentSource,
+  assessmentJob, assessmentMatchesParents, beginAssessmentJob, captureAssessmentSource, invalidateAssessmentSource,
   isAssessmentSourceCurrent, PSD_ASSESSMENT_ANALYSIS_LABEL,
-  selectAssessmentSource, subscribeAssessmentJob, updateAssessmentJob,
+  sameScientificParent, selectAssessmentSource, subscribeAssessmentJob, updateAssessmentJob,
 } from '@/api/assessmentSession';
 import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
-import type { ScientificParent } from '@/api/posteriorApi';
 import PSDAssessmentResults from './PSDAssessmentResults';
 
 const fitValue = (fit: AssessmentFitInput) => JSON.stringify([
@@ -32,8 +31,6 @@ const posteriorValue = (posterior: AssessmentPosteriorInput) => JSON.stringify([
   posterior.parent_fit?.name, posterior.parent_fit?.result_id, posterior.parent_fit?.backend_session_id,
   posterior.source_spectrum?.name, posterior.source_spectrum?.result_id, posterior.source_spectrum?.backend_session_id,
 ]);
-const sameIdentity = (left: ScientificParent | null | undefined, right: ScientificParent | null | undefined) =>
-  Boolean(left && right && left.name === right.name && left.result_id === right.result_id && left.backend_session_id === right.backend_session_id);
 const finiteNumber = (value: string) => value.trim() !== '' && Number.isFinite(Number(value)) ? Number(value) : null;
 const integerWithin = (value: number | null, lower: number, upper: number): value is number =>
   value !== null && Number.isInteger(value) && value >= lower && value <= upper;
@@ -69,7 +66,7 @@ export default function PSDAssessmentWorkbench() {
   const alternativeAvailable = Boolean(alternative?.eligible && alternative.result_id && alternative.parent);
   const posteriorAvailable = Boolean(posterior?.eligible && posterior.result_id);
   let pairError = '';
-  if (nullFit && alternative && (!sameIdentity(nullFit.parent, alternative.parent) ||
+  if (nullFit && alternative && (!sameScientificParent(nullFit.parent, alternative.parent) ||
     nullFit.norm !== alternative.norm || nullFit.m !== alternative.m || nullFit.n_bins !== alternative.n_bins ||
     JSON.stringify(nullFit.frequency_range) !== JSON.stringify(alternative.frequency_range))) {
     pairError = 'Both fits must use the same original spectrum, fitted frequency bins, normalization and averaging.';
@@ -81,7 +78,7 @@ export default function PSDAssessmentWorkbench() {
   })) {
     pairError = 'Continuum parameters must have matching bounds and fixed/free choices in both fits; fixed values must match.';
   }
-  if (nullFit && posterior && (!sameIdentity(nullFit, posterior.parent_fit) || !sameIdentity(nullFit.parent, posterior.source_spectrum))) {
+  if (nullFit && posterior && (!sameScientificParent(nullFit, posterior.parent_fit) || !sameScientificParent(nullFit.parent, posterior.source_spectrum))) {
     pairError = 'Choose the verified posterior of the selected null continuum fit and its original spectrum.';
   }
   if ((nullFit && nullFit.n_bins > 8192) || (alternative && alternative.n_bins > 8192)) {
@@ -167,10 +164,7 @@ export default function PSDAssessmentWorkbench() {
         const message = 'The selected fits or posterior changed during assessment. The response was not attached to the current selection.';
         return { success: false, data: null, message, error: message };
       }
-      if (response.success && response.data && (
-        !sameIdentity(response.data.null_fit, nullFit) || !sameIdentity(response.data.alternative_fit, alternative) ||
-        !sameIdentity(response.data.null_posterior, posterior) || !sameIdentity(response.data.source_spectrum, sourceParent)
-      )) {
+      if (response.success && response.data && !assessmentMatchesParents(response.data, nullFit, alternative, posterior, sourceParent)) {
         const message = 'The returned assessment belongs to different scientific inputs. The previous result was kept.';
         return { success: false, data: null, message, error: message };
       }
@@ -204,7 +198,7 @@ export default function PSDAssessmentWorkbench() {
             <MenuItem value="">Select the null posterior</MenuItem>
             {selectedPosterior && !posterior ? <MenuItem value={selectedPosterior} disabled>Saved posterior unavailable in the current backend</MenuItem> : null}
             {posteriors.map((item) => {
-              const matching = sameIdentity(item.parent_fit, nullFit);
+              const matching = sameScientificParent(item.parent_fit, nullFit);
               return <MenuItem key={posteriorValue(item)} value={posteriorValue(item)} disabled={!item.eligible || !matching || !item.result_id}>
                 {item.name}{!item.eligible ? ` — ${item.reason ?? 'unverified posterior'}` : !matching ? ' — belongs to another null fit' : ''}
               </MenuItem>;

@@ -2,9 +2,11 @@
 
 import asyncio
 from contextlib import redirect_stdout
+from copy import deepcopy
 import json
 import socket
 import sys
+import time
 
 from fastapi import FastAPI, Request, Response
 import uvicorn
@@ -14,10 +16,11 @@ from routes.job_routes import cancel_job, get_job, get_job_result
 from services.assessment_service import AssessmentService
 from services.data_service import DataService
 from services.job_manager import JobManager
+from services.job_memory import JobMemoryBudget
 from services.modeling_service import ModelingService
 from services.posterior_service import PosteriorService
 from services.spectrum_service import SpectrumService
-from tests.check_rxte_assessment import assessment_fits
+from tests.mission_assessment import assessment_fits
 
 
 def _success(result):
@@ -153,7 +156,8 @@ def assessment_workspace():
 
 async def run():
     state = assessment_workspace()
-    manager = JobManager(state, DataService(state), max_workers=1)
+    budget = JobMemoryBudget(1, budget_bytes=1024**3)
+    manager = JobManager(state, DataService(state), max_workers=1, memory_budget=budget)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.state_manager = state
     app.state.job_manager = manager
@@ -163,9 +167,14 @@ async def run():
     app.add_api_route("/api/jobs/{job_id}/result", get_job_result, methods=["GET"])
     app.add_api_route("/api/jobs/{job_id}/cancel", cancel_job, methods=["POST"])
     submissions = []
+    hold_result = False
+    release = asyncio.Event()
+    memory_release = None
+    replaced = {}
 
     @app.middleware("http")
     async def restrict(request: Request, call_next):
+        nonlocal hold_result
         if (
             request.headers.get("host") != f"127.0.0.1:{port}"
             or "origin" in request.headers
@@ -194,7 +203,21 @@ async def run():
             or path.startswith("/api/modeling/assessments/")
         ):
             return Response(status_code=403)
-        return await call_next(request)
+        response = await call_next(request)
+        if (
+            hold_result
+            and request.method == "GET"
+            and path.startswith("/api/jobs/")
+            and path.endswith("/result")
+        ):
+            hold_result = False
+            print(
+                f"held {path.split('/')[-2]} {response.status_code}",
+                file=sys.__stdout__,
+                flush=True,
+            )
+            await release.wait()
+        return response
 
     try:
         with socket.socket() as sock:
@@ -212,15 +235,74 @@ async def run():
             print(port, file=sys.__stdout__, flush=True)
             try:
                 while command := await asyncio.to_thread(sys.stdin.readline):
-                    if command.strip() != "submissions":
-                        raise ValueError(
-                            f"Unknown control command: {command.strip()!r}"
+                    action = command.strip()
+                    if action == "submissions":
+                        reply = json.dumps(submissions)
+                    elif action == "hold-result":
+                        release.clear()
+                        hold_result = True
+                        reply = "armed"
+                    elif action == "release":
+                        hold_result = False
+                        release.set()
+                        reply = "released"
+                    elif action == "reserve-worker-memory" and memory_release is None:
+                        deadline = time.monotonic() + 10
+                        memory_release = await asyncio.to_thread(
+                            budget.acquire_worker,
+                            "assessment-test-reservation",
+                            budget.worker_budget_bytes,
+                            lambda: time.monotonic() >= deadline,
                         )
-                    print(json.dumps(submissions), file=sys.__stdout__, flush=True)
+                        if memory_release is None:
+                            raise RuntimeError("Could not reserve the worker budget")
+                        reply = "memory reserved"
+                    elif (
+                        action == "release-worker-memory" and memory_release is not None
+                    ):
+                        memory_release()
+                        memory_release = None
+                        reply = "memory released"
+                    elif action.startswith("replace "):
+                        name = action.partition(" ")[2]
+                        assert (
+                            name in {"null_fit", "alternative_fit", "null_posterior"}
+                            and name not in replaced
+                        )
+                        original = deepcopy(state.get_analysis_result(name))
+                        replaced[name] = original
+                        assert state.remove_analysis_result(name)
+                        requested = dict(
+                            original["settings"]["requested"], background=False
+                        )
+                        if name == "null_posterior":
+                            requested["seed"] += 1
+                            replacement = await asyncio.to_thread(
+                                PosteriorService(state).sample, requested
+                            )
+                        else:
+                            replacement = await asyncio.to_thread(
+                                ModelingService(state).fit, requested
+                            )
+                        identity = _success(replacement)["result_id"]
+                        assert identity != original["result_id"]
+                        reply = identity
+                    elif action.startswith("restore "):
+                        name = action.partition(" ")[2]
+                        original = replaced.pop(name)
+                        assert state.remove_analysis_result(name)
+                        state.add_analysis_result(name, original)
+                        reply = original["result_id"]
+                    else:
+                        raise ValueError(f"Unknown control command: {action!r}")
+                    print(reply, file=sys.__stdout__, flush=True)
             finally:
+                release.set()
                 server.should_exit = True
                 await running
     finally:
+        if memory_release is not None:
+            memory_release()
         await asyncio.to_thread(manager.shutdown)
 
 
