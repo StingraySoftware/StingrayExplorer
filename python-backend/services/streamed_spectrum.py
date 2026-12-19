@@ -31,12 +31,20 @@ def _grid(gti, dt, segment_size):
     origin = intervals[0, 0]
     edges = (intervals - origin) / dt
     rounded = np.rint(edges)
+    # Lightcurve.make_lightcurve truncates a fractional final bin below
+    # 99% exposure. No later GTI depends on this edge. Keep refusing
+    # ambiguous near-full bins (Stingray can round them up), and require
+    # all internal edges to align so a gap never changes the bin grid.
+    final = edges[-1, 1]
+    if final - np.floor(final) < 0.99:
+        edges[-1, 1] = rounded[-1, 1] = np.floor(final)
     if (
         not np.allclose(edges, rounded, rtol=0, atol=1e-6)
         or np.max(np.abs(intervals)) / dt > 2**40
     ):
         raise ValueError(
-            "Streaming requires GTIs aligned with the time bins. "
+            "Streaming requires GTIs aligned with the time bins except for "
+            "a final partial bin below 99% exposure. "
             "Adjust dt or turn off segment streaming."
         )
     return origin, rounded.astype(np.int64), round(ratio)

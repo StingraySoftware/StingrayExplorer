@@ -367,7 +367,8 @@ const AvgPowerSpectrumPage: React.FC = () => {
                     {streamSegments && (
                       <Typography variant="caption" component="p" color="text.secondary">
                         Bins the loaded events one segment at a time. The event list stays in memory.
-                        GTI boundaries and segment lengths must align with the time bins.
+                        Align segment lengths and GTI boundaries with the time bins.
+                        A final bin below 99% exposure is discarded.
                       </Typography>
                     )}
                   </Box>

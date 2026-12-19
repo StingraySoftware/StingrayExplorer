@@ -5,6 +5,7 @@ import pytest
 from stingray import EventList
 
 from services.spectrum_service import SpectrumService
+from tests.mission_rxte import OBSERVATION, load_observation, reference_events
 
 
 @pytest.mark.parametrize("norm", ["leahy", "frac", "abs", "none"])
@@ -80,8 +81,8 @@ def test_stream_matches_stored_spectrum_across_gaps_and_empty_segments(
 
 
 def test_stream_refuses_off_grid_intervals_without_changing_normal_path(state_manager):
-    events = EventList(time=np.arange(0.0, 10.0, 0.125), gti=[[0, 1.35], [3, 10]])
-    state_manager.add_event_data("events", events)
+    events = load_observation(state_manager, "events")
+    events.gti = events.gti[0, 0] + np.array([[0, 1.35], [3, 10]])
     service = SpectrumService(state_manager)
     options = dict(event_list_name="events", dt=0.125, segment_size=1)
     assert service.create_averaged_power_spectrum(**options)["success"]
@@ -155,26 +156,115 @@ def test_iterator_yields_before_reading_the_rest_of_a_long_observation():
     np.testing.assert_array_equal(next(stream), [1, 1, 0, 0, 1, 0, 0, 0])
 
 
-def test_stream_preserves_clock_adjustment_and_warnings(loaded_state):
-    service = SpectrumService(loaded_state)
-    loaded_state.get_event_data("ev1").dt = 1 / 64
-    options = dict(event_list_name="ev1", dt=0.061, segment_size=4)
+def test_stream_preserves_clock_adjustment_and_warnings(state_manager):
+    service = SpectrumService(state_manager)
+    events = load_observation(state_manager, "ev1")
+    options = dict(event_list_name="ev1", dt=1 / 256 - 0.49 * events.dt, segment_size=4)
     full = service.create_averaged_power_spectrum(**options)
     streamed = service.create_averaged_power_spectrum(**options, stream_segments=True)
     assert full["success"] and streamed["success"]
     assert full["warnings"] == streamed["warnings"]
     assert any("time resolution" in w for w in streamed["warnings"])
-    assert full["data"]["dt"] == streamed["data"]["dt"] == 0.0625
+    assert full["data"]["dt"] == streamed["data"]["dt"] == 1 / 256
     assert full["data"]["power"] == streamed["data"]["power"]
 
 
-def test_stream_choice_cannot_reinterpret_stored_curves(loaded_state):
-    service = SpectrumService(loaded_state)
-    loaded_state.add_lightcurve_data(
-        "lc", loaded_state.get_event_data("ev1").to_lc(dt=0.125)
-    )
+def test_stream_choice_cannot_reinterpret_stored_curves(state_manager):
+    service = SpectrumService(state_manager)
+    state_manager.add_lightcurve_data("lc", reference_events().to_lc(dt=0.125))
     options = dict(lightcurve_name="lc", segment_size=4)
     assert service.create_averaged_power_spectrum(**options)["success"]
     result = service.create_averaged_power_spectrum(**options, stream_segments=True)
     assert not result["success"]
     assert "requires an event list" in result["message"]
+
+
+@pytest.mark.parametrize("fraction", [0.98, 0.9995, 1.0])
+def test_rxte_final_bin_at_segment_boundary(fraction):
+    from stingray import AveragedPowerspectrum
+    from services.streamed_spectrum import streamed_event_power
+
+    events = reference_events()
+    events.gti = [[events.gti[0, 0], events.gti[0, 0] + (767 + fraction) / 8]]
+    if fraction == 0.9995:
+        with pytest.raises(ValueError, match="99%"):
+            streamed_event_power(events, 0.125, 8, "leahy")
+        return
+    reference = AveragedPowerspectrum.from_lightcurve(
+        events.to_lc(0.125), segment_size=8, norm="leahy", silent=True
+    )
+    result = streamed_event_power(events, 0.125, 8, "leahy", chunk_size=113)
+    assert result.m == reference.m == (12 if fraction == 1 else 11)
+    for key in ("freq", "power", "power_err", "gti"):
+        np.testing.assert_array_equal(getattr(result, key), getattr(reference, key))
+
+
+def test_rxte_native_gti_stream_matches_in_memory_and_fits(state_manager):
+    from stingray import AveragedPowerspectrum
+    from services.data_service import (
+        _fits_event_gtis,
+        _fits_time_chunks,
+        _partial_event_source,
+        _partial_fits_reader,
+    )
+    from services.streamed_spectrum import segment_counts
+    from services.utility_helpers import GrantedReadFile
+
+    events = load_observation(state_manager)
+    raw = reference_events()
+    dt, length = 0.125, 8
+    reference = AveragedPowerspectrum.from_lightcurve(
+        raw.to_lc(dt), segment_size=length, norm="leahy", silent=True
+    )
+    # Use the real granted descriptor and the private, bounded decoded snapshot.
+    with OBSERVATION.open("rb") as stream:
+        file = GrantedReadFile(OBSERVATION, stream, OBSERVATION.stat().st_size)
+        with _partial_event_source(file, "ogip", None) as snapshot:
+            with _partial_fits_reader(snapshot, data_kind="times") as reader:
+                gti = _fits_event_gtis(reader)
+                np.testing.assert_array_equal(gti, raw.gti)
+                chunks = _fits_time_chunks(
+                    reader, len(raw.time), None, chunk_size=71, window_bytes=4096
+                )
+                np.testing.assert_array_equal(np.concatenate(list(chunks)), raw.time)
+                chunks = _fits_time_chunks(
+                    reader, len(raw.time), None, chunk_size=71, window_bytes=4096
+                )
+                rows = np.stack(list(segment_counts(chunks, gti, dt, length)))
+    edges = raw.gti[0, 0] + np.arange(769) * dt
+    counts = np.diff(np.searchsorted(raw.time, edges)).reshape(12, 64)
+    assert counts.sum() == 3311
+    np.testing.assert_array_equal(rows, counts)
+    independent = (
+        2 * np.sum(abs(np.fft.rfft(counts)[:, 1:-1]) ** 2, axis=0) / counts.sum()
+    )
+    service = SpectrumService(state_manager)
+    for name in ("full", "streamed"):
+        result = service.create_averaged_power_spectrum(
+            "m82",
+            dt,
+            length,
+            "leahy",
+            output_name=name,
+            expected_dataset_id=state_manager.get_event_identity("m82"),
+            stream_segments=name == "streamed",
+        )
+        assert result["success"], result["message"]
+        saved = state_manager.get_spectrum_data(name)
+        for key in (
+            "freq",
+            "power",
+            "power_err",
+            "unnorm_power",
+            "unnorm_power_err",
+            "m",
+            "df",
+            "nphots",
+            "gti",
+        ):
+            np.testing.assert_array_equal(getattr(saved, key), getattr(reference, key))
+        np.testing.assert_allclose(saved.power, independent, rtol=1e-13, atol=1e-13)
+        np.testing.assert_allclose(
+            saved.power_err, independent / np.sqrt(12), rtol=1e-13, atol=1e-13
+        )
+    np.testing.assert_array_equal(events.gti, raw.gti)

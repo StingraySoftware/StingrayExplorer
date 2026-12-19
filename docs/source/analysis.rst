@@ -363,8 +363,11 @@ copies still occupy memory. File loading limits and the background worker
 memory budget still apply.
 
 Use sorted events and explicit, non-overlapping good time intervals (GTIs).
-The interval boundaries must line up with the time bins measured from the
-first GTI start. Choose a segment of 3 to 1,048,576 whole bins at the
+Align GTI boundaries with the time bins measured from the first GTI
+start. A partial bin at the very end is discarded if it has less than
+99% exposure. For a nearly complete last bin, trim to an exact boundary
+before streaming because Stingray may round the bin count up.
+Choose a segment of 3 to 1,048,576 whole bins at the
 effective instrument bin width. A photon chunk can end inside a bin or
 segment. Accumulation continues across chunks, discards incomplete tails
 at each GTI end and skips empty segments. The default calculation and
