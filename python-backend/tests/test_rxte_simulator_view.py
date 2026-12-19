@@ -7,6 +7,7 @@ from services.simulator_service import SimulatorService
 from services.state_manager import StateManager
 from tests.rxte_simulator_cases import (
     fixed_recovery_request, generation_request, recovery_controls, recovery_request,
+    sparse_generation_request, sparse_recovery_request,
 )
 from tests.test_modeling_workflow import _assert_exact
 from tests.test_posterior_workflow import _json_plain
@@ -42,3 +43,24 @@ def test_rxte_simulator_renderer_reference():
     _assert_recovery_science(experiment, fixed)
     for key, value in capture["fixed_outcome"].items():
         _assert_exact(_json_plain(result["data"][key]), value)
+
+
+def test_rxte_sparse_renderer_reference():
+    state = StateManager()
+    service = SimulatorService(state)
+    request = sparse_generation_request()
+    generated = service.generate(dict(request, background=False))
+    assert generated["success"], generated
+    record = state.get_analysis_result(request["output_name"])
+    replay = _independent_observation_replay(record)
+    assert not replay["counts"].any()
+    assert generated["data"]["psd"]["status"] == "unavailable"
+    assert record["diagnostics"]["expected_observed_photons"] == 28 / 64
+    request = sparse_recovery_request(state)
+    recovered = service.recover(dict(request, background=False))
+    assert recovered["success"], recovered
+    record = state.get_analysis_result(request["output_name"])
+    _assert_recovery_science(record, request)
+    assert record["threshold"]["failed_trials"] == 32
+    assert len(record["failures"]) == 96
+    assert {failure["stage"] for failure in record["failures"]} == {"psd"}

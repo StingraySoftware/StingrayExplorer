@@ -317,6 +317,9 @@ async def run():
                  epoch_mjd=nicer_capture["epoch"]),
         ]
     simulator_workflows = "--simulator-workflows" in sys.argv[2:]
+    simulator_races = "--simulator-races" in sys.argv[2:]
+    if simulator_races and not simulator_workflows:
+        raise ValueError("Simulator race tests require the simulator routes")
     simulator_prefix = "/api/simulator/"
     if simulator_workflows:
         from routes.simulator_routes import (
@@ -351,6 +354,32 @@ async def run():
         # Bind the recovery request to the actual generated identity when
         # it becomes available, never to a fabricated identifier.
         allowed[simulator_prefix + "recover"] = []
+        if simulator_races:
+            from tests.rxte_simulator_cases import (
+                SPARSE_ALTERNATE, SPARSE_OBSERVATION, SPARSE_RECOVERY,
+                projection_generation_request, projection_recovery_request,
+                sparse_generation_request, sparse_recovery_request,
+            )
+
+            simulator = SimulatorService(state)
+
+            def seed_sparse(name, seed=1606):
+                result = simulator.generate(dict(sparse_generation_request(name, seed), background=False))
+                if not result["success"]:
+                    raise RuntimeError(result["message"])
+
+            seed_sparse(SPARSE_OBSERVATION)
+            seed_sparse(SPARSE_ALTERNATE, 1607)
+            result = simulator.recover(dict(sparse_recovery_request(state), background=False))
+            if not result["success"]:
+                raise RuntimeError(result["message"])
+
+            race_names = ("away", "restored", "restart", "concurrent", "cancel", "tab")
+            allowed[simulator_prefix + "generate"].extend(
+                sparse_generation_request(name)
+                for name in (SPARSE_OBSERVATION, *(f"m82_race_{suffix}" for suffix in race_names))
+            )
+            allowed[simulator_prefix + "generate"].append(projection_generation_request())
 
     manager = None
     budget = None
@@ -383,6 +412,7 @@ async def run():
     # channel is the parent process pipe, never a network management route.
     release = asyncio.Event()
     hold = None
+    simulator_submissions = {"generate": 0, "recover": 0}
 
     @app.middleware("http")
     async def restrict(request: Request, call_next):
@@ -429,7 +459,8 @@ async def run():
             return await call_next(request)
         if request.url.path.startswith("/api/jobs/"):
             parts = request.url.path.split("/")[3:]
-            if not manager or not parts or manager.get_job(parts[0]) is None:
+            job = manager.get_job(parts[0]) if manager and parts else None
+            if job is None:
                 return Response(status_code=403)
             allowed_job_paths = (
                 request.method == "GET" and (len(parts) == 1 or parts[1:] in (["result"], ["partials"]))
@@ -437,8 +468,20 @@ async def run():
             )
             if not allowed_job_paths:
                 return Response(status_code=403)
-            return await call_next(request)
+            response = await call_next(request)
+            job_holds = {
+                "simulator-generation-result": "Time-domain observation simulation",
+                "simulator-recovery-result": "Empirical QPO injection recovery",
+            }
+            if (simulator_races and request.method == "GET" and parts[1:] == ["result"]
+                    and job_holds.get(hold) == job.display_name):
+                action, hold = hold, None
+                print("held", action, response.status_code, file=sys.__stdout__, flush=True)
+                await asyncio.wait_for(release.wait(), timeout=60)
+            return response
         if request.method == "POST":
+            if simulator_races and request.url.path in (simulator_prefix + "generate", simulator_prefix + "recover"):
+                simulator_submissions[request.url.path.removeprefix(simulator_prefix)] += 1
             if (
                 (request.url.path not in allowed and request.url.path not in toolkit)
                 or not 0 < int(request.headers.get("content-length", 0)) <= 4096
@@ -466,6 +509,13 @@ async def run():
                     current, dict(current, output_name="m82_renderer_cancel"),
                     fixed_recovery_request(state),
                 ]
+                if simulator_races:
+                    candidates = [sparse_recovery_request(state, name) for name in (
+                        SPARSE_RECOVERY, *(f"m82_recovery_{suffix}" for suffix in (*race_names, "source", "replace"))
+                    )]
+                    candidates.append(sparse_recovery_request(state, "m82_recovery_concurrent", SPARSE_ALTERNATE))
+                    candidates.append(projection_recovery_request(state))
+                    accepted.extend(candidate for candidate in candidates if candidate is not None)
             else:
                 accepted = allowed[request.url.path]
             if await request.json() not in accepted:
@@ -517,6 +567,20 @@ async def run():
                     release.clear()
                     hold = action
                     print("armed", action, file=sys.__stdout__, flush=True)
+                elif action in {"simulator-generation-result", "simulator-recovery-result"} and simulator_races:
+                    release.clear()
+                    hold = action
+                    print("armed", action, file=sys.__stdout__, flush=True)
+                elif action == "replace-simulator-parent" and simulator_races:
+                    assert state.remove_analysis_result(SPARSE_OBSERVATION)
+                    assert state.remove_lightcurve_data(SPARSE_OBSERVATION + "_lc")
+                    # The replacement is another real seeded simulation of
+                    # the same narrow-band observing design and name.
+                    seed_sparse(SPARSE_OBSERVATION, 1607)
+                    print(action, "done", file=sys.__stdout__, flush=True)
+                elif action == "count-simulator-submissions" and simulator_races:
+                    print("simulator submissions", simulator_submissions["generate"],
+                          simulator_submissions["recover"], file=sys.__stdout__, flush=True)
                 elif action == "replace-mission-header" and mission_io:
                     replacement = measured.apply_mask(slice(34, 51))
                     state.add_event_data("header-m82", replacement)

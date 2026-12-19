@@ -1,6 +1,7 @@
 import { useEffect, useInsertionEffect, useRef } from 'react';
 import { captureBackendEpoch, isBackendEpochCurrent } from '@/api/backendEpoch';
 import { observationSession } from '@/api/simulatorSession';
+import type { GenerateObservationRequest, InjectionRecoveryRequest, InjectionRecoveryView, ObservationInput, SimulatedObservationView } from '@/types/simulator';
 
 type Session = typeof observationSession;
 type Source = ReturnType<Session['captureSource']>;
@@ -33,4 +34,15 @@ function canonical(value: unknown): unknown {
 }
 export function sameSimulatorRequest(first: unknown, second: unknown): boolean {
   return JSON.stringify(canonical(first)) === JSON.stringify(canonical(second));
+}
+
+export function observationResponseMatches(result: SimulatedObservationView, submitted: Omit<GenerateObservationRequest, 'background'>): boolean {
+  return result.schema === 'stingray-explorer.simulated-observation-view.v1' &&
+    result.name === submitted.output_name && sameSimulatorRequest(result.settings.requested, submitted);
+}
+
+export function recoveryResponseMatches(result: InjectionRecoveryView, submitted: Omit<InjectionRecoveryRequest, 'background'>, source: ObservationInput): boolean {
+  return result.schema === 'stingray-explorer.qpo-recovery-view.v1' && result.name === submitted.output_name &&
+    result.parent_observation.name === source.name && result.parent_observation.result_id === source.result_id &&
+    result.parent_observation.backend_session_id === source.backend_session_id && sameSimulatorRequest(result.settings.requested, submitted);
 }

@@ -7,7 +7,7 @@ import { apiClient } from '@/api/client';
 import type { BackendStatus, BackendStatusSource } from '@/types/backendStatus';
 
 /** Track real loopback launches through the desktop lifecycle and status store. */
-export function missionBackend({ diagnosticCurves = false, dynamicalJobs = false, missionIO = false, crossWorkflows = false, simulatorWorkflows = false } = {}) {
+export function missionBackend({ diagnosticCurves = false, dynamicalJobs = false, missionIO = false, crossWorkflows = false, simulatorWorkflows = false, simulatorRaces = false } = {}) {
   const listeners = new Set<(status: BackendStatus) => void>();
   const status = new BackendStatusStore(next => {
     for (const listener of listeners) listener(next);
@@ -37,6 +37,7 @@ export function missionBackend({ diagnosticCurves = false, dynamicalJobs = false
           if (missionIO) args.push('--mission-io');
           if (crossWorkflows) args.push('--cross-workflows');
           if (simulatorWorkflows) args.push('--simulator-workflows');
+          if (simulatorRaces) args.push('--simulator-races');
           const backend = spawn('python', args, {
             cwd: 'python-backend', stdio: ['pipe', 'pipe', 'inherit'],
           });
@@ -80,7 +81,7 @@ export function missionBackend({ diagnosticCurves = false, dynamicalJobs = false
       await lifecycle.start();
       return policy;
     },
-    async holdNext(action: 'white-noise-level' | 'significant-powers' | 'modulation-upper-limit' | 'mission-identify') {
+    async holdNext(action: 'white-noise-level' | 'significant-powers' | 'modulation-upper-limit' | 'mission-identify' | 'simulator-generation-result' | 'simulator-recovery-result') {
       const current = control;
       if (!current) throw new Error('Backend is unavailable');
       const armed = once(current.output, 'line');
@@ -103,6 +104,24 @@ export function missionBackend({ diagnosticCurves = false, dynamicalJobs = false
       current.send(action);
       const [ack] = await response;
       if (ack !== action + ' done') throw new Error('Unexpected mission workspace response');
+    },
+    async replaceSimulatorParent() {
+      if (!simulatorRaces || !control) throw new Error('Simulator race service is unavailable');
+      const current = control;
+      const response = once(current.output, 'line');
+      current.send('replace-simulator-parent');
+      const [ack] = await response;
+      if (ack !== 'replace-simulator-parent done') throw new Error('Unexpected simulator workspace response');
+    },
+    async simulatorSubmissions() {
+      if (!simulatorRaces || !control) throw new Error('Simulator race service is unavailable');
+      const current = control;
+      const response = once(current.output, 'line');
+      current.send('count-simulator-submissions');
+      const [line] = await response;
+      const counts = /^simulator submissions (\d+) (\d+)$/.exec(String(line));
+      if (!counts) throw new Error('Unexpected simulator submission count');
+      return { generation: Number(counts[1]), recovery: Number(counts[2]) };
     },
     async reserveWorkerMemory() {
       if ((!dynamicalJobs && !simulatorWorkflows) || !control) throw new Error('Worker service is unavailable');

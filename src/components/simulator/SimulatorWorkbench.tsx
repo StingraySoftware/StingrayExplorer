@@ -25,7 +25,7 @@ import PsdSimulation from './PsdSimulation';
 import PulseRecovery from './PulseRecovery';
 import RecoveryResults from './RecoveryResults';
 import { observationInputs, recoveryInputs, RECOVERY_PARAMETERS, simulatorInteger } from './validation';
-import { sameSimulatorRequest, useSimulatorAuthority } from './useSimulatorAuthority';
+import { observationResponseMatches, recoveryResponseMatches, useSimulatorAuthority } from './useSimulatorAuthority';
 
 const observationValue = (source: ObservationInput) => JSON.stringify([source.name, source.result_id, source.backend_session_id]);
 const inputError = (message: string) => ({ success: false, data: null, message, error: message });
@@ -60,7 +60,7 @@ function ObservationWorkbench() {
       const response = await runBackgroundAnalysis<SimulatedObservationView>(() => simulatorApi.startGeneration(submitted), { onJob: (next) => observationSession.updateJob(run, next) });
       if (!isBackendEpochCurrent(run.epoch) || !observationSession.isSourceCurrent(source)) return inputError('The workspace changed during generation. Its response was not attached to this workspace.');
       if (response.success && response.data) {
-        if (response.data.schema !== 'stingray-explorer.simulated-observation-view.v1' || response.data.name !== submitted.output_name || !sameSimulatorRequest(response.data.settings.requested, submitted)) return inputError('The returned observation does not match the submitted recipe and seed. The previous result was kept.');
+        if (!observationResponseMatches(response.data, submitted)) return inputError('The returned observation does not match the submitted recipe and seed. The previous result was kept.');
         void queryClient.invalidateQueries({ queryKey: ['simulator-observations'] });
       }
       return response;
@@ -136,11 +136,7 @@ function RecoveryWorkbench() {
     void runner.run(async () => {
       const response = await runBackgroundAnalysis<InjectionRecoveryView>(() => simulatorApi.startRecovery(submitted), { onJob: (next) => recoverySession.updateJob(run, next) });
       if (!isBackendEpochCurrent(run.epoch) || !recoverySession.isSourceCurrent(selectedSource)) return inputError('The selected observation or workspace changed during recovery. Its response was not attached to the current selection.');
-      if (response.success && response.data && (
-        response.data.schema !== 'stingray-explorer.qpo-recovery-view.v1' || response.data.name !== submitted.output_name ||
-        response.data.parent_observation.name !== source.name || response.data.parent_observation.result_id !== source.result_id || response.data.parent_observation.backend_session_id !== source.backend_session_id ||
-        !sameSimulatorRequest(response.data.settings.requested, submitted)
-      )) return inputError('The returned recovery belongs to different observing inputs or search settings. The previous result was kept.');
+      if (response.success && response.data && !recoveryResponseMatches(response.data, submitted, source)) return inputError('The returned recovery belongs to different observing inputs or search settings. The previous result was kept.');
       return response;
     }, { operation: 'qpo_recovery', ...submitted });
   };
