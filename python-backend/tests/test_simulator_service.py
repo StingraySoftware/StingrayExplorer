@@ -2,6 +2,7 @@
 
 import asyncio
 from copy import deepcopy
+from functools import lru_cache
 import time
 from uuid import uuid4
 
@@ -21,6 +22,23 @@ from services.simulator_service import (
 from services.state_manager import StateManager
 from tests.backend_auth import TEST_BACKEND_AUTH_HEADERS, TEST_BACKEND_SESSION_SECRET
 from tests.test_modeling_workflow import _assert_exact
+from tests.mission_rxte import observed_window
+
+
+@lru_cache(maxsize=1)
+def _measured_conditions():
+    """RXTE PCA M82 photons with the exact windows used in the model recipe."""
+    events = observed_window(((0, 12), (16, 32)))
+    exposure = float(np.diff(events.gti, axis=1).sum())
+    return float(len(events.time) / exposure)
+
+
+def _measured_collision():
+    events = observed_window(((0, 8),))
+    # A real count product reserved by a previous analysis, independent of
+    # the simulator. The collision must preserve every measured value.
+    counts = np.histogram(events.time, bins=np.arange(65) / 8)[0]
+    return {"time": (np.arange(64) + .5) / 8, "counts": counts}
 
 
 def generation_body(output_name="reference", **recipe_changes):
@@ -29,7 +47,7 @@ def generation_body(output_name="reference", **recipe_changes):
         "recipe": {
             "duration": 32.0,
             "dt": 0.0625,
-            "mean_rate": 64.0,
+            "mean_rate": _measured_conditions(),
             "red_rms": 0.1,
             "red_timescale": 2.0,
             "qpo_rms": 0.2,
@@ -175,7 +193,8 @@ def test_late_cross_kind_name_collision_publishes_no_partial_bundle(generated, s
     state = StateManager()
     state.session_id = payload["session_id"]
     name = "reference" + suffix
-    state.add_analysis_result(name, {"sentinel": np.array([7])})
+    measured = _measured_collision()
+    state.add_analysis_result(name, measured)
     before = state.workspace_status()
     with pytest.raises(ValueError):
         SimulatorService(state)._publish_generation(payload, outcome)
@@ -184,6 +203,7 @@ def test_late_cross_kind_name_collision_publishes_no_partial_bundle(generated, s
     assert not state.list_lightcurve_names()
     assert not state.list_event_names()
     assert not state.list_spectrum_names()
+    _assert_exact(state.get_analysis_result(name), measured)
 
 
 @pytest.mark.parametrize("native", ["lightcurve", "events", "spectrum"])
@@ -234,7 +254,8 @@ def test_recovery_publication_rechecks_current_parent_content_session_and_name(
     elif change == "session":
         state.session_id = str(uuid4())
     elif change == "name":
-        state.add_analysis_result("recovery", {"sentinel": np.array([7])})
+        measured = _measured_collision()
+        state.add_analysis_result("recovery", measured)
     else:
         record = state.get_analysis_result("reference")
         if change == "recipe":
@@ -246,9 +267,7 @@ def test_recovery_publication_rechecks_current_parent_content_session_and_name(
     with pytest.raises(ValueError):
         SimulatorService(state)._publish_recovery(payload, outcome)
     if change == "name":
-        np.testing.assert_array_equal(
-            state.get_analysis_result("recovery")["sentinel"], [7]
-        )
+        _assert_exact(state.get_analysis_result("recovery"), measured)
     else:
         assert state.get_analysis_result("recovery") is None
 
