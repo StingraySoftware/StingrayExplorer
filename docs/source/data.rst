@@ -208,6 +208,11 @@ Light Curve
    below the threshold as zeros on the original grid. Use **Correct exposure**
    on the Light Curve page to remove flagged bins and keep the gaps.
 
+   In Explorer's generic count tables, ``exposure_accepted`` retains the
+   original exclusions. The loader keeps raw ``frac_exp`` separate from
+   previously applied ``input_frac_exp``. **Correct exposure** can apply
+   a stricter threshold without dividing those counts and errors again.
+
 Check the energy origin in **View details** or **Full preview → Energy & PI**.
 The app distinguishes energies read from a FITS file, reader estimates,
 explicit approximate conversion and response-based calibration. Older

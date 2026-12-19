@@ -5,12 +5,14 @@ from hashlib import sha256
 from astropy.io import fits
 import numpy as np
 
+from services.curve_transforms import observed_runs
 from services.io_utility_service import IOUtilityService
 from services.lightcurve_files import describe_lightcurve_hdus, read_lightcurve_fits
 from services.lightcurve_service import LightcurveService
 from services.state_manager import StateManager
 from tests.mission_session import grant, grant_session as grant_session
 from tests.test_curve_corrections import measured_fits
+from tests.test_curve_transforms import apply, install
 from tests.test_lightcurve_gti_reference import selection
 
 
@@ -69,3 +71,62 @@ def test_mixed_case_exposure_matches_stingray(tmp_path):
     assert actual.counts[0] == counts[0] / (15 / 16)
     for attr in ("time", "counts", "counts_err", "input_frac_exp", "exposure_accepted", "gti"):
         np.testing.assert_array_equal(getattr(actual, attr), getattr(expected, attr))
+
+
+def test_generic_fits_retains_exposure_state(grant_session, tmp_path):
+    grant_session.submit(_exposure, tmp_path).result(timeout=60)
+
+
+def _export_import(state, name, directory):
+    dest = directory / f"{name}.fits"
+    response = IOUtilityService(state).export_object(
+        "lightcurve", name, "fits", str(dest), grant(dest, "write"),
+        expected_result_id=state.get_lightcurve_identity(name),
+    )
+    assert response["success"], response
+    copy = name + "_copy"
+    loaded = LightcurveService(state).load_lightcurve_file(str(dest), grant(dest, "read"), copy)
+    assert loaded["success"], loaded
+    return state.get_lightcurve_data(copy)
+
+
+def _exposure(directory):
+    source = directory / "m82.lc"
+    expected, counts, _ = measured_fits(source)
+    state = StateManager()
+    loaded = LightcurveService(state).load_lightcurve_file(str(source), grant(source, "read"), "live")
+    assert loaded["success"], loaded
+    copy = _export_import(state, "live", directory)
+    indices, breaks = observed_runs(copy)
+    np.testing.assert_array_equal(indices, np.delete(np.arange(100), 10))
+    np.testing.assert_array_equal(breaks, [0, 10, 99])
+    for key in ("counts", "counts_err", "input_frac_exp", "exposure_accepted", "time", "gti"):
+        np.testing.assert_array_equal(getattr(copy, key), getattr(expected, key))
+    assert copy.frac_exp is None
+    record = copy.result_identity["inputs"][0]
+    assert record["excluded_bins"] == 1 and record["exposure_scaled"]
+    args = dict(name="live_copy", expected_result_id=state.get_lightcurve_identity("live_copy"))
+    apply(state, args, "exposure", "clean", min_exposure=0.9)
+    clean = state.get_lightcurve_data("clean")
+    np.testing.assert_array_equal(clean.counts, (counts / expected.input_frac_exp)[indices])
+    np.testing.assert_array_equal(clean.counts_err, expected.counts_err[indices])
+
+
+def test_raw_exposure_scales_once_after_import(grant_session, tmp_path):
+    grant_session.submit(_raw, tmp_path).result(timeout=60)
+
+
+def _raw(directory):
+    state = StateManager()
+    install(state, "raw")
+    original = state.get_lightcurve_data("raw")
+    copy = _export_import(state, "raw", directory)
+    np.testing.assert_array_equal(copy.frac_exp, original.frac_exp)
+    assert getattr(copy, "input_frac_exp", None) is None
+    np.testing.assert_array_equal(copy.counts, original.counts)
+    args = dict(name="raw_copy", expected_result_id=state.get_lightcurve_identity("raw_copy"))
+    apply(state, args, "exposure", "scaled", min_exposure=0.75)
+    result = state.get_lightcurve_data("scaled")
+    pick = [2, 3, 4, 8, 9, 10, 11]
+    expected = original.counts[pick] / original.frac_exp[pick]
+    np.testing.assert_allclose(result.counts, expected, rtol=2e-16, atol=0)

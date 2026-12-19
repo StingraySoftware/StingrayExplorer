@@ -381,6 +381,44 @@ def _sampling_columns(hdu, column, band, limit):
     return fractions, good, error, alternate
 
 
+def _is_explorer_curve(hdul, hdu, column):
+    return (
+        column == "COUNTS"
+        and hdul[0].header.get("CREATOR") == "Stingray Explorer"
+        and hdu.name == "DATA"
+        and hdu.header.get("HDUCLASS") == "STINGRAY"
+        and hdu.header.get("HDUCLAS1") == "GENERIC"
+    )
+
+
+def _exported_sampling(hdu, accepted):
+    """Recover Explorer grid flags separately from raw or applied live times."""
+    names = _column_names(hdu)
+    if "FRACEXP" in names or {"FRAC_EXP", "INPUT_FRAC_EXP"} <= names:
+        raise LightcurveFileError("Ambiguous exposure columns in the exported light curve.")
+    saved = {}
+    for key in ("exposure_accepted", "input_frac_exp", "frac_exp"):
+        if key.upper() not in names:
+            continue
+        data = np.asarray(hdu.data[key])
+        flags = key == "exposure_accepted"
+        if data.shape != accepted.shape or data.dtype.kind not in ("b" if flags else "iuf"):
+            raise LightcurveFileError(f"Invalid exported {key} column.")
+        if flags:
+            accepted = accepted & data
+            saved[key] = accepted
+        else:
+            values = data[accepted]
+            if (
+                not np.isfinite(values).all()
+                or np.any((values < 0) | (values > 1))
+                or (key == "input_frac_exp" and np.any(values == 0))
+            ):
+                raise LightcurveFileError(f"Invalid exported {key} for accepted bins.")
+            saved[key] = data.copy()
+    return saved
+
+
 def _center_time_bins(fields, header, gti_extension):
     """Convert FITS time tags to the bin centers required by Lightcurve."""
     pixel = header.get("TIMEPIXR")
@@ -436,6 +474,8 @@ def read_lightcurve_fits(
         fractions, accepted, error_column, alternate = _sampling_columns(
             rate_hdu, column, band, fracexp_limit
         )
+        exported = _is_explorer_curve(hdul, rate_hdu, column)
+        sampling = _exported_sampling(rate_hdu, accepted) if exported else {}
         reference = _time_table_reference(header)
         gti_extension = _gti_extension(hdul, rate_hdu, reference)
         if gti_extension:
@@ -517,6 +557,11 @@ def read_lightcurve_fits(
                 f"TIMEPIXR={timepixr:g}. Shifted light-curve timestamps by "
                 f"{center_offset:+.12g} s to bin centers. Explicit GTI boundaries are unchanged."
             )
+        # The generic exporter preserves measurements on the original grid.
+        # Apply its flags after reading, without rescaling or erasing rows.
+        for key, values in sampling.items():
+            setattr(lightcurve, key, values)
+        accepted = sampling.get("exposure_accepted", accepted)
         excluded = int(np.count_nonzero(~accepted))
         if fractions is not None:
             # A separate column distinguishes values already divided by
@@ -525,9 +570,10 @@ def read_lightcurve_fits(
         if fractions is not None or excluded:
             lightcurve.exposure_accepted = accepted
         if excluded:
+            retained = "bins" if sampling else "zeros"
             captured.append(
                 f"{excluded:,} {'bin' if excluded == 1 else 'bins'} failed exposure or value checks. "
-                "The original grid retains flagged zeros. Use Correct exposure before analysis."
+                f"The original grid retains flagged {retained}. Use Correct exposure before analysis."
             )
         span = np.asarray(lightcurve.gti, dtype=float)
         times = np.asarray(lightcurve.time, dtype=float)
@@ -553,7 +599,7 @@ def read_lightcurve_fits(
             "mjdref_source": epoch_source,
             "fracexp_limit": float(fracexp_limit),
             "excluded_bins": excluded,
-            "exposure_scaled": fractions is not None,
+            "exposure_scaled": fractions is not None or "input_frac_exp" in sampling,
             "error_column": error_column,
             "timeref": header.get("TIMEREF"),
             "ephem": header.get("PLEPHEM"),
@@ -562,6 +608,8 @@ def read_lightcurve_fits(
             "timesys": header.get("TIMESYS"),
             "stingray_version": stingray.__version__,
         }
+        if sampling:
+            provenance["exported_sampling_columns"] = sorted(sampling)
         if padded:
             provenance["padded_rows"] = True
         if timepixr is not None:
