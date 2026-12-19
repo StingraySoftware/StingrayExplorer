@@ -248,6 +248,9 @@ const EventListPage: React.FC = () => {
                   )}
                   {tab === 0 && infoQuery.isLoading && <CircularProgress size={24} />}
 
+                  {tab === 0 && info?.gti_warnings?.map((message) => (
+                    <Alert severity="warning" key={message} sx={{ mb: 1 }}>{message}</Alert>
+                  ))}
                   {tab === 0 && info && (
                     <Grid container spacing={3}>
                       <Grid

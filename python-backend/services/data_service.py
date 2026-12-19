@@ -2593,6 +2593,7 @@ class DataService(BaseService):
             }
 
             preview.update(_inspection_rates(sorted_times, intervals))
+            preview.update(_import_gti_summary(event_list))
 
             # Calculate time statistics
             duration = preview["duration"]
@@ -3181,6 +3182,12 @@ class DataService(BaseService):
 
                 end_index = min(start_index + count, total_events)
                 actual_count = end_index - start_index
+                if actual_count < total_events and original_gti is not None and len(original_gti):
+                    timing_notes.append(
+                        f"This row selection includes {actual_count:,} of {total_events:,} events. "
+                        "Good-time rates divide selected counts by the source GTI durations. "
+                        "Use a time range with verified exposure to measure a source rate."
+                    )
 
                 # Use slice to load only requested events
                 event_list = reader[start_index:end_index]

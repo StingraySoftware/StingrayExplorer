@@ -34,7 +34,11 @@ Local File
    Only the selected rows enter the workspace. Allow temporary disk space
    for the decoded file and, for gzip inputs, the compressed file as well.
    When there are no GTIs, an index selection scans times in bounded chunks
-   to determine the observation duration.
+   to determine the photon span. With GTIs an index selection retains
+   the source intervals. The good-time rate divides the selected counts
+   by the full duration of those intervals, even when only a few rows
+   are loaded. For a source rate, select a time range and verify the
+   exposure. Check the warnings in Event List Details or Full Preview.
 
    For a time range without a GTI table, use absolute times on the photon
    clock, even for values below 1,000 seconds. The loader scans the time
@@ -42,6 +46,11 @@ Local File
    coincident photons. The selected interval assumes continuous exposure
    within the observation bounds. Check for gaps and sort unordered
    events before timing analysis.
+
+   **Get File Metadata** shows header bounds when available. An excerpt
+   can retain the bounds of a longer parent observation. Compare them
+   with the actual arrival times before interpreting a rate, especially
+   when a file has no GTI table.
 
    If the file lacks observation bounds, **Get File Metadata** estimates
    the span from the first and last photon rows. Other rows may fall

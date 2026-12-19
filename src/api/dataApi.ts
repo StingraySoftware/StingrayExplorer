@@ -355,6 +355,7 @@ export type UrlDownloadStreamEvent =
   | UrlDownloadErrorEvent;
 
 export interface EventListFullPreview {
+  gti_warnings?: string[] | null;
   calibration?: EnergyCalibrationRecord;
   dataset_id?: string;
   name: string;

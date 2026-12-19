@@ -2477,7 +2477,7 @@ const DataIngestionPage: React.FC = () => {
                             (fileMetadata?.gti_count !== 0 && timeRangeStart < 1000 && timeRangeEnd < 1000
                               ? 'With GTIs, both values below 1,000 s are offsets from the first GTI start.'
                               : 'These are absolute times on the event clock, including TIMEZERO.')
-                          : `Will load ${eventCount.toLocaleString()} events starting from index ${eventCountStart.toLocaleString()}`}
+                          : `Load up to ${eventCount.toLocaleString()} events from index ${eventCountStart.toLocaleString()}. A row selection retains the source GTIs. Choose a time range to measure a rate.`}
                       </Typography>
                     </Box>
                   )}
@@ -2839,6 +2839,9 @@ const DataIngestionPage: React.FC = () => {
             </Box>
           ) : selectedEventListDetails ? (
             <Box sx={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+              {selectedEventListDetails.gti_warnings?.map((message) => (
+                <Alert severity="warning" key={message}>{message}</Alert>
+              ))}
               {/* Basic Info */}
               <Box>
                 <Typography variant="subtitle2" color="primary" gutterBottom>
@@ -3068,6 +3071,9 @@ const DataIngestionPage: React.FC = () => {
             </Box>
           ) : fullPreviewData ? (
             <Box>
+              {fullPreviewData.gti_warnings?.map((message) => (
+                <Alert severity="warning" key={message} sx={{ mb: 1 }}>{message}</Alert>
+              ))}
               {/* Tabs for different sections */}
               <Tabs
                 value={previewTabValue}

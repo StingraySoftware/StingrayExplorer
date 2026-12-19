@@ -2,35 +2,54 @@
 
 import numpy as np
 import pytest
-from stingray import EventList
+
 from services.data_service import DataService
 from services.scientific_compatibility import stored_gti
 from services.state_manager import StateManager
-from tests.test_process_jobs import _client, app as app
+from services.utility_helpers import GrantedReadFile
+from tests.mission_astrosat import crab_events
+from tests.mission_rxte import OBSERVATION, reference_events
+from tests.test_process_jobs import _client, worker_application
+
+
+@pytest.fixture
+def app():
+    state = StateManager()
+    state.add_event_data("ev", reference_events())
+    yield from worker_application(state)
 
 
 @pytest.mark.parametrize("view", ["get_event_list_info", "get_event_list_full_preview"])
 def test_inspection_counts_half_open_gtis_once(view):
     state = StateManager()
-    times = np.array([3, 0.1, 1, 1, 1.25, 1.75, 4, 4.25, 6])
-    observations = EventList(time=np.sort(times), gti=[[0, 1], [1, 2], [4, 6]])
-    observations.time = times.copy()
+    observations = crab_events()
+    # User-selected windows for testing boundary arithmetic only. The
+    # published excerpt has no verified exposure. Preserve both tied photons.
+    raw = observations.time.copy()
+    assert raw[987] == raw[988]
+    bounds = raw[[[986, 987], [987, 991], [994, 996]]]
+    observations.gti = bounds
+    times = raw[::-1].copy()
+    for key in ("time", "energy", "detector_id"):
+        setattr(observations, key, getattr(observations, key)[::-1].copy())
     state.add_event_data("example", observations)
     response = getattr(DataService(state), view)("example")
     assert response["success"], response
     data = response["data"]
     rows = data["per_gti_rates"]
-    assert [row["events"] for row in rows] == [1, 4, 2]
-    assert [row["rate"] for row in rows] == [1, 4, 1]
-    assert data["total_gti_time"] == 4
-    assert data["mean_count_rate"] == pytest.approx(len(times) / (6 - 0.1))
-    assert data["good_time_count_rate"] == 7 / 4
+    counts = [np.count_nonzero((times >= a) & (times < b)) for a, b in bounds]
+    widths = bounds[:, 1] - bounds[:, 0]
+    assert [row["events"] for row in rows] == counts == [1, 4, 2]
+    np.testing.assert_array_equal([row["rate"] for row in rows], np.asarray(counts) / widths)
+    assert data["total_gti_time"] == widths.sum()
+    assert data["mean_count_rate"] == float(len(times) / np.ptp(times))
+    assert data["good_time_count_rate"] == float(7 / widths.sum())
     np.testing.assert_array_equal(observations.time, times)
 
 
 def test_inspection_does_not_invent_gti_or_modify_stored_events():
     state = StateManager()
-    observation = EventList(time=[1, 2, 3])
+    observation = crab_events()
     state.add_event_data("example", observation)
     service = DataService(state)
     assert stored_gti(observation) is None
@@ -47,7 +66,7 @@ def test_inspection_does_not_invent_gti_or_modify_stored_events():
 async def test_inspection_requires_selected_id(app, suffix):
     state = app.state.state_manager
     original = state.get_event_identity("ev")
-    state.add_event_data("ev", EventList(time=[1, 2, 3], gti=[[0, 4]]))
+    state.add_event_data("ev", crab_events())
     replacement = state.get_event_identity("ev")
     async with await _client(app) as client:
         endpoint = "/api/data/ev" + suffix
@@ -66,10 +85,14 @@ def test_empty_mask_does_not_hide_observations(view):
     from services.gti_service import GTIService
 
     state = StateManager()
-    state.add_event_data("input", EventList(
-        time=[1.0, 2.0], energy=[3.0, 3.5], pi=[300, 350], gti=[[0, 10]],
-    ))
-    saved = GTIService(state).save_masked("input", [[4, 8]], "quiet")
+    raw = reference_events()
+    state.add_event_data("input", raw)
+    # Interior of a measured interarrival gap, inside the native GTI.
+    times = raw.time[(raw.time >= raw.gti[0, 0]) & (raw.time < raw.gti[0, 1])]
+    i = np.argmax(np.diff(times))
+    low, high = times[i] + 0.01, times[i + 1] - 0.01
+    assert high > low
+    saved = GTIService(state).save_masked("input", [[low, high]], "quiet")
     assert saved["success"], saved
     service = DataService(state)
     listing = view == "list_event_lists"
@@ -85,7 +108,42 @@ def test_empty_mask_does_not_hide_observations(view):
         assert data.get("energy_range") is None
         assert data.get("pi_range") is None
         assert data["good_time_count_rate"] == 0
-        assert data["total_gti_time"] == 4
+        assert data["total_gti_time"] == high - low
     assert data["n_events"] == 0
     assert data["time_range"] == [None, None]
     assert data["dataset_id"] == saved["data"]["destination_dataset_id"]
+
+
+@pytest.mark.parametrize("start,count", [(37, 91), (0, 3518)])
+def test_row_selection_exposure_is_identified_after_reopen(start, count):
+    from services.project_service import decode, encode
+
+    raw = reference_events()
+    state = StateManager()
+    with OBSERVATION.open("rb") as stream:
+        result = DataService(state).load_event_list_by_event_count(
+            str(OBSERVATION), "selected", start_index=start, count=count,
+            _file_source=GrantedReadFile(OBSERVATION, stream, OBSERVATION.stat().st_size),
+        )
+    assert result["success"], result
+    warnings = result["data"]["gti_warnings"] or []
+    assert any("row selection" in message.lower() for message in warnings) == (count < len(raw.time))
+    events = state.get_event_data("selected")
+    identity = state.get_event_identity("selected")
+    restored = StateManager()
+    restored.add_event_data_with_identity("selected", decode(encode(events)), identity)
+    selected = raw.time[start:start + count]
+    low, high = raw.gti[0]
+    inside = np.count_nonzero((selected >= low) & (selected < high))
+    for workspace in (state, restored):
+        service = DataService(workspace)
+        np.testing.assert_array_equal(workspace.get_event_data("selected").time, selected)
+        item, = service.list_event_lists()["data"]
+        assert item["gti_warnings"] == warnings and item["dataset_id"] == identity
+        for read in (service.get_event_list_info, service.get_event_list_full_preview):
+            response = read("selected", expected_dataset_id=identity)
+            assert response["success"], response
+            data = response["data"]
+            np.testing.assert_array_equal(data["gti_list"], raw.gti)
+            assert data["good_time_count_rate"] == float(inside / (high - low))
+            assert data["gti_warnings"] == warnings

@@ -1,6 +1,7 @@
 """Desktop regression for mixed RXTE exports and a batch reduced to one row selection."""
 
 import argparse
+from decimal import Decimal
 from pathlib import Path
 
 from astropy import units as u
@@ -12,6 +13,7 @@ import stingray
 from services.io_utility_service import IOUtilityService
 from services.state_manager import StateManager
 from tests.check_mission_join import read
+from tests.mission_astrosat import crab_events
 from tests.mission_rxte import OBSERVATION, reference_events
 from tests.mission_session import _start_session, grant
 
@@ -97,9 +99,49 @@ def check_columns(project):
     print(stingray.__version__, len(selected.time), "aligned anodes", len(original.time), "ECSV rows")
 
 
+def check_inspection(project):
+    """Read back the native 91-row M82 selection and full Crab import."""
+    inputs, ids = read(project)
+    assert set(inputs) == set(ids) == {"xte_gx_test", "laxpc_file_read"}
+    assert len(set(ids.values())) == 2 and all(ids.values())
+    selected = inputs["xte_gx_test"]
+    crab = inputs["laxpc_file_read"]
+    for events, reference, rows in (
+        (selected, reference_events(), slice(37, 128)),
+        (crab, crab_events(), slice(None)),
+    ):
+        for key in ("time", "energy", "detector_id"):
+            np.testing.assert_array_equal(getattr(events, key), getattr(reference, key)[rows])
+        for key in ("mjdref", "timesys", "timeref", "dt", "mission", "instr"):
+            assert getattr(events, key) == getattr(reference, key)
+    assert crab.pi is None and crab._gti is None
+    assert crab.energy_origin == "file_energy" and "missing" in crab._import_gti_warnings
+    assert selected.energy_origin == "reader_derived"
+    assert "91 of 3,518" in selected._import_gti_warnings
+    with fits.open(OBSERVATION) as hdus:
+        rows = hdus["XTE_SE"].data[37:128]
+        header = hdus["XTE_SE"].header
+        times = rows["TIME"] + header["TIMEZERO"] + (0.5 - header["TIMEPIXR"]) * header["TIMEDEL"]
+        np.testing.assert_array_equal(selected.time, times)
+        np.testing.assert_array_equal(selected.pi, rows["PHA"])
+        gtis = [hdu.data for hdu in hdus if hdu.name == "GTI"]
+        low = max(table["START"][0] for table in gtis)
+        high = min(table["STOP"][0] for table in gtis)
+    np.testing.assert_array_equal(selected.gti, [[low, high]])
+    observed = int(np.count_nonzero((times >= low) & (times < high)))
+    # Values recorded in the native details dialog, displayed to six decimals.
+    for count, duration, displayed in (
+        (len(times), np.ptp(times), "52.664112"),
+        (observed, high - low, "0.919151"),
+    ):
+        rate = Decimal(count) / Decimal.from_float(float(duration))
+        assert abs(rate - Decimal(displayed)) <= Decimal("0.0000005")
+        print(stingray.__version__, count, float(duration), "s", rate, "ct/s")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    actions = {"prepare": prepare, "check": check, "columns": check_columns}
+    actions = {"prepare": prepare, "check": check, "columns": check_columns, "inspection": check_inspection}
     parser.add_argument("action", choices=actions)
     parser.add_argument("path", type=Path)
     args = parser.parse_args()

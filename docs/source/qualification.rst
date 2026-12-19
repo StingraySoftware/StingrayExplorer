@@ -971,6 +971,35 @@ Expect 3,518 ECSV rows and 257 OGIP events. Require exact agreement with
 the centered FITS times, anodes, direct Stingray arrays and clipped GTIs.
 
 
+RXTE and AstroSat file preview and rates
+-----------------------------------------
+
+Follow the Stingray event list guide cited above. Use the same M82
+GoodXenon observation and the pinned AstroSat Crab excerpt described
+in the mission join walkthrough. In a fresh profile use the native
+OGIP picker and leave response and additional columns blank.
+
+#. For M82 enable **Partial loading** then **Get File Metadata**.
+   Require 3,518 rows, XTE, one common GTI and a 102.00 s header span.
+   Load 91 events starting at index 37. In Event List Details, Full
+   Preview and QuickLook Event List, check that the source GTI warning
+   appears with the rates.
+#. For Crab verify 1,000 rows, ASTROSAT and zero GTIs. The 7,260.72 s
+   header span describes the parent observation. Disable partial loading.
+   Load all rows. Event List Details should identify the stored energy
+   column, missing GTIs and 0.669100 s photon span.
+#. Save with both default event names. Run
+   ``python -m tests.check_rxte_batch inspection PROJECT.srproj`` from
+   ``python-backend``. Require two distinct identities and exact agreement
+   with Stingray 2.3.2 for seconds, keV, detector IDs and clocks, plus
+   RXTE PHA and the intersection of its explicit GTI tables. For M82,
+   divide 91 by the 1.7279319167137146 s photon span and separately by
+   99.00435471534729 s of source GTIs. Expect 52.664112 and 0.919151
+   counts/s within half a unit of the last displayed digit. These are
+   descriptive ratios of selected counts. Neither establishes the source
+   rate. There is no binning, normalization or uncertainty calculation.
+
+
 Linear Fourier groups and a constant noise fit
 -----------------------------------------------
 
