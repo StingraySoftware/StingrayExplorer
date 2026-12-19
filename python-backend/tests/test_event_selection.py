@@ -1,24 +1,15 @@
 """EventSelection request model, its application to a detached copy, and lineage."""
 
-from pathlib import Path
-
 import numpy as np
 import pytest
 from pydantic import ValidationError
-from stingray import EventList
 
 from models.event_selection import EventSelection
 from services.event_selection import EventSelectionError, apply_event_selection
 from services.project_service import decode, encode
 from services.spectrum_products import input_snapshot
 from services.state_manager import StateManager
-
-REPOSITORY_DATA = Path(__file__).resolve().parents[2] / "files" / "data"
-
-
-def _events(**columns):
-    times = np.arange(10, dtype=float) + 0.5
-    return EventList(time=times, gti=[[0.0, 10.0]], **columns)
+from tests.mission_rxte import load_observation, reference_events
 
 
 # --- request model -------------------------------------------------------
@@ -64,7 +55,7 @@ def test_malformed_selections_are_rejected(fields):
 
 
 def test_detector_ids_are_deduplicated_and_sorted():
-    assert EventSelection(detector_ids=[3, 1, 3]).detector_ids == [1, 3]
+    assert EventSelection(detector_ids=[2, 1, 2]).detector_ids == [1, 2]
 
 
 def test_empty_selection_reports_no_criteria():
@@ -76,25 +67,38 @@ def test_empty_selection_reports_no_criteria():
 
 
 def test_no_selection_returns_the_same_events():
-    events = _events(energy=np.linspace(0.5, 9.5, 10))
+    events = reference_events()
     assert apply_event_selection(events, None) is events
     assert apply_event_selection(events, EventSelection()) is events
 
 
 def test_energy_selection_is_half_open_and_leaves_input_untouched():
-    events = _events(energy=np.arange(10, dtype=float))
-    selected = apply_event_selection(events, EventSelection(energy_range=[2.0, 5.0]))
-    np.testing.assert_array_equal(selected.energy, [2.0, 3.0, 4.0])
-    np.testing.assert_array_equal(selected.time, [2.5, 3.5, 4.5])
-    assert len(events.time) == 10
+    events = reference_events()
+    times, energy = events.time.copy(), events.energy.copy()
+    # Both edges are measured values. The upper one must stay out.
+    band = [2.81, 4.09]
+    assert np.count_nonzero(energy == band[0]) == 55
+    assert np.count_nonzero(energy == band[1]) == 48
+    keep = (energy >= band[0]) & (energy < band[1])
+    selected = apply_event_selection(events, EventSelection(energy_range=band))
+    direct = events.filter_energy_range(band)
+    np.testing.assert_array_equal(selected.energy, energy[keep])
+    np.testing.assert_array_equal(selected.time, times[keep])
+    np.testing.assert_array_equal(selected.time, direct.time)
+    np.testing.assert_array_equal(events.time, times)
+    np.testing.assert_array_equal(events.energy, energy)
     assert getattr(events, "event_selection", None) is None
 
 
 def test_pi_selection_uses_the_pi_column():
-    events = _events(pi=np.arange(10), energy=np.arange(10, dtype=float) * 10)
+    events = reference_events()
     selected = apply_event_selection(events, EventSelection(pi_range=[3, 6]))
-    np.testing.assert_array_equal(selected.pi, [3, 4, 5])
-    np.testing.assert_array_equal(selected.energy, [30.0, 40.0, 50.0])
+    direct = events.filter_energy_range([3, 6], use_pi=True)
+    keep = (events.pi >= 3) & (events.pi < 6)
+    np.testing.assert_array_equal(np.unique(selected.pi), [3, 4, 5])
+    np.testing.assert_array_equal(selected.pi, events.pi[keep])
+    np.testing.assert_array_equal(selected.energy, events.energy[keep])
+    np.testing.assert_array_equal(selected.time, direct.time)
 
 
 @pytest.mark.parametrize("detectors", [[1], [2], [1, 2]])
@@ -153,78 +157,89 @@ def test_crab_preview_distinguishes_available_and_kept_detectors(mode):
 
 
 def test_time_intervals_and_extra_gti_restrict_events_and_exposure():
-    events = _events(energy=np.ones(10))
+    events = reference_events()
+    t = float(events.gti[0, 0])
     selected = apply_event_selection(
         events,
-        EventSelection(time_intervals=[[1.0, 6.0]], gti=[[0.0, 3.0], [4.0, 9.0]]),
+        EventSelection(time_intervals=[[t + 1, t + 6]], gti=[[t, t + 3], [t + 4, t + 9]]),
     )
-    np.testing.assert_array_equal(selected.time, [1.5, 2.5, 4.5, 5.5])
-    np.testing.assert_array_equal(
-        np.asarray(selected.gti, dtype=float), [[1, 3], [4, 6]]
-    )
+    elapsed = events.time - t
+    keep = ((elapsed >= 1) & (elapsed < 3)) | ((elapsed >= 4) & (elapsed < 6))
+    np.testing.assert_array_equal(selected.time, events.time[keep])
+    np.testing.assert_array_equal(selected.gti, [[t + 1, t + 3], [t + 4, t + 6]])
 
 
 def test_selection_record_describes_exactly_what_was_applied():
-    events = _events(energy=np.arange(10, dtype=float))
-    selected = apply_event_selection(
-        events, EventSelection(energy_range=[2.0, 5.0], time_intervals=[[0, 4]])
-    )
+    state = StateManager()
+    events = load_observation(state)
+    t = float(events.gti[0, 0])
+    request = EventSelection(energy_range=[2, 5], time_intervals=[[t, t + 4]])
+    selected, identity = state.copy_event_data_with_identity("m82", request)
     record = selected.event_selection
     assert record["energy_range_kev"] == [2.0, 5.0]
     assert record["pi_range"] is None
-    assert record["time_intervals"] == [[0.0, 4.0]]
-    assert record["parent_n_events"] == 10
-    assert record["n_events"] == 2
+    assert record["time_intervals"] == [[t, t + 4]]
+    assert record["parent_n_events"] == 3518
+    assert record["n_events"] == 74
+    keep = (
+        (events.energy >= 2) & (events.energy < 5)
+        & (events.time >= t) & (events.time < t + 4)
+    )
+    np.testing.assert_array_equal(selected.time, events.time[keep])
     assert [[float(start), float(stop)] for start, stop in record["effective_gti"]] == [
-        [0.0, 4.0]
+        [t, t + 4]
     ]
-    snapshot = input_snapshot("ev", selected, "dataset")
+    snapshot = input_snapshot("m82", selected, identity)
     assert snapshot["selection"] == record
-    assert snapshot["n_events"] == 2
+    assert snapshot["dataset_id"] == state.get_event_identity("m82")
+    assert snapshot["n_events"] == 74
 
 
 def test_selection_keeps_timing_metadata():
-    events = _events(energy=np.arange(10, dtype=float))
-    events.mjdref = 55000.5
-    events.mission = "nustar"
-    events.dt = 0.25
+    events = reference_events()
     selected = apply_event_selection(events, EventSelection(energy_range=[0, 5]))
-    assert selected.mjdref == 55000.5
-    assert selected.mission == "nustar"
-    assert selected.dt == 0.25
+    for key in ("mjdref", "mission", "instr", "dt", "timesys", "timeref", "ephem"):
+        assert getattr(selected, key) == getattr(events, key)
+    assert selected.dt == 2**-20
 
 
 # --- errors --------------------------------------------------------------
 
 
 def test_energy_cut_without_energy_column_suggests_pi_range():
-    events = _events(pi=np.arange(10))
+    events = reference_events()
+    events.energy = None  # Retain the measured PI channel only.
     with pytest.raises(EventSelectionError, match="PI range"):
         apply_event_selection(events, EventSelection(energy_range=[0.5, 2.0]))
 
 
 def test_pi_cut_without_pi_column_is_reported():
-    events = _events(energy=np.arange(10, dtype=float))
+    from tests.mission_astrosat import crab_events
+
+    events = crab_events()
+    assert events.pi is None
     with pytest.raises(EventSelectionError, match="no PI column"):
         apply_event_selection(events, EventSelection(pi_range=[0, 5]))
 
 
 def test_detector_cut_without_detector_column_is_reported():
-    events = _events(energy=np.ones(10))
+    events = reference_events()
+    events.detector_id = None
     with pytest.raises(EventSelectionError, match="no detector ID column"):
-        apply_event_selection(events, EventSelection(detector_ids=[0]))
+        apply_event_selection(events, EventSelection(detector_ids=[2]))
 
 
 def test_selection_leaving_zero_events_is_reported():
-    events = _events(energy=np.arange(10, dtype=float))
+    events = reference_events()
     with pytest.raises(EventSelectionError, match="leaves no events"):
-        apply_event_selection(events, EventSelection(energy_range=[50.0, 60.0]))
+        apply_event_selection(events, EventSelection(energy_range=[0, events.energy.min()]))
 
 
 def test_time_selection_outside_the_gtis_is_reported():
-    events = _events(energy=np.arange(10, dtype=float))
+    events = reference_events()
+    stop = float(events.gti[-1, 1])
     with pytest.raises(EventSelectionError, match="does not overlap"):
-        apply_event_selection(events, EventSelection(time_intervals=[[20.0, 30.0]]))
+        apply_event_selection(events, EventSelection(time_intervals=[[stop, stop + 10]]))
 
 
 # --- state, projects and science -----------------------------------------
@@ -232,32 +247,30 @@ def test_time_selection_outside_the_gtis_is_reported():
 
 def test_state_copy_applies_selection_without_touching_stored_events():
     state = StateManager()
-    state.add_event_data("ev", _events(energy=np.arange(10, dtype=float)))
+    source = load_observation(state)
     selected, dataset_id = state.copy_event_data_with_identity(
-        "ev", selection=EventSelection(energy_range=[0.0, 3.0])
+        "m82", selection=EventSelection(energy_range=[0.0, 3.0])
     )
-    assert len(selected.time) == 3
-    assert dataset_id == state.get_event_identity("ev")
-    assert len(state.get_event_data("ev").time) == 10
-    unselected, _ = state.copy_event_data_with_identity("ev")
-    assert len(unselected.time) == 10
+    assert len(selected.time) == 131
+    np.testing.assert_array_equal(selected.time, source.time[source.energy < 3])
+    assert dataset_id == state.get_event_identity("m82")
+    assert len(state.get_event_data("m82").time) == 3518
+    unselected, _ = state.copy_event_data_with_identity("m82")
+    np.testing.assert_array_equal(unselected.time, reference_events().time)
 
 
 def test_selection_record_round_trips_through_project_codec():
-    events = _events(energy=np.arange(10, dtype=float))
+    events = reference_events()
     selected = apply_event_selection(events, EventSelection(energy_range=[1.0, 4.0]))
     restored = decode(encode(selected))
     assert restored.event_selection == selected.event_selection
-    np.testing.assert_array_equal(restored.energy, selected.energy)
-
-
-def _monol():
-    return EventList.read(str(REPOSITORY_DATA / "monol_testA.evt"), fmt="ogip")
+    for field in ("energy", "time", "pi", "detector_id", "gti"):
+        np.testing.assert_array_equal(getattr(restored, field), getattr(selected, field))
 
 
 @pytest.mark.parametrize("edges", [(1.0, 3.0, 10.0, 80.0), (0.0, 5.0, 100.0)])
 def test_disjoint_bands_partition_the_union(edges):
-    events = _monol()
+    events = reference_events()
     union = apply_event_selection(
         events, EventSelection(energy_range=[edges[0], edges[-1]])
     )
@@ -271,15 +284,16 @@ def test_disjoint_bands_partition_the_union(edges):
 
 
 def test_band_light_curves_sum_to_the_union_light_curve():
-    events = _monol()
+    events = reference_events()
     soft = apply_event_selection(events, EventSelection(energy_range=[1.0, 5.0]))
     hard = apply_event_selection(events, EventSelection(energy_range=[5.0, 80.0]))
     both = apply_event_selection(events, EventSelection(energy_range=[1.0, 80.0]))
-    edges = np.arange(80000000.0, 80001026.0, 8.0)
+    edges = events.gti[0, 0] + np.arange(793) / 8
     soft_lc = np.histogram(soft.time, edges)[0]
     hard_lc = np.histogram(hard.time, edges)[0]
     both_lc = np.histogram(both.time, edges)[0]
     np.testing.assert_array_equal(soft_lc + hard_lc, both_lc)
+    np.testing.assert_array_equal(both_lc, events.filter_energy_range([1, 80]).to_lc(0.125).counts)
 
 
 @pytest.mark.parametrize("kind", ["quantity", "column"])
@@ -290,7 +304,6 @@ def test_project_energy_axis_matches_stingray_after_reopen(kind, unit):
     from services.data_service import DataService
     from services.spectrum_service import SpectrumService
     from stingray import AveragedPowerspectrum
-    from tests.mission_rxte import reference_events
 
     events = reference_events()
     original = events.energy.copy()
@@ -352,7 +365,6 @@ def test_project_energy_axis_matches_stingray_after_reopen(kind, unit):
 def test_masked_mission_previews_keep_row_positions_and_valid_coverage(column, limit):
     import json
     from services.data_service import DataService
-    from tests.mission_rxte import reference_events
 
     events = reference_events()
     rejected = events.pi >= limit
@@ -391,7 +403,6 @@ def test_masked_mission_previews_keep_row_positions_and_valid_coverage(column, l
 def test_energy_resolved_analysis_refuses_missing_channels(method):
     from services.color_service import ColorService
     from services.varenergy_service import VarEnergyService
-    from tests.mission_rxte import reference_events
 
     events = reference_events()
     events.energy = np.ma.masked_where(events.pi >= 64, events.energy)
@@ -411,7 +422,6 @@ def test_energy_resolved_analysis_refuses_missing_channels(method):
 def _measured_channels():
     """Compare loaded events to an independent OGIP read on identical GTIs."""
     from tests.check_rxte_walkthrough import good_photons
-    from tests.mission_rxte import load_observation, reference_events
 
     state = StateManager()
     load_observation(state)
