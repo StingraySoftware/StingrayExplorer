@@ -148,6 +148,12 @@ explicit approximate conversion and response-based calibration. Older
 projects can lack the calibration record. Check each observation before
 joining event lists. See :doc:`utilities` for local response lookup.
 
+Partial FITS imports apply the selected response and read requested
+additional columns for the retained rows. Older partial imports could
+ignore both settings. Check the energy origin and the additional columns
+before relying on a saved selection. Re-import the original file under
+a new name if you need to repeat the calibration.
+
 A selected RMF must cover every PI channel. Both energy bounds must have
 energy units. Each bound is converted to keV before taking the midpoint.
 FITS, ECSV and HDF5 event imports check the response against the

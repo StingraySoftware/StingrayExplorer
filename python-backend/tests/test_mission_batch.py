@@ -75,3 +75,78 @@ def test_mixed_m82_batch_keeps_notes_and_scientific_columns(
     if fmt == "hdf5":
         pytest.importorskip("h5py")
     grant_session.submit(_mixed_batch, tmp_path, mode, fmt, tabular_first).result()
+
+
+def _partial_m82(route, mode, response):
+    from astropy.io import fits
+
+    from tests.test_mission_response import RESPONSE, checked_bounds
+
+    raw = reference_events()
+    state = StateManager()
+    service = DataService(state)
+    source = dict(
+        name="slice", file_path=str(OBSERVATION), file_grant=grant(OBSERVATION, "read")
+    )
+    settings = dict(
+        partial_mode=mode, use_partial_loading=True, additional_columns=["ANODEID"]
+    )
+    if mode == "event_count":
+        settings.update(event_start_index=100, event_count=256)
+        rows = slice(100, 356)
+    else:
+        source["scan_all_times"] = True
+        settings.update(time_range_start=2.0, time_range_end=10.0)
+        relative = raw.time - raw.gti[0, 0]
+        rows = (relative >= 2.0) & (relative < 10.0)
+    if response:
+        checked_bounds()
+        settings.update(rmf_file=str(RESPONSE), rmf_grant=grant(RESPONSE, "read"))
+
+    if route == "direct":
+        result = service.load_batch_event_lists(
+            [source], **{"shared_" + key: value for key, value in settings.items()}
+        )
+        success = result["success"]
+        if response and not success:
+            assert result["data"]["failed"][0]["error"] == "response_identity_mismatch"
+    else:
+        manager = JobManager(state, service, max_workers=1)
+        try:
+            if route == "single":
+                job = manager.submit_load_job(**source, **settings)
+            else:
+                job = manager.submit_batch_load_job(
+                    [{**source, **settings}], use_same_settings=False
+                )
+            deadline = time.monotonic() + 60
+            while job.status.value not in ("completed", "failed", "cancelled"):
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+            assert job.status.value in ("completed", "failed")
+            success = job.status.value == "completed"
+            assert str(RESPONSE) not in str(job.error)
+        finally:
+            manager.shutdown()
+
+    assert success is not response
+    item = state.get_event_data("slice")
+    if response:
+        assert item is None
+        return
+    for field in ("time", "pi", "energy", "detector_id"):
+        np.testing.assert_array_equal(getattr(item, field), getattr(raw, field)[rows])
+    with fits.open(OBSERVATION) as hdus:
+        np.testing.assert_array_equal(item.anodeid, hdus["XTE_SE"].data["ANODEID"][rows])
+    assert item.anodeid.flags.owndata
+    if mode == "time_range":
+        np.testing.assert_array_equal(item.gti, raw.gti[0, 0] + np.array([[2.0, 10.0]]))
+    else:
+        np.testing.assert_array_equal(item.gti, raw.gti)
+
+
+@pytest.mark.parametrize("route", ["single", "worker", "direct"])
+@pytest.mark.parametrize("mode", ["event_count", "time_range"])
+@pytest.mark.parametrize("response", [True, False], ids=["reject_nustar", "anode"])
+def test_partial_m82_settings(grant_session, route, mode, response):
+    grant_session.submit(_partial_m82, route, mode, response).result()

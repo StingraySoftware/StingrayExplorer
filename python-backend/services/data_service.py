@@ -1492,6 +1492,52 @@ class DataService(BaseService):
 
         return result
 
+    def _read_import_bounds(self, stream, cancellation_check):
+        from .io_utility_service import _load_valid_rmf
+
+        _raise_if_cancelled(cancellation_check)
+        try:
+            bounds = _load_valid_rmf(
+                stream, require_energy_unit=True, allow_point_table=True
+            )
+        except Exception:
+            return None, self.create_result(
+                success=False, data=None, error="invalid_response",
+                message="Invalid response. Inspect the RMF in General I/O and check channel bounds, units and checksums.",
+            )
+        _raise_if_cancelled(cancellation_check)
+        return bounds, None
+
+    def _calibrate_import(self, events, bounds, cancellation_check):
+        try:
+            _apply_import_response(events, bounds, cancellation_check)
+        except IncompatibleResponse as error:
+            return self.create_result(
+                success=False, data=None, error="response_identity_mismatch",
+                message=str(error),
+            )
+        except ValueError:
+            return self.create_result(
+                success=False, data=None, error="response_channel_mismatch",
+                message="Each PI value must have an exact channel match in the selected response.",
+            )
+        return None
+
+    def _finish_partial_calibration(self, events, details, response, cancellation_check):
+        # The job or batch owns the pinned response. Never reopen its path or
+        # calibrate the entire observation just to select a few rows.
+        if response is None:
+            mark_import(events, details)
+            return None, None
+        with _spooled_copy(
+            response, max_bytes=MAX_RMF_BYTES, cancellation_check=cancellation_check
+        ) as stream:
+            bounds, failure = self._read_import_bounds(stream, cancellation_check)
+            if failure is not None:
+                return None, failure
+            failure = self._calibrate_import(events, bounds, cancellation_check)
+            return bounds.warnings or None, failure
+
     def _publish_loaded_events(
         self, name, event_list, summary, message, cancellation_check
     ) -> Dict[str, Any]:
@@ -1650,18 +1696,9 @@ class DataService(BaseService):
             stingray_warnings: List[str] = []
             bounds = None
             if rmf_stream is not None and (is_fits or fmt in ("ascii.ecsv", "hdf5")):
-                from .io_utility_service import _load_valid_rmf
-
-                _raise_if_cancelled(cancellation_check)
-                try:
-                    bounds = _load_valid_rmf(
-                        rmf_stream, require_energy_unit=True, allow_point_table=True
-                    )
-                except Exception:
-                    return self.create_result(
-                        success=False, data=None, error="invalid_response",
-                        message="Invalid response. Inspect the RMF in General I/O and check channel bounds, units and checksums.",
-                    )
+                bounds, failure = self._read_import_bounds(rmf_stream, cancellation_check)
+                if failure is not None:
+                    return failure
             timing_notes = []
             with warnings.catch_warnings(record=True) as caught_warnings:
                 warnings.simplefilter("always")  # Catch all warnings
@@ -1704,18 +1741,9 @@ class DataService(BaseService):
                 if is_fits and bounds is None:
                     mark_import(event_list, file_type_info["details"])
                 if bounds is not None:
-                    try:
-                        _apply_import_response(event_list, bounds, cancellation_check)
-                    except IncompatibleResponse as error:
-                        return self.create_result(
-                            success=False, data=None, error="response_identity_mismatch",
-                            message=str(error),
-                        )
-                    except ValueError:
-                        return self.create_result(
-                            success=False, data=None, error="response_channel_mismatch",
-                            message="Each PI value must have an exact channel match in the selected response.",
-                        )
+                    failure = self._calibrate_import(event_list, bounds, cancellation_check)
+                    if failure is not None:
+                        return failure
                     stingray_warnings.extend(bounds.warnings)
 
                 # Collect warning messages
@@ -2608,7 +2636,9 @@ class DataService(BaseService):
         file_grant: str | None = None,
         *,
         scan_all_times: bool = False,
+        additional_columns: Optional[List[str]] = None,
         _file_source: GrantedReadFile | None = None,
+        _rmf_source: GrantedReadFile | None = None,
         _cancellation_check=None,
     ) -> Dict[str, Any]:
         """Load a time slice after retaining the exact granted input."""
@@ -2631,6 +2661,8 @@ class DataService(BaseService):
                 fmt,
                 notes,
                 _cancellation_check,
+                additional_columns=additional_columns,
+                rmf_source=_rmf_source,
                 scan_all_times=scan_all_times,
             )
 
@@ -2645,6 +2677,8 @@ class DataService(BaseService):
         cancellation_check=None,
         *,
         scan_all_times=False,
+        additional_columns=None,
+        rmf_source=None,
     ) -> Dict[str, Any]:
         """
         Load events within a specific time range using true lazy loading.
@@ -2703,9 +2737,10 @@ class DataService(BaseService):
             # Create the reader
             if not isinstance(event_stream, str):
                 _rewind(event_stream)
+            columns = _event_columns_to_read(file_type_info, additional_columns)
             with _partial_fits_reader(
                 event_stream, output_class=EventList, data_kind="events",
-                additional_columns=_event_columns_to_read(file_type_info),
+                additional_columns=columns,
             ) as reader:
                 # Get file metadata
                 clock, aligned_gtis, timing_notes = read_event_timing(
@@ -2836,15 +2871,20 @@ class DataService(BaseService):
                     # Re-derive from the original to avoid a double shift.
                     intervals = cross_two_gtis(original_gti, time_intervals)
                     event_list.gti = np.asarray(intervals) + offset
-                _detach_fits_columns(event_list)
+                _detach_fits_columns(event_list, columns)
 
-            mark_import(event_list, file_type_info["details"])
             # Set metadata that might not be transferred
             event_list.mjdref = _to_python_float(mjdref) or 0.0
             if mission:
                 event_list.mission = mission
             if instr:
                 event_list.instr = instr
+
+            response_warnings, failure = self._finish_partial_calibration(
+                event_list, file_type_info["details"], rmf_source, cancellation_check
+            )
+            if failure is not None:
+                return failure
 
             # Store user notes on the event list object
             if notes:
@@ -2886,6 +2926,7 @@ class DataService(BaseService):
                 "gti_warnings": gti_warnings if gti_warnings else None,
                 "validation_issues": validation_issues if validation_issues else None,
                 "notes": notes if notes else None,
+                "stingray_warnings": response_warnings,
                 "lazy_loading_info": {
                     "method": "time_range",
                     "scanned_all_times": scanned_all_times,
@@ -2941,7 +2982,9 @@ class DataService(BaseService):
         notes: Optional[str] = None,
         file_grant: str | None = None,
         *,
+        additional_columns: Optional[List[str]] = None,
         _file_source: GrantedReadFile | None = None,
+        _rmf_source: GrantedReadFile | None = None,
         _cancellation_check=None,
     ) -> Dict[str, Any]:
         """Load an event slice after retaining the exact granted input."""
@@ -2964,6 +3007,8 @@ class DataService(BaseService):
                 fmt,
                 notes,
                 _cancellation_check,
+                additional_columns=additional_columns,
+                rmf_source=_rmf_source,
             )
 
     def _load_event_list_by_event_count_from_stream(
@@ -2975,6 +3020,9 @@ class DataService(BaseService):
         fmt: str,
         notes: Optional[str],
         cancellation_check=None,
+        *,
+        additional_columns=None,
+        rmf_source=None,
     ) -> Dict[str, Any]:
         """
         Load a specific number of events using true lazy loading.
@@ -3033,9 +3081,10 @@ class DataService(BaseService):
             # Create the reader
             if not isinstance(event_stream, str):
                 _rewind(event_stream)
+            columns = _event_columns_to_read(file_type_info, additional_columns)
             with _partial_fits_reader(
                 event_stream, output_class=EventList, data_kind="events",
-                additional_columns=_event_columns_to_read(file_type_info),
+                additional_columns=columns,
             ) as reader:
                 # Get file metadata
                 clock, aligned_gtis, timing_notes = read_event_timing(
@@ -3085,15 +3134,20 @@ class DataService(BaseService):
                     clock.apply(event_list, reader.data_hdu, start_index, cancellation_check)
                 if aligned_gtis is not None:
                     event_list.gti = aligned_gtis
-                _detach_fits_columns(event_list)
+                _detach_fits_columns(event_list, columns)
 
-            mark_import(event_list, file_type_info["details"])
             # Set metadata that might not be transferred
             event_list.mjdref = _to_python_float(mjdref) or 0.0
             if mission:
                 event_list.mission = mission
             if instr:
                 event_list.instr = instr
+
+            response_warnings, failure = self._finish_partial_calibration(
+                event_list, file_type_info["details"], rmf_source, cancellation_check
+            )
+            if failure is not None:
+                return failure
 
             # Store user notes on the event list object
             if notes:
@@ -3132,6 +3186,7 @@ class DataService(BaseService):
                 "gti_warnings": gti_warnings if gti_warnings else None,
                 "validation_issues": validation_issues if validation_issues else None,
                 "notes": notes if notes else None,
+                "stingray_warnings": response_warnings,
                 "lazy_loading_info": {
                     "method": "event_count",
                     "start_index": start_index,
@@ -3708,6 +3763,8 @@ class DataService(BaseService):
                             fmt,
                             notes,
                             scan_all_times=item.get("scan_all_times", False),
+                            additional_columns=columns,
+                            _rmf_source=retained_rmfs[index],
                             _file_source=retained_files[index],
                             _cancellation_check=_cancellation_check,
                         )
@@ -3719,6 +3776,8 @@ class DataService(BaseService):
                             event_count or 10000,
                             fmt,
                             notes,
+                            additional_columns=columns,
+                            _rmf_source=retained_rmfs[index],
                             _file_source=retained_files[index],
                             _cancellation_check=_cancellation_check,
                         )

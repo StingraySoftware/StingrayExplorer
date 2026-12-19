@@ -918,6 +918,8 @@ class JobManager:
                         end_time=params["time_range_end"],
                         fmt=params["fmt"],
                         notes=params.get("notes"),
+                        additional_columns=params.get("additional_columns"),
+                        _rmf_source=private.get("rmf_source"),
                         _file_source=private["file_source"],
                         _cancellation_check=lambda: job.status == JobStatus.CANCELLED,
                     )
@@ -929,6 +931,8 @@ class JobManager:
                         count=params.get("event_count") or 10000,
                         fmt=params["fmt"],
                         notes=params.get("notes"),
+                        additional_columns=params.get("additional_columns"),
+                        _rmf_source=private.get("rmf_source"),
                         _file_source=private["file_source"],
                         _cancellation_check=lambda: job.status == JobStatus.CANCELLED,
                     )
@@ -1023,6 +1027,8 @@ class JobManager:
                             end_time=range_end,
                             fmt=fmt,
                             notes=notes,
+                            additional_columns=columns,
+                            _rmf_source=private["rmf_sources"][index],
                             _file_source=private["file_sources"][index],
                             _cancellation_check=lambda: (
                                 job.status == JobStatus.CANCELLED
@@ -1036,6 +1042,8 @@ class JobManager:
                             count=event_count or 10000,
                             fmt=fmt,
                             notes=notes,
+                            additional_columns=columns,
+                            _rmf_source=private["rmf_sources"][index],
                             _file_source=private["file_sources"][index],
                             _cancellation_check=lambda: (
                                 job.status == JobStatus.CANCELLED
