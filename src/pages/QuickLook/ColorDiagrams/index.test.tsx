@@ -1,195 +1,88 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { renderWithProviders } from '@/test/testUtils';
-import { useUIStore } from '@/store/uiStore';
-
-const listEventLists = vi.fn();
-vi.mock('@/api/dataApi', () => ({
-  dataApi: { listEventLists: (...a: unknown[]) => listEventLists(...a) },
-}));
-
-const colorEvolution = vi.fn();
-vi.mock('@/api/varenergyApi', () => ({
-  varenergyApi: { colorEvolution: (...a: unknown[]) => colorEvolution(...a) },
-}));
-
-const listStoredResults = vi.fn();
-vi.mock('@/api/resultsApi', () => ({
-  resultsApi: { listStoredResults: (...a: unknown[]) => listStoredResults(...a) },
-}));
-
-const charts: Array<{ workspaceKey: string; data: Array<Record<string, unknown>>; layout: Record<string, unknown> }> = [];
-vi.mock('@/components/plots/PlotlyChart', () => ({
-  default: (props: { workspaceKey: string; data: Array<Record<string, unknown>>; layout: Record<string, unknown> }) => {
-    charts.push(props);
-    return <div data-testid={props.workspaceKey} />;
-  },
-}));
-
+import { createTheme, ThemeProvider } from '@mui/material/styles';
+import { openEnergyForm, reopenEnergyForm, selectM82 } from '@/test/rxteEnergyForms';
+import { savedAnalyses } from '@/api/projectResults';
+import capture from '@/test/rxteColor.json';
 import ColorDiagramsPage from './index';
 
-const RESULT = {
-  time: [8, 24],
-  start: [0, 16],
-  stop: [16, 32],
-  color1: [1.2, null],
-  color1_error: [0.1, null],
-  color2: [2.0, 2.2],
-  color2_error: [0.2, 0.25],
-  intensity: [300, 310],
-  intensity_error: [4.3, 4.4],
-  color1_soft_band: [0.5, 2],
-  color1_hard_band: [2, 4],
-  color2_soft_band: [4, 6],
-  color2_hard_band: [6, 10],
-  intensity_band: [0.5, 10],
-  band_unit: 'keV',
-  use_pi: false,
-  hid_color: 'color2',
-  segment_size: 16,
-  n_segments: 2,
-  n_skipped_segments: 0,
-  exposure_total: 32,
-  exposure_used: 32,
-  color_error_method: 'linear sum of relative Poisson errors',
-  intensity_error_method: 'sqrt(N) / T',
-  warnings: ['Some segments have no photons in a colour band'],
-};
+// tests.test_rxte_colour_views verifies the API capture against Stingray
+// and the measured photons. e2e/energy-forms.mission.test.tsx submits it.
+const theme = createTheme({ palette: { mode: 'dark' } });
+const page = <ThemeProvider theme={theme}><ColorDiagramsPage /></ThemeProvider>;
+const reopen = (key: 'default' | 'sparse') => reopenEnergyForm(
+  page, 'Colour Diagrams', 'color_evolution', capture.events, capture[key],
+  { 'Segment size (s)': capture[key].request.segment_size },
+);
 
-const lastChart = (key: string) =>
-  [...charts].reverse().find((chart) => chart.workspaceKey === `QuickLook/ColorDiagrams/index.tsx:${key}`);
+type Plot = HTMLElement & { layout: unknown; data: unknown[] };
 
-describe('ColorDiagramsPage', () => {
-  beforeEach(() => {
-    charts.length = 0;
-    useUIStore.setState({ notifications: [], unreadNotificationCount: 0 });
-    listEventLists.mockResolvedValue({
-      success: true,
-      data: [{ name: 'obs1', n_events: 5000, time_range: [0, 100] }],
-      message: '',
-      error: null,
-    });
-    colorEvolution.mockResolvedValue({ success: true, data: RESULT, message: 'done', error: null });
-  });
+async function diagrams() {
+  await waitFor(() => {
+    expect(document.querySelectorAll('.js-plotly-plot .scatterlayer')).toHaveLength(4);
+  }, { timeout: 4000 });
+  return Array.from(document.querySelectorAll<Plot>('.js-plotly-plot'));
+}
 
-  it('sends both colours, the intensity band and the segment size', async () => {
-    renderWithProviders(<ColorDiagramsPage />);
-    const button = await screen.findByRole('button', { name: /Compute/ });
+describe('RXTE PCA M82 colour diagrams', () => {
+  it('requires an observation and refuses inverted bands before submission', async () => {
+    openEnergyForm(page, capture.events);
+    const button = screen.getByRole('button', { name: 'Compute' });
     expect(button).toBeDisabled();
-    await userEvent.click(await screen.findByLabelText('Event list'));
-    await userEvent.click(await screen.findByText(/obs1/));
-    await userEvent.click(button);
-
-    await waitFor(() =>
-      expect(colorEvolution).toHaveBeenCalledWith({
-        event_list_name: 'obs1',
-        color1_soft: [0.5, 2],
-        color1_hard: [2, 4],
-        color2_soft: [4, 6],
-        color2_hard: [6, 10],
-        intensity_band: [0.5, 10],
-        segment_size: 16,
-        hid_color: 'color2',
-        use_pi: false,
-      })
-    );
-    expect(await screen.findByText(/Some segments have no photons/)).toBeInTheDocument();
-  });
-
-  it('plots colour 2 against colour 1 and intensity against the chosen colour, with errors', async () => {
-    renderWithProviders(<ColorDiagramsPage />);
-    await userEvent.click(await screen.findByLabelText('Event list'));
-    await userEvent.click(await screen.findByText(/obs1/));
-    await userEvent.click(screen.getByRole('button', { name: /Compute/ }));
-    await screen.findByTestId('QuickLook/ColorDiagrams/index.tsx:chart:1');
-
-    const ccd = lastChart('chart:1');
-    expect(ccd?.data[0]).toMatchObject({
-      x: RESULT.color1,
-      y: RESULT.color2,
-      error_x: { array: RESULT.color1_error },
-      error_y: { array: RESULT.color2_error },
-    });
-    expect(ccd?.layout).toMatchObject({
-      xaxis: { title: { text: 'Colour 1 (2–4 keV)/(0.5–2 keV)' } },
-      yaxis: { title: { text: 'Colour 2 (6–10 keV)/(4–6 keV)' } },
-    });
-    const hid = lastChart('chart:2');
-    expect(hid?.data[0]).toMatchObject({
-      x: RESULT.color2,
-      y: RESULT.intensity,
-      error_x: { array: RESULT.color2_error },
-      error_y: { array: RESULT.intensity_error },
-    });
-    const intensity = lastChart('chart:4');
-    expect(intensity?.data[0]).toMatchObject({
-      x: RESULT.time,
-      error_x: { array: [8, 8] },
-    });
-    expect(lastChart('chart:3')?.data).toHaveLength(2);
-    expect(screen.getByRole('button', { name: /Send to/ })).toBeInTheDocument();
-  });
-
-  it('uses whole GTIs and colour 1 alone when asked, and says why there is no colour-colour diagram', async () => {
-    colorEvolution.mockResolvedValue({
-      success: true,
-      data: {
-        ...RESULT,
-        color2: null,
-        color2_error: null,
-        color2_soft_band: null,
-        color2_hard_band: null,
-        hid_color: 'color1',
-        segment_size: null,
-      },
-      message: 'done',
-      error: null,
-    });
-    renderWithProviders(<ColorDiagramsPage />);
-    await userEvent.click(await screen.findByLabelText('Event list'));
-    await userEvent.click(await screen.findByText(/obs1/));
-    await userEvent.click(screen.getByLabelText(/Colour 2 \(hard colour\)/));
-    await userEvent.click(screen.getByLabelText('One segment per good-time interval'));
-    await userEvent.click(screen.getByRole('button', { name: /Compute/ }));
-
-    await waitFor(() => expect(colorEvolution).toHaveBeenCalled());
-    const request = colorEvolution.mock.lastCall?.[0];
-    expect(request).toMatchObject({ segment_size: null, hid_color: 'color1' });
-    expect(request).not.toHaveProperty('color2_soft');
-    expect(await screen.findByText(/This result has no colour 2/)).toBeInTheDocument();
-    expect(lastChart('chart:2')?.data[0]).toMatchObject({ x: RESULT.color1 });
-  });
-
-  it('refuses inverted bands before sending anything', async () => {
-    renderWithProviders(<ColorDiagramsPage />);
-    await userEvent.click(await screen.findByLabelText('Event list'));
-    await userEvent.click(await screen.findByText(/obs1/));
+    await selectM82();
+    expect(button).toBeEnabled();
     const [softFrom] = screen.getAllByLabelText('From (keV)');
     await userEvent.clear(softFrom);
     await userEvent.type(softFrom, '3');
-    expect(screen.getByText(/Colour 1 soft band: the lower edge must be below/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Compute/ })).toBeDisabled();
-    expect(colorEvolution).not.toHaveBeenCalled();
+    expect(screen.getByText(/Colour 1 soft band: the lower edge must be below/)).toBeVisible();
+    expect(button).toBeDisabled();
+    expect(savedAnalyses()['Colour Diagrams']).toBeUndefined();
   });
 
-  it('stores the result under a valid output name and confirms it is stored', async () => {
-    const stored = {
-      name: 'ccd run', kind: 'color_evolution', result_id: 'ccd-id',
-      backend_session_id: 'session', created_at: '2026-12-04T00:00:00+00:00',
-    };
-    colorEvolution.mockResolvedValue({ success: true, data: RESULT, message: 'done', error: null, stored_result: stored });
-    listStoredResults.mockResolvedValue({ success: true, data: [stored], message: '', error: null });
-    renderWithProviders(<ColorDiagramsPage />);
-    await userEvent.click(await screen.findByLabelText('Event list'));
-    await userEvent.click(await screen.findByText(/obs1/));
-    await userEvent.type(screen.getByLabelText('Store as (optional)'), 'ccd run');
-    await userEvent.click(screen.getByRole('button', { name: /Compute/ }));
+  it('plots five paired colours, six intensities and the measured uncertainties', async () => {
+    await reopen('default');
+    const data = capture.default.data;
+    const [ccd, hid, colours, intensity] = await diagrams();
+    expect(ccd.layout).toMatchObject({
+      xaxis: { title: { text: 'Colour 1 (2–4 keV)/(0.5–2 keV)' } },
+      yaxis: { title: { text: 'Colour 2 (6–10 keV)/(4–6 keV)' } },
+    });
+    expect(ccd.data[0]).toMatchObject({
+      x: data.color1, y: data.color2,
+      error_x: { array: data.color1_error }, error_y: { array: data.color2_error },
+      marker: { color: data.time, showscale: true },
+    });
+    expect(hid.data[0]).toMatchObject({
+      x: data.color2, y: data.intensity,
+      error_x: { array: data.color2_error }, error_y: { array: data.intensity_error },
+    });
+    expect(hid.layout).toMatchObject({
+      yaxis: { title: { text: 'Intensity 0.5–10 keV (ct/s)' } },
+    });
+    expect(colours.data).toHaveLength(2);
+    expect(colours.data[0]).toMatchObject({ x: data.time, y: data.color1 });
+    expect(colours.data[1]).toMatchObject({ x: data.time, y: data.color2 });
+    expect(intensity.data[0]).toMatchObject({
+      x: data.time, y: data.intensity, error_x: { array: data.time.map(() => 8) },
+      error_y: { array: data.intensity_error },
+    });
+    for (const [plot, count] of [[ccd, 5], [hid, 6]] as const) {
+      expect(plot.querySelectorAll('.scatterlayer .point')).toHaveLength(count);
+      for (const axis of ['x', 'y']) {
+        const bars = plot.querySelectorAll<SVGPathElement>(`path.${axis}error`);
+        expect(bars).toHaveLength(count);
+        expect(plot.data[0]).toMatchObject({ [`error_${axis}`]: { color: theme.palette.text.secondary } });
+        expect(bars[0].style.stroke).toBe('rgb(255, 255, 255)');
+      }
+    }
+  });
 
-    await waitFor(() =>
-      expect(colorEvolution).toHaveBeenLastCalledWith(expect.objectContaining({ output_name: 'ccd run' }))
-    );
-    expect(await screen.findByText(/Stored as 'ccd run'/)).toBeInTheDocument();
-    await userEvent.clear(screen.getByLabelText('Store as (optional)'));
+  it('keeps all 49 valid intensities when only ten colour pairs can be drawn', async () => {
+    await reopen('sparse');
+    const [ccd, hid] = await diagrams();
+    expect(ccd.querySelectorAll('.scatterlayer .point')).toHaveLength(10);
+    expect(hid.querySelectorAll('.scatterlayer .point')).toHaveLength(49);
+    expect(screen.getAllByText(/Some segments have no photons/)).toHaveLength(1);
   });
 });

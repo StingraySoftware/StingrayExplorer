@@ -21,6 +21,7 @@ import {
   Switch,
   TextField,
   Typography,
+  useTheme,
 } from '@mui/material';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import type { Data } from 'plotly.js';
@@ -171,6 +172,9 @@ const ColorDiagramsPage: React.FC = () => {
   const hidX = result ? (hidUsesColor2 ? result.color2 : result.color1) : null;
   const hidXErr = result ? (hidUsesColor2 ? result.color2_error : result.color1_error) : null;
   const halfWidths = result ? result.start.map((start, index) => (result.stop[index] - start) / 2) : [];
+  // Plotly otherwise treats the array of marker times as one CSS colour
+  // for both error axes and falls back to black on a dark background.
+  const errorColor = useTheme().palette.text.secondary;
   const timeMarker = result
     ? {
         size: 7,
@@ -185,8 +189,8 @@ const ColorDiagramsPage: React.FC = () => {
     ? [{
         x: result.color1,
         y: result.color2,
-        error_x: { type: 'data', array: result.color1_error, visible: true },
-        error_y: { type: 'data', array: result.color2_error, visible: true },
+        error_x: { type: 'data', array: result.color1_error, visible: true, color: errorColor },
+        error_y: { type: 'data', array: result.color2_error, visible: true, color: errorColor },
         type: 'scatter',
         mode: 'markers',
         marker: timeMarker,
@@ -197,8 +201,8 @@ const ColorDiagramsPage: React.FC = () => {
     ? [{
         x: hidX,
         y: result.intensity,
-        error_x: { type: 'data', array: hidXErr, visible: true },
-        error_y: { type: 'data', array: result.intensity_error, visible: true },
+        error_x: { type: 'data', array: hidXErr, visible: true, color: errorColor },
+        error_y: { type: 'data', array: result.intensity_error, visible: true, color: errorColor },
         type: 'scatter',
         mode: 'markers',
         marker: timeMarker,

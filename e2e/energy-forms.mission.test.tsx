@@ -13,12 +13,71 @@ import ExcessVarianceSpectrumPage from '@/pages/QuickLook/ExcessVarianceSpectrum
 import RmsEnergySpectrumPage from '@/pages/QuickLook/RmsEnergySpectrum';
 import LagEnergySpectrumPage from '@/pages/QuickLook/LagEnergySpectrum';
 import VariableEnergySpectrumPage from '@/pages/QuickLook/VariableEnergySpectrum';
+import ColorDiagramsPage from '@/pages/QuickLook/ColorDiagrams';
+import colour from '@/test/rxteColor.json';
 import lag from '@/test/rxteLag.json';
 import variable from '@/test/rxteVariable.json';
 import rms from '@/test/rxteRms.json';
 import variance from '@/test/rxteVariance.json';
 import threshold from '@/test/rxteAvgCovariance.json';
 import legacy from '@/test/rxteAvgCovariance22.json';
+
+it('submits the measured colour bands, preserves gaps and stores one whole GTI', async () => {
+  const name = 'Colour Diagrams';
+  await openM82(<ColorDiagramsPage />);
+  async function submit(mode: 'default' | 'sparse' | 'whole') {
+    const { request, data } = colour[mode];
+    const previous = savedAnalyses()[name]?.resultIdentity?.resultId;
+    await compute();
+    await waitFor(() => {
+      const current = savedAnalyses()[name];
+      expect(current?.resultIdentity?.resultId).toBeTruthy();
+      expect(current.resultIdentity?.resultId).not.toBe(previous);
+      expect(current.resultInputs).toEqual({ operation: 'color_evolution',
+        ...request, expected_dataset_id: expect.any(String) });
+      const result = current.result as typeof data;
+      expect(result.source_dataset_id).toBe(current.resultInputs?.expected_dataset_id);
+      expect(result.hid_color).toBe(request.hid_color);
+      for (const field of ['start', 'stop', 'time', 'color1', 'color1_error', 'color2',
+        'color2_error', 'intensity', 'intensity_error'] as const) {
+        const observed = result[field];
+        const expected = data[field];
+        if (observed && expected) compareBands(observed, expected);
+        else expect(observed).toEqual(expected);
+      }
+    });
+  }
+  await submit('default');
+  expect(screen.getAllByText(/Some segments have no photons/)).toHaveLength(1);
+  expect(screen.getByRole('button', { name: /Send to/ })).toBeVisible();
+  change('Segment size (s)', '2');
+  await submit('sparse');
+  await userEvent.click(screen.getByLabelText(/Colour 2 \(hard colour\)/));
+  await userEvent.click(screen.getByLabelText('One segment per good-time interval'));
+  const nameField = screen.getByLabelText('Store as (optional)');
+  await userEvent.type(nameField, ' bad');
+  expect(screen.getByRole('button', { name: 'Compute' })).toBeDisabled();
+  await userEvent.clear(nameField);
+  await userEvent.type(nameField, colour.whole.request.output_name);
+  await submit('whole');
+  expect(screen.getByText(/This result has no colour 2/)).toBeVisible();
+  expect(await screen.findByText(/Stored as 'ccd run'/)).toBeVisible();
+  await waitFor(() => {
+    const plots = document.querySelectorAll<HTMLElement & { data: unknown[] }>('.js-plotly-plot');
+    expect(plots).toHaveLength(3);
+    expect(plots[0].data[0]).toMatchObject({
+      x: colour.whole.data.color1, y: colour.whole.data.intensity,
+      error_x: { array: colour.whole.data.color1_error },
+    });
+  });
+  const stored = savedAnalyses()[name];
+  await compute();
+  expect(await screen.findByText(/latest request failed/)).toBeVisible();
+  expect(screen.getByText(/already exists/)).toBeVisible();
+  expect(savedAnalyses()[name]).toEqual(stored);
+  await userEvent.clear(nameField);
+  expect(screen.getByText(/Stored as 'ccd run'/)).toBeVisible();
+});
 
 it('submits excess variance and retains its previous units until recomputation', async () => {
   const name = 'Excess Variance Spectrum';

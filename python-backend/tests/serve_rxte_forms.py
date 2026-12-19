@@ -15,6 +15,7 @@ from routes.data_routes import list_event_lists
 from routes.result_routes import list_stored_results
 from routes.varenergy_routes import (
     avg_covariance_spectrum,
+    color_evolution,
     excess_variance,
     lag_spectrum,
     rms_spectrum,
@@ -54,6 +55,12 @@ async def run():
         avg_covariance_spectrum,
         "rxteAvgCovariance.json",
     )
+    colours = "/api/varenergy/color-evolution"
+    add_form(colours, color_evolution, "rxteColor.json")
+    # The form omits disabled inputs. The API client sends explicit nulls.
+    for payload in allowed[colours]:
+        payload.setdefault("color2_soft", None)
+        payload.setdefault("color2_hard", None)
     add_form("/api/varenergy/excess-variance", excess_variance, "rxteVariance.json")
     add_form("/api/varenergy/rms-spectrum", rms_spectrum, "rxteRms.json")
     add_form("/api/varenergy/lag-spectrum", lag_spectrum, "rxteLag.json")

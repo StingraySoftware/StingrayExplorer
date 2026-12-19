@@ -13,7 +13,7 @@ Run the following checks from the repository root with the project Python
 and Node dependencies available.
 
 ```sh
-python -m pytest -q python-backend/tests/test_rxte_averaged_covariance.py python-backend/tests/test_rxte_variance_views.py python-backend/tests/test_rxte_rms_views.py python-backend/tests/test_rxte_lag_views.py
+python -m pytest -q python-backend/tests/test_rxte_averaged_covariance.py python-backend/tests/test_rxte_variance_views.py python-backend/tests/test_rxte_rms_views.py python-backend/tests/test_rxte_lag_views.py python-backend/tests/test_rxte_colour_views.py
 node node_modules/vitest/vitest.mjs run --config e2e/mission.vitest.config.ts e2e/energy-forms.mission.test.tsx
 ```
 
@@ -24,7 +24,7 @@ for the older and current low-count policies described in
 
 The renderer check uses jsdom and real HTTP requests. It starts an
 isolated loopback service on a temporary port. The event list, RMS,
-lag, variable energy, averaged covariance and excess variance handlers use measured M82 photons. The
+lag, variable energy, colour diagram, averaged covariance and excess variance handlers use measured M82 photons. The
 test submits the default covariance form, a rejected fractional run, a
 2–6 keV reference and two 6–7 Hz windows. For excess variance, it tests
 fractional rms and signed results at 0.1 s and fractional rms at 1 s.
@@ -36,6 +36,11 @@ five lags when only two error estimates are finite. The combined form
 checks the 0.5–10 keV defaults, sparse 106–110 keV bands and the empty
 0.5–1.1 keV range. Missing Fourier panels leave the count axis linear
 and all five counts visible, including zeros.
+
+For colour diagrams, verify both hardness ratios and intensity against the
+same events in 16 s and 2 s intervals. Check the gaps when a selected band
+has no photons. Switch to one ratio over the entire GTI, save the result
+and confirm that a second submission leaves the original intact.
 
 Closing the test process input stops the listener. Native window and
 package checks remain separate.
