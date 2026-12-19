@@ -7,7 +7,8 @@ from stingray import EventList
 
 from models.event_selection import EventSelection
 from services.deadtime_service import DeadtimeService
-from tests.mission_rxte import observed_window
+from tests.mission_astrosat import detector_pair
+from tests.mission_rxte import empty_pi_band, observed_window
 from tests.backend_auth import (
     TEST_BACKEND_AUTH_HEADERS,
     TEST_BACKEND_SESSION_SECRET,
@@ -358,26 +359,27 @@ def test_model_correction_rejects_unusable_exposure_readably(
     ), result
 
 
-def _register_deadtime_pair(state, seed_a=11, seed_b=12, length=64.0, n=20000):
-    """Two independent simultaneous streams, each dead-time filtered (report (c))."""
-    for name, seed in (("det_a", seed_a), ("det_b", seed_b)):
-        rng = np.random.default_rng(seed)
-        times = np.sort(rng.uniform(0.0, length, n))
-        ev = EventList(time=times, gti=[[0.0, length]]).apply_deadtime(0.0025)
-        state.add_event_data(name, ev)
+def _register_deadtime_pair(state):
+    """Apply a further four-tick dead time to the two measured counters."""
+    a, b = detector_pair()
+    for name, stream in (("det_a", a), ("det_b", b)):
+        filtered = stream.apply_deadtime(float(4 * stream.dt))
+        assert np.isin(filtered.time, stream.time).all()
+        state.add_event_data(name, filtered)
+    return float(20 * a.dt)
 
 
-def test_fad_correction_returns_finite_serializable_columns(loaded_state):
-    _register_deadtime_pair(loaded_state)
-    svc = DeadtimeService(loaded_state)
+def test_fad_correction_returns_finite_serializable_columns(state_manager):
+    dt = _register_deadtime_pair(state_manager)
+    svc = DeadtimeService(state_manager)
     result = svc.calculate_fad_correction(
-        "det_a", "det_b", dt=1.0 / 512, segment_size=2.0
+        "det_a", "det_b", dt=dt, segment_size=26 * dt, smoothing_length=3
     )
     assert result["success"], result
     json.dumps(result, allow_nan=False)
     data = result["data"]
 
-    assert data["n_segments"] == 32  # 64 s / 2 s segments
+    assert data["n_segments"] == 32
     assert data["norm"] == "frac"
     n_freq = len(data["freq"])
     assert n_freq > 0
@@ -392,11 +394,11 @@ def test_fad_correction_returns_finite_serializable_columns(loaded_state):
     assert not any("fewer than 30" in w for w in data["warnings"])
 
 
-def test_fad_correction_warns_below_thirty_segments_but_still_computes(loaded_state):
-    _register_deadtime_pair(loaded_state)
-    svc = DeadtimeService(loaded_state)
+def test_fad_correction_warns_below_thirty_segments_but_still_computes(state_manager):
+    dt = _register_deadtime_pair(state_manager) / 2
+    svc = DeadtimeService(state_manager)
     result = svc.calculate_fad_correction(
-        "det_a", "det_b", dt=1.0 / 512, segment_size=8.0
+        "det_a", "det_b", dt=dt, segment_size=220 * dt, smoothing_length=3
     )
     assert result["success"], result
     assert result["data"]["n_segments"] == 8
@@ -404,42 +406,42 @@ def test_fad_correction_warns_below_thirty_segments_but_still_computes(loaded_st
     assert len(result["data"]["freq"]) > 0
 
 
-def test_fad_correction_does_not_mutate_stored_event_lists(loaded_state):
+def test_fad_correction_does_not_mutate_stored_event_lists(state_manager):
     # FAD assigns the GTI intersection onto BOTH inputs; the service must shield
     # the objects held in StateManager from that side effect.
-    rng = np.random.default_rng(21)
-    a = EventList(time=np.sort(rng.uniform(0.0, 64.0, 20000)), gti=[[0.0, 64.0]])
-    b = EventList(time=np.sort(rng.uniform(8.0, 72.0, 20000)), gti=[[8.0, 72.0]])
-    loaded_state.add_event_data("gti_a", a)
-    loaded_state.add_event_data("gti_b", b)
+    a, b = detector_pair()
+    a.gti = np.array([[a.gti[0, 0], a.time[-10]]])
+    b.gti = np.array([[b.time[20], b.gti[0, 1]]])
+    assert a.gti[0, 0] < b.gti[0, 0] < a.gti[0, 1] < b.gti[0, 1]
+    expected = {}
+    for name, stream in (("gti_a", a), ("gti_b", b)):
+        expected[name] = (stream.time.copy(), stream.gti.copy())
+        state_manager.add_event_data(name, stream)
 
-    svc = DeadtimeService(loaded_state)
-    result = svc.calculate_fad_correction(
-        "gti_a", "gti_b", dt=1.0 / 512, segment_size=1.0
+    dt = float(100 * a.dt)
+    result = DeadtimeService(state_manager).calculate_fad_correction(
+        "gti_a", "gti_b", dt=dt, segment_size=64 * dt, smoothing_length=3
     )
     assert result["success"], result
-    assert np.allclose(loaded_state.get_event_data("gti_a").gti, [[0.0, 64.0]])
-    assert np.allclose(loaded_state.get_event_data("gti_b").gti, [[8.0, 72.0]])
+    for name, (times, gtis) in expected.items():
+        stored = state_manager.get_event_data(name)
+        np.testing.assert_array_equal(stored.time, times)
+        np.testing.assert_array_equal(stored.gti, gtis)
 
 
 def test_fad_correction_is_invariant_to_photon_order(state_manager):
-    rng = np.random.default_rng(57)
     originals = {}
-    for name in ("a", "b"):
-        times = np.sort(rng.uniform(0, 32, 4000))
-        shuffled = times[rng.permutation(len(times))]
-        originals[name] = shuffled.copy()
-        state_manager.add_event_data(name, EventList(time=times, gti=[[0, 32]]))
-        state_manager.add_event_data(
-            f"{name}_shuffled",
-            EventList(time=shuffled, gti=[[0, 32]], skip_checks=True),
-        )
+    for name, stream in zip(("a", "b"), detector_pair()):
+        shuffled = stream.apply_mask(np.arange(len(stream.time))[::-1])
+        originals[name] = shuffled.time.copy()
+        state_manager.add_event_data(name, stream)
+        state_manager.add_event_data(f"{name}_shuffled", shuffled)
     service = DeadtimeService(state_manager)
+    dt = float(20 * stream.dt)
+    options = dict(dt=dt, segment_size=24 * dt, smoothing_length=3)
 
-    ordered = service.calculate_fad_correction("a", "b", dt=0.0625, segment_size=1)
-    shuffled = service.calculate_fad_correction(
-        "a_shuffled", "b_shuffled", dt=0.0625, segment_size=1
-    )
+    ordered = service.calculate_fad_correction("a", "b", **options)
+    shuffled = service.calculate_fad_correction("a_shuffled", "b_shuffled", **options)
 
     assert ordered["success"], ordered
     assert shuffled["success"], shuffled
@@ -451,65 +453,69 @@ def test_fad_correction_is_invariant_to_photon_order(state_manager):
         )
 
 
-def test_fad_correction_missing_event_list_soft_fails(loaded_state):
-    svc = DeadtimeService(loaded_state)
-    result = svc.calculate_fad_correction("ev1", "nope", dt=0.01, segment_size=8.0)
+@pytest.fixture
+def rxte_pair(state_manager):
+    state_manager.add_event_data("ev1", observed_window(pi=(0, 64)))
+    state_manager.add_event_data("ev2", observed_window(pi=(64, 256)))
+    return state_manager
+
+
+def test_fad_correction_missing_event_list_soft_fails(rxte_pair):
+    svc = DeadtimeService(rxte_pair)
+    result = svc.calculate_fad_correction("ev1", "nope", dt=1 / 64, segment_size=8.0)
     assert not result["success"]
     assert "not found" in result["message"]
 
 
-def test_fad_correction_rejects_disjoint_event_lists(loaded_state):
-    rng = np.random.default_rng(8)
-    far = np.sort(rng.uniform(1000.0, 1064.0, 5000))
-    loaded_state.add_event_data("ev_far", EventList(time=far, gti=[[1000.0, 1064.0]]))
-    svc = DeadtimeService(loaded_state)
-    result = svc.calculate_fad_correction("ev1", "ev_far", dt=0.01, segment_size=8.0)
+def test_fad_correction_rejects_disjoint_event_lists(rxte_pair):
+    rxte_pair.add_event_data("ev_far", observed_window(((72, 88),)))
+    svc = DeadtimeService(rxte_pair)
+    result = svc.calculate_fad_correction("ev1", "ev_far", dt=1 / 64, segment_size=8.0)
     assert not result["success"]
     assert "no overlapping time range" in result["message"]
 
 
-def test_fad_correction_rejects_tiny_segment_size(loaded_state):
-    svc = DeadtimeService(loaded_state)
+def test_fad_correction_rejects_tiny_segment_size(rxte_pair):
+    svc = DeadtimeService(rxte_pair)
     result = svc.calculate_fad_correction("ev1", "ev2", dt=0.0625, segment_size=0.125)
     assert not result["success"]
     assert "3x dt" in result["message"]
 
 
-def test_fad_correction_rejects_empty_event_list(loaded_state):
+def test_fad_correction_rejects_empty_event_list(rxte_pair):
     # `EventList(time=np.array([]))` normalizes `.time` to None, not an empty
     # array, so the preflight must not call `len()` on it directly (that
     # would raise a raw TypeError instead of a readable rejection).
-    loaded_state.add_event_data(
-        "ev_empty", EventList(time=np.array([]), gti=[[0.0, 64.0]])
+    rxte_pair.add_event_data(
+        "ev_empty", empty_pi_band(((0, 64),))
     )
-    svc = DeadtimeService(loaded_state)
+    svc = DeadtimeService(rxte_pair)
 
-    result = svc.calculate_fad_correction("ev1", "ev_empty", dt=0.01, segment_size=8.0)
+    result = svc.calculate_fad_correction("ev1", "ev_empty", dt=1 / 64, segment_size=8.0)
     assert not result["success"]
     assert result["data"] is None
     assert "contains no events" in result["message"]
 
     # Same rejection regardless of which argument position is empty.
     result_swapped = svc.calculate_fad_correction(
-        "ev_empty", "ev1", dt=0.01, segment_size=8.0
+        "ev_empty", "ev1", dt=1 / 64, segment_size=8.0
     )
     assert not result_swapped["success"]
     assert "contains no events" in result_swapped["message"]
 
 
-def test_fad_correction_rejects_zero_exposure_event_list(loaded_state):
+def test_fad_correction_rejects_zero_exposure_event_list(rxte_pair):
     # A fully-screened observation: real event times, but a GTI array with
     # zero rows (all good time removed by screening). Before the preflight
     # this reached stingray's FAD() unguarded and raised a bare
     # `IndexError: list index out of range`.
-    rng = np.random.default_rng(9)
-    times = np.sort(rng.uniform(0.0, 64.0, 500))
-    loaded_state.add_event_data(
-        "ev_no_gti", EventList(time=times, gti=np.zeros((0, 2)))
-    )
-    svc = DeadtimeService(loaded_state)
+    screened = observed_window()
+    screened.gti = screened.gti[screened.gti[:, 0] > screened.time[-1]]
+    assert screened.gti.shape == (0, 2)
+    rxte_pair.add_event_data("ev_no_gti", screened)
+    svc = DeadtimeService(rxte_pair)
 
-    result = svc.calculate_fad_correction("ev1", "ev_no_gti", dt=0.01, segment_size=8.0)
+    result = svc.calculate_fad_correction("ev1", "ev_no_gti", dt=1 / 64, segment_size=8.0)
     assert not result["success"]
     assert result["data"] is None
     assert "no good-time exposure" in result["message"]
@@ -587,15 +593,17 @@ async def test_pds_correction_route_matches_the_request_contract(loaded_state):
 
 
 @pytest.mark.asyncio
-async def test_fad_correction_route_matches_the_request_contract(loaded_state):
-    async with _client(loaded_state) as client:
+async def test_fad_correction_route_matches_the_request_contract(state_manager):
+    dt = _register_deadtime_pair(state_manager)
+    async with _client(state_manager) as client:
         response = await client.post(
             "/api/deadtime/fad-correction",
             json={
-                "event_list_1_name": "ev1",
-                "event_list_2_name": "ev2",
-                "dt": 1.0 / 512,
-                "segment_size": 2.0,
+                "event_list_1_name": "det_a",
+                "event_list_2_name": "det_b",
+                "dt": dt,
+                "segment_size": 26 * dt,
+                "smoothing_length": 3,
                 "norm": "frac",
             },
         )
