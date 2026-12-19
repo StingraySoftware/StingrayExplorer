@@ -1,0 +1,502 @@
+/**
+ * Real packaged Bayesian PSD sampling, restoration and full-chain export acceptance.
+ * Only the native file chooser's path selection is automated. The app receives
+ * an empty PATH and unrelated cwd/profile; scientific workers and HTTP are real.
+ */
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { startProcessMetrics } from './process_metrics.mjs';
+import { recordApplicationProcesses, watchApplicationExit, monitorFinalQuit, monitorQuitDialogs } from './native_evidence.mjs';
+
+const { values } = parseArgs({ options: {
+  app: { type: 'string' },
+  python: { type: 'string' },
+  'tools-dir': { type: 'string' },
+  output: { type: 'string' },
+  root: { type: 'string' },
+  'disconnect-inspector-on-quit': { type: 'boolean', default: false },
+} });
+assert.ok(values.app, 'Pass --app /absolute/path/Stingray Explorer.app');
+const root = values.root ? resolve(values.root) : resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const bundle = await realpath(resolve(values.app));
+const binaries = await readdir(join(bundle, 'Contents/MacOS'));
+assert.equal(binaries.length, 1);
+const executable = join(bundle, 'Contents/MacOS', binaries[0]);
+const requireProject = createRequire(join(root, 'package.json'));
+const requireTools = values['tools-dir']
+  ? createRequire(join(resolve(values['tools-dir']), 'package.json')) : requireProject;
+const { _electron: electron } = requireTools('playwright');
+const outputCandidate = values.output ? resolve(values.output) : await mkdtemp(join(tmpdir(), 'stingray-posterior-workflow-'));
+await mkdir(outputCandidate, { recursive: true });
+const output = await realpath(outputCandidate);
+const workingDirectory = join(output, 'isolated-working-directory');
+const emptyToolPath = join(output, 'empty-tool-path');
+const profile = join(output, 'chromium-profile');
+const isolatedTemporaryDirectory = join(output, 'isolated-tmp');
+await Promise.all([workingDirectory, emptyToolPath, isolatedTemporaryDirectory].map((path) => mkdir(path)));
+const hostPython = values.python ? resolve(values.python) : join(root, '.pixi/envs/default/bin/python');
+const fixture = join(output, 'posterior_observation.evt');
+const fixtureSummary = JSON.parse(execFileSync(hostPython,
+  [join(root, 'e2e/create_modeling_fixture.py'), fixture], { encoding: 'utf8' }));
+const project = join(output, 'posterior-workspace.srproj');
+const projectCopy = join(output, 'posterior-workspace-copy.srproj');
+const expectedSummaryPath = join(output, 'expected-posterior-summary.json');
+const baselineExport = join(output, 'posterior-baseline.json');
+const exports = {
+  ecsv: join(output, 'posterior-samples.ecsv'),
+  json: join(output, 'posterior-samples.json'),
+  fits: join(output, 'posterior-samples.fits'),
+};
+const checks = [];
+const timings = {};
+const rendererErrors = [];
+const jobStates = new Map();
+let submittedFits = 0;
+let submittedSamples = 0;
+let electronApp;
+let applicationProcess;
+let lifecycle;
+let quitRequested = false;
+let page;
+let metrics;
+let memoryReport;
+let successfulQuit = false;
+let ownedChildren = [];
+
+function record(name, details = {}) {
+  checks.push({ name, status: 'passed', ...details });
+  console.log(`PASS ${name}`);
+}
+
+async function poll(operation, predicate, description, timeout = 120_000) {
+  const deadline = Date.now() + timeout;
+  do {
+    const value = await operation();
+    if (predicate(value)) return value;
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 100));
+  } while (Date.now() < deadline);
+  throw new Error(`Timed out waiting for ${description}`);
+}
+
+async function timed(label, operation) {
+  const start = performance.now();
+  metrics?.mark(`${label}:start`);
+  try { return await operation(); }
+  finally {
+    timings[label] = Math.round((performance.now() - start) * 100) / 100;
+    metrics?.mark(`${label}:end`);
+  }
+}
+
+async function clickMenu(labels) {
+  await electronApp.evaluate(({ Menu }, path) => {
+    let items = Menu.getApplicationMenu()?.items ?? [];
+    let selected;
+    for (const label of path) {
+      selected = items.find((item) => item.label.replaceAll('&', '') === label);
+      if (!selected) throw new Error(`Missing native menu item: ${label}`);
+      items = selected.submenu?.items ?? [];
+    }
+    if (!selected?.enabled) throw new Error('Native menu item is disabled');
+    selected.click();
+  }, labels);
+}
+
+async function choose(label, option) {
+  await page.getByRole('combobox', { name: label, exact: true }).click();
+  await page.getByRole('option', { name: option }).click();
+}
+
+async function navigate(path, heading) {
+  await page.evaluate((route) => { location.hash = route; }, path);
+  await page.getByRole('heading', { name: heading, exact: true }).waitFor();
+}
+
+async function selectDialog(kind, path) {
+  await electronApp.evaluate(({ dialog }, selection) => {
+    if (selection.kind === 'open') {
+      dialog.showOpenDialogSync = () => [selection.path];
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [selection.path] });
+    } else {
+      dialog.showSaveDialogSync = () => selection.path || undefined;
+      dialog.showSaveDialog = async () => selection.path
+        ? ({ canceled: false, filePath: selection.path }) : ({ canceled: true });
+    }
+  }, { kind, path });
+}
+
+async function responseAfter(endpoint, action) {
+  const pending = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === endpoint && response.request().method() === 'POST')
+    .then((response) => ({ response }), (error) => ({ error }));
+  await action();
+  const outcome = await pending;
+  if (outcome.error) throw outcome.error;
+  const payload = await outcome.response.json();
+  assert.equal(outcome.response.status(), 200, endpoint);
+  assert.equal(payload.success, true, `${endpoint}: ${payload.message}`);
+  return payload;
+}
+
+async function backendStatus() {
+  return page.evaluate(() => window.electronAPI.getBackendStatus());
+}
+
+async function projectFinished() {
+  await poll(() => page.getByRole('button', { name: 'Save analysis project', exact: true }).isEnabled(), Boolean, 'project operation completion');
+}
+
+function jobRecord(id) {
+  const item = jobStates.get(id);
+  if (item?.job?.status === 'failed') throw new Error(`Scientific worker failed: ${item.job.error_message ?? item.job.progress_message}`);
+  return item;
+}
+
+async function processChildren() {
+  return JSON.parse(execFileSync(hostPython, ['-c',
+    'import json,psutil,sys\nitems=[]\nfor p in psutil.Process(int(sys.argv[1])).children(recursive=True):\n try:\n  args=p.cmdline(); items.append({"pid":p.pid,"created":p.create_time(),"executable":p.exe(),"frozen_worker":"--multiprocessing-fork" in args})\n except (psutil.NoSuchProcess,psutil.AccessDenied): pass\nprint(json.dumps(items))',
+    String(applicationProcess.pid)], { encoding: 'utf8' }));
+}
+
+async function liveChildren(children) {
+  return JSON.parse(execFileSync(hostPython, ['-c',
+    'import json,psutil,sys\nremaining=[]\nfor item in json.loads(sys.argv[1]):\n try:\n  p=psutil.Process(item["pid"])\n  if p.create_time()==item["created"] and p.is_running() and p.status()!=psutil.STATUS_ZOMBIE: remaining.append(item["pid"])\n except psutil.NoSuchProcess: pass\nprint(json.dumps(remaining))', JSON.stringify(children)], { encoding: 'utf8' }));
+}
+
+async function setParameter(label, value, lower, upper, fixed = false) {
+  await page.getByLabel(`${label} starting value`, { exact: true }).fill(String(value));
+  await page.getByLabel(`${label} lower bound`, { exact: true }).fill(String(lower));
+  await page.getByLabel(`${label} upper bound`, { exact: true }).fill(String(upper));
+  await page.getByLabel(`Fix ${label}`, { exact: true }).setChecked(fixed);
+}
+
+async function fit(name) {
+  await page.getByLabel('Store fit as', { exact: true }).fill(name);
+  const started = await responseAfter('/api/modeling/fit', () => page.getByRole('button', { name: 'Fit PSD', exact: true }).click());
+  assert.ok(started.data.job_id, 'The native fit must use a real background worker');
+  const worker = await poll(async () => { jobRecord(started.data.job_id); return processChildren(); },
+    (children) => children.some((child) => child.frozen_worker), 'frozen fitting worker');
+  assert.ok(worker.filter((child) => child.frozen_worker).every((child) => child.executable.startsWith(bundle)));
+  ownedChildren.push(...worker);
+  const completed = await poll(() => jobRecord(started.data.job_id), (item) => Boolean(item?.result), 'frozen fit result', 240_000);
+  assert.equal(completed.result.success, true);
+  const result = completed.result.data;
+  await page.getByRole('region', { name: 'PSD fit result', exact: true }).getByText(`Result ID: ${result.result_id}`, { exact: true }).waitFor();
+  return result;
+}
+
+
+async function configureSampling(name, { warmup = 500, steps = 5000, seed = 2026111305, predictive = 256 } = {}) {
+  await page.getByLabel('Store posterior as', { exact: true }).fill(name);
+  await page.getByLabel('Walkers', { exact: true }).fill('16');
+  await page.getByLabel('Warmup steps', { exact: true }).fill(String(warmup));
+  await page.getByLabel('Retained steps', { exact: true }).fill(String(steps));
+  await page.getByLabel('Random seed', { exact: true }).fill(String(seed));
+  await page.getByLabel('Predictive draws', { exact: true }).fill(String(predictive));
+}
+
+async function sample(name, settings) {
+  await configureSampling(name, settings);
+  const started = await responseAfter('/api/modeling/sample', () => page.getByRole('button', { name: 'Sample posterior', exact: true }).click());
+  assert.ok(started.data.job_id, 'Native sampling must use a real background worker');
+  const workers = await poll(async () => { jobRecord(started.data.job_id); return processChildren(); },
+    (children) => children.some((child) => child.frozen_worker), 'frozen posterior worker');
+  assert.ok(workers.filter((child) => child.frozen_worker).every((child) => child.executable.startsWith(bundle)));
+  ownedChildren.push(...workers);
+  const completed = await poll(() => jobRecord(started.data.job_id), (item) => Boolean(item?.result), 'frozen posterior result', 600_000);
+  assert.equal(completed.result.success, true);
+  const result = completed.result.data;
+  await page.getByRole('region', { name: 'PSD posterior result', exact: true }).getByText(`Result ID: ${result.result_id}`, { exact: true }).waitFor();
+  return result;
+}
+
+async function exportSamples(format, destination, posterior) {
+  await selectDialog('save', destination);
+  await clickMenu(['File', 'Export...']);
+  await page.getByRole('tab', { name: 'Export / conversion', exact: true }).waitFor();
+  await page.getByRole('combobox', { name: 'Loaded object', exact: true }).click();
+  assert.equal(await page.getByRole('option', { name: /^native_cancelled_posterior / }).count(), 0);
+  await page.getByRole('option', { name: new RegExp(`^${posterior.name} `) }).click();
+  await choose('Format', format.toUpperCase());
+  await page.getByRole('button', { name: 'Choose destination', exact: true }).click();
+  const result = await responseAfter('/api/utilities/io/export', () => page.getByRole('button', { name: 'Export', exact: true }).click());
+  assert.equal(result.data.result_id, posterior.result_id);
+  assert.equal(result.data.verified, true);
+  return result;
+}
+
+try {
+  const launchStartedAt = performance.now();
+  electronApp = await electron.launch({
+    executablePath: executable, cwd: workingDirectory,
+    args: [`--user-data-dir=${profile}`],
+    env: { PATH: emptyToolPath, TMPDIR: isolatedTemporaryDirectory, LANG: 'en_US.UTF-8', NODE_ENV: 'development', ELECTRON_RENDERER_URL: 'http://127.0.0.1:1/must-not-be-used' },
+    timeout: 180_000,
+  });
+  applicationProcess = electronApp.process();
+  const exitReceipt = watchApplicationExit(applicationProcess, output);
+  lifecycle = await monitorFinalQuit(electronApp, output, values['disconnect-inspector-on-quit']);
+  metrics = await startProcessMetrics({ pid: applicationProcess.pid, python: hostPython, intervalMs: 100 });
+  page = await electronApp.firstWindow();
+  page.setDefaultTimeout(60_000);
+  const finishQuitDialogs = monitorQuitDialogs(page, lifecycle.markers, () => quitRequested);
+  page.on('pageerror', (error) => rendererErrors.push(String(error)));
+  page.on('response', async (response) => {
+    const path = new URL(response.url()).pathname;
+    if (path === '/api/modeling/fit' && response.request().method() === 'POST') submittedFits += 1;
+    if (path === '/api/modeling/sample' && response.request().method() === 'POST') submittedSamples += 1;
+    const match = path.match(/^\/api\/jobs\/([^/]+)(?:\/(partials|result))?$/);
+    if (!match || response.request().method() !== 'GET') return;
+    try {
+      const payload = await response.json();
+      if (!payload.success || !payload.data) return;
+      const item = jobStates.get(match[1]) ?? {};
+      if (match[2] === 'result') item.result = payload;
+      else if (match[2] === 'partials') item.partials = payload.data;
+      else item.job = payload.data;
+      jobStates.set(match[1], item);
+    } catch { /* Cancelled network bodies cannot publish accepted fit records. */ }
+  });
+  const ready = await poll(backendStatus, (status) => status.phase === 'ready', 'packaged backend readiness', 240_000);
+  timings.launch_to_authenticated_ready_ms = Math.round((performance.now() - launchStartedAt) * 100) / 100;
+  const shell = await electronApp.evaluate(({ app }) => ({
+    isPackaged: app.isPackaged, appPath: app.getAppPath(), cwd: process.cwd(), architecture: process.arch,
+    userData: app.getPath('userData'), sessionData: app.getPath('sessionData'), executable: process.execPath,
+  }));
+  assert.equal(shell.isPackaged, true);
+  assert.ok(shell.appPath.startsWith(bundle));
+  assert.equal(shell.architecture, process.arch);
+  assert.equal(shell.cwd, workingDirectory);
+  assert.equal(shell.userData, profile);
+  assert.equal(shell.sessionData, profile);
+  assert.ok(page.url().startsWith('file://'));
+  assert.equal(await page.evaluate(() => window.electronAPI.isDev()), false);
+  ownedChildren = await processChildren();
+  assert.ok(ownedChildren.some((child) => child.executable.startsWith(bundle) && child.executable.endsWith('/stingray-backend')));
+  record('self-contained posterior beta starts with production assets and an empty tool PATH', { shell });
+
+  await selectDialog('open', fixture);
+  await timed('native_import_ms', async () => {
+    await clickMenu(['File', 'Open Data File...']);
+    await page.getByRole('button', { name: 'Load Event List', exact: true }).click();
+    await page.getByRole('heading', { name: 'Loaded Event Lists', exact: true }).waitFor();
+    await page.getByText('posterior_observation', { exact: true }).waitFor();
+  });
+  record('native import reads a generated stochastic Cox observation through signed grants', fixtureSummary);
+
+  await clickMenu(['Analysis', 'QuickLook', 'Light Curve']);
+  await page.getByRole('heading', { name: 'Light Curve', exact: true }).waitFor();
+  await choose('Event list', /posterior_observation/);
+  await page.getByLabel('Time bin dt (s)', { exact: true }).fill('0.007');
+  await page.getByLabel('Store as', { exact: true }).fill('posterior_lc');
+  const lightcurve = await responseAfter('/api/lightcurve/from-event-list', () => page.getByRole('button', { name: 'Generate', exact: true }).click());
+  assert.equal(lightcurve.data.dt, 1 / 128);
+  assert.equal(lightcurve.data.counts.reduce((sum, value) => sum + value, 0), fixtureSummary.photons);
+  assert.ok(lightcurve.data.warnings.length > 0);
+  await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum');
+  await page.getByRole('button', { name: 'Light curve', exact: true }).click();
+  await choose('Light curve', /posterior_lc/);
+  await page.getByLabel('Segment size (s)', { exact: true }).fill('16');
+  await choose('Normalization', 'leahy');
+  await page.getByLabel('Store as (optional)', { exact: true }).fill('posterior_psd');
+  const spectrum = await responseAfter('/api/spectrum/averaged-power-spectrum', () => page.getByRole('button', { name: 'Compute', exact: true }).click());
+  assert.ok(spectrum.data.result_id);
+  assert.ok(lightcurve.data.warnings.every((warning) => spectrum.data.warnings.includes(warning)));
+  record('packaged science creates an original averaged PSD with retained binning warnings', { parent_result_id: spectrum.data.result_id });
+
+
+  await navigate('/modeling/mle', 'Maximum Likelihood Fitting');
+  await choose('Stored power spectrum', /^posterior_psd /);
+  await choose('Model preset', 'Constant noise');
+  await page.getByLabel('Minimum frequency (Hz)', { exact: true }).fill('20');
+  await page.getByLabel('Maximum frequency (Hz)', { exact: true }).fill('40');
+  await setParameter('Noise level', 1.5, 0.001, 100);
+  const constantFit = await timed('constant_fit_ms', () => fit('native_constant_fit'));
+  const expectedMean = constantFit.power.reduce((sum, value) => sum + value, 0) / constantFit.power.length;
+  const noise = constantFit.parameters.find((row) => row.name === 'noise');
+  assert.ok(Math.abs(noise.value - expectedMean) <= 1e-6 * Math.max(1, expectedMean));
+  assert.equal(constantFit.parent.result_id, spectrum.data.result_id);
+  await writeFile(join(output, 'expected-source-fit.json'), JSON.stringify(constantFit));
+  record('actual frozen maximum-likelihood fit supplies an immutable posterior parent', { result_id: constantFit.result_id, source_result_id: spectrum.data.result_id, fitted_noise: noise.value, independent_mean: expectedMean });
+
+  await navigate('/modeling/mcmc', 'MCMC Fitting');
+  await choose('Stored fit', /^native_constant_fit /);
+  await page.getByRole('button', { name: 'Use fit bounds as uniform priors', exact: true }).click();
+  await choose('Noise level prior', 'Log-uniform');
+  await page.getByLabel('Noise level lower prior bound', { exact: true }).fill('0.5');
+  await page.getByLabel('Noise level upper prior bound', { exact: true }).fill('5');
+  const qualified = await timed('qualified_sampling_ms', () => sample('native_qualified_posterior', { warmup: 20, steps: 20, predictive: 32, seed: 2026111301 }));
+  assert.equal(qualified.diagnostics.status, 'insufficient');
+  assert.equal(qualified.diagnostics.reliable, false);
+  const region = page.getByRole('region', { name: 'PSD posterior result', exact: true });
+  await region.getByText('Qualified sampling result', { exact: true }).waitFor();
+  record('a completed short chain is visibly qualified rather than presented as reliable inference', { result_id: qualified.result_id });
+
+  const posterior = await timed('posterior_sampling_ms', () => sample('native_constant_posterior'));
+  assert.deepEqual(posterior.priors, { noise: { kind: 'log_uniform', lower: 0.5, upper: 5 } });
+  assert.deepEqual(posterior.settings.requested, {
+    fit_name: constantFit.name, expected_fit_id: constantFit.result_id,
+    output_name: 'native_constant_posterior', priors: posterior.priors,
+    walkers: 16, warmup_steps: 500, sample_steps: 5000,
+    seed: 2026111305, predictive_draws: 256,
+  });
+  assert.equal(posterior.display.original_draws, 80000);
+  assert.equal(posterior.display.full_chain_diagnostics_verified, true);
+  assert.equal(posterior.diagnostics.status, 'adequate');
+  assert.equal(posterior.diagnostics.reliable, true);
+  await region.getByText('Adequate sampling diagnostics', { exact: true }).waitFor();
+  await region.getByText(`Parent fit ID: ${constantFit.result_id}`, { exact: true }).waitFor();
+  await region.getByText(`Source spectrum ID: ${spectrum.data.result_id}`, { exact: true }).waitFor();
+  await page.getByRole('img', { name: 'Posterior traces', exact: true }).waitFor();
+  await page.getByRole('img', { name: 'Posterior marginals', exact: true }).waitFor();
+  await page.getByRole('img', { name: 'Posterior predictive spectrum', exact: true }).waitFor();
+  await page.locator('.js-plotly-plot').first().waitFor();
+  await writeFile(expectedSummaryPath, JSON.stringify(posterior));
+  const originalViewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+  await page.setViewportSize({ width: 1660, height: 3200 });
+  await page.getByRole('heading', { name: 'MCMC Fitting', exact: true }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: join(output, 'completed-psd-posterior.png'), fullPage: true });
+  await page.setViewportSize(originalViewport);
+  record('frozen MCMC renders posterior traces, marginals, predictive bands and qualified diagnostics', { result_id: posterior.result_id, parent_fit_id: constantFit.result_id, source_result_id: spectrum.data.result_id });
+
+  await timed('baseline_json_export_ms', () => exportSamples('json', baselineExport, posterior));
+  record('full-chain JSON export establishes a pre-save independent round-trip reference');
+  await navigate('/modeling/mcmc', 'MCMC Fitting');
+  await region.getByText(`Result ID: ${posterior.result_id}`, { exact: true }).waitFor();
+  await configureSampling('native_cancelled_posterior', { warmup: 1000, steps: 10000, seed: 2026111309 });
+  const cancelled = await responseAfter('/api/modeling/sample', () => page.getByRole('button', { name: 'Sample posterior', exact: true }).click());
+  const cancellable = await poll(async () => { jobRecord(cancelled.data.job_id); return processChildren(); },
+    (children) => children.some((child) => child.frozen_worker), 'cancellable frozen posterior worker');
+  ownedChildren.push(...cancellable);
+  await timed('posterior_cancellation_ms', async () => {
+    await page.getByRole('button', { name: 'Cancel sampling', exact: true }).click();
+    await poll(() => jobStates.get(cancelled.data.job_id)?.job?.status, (status) => status === 'cancelled', 'cancelled posterior receipt');
+    await poll(() => liveChildren(cancellable.filter((child) => child.frozen_worker)), (remaining) => remaining.length === 0, 'cancelled posterior worker gone');
+  });
+  await region.getByText(`Result ID: ${posterior.result_id}`, { exact: true }).waitFor();
+  record('cancelling a real frozen sampler stops the worker and preserves the prior posterior');
+
+  await navigate('/quicklook/light-curve', 'Light Curve');
+  await navigate('/modeling/mle', 'Maximum Likelihood Fitting');
+  await page.getByRole('region', { name: 'PSD fit result', exact: true }).getByText(`Result ID: ${constantFit.result_id}`, { exact: true }).waitFor();
+  await navigate('/modeling/mcmc', 'MCMC Fitting');
+  await region.getByText(`Result ID: ${posterior.result_id}`, { exact: true }).waitFor();
+  await page.getByLabel('Noise level upper prior bound', { exact: true }).fill('6');
+  await page.getByLabel('Store posterior as', { exact: true }).fill('unsent_next_posterior');
+  record('fit and posterior identities survive navigation while a different prior draft remains separate');
+
+  await selectDialog('save', project);
+  await timed('project_save_ms', async () => {
+    await responseAfter('/api/projects/save', () => clickMenu(['File', 'Save']));
+    await projectFinished();
+  });
+  const digest = createHash('sha256').update(await readFile(project)).digest('hex');
+  await selectDialog('save', projectCopy);
+  await responseAfter('/api/projects/save', () => clickMenu(['File', 'Save As...']));
+  await projectFinished();
+  assert.equal(createHash('sha256').update(await readFile(project)).digest('hex'), digest);
+  record('native Save and Save As retain posterior products without overwriting the first snapshot');
+
+  const guard = page.getByRole('dialog', { name: 'Unsaved analysis work', exact: true });
+  await timed('clean_restart_ms', async () => {
+    await page.getByRole('button', { name: 'Restart Python backend', exact: true }).click();
+    await poll(async () => {
+      if (await guard.isVisible()) throw new Error(`A saved posterior unexpectedly needs approval: ${(await guard.innerText()).slice(0, 1000)}`);
+      return backendStatus();
+    }, (status) => status.phase === 'ready' && status.generation > ready.generation, 'clean posterior restart', 240_000);
+  });
+  await projectFinished();
+  const samplesBeforeOpen = submittedSamples;
+  const fitsBeforeOpen = submittedFits;
+  await selectDialog('open', projectCopy);
+  const reopened = await timed('project_reopen_ms', () => responseAfter('/api/projects/open', () => clickMenu(['File', 'Open Project...'])));
+  await page.getByRole('heading', { name: 'MCMC Fitting', exact: true }).waitFor();
+  await projectFinished();
+  await region.getByText(`Result ID: ${posterior.result_id}`, { exact: true }).waitFor();
+  await region.getByText(/Read-only posterior snapshot/).waitFor();
+  assert.equal(await page.getByLabel('Noise level upper prior bound', { exact: true }).inputValue(), '6');
+  assert.equal(await page.getByLabel('Store posterior as', { exact: true }).inputValue(), 'unsent_next_posterior');
+  assert.equal(await page.getByLabel('Warmup steps', { exact: true }).inputValue(), '1000');
+  assert.equal(await page.getByLabel('Retained steps', { exact: true }).inputValue(), '10000');
+  assert.equal(await page.getByLabel('Random seed', { exact: true }).inputValue(), '2026111309');
+  const restored = Object.values(reopened.data.renderer).find((record) => record.result?.result_id === posterior.result_id);
+  assert.ok(restored, 'The bounded posterior view must exist in the saved renderer records');
+  assert.deepEqual(restored.result, posterior);
+  assert.equal(submittedSamples, samplesBeforeOpen, 'Opening a saved posterior must not sample again');
+  assert.equal(submittedFits, fitsBeforeOpen, 'Opening a saved posterior must not refit its source');
+  await page.setViewportSize({ width: 1660, height: 3200 });
+  await page.getByRole('heading', { name: 'MCMC Fitting', exact: true }).scrollIntoViewIfNeeded();
+  await page.getByRole('img', { name: 'Posterior traces', exact: true }).locator('.js-plotly-plot').waitFor();
+  await page.screenshot({ path: join(output, 'reopened-psd-posterior.png'), fullPage: true });
+  await page.setViewportSize(originalViewport);
+  record('clean restart and read-only reopen preserve exact posterior views, source IDs and a separate unsent prior draft without recalculation');
+
+  for (const [format, destination] of Object.entries(exports)) {
+    await timed(`${format}_export_ms`, () => exportSamples(format, destination, posterior));
+  }
+  const readback = JSON.parse(execFileSync(hostPython,
+    [join(root, 'e2e/check_posterior_exports.py'), '--baseline', baselineExport, '--fit', join(output, 'expected-source-fit.json'), '--summary', expectedSummaryPath,
+      ...Object.entries(exports).flatMap(([format, path]) => ['--export', `${format}=${path}`])], { encoding: 'utf8' }));
+  assert.equal(readback.status, 'passed');
+  record('reopened ECSV, JSON and FITS exports preserve full chains and metadata with independent posterior and Gamma-density checks', readback);
+
+  ownedChildren.push(...await processChildren());
+  await navigate('/modeling/mcmc', 'MCMC Fitting');
+  await page.getByLabel('Store posterior as', { exact: true }).fill('unsaved_final_posterior_draft');
+  await timed('protected_quit_ms', async () => {
+    quitRequested = true;
+    await electronApp.evaluate(({ app }) => { app.quit(); });
+    await guard.getByRole('button', { name: 'Discard changes and continue', exact: true }).click();
+    const exit = await poll(async () => ({ code: applicationProcess.exitCode, signal: applicationProcess.signalCode }),
+      (status) => status.code !== null || status.signal !== null, 'graceful posterior app quit');
+    assert.equal(exit.code, 0);
+    assert.equal(exit.signal, null);
+    await poll(() => liveChildren(ownedChildren), (remaining) => remaining.length === 0, 'all captured posterior children gone', 20_000);
+  });
+  successfulQuit = true;
+  memoryReport = await metrics.stop();
+  assert.deepEqual(rendererErrors, []);
+  const javascriptDialogs = await finishQuitDialogs();
+  if (values['disconnect-inspector-on-quit']) assert.ok(lifecycle?.markers.some((marker) => marker.event === 'inspector-detach-requested'));
+  record('protected quit exits normally and removes every captured owned child');
+  await writeFile(join(output, 'result.json'), JSON.stringify({
+    schema: 'stingray-explorer.posterior-workflow.v1', status: 'passed', checks, timings_ms: timings,
+    fixture: fixtureSummary, process_metrics: memoryReport,
+    isolation: { app: bundle, cwd: workingDirectory, path: emptyToolPath, user_data: profile },
+    artifacts: { project, projectCopy, expectedSummaryPath, baselineExport, exports, screenshot: join(output, 'completed-psd-posterior.png'), reopenedScreenshot: join(output, 'reopened-psd-posterior.png') },
+    process_exit: { code: 0, signal: null, captured_owned_children_remaining: 0 },
+    root_exit_receipt: exitReceipt(), javascript_dialogs: javascriptDialogs,
+    process_inventory: recordApplicationProcesses(hostPython, output, exitReceipt(), ownedChildren),
+    lifecycle_markers: lifecycle?.markers, debugger_drain_observed: lifecycle?.debuggerDrainObserved,
+    inspector_detached_in_will_quit: lifecycle?.markers.some((marker) => marker.event === 'inspector-detach-requested'),
+  }, null, 2));
+  console.log(`Posterior acceptance report: ${join(output, 'result.json')}`);
+} catch (error) {
+  memoryReport = await metrics?.stop().catch(() => null);
+  const renderer = page && !page.isClosed() ? await page.evaluate(async () => ({
+    url: location.href, backendStatus: await window.electronAPI.getBackendStatus(),
+    dialogs: [...document.querySelectorAll('[role="dialog"]')].map((element) => element.textContent),
+  })).catch(() => null) : null;
+  await writeFile(join(output, 'result.json'), JSON.stringify({
+    status: 'failed', checks, timings_ms: timings, process_metrics: memoryReport, renderer, rendererErrors, error: String(error),
+    lifecycle_markers: lifecycle?.markers, debugger_drain_observed: lifecycle?.debuggerDrainObserved,
+    inspector_detached_in_will_quit: lifecycle?.markers.some((marker) => marker.event === 'inspector-detach-requested'),
+  }, null, 2));
+  if (page && !page.isClosed()) await page.screenshot({ path: join(output, 'failure.png'), fullPage: true }).catch(() => {});
+  throw error;
+} finally {
+  if (electronApp && !successfulQuit) {
+    ownedChildren.push(...await processChildren().catch(() => []));
+    await electronApp.evaluate(({ app }) => { app.exit(1); }).catch(() => {});
+    if (ownedChildren.length) execFileSync(hostPython, ['-c',
+      'import json,psutil,sys\nowned=[]\nfor item in json.loads(sys.argv[1]):\n try:\n  p=psutil.Process(item["pid"])\n  if p.create_time()==item["created"] and p.is_running(): p.terminate(); owned.append(p)\n except psutil.NoSuchProcess: pass\n_,alive=psutil.wait_procs(owned,timeout=3)\nfor p in alive:\n try: p.kill()\n except psutil.NoSuchProcess: pass\npsutil.wait_procs(alive,timeout=3)', JSON.stringify(ownedChildren)], { stdio: 'pipe' });
+  }
+  await metrics?.stop().catch(() => {});
+}

@@ -1,72 +1,11 @@
-"""Prepare measured mission rows or legacy workspace inputs for desktop checks."""
+"""Prepare selected genuine mission rows for desktop workspace checks."""
 
+import argparse
 from hashlib import sha256
 from pathlib import Path
-import argparse
 
 from astropy.io import fits
 import numpy as np
-
-
-def create_fixture(
-    destination: Path, duration: float = 128.0, detector: int | None = None,
-    weighted: bool = False,
-) -> None:
-    if not np.isfinite(duration) or duration <= 0:
-        raise ValueError("The synthetic observation duration must be positive")
-    if detector is None:
-        resolution = 1 / 128
-        rng = np.random.default_rng(20261112)
-        rate = 1_000.0
-        amplitude = 0.4
-        peak = rate * (1 + amplitude)
-        candidates = np.sort(rng.uniform(0, duration, rng.poisson(peak * duration)))
-        accepted = rng.uniform(0, peak, candidates.size) < rate * (
-            1 + amplitude * np.sin(2 * np.pi * 5 * candidates)
-        )
-        times = candidates[accepted]
-    else:
-        # Independent constant-rate counters on a microsecond clock. Following
-        # each detection the counter is insensitive for 2,500 ticks. Arrivals
-        # during this interval do not extend the dead time.
-        rng = np.random.default_rng(20261112 + detector)
-        resolution = 1e-6
-        waits = rng.geometric(-np.expm1(-300 * resolution), size=int(duration * 400) + 2)
-        ticks = np.cumsum(waits + 2500) - 2500
-        times = (ticks[ticks + 0.5 < duration / resolution] + 0.5) * resolution
-    channels = rng.integers(100, 900, size=times.size, dtype=np.int32)
-    primary = fits.PrimaryHDU()
-    primary.header.update(TELESCOP="NICER", INSTRUME="XTI", OBJECT="SYNTHETIC")
-    events = fits.BinTableHDU.from_columns(
-        [
-            fits.Column(name="TIME", format="D", unit="s", array=times),
-            fits.Column(name="PI", format="J", array=channels),
-            *([fits.Column(name="WEIGHT", format="D", array=(np.arange(len(times)) % 13 - 3) / 8)]
-              if weighted else []),
-        ],
-        name="EVENTS",
-    )
-    events.header.update(
-        TELESCOP="NICER",
-        INSTRUME="XTI",
-        MJDREFI=58_000,
-        MJDREFF=0.0,
-        TIMESYS="TT",
-        TIMEREF="LOCAL",
-        TIMEUNIT="s",
-        TIMEZERO=0.0,
-        TIMEDEL=resolution,
-        TSTART=0.0,
-        TSTOP=duration,
-    )
-    gtis = fits.BinTableHDU.from_columns(
-        [
-            fits.Column(name="START", format="D", unit="s", array=[0.0]),
-            fits.Column(name="STOP", format="D", unit="s", array=[duration]),
-        ],
-        name="GTI",
-    )
-    fits.HDUList([primary, events, gtis]).writeto(destination, checksum=True)
 
 
 def create_crab_inputs(directory: Path) -> None:
@@ -85,71 +24,6 @@ def create_crab_inputs(directory: Path) -> None:
                 for suffix in ("", "I", "F"):
                     del hdu.header[key + suffix]
         hdus.writeto(directory / "endpoints.evt", checksum=True)
-
-
-def create_rate_fixtures(directory: Path) -> None:
-    """Distinct OGIP inputs for grant-backed inspections and manual epochs."""
-    create_crab_inputs(directory)
-    create_fixture(directory / "by_offset.evt")
-    with fits.open(directory / "by_offset.evt", mode="update", checksum=True) as hdus:
-        for hdu in hdus[1:]:
-            hdu.header.update(TIMEZERO=12345.25, TIMEUNIT="s")
-    create_fixture(directory / "by_independent.evt")
-    with fits.open(directory / "by_independent.evt", mode="update", checksum=True) as hdus:
-        hdus["EVENTS"].header["TIMEZERO"] = 12345.25
-        hdus["GTI"].header.update(TIMEZERO=0.0, TIMEUNIT="s")
-        hdus["GTI"].data["START"][0] = 12361.25
-        hdus["GTI"].data["STOP"][0] = 12377.25
-    create_fixture(directory / "by_units.evt")
-    with fits.open(directory / "by_units.evt", mode="update", checksum=True) as hdus:
-        photons = hdus["EVENTS"]
-        photons.columns["TIME"].unit = "us"
-        photons.data["TIME"] = np.rint(photons.data["TIME"] * 1_000_000)
-        photons.header.update(
-            TIMEUNIT="ms", TIMEZERO=12345250.0, TIMEDEL=1000 / 128,
-            TSTART=12345250.0, TSTOP=12473250.0,
-        )
-        hdus["GTI"].header.update(TIMEUNIT="s", TIMEZERO=0.0)
-        hdus["GTI"].data["START"][0] = 12345.25
-        hdus["GTI"].data["STOP"][0] = 12473.25
-    for name, length in (
-        ("early_rate", 64), ("selected_rate", 128),
-        ("epoch_first", 96), ("epoch_second", 112),
-        ("large_rate", 2_000_001),
-    ):
-        times = np.arange(length, dtype=float) + 0.5
-        rate = 20 + np.arange(length) % 7
-        table = fits.BinTableHDU.from_columns(
-            [
-                fits.Column(name="TIME", format="D", unit="s", array=times),
-                fits.Column(name="RATE", format="E", unit="count/s", array=rate),
-                fits.Column(name="ERROR", format="E", array=np.sqrt(rate)),
-            ],
-            name="RATE",
-        )
-        table.header.update(
-            TELESCOP="NICER", INSTRUME="XTI", MJDREFI=58000, MJDREFF=0.0,
-            TIMESYS="TT", TIMEUNIT="s", TIMEDEL=1.0, TSTART=0.0, TSTOP=length,
-        )
-        if name.startswith("epoch_"):
-            del table.header["MJDREFI"]
-            del table.header["MJDREFF"]
-        hdus = [fits.PrimaryHDU(), table]
-        if name == "epoch_second":
-            bands = np.column_stack([rate + 1, rate + 2, rate + 3])
-            other = fits.BinTableHDU.from_columns(
-                table.columns + fits.ColDefs([
-                    fits.Column(name="RATE1", format="3E", array=bands),
-                    fits.Column(name="ERROR1", format="3E", array=bands / 4),
-                    fits.Column(name="COUNTS", format="257J", array=np.tile(rate[:, None], (1, 257))),
-                ]), header=table.header,
-            )
-            other.name = "RATE_ALT"
-            other.data["RATE"] += 10
-            hdus.append(other)
-        fits.HDUList(hdus).writeto(
-            directory / f"{name}.fits", checksum=True
-        )
 
 
 def create_correction_fixtures(directory: Path) -> None:
@@ -211,35 +85,28 @@ def create_correction_fixtures(directory: Path) -> None:
         )
 
 
-def create_response_fixtures(directory: Path):
-    channels = np.arange(900, -1, -1)
-    for name, shift in (("calibration", 0), ("other_calibration", 1)):
-        table = fits.BinTableHDU.from_columns([
-            fits.Column(name="CHANNEL", format="J", array=channels),
-            fits.Column(name="E_MIN", format="D", unit="eV", array=125 * (channels + shift)),
-            fits.Column(name="E_MAX", format="D", unit="keV", array=(channels + shift + 1) / 8),
-        ], name="EBOUNDS")
-        table.writeto(directory / f"{name}.rmf", checksum=True)
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
-    parser.add_argument("--duration", type=float, default=128.0)
-    parser.add_argument("--detector", type=int, choices=(1, 2))
-    parser.add_argument("--responses", action="store_true")
-    parser.add_argument("--weighted", action="store_true")
-    parser.add_argument("--rates", action="store_true")
-    parser.add_argument("--crab", action="store_true", help="Only the two real AstroSat inputs")
-    parser.add_argument("--corrections", action="store_true")
+    real = parser.add_mutually_exclusive_group()
+    real.add_argument("--crab", action="store_true", help="Prepare the two real AstroSat inputs")
+    real.add_argument("--corrections", action="store_true", help="Prepare measured RXTE M82 band selections")
+    # Recognize the historical flags to identify their retired synthetic inputs.
+    legacy = parser.add_argument_group("historical options (retired)")
+    legacy.add_argument("--duration", type=float)
+    legacy.add_argument("--detector", type=int, choices=(1, 2))
+    legacy.add_argument("--responses", action="store_true")
+    legacy.add_argument("--weighted", action="store_true")
+    legacy.add_argument("--rates", action="store_true")
     arguments = parser.parse_args()
+    if (arguments.duration is not None or arguments.detector is not None
+            or arguments.responses or arguments.weighted or arguments.rates
+            or not (arguments.crab or arguments.corrections)):
+        parser.error(
+            "Synthetic workspace inputs are retired. Use --crab or --corrections "
+            "for measured mission inputs, or use the real suites in workspace-workflow.mjs --plan."
+        )
     if arguments.crab:
         create_crab_inputs(arguments.destination)
-    elif arguments.responses:
-        create_response_fixtures(arguments.destination)
-    elif arguments.corrections:
-        create_correction_fixtures(arguments.destination)
-    elif arguments.rates:
-        create_rate_fixtures(arguments.destination)
     else:
-        create_fixture(arguments.destination, arguments.duration, arguments.detector, arguments.weighted)
+        create_correction_fixtures(arguments.destination)

@@ -251,9 +251,13 @@ test process issues actual native read/write grants; the renderer drives
 their asynchronous picker continuation, including cancellation and late
 completion. Native desktop qualification examines the OS picker separately.
 The renderer exercises exact FITS timing metadata including gzip input,
-response units and PI midpoints, actual CSV/ECSV/HDF5 output, no-overwrite
-refusal, immutable product identities, backend restarts, exact JSON table
-exchange and the standalone Python reader receipt. The optional NuSTAR FPMA
+response units and PI midpoints, actual CSV/ECSV/HDF5, QDP, XSPEC, and PRESTO
+exports, no-overwrite refusal, immutable product identities, backend restarts,
+exact JSON table exchange and the standalone Python reader receipt. The QDP and
+XSPEC outputs are independently reopened and compared with measured M82 power,
+frequencies and uncertainties. The PRESTO workflow verifies the measured
+2–8 keV count stream, observation metadata and destination invalidation after
+editing an observation field. The optional NuSTAR FPMA
 calibration case requires the original FPMA cleaned product of observation
 30001023002. It uses the explicitly selected historical DET3 v002 response.
 See `python-backend/tests/mission_nustar.py` for the expected observation
@@ -559,6 +563,11 @@ preserve the assertions that still require exact real-data equivalents.
 The current runner's option names refer to the explicit mapping in `--plan`,
 and remaining requirements appear in its report.
 
+`create_workspace_fixture.legacy-reference.txt` also preserves the historical
+generator. The active `create_workspace_fixture.py` prepares only the genuine
+AstroSat `--crab` and measured RXTE `--corrections` inputs described above.
+The preceding generated observation options now fail closed.
+
 Add `--stored-results` to exercise the history browser. The renderer client
 computes two PSD fits, two simulated observations with native event lists
 and two each of QPO recovery, period search, fold, phaseogram, posterior
@@ -713,19 +722,35 @@ and Python. It checks archive round-trip equality, immutable identities,
 diagnostic records, warnings, version receipts, no-overwrite behavior, and
 atomic failure when restoring invalid archives or publishing invalid exports.
 
-## Packaged macOS acceptance
+## Packaged macOS workspace qualification
 
-`packaged-workflow.mjs` launches the built `.app` executable and its bundled,
-frozen Python backend. It uses no Vite server or source-module imports. Build
-the local beta first, then run:
+`packaged-workflow.mjs` invokes `scripts/check_packaged_backend.py` against the
+actual bundled backend of a specified `.app`. The frozen checker imports the
+measured RXTE M82 observation, independently reconstructs its spectrum and
+dynamical grid, verifies compiled HDF5 output, cancels a real worker and checks
+cleanup. The explicit `--source` mode instead runs measured renderer and
+service regressions using the project development environment. Inspect or run
+the corresponding checks:
 
 ```sh
-node e2e/packaged-workflow.mjs \
-  --app '/absolute/path/Stingray Explorer.app' \
-  --tools-dir /tmp/stingray-workspace-acceptance-tools
+node e2e/packaged-workflow.mjs --plan
+node e2e/packaged-workflow.mjs --app '/absolute/path/Stingray Explorer.app' \
+  --output /tmp/stingray-packaged-qualification
+node e2e/packaged-workflow.mjs --source --output /tmp/stingray-packaged-source
 ```
 
-The app starts from a fresh working directory with an empty task-owned directory
+Each executed mode records its coverage and outstanding native assertions in
+`result.json`. Exit status 1 reports an executed failure; status 2 reports
+incomplete qualification. The existing actual Linux packaged import, light
+curve/power spectrum, persistence and save/reopen evidence is a separate platform
+check. The macOS packaged acceptance gate requires its own measured native
+chooser, diagnostics, archive and export sequence.
+
+### Historical packaged workspace assertions (migration reference)
+
+The retired `packaged-workflow.legacy-reference.txt` describes the previous
+acceptance gate and preserves every original assertion. The historical app
+started from a fresh working directory with an empty task-owned directory
 as `PATH`, an isolated Chromium data directory, and deliberately misleading
 development-mode variables. The harness checks that the packaged app still
 loads its shipped `file://` renderer, reports production mode, and launches
@@ -764,19 +789,31 @@ process-tree exit. Its public Electron lifecycle markers distinguish
 the application reaches `will-quit`; it helps identify debugger-drain overhead
 and does not replace the full workflow's unmodified exit check.
 
-## Packaged PSD fitting acceptance
+## Packaged PSD fitting qualification
 
-After building the backend and macOS app with the PSD fitting package, run:
+The measured workflow uses the actual bundled backend and independent M82
+scientific checks. Run with the project's Pixi development environment active.
+Inspect the migration plan or run the packaged backend checks:
 
 ```sh
-node e2e/modeling-workflow.mjs \
-  --app '/absolute/path/Stingray Explorer.app' \
-  --tools-dir /tmp/stingray-workspace-acceptance-tools
+node e2e/modeling-workflow.mjs --plan
+node e2e/modeling-workflow.mjs --app '/absolute/path/Stingray Explorer.app' \
+  --output /tmp/stingray-modeling-qualification
+node e2e/modeling-workflow.mjs --source --output /tmp/stingray-modeling-source
 ```
 
-`modeling-workflow.mjs` uses the same isolated packaged execution and native
-chooser boundary. Its dedicated fixture, generated by
-`create_modeling_fixture.py`, contains Poisson events from a stochastic positive
+The first executed workflow invokes `scripts/check_packaged_modeling.py` against
+the supplied app's frozen backend and writes its independent report under
+`frozen/`. The source mode instead runs measured renderer and backend regressions.
+Both modes write `result.json` with the exact outstanding native assertions.
+Exit status 1 indicates an executed check failed; status 2 indicates outstanding
+native qualification. These reports do not certify the old native acceptance gate.
+
+### Historical fitting assertions (migration reference)
+
+The original `modeling-workflow.legacy-reference.txt` and its data generator,
+`create_modeling_fixture.legacy-reference.txt`, preserve the old assertions and
+provenance for historical review. The previous fixture contained Poisson events from a stochastic positive
 intensity with a broad oscillatory component. The input is suitable for exercising
 the fitting controls; the oscillator settings are not treated as exact PSD
 parameter truth after event sampling and windowing.
@@ -794,25 +831,35 @@ column, the full fit metadata, component equations, the ratio, and the normalize
 Gamma log likelihood. The report includes the fit screenshot, process evidence,
 receipts, operation timings, and normal shutdown of all captured owned children.
 
-`python-backend/tests/test_modeling_workflow.py` separately exercises real
+The current measured `python-backend/tests/test_modeling_workflow.py` separately exercises real
 authenticated HTTP routes, independent fit optima and uncertainty checks, all
 three export readers, exact project round trips, immutable parent/result IDs,
-and atomic refusal of stale IDs or malformed fit archives. The pure scientific
-tests cover synthetic Gamma-distributed powers directly, independently of the
-native observation fixture.
+and atomic refusal of stale IDs or malformed fit archives. The current scientific
+checks use measured spectra and independent Gamma-density calculations.
 
-## Packaged Bayesian PSD acceptance
+## Packaged Bayesian PSD qualification
 
-After building the application with its pinned sampler dependency, run:
+The measured frozen-backend qualification invokes `scripts/check_packaged_posterior.py`.
+Source mode runs the measured prior, qualified-diagnostics, grouped likelihood and
+worker authority checks. Use the same `result.json` incomplete status and exit
+codes described for PSD fitting:
 
 ```sh
-node e2e/posterior-workflow.mjs \
-  --app '/absolute/path/Stingray Explorer.app' \
-  --tools-dir /tmp/stingray-workspace-acceptance-tools \
-  --disconnect-inspector-on-quit
+node e2e/posterior-workflow.mjs --plan
+node e2e/posterior-workflow.mjs --app '/absolute/path/Stingray Explorer.app' \
+  --output /tmp/stingray-posterior-qualification
+node e2e/posterior-workflow.mjs --source --output /tmp/stingray-posterior-source
 ```
 
-`posterior-workflow.mjs` uses an isolated profile and working directory, an empty
+The actual source-only grouped posterior driver `grouped-posterior-native.mjs`
+uses real operating-system dialogs, and its independent archive reader is
+`check_grouped_posterior_native.py`. Its completed native plot checks do not
+qualify a packaged native project save and reopen.
+
+### Historical posterior assertions (migration reference)
+
+The retired `posterior-workflow.legacy-reference.txt` used an isolated profile
+and working directory, an empty
 task-owned executable search path, production renderer assets and real frozen
 scientific workers. It uses the same synthetic observation generator as the PSD
 fitting workflow. The native file chooser's selected paths are automated; priors,
@@ -864,19 +911,28 @@ physical densities and posterior marginal oracles, full project round trips,
 three export readers, overwrite refusal and atomic rejection of malformed
 posterior archives.
 
-## Packaged PSD assessment acceptance
+## Packaged PSD assessment qualification
 
-After building the application with PSD model comparison support, run:
+The measured packaged workflow invokes `scripts/check_packaged_assessment.py`.
+Source mode runs measured acceptance and independent statistical readback,
+including actual cancellation and retained failed trials. These checks write
+the same incomplete status and preserve the separate native gate.
 
 ```sh
-node e2e/assessment-workflow.mjs \
-  --app '/absolute/path/Stingray Explorer.app' \
-  --tools-dir /tmp/stingray-workspace-acceptance-tools \
-  --output /tmp/stingray-assessment-native \
-  --disconnect-inspector-on-quit
+node e2e/assessment-workflow.mjs --plan
+node e2e/assessment-workflow.mjs --app '/absolute/path/Stingray Explorer.app' \
+  --output /tmp/stingray-assessment-qualification
+node e2e/assessment-workflow.mjs --source --output /tmp/stingray-assessment-source
 ```
 
-`assessment-workflow.mjs` launches the production renderer and bundled backend
+The original assessment fresh reopen parameters remain accepted with
+`--reopen-project`, `--expected-summary`, `--expected-draft` and optional
+`--exercise-unsaved-quit`. This mode reports the pending native checks and
+leaves the supplied archive and expected artifacts untouched.
+
+### Historical assessment assertions (migration reference)
+
+The retired `assessment-workflow.legacy-reference.txt` launched the production renderer and bundled backend
 from an unrelated working directory, with an empty executable search path and
 a fresh application profile. Native file chooser path selection is the automated
 boundary. Import, fits, sampling, assessment workers, signed grants, project
@@ -908,8 +964,9 @@ The optional full null-posterior baseline also binds each recorded draw index
 to the generating parameters in the actual retained chain. Failed fits remain
 accounted for, and do not become silently removed simulation rows.
 
-A second, separate process can verify fresh-profile renderer restoration using
-the first run's explicit artifacts:
+A historical second process verified fresh-profile renderer restoration using
+the first run's explicit artifacts. The following now records the corresponding
+pending native requirements; it does not open the project:
 
 ```sh
 node e2e/assessment-workflow.mjs \
@@ -922,9 +979,9 @@ node e2e/assessment-workflow.mjs \
   --disconnect-inspector-on-quit
 ```
 
-This mode requires exact restoration of the saved assessment view and draft,
+The historical fresh-profile check required exact restoration of the saved assessment view and draft,
 zero fit/sample/assessment requests, rendered read-only plots and normal exit.
-Both modes record public lifecycle markers and require actual exit code zero,
+Both historical native modes recorded public lifecycle markers and required actual exit code zero,
 no termination signal and zero captured owned children. The optional inspector
 detachment is confined to public `will-quit` and never substitutes for those
 exit checks. Only failure cleanup uses forced termination.
