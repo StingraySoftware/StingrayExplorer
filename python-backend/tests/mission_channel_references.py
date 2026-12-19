@@ -1,4 +1,4 @@
-"""Portable PI samples extracted from four public mission event products.
+"""Portable PI samples extracted from five public mission event products.
 
 The fixture contains the first 32 unmodified rows in each EVENTS table. The
 optional archive check verifies those rows and their provenance against the
@@ -34,11 +34,12 @@ def measured_pi(mission):
 
 
 def independent_rough_energy_kev(mission):
-    """Evaluate the independently documented nominal PI-bin lower edge in keV.
+    """Evaluate the nominal rough channel-to-energy relation in keV.
 
     IXPE bins are 40 eV wide with centers 20 eV above this lower edge. The
     Chandra ACIS convention encodes PI starting at 1 with 14.6 eV bins. The
     event energy is not exactly recoverable from either binned channel value.
+    NuSTAR uses the channel midpoint (40 eV width, channel 0 begins at 1.60 keV).
     Swift XRT has no supported public Stingray rough-calibration function.
     """
     mission = _reference_key(mission)
@@ -49,6 +50,8 @@ def independent_rough_energy_kev(mission):
         return pi * 40 / 1000
     if mission == "AXAF":
         return (pi - 1) * 14.6 / 1000
+    if mission == "NUSTAR":
+        return (40 * pi + 1620) / 1000
     raise ValueError(f"No supported rough relation for {mission}")
 
 
@@ -91,7 +94,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive_root", type=Path, help="Root of retained original mission observations")
     args = parser.parse_args()
-    for mission in ("XMM", "IXPE", "AXAF", "SWIFT"):
+    for mission in ("XMM", "IXPE", "AXAF", "SWIFT", "NUSTAR"):
         reference = verify_archived_observation(args.archive_root, mission)
         print(mission, reference["header"]["OBS_ID"], reference["sha256"], len(reference["pi"]), "measured channels verified")
 

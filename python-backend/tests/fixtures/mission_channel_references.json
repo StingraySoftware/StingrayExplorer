@@ -675,5 +675,107 @@
       105,
       830
     ]
+  },
+  "NUSTAR": {
+    "archive_relpath": "nustar/30001023002/nu30001023002A01_cl.evt.gz",
+    "url": "https://heasarc.gsfc.nasa.gov/FTP/nustar/data/obs/00/3/30001023002/event_cl/nu30001023002A01_cl.evt.gz",
+    "guide": "https://docs.stingray.science/en/stable/notebooks/DataQuickLook/Quicklook%20NuSTAR%20data%20with%20Stingray.html",
+    "calibration_reference": "https://heasarc.gsfc.nasa.gov/docs/nustar/nustar_faq.html",
+    "compressed_size_bytes": 9851940,
+    "decompressed_size_bytes": 13677120,
+    "sha256": "16bb367ef24254782b87a1995da1d217be49ad0726f29d54d411467f9948c80a",
+    "header": {
+      "TELESCOP": "NuSTAR",
+      "INSTRUME": "FPMA",
+      "OBS_ID": "30001023002",
+      "OBJECT": "4U0142p61",
+      "DATE-OBS": "2014-03-27T13:36:07",
+      "TIMESYS": "TT",
+      "TIMEREF": "LOCAL",
+      "TSTART": 133623621.0,
+      "TSTOP": 133662454.9999999,
+      "NAXIS2": 47410,
+      "CLOCKAPP": false,
+      "TASSIGN": "SATELLITE",
+      "MJDREFI": 55197,
+      "MJDREFF": 0.00076601852,
+      "TIMEZERO": 0.0
+    },
+    "hdu_integrity": [
+      {
+        "name": "PRIMARY",
+        "checksum": 1,
+        "datasum": 1
+      },
+      {
+        "name": "EVENTS",
+        "checksum": 1,
+        "datasum": 1
+      },
+      {
+        "name": "GTI",
+        "checksum": 1,
+        "datasum": 1
+      },
+      {
+        "name": "BADPIX",
+        "checksum": 1,
+        "datasum": 1
+      },
+      {
+        "name": "BADPIX",
+        "checksum": 1,
+        "datasum": 1
+      },
+      {
+        "name": "BADPIX",
+        "checksum": 1,
+        "datasum": 1
+      },
+      {
+        "name": "BADPIX",
+        "checksum": 1,
+        "datasum": 1
+      }
+    ],
+    "pi_unit": "chan",
+    "row_range": [
+      0,
+      32
+    ],
+    "pi": [
+      263,
+      22,
+      701,
+      2591,
+      31,
+      145,
+      113,
+      2896,
+      883,
+      403,
+      18,
+      77,
+      19,
+      40,
+      37,
+      52,
+      3024,
+      622,
+      1452,
+      8,
+      469,
+      2364,
+      85,
+      16,
+      185,
+      3320,
+      1534,
+      926,
+      78,
+      43,
+      73,
+      3742
+    ]
   }
 }
