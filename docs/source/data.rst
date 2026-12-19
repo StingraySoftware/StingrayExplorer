@@ -72,6 +72,13 @@ Local File
    When a file has detector-specific GTIs, the loader may scan detector
    IDs beyond the first 100 rows even for partial loads.
 
+   In **Additional Columns**, use the FITS column names, for example
+   ``ANODEID`` for the RXTE PCA event excerpt. OGIP already reads
+   ``TIME`` and available ``ENERGY`` values. Asking for them again keeps
+   the corrected photon clock and energy units. If an earlier import
+   listed either as an extra column, re-import under a new name and
+   compare the timestamps and energies before using the older products.
+
    If the event table contains both calibrated ``ENERGY`` values and a
    scalar numeric ``PI`` column, OGIP imports retain the channel for each
    selected photon alongside its energy. This applies to full files,

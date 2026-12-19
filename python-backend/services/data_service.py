@@ -583,12 +583,18 @@ def _partial_fits_reader(source, **options):
 
 
 def _event_columns_to_read(file_type_info, requested=None):
+    # FITSTimeseriesReader assigns extra columns after converting the photon
+    # clock and energy units. Raw TIME or ENERGY would overwrite those values.
+    # Give the reader its own list because it appends the detector column.
+    columns = [
+        name for name in requested or () if name.upper() not in {"TIME", "ENERGY"}
+    ]
     # Stingray's calibrated ENERGY branch skips PI. Request the measured
     # channels as well, without re-calibrating energy or changing user options.
     pi = file_type_info["details"].get("calibrated_pi")
-    if pi is not None and pi not in (requested or ()):
-        return [*(requested or ()), pi]
-    return requested
+    if pi is not None and pi not in columns:
+        columns.append(pi)
+    return columns or None
 
 
 def _read_scientific_events(source, fmt, options, *, prepare_epoch=False):
@@ -1692,8 +1698,8 @@ class DataService(BaseService):
                             )
                             if aligned_gtis is not None:
                                 event_list.gti = aligned_gtis
-                            if file_type_info["details"].get("calibrated_pi"):
-                                _detach_fits_columns(event_list)
+                            if additional_columns:
+                                _detach_fits_columns(event_list, additional_columns)
 
                 if is_fits and bounds is None:
                     mark_import(event_list, file_type_info["details"])
