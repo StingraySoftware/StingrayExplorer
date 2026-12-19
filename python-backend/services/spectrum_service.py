@@ -724,7 +724,9 @@ class SpectrumService(BaseService):
             curve = params.get("lightcurve_name")
             if curve is not None:
                 captured = state.copy_lightcurve_data_with_identity(
-                    curve, expected_result_id=params.get("expected_lightcurve_id")
+                    curve,
+                    expected_result_id=params.get("expected_lightcurve_id"),
+                    freeze_samples=True,
                 )
                 if captured is None:
                     raise ValueError(f"Light curve '{curve}' not found")
@@ -756,7 +758,9 @@ class SpectrumService(BaseService):
                     identity = spectrum_identity(stored)
                     if any(data.get(key) != value for key, value in identity.items()):
                         raise ValueError("Stored spectrum does not match its projection")
-                state.publish_spectrum_job(name, stored, session, event_ids, curve_ids)
+                snapshots = {key: value[0] for key, value in curves.items()}
+                with state.guard_lightcurve_group(curve_ids, snapshots):
+                    state.publish_spectrum_job(name, stored, session, event_ids, curve_ids)
                 return {
                     "name": name or "",
                     "kind": operation,
