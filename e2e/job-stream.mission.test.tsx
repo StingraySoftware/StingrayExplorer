@@ -9,6 +9,10 @@ import { BackendLifecycle } from '../electron/backendLifecycle';
 import { BackendStatusStore } from '../electron/backendStatus';
 import { apiClient } from '@/api/client';
 import { publishBackendEpoch } from '@/api/backendEpoch';
+import { BACKGROUND_CANCELLED_MESSAGE, isAwaitingAnalysisResult, runBackgroundAnalysis } from '@/api/backgroundJobs';
+import { jobApi } from '@/api/jobApi';
+import type { DynamicalPowerSpectrumData } from '@/api/spectrumApi';
+import dynamical from '@/test/rxteDynamical.json';
 import { BackendStatusProvider } from '@/context/BackendContext';
 import { useJobStream } from '@/hooks/useJobStream';
 import { EVENT_LISTS_QUERY_KEY, useEventLists } from '@/hooks/useEventLists';
@@ -299,3 +303,90 @@ it('keeps real bounded, out-of-completion-order terminal history silent', async 
     await command('cancel', 'history-blocker');
   } finally { await closeJobs(view); }
 }, 150000);
+
+it('polls an actual mission analysis through preview, success, failure, cancellation and obsolete start', async () => {
+  await backend.restart();
+  const dataset = await backend.command<string>('analysis-source');
+  const view = mountJobs();
+  const start = (name: string, segment = 8.01) => apiClient.post<{ job_id: string }>(
+    '/api/spectrum/dynamical-power-spectrum',
+    { event_list_name: 'm82', expected_dataset_id: dataset, dt: 0.06250001,
+      segment_size: segment, norm: 'leahy', output_name: name, background: true },
+  );
+  const requests = () => backend.command<{ job: number; partials: number; result: number; cancel: number }>('requests');
+  try {
+    await waitReady(view);
+    const observed: Job[] = [];
+    const previews: Array<DynamicalPowerSpectrumData & { preview: boolean; n_segments: number }> = [];
+    const result = await runBackgroundAnalysis<DynamicalPowerSpectrumData, typeof previews[number]>(
+      () => start('background-success'), {
+        onJob: job => {
+          expect(isAwaitingAnalysisResult(job.id)).toBe(true);
+          observed.push(job);
+        },
+        onPartial: preview => { previews.push(preview); },
+      },
+    );
+    expect(result.success).toBe(true);
+    expect(result.data).toMatchObject({
+      freq: dynamical.data.freq, time: dynamical.data.time, dyn_ps: dynamical.data.dyn_ps,
+      shape: dynamical.data.shape, norm: 'leahy', segment_size: 8,
+    });
+    expect(observed.length).toBeGreaterThan(1);
+    expect(observed.at(-1)?.status).toBe('completed');
+    expect(isAwaitingAnalysisResult(observed[0].id)).toBe(false);
+    expect(previews).toHaveLength(1);
+    expect(previews[0]).toMatchObject({ preview: true, n_segments: 12, norm: 'leahy' });
+    expect(previews[0]).toMatchObject({
+      freq: dynamical.data.freq, time: dynamical.data.time, dyn_ps: dynamical.data.dyn_ps,
+    });
+    const afterSuccess = await requests();
+    expect(afterSuccess.partials).toBe(1);
+    expect(afterSuccess.result).toBe(1);
+
+    const failedJobs: Job[] = [];
+    const failure = await runBackgroundAnalysis<DynamicalPowerSpectrumData>(
+      () => start('background-fail', 512), { onJob: job => { failedJobs.push(job); } },
+    );
+    expect(failure.success).toBe(false);
+    expect(failure.message).toMatch(/segment/i);
+    expect(failedJobs.at(-1)?.status).toBe('failed');
+    expect(failure.message).toBe(failedJobs.at(-1)?.error);
+    expect((await requests()).result).toBe(afterSuccess.result);
+
+    let cancellation: ReturnType<typeof jobApi.cancelJob> | undefined;
+    const cancelled = await runBackgroundAnalysis<DynamicalPowerSpectrumData>(
+      () => start('background-cancel'), {
+        onJob: job => {
+          if (!cancellation && (job.status === 'running' || job.status === 'pending')) {
+            cancellation = jobApi.cancelJob(job.id);
+          }
+        },
+      },
+    );
+    expect((await cancellation)?.success).toBe(true);
+    expect(cancelled).toMatchObject({ success: false, message: BACKGROUND_CANCELLED_MESSAGE });
+    expect((await requests()).result).toBe(afterSuccess.result);
+
+    let oldId = '';
+    const obsolete = await runBackgroundAnalysis<DynamicalPowerSpectrumData>(async () => {
+      const actual = await start('background-obsolete');
+      expect(actual.success).toBe(true);
+      oldId = actual.data!.job_id;
+      expect(isAwaitingAnalysisResult(oldId)).toBe(true);
+      await act(async () => { await backend.restart(); });
+      return actual;
+    });
+    expect(obsolete).toMatchObject({ success: false, error: 'backend_session_changed' });
+    expect(isAwaitingAnalysisResult(oldId)).toBe(false);
+    expect(await requests()).toEqual({ job: 0, partials: 0, result: 0, cancel: 0 });
+
+    const rejected = await runBackgroundAnalysis<DynamicalPowerSpectrumData>(() => apiClient.post(
+      '/api/spectrum/dynamical-power-spectrum',
+      { event_list_name: 'missing', dt: 0.06250001, segment_size: 8.01,
+        norm: 'leahy', output_name: 'background-missing', background: true },
+    ));
+    expect(rejected).toMatchObject({ success: false, message: "EventList 'missing' not found" });
+    expect(await requests()).toEqual({ job: 0, partials: 0, result: 0, cancel: 0 });
+  } finally { await closeJobs(view); }
+}, 120000);

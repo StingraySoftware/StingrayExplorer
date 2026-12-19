@@ -11,7 +11,8 @@ from fastapi import FastAPI, Request, Response
 import uvicorn
 
 from routes.data_routes import list_event_lists
-from routes.job_routes import stream_job_updates
+from routes.job_routes import cancel_job, get_job, get_job_partials, get_job_result, stream_job_updates
+from routes.spectrum_routes import create_dynamical_power_spectrum
 from services.job_manager import MAX_COMPLETED_JOBS, MAX_STREAM_UPDATES
 from tests.mission_rxte import OBSERVATION
 from tests.mission_session import _start_session, grant
@@ -44,6 +45,9 @@ async def run():
         app.state.job_manager = manager
         app.state.performance_monitor = None
         app.add_api_route("/api/data/", list_event_lists, methods=["GET"])
+        analysis_path = "/api/spectrum/dynamical-power-spectrum"
+        app.add_api_route(analysis_path, create_dynamical_power_spectrum, methods=["POST"])
+        requests = {"job": 0, "partials": 0, "result": 0, "cancel": 0}
         delivery = asyncio.Event()
         delivery.set()
         held = asyncio.Event()
@@ -78,16 +82,49 @@ async def run():
             response.body_iterator = chunks()
             return response
 
+        app.add_api_route("/api/jobs/{job_id}", get_job, methods=["GET"])
+        app.add_api_route("/api/jobs/{job_id}/partials", get_job_partials, methods=["GET"])
+        app.add_api_route("/api/jobs/{job_id}/result", get_job_result, methods=["GET"])
+        app.add_api_route("/api/jobs/{job_id}/cancel", cancel_job, methods=["POST"])
+
         @app.middleware("http")
         async def restrict(request: Request, call_next):
             if (
                 request.headers.get("host") != f"127.0.0.1:{port}"
                 or "origin" in request.headers
-                or request.method != "GET"
-                or request.url.path not in {"/api/jobs/stream", "/api/data/"}
             ):
                 return Response(status_code=403)
-            return await call_next(request)
+            path = request.url.path
+            if request.method == "GET" and path in {"/api/jobs/stream", "/api/data/"}:
+                return await call_next(request)
+            if request.method == "POST" and path == analysis_path:
+                if not 0 < int(request.headers.get("content-length", 0)) <= 4096:
+                    return Response(status_code=403)
+                body = await request.json()
+                base = dict(dt=0.06250001, segment_size=8.01, norm="leahy", background=True)
+                allowed_bodies = [
+                    dict(base, event_list_name="m82", expected_dataset_id=session.state.get_event_identity("m82"),
+                         output_name=name)
+                    for name in ("background-success", "background-cancel", "background-obsolete")
+                ]
+                allowed_bodies.extend([
+                    dict(allowed_bodies[0], segment_size=512, output_name="background-fail"),
+                    dict(base, event_list_name="missing", output_name="background-missing"),
+                ])
+                if body not in allowed_bodies:
+                    return Response(status_code=403)
+                return await call_next(request)
+            if path.startswith("/api/jobs/"):
+                fragments = path.removeprefix("/api/jobs/").split("/")
+                job = manager.get_job(fragments[0])
+                kind = fragments[1] if len(fragments) == 2 else "job" if len(fragments) == 1 else ""
+                if job and job.type.value == "analysis" and (
+                    (kind in {"job", "partials", "result"} and request.method == "GET")
+                    or (kind == "cancel" and request.method == "POST")
+                ):
+                    requests[kind] += 1
+                    return await call_next(request)
+            return Response(status_code=403)
 
         def batch(name, paused):
             gate_name = name + "-ok"
@@ -188,6 +225,13 @@ async def run():
                 return manager.clear_completed_job_ids()
             if action == "history":
                 return await asyncio.to_thread(historical_jobs)
+            if action == "analysis-source":
+                count = len(session.reference.time)
+                job = await asyncio.to_thread(session.submit, "m82", start=0, count=count)
+                await asyncio.to_thread(session.verify, job, "m82", 0, count)
+                return session.state.get_event_identity("m82")
+            if action == "requests":
+                return requests.copy()
             if action == "connections":
                 return manager.active_connections
             raise ValueError("Unexpected job stream control command")
