@@ -1,13 +1,15 @@
 """Opt-in HEASARC qualification with NASA's measured NICER observation.
 
 Run with ``python -m tests.check_heasarc_live browse``, ``download``,
-``disconnect``, ``concurrency`` or ``publication`` from python-backend. The download checks cancel one genuine
+``disconnect``, ``concurrency``, ``publication`` or ``refusal`` from python-backend. The download checks cancel one genuine
 partial transfer, then complete one authenticated SSE download into an isolated
 temporary directory. The disconnect check closes a second, larger live transfer
 after the first SSE progress event, before publication is possible. Concurrency
 holds two measured partial transfers while duplicate and over-capacity requests
 are refused. Publication closes an HTTP response at the commit point of a
 distinct small NICER orbit product and verifies the retained FITS artifact.
+Refusal obtains an actual HEASARC error for an unavailable object and checks
+redaction and unrelated-file preservation.
 Ordinary pytest runs require no archive network access.
 """
 
@@ -427,6 +429,33 @@ async def publication_boundary(app, client, address, directory):
     print("Client closed before completion; publication handles closed; no-overwrite retry preserved exact artifact", flush=True)
 
 
+async def remote_refusal(app, client, directory):
+    checked_observation()
+    unrelated = directory / OBSERVATION.name
+    unrelated.write_bytes(OBSERVATION.read_bytes())
+    target = directory / ORBIT_NAME
+    marker = "PUBLIC-QUALIFICATION-MARKER"
+    # The measured observation exists, but this object is absent from its
+    # verified public archive index. Test the actual HTTP error, without a
+    # fake response or any private credential in the query.
+    unavailable = ORBIT_URL + ".not-present"
+    events = [event async for event in sse(client, {
+        "url": f"{unavailable}?qualification={marker}",
+        "destination_path": str(target), "destination_grant": grant(target, "write"),
+    })]
+    assert len(events) == 1 and events[0]["type"] == "error", events
+    assert events[0]["error"] in (
+        "The HEASARC server returned HTTP 403", "The HEASARC server returned HTTP 404",
+    ), events
+    serialized = json.dumps(events)
+    assert all(value not in serialized for value in (marker, unavailable, str(target), ORBIT_NAME))
+    assert list(directory.iterdir()) == [unrelated]
+    assert sha256(unrelated.read_bytes()).hexdigest() == SHA256
+    assert not app.state.state_manager.list_event_names()
+    assert_writer_joined()
+    print("Actual HEASARC denial:", events[0]["error"], "only; unrelated measured NICER bytes and checksum preserved", flush=True)
+
+
 async def main(mode):
     async with backend() as (app, client, address):
         if mode == "browse":
@@ -440,11 +469,13 @@ async def main(mode):
                     await disconnect(app, client, directory)
                 elif mode == "concurrency":
                     await concurrency(app, directory)
-                else:
+                elif mode == "publication":
                     await publication_boundary(app, client, address, directory)
+                else:
+                    await remote_refusal(app, client, directory)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("browse", "download", "disconnect", "concurrency", "publication"))
+    parser.add_argument("mode", choices=("browse", "download", "disconnect", "concurrency", "publication", "refusal"))
     asyncio.run(main(parser.parse_args().mode))

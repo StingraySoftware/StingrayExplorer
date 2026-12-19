@@ -20,6 +20,7 @@ python -B -m tests.check_heasarc_live download
 python -B -m tests.check_heasarc_live disconnect
 python -B -m tests.check_heasarc_live concurrency
 python -B -m tests.check_heasarc_live publication
+python -B -m tests.check_heasarc_live refusal
 cd ..
 node node_modules/vitest/vitest.mjs run --config e2e/heasarc-live.vitest.config.ts
 ```
@@ -50,6 +51,10 @@ producing completion, and a fresh granted retry must preserve the artifact.
 The check records the ASGI disconnect decision and receipt serialization. A
 closed TCP client may lose the receipt before the server observes disconnect;
 the client still has an unconfirmed outcome.
+The refusal check requests a known absent object in the same genuine NICER
+observation. HEASARC returned HTTP 404. The response exposes only the status,
+and the measured NICER event file already in the destination directory keeps
+its original checksum.
 The renderer check queries the real archive routes and exercises file-tree
 selection, collapse and expansion, one-file admission and fail-closed behavior
 when a native save grant is unavailable. Native save-dialog acceptance and the

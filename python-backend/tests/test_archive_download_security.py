@@ -10,7 +10,6 @@ from types import SimpleNamespace
 import httpx
 import pytest
 import services.archive_service as archive_module
-import services.utility_helpers as grant_module
 from main import BACKEND_SESSION_HEADER, create_app
 from pydantic import ValidationError
 from routes.archive_routes import DownloadToDiskRequest, download_to_disk
@@ -24,7 +23,6 @@ from services.remote_source import (
     HEASARC_ARCHIVE_POLICY,
     RemoteSourceCancelled,
     RemoteSourceError,
-    RemoteSourceHTTPError,
 )
 from services.utility_helpers import (
     FILE_GRANT_SECRET_ENV,
@@ -258,42 +256,6 @@ async def test_disconnect_after_publication_suppresses_sse_but_preserves_commit(
 
 
 @pytest.mark.asyncio
-async def test_grant_expiry_after_admission_does_not_abort_long_download(
-    tmp_path, state_manager, monkeypatch
-):
-    destination = tmp_path / "long-download.evt"
-    issued = issue_file_grant(str(destination), access="write")
-    body = b"download admitted while the write grant was fresh"
-
-    class GrantExpiringRemoteStream(FakeRemoteStream):
-        async def aiter_bytes(self):
-            yield body
-            monkeypatch.setattr(
-                grant_module.time,
-                "time",
-                lambda: issued.expires_at + 1,
-            )
-
-    remote_client = FakeRemoteClient(
-        GrantExpiringRemoteStream([body], content_length=len(body))
-    )
-    install_remote_client(monkeypatch, remote_client)
-
-    events = await collect_download(
-        ArchiveService(state_manager),
-        url=APPROVED_URL,
-        destination_path=str(destination),
-        destination_grant=issued.grant,
-    )
-
-    assert events[-1]["type"] == "complete"
-    assert events[-1]["sha256"] == hashlib.sha256(body).hexdigest()
-    assert grant_module.time.time() > issued.expires_at
-    assert destination.read_bytes() == body
-    assert list(tmp_path.glob(".stingray-export-*")) == []
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "failure, expected_error",
     [
@@ -409,46 +371,3 @@ async def test_non_heasarc_url_is_rejected_without_leaking_query(
     ]
     assert secret not in json.dumps(events)
     assert not destination.exists()
-
-
-@pytest.mark.asyncio
-async def test_http_error_exposes_only_status_not_remote_path_or_query(
-    tmp_path, state_manager, monkeypatch
-):
-    secret = "TOP-SECRET-QUERY"
-    remote_client = FakeRemoteClient(
-        FakeRemoteStream(
-            [],
-            failure=RemoteSourceHTTPError(
-                403,
-                "https://heasarc.gsfc.nasa.gov/FTP/private/file.evt",
-            ),
-        )
-    )
-
-    @asynccontextmanager
-    async def failing_stream(*_args, **_kwargs):
-        raise RemoteSourceHTTPError(
-            403,
-            "https://heasarc.gsfc.nasa.gov/FTP/private/file.evt",
-        )
-        yield  # pragma: no cover
-
-    remote_client.stream = failing_stream
-    install_remote_client(monkeypatch, remote_client)
-    destination = tmp_path / "download.evt"
-
-    events = await collect_download(
-        ArchiveService(state_manager),
-        url=f"{APPROVED_URL}?token={secret}",
-        destination_path=str(destination),
-        destination_grant=write_grant(destination),
-    )
-
-    assert events == [
-        {"type": "error", "error": "The HEASARC server returned HTTP 403"}
-    ]
-    serialized = json.dumps(events)
-    assert secret not in serialized
-    assert "private/file" not in serialized
-    assert str(destination) not in serialized

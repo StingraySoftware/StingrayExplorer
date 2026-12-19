@@ -118,15 +118,14 @@ async def _publication(directory, stage):
         assert not list(directory.iterdir())
 
 
-def _expired_write_grant(target):
-    # Sign a genuine expired native selection with a newly generated credential
-    # in the disposable test session. This avoids replacing the system clock or
+def _write_grant_expiring_at(target, expiration):
+    # Sign a native selection with a newly generated credential in the
+    # disposable test session. This avoids replacing the system clock or
     # reading the session's previous credential.
     test_credential = secrets.token_hex(32)
     os.environ[FILE_GRANT_SECRET_ENV] = test_credential
     issued = issue_file_grant(str(target), access="write", secret=test_credential)
     version, _, first, second, _ = issued.grant.split(".")
-    expiration = int(time.time()) - 1
     if version == FILE_GRANT_VERSION:
         message = _file_grant_message(
             access="write", expires_at=expiration, path=issued.path,
@@ -161,7 +160,7 @@ async def _refused_archive(directory, case):
     elif case == "different_destination":
         token = grant(directory / ("other-" + OBSERVATION.name), "write")
     elif case == "expired":
-        token = _expired_write_grant(target)
+        token = _write_grant_expiring_at(target, int(time.time()) - 1)
     elif case == "read_grant":
         target.write_bytes(OBSERVATION.read_bytes())
         token = grant(target, "read")
@@ -227,6 +226,45 @@ async def _refused_archive(directory, case):
         assert sha256(target.read_bytes()).hexdigest() == SHA256
     else:
         assert not list(directory.iterdir())
+
+
+def test_admitted_archive_can_publish_after_actual_grant_expiration(grant_session, tmp_path):
+    grant_session.submit(run_async, _publish_after_expiration, tmp_path).result(timeout=60)
+
+
+async def _publish_after_expiration(directory):
+    checked_observation()
+    target = directory / OBSERVATION.name
+    raw = OBSERVATION.read_bytes()
+    expiration = int(time.time()) + 3
+    token = _write_grant_expiring_at(target, expiration)
+    with open_secure_publication(str(target), token) as publication:
+        publication.assert_destination_available()
+        publication.reserve_staging(".download")
+        writer = ArchiveArtifactWriter(publication)
+        writer.start()
+        try:
+            await writer.write(raw, None)
+            await writer.finish(None)
+            while int(time.time()) <= expiration:
+                await asyncio.sleep(.05)
+            # The same authentic grant may no longer admit any new operation.
+            with pytest.raises(PermissionError):
+                with open_secure_publication(str(target), token):
+                    pass
+            # The already admitted native publication retains its pinned
+            # identity and must finish verification and exclusive publication.
+            await ArchiveService._run_download_verification(
+                publication, len(raw), bytes.fromhex(SHA256), None,
+            )
+            assert not target.exists()
+            assert publication.publish() == []
+        finally:
+            await writer.abort_and_join()
+    assert int(time.time()) > expiration
+    assert list(directory.iterdir()) == [target]
+    assert sha256(target.read_bytes()).hexdigest() == SHA256
+    assert not any(t.name == "archive-artifact-writer" for t in threading.enumerate())
 
 
 @pytest.mark.parametrize("stage", ["writer", "verifier"])
