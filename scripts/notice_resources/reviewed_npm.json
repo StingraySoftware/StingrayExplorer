@@ -1,0 +1,280 @@
+{
+  "@choojs/findup@0.2.1": {
+    "license": "MIT",
+    "integrity": "sha512-YstAqNb0MCN8PjdLCDfRsBcGVRN41f3vgLvaI0IrIcBp4AqILRSS0DeWNGkicC+f/zRIPJLc+9RURVSepwvfBw==",
+    "source": "https://github.com/choojs/findup/blob/master/package.json",
+    "review": "No explicit copyright notice or complete licence text was located in the installed package or a verifiable upstream source for this version. The package metadata declares the licence; the available author field is attribution metadata only."
+  },
+  "abs-svg-path@0.1.1": {
+    "license": "MIT",
+    "integrity": "sha512-d8XPSGjfyzlXC3Xx891DJRyZfqk5JU0BJrDQcsWomFIV1/BIzPW5HDH5iDdWpqWaav0YVIEzT1RHTwWr0FFshA==",
+    "resource": "upstream/abs-svg-path-0.1.1-LICENSE.txt",
+    "file": "index.js",
+    "sha256": "2eb0e19060cb7d3dc7b2044b16cecd11545372f2caca745bdcd784a63912e998",
+    "source": "https://raw.githubusercontent.com/jkroso/abs-svg-path/master/License",
+    "evidence": "Upstream package.json identifies 0.1.1; upstream index.js and licence text match the installed index.js and parse-svg-path licence respectively, comparing all whitespace-normalized text. The local licence was copied unchanged."
+  },
+  "agent-base@6.0.2": {
+    "license": "MIT",
+    "integrity": "sha512-RZNwNclF7+MS/8bDg70amg32dyeZGZxiDuQmZxKLAlQjr3jGyLx+4Kkk58UO7D2QdgFIQCovuSuZESne6RG6XQ==",
+    "file": "README.md",
+    "sha256": "f1425c3b72330fe4fb2aa5a2fb152e939bdf534692a32b5f0b38f74147b98556",
+    "lines": [
+      115,
+      139
+    ]
+  },
+  "array-bounds@1.0.1": {
+    "license": "MIT",
+    "integrity": "sha512-8wdW3ZGk6UjMPJx/glyEt0sLzzwAE1bhToPsO1W2pbpR2gULyxe3BjSiuJFheP50T/GgODVPz2fuMUmIywt8cQ==",
+    "source": "https://github.com/dy/array-bounds/blob/master/readme.md",
+    "review": "No explicit copyright notice or complete licence text was located in the installed package or a verifiable upstream source for this version. The package metadata declares the licence; the available author field is attribution metadata only."
+  },
+  "array-normalize@1.1.4": {
+    "license": "MIT",
+    "integrity": "sha512-fCp0wKFLjvSPmCn4F5Tiw4M3lpMZoHlCjfcs7nNzuj3vqQQ1/a8cgB9DXcpDSn18c+coLnaW7rqfcYCvKbyJXg==",
+    "source": "https://github.com/dy/array-normalize",
+    "review": "No explicit copyright notice or complete licence text was located in the installed package or a verifiable upstream source for this version. The package metadata declares the licence; the available author field is attribution metadata only."
+  },
+  "bitmap-sdf@1.0.4": {
+    "license": "MIT",
+    "integrity": "sha512-1G3U4n5JE6RAiALMxu0p1XmeZkTeCwGKykzsLTCqVzfSDaN6S7fKnkIkfejogz+iwqBWc0UYAIKnKHNN7pSfDg==",
+    "file": "readme.md",
+    "sha256": "59c5a6d318f115a4ad3a1a0bc47e8b8474bd6dac893c51797cfb1024f19092ac",
+    "lines": [
+      75,
+      79
+    ],
+    "terms": "MIT-terms.txt",
+    "review": "The exact package attribution is present; the full licence terms were supplied separately from the verified standard text. Review attribution completeness before distribution."
+  },
+  "color-alpha@1.0.4": {
+    "license": "MIT",
+    "integrity": "sha512-lr8/t5NPozTSqli+duAN+x+no/2WaKTeWvxhHGN+aXT6AJ8vPlzLa7UriyjWak0pSC2jHol9JgjBYnnHsGha9A==",
+    "source": "https://github.com/colorjs/color-alpha",
+    "review": "No explicit copyright notice or complete licence text was located in the installed package or a verifiable upstream source for this version. The package metadata declares the licence; the available author field is attribution metadata only."
+  },
+  "color-id@1.1.0": {
+    "license": "MIT",
+    "integrity": "sha512-2iRtAn6dC/6/G7bBIo0uupVrIne1NsQJvJxZOBCzQOfk7jRq97feaDZ3RdzuHakRXXnHGNwglto3pqtRx1sX0g==",
+    "source": "https://github.com/colorjs/color-id",
+    "review": "No explicit copyright notice or complete licence text was located in the installed package or a verifiable upstream source for this version. The package metadata declares the licence; the available author field is attribution metadata only."
+  },
+  "color-normalize@1.5.0": {
+    "license": "MIT",
+    "integrity": "sha512-rUT/HDXMr6RFffrR53oX3HGWkDOP9goSAQGBkUaAYKjOE2JxozccdGyufageWDlInRAjm/jYPrf/Y38oa+7obw==",
+    "file": "readme.md",
+    "sha256": "3806730899e83a81dff818bafb9384ec15b4bc6478dde1b55ccf6ebde2e4e031",
+    "lines": [
+      39,
+      41
+    ],
+    "terms": "MIT-terms.txt",
+    "review": "The exact package attribution is present; the full licence terms were supplied separately from the verified standard text. Review attribution completeness before distribution."
+  },
+  "color-rgba@2.1.1": {
+    "license": "MIT",
+    "integrity": "sha512-VaX97wsqrMwLSOR6H7rU1Doa2zyVdmShabKrPEIFywLlHoibgD3QW9Dw6fSqM4+H/LfjprDNAUUW31qEQcGzNw==",
+    "file": "readme.md",
+    "sha256": "520bc44f7675a48b49ebe16d623922503d938c6cc41395ef17788e49275d1962",
+    "lines": [
+      30,
+      32
+    ],
+    "terms": "MIT-terms.txt",
+    "review": "The exact package attribution is present; the full licence terms were supplied separately from the verified standard text. Review attribution completeness before distribution."
+  },
+  "detect-kerning@2.1.2": {
+    "license": "MIT",
+    "integrity": "sha512-I3JIbrnKPAntNLl1I6TpSQQdQ4AutYzv/sKMFKbepawV/hlH0GmYKhUoOEMd4xqaUHT+Bm0f4127lh5qs1m1tw==",
+    "file": "readme.md",
+    "sha256": "53530cc1d1681a3e326c15cfc0ac5cb4fd0ffce0853bc33a63a0c1e58344f1a1",
+    "lines": [
+      39,
+      41
+    ],
+    "terms": "MIT-terms.txt",
+    "review": "The exact package attribution is present; the full licence terms were supplied separately from the verified standard text. Review attribution completeness before distribution."
+  },
+  "font-measure@1.2.2": {
+    "license": "MIT",
+    "integrity": "sha512-mRLEpdrWzKe9hbfaF3Qpr06TAjquuBVP5cHy4b3hyeNdjc9i0PO6HniGsX5vjL5OWv7+Bd++NiooNpT/s8BvIA==",
+    "file": "readme.md",
+    "sha256": "8d9cbfa80765f99ee64d1dc739472272e730b6f83e75302db3d68fdd1a29ed46",
+    "lines": [
+      74,
+      78
+    ],
+    "terms": "MIT-terms.txt",
+    "review": "The exact package attribution is present; the full licence terms were supplied separately from the verified standard text. Review attribution completeness before distribution."
+  },
+  "gl-util@3.1.3": {
+    "license": "MIT",
+    "integrity": "sha512-dvRTggw5MSkJnCbh74jZzSoTOGnVYK+Bt+Ckqm39CVcl6+zSsxqWk4lr5NKhkqXHL6qvZAU9h17ZF8mIskY9mA==",
+    "file": "readme.md",
+    "sha256": "2aa13902204af630ad6b4211299858895888ea9791893ff3559ed719ffeba37c",
+    "lines": [
+      166,
+      168
+    ],
+    "terms": "MIT-terms.txt",
+    "review": "The exact package attribution is present; the full licence terms were supplied separately from the verified standard text. Review attribution completeness before distribution."
+  },
+  "glslify-deps@1.3.2": {
+    "license": "ISC",
+    "integrity": "sha512-7S7IkHWygJRjcawveXQjRXLO2FTjijPDYC7QfZyAQanY+yGLCFHYnPtsGT9bdyHiwPTw/5a1m1M9hamT2aBpag==",
+    "source": "https://github.com/glslify/glslify-deps/blob/master/package.json",
+    "review": "No explicit copyright notice or complete licence text was located in the installed package or a verifiable upstream source for this version. The package metadata declares the licence; the available author field is attribution metadata only."
+  },
+  "has-hover@1.0.1": {
+    "license": "MIT",
+    "integrity": "sha512-0G6w7LnlcpyDzpeGUTuT0CEw05+QlMuGVk1IHNAlHrGJITGodjZu3x8BNDUMfKJSZXNB2ZAclqc1bvrd+uUpfg==",
+    "source": "https://github.com/dy/has-hover",
+    "review": "No explicit copyright notice or complete licence text was located in the installed package or a verifiable upstream source for this version. The package metadata declares the licence; the available author field is attribution metadata only."
+  },
+  "hsluv@0.0.3": {
+    "license": "MIT",
+    "integrity": "sha512-08iL2VyCRbkQKBySkSh6m8zMUa3sADAxGVWs3Z1aPcUkTJeK0ETG4Fc27tEmQBGUAXZjIsXOZqBvacuVNSC/fQ==",
+    "resource": "upstream/hsluv-0.0.3-COPYRIGHT.txt",
+    "file": "README.md",
+    "sha256": "0c1131aefdef33c78a5961601457667e45f9d398dee750563cba645af118832d",
+    "terms": "MIT-terms.txt",
+    "source": "https://raw.githubusercontent.com/hsluv/hsluv-javascript/v0.0.3/LICENSE",
+    "evidence": "The official v0.0.3 tag README identifies the migrated hsluv/hsluv project and has the same 0.0.3 changelog. Both copyright lines are from its tagged licence; its MIT grant matches the separately supplied standard terms.",
+    "review": "The original npm package omits its licence file; the tagged source attribution and standard terms are supplemental. Review the complete original npm/source attribution before distribution."
+  },
+  "https-proxy-agent@5.0.1": {
+    "license": "MIT",
+    "integrity": "sha512-dFcAjpTQFgoLMzC2VwU+C/CbS7uRL0lWmxDITmqm7C+7F0Odmj6s9l6alZc6AELXhrnggM2CeWSXHGOdX2YtwA==",
+    "file": "README.md",
+    "sha256": "32f0856d2c43df7d05cca960fdee84e1e38ab545bd7b2186433dfa41aa90a712",
+    "lines": [
+      111,
+      135
+    ]
+  },
+  "is-mobile@5.0.0": {
+    "license": "MIT",
+    "integrity": "sha512-Tz/yndySvLAEXh+Uk8liFCxOwVH6YutuR74utvOcu7I9Di+DwM0mtdPVZNaVvvBUM2OXxne/NhOs1zAO7riusQ==",
+    "file": "README.md",
+    "sha256": "1f1f35b6a103d7b010f51a6d7d61e3e47dbc71db2c69cbb7c0ffd40c641b04e2",
+    "lines": [
+      62,
+      84
+    ]
+  },
+  "is-svg-path@1.0.2": {
+    "license": "MIT",
+    "integrity": "sha512-Lj4vePmqpPR1ZnRctHv8ltSh1OrSxHkhUkd7wi+VQdcdP15/KvQFyk7LhNuM7ZW0EVbJz8kZLVmL9quLrfq4Kg==",
+    "source": "https://github.com/dy/is-svg-path",
+    "review": "No explicit copyright notice or complete licence text was located in the installed package or a verifiable upstream source for this version. The package metadata declares the licence; the available author field is attribution metadata only."
+  },
+  "isarray@0.0.1": {
+    "license": "MIT",
+    "integrity": "sha512-D2S+3GLxWH+uhrNEcoh/fnmYeP8E8/zHl644d/jdA0g2uyXvy3sb0qxotE+ne0LtccHknQzWwZEzhak7oJ0COQ==",
+    "file": "README.md",
+    "sha256": "5601c343c9aa96449e18aca7a4562038b1d4062f4742a2c9c7f9039f1a303f72",
+    "lines": [
+      32,
+      54
+    ]
+  },
+  "isarray@1.0.0": {
+    "license": "MIT",
+    "integrity": "sha512-VLghIWNM6ELQzo7zwmcg0NmTVyWKYjvIeM83yjp0wRDTmUnrM678fQbcKBo6n2CJEF0szoG//ytg+TKla89ALQ==",
+    "file": "README.md",
+    "sha256": "ff138e683771b187f3629c383db72ee7d632009010a36d08e18e8d2a34222ec7",
+    "lines": [
+      38,
+      60
+    ]
+  },
+  "mumath@3.3.4": {
+    "license": "Unlicense",
+    "integrity": "sha512-VAFIOG6rsxoc7q/IaY3jdjmrsuX9f15KlRLYTHmixASBZkZEKC1IFqE2BC5CdhXmK6WLM1Re33z//AGmeRI6FA==",
+    "file": "UNLICENSE",
+    "sha256": "a4ef5224f5b38684bbc95521f04b96325c2402c03da3ecb35e232d82a996282f"
+  },
+  "murmurhash-js@1.0.0": {
+    "license": "MIT",
+    "integrity": "sha512-TvmkNhkv8yct0SVBSy+o8wYzXjE4Zz3PCesbfs8HiCXXdcTuocApFv11UWlNFWKYsP2okqrhb7JNlSm9InBhIw==",
+    "file": "README.md",
+    "sha256": "e137ced8967fc334ec9b5fc5c8500992f9e49d2e9cc0f6e2439e46af2f2481a4",
+    "lines": [
+      32,
+      40
+    ]
+  },
+  "native-promise-only@0.8.1": {
+    "license": "MIT",
+    "integrity": "sha512-zkVhZUA3y8mbz652WrL5x0fB0ehrBkulWT3TomAQ9iDtyXZvzKeEA6GPxAItBYeNYl5yngKRX612qHOhvMkDeg==",
+    "file": "lib/npo.src.js",
+    "sha256": "26b179da69c87d69da8023030aacac13eb94332b2f5541c2a6d5fae34fee6042",
+    "lines": [
+      1,
+      4
+    ],
+    "terms": "MIT-terms.txt",
+    "review": "The exact package attribution is present; the full licence terms were supplied separately from the verified standard text. Review attribution completeness before distribution."
+  },
+  "pick-by-alias@1.2.0": {
+    "license": "MIT",
+    "integrity": "sha512-ESj2+eBxhGrcA1azgHs7lARG5+5iLakc/6nlfbpjcLl00HuuUOIuORhYXN4D1HfvMSKuVtFQjAlnwi1JHEeDIw==",
+    "file": "readme.md",
+    "sha256": "d144e1d8bf473606029810010198fb724dc0a58d8930fbab7ca4669d685a5f00",
+    "lines": [
+      44,
+      46
+    ],
+    "terms": "MIT-terms.txt",
+    "review": "The exact package attribution is present; the full licence terms were supplied separately from the verified standard text. Review attribution completeness before distribution."
+  },
+  "string-split-by@1.0.0": {
+    "license": "MIT",
+    "integrity": "sha512-KaJKY+hfpzNyet/emP81PJA9hTVSfxNLS9SFTWxdCnnW1/zOOwiV248+EfoX7IQFcBaOp4G5YE6xTJMF+pLg6A==",
+    "file": "readme.md",
+    "sha256": "cfb9fa8129e7e5b1b545fc5d6360c1be6e42ec01c61e29ae25c12e72344421d1",
+    "lines": [
+      36,
+      38
+    ],
+    "terms": "MIT-terms.txt",
+    "review": "The exact package attribution is present; the full licence terms were supplied separately from the verified standard text. Review attribution completeness before distribution."
+  },
+  "svg-path-bounds@1.0.2": {
+    "license": "MIT",
+    "integrity": "sha512-H4/uAgLWrppIC0kHsb2/dWUYSmb4GE5UqH06uqWBcg6LBjX2fu0A8+JrO2/FJPZiSsNOKZAhyFFgsLTdYUvSqQ==",
+    "file": "readme.md",
+    "sha256": "f62150607925aa7289be13283d69ea3ac6d4e3cf3d045433e61a00e55b07e7ff",
+    "lines": [
+      35,
+      37
+    ],
+    "terms": "MIT-terms.txt",
+    "review": "The exact package attribution is present; the full licence terms were supplied separately from the verified standard text. Review attribution completeness before distribution."
+  },
+  "update-diff@1.1.0": {
+    "license": "MIT",
+    "integrity": "sha512-rCiBPiHxZwT4+sBhEbChzpO5hYHjm91kScWgdHf4Qeafs6Ba7MBl+d9GlGv72bcTZQO0sLmtQS1pHSWoCLtN/A==",
+    "file": "readme.md",
+    "sha256": "7a74afc2c6fcf4ce02e4ac572f11c1d69a90819aaa03aaee12c84d707a28bf80",
+    "lines": [
+      41,
+      41
+    ],
+    "terms": "MIT-terms.txt",
+    "review": "The exact package attribution is present; the full licence terms were supplied separately from the verified standard text. Review attribution completeness before distribution."
+  },
+  "weak-map@1.0.8": {
+    "license": "Apache-2.0",
+    "integrity": "sha512-lNR9aAefbGPpHO7AEnY0hCFjz1eTkWCXYvkTRrTHs9qv8zJp+SkVYpzfLIFXQQiG3tVvbNFQgVg2bQS8YGgxyw==",
+    "file": "weak-map.js",
+    "sha256": "52decc4b5799add6a329c5bc43f17f3018b91cfdf6ac1be63029a7b832c5f786",
+    "lines": [
+      1,
+      13
+    ],
+    "terms": "Apache-2.0.txt",
+    "review": "The exact package attribution is present; the full licence terms were supplied separately from the verified standard text. Review attribution completeness before distribution."
+  }
+}
