@@ -318,6 +318,11 @@ links to view or export each product.
   live time. It excludes zero exposure, rejected input rows and bins
   outside good times. A lower threshold cannot recover a rejected row.
   Reload the file with a different threshold if you need that measurement.
+  Rebinning raw counts combines the live time within each new bin
+  before exposure correction. A bin split across two output bins
+  contributes in proportion to the overlap, assuming uniform live time
+  within the original bin. Rebinning already corrected counts instead
+  adds their scaled values and propagates the individual uncertainties.
 * **Subtract background** uses stored background counts and area ratios
   or a second light curve. For a separate curve, choose the multiplier
   that converts its counts to the source region. Check that the regions

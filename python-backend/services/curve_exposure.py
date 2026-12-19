@@ -79,6 +79,19 @@ def measurement_variance(curve, indices):
     return errors**2
 
 
+def raw_fractions(curve, indices):
+    """Validate live fractions before selection or aggregation."""
+    raw = np.asarray(curve.frac_exp)
+    if raw.shape != curve.time.shape or raw.dtype.kind not in "iuf":
+        raise ValueError("Fractional exposures must align with the stored bins")
+    fractions = raw[indices].astype(np.longdouble)
+    if not np.isfinite(fractions).all() or np.any(
+        (fractions < 0) | (fractions > 1)
+    ):
+        raise ValueError("Exposure fractions must be finite and between zero and one")
+    return fractions
+
+
 def exposure_selection(curve, indices, minimum, warnings):
     raw = getattr(curve, "frac_exp", None)
     normalized = scaled_fractions(curve, indices)
@@ -94,16 +107,7 @@ def exposure_selection(curve, indices, minimum, warnings):
             "Kept previously scaled FITS values without dividing by exposure again."
         )
     else:
-        raw = np.asarray(raw)
-        if raw.shape != curve.time.shape or raw.dtype.kind not in "iuf":
-            raise ValueError("Fractional exposures must align with the stored bins")
-        fractions = raw[indices].astype(np.longdouble)
-        if not np.isfinite(fractions).all() or np.any(
-            (fractions < 0) | (fractions > 1)
-        ):
-            raise ValueError(
-                "Exposure fractions must be finite and between zero and one"
-            )
+        fractions = raw_fractions(curve, indices)
     keep = (fractions > 0) & (fractions >= minimum)
     if not keep.any():
         raise ValueError("No bins meet the exposure threshold")

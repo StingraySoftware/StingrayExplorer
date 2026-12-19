@@ -134,7 +134,7 @@ def rebin_corrections(source, output, factor, warnings):
     """Use exactly the same GTI, tail and fractional-bin rules as the data."""
     from copy import copy
 
-    from .curve_exposure import accepted_bins
+    from .curve_exposure import accepted_bins, raw_fractions
     from .scientific_compatibility import rebin_lightcurve_with_standard_errors
 
     def aggregate(values, errors=None):
@@ -168,6 +168,13 @@ def rebin_corrections(source, output, factor, warnings):
                 "Use Correct exposure to exclude them."
             )
     original = getattr(source, "input_frac_exp", None)
+    if getattr(source, "frac_exp", None) is not None:
+        if original is not None:
+            raise ValueError("Ambiguous raw and previously applied exposure columns")
+        # Sum the live durations using the same overlap weights as the
+        # measured counts. The new duration is factor times the input dt.
+        live = raw_fractions(source, slice(None))
+        output.frac_exp = np.clip(aggregate(live).counts / factor, 0, 1)
     if original is not None:
         # Keep the mean live fraction for thresholding. The variance of
         # sum(N_i / f_i) depends on the individual f_i, not their mean.

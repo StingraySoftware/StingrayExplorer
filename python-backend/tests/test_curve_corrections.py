@@ -377,3 +377,61 @@ def test_fractional_rebin_preserves_background_contributions():
     stored = state.get_lightcurve_data("coarse")
     np.testing.assert_allclose(stored.background_estimate, [2.5 + 2.25 / 2, 2.25 / 2 + 3.75])
     np.testing.assert_allclose(stored.counts + stored.background_estimate, [10, 7])
+
+
+@pytest.mark.parametrize("factor", [2, 1.5])
+def test_rebin_raw_live_intervals(factor):
+    from services.lightcurve_service import LightcurveService
+    from services.project_service import decode, encode
+
+    state = StateManager()
+    args = install(state)
+    source = state.get_lightcurve_data("base")
+    direct = source.rebin(f=factor)
+    response = LightcurveService(state).rebin_lightcurve(
+        "base", factor, "coarse", expected_result_id=args["expected_result_id"]
+    )
+    assert response["success"], response["message"]
+    output = state.get_lightcurve_data("coarse")
+    np.testing.assert_array_equal(output.time, direct.time)
+    np.testing.assert_array_equal(output.counts, direct.counts)
+    # Independent rectangular overlap integral, including the partially
+    # shared input bins and the unobserved gap between the two runs.
+    left = np.maximum(
+        (output.time - output.dt / 2)[:, None], source.time - source.dt / 2
+    )
+    right = np.minimum(
+        (output.time + output.dt / 2)[:, None], source.time + source.dt / 2
+    )
+    weights = np.maximum(right - left, 0) / source.dt
+    np.testing.assert_array_equal(weights.sum(axis=1), factor)
+    expected = weights @ source.frac_exp / factor
+    for curve in (output, decode(encode(output))):
+        assert curve.frac_exp is not None
+        np.testing.assert_allclose(curve.frac_exp, expected, rtol=1e-14)
+        assert getattr(curve, "input_frac_exp", None) is None
+    apply(
+        state, dict(name="coarse", expected_result_id=response["data"]["result_id"]),
+        "exposure", "scaled", min_exposure=0.0,
+    )
+    scaled = state.get_lightcurve_data("scaled")
+    np.testing.assert_allclose(scaled.counts, weights @ source.counts / expected)
+    error = np.sqrt(weights**2 @ source.counts_err**2)
+    np.testing.assert_allclose(scaled.counts_err, error / expected)
+
+
+@pytest.mark.parametrize("issue", ["conflicting", "above_one", "negative"])
+def test_rebin_refuses_ambiguous_live_intervals(issue):
+    from services.lightcurve_service import LightcurveService
+
+    state = StateManager()
+    install(state)
+    source = state.get_lightcurve_data("base")
+    if issue == "conflicting":
+        source.input_frac_exp = source.frac_exp.copy()
+    else:
+        source.frac_exp[0] = 1 + source.frac_exp[0] if issue == "above_one" else -source.frac_exp[0]
+    response = LightcurveService(state).rebin_lightcurve("base", 2, "coarse")
+    assert not response["success"]
+    assert "exposure" in response["message"].lower()
+    assert state.list_lightcurve_names() == ["base"]
