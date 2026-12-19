@@ -7,8 +7,6 @@ import numpy as np
 from astropy.io import fits
 from stingray import EventList, Lightcurve
 
-from services.data_service import DataService
-from services.utility_helpers import GrantedReadFile
 
 OBSERVATION = Path(__file__).resolve().parents[2] / "files/data/xte_gx_test.evt.gz"
 SHA256 = "34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d"
@@ -44,6 +42,9 @@ def reference_events():
 
 
 def load_observation(state, name="m82"):
+    from services.data_service import DataService
+    from services.utility_helpers import GrantedReadFile
+
     intervals = checked_observation()
     with OBSERVATION.open("rb") as stream:
         file = GrantedReadFile(OBSERVATION, stream, OBSERVATION.stat().st_size)

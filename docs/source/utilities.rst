@@ -318,9 +318,18 @@ Exchanging events and light curves through ECSV
 Use **General I/O → Export / conversion → ECSV** for the Astropy table
 path in `HENDRICS <https://github.com/StingraySoftware/HENDRICS/blob/main/hendrics/io.py>`_.
 Keep the ``.ecsv`` extension. For individual photons, use the event reader.
-For binned counts, use the light-curve reader. The app checks with
-Stingray's ECSV readers in the desktop acceptance test. HENDRICS itself
-still needs a separate runtime check. Avoid pickle.
+For binned counts, use the light-curve reader. Avoid pickle.
+
+For the RXTE example in :doc:`qualification`, export the original event
+list and the full-band 0.125 s curve with their IDs. From the repository
+root, use an interpreter with HENDRICS installed to run
+``python python-backend/tests/check_rxte_hendrics.py EVENTS.ecsv CURVE.ecsv``.
+HENDRICS 8.5.1 with Stingray 2.3.2 read the event times, detector IDs,
+PI, energies, light-curve times, counts, errors and both sets of GTIs
+exactly. The event reader retained the clock and export history.
+The light-curve reader warned about unrecognized keywords. Read
+``timesys``, ``timeref``, ``ephem`` and ``result_identity`` from the
+ECSV metadata before combining that curve with another observation.
 
 Keep the original ECSV file. Some light-curve readers discard the clock
 or other attributes while reconstructing a live object. Inspect the
