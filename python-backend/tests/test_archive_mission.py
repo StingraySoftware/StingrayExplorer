@@ -1,6 +1,7 @@
 """Exercise archive resource ownership offline with measured RXTE file bytes."""
 
 import asyncio
+from contextlib import ExitStack
 from hashlib import sha256
 import hmac
 import os
@@ -11,7 +12,14 @@ import time
 
 import pytest
 
-from services.archive_service import ArchiveArtifactWriter, ArchiveService
+from services.archive_service import (
+    ARCHIVE_DOWNLOAD_COORDINATOR,
+    MAX_AGGREGATE_ARCHIVE_DOWNLOAD_BYTES,
+    MAX_ARCHIVE_DOWNLOAD_BYTES,
+    MAX_CONCURRENT_ARCHIVE_DOWNLOADS,
+    ArchiveArtifactWriter,
+    ArchiveService,
+)
 from services.remote_source import RemoteSourceCancelled, RemoteSourceClient
 from services.secure_publication import open_secure_publication
 from services.state_manager import StateManager
@@ -135,7 +143,7 @@ def _expired_write_grant(target):
 
 @pytest.mark.parametrize("case", [
     "malformed", "malformed_v2", "different_destination", "expired",
-    "read_grant", "existing", "invalid_filename",
+    "read_grant", "existing", "invalid_filename", "busy", "capacity",
 ])
 def test_archive_refuses_before_staging_or_transport(grant_session, tmp_path, case):
     grant_session.submit(run_async, _refused_archive, tmp_path, case).result(timeout=60)
@@ -144,6 +152,7 @@ def test_archive_refuses_before_staging_or_transport(grant_session, tmp_path, ca
 async def _refused_archive(directory, case):
     checked_observation()
     target = directory / OBSERVATION.name
+    occupied = []
     error = "The save authorization is invalid or expired; choose the destination again"
     if case == "malformed":
         token = "malformed"
@@ -160,6 +169,16 @@ async def _refused_archive(directory, case):
         target.write_bytes(OBSERVATION.read_bytes())
         token = grant(target, "write")
         error = "A file already exists at the selected destination"
+    elif case == "busy":
+        token = grant(target, "write")
+        occupied = [target]
+        error = "A download is already using the selected destination"
+    elif case == "capacity":
+        assert MAX_CONCURRENT_ARCHIVE_DOWNLOADS == 2
+        assert MAX_AGGREGATE_ARCHIVE_DOWNLOAD_BYTES == MAX_CONCURRENT_ARCHIVE_DOWNLOADS * MAX_ARCHIVE_DOWNLOAD_BYTES
+        token = grant(target, "write")
+        occupied = [directory / (f"active-{index}-" + OBSERVATION.name) for index in range(MAX_CONCURRENT_ARCHIVE_DOWNLOADS)]
+        error = "Too many archive downloads are already active"
     else:
         target = directory / ("unsafe\n" + OBSERVATION.name)
         if os.name == "nt":
@@ -184,14 +203,22 @@ async def _refused_archive(directory, case):
     # additionally guarantees this test cannot create a network request if
     # a preceding authorization or exclusive-publication check regresses.
     service = ArchiveService(StateManager())
-    previous = sys.getprofile()
-    try:
-        sys.setprofile(observe)
-        events = [event async for event in service.download_file_to_disk(
-            OBSERVATION.as_uri(), str(target), token,
-        )]
-    finally:
-        sys.setprofile(previous)
+    # Pin genuine publication destinations and occupy the native global claims
+    # for offline admission tests. The opt-in live HEASARC concurrency check
+    # also holds these claims through actual paused remote transfers.
+    with ExitStack() as owners:
+        for path in occupied:
+            publication = owners.enter_context(open_secure_publication(str(path), grant(path, "write")))
+            key = sha256(os.fsencode(os.path.normcase(str(publication.path)))).digest()
+            owners.enter_context(ARCHIVE_DOWNLOAD_COORDINATOR.claim(key))
+        previous = sys.getprofile()
+        try:
+            sys.setprofile(observe)
+            events = [event async for event in service.download_file_to_disk(
+                OBSERVATION.as_uri(), str(target), token,
+            )]
+        finally:
+            sys.setprofile(previous)
     assert events == [{"type": "error", "error": error}], events
     assert not opened, opened
     assert not any(t.name == "archive-artifact-writer" for t in threading.enumerate())

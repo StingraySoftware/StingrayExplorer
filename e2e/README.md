@@ -18,6 +18,7 @@ cd python-backend
 python -B -m tests.check_heasarc_live browse
 python -B -m tests.check_heasarc_live download
 python -B -m tests.check_heasarc_live disconnect
+python -B -m tests.check_heasarc_live concurrency
 cd ..
 node node_modules/vitest/vitest.mjs run --config e2e/heasarc-live.vitest.config.ts
 ```
@@ -34,6 +35,10 @@ The disconnect check closes the real SSE response after the first progress
 event from NuSTAR observation 10002007001 (Vela X-1), FPMA cleaned event file
 (343,254,700 bytes). The backend must remove staging and join its writer
 without publishing a file or adding a dataset.
+The concurrency check holds one genuine partial FPMA and one FPMB transfer
+from the same NuSTAR observation. A replayed destination grant and an
+over-capacity request must be refused before another remote client starts.
+Closing both initial streams must remove all staging and join both writers.
 The renderer check queries the real archive routes and exercises file-tree
 selection, collapse and expansion, one-file admission and fail-closed behavior
 when a native save grant is unavailable. Native save-dialog acceptance and the

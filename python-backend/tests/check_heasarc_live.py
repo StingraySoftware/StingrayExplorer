@@ -1,21 +1,24 @@
 """Opt-in HEASARC qualification with NASA's measured NICER observation.
 
-Run with ``python -m tests.check_heasarc_live browse``, ``download`` or
-``disconnect`` from python-backend. The download checks cancel one genuine
+Run with ``python -m tests.check_heasarc_live browse``, ``download``,
+``disconnect`` or ``concurrency`` from python-backend. The download checks cancel one genuine
 partial transfer, then complete one authenticated SSE download into an isolated
 temporary directory. The disconnect check closes a second, larger live transfer
-after the first SSE progress event, before publication is possible.
+after the first SSE progress event, before publication is possible. Concurrency
+holds two measured partial transfers while duplicate and over-capacity requests
+are refused.
 Ordinary pytest runs require no archive network access.
 """
 
 import argparse
 import asyncio
-from contextlib import aclosing, asynccontextmanager
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from hashlib import sha256
 import json
 from pathlib import Path
 import secrets
 import socket
+import sys
 import tempfile
 import threading
 
@@ -23,7 +26,13 @@ import httpx
 import numpy as np
 import uvicorn
 
-from services.archive_service import ArchiveService
+from services.archive_service import (
+    MAX_AGGREGATE_ARCHIVE_DOWNLOAD_BYTES,
+    MAX_ARCHIVE_DOWNLOAD_BYTES,
+    MAX_CONCURRENT_ARCHIVE_DOWNLOADS,
+    ArchiveService,
+)
+from services.remote_source import RemoteSourceClient
 from tests.mission_nicer import OBSERVATION, SHA256, checked_observation
 from tests.mission_session import _start_session, grant
 
@@ -40,6 +49,9 @@ NUSTAR_URL = (
     f"event_cl/{NUSTAR_NAME}"
 )
 NUSTAR_SIZE = 343_254_700
+NUSTAR_B_NAME = "nu10002007001B01_cl.evt.gz"
+NUSTAR_B_URL = NUSTAR_URL.replace(NUSTAR_NAME, NUSTAR_B_NAME)
+NUSTAR_B_SIZE = 329_791_003
 
 
 @asynccontextmanager
@@ -222,6 +234,57 @@ async def disconnect(app, client, directory):
     print("Closed NuSTAR HTTP SSE after", first["bytes_downloaded"], "bytes; no staging, destination or state", flush=True)
 
 
+async def concurrency(app, directory):
+    assert MAX_CONCURRENT_ARCHIVE_DOWNLOADS == 2
+    assert MAX_AGGREGATE_ARCHIVE_DOWNLOAD_BYTES == MAX_CONCURRENT_ARCHIVE_DOWNLOADS * MAX_ARCHIVE_DOWNLOAD_BYTES
+    state = app.state.state_manager
+    sources = (
+        (NUSTAR_URL, directory / NUSTAR_NAME, NUSTAR_SIZE),
+        (NUSTAR_B_URL, directory / NUSTAR_B_NAME, NUSTAR_B_SIZE),
+    )
+    transfers = []
+    remote_clients = []
+
+    def observe(frame, event, _):
+        if event == "call" and frame.f_code is RemoteSourceClient.__init__.__code__:
+            remote_clients.append(frame.f_code.co_name)
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        async with AsyncExitStack() as stack:
+            for url, target, size in sources:
+                token = grant(target, "write")
+                # Each transfer has a distinct service instance and owns its
+                # actual remote connection while paused at first progress.
+                stream = await stack.enter_async_context(aclosing(
+                    ArchiveService(state).download_file_to_disk(url, str(target), token)
+                ))
+                first = await anext(stream)
+                assert first["type"] == "progress", first
+                assert 0 < first["bytes_downloaded"] < size, first
+                if first["total_bytes"]:
+                    assert first["total_bytes"] == size, first
+                transfers.append((url, target, token, first["bytes_downloaded"]))
+                assert not target.exists()
+
+            url, target, token, _ = transfers[0]
+            replay = [event async for event in ArchiveService(state).download_file_to_disk(url, str(target), token)]
+            assert replay == [{"type": "error", "error": "A download is already using the selected destination"}], replay
+            other = directory / ("other-" + NUSTAR_NAME)
+            capacity = [event async for event in ArchiveService(state).download_file_to_disk(
+                NUSTAR_URL, str(other), grant(other, "write"),
+            )]
+            assert capacity == [{"type": "error", "error": "Too many archive downloads are already active"}], capacity
+            assert len(remote_clients) == MAX_CONCURRENT_ARCHIVE_DOWNLOADS and not other.exists()
+            assert len(list(directory.iterdir())) == MAX_CONCURRENT_ARCHIVE_DOWNLOADS
+    finally:
+        sys.setprofile(previous)
+    assert not list(directory.iterdir()) and not state.list_event_names()
+    assert_writer_joined()
+    print("Concurrent genuine NuSTAR FPMA/B partial transfers:", [transfer[-1] for transfer in transfers], "bytes; active replay and over-capacity refused; both cleaned", flush=True)
+
+
 async def main(mode):
     async with backend() as (app, client, address):
         if mode == "browse":
@@ -231,11 +294,13 @@ async def main(mode):
                 directory = Path(temporary).resolve()
                 if mode == "download":
                     await download(app, client, address, directory)
-                else:
+                elif mode == "disconnect":
                     await disconnect(app, client, directory)
+                else:
+                    await concurrency(app, directory)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("browse", "download", "disconnect"))
+    parser.add_argument("mode", choices=("browse", "download", "disconnect", "concurrency"))
     asyncio.run(main(parser.parse_args().mode))

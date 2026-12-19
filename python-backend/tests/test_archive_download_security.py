@@ -20,9 +20,7 @@ from routes.archive_routes import DownloadToDiskRequest, download_to_disk
 from services.archive_service import (
     ARCHIVE_DOWNLOAD_CHUNK_BYTES,
     ARCHIVE_DOWNLOAD_TIMEOUTS,
-    MAX_AGGREGATE_ARCHIVE_DOWNLOAD_BYTES,
     MAX_ARCHIVE_DOWNLOAD_BYTES,
-    MAX_CONCURRENT_ARCHIVE_DOWNLOADS,
     ArchiveService,
 )
 from services.remote_source import (
@@ -468,91 +466,6 @@ async def test_partial_content_response_is_never_published(
         }
     ]
     assert not destination.exists()
-    assert list(tmp_path.glob(".stingray-export-*")) == []
-
-
-@pytest.mark.asyncio
-async def test_replayed_grant_cannot_start_parallel_destination_download(
-    tmp_path, state_manager, monkeypatch
-):
-    remote_client = FakeRemoteClient(
-        FakeRemoteStream([b"private in-progress bytes"], content_length=25)
-    )
-    install_remote_client(monkeypatch, remote_client)
-    destination = tmp_path / "download.evt"
-    grant = write_grant(destination)
-    first = ArchiveService(state_manager).download_file_to_disk(
-        url=APPROVED_URL,
-        destination_path=str(destination),
-        destination_grant=grant,
-    )
-
-    try:
-        assert (await anext(first))["type"] == "progress"
-        replay_events = await collect_download(
-            ArchiveService(state_manager),
-            url=APPROVED_URL,
-            destination_path=str(destination),
-            destination_grant=grant,
-        )
-
-        assert replay_events == [
-            {
-                "type": "error",
-                "error": "A download is already using the selected destination",
-            }
-        ]
-        assert len(remote_client.calls) == 1
-    finally:
-        await first.aclose()
-    assert not destination.exists()
-    assert list(tmp_path.glob(".stingray-export-*")) == []
-
-
-@pytest.mark.asyncio
-async def test_process_wide_archive_download_capacity_is_fail_fast_and_bounded(
-    tmp_path, state_manager, monkeypatch
-):
-    assert MAX_CONCURRENT_ARCHIVE_DOWNLOADS == 2
-    assert (
-        MAX_AGGREGATE_ARCHIVE_DOWNLOAD_BYTES
-        == MAX_CONCURRENT_ARCHIVE_DOWNLOADS * MAX_ARCHIVE_DOWNLOAD_BYTES
-    )
-    remote_client = FakeRemoteClient(
-        FakeRemoteStream([b"private in-progress bytes"], content_length=25)
-    )
-    install_remote_client(monkeypatch, remote_client)
-    active_downloads = []
-    rejected_destination = tmp_path / "over-capacity.evt"
-    try:
-        for index in range(MAX_CONCURRENT_ARCHIVE_DOWNLOADS):
-            destination = tmp_path / f"active-{index}.evt"
-            stream = ArchiveService(state_manager).download_file_to_disk(
-                url=APPROVED_URL,
-                destination_path=str(destination),
-                destination_grant=write_grant(destination),
-            )
-            assert (await anext(stream))["type"] == "progress"
-            active_downloads.append(stream)
-
-        rejected = await collect_download(
-            ArchiveService(state_manager),
-            url=APPROVED_URL,
-            destination_path=str(rejected_destination),
-            destination_grant=write_grant(rejected_destination),
-        )
-
-        assert rejected == [
-            {
-                "type": "error",
-                "error": "Too many archive downloads are already active",
-            }
-        ]
-        assert len(remote_client.calls) == MAX_CONCURRENT_ARCHIVE_DOWNLOADS
-    finally:
-        for stream in active_downloads:
-            await stream.aclose()
-    assert not rejected_destination.exists()
     assert list(tmp_path.glob(".stingray-export-*")) == []
 
 
