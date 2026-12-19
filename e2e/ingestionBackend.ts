@@ -11,7 +11,8 @@ import type { BackendStatus, BackendStatusSource } from '@/types/backendStatus';
 import type { GrantedFileSelection } from '@/components/utilities/GrantedFileField';
 
 type SelectionKey = 'nicer' | 'rxte' | 'shared-first' | 'shared-second' | 'not-curve' | 'scalar' | 'bands' | 'large'
-  | 'nicer-bz2' | 'nicer-xz' | 'nustar-det3' | 'response-gz' | 'response-bz2' | 'response-xz';
+  | 'nicer-bz2' | 'nicer-xz' | 'nicer-zip' | 'nicer-Z' | 'nustar-det3'
+  | 'response-gz' | 'response-bz2' | 'response-xz' | 'response-Z';
 type Reply = { id?: number; result?: unknown; error?: string; held?: string; status?: number; port?: number };
 
 function deferred<T>() {
@@ -116,6 +117,7 @@ export function ingestionBackend(largeSource?: string) {
     verifyExport: () => command<number>('verify-export'),
     verifySlice: (name: string, start: number, count: number) => command<number>('verify-slice', { name, start, count }),
     verifyCalibratedResponse: (name: string) => command<number>('verify-calibrated-response', { name }),
+    supportsLzw: () => command<boolean>('supports-lzw'),
     counts: () => command<Record<string, number>>('counts'),
     seed: (...keys: ('nicer' | 'rxte')[]) => command('seed', { keys }),
     reset: () => command('reset'),

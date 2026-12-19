@@ -113,10 +113,12 @@ const EVENT_FILE_FILTERS = [
   {
     name: 'FITS / OGIP Event Files',
     extensions: [
-      'fits', 'fit', 'fts', 'evt', 'gz', 'bz2', 'xz',
+      'fits', 'fit', 'fts', 'evt', 'gz', 'bz2', 'xz', 'zip', 'Z', 'z',
       'fits.gz', 'fit.gz', 'fts.gz', 'evt.gz',
       'fits.bz2', 'fit.bz2', 'fts.bz2', 'evt.bz2',
       'fits.xz', 'fit.xz', 'fts.xz', 'evt.xz',
+      'fits.zip', 'fit.zip', 'fts.zip', 'evt.zip',
+      'fits.Z', 'fit.Z', 'fts.Z', 'evt.Z', 'fits.z', 'fit.z', 'fts.z', 'evt.z',
     ],
   },
   { name: 'HDF5 Event Files', extensions: ['hdf5', 'h5'] },
@@ -126,11 +128,19 @@ const EVENT_FILE_FILTERS = [
 const RMF_FILE_FILTERS = [
   {
     name: 'Response Matrix Files',
-    extensions: ['rmf', 'rsp', 'gz', 'bz2', 'xz', 'rmf.gz', 'rsp.gz', 'rmf.bz2', 'rsp.bz2', 'rmf.xz', 'rsp.xz'],
+    extensions: [
+      'rmf', 'rsp', 'gz', 'bz2', 'xz', 'Z', 'z',
+      'rmf.gz', 'rsp.gz', 'rmf.bz2', 'rsp.bz2', 'rmf.xz', 'rsp.xz',
+      'rmf.Z', 'rsp.Z', 'rmf.z', 'rsp.z',
+    ],
   },
   {
     name: 'FITS Files',
-    extensions: ['fits', 'fit', 'gz', 'bz2', 'xz', 'fits.gz', 'fit.gz', 'fits.bz2', 'fit.bz2', 'fits.xz', 'fit.xz'],
+    extensions: [
+      'fits', 'fit', 'gz', 'bz2', 'xz', 'Z', 'z',
+      'fits.gz', 'fit.gz', 'fits.bz2', 'fit.bz2', 'fits.xz', 'fit.xz',
+      'fits.Z', 'fit.Z', 'fits.z', 'fit.z',
+    ],
   },
 ];
 

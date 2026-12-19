@@ -527,7 +527,7 @@ it.skipIf(!largeAvailable)('shows observed size and partial-loading controls for
   expect(final.mtimeMs).toBe(initial.mtimeMs);
 });
 
-it.each(['bz2', 'xz'] as const)('opens a genuine NICER .evt.%s through the compressed event filters', async codec => {
+async function exerciseCompressedEvent(codec: 'bz2' | 'xz' | 'zip' | 'Z') {
   const ticket = choose([`nicer-${codec}`]);
   mount(<LiveJobs><DataIngestionPage /></LiveJobs>);
   await waitFor(() => expect(useJobStore.getState().isConnected).toBe(true));
@@ -536,10 +536,12 @@ it.each(['bz2', 'xz'] as const)('opens a genuine NICER .evt.%s through the compr
   const filename = basename(file.path);
   expect(filename).toBe(`ni2300020114_0mpu7_cl.evt.${codec}`);
   expect(await screen.findByText(filename)).toBeVisible();
+  const compression = ['gz', 'bz2', 'xz', 'zip', 'Z', 'z'];
+  const eventExtensions = ['fits', 'fit', 'fts', 'evt'];
   expect(pickerFilters(0)).toEqual(expect.arrayContaining([
     expect.objectContaining({ name: 'FITS / OGIP Event Files', extensions: expect.arrayContaining([
-      'fits', 'fit', 'fts', 'evt', 'gz', 'bz2', 'xz',
-      ...['gz', 'bz2', 'xz'].flatMap(suffix => ['fits', 'fit', 'fts', 'evt'].map(base => `${base}.${suffix}`)),
+      ...eventExtensions, ...compression,
+      ...compression.flatMap(suffix => eventExtensions.map(base => `${base}.${suffix}`)),
     ]) }),
     expect.objectContaining({ name: 'HDF5 Event Files', extensions: ['hdf5', 'h5'] }),
     expect.objectContaining({ name: 'ECSV Event Files', extensions: ['ecsv'] }),
@@ -553,39 +555,59 @@ it.each(['bz2', 'xz'] as const)('opens a genuine NICER .evt.%s through the compr
   expect(await screen.findByText(name, {}, { timeout: 20_000 })).toBeVisible();
   expect(screen.getByText('88,403 events')).toBeVisible();
   expect(await backend.verifySlice(name, 0, 88403)).toBe(88403);
+}
+
+it.each(['bz2', 'xz', 'zip'] as const)(
+  'opens a genuine NICER .evt.%s through the compressed event filters', exerciseCompressedEvent, 60_000,
+);
+
+it('opens a genuine NICER .evt.Z through the UNIX compress event filter', async context => {
+  if (!await backend.supportsLzw()) context.skip('The optional UNIX compress encoder or decoder is unavailable');
+  await exerciseCompressedEvent('Z');
 }, 60_000);
 
+async function exerciseCompressedResponse(codec: 'gz' | 'bz2' | 'xz' | 'Z') {
+  const eventTicket = choose(['nustar-det3']);
+  const responseTicket = choose([`response-${codec}`]);
+  mount(<LiveJobs><DataIngestionPage /></LiveJobs>);
+  await waitFor(() => expect(useJobStore.getState().isConnected).toBe(true));
+  await openBrowse();
+  const [events] = await eventTicket.issued;
+  await settled();
+  const name = `nustar-det3-${codec}`;
+  const input = screen.getByLabelText('Event list name for ' + basename(events.path));
+  await userEvent.clear(input);
+  await userEvent.type(input, name);
+  await userEvent.click(screen.getByRole('button', { name: 'Advanced Options' }));
+  await userEvent.click(screen.getByRole('button', { name: /^Browse$/ }));
+  const [response] = await responseTicket.issued;
+  expect(basename(response.path)).toBe(`nuAdet3_20100101v002.rmf.${codec}`);
+  const compression = ['gz', 'bz2', 'xz', 'Z', 'z'];
+  const filters = pickerFilters(1);
+  expect(filters).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: 'Response Matrix Files', extensions: expect.arrayContaining([
+      'rmf', 'rsp', ...compression,
+      ...compression.flatMap(suffix => ['rmf', 'rsp'].map(base => `${base}.${suffix}`)),
+    ]) }),
+    expect.objectContaining({ name: 'FITS Files', extensions: expect.arrayContaining([
+      'fits', 'fit', ...compression,
+      ...compression.flatMap(suffix => ['fits', 'fit'].map(base => `${base}.${suffix}`)),
+    ]) }),
+  ]));
+  expect(filters.flatMap(filter => filter.extensions).some(extension => extension.endsWith('zip'))).toBe(false);
+  await waitFor(() => expect(screen.getByPlaceholderText('Optional: Path to RMF file')).toHaveValue(response.path));
+  await userEvent.click(load());
+  expect(await screen.findByText(name, {}, { timeout: 25_000 })).toBeVisible();
+  expect(screen.getByText('7,282 events')).toBeVisible();
+  expect(await backend.verifyCalibratedResponse(name)).toBe(7282);
+}
+
 it.skipIf(!nustarAvailable).each(['gz', 'bz2', 'xz'] as const)(
-  'selects a genuine NuSTAR response .rmf.%s and calibrates the actual detector event list', async codec => {
-    const eventTicket = choose(['nustar-det3']);
-    const responseTicket = choose([`response-${codec}`]);
-    mount(<LiveJobs><DataIngestionPage /></LiveJobs>);
-    await waitFor(() => expect(useJobStore.getState().isConnected).toBe(true));
-    await openBrowse();
-    const [events] = await eventTicket.issued;
-    await settled();
-    const name = `nustar-det3-${codec}`;
-    const input = screen.getByLabelText('Event list name for ' + basename(events.path));
-    await userEvent.clear(input);
-    await userEvent.type(input, name);
-    await userEvent.click(screen.getByRole('button', { name: 'Advanced Options' }));
-    await userEvent.click(screen.getByRole('button', { name: /^Browse$/ }));
-    const [response] = await responseTicket.issued;
-    expect(basename(response.path)).toBe(`nuAdet3_20100101v002.rmf.${codec}`);
-    expect(pickerFilters(1)).toEqual(expect.arrayContaining([
-      expect.objectContaining({ name: 'Response Matrix Files', extensions: expect.arrayContaining([
-        'rmf', 'rsp', 'gz', 'bz2', 'xz',
-        ...['gz', 'bz2', 'xz'].flatMap(suffix => ['rmf', 'rsp'].map(base => `${base}.${suffix}`)),
-      ]) }),
-      expect.objectContaining({ name: 'FITS Files', extensions: expect.arrayContaining([
-        'fits', 'fit', 'gz', 'bz2', 'xz',
-        ...['gz', 'bz2', 'xz'].flatMap(suffix => ['fits', 'fit'].map(base => `${base}.${suffix}`)),
-      ]) }),
-    ]));
-    await waitFor(() => expect(screen.getByPlaceholderText('Optional: Path to RMF file')).toHaveValue(response.path));
-    await userEvent.click(load());
-    expect(await screen.findByText(name, {}, { timeout: 25_000 })).toBeVisible();
-    expect(screen.getByText('7,282 events')).toBeVisible();
-    expect(await backend.verifyCalibratedResponse(name)).toBe(7282);
-  }, 60_000,
+  'selects a genuine NuSTAR response .rmf.%s and calibrates the actual detector event list',
+  exerciseCompressedResponse, 60_000,
 );
+
+it.skipIf(!nustarAvailable)('selects a genuine NuSTAR response .rmf.Z through the UNIX compress filter', async context => {
+  if (!await backend.supportsLzw()) context.skip('The optional UNIX compress encoder or decoder is unavailable');
+  await exerciseCompressedResponse('Z');
+}, 60_000);

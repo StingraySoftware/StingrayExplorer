@@ -12,7 +12,7 @@ it('does not recognize pickle as an allowed event input format', () => {
 });
 
 it('retains the OGIP reader for the genuine observation in each supported compressed encoding', () => {
-  for (const suffix of ['', '.gz', '.bz2', '.xz']) {
+  for (const suffix of ['', '.gz', '.bz2', '.xz', '.zip', '.Z', '.z']) {
     expect(detectFormatFromExtension(OBSERVATION + suffix)).toBe('ogip');
   }
 });

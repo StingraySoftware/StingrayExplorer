@@ -43,10 +43,13 @@ def files(root, large_source=None):
         "export": root / "nicer-export.ecsv",
         "nicer-bz2": root / "ni2300020114_0mpu7_cl.evt.bz2",
         "nicer-xz": root / "ni2300020114_0mpu7_cl.evt.xz",
+        "nicer-zip": root / "ni2300020114_0mpu7_cl.evt.zip",
+        "nicer-Z": root / "ni2300020114_0mpu7_cl.evt.Z",
         "nustar-det3": root / "nu30001023002A01_det3.evt",
         "response-gz": root / "nuAdet3_20100101v002.rmf.gz",
         "response-bz2": root / "nuAdet3_20100101v002.rmf.bz2",
         "response-xz": root / "nuAdet3_20100101v002.rmf.xz",
+        "response-Z": root / "nuAdet3_20100101v002.rmf.Z",
     }
     mission_nicer.checked_observation()
     mission_rxte.checked_observation()
@@ -89,6 +92,12 @@ def prepare_selection(key, paths):
     if key in {"nicer-bz2", "nicer-xz"}:
         with gzip.open(paths["nicer"], "rb") as source, encoders[key.split("-")[-1]](path, "xb") as target:
             shutil.copyfileobj(source, target)
+    elif key in {"nicer-zip", "nicer-Z"}:
+        from tests.test_compressed_mission_fits import _lzw_compress, _zip_compress
+
+        encoder = _zip_compress if key == "nicer-zip" else _lzw_compress
+        with gzip.open(paths["nicer"], "rb") as source, path.open("xb") as target:
+            target.write(encoder(source.read()))
     elif key == "nustar-det3":
         from tests.mission_nustar import observation_path, reference_events
 
@@ -110,8 +119,14 @@ def prepare_selection(key, paths):
         plain = path.parent / "nuAdet3_20100101v002.rmf"
         if not plain.exists():
             measured_response_copy(plain)
-        with plain.open("rb") as source, encoders[key.split("-")[-1]](path, "xb") as target:
-            shutil.copyfileobj(source, target)
+        if key == "response-Z":
+            from tests.test_compressed_mission_fits import _lzw_compress
+
+            with path.open("xb") as target:
+                target.write(_lzw_compress(plain.read_bytes()))
+        else:
+            with plain.open("rb") as source, encoders[key.split("-")[-1]](path, "xb") as target:
+                shutil.copyfileobj(source, target)
     return path
 
 
@@ -218,6 +233,10 @@ async def run():
             paths["export"].unlink(missing_ok=True)
         elif action == "sizes":
             return {key: path.stat().st_size for key, path in paths.items() if path.exists()}
+        elif action == "supports-lzw":
+            from importlib.util import find_spec
+
+            return bool(find_spec("uncompresspy") and shutil.which("compress"))
         elif action == "reference":
             if value["key"] == "scalar":
                 time, counts, errors, fractions, _ = nicer_bins(fractions=selection_fractions())
