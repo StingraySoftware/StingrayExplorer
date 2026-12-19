@@ -1,27 +1,27 @@
 """Real authenticated import-to-project-to-export desktop workspace contract.
 
-No scientific service or native-grant verification is replaced. The synthetic
-FITS observation, HTTP routes, scientific objects, project archive, and exported
-files all cross the same backend boundaries as the desktop application.
+The original measured RXTE/PCA M82 observation, authenticated HTTP routes,
+scientific products, project archive and exact exports cross the same backend
+boundaries as the desktop application.
 """
 
 from copy import deepcopy
 import hashlib
 import json
 from uuid import uuid4
-import warnings
 
 from astropy.io import fits
 from astropy.table import Table
 import numpy as np
 import pytest
-from stingray import EventList
 
 from main import create_app
 from services.state_manager import StateManager
 from tests.backend_auth import TEST_BACKEND_SESSION_SECRET
 from tests.extended_precision import rebuild_column
-from tests.test_io_utility_service import TEST_SECRET, make_grant
+from tests.mission_rxte import OBSERVATION, reference_events
+from tests.mission_session import grant, grant_session as grant_session, run_async
+from tests.file_grants import sign_grant
 from tests.test_spectrum_identity_routes import client_for
 
 
@@ -30,44 +30,6 @@ def _empty_app():
     app.state.state_manager = StateManager()
     app.state.performance_monitor = None
     return app
-
-
-def _write_observation(path):
-    """A pulsed counting source on a known 0.3-second instrument clock."""
-    random = np.random.default_rng(419)
-    ticks = np.arange(0.15, 64, 0.3)
-    counts = random.poisson(200 * (1 + 0.5 * np.sin(2 * np.pi * 0.25 * ticks)))
-    times = np.repeat(ticks, counts)
-    channels = random.integers(0, 1000, len(times))
-    primary = fits.PrimaryHDU()
-    primary.header["TELESCOP"] = "NICER"
-    primary.header["INSTRUME"] = "XTI"
-    events = fits.BinTableHDU.from_columns(
-        [
-            fits.Column(name="TIME", format="D", unit="s", array=times),
-            fits.Column(name="PI", format="J", array=channels),
-        ],
-        name="EVENTS",
-    )
-    intervals = fits.BinTableHDU.from_columns(
-        [
-            fits.Column(name="START", format="D", unit="s", array=[0.0]),
-            fits.Column(name="STOP", format="D", unit="s", array=[64.0]),
-        ],
-        name="GTI",
-    )
-    for hdu in (primary, events, intervals):
-        hdu.header["TELESCOP"] = "NICER"
-        hdu.header["INSTRUME"] = "XTI"
-        hdu.header["MJDREFI"] = 58000
-        hdu.header["MJDREFF"] = 0.0
-        hdu.header["TIMESYS"] = "TT"
-        hdu.header["TIMEUNIT"] = "s"
-        hdu.header["TIMEDEL"] = 0.3
-        hdu.header["TSTART"] = 0.0
-        hdu.header["TSTOP"] = 64.0
-    fits.HDUList([primary, events, intervals]).writeto(path, checksum=True)
-    return times, channels
 
 
 async def _success(client, path, body):
@@ -79,41 +41,53 @@ async def _success(client, path, body):
     return payload
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("name", [None, "recorded_coherence"])
-async def test_fits_coherence_has_the_same_json_frequency_axis_as_lags(tmp_path, name):
-    source = tmp_path / "coherence.evt"
-    _write_observation(source)
+def test_fits_coherence_has_the_same_json_frequency_axis_as_lags(name, grant_session):
+    grant_session.submit(run_async, _measured_lags_and_coherence, name).result(timeout=60)
+
+
+async def _measured_lags_and_coherence(name):
     app = _empty_app()
     state = app.state.state_manager
-    with warnings.catch_warnings(record=True):
-        events = EventList.read(str(source), fmt="ogip")
-    state.add_event_data("observation", events)
-    dataset_id = state.get_event_identity("observation")
-    pair = {
-        "event_list_1_name": "observation",
-        "event_list_2_name": "observation",
-        "expected_dataset_ids": [dataset_id, dataset_id],
-        "selection_1": {"pi_range": [200, 400]},
-        "selection_2": {"pi_range": [400, 600]},
-        "dt": 0.6,
-        "segment_size": 9.6,
-    }
+    measured = reference_events()
+    start = float(np.ceil(measured.gti[0, 0]))
+    interval = [start, start + 64]
+    assert interval[1] < measured.gti[0, 1]
     async with client_for(app) as client:
+        await _success(client, "/api/data/load", dict(file_path=str(OBSERVATION),
+                       file_grant=grant(OBSERVATION, "read"), name="observation", fmt="ogip"))
+        loaded = state.get_event_data("observation")
+        np.testing.assert_array_equal(loaded.time, measured.time)
+        np.testing.assert_array_equal(loaded.pi, measured.pi)
+        dataset_id = state.get_event_identity("observation")
+        pair = {
+            "event_list_1_name": "observation", "event_list_2_name": "observation",
+            "expected_dataset_ids": [dataset_id, dataset_id],
+            "selection_1": {"pi_range": [0, 64], "time_intervals": [interval]},
+            "selection_2": {"pi_range": [64, 256], "time_intervals": [interval]},
+            "dt": 0.5, "segment_size": 8,
+        }
         lags = await _success(client, "/api/timing/time-lags", pair)
-        response = await _success(
-            client, "/api/timing/coherence", {**pair, "output_name": name}
-        )
+        response = await _success(client, "/api/timing/coherence", {**pair, "output_name": name})
     result = response["data"]
     assert result["freq"] == lags["data"]["freq"]
-    np.testing.assert_allclose(result["freq"], np.fft.rfftfreq(16, 0.6)[1:-1])
-    assert len(result["coherence"]) == len(result["freq"])
+    freq = np.fft.rfftfreq(16, 0.5)[1:-1]
+    np.testing.assert_array_equal(result["freq"], freq)
+    edges = start + np.arange(129) / 2
+    counts = [np.diff(np.searchsorted(measured.time[(measured.pi >= lo) & (measured.pi < hi)], edges)).reshape(8, 16)
+              for lo, hi in ((0, 64), (64, 256))]
+    first, second = [np.fft.rfft(row, axis=1)[:,1:-1] for row in counts]
+    cross = np.mean(first.conj()*second, axis=0)
+    powers = [np.mean(abs(values)**2, axis=0) for values in (first, second)]
+    noise = [row.sum(axis=1).mean() for row in counts]
+    p1, p2 = powers
+    bias = (p1*p2-(p1-noise[0])*(p2-noise[1]))/8
+    coherence = np.maximum(abs(cross)**2-bias, 0)/(p1*p2)
+    np.testing.assert_allclose(result["coherence"], coherence, rtol=2e-13, atol=1e-14)
+    np.testing.assert_allclose(lags["data"]["time_lags"], np.angle(cross)/(2*np.pi*freq), rtol=2e-13, atol=1e-14)
     if name:
-        stored = state.copy_analysis_result(
-            name, expected_result_id=response["stored_result"]["result_id"]
-        )
-        assert stored["freq"] == result["freq"]
-        assert stored["coherence"] == result["coherence"]
+        stored = state.copy_analysis_result(name, expected_result_id=response["stored_result"]["result_id"])
+        assert stored["freq"] == result["freq"] and stored["coherence"] == result["coherence"]
     else:
         assert "stored_result" not in response
 
@@ -164,48 +138,31 @@ def _diagnostic_record(parent, kind, response, inputs):
 
 
 async def _create_workspace(app, client, tmp_path):
-    path = tmp_path / "observation.evt"
-    times, channels = _write_observation(path)
-    # Older Stingray readers do not expose FITS TIMEDEL on EventList. Probe
-    # that installed reader's capability, then require the application to
-    # preserve exactly the timing metadata it actually supplied. The current
-    # reader exercises instrument rounding and real retained warnings.
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        reader_resolution = float(EventList.read(str(path), fmt="ogip").dt)
-    await _success(
-        client,
-        "/api/data/load",
-        {
-            "file_path": str(path),
-            "file_grant": make_grant(path, "read"),
-            "name": "observation",
-            "fmt": "ogip",
-        },
-    )
+    path = OBSERVATION
+    measured = reference_events()
+    # The original measured FITS event clock is preserved. Request a slightly
+    # off-grid bin width to exercise actual instrument tick adjustment.
+    start = float(np.ceil(measured.gti[0, 0]))
+    assert start + 48 < measured.gti[0, 1]
+    await _success(client, "/api/data/load", {"file_path": str(path),
+        "file_grant": grant(path, "read"), "name": "observation", "fmt": "ogip"})
     state = app.state.state_manager
     loaded = state.get_event_data("observation")
-    np.testing.assert_array_equal(loaded.time, times)
-    np.testing.assert_array_equal(loaded.pi, channels)
-    assert loaded.dt == reader_resolution
-    assert reader_resolution == 0 or reader_resolution == pytest.approx(0.3)
-    selection = {"pi_range": [100, 900], "time_intervals": [[0, 48]]}
-    curve_inputs = {
-        "event_list_name": "observation",
-        "selection": selection,
-        "dt": 0.5,
-        "output_name": "selected_lc",
-    }
+    np.testing.assert_array_equal(loaded.time, measured.time)
+    np.testing.assert_array_equal(loaded.pi, measured.pi)
+    np.testing.assert_array_equal(loaded.gti, measured.gti)
+    assert loaded.dt == measured.dt == 2**-20
+    selection = {"pi_range": [0, 256], "time_intervals": [[start, start + 48]]}
+    curve_inputs = {"event_list_name": "observation", "selection": selection,
+                    "dt": 0.5000001, "output_name": "selected_lc"}
     curve = await _success(client, "/api/lightcurve/from-event-list", curve_inputs)
     curve_data = curve["data"]
-    expected_dt = 0.6 if reader_resolution > 0 else 0.5
-    assert curve_data["dt"] == pytest.approx(expected_dt)
-    if reader_resolution > 0:
-        assert any("time resolution" in warning for warning in curve_data["warnings"])
-    selected = (channels >= 100) & (channels < 900) & (times >= 0) & (times < 48)
-    # An independent count oracle verifies that the import and selection both
-    # reached the actual binning calculation, rather than merely its metadata.
-    assert np.sum(state.get_lightcurve_data("selected_lc").counts) == selected.sum()
+    assert curve_data["dt"] == pytest.approx(0.5)
+    assert any("time resolution" in warning for warning in curve_data["warnings"])
+    selected = (measured.pi >= 0) & (measured.pi < 256) & (measured.time >= start) & (measured.time < start + 48)
+    counts = np.diff(np.searchsorted(measured.time[selected], start + np.arange(97) / 2))
+    np.testing.assert_array_equal(state.get_lightcurve_data("selected_lc").counts, counts)
+    assert counts.sum() == selected.sum()
     assert curve_data["inputs"][0]["selection"]["n_events"] == selected.sum()
     spectrum_inputs = {
         "lightcurve_name": "selected_lc",
@@ -219,6 +176,10 @@ async def _create_workspace(app, client, tmp_path):
     spectrum_data = spectrum["data"]
     assert set(curve_data["warnings"]) <= set(spectrum_data["warnings"])
     assert spectrum_data["n_segments"] == 4
+    # Independent FFT from the same measured light-curve bins.
+    fft = np.fft.rfft(counts.reshape(4, 24), axis=1)[:, 1:-1]
+    reference_leahy = 2*np.mean(abs(fft)**2, axis=0)/(counts.sum()/4)
+    np.testing.assert_allclose(spectrum_data["power"], reference_leahy, rtol=2e-13, atol=1e-14)
     fractional = await _success(
         client,
         "/api/spectrum/renormalize",
@@ -277,11 +238,11 @@ async def _create_workspace(app, client, tmp_path):
     return renderer, workspace, rebinned["data"]
 
 
-@pytest.mark.asyncio
-async def test_authenticated_import_save_reopen_and_verified_exports(
-    tmp_path, monkeypatch
-):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+def test_authenticated_import_save_reopen_and_verified_exports(tmp_path, grant_session):
+    grant_session.submit(run_async, _authenticated_workspace, tmp_path).result(timeout=120)
+
+
+async def _authenticated_workspace(tmp_path):
     original_app, restored_app = _empty_app(), _empty_app()
     project = tmp_path / "analysis.srproj"
     async with client_for(original_app) as client:
@@ -294,7 +255,7 @@ async def test_authenticated_import_save_reopen_and_verified_exports(
             "/api/projects/save",
             {
                 "destination_path": str(project),
-                "destination_grant": make_grant(project, "write"),
+                "destination_grant": grant(project, "write"),
                 "renderer": renderer,
                 "workspace": workspace,
             },
@@ -309,7 +270,7 @@ async def test_authenticated_import_save_reopen_and_verified_exports(
         opened = await _success(
             client,
             "/api/projects/open",
-            {"file_path": str(project), "file_grant": make_grant(project, "read")},
+            {"file_path": str(project), "file_grant": grant(project, "read")},
         )
         assert opened["data"]["renderer"] == renderer
         assert opened["data"]["workspace"] == workspace
@@ -365,7 +326,7 @@ async def test_authenticated_import_save_reopen_and_verified_exports(
                     "expected_result_id": product["result_id"],
                     "format": fmt,
                     "destination_path": str(destination),
-                    "destination_grant": make_grant(destination, "write"),
+                    "destination_grant": grant(destination, "write"),
                 },
             )
             assert exported["data"]["verified"]
@@ -392,18 +353,27 @@ async def test_authenticated_import_save_reopen_and_verified_exports(
     assert hashlib.sha256(project.read_bytes()).hexdigest() == saved_sha256
 
 
-@pytest.mark.asyncio
-async def test_workflow_refusals_leave_saved_files_and_workspace_unchanged(
-    tmp_path, monkeypatch
-):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+def test_workflow_refusals_leave_saved_files_and_workspace_unchanged(tmp_path, grant_session):
+    grant_session.submit(run_async, _workspace_refusals, tmp_path).result(timeout=120)
+
+
+async def _workspace_refusals(tmp_path):
+    import os
+    import secrets
+    import time
+    from services.utility_helpers import FILE_GRANT_SECRET_ENV
+
+    # Disposable test child only. The independently signed expired token uses
+    # a new test-only launch authority, never the running application's secret.
+    secret = secrets.token_hex(32)
+    os.environ[FILE_GRANT_SECRET_ENV] = secret
     app = _empty_app()
     project = tmp_path / "existing.srproj"
     async with client_for(app) as client:
         renderer, workspace, product = await _create_workspace(app, client, tmp_path)
         request = {
             "destination_path": str(project),
-            "destination_grant": make_grant(project, "write"),
+            "destination_grant": grant(project, "write"),
             "renderer": renderer,
             "workspace": workspace,
         }
@@ -424,7 +394,7 @@ async def test_workflow_refusals_leave_saved_files_and_workspace_unchanged(
         # scientific state or the renderer snapshot.
         conflict = await client.post(
             "/api/projects/open",
-            json={"file_path": str(project), "file_grant": make_grant(project, "read")},
+            json={"file_path": str(project), "file_grant": grant(project, "read")},
         )
         assert conflict.status_code == 200
         assert not conflict.json()["success"]
@@ -434,10 +404,10 @@ async def test_workflow_refusals_leave_saved_files_and_workspace_unchanged(
             json={
                 "object_type": "spectrum",
                 "object_name": "rebinned",
-                "expected_result_id": str(uuid4()),
+                "expected_result_id": app.state.state_manager.get_spectrum_data("averaged").result_identity["result_id"],
                 "format": "ecsv",
                 "destination_path": str(destination),
-                "destination_grant": make_grant(destination, "write"),
+                "destination_grant": grant(destination, "write"),
             },
         )
         assert stale.status_code == 200
@@ -453,7 +423,7 @@ async def test_workflow_refusals_leave_saved_files_and_workspace_unchanged(
             json={
                 **request,
                 "destination_path": str(expired),
-                "destination_grant": make_grant(expired, "write", expires_delta=-1),
+                "destination_grant": sign_grant(secret, expired, "write", expires=int(time.time()) - 1),
             },
         )
         assert failed.status_code == 200
@@ -468,7 +438,7 @@ async def test_workflow_refusals_leave_saved_files_and_workspace_unchanged(
     async with client_for(target_app) as client:
         failed = await client.post(
             "/api/projects/open",
-            json={"file_path": str(damaged), "file_grant": make_grant(damaged, "read")},
+            json={"file_path": str(damaged), "file_grant": grant(damaged, "read")},
         )
         assert failed.status_code == 200
         assert not failed.json()["success"]
