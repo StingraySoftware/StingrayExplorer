@@ -2167,7 +2167,10 @@ class DataService(BaseService):
                             fmt,
                             event_read_options(
                                 fmt,
-                                rmf_file=rmf_stream,
+                                # The verified response mapping is applied once
+                                # below. Upstream must not reopen a compressed
+                                # or otherwise different raw response stream.
+                                rmf_file=rmf_stream if bounds is None else None,
                                 additional_columns=additional_columns,
                                 high_precision=high_precision,
                                 skip_checks=skip_checks,
@@ -2552,6 +2555,11 @@ class DataService(BaseService):
                             # Repeated disconnect/cancel signals must not break
                             # ownership before the non-cancellable thread exits.
                             continue
+                        except BaseException:
+                            # A cancelled scientific worker can raise while
+                            # draining. Preserve the consumer's cancellation
+                            # rather than returning an unrelated error envelope.
+                            break
                     try:
                         processing_task.result()
                     except BaseException:

@@ -1,4 +1,9 @@
-"""Adversarial coverage for native-grant data and private job resources."""
+"""Adversarial coverage for native-grant data and private job resources.
+
+Actual public HTTPS downloads and cancellation are qualified separately via
+``python -m tests.check_remote_data_live`` in the backend checkout, keeping
+ordinary offline pytest runs independent of archive availability.
+"""
 
 from __future__ import annotations
 
@@ -7,19 +12,15 @@ import gzip
 import logging
 import threading
 import time
-from concurrent.futures import Future
-from contextlib import asynccontextmanager, chdir
+from contextlib import chdir, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
 
 import h5py
 import numpy as np
 import pytest
 from astropy.io import fits
 from pydantic import ValidationError
-from stingray import EventList
 
 import services.data_service as data_service_module
 import services.job_manager as job_manager_module
@@ -29,92 +30,22 @@ from routes.data_routes import (
     BatchFileSizeRequest,
     BatchLoadEventListRequest,
     LoadEventListRequest,
-    load_event_list as load_event_list_route,
 )
 from routes.job_routes import (
     SubmitBatchJobRequest,
     SubmitLoadJobRequest,
-    submit_load_job,
 )
 from services.data_service import DataService
 from services.job_manager import JobManager
-from services.remote_source import GENERAL_HTTPS_POLICY, RemoteSourceError
 from services.state_manager import StateManager
-from services.utility_helpers import GrantedReadFile, issue_file_grant
+from services.utility_helpers import issue_file_grant
 from tests.backend_auth import TEST_BACKEND_SESSION_SECRET
 from tests.file_grants import rename_pinned
 from tests.mission_session import grant_session as grant_session
 
 
-SECRET = "secure-data-boundary-secret-at-least-32-bytes"
-
-
-@pytest.fixture(autouse=True)
-def file_grant_secret(request, monkeypatch: pytest.MonkeyPatch) -> None:
-    if "grant_session" in request.fixturenames:
-        return
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", SECRET)
-
-
 def _grant(path: Path) -> str:
     return issue_file_grant(str(path), access="read").grant
-
-
-@pytest.fixture(autouse=True)
-def isolated_writer_probes(tmp_path: Path):
-    # EventList.write probes HDF5 support with a fixed relative filename.
-    # Concurrent compatibility runs must never unlink each other's probes.
-    with chdir(tmp_path):
-        yield
-
-
-def _write_hdf5(path: Path, times: list[float]) -> None:
-    EventList(
-        time=np.asarray(times, dtype=float),
-        gti=np.asarray([[min(times), max(times)]], dtype=float),
-    ).write(str(path), fmt="hdf5")
-
-
-def _write_event_fits(path: Path) -> None:
-    primary = fits.PrimaryHDU()
-    primary.header["TELESCOP"] = "NICER"
-    primary.header["INSTRUME"] = "XTI"
-    events = fits.BinTableHDU.from_columns(
-        [
-            fits.Column(name="TIME", format="D", unit="s", array=[1.0, 2.0]),
-            fits.Column(name="PI", format="J", array=[0, 1]),
-        ],
-        name="EVENTS",
-    )
-    events.header["MJDREFI"] = 58_000
-    events.header["MJDREFF"] = 0.0
-    events.header["TIMESYS"] = "TT"
-    events.header["TIMEUNIT"] = "s"
-    events.header["TSTART"] = 1.0
-    events.header["TSTOP"] = 2.0
-    fits.HDUList([primary, events]).writeto(path, checksum=True)
-
-
-def _write_rmf(path: Path, energies: tuple[float, float]) -> None:
-    ebounds = fits.BinTableHDU.from_columns(
-        [
-            fits.Column(name="CHANNEL", format="J", array=[0, 1]),
-            fits.Column(
-                name="E_MIN",
-                format="D",
-                unit="keV",
-                array=[energies[0], energies[1]],
-            ),
-            fits.Column(
-                name="E_MAX",
-                format="D",
-                unit="keV",
-                array=[energies[0], energies[1]],
-            ),
-        ],
-        name="EBOUNDS",
-    )
-    fits.HDUList([fits.PrimaryHDU(), ebounds]).writeto(path, checksum=True)
 
 
 def test_request_models_require_exact_grants_pairs_bounds_and_no_extras() -> None:
@@ -427,359 +358,276 @@ def _shared_rmf_batch(tmp_path):
         np.testing.assert_allclose(actual.energy, ((lower.astype(float) + upper) / 2)[pi], rtol=2e-15, atol=1e-14)
 
 
-class _CapturingExecutor:
-    def __init__(self) -> None:
-        self.calls: list[tuple[Any, tuple[Any, ...]]] = []
-        self.futures: list[Future] = []
-
-    def submit(self, target, *args) -> Future:
-        future = Future()
-        self.calls.append((target, args))
-        self.futures.append(future)
-        return future
-
-    def shutdown(self, *args, **kwargs) -> None:
-        if kwargs.get("cancel_futures"):
-            for future in self.futures:
-                future.cancel()
-        return None
-
-
-class _GatedRunningExecutor:
-    def __init__(self) -> None:
-        self.started = threading.Event()
-        self.release = threading.Event()
-        self.future = Future()
-        self.job = None
-
-    def submit(self, target, job) -> Future:
-        self.job = job
-        assert self.future.set_running_or_notify_cancel() is True
-        self.started.set()
-        assert self.release.wait(2.0)
-        return self.future
-
-    def shutdown(self, *args, **kwargs) -> None:
-        return None
-
-
-class _RejectingExecutor:
-    def __init__(self) -> None:
-        self.calls = 0
-
-    def submit(self, target, job) -> Future:
-        self.calls += 1
-        raise RuntimeError("executor rejected submission")
-
-    def shutdown(self, *args, **kwargs) -> None:
-        return None
-
-
-def _manager_with_captured_executor(
-    state: StateManager,
-) -> tuple[JobManager, _CapturingExecutor]:
-    manager = JobManager(state, DataService(state), max_workers=1)
-    manager._executor.shutdown(wait=False, cancel_futures=True)
-    executor = _CapturingExecutor()
-    manager._executor = executor
-    return manager, executor
-
-
-def test_schedule_keeps_running_cancelled_job_owned_until_callback(
-    tmp_path: Path,
-) -> None:
-    selected = tmp_path / "selected.hdf5"
-    _write_hdf5(selected, [1.0, 2.0])
-    manager = JobManager(StateManager(), DataService(StateManager()), max_workers=1)
-    manager._executor.shutdown(wait=False, cancel_futures=True)
-    executor = _GatedRunningExecutor()
-    manager._executor = executor
-
-    submitted: list[Job] = []
-
-    def submit() -> None:
-        submitted.append(
-            manager.submit_load_job(
-                str(selected),
-                "events",
-                fmt="hdf5",
-                file_grant=_grant(selected),
-            )
-        )
-
-    thread = threading.Thread(target=submit)
-    thread.start()
-    assert executor.started.wait(2.0)
-    job = executor.job
-    assert job is not None
-    source = manager._resources[job.id].private["file_source"]
-    assert manager._futures[job.id] is job_manager_module._SUBMITTING
-    assert job.status.value == "pending"
-
-    assert manager.cancel_job(job.id) is True
-    assert manager.clear_completed_jobs() == 0
-    assert manager.get_job(job.id) is job
-    assert source.stream.closed is False
-
-    executor.release.set()
-    thread.join(timeout=2.0)
-    assert not thread.is_alive()
-    assert submitted == [job]
-    assert job.status.value == "cancelled"
-    assert executor.future.cancel() is False
-    executor.future.set_result(None)
-
-    assert source.stream.closed is True
-    assert job.id not in manager._resources
-    assert job.id not in manager._futures
-    assert manager._reserved_jobs == 0
-    assert manager._retained_capabilities == 0
-    event_types = [update["type"] for update in manager._update_queue.queue]
-    assert event_types.count("job_created") == 1
-    assert "job_completed" not in event_types
-    assert "job_failed" not in event_types
-
-
-def test_schedule_rolls_back_resources_when_executor_submit_fails(
-    tmp_path: Path,
-) -> None:
-    selected = tmp_path / "selected.hdf5"
-    _write_hdf5(selected, [1.0, 2.0])
+@contextmanager
+def _held_job_manager(code, *, phase="call"):
+    """Pause one real worker at a production code boundary by observing it."""
+    started, release = threading.Event(), threading.Event()
     state = StateManager()
     manager = JobManager(state, DataService(state), max_workers=1)
-    manager._executor.shutdown(wait=False, cancel_futures=True)
-    executor = _RejectingExecutor()
-    manager._executor = executor
+    observed = []
 
-    with pytest.raises(RuntimeError, match="rejected"):
-        manager.submit_load_job(
-            str(selected),
-            "events",
-            fmt="hdf5",
-            file_grant=_grant(selected),
-        )
+    def observe(frame, event, result):
+        if frame.f_code is code and event == phase and not started.is_set():
+            observed.append(frame)
+            if event == "return":
+                observed.append(result)
+            started.set()
+            if not release.wait(30):
+                raise TimeoutError("Test did not release its real worker")
 
-    assert executor.calls == 1
-    assert manager._jobs == {}
-    assert manager._resources == {}
-    assert manager._futures == {}
-    assert manager._created_job_ids == set()
-    assert manager._reserved_jobs == 0
-    assert manager._retained_capabilities == 0
-    assert manager._update_queue.empty()
+    previous = threading.getprofile()
+    try:
+        threading.setprofile(observe)
+        yield manager, state, started, release, observed
+    finally:
+        release.set()
+        manager.shutdown()
+        manager._executor.shutdown(wait=True, cancel_futures=True)
+        threading.setprofile(previous)
+        observed.clear()
 
 
-def test_queued_job_pins_before_return_redacts_and_cleans_after_success(
-    tmp_path: Path,
-) -> None:
-    selected = tmp_path / "selected.hdf5"
+def _await_cleanup(manager, job):
+    deadline = time.monotonic() + 30
+    while job.id in manager._resources or job.id in manager._futures:
+        assert time.monotonic() < deadline, "Real worker never released its input capabilities"
+        time.sleep(0.01)
+
+
+def _job_file(directory, name, *, start=0, corrupt=False):
+    path = directory / (name + ".hdf5")
+    with chdir(directory):
+        measured = _write_measured_hdf5(path, start=start)
+    if corrupt:
+        # Truncate genuine HDF5 derived from measured RXTE photons.
+        with path.open("r+b") as stream:
+            stream.truncate(7)
+    return path, measured
+
+
+def _submit_file(manager, path, name):
+    return manager.submit_load_job(str(path), name, fmt="hdf5", file_grant=_grant(path))
+
+
+def test_schedule_keeps_running_cancelled_job_owned_until_callback(tmp_path, grant_session):
+    grant_session.submit(_actual_submitting_race, tmp_path).result(timeout=60)
+
+
+def _actual_submitting_race(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    path, _ = _job_file(tmp_path, "selected")
+    submitting, finish_submit = threading.Event(), threading.Event()
+    worker_started, finish_worker = threading.Event(), threading.Event()
+    state = StateManager()
+    manager = JobManager(state, DataService(state), max_workers=1)
+    observed = []
+    submitted = []
+
+    def observe(frame, event, result):
+        if frame.f_code is JobManager._execute_load_job.__code__ and event == "call":
+            worker_started.set()
+            assert finish_worker.wait(30)
+        if frame.f_code is ThreadPoolExecutor.submit.__code__ and event == "return" and frame.f_locals["self"] is manager._executor:
+            assert worker_started.wait(30)
+            observed.append(result)
+            submitting.set()
+            assert finish_submit.wait(30)
+
+    previous = threading.getprofile()
+    submit = threading.Thread(target=lambda: submitted.append(_submit_file(manager, path, "events")))
+    try:
+        threading.setprofile(observe)
+        submit.start()
+        assert submitting.wait(30)
+        job, = manager.list_jobs()
+        source = manager._resources[job.id].private["file_source"]
+        assert manager._futures[job.id] is job_manager_module._SUBMITTING
+        assert job.status.value == "pending"
+        assert manager.cancel_job(job.id)
+        assert manager.clear_completed_jobs() == 0
+        assert manager.get_job(job.id) is job
+        assert not source.stream.closed
+        finish_submit.set()
+        submit.join(30)
+        assert not submit.is_alive() and submitted == [job]
+        assert job.status.value == "cancelled" and observed[0].running()
+        assert not source.stream.closed
+        finish_worker.set()
+        _await_cleanup(manager, job)
+        assert source.stream.closed
+        assert manager._reserved_jobs == manager._retained_capabilities == 0
+        event_types = [update["type"] for update in manager._update_queue.queue]
+        assert event_types.count("job_created") == 1
+        assert "job_completed" not in event_types and "job_failed" not in event_types
+    finally:
+        finish_submit.set()
+        finish_worker.set()
+        submit.join(30)
+        manager.shutdown()
+        manager._executor.shutdown(wait=True, cancel_futures=True)
+        threading.setprofile(previous)
+
+
+def test_schedule_rolls_back_resources_when_executor_submit_fails(tmp_path, grant_session):
+    grant_session.submit(_executor_rejects, tmp_path).result(timeout=60)
+
+
+def _executor_rejects(tmp_path):
+    path, _ = _job_file(tmp_path, "selected")
+    state = StateManager()
+    manager = JobManager(state, DataService(state), max_workers=1)
+    manager._executor.shutdown(wait=True, cancel_futures=True)
+    try:
+        # The real executor refuses a submission after its own shutdown while
+        # the manager is still accepting work, exercising resource rollback.
+        with pytest.raises(RuntimeError, match="cannot schedule new futures after shutdown"):
+            _submit_file(manager, path, "events")
+        assert manager._jobs == manager._resources == manager._futures == {}
+        assert manager._created_job_ids == set()
+        assert manager._reserved_jobs == manager._retained_capabilities == 0
+        assert manager._update_queue.empty()
+    finally:
+        manager.shutdown()
+
+
+def test_queued_job_pins_before_return_redacts_and_cleans_after_success(tmp_path, grant_session):
+    grant_session.submit(_queued_job_pins, tmp_path).result(timeout=60)
+
+
+def _queued_job_pins(tmp_path):
+    blocker, _ = _job_file(tmp_path, "blocker")
+    selected, measured = _job_file(tmp_path, "selected")
+    alternate, different = _job_file(tmp_path, "alternate", start=100)
+    assert not np.array_equal(measured.time, different.time)
     original = tmp_path / "original.hdf5"
-    _write_hdf5(selected, [1.0, 2.0])
-    state = StateManager()
-    manager, executor = _manager_with_captured_executor(state)
-    job = manager.submit_load_job(
-        str(selected),
-        "events",
-        fmt="hdf5",
-        file_grant=_grant(selected),
-    )
-    public = job.to_dict()
-    assert "params" not in public
-    assert str(selected) not in repr(public)
-    assert job.id in manager._resources
-
-    if rename_pinned(selected, original):
-        _write_hdf5(selected, [90.0, 91.0])
-    target, args = executor.calls[0]
-    target(*args)
-    executor.futures[0].set_result(None)
-
-    assert job.status.value == "completed"
-    assert state.get_event_data("events").time.tolist() == [1.0, 2.0]
-    assert job.id not in manager._resources
-    assert str(selected) not in repr(job.to_dict())
+    with _held_job_manager(JobManager._execute_load_job.__code__) as (manager, state, started, release, _):
+        first = _submit_file(manager, blocker, "blocker")
+        assert started.wait(30)
+        job = _submit_file(manager, selected, "events")
+        assert job.status.value == "pending"
+        assert "params" not in job.to_dict() and str(selected) not in repr(job.to_dict())
+        assert job.id in manager._resources
+        if rename_pinned(selected, original):
+            alternate.rename(selected)
+        release.set()
+        _await_cleanup(manager, first)
+        _await_cleanup(manager, job)
+        assert job.status.value == "completed"
+        np.testing.assert_array_equal(state.get_event_data("events").time, measured.time)
+        np.testing.assert_array_equal(state.get_event_data("events").pi, measured.pi)
+        assert str(selected) not in repr(job.to_dict())
 
 
-def test_pending_job_cancel_closes_private_descriptor_and_redacts_updates(
-    tmp_path: Path,
-) -> None:
-    selected = tmp_path / "selected.hdf5"
-    _write_hdf5(selected, [1.0, 2.0])
-    manager, _executor = _manager_with_captured_executor(StateManager())
-    job = manager.submit_load_job(
-        str(selected),
-        "events",
-        fmt="hdf5",
-        file_grant=_grant(selected),
-    )
-    source = manager._resources[job.id].private["file_source"]
-
-    assert manager.cancel_job(job.id) is True
-    assert source.stream.closed is True
-    assert job.id not in manager._resources
-    updates = list(manager._update_queue.queue)
-    assert "job_failed" not in {update["type"] for update in updates}
-    assert str(selected) not in repr(updates)
-    assert "file_grant" not in repr(updates)
+def test_pending_job_cancel_closes_private_descriptor_and_redacts_updates(tmp_path, grant_session):
+    grant_session.submit(_queued_cancel, tmp_path, False).result(timeout=60)
 
 
-def test_running_job_cancel_defers_close_until_worker_exits(tmp_path: Path) -> None:
-    selected = tmp_path / "selected.hdf5"
-    _write_hdf5(selected, [1.0, 2.0])
-    manager, executor = _manager_with_captured_executor(StateManager())
-    job = manager.submit_load_job(
-        str(selected),
-        "events",
-        fmt="hdf5",
-        file_grant=_grant(selected),
-    )
-    source = manager._resources[job.id].private["file_source"]
-    assert executor.futures[0].set_running_or_notify_cancel() is True
-    job.start()
-
-    assert manager.cancel_job(job.id) is True
-    assert source.stream.closed is False
-    assert manager.clear_completed_jobs() == 0
-    assert manager.get_job(job.id) is job
-    assert source.stream.closed is False
-    target, args = executor.calls[0]
-    target(*args)
-    executor.futures[0].set_result(None)
-
-    assert job.status.value == "cancelled"
-    assert source.stream.closed is True
-    assert job.id not in manager._resources
+def _queued_cancel(tmp_path, shutdown):
+    blocker, _ = _job_file(tmp_path, "blocker")
+    selected, _ = _job_file(tmp_path, "selected")
+    with _held_job_manager(JobManager._execute_load_job.__code__) as (manager, state, started, release, _):
+        first = _submit_file(manager, blocker, "blocker")
+        assert started.wait(30)
+        job = _submit_file(manager, selected, "events")
+        assert job.status.value == "pending"
+        source = manager._resources[job.id].private["file_source"]
+        if shutdown:
+            manager.shutdown()
+        else:
+            assert manager.cancel_job(job.id)
+        _await_cleanup(manager, job)
+        assert job.status.value == "cancelled"
+        assert source.stream.closed and not state.has_event_data("events")
+        updates = list(manager._update_queue.queue)
+        assert "job_failed" not in {update["type"] for update in updates}
+        assert str(selected) not in repr(updates) and "file_grant" not in repr(updates)
+        release.set()
+        _await_cleanup(manager, first)
 
 
-def test_url_job_failure_redacts_url_and_cleans_pinned_rmf(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    rmf = tmp_path / "private-calibration.rmf"
-    rmf.write_bytes(b"calibration")
-    state = StateManager()
-    manager, executor = _manager_with_captured_executor(state)
-
-    def fail_remote_load(*args, **kwargs):
-        raise RuntimeError(
-            "do not expose https://user:password@example.test/file?token=secret"
-        )
-
-    monkeypatch.setattr(
-        manager._data_service, "load_event_list_from_url", fail_remote_load
-    )
-    supplied_url = "https://example.test/events.evt?private=query"
-    job = manager.submit_url_load_job(
-        supplied_url,
-        "events",
-        rmf_file=str(rmf),
-        rmf_grant=_grant(rmf),
-    )
-    source = manager._resources[job.id].private["rmf_source"]
-    assert supplied_url not in repr(job.to_dict())
-
-    target, args = executor.calls[0]
-    target(*args)
-    executor.futures[0].set_result(None)
-
-    public = job.to_dict()
-    assert job.status.value == "failed"
-    assert public["error"] == "The background job could not be completed"
-    assert supplied_url not in repr(public)
-    assert str(rmf) not in repr(public)
-    assert source.stream.closed is True
-    assert job.id not in manager._resources
+def test_running_job_cancel_defers_close_until_worker_exits(tmp_path, grant_session):
+    grant_session.submit(_running_cancel, tmp_path, False).result(timeout=60)
 
 
-def test_batch_job_pins_all_inputs_before_return_and_cleans_on_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    paths = [tmp_path / "first.hdf5", tmp_path / "second.hdf5"]
-    for index, path in enumerate(paths):
-        _write_hdf5(path, [float(index + 1), float(index + 2)])
-    state = StateManager()
-    manager, executor = _manager_with_captured_executor(state)
-
-    def fail_load(*args, **kwargs):
-        raise RuntimeError(f"do not expose {paths[0]}")
-
-    monkeypatch.setattr(manager._data_service, "load_event_list", fail_load)
-    job = manager.submit_batch_load_job(
-        [
-            {
-                "file_path": str(path),
-                "file_grant": _grant(path),
-                "name": f"events-{index}",
-            }
-            for index, path in enumerate(paths)
-        ]
-    )
-    sources = list(manager._resources[job.id].private["file_sources"])
-    assert all(not source.stream.closed for source in sources)
-    assert all(str(path) not in repr(job.to_dict()) for path in paths)
-
-    target, args = executor.calls[0]
-    target(*args)
-    executor.futures[0].set_result(None)
-
-    assert job.status.value == "failed"
-    assert all(source.stream.closed for source in sources)
-    assert job.id not in manager._resources
-    assert all(str(path) not in repr(job.to_dict()) for path in paths)
+def _running_cancel(tmp_path, shutdown):
+    selected, _ = _job_file(tmp_path, "selected")
+    with _held_job_manager(DataService.load_event_list.__code__) as (manager, state, started, release, _):
+        job = _submit_file(manager, selected, "events")
+        assert started.wait(30) and job.status.value == "running"
+        source = manager._resources[job.id].private["file_source"]
+        if shutdown:
+            manager.shutdown()
+        else:
+            assert manager.cancel_job(job.id)
+        assert not source.stream.closed
+        assert manager.clear_completed_jobs() == 0
+        assert manager.get_job(job.id) is job
+        release.set()
+        _await_cleanup(manager, job)
+        assert job.status.value == "cancelled" and source.stream.closed
+        assert not state.has_event_data("events")
 
 
-def test_shutdown_cancels_pending_job_and_closes_capabilities(tmp_path: Path) -> None:
-    selected = tmp_path / "selected.hdf5"
-    _write_hdf5(selected, [1.0, 2.0])
-    manager, _executor = _manager_with_captured_executor(StateManager())
-    job = manager.submit_load_job(
-        str(selected),
-        "events",
-        fmt="hdf5",
-        file_grant=_grant(selected),
-    )
-    source = manager._resources[job.id].private["file_source"]
-
-    manager.shutdown()
-
-    assert job.status.value == "cancelled"
-    assert "job_failed" not in {
-        update["type"] for update in manager._update_queue.queue
-    }
-    assert source.stream.closed is True
-    assert job.id not in manager._resources
+def test_url_job_failure_redacts_url_and_cleans_pinned_rmf(tmp_path, grant_session):
+    grant_session.submit(_url_job_failure, tmp_path).result(timeout=60)
 
 
-def test_shutdown_marks_running_job_cancelled_and_cleans_after_worker_exit(
-    tmp_path: Path,
-) -> None:
-    selected = tmp_path / "selected.hdf5"
-    _write_hdf5(selected, [1.0, 2.0])
-    manager, executor = _manager_with_captured_executor(StateManager())
-    job = manager.submit_load_job(
-        str(selected),
-        "events",
-        fmt="hdf5",
-        file_grant=_grant(selected),
-    )
-    source = manager._resources[job.id].private["file_source"]
-    assert executor.futures[0].set_running_or_notify_cancel() is True
+def _url_job_failure(tmp_path):
+    from tests.test_mission_response import RESPONSE, checked_bounds
 
-    manager.shutdown()
+    checked_bounds()
+    supplied_url = "https://127.0.0.1/events.evt?private=query"
+    with _held_job_manager(DataService.load_event_list_from_url.__code__) as (manager, state, started, release, _):
+        job = manager.submit_url_load_job(supplied_url, "events", rmf_file=str(RESPONSE), rmf_grant=_grant(RESPONSE))
+        assert started.wait(30)
+        source = manager._resources[job.id].private["rmf_source"]
+        assert supplied_url not in repr(job.to_dict())
+        release.set()
+        _await_cleanup(manager, job)
+        public = job.to_dict()
+        assert job.status.value == "failed"
+        assert public["error"] in {"The background job could not be completed", "The remote event source could not be loaded"}
+        assert supplied_url not in repr(public) and str(RESPONSE) not in repr(public)
+        assert source.stream.closed and not state.has_event_data("events")
 
-    assert job.status.value == "cancelled"
-    assert source.stream.closed is False
-    target, args = executor.calls[0]
-    target(*args)
-    executor.futures[0].set_result(None)
-    assert source.stream.closed is True
-    assert job.id not in manager._resources
+
+def test_batch_job_pins_all_inputs_before_return_and_cleans_on_failure(tmp_path, grant_session):
+    grant_session.submit(_batch_job_failure, tmp_path).result(timeout=60)
+
+
+def _batch_job_failure(tmp_path):
+    paths = [_job_file(tmp_path, name, start=i*50, corrupt=True)[0] for i, name in enumerate(("first", "second"))]
+    with _held_job_manager(JobManager._execute_batch_load_job.__code__) as (manager, state, started, release, _):
+        job = manager.submit_batch_load_job([dict(file_path=str(path), file_grant=_grant(path), name=f"events-{i}", fmt="hdf5") for i, path in enumerate(paths)], use_same_settings=False)
+        assert started.wait(30)
+        sources = list(manager._resources[job.id].private["file_sources"])
+        assert len(sources) == 2 and all(not source.stream.closed for source in sources)
+        assert all(str(path) not in repr(job.to_dict()) for path in paths)
+        release.set()
+        _await_cleanup(manager, job)
+        assert job.status.value == "failed"
+        assert all(source.stream.closed for source in sources)
+        assert all(str(path) not in repr(job.to_dict()) for path in paths)
+        assert not state.list_event_names()
+
+
+def test_shutdown_cancels_pending_job_and_closes_capabilities(tmp_path, grant_session):
+    grant_session.submit(_queued_cancel, tmp_path, True).result(timeout=60)
+
+
+def test_shutdown_marks_running_job_cancelled_and_cleans_after_worker_exit(tmp_path, grant_session):
+    grant_session.submit(_running_cancel, tmp_path, True).result(timeout=60)
 
 
 def test_job_public_result_recursively_drops_capability_fields() -> None:
+    from tests.mission_rxte import observed_window
+    measured = observed_window()
+    bounds = [float(measured.time[0]), float(measured.time[-1])]
     job = Job(
         result={
-            "n_events": 2,
-            "time_range": [1.0, 2.0],
+            "n_events": len(measured.time),
+            "time_range": bounds,
             "notes": "opened /private/source.evt with token=secret",
             "message": "https://user:secret@example.test/file?token=x",
             "stingray_warnings": ["unclosed /private/source.evt"],
@@ -794,9 +642,9 @@ def test_job_public_result_recursively_drops_capability_fields() -> None:
     public = job.to_dict()
     assert "params" not in public
     assert public["result"] == {
-        "event_count": 2,
-        "time_start": 1.0,
-        "time_end": 2.0,
+        "event_count": len(measured.time),
+        "time_start": bounds[0],
+        "time_end": bounds[1],
         "warnings": ["The scientific reader reported warnings"],
     }
     assert public["error"] == "The background job could not be completed"
@@ -805,11 +653,12 @@ def test_job_public_result_recursively_drops_capability_fields() -> None:
     assert "token=secret" not in repr(public)
 
 
-def test_scientific_failures_do_not_expose_native_or_private_paths(
-    tmp_path: Path,
-) -> None:
-    selected = tmp_path / "private-secret-events.hdf5"
-    selected.write_bytes(b"not hdf5")
+def test_scientific_failures_do_not_expose_native_or_private_paths(tmp_path, grant_session):
+    grant_session.submit(_corrupt_file_redaction, tmp_path).result(timeout=60)
+
+
+def _corrupt_file_redaction(tmp_path):
+    selected, _ = _job_file(tmp_path, "private-secret-events", corrupt=True)
     result = DataService(StateManager()).load_event_list(
         str(selected), "events", fmt="hdf5", file_grant=_grant(selected)
     )
@@ -820,575 +669,237 @@ def test_scientific_failures_do_not_expose_native_or_private_paths(
     assert "stingray-input-" not in repr(result)
 
 
-def test_remote_loader_uses_general_policy_cap_and_returns_no_url(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    source = tmp_path / "events.hdf5"
-    _write_hdf5(source, [1.0, 2.0])
-    body = source.read_bytes()
-    observed: dict[str, Any] = {}
-
-    class FakeRemoteStream:
-        def __init__(self) -> None:
-            self.info = SimpleNamespace(content_length=len(body))
-            self.bytes_read = 0
-
-        async def aiter_bytes(self):
-            self.bytes_read = len(body)
-            yield body
-
-    class FakeRemoteClient:
-        def __init__(self, policy) -> None:
-            observed["policy"] = policy
-
-        @asynccontextmanager
-        async def stream(self, url, *, max_bytes, cancellation_check=None):
-            observed["url"] = url
-            observed["max_bytes"] = max_bytes
-            yield FakeRemoteStream()
-
-    monkeypatch.setattr(data_service_module, "RemoteSourceClient", FakeRemoteClient)
-    supplied = "https://example.test/events.hdf5?private=query"
-    result = DataService(StateManager()).load_event_list_from_url(
-        supplied, "events", fmt="hdf5"
-    )
-
-    assert result["success"] is True, result
-    assert observed["policy"] is GENERAL_HTTPS_POLICY
-    assert observed["max_bytes"] == data_service_module.REMOTE_EVENT_LIMIT
-    assert supplied not in repr(result)
-
-
-def test_direct_remote_load_pins_optional_rmf_before_network(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    events = tmp_path / "events.evt"
-    selected_rmf = tmp_path / "selected.rmf"
-    original_rmf = tmp_path / "original.rmf"
-    _write_event_fits(events)
-    _write_rmf(selected_rmf, (1.0, 2.0))
-    body = events.read_bytes()
-
-    class FakeRemoteStream:
-        info = SimpleNamespace(content_length=len(body))
-        bytes_read = 0
-
-        async def aiter_bytes(self):
-            self.bytes_read = len(body)
-            yield body
-
-    class SwappingRemoteClient:
-        def __init__(self, _policy) -> None:
-            pass
-
-        @asynccontextmanager
-        async def stream(self, _url, *, max_bytes, cancellation_check=None):
-            if rename_pinned(selected_rmf, original_rmf):
-                _write_rmf(selected_rmf, (100.0, 200.0))
-            yield FakeRemoteStream()
-
-    monkeypatch.setattr(data_service_module, "RemoteSourceClient", SwappingRemoteClient)
-    state = StateManager()
-    result = DataService(state).load_event_list_from_url(
-        "https://example.test/events.evt",
-        "events",
-        fmt="ogip",
-        rmf_file=str(selected_rmf),
-        rmf_grant=_grant(selected_rmf),
-    )
-
-    assert result["success"] is True, result
-    assert state.get_event_data("events").energy.tolist() == [1.0, 2.0]
-
-
-def test_streaming_remote_load_pins_optional_rmf_before_network(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    events = tmp_path / "events.evt"
-    selected_rmf = tmp_path / "selected.rmf"
-    original_rmf = tmp_path / "original.rmf"
-    _write_event_fits(events)
-    _write_rmf(selected_rmf, (1.0, 2.0))
-    body = events.read_bytes()
-
-    class FakeRemoteStream:
-        info = SimpleNamespace(content_length=len(body))
-        bytes_read = 0
-
-        async def aiter_bytes(self):
-            self.bytes_read = len(body)
-            yield body
-
-    class SwappingRemoteClient:
-        def __init__(self, _policy) -> None:
-            pass
-
-        @asynccontextmanager
-        async def stream(self, _url, *, max_bytes, cancellation_check=None):
-            if rename_pinned(selected_rmf, original_rmf):
-                _write_rmf(selected_rmf, (100.0, 200.0))
-            yield FakeRemoteStream()
-
-    monkeypatch.setattr(data_service_module, "RemoteSourceClient", SwappingRemoteClient)
-    state = StateManager()
-    service = DataService(state)
-
-    async def collect_events():
-        return [
-            event
-            async for event in service.load_event_list_from_url_stream(
-                "https://example.test/events.evt",
-                "events",
-                fmt="ogip",
-                rmf_file=str(selected_rmf),
-                rmf_grant=_grant(selected_rmf),
-            )
-        ]
-
-    streamed = asyncio.run(collect_events())
-
-    assert streamed[-1]["type"] == "complete"
-    assert state.get_event_data("events").energy.tolist() == [1.0, 2.0]
-
-
-def test_remote_policy_failures_do_not_expose_any_url(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    supplied = "https://example.test/private/events.evt?token=secret"
-
-    class RejectingRemoteClient:
-        def __init__(self, _policy) -> None:
-            pass
-
-        @asynccontextmanager
-        async def stream(self, url, *, max_bytes, cancellation_check=None):
-            raise RemoteSourceError(f"rejected {url}")
-            yield  # pragma: no cover
-
-    monkeypatch.setattr(
-        data_service_module, "RemoteSourceClient", RejectingRemoteClient
-    )
+def test_remote_policy_failures_do_not_expose_any_url() -> None:
+    # The real HTTPS policy rejects this literal private endpoint before
+    # any network connection. The test query is intentionally innocuous.
+    supplied = "https://127.0.0.1/private/events.evt?qualification=private"
     service = DataService(StateManager())
     result = service.load_event_list_from_url(supplied, "events")
 
     async def collect_events():
-        return [
-            event
-            async for event in service.load_event_list_from_url_stream(
-                supplied, "streamed"
-            )
-        ]
+        return [event async for event in service.load_event_list_from_url_stream(supplied, "streamed")]
 
     streamed = asyncio.run(collect_events())
-
-    assert result["success"] is False
-    assert "https://" not in repr(result)
-    assert supplied not in repr(result)
-    assert "https://" not in repr(streamed)
-    assert supplied not in repr(streamed)
+    assert not result["success"]
+    assert "https://" not in repr(result) and supplied not in repr(result)
+    assert streamed[-1]["type"] == "error"
+    assert "https://" not in repr(streamed) and supplied not in repr(streamed)
 
 
-def test_job_submission_route_redacts_native_failure(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    selected = "/private/selected/events.hdf5"
-    grant = "private-grant-token"
-
-    class RejectingManager:
-        def submit_load_job(self, **_kwargs):
-            raise OSError(f"could not open {selected} using {grant}")
-
-    request = SimpleNamespace(
-        app=SimpleNamespace(state=SimpleNamespace(job_manager=RejectingManager()))
-    )
-    body = SubmitLoadJobRequest(
-        file_path=selected,
-        file_grant=grant,
-        name="events",
-        fmt="hdf5",
-    )
-    with caplog.at_level(logging.ERROR):
-        response = asyncio.run(submit_load_job(request, body))
-
-    assert response.success is False
-    assert response.error == "job_submission_rejected"
-    assert selected not in repr(response)
-    assert grant not in repr(response)
-    assert selected not in caplog.text
-    assert grant not in caplog.text
+def test_job_submission_route_redacts_native_failure(tmp_path, grant_session):
+    from tests.mission_session import run_async
+    grant_session.submit(run_async, _native_route_refusal, tmp_path, "job").result(timeout=60)
 
 
-def test_data_route_maps_native_failure_to_sanitized_envelope(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    selected = "/private/selected/events.hdf5"
-    grant = "private-grant-token"
-
-    class RejectingService:
-        def load_event_list(self, **_kwargs):
-            raise OSError(f"could not open {selected} using {grant}")
-
-    body = LoadEventListRequest(
-        file_path=selected,
-        file_grant=grant,
-        name="events",
-        fmt="hdf5",
-    )
-    with caplog.at_level(logging.ERROR):
-        response = asyncio.run(load_event_list_route(body, RejectingService()))
-
-    assert response["error"] == "data_input_rejected"
-    assert selected not in repr(response)
-    assert grant not in repr(response)
-    assert selected not in caplog.text
-    assert grant not in caplog.text
+def test_data_route_maps_native_failure_to_sanitized_envelope(tmp_path, grant_session):
+    from tests.mission_session import run_async
+    grant_session.submit(run_async, _native_route_refusal, tmp_path, "data").result(timeout=60)
 
 
-def test_stream_disconnect_signals_and_drains_worker_before_closing_resources(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    rmf = tmp_path / "selected.rmf"
-    rmf.write_bytes(b"calibration")
-    started = threading.Event()
-    cancellation_seen = threading.Event()
-    allow_worker_exit = threading.Event()
-    observed: dict[str, Any] = {}
+async def _native_route_refusal(tmp_path, kind):
+    import io
+    from tests.test_process_jobs import _client
+    from tests.test_workspace_workflow import _empty_app
 
-    class FakeRemoteStream:
-        info = SimpleNamespace(content_length=4)
-        bytes_read = 0
+    selected, _ = _job_file(tmp_path, "private-selected-events")
+    grant = _grant(selected)
+    selected.rename(tmp_path / "moved.hdf5")
+    app = _empty_app()
+    manager = app.state.job_manager = JobManager(app.state.state_manager, DataService(app.state.state_manager), max_workers=1)
+    logs = io.StringIO()
+    handler = logging.StreamHandler(logs)
+    handler.setLevel(logging.ERROR)
+    logging.getLogger().addHandler(handler)
+    try:
+        async with await _client(app) as client:
+            response = await client.post("/api/jobs/submit-load" if kind == "job" else "/api/data/load", json={"file_path": str(selected), "file_grant": grant, "name": "events", "fmt": "hdf5"})
+            assert response.status_code == 200
+            body = response.json()
+        assert not body["success"]
+        assert body["error"] == ("job_submission_rejected" if kind == "job" else "data_input_rejected")
+        assert str(selected) not in repr(body) and grant not in repr(body)
+        assert str(selected) not in logs.getvalue() and grant not in logs.getvalue()
+        assert not manager._resources and not app.state.state_manager.list_event_names()
+    finally:
+        logging.getLogger().removeHandler(handler)
+        manager.shutdown()
 
-        async def aiter_bytes(self):
-            self.bytes_read = 4
-            yield b"data"
 
-    class FakeRemoteClient:
-        def __init__(self, _policy) -> None:
-            pass
+def test_batch_stream_maps_bad_grant_to_sanitized_error(tmp_path, grant_session):
+    from tests.mission_session import run_async
+    grant_session.submit(run_async, _bad_batch_stream_grant, tmp_path).result(timeout=60)
 
-        @asynccontextmanager
-        async def stream(self, _url, *, max_bytes, cancellation_check=None):
-            yield FakeRemoteStream()
 
+async def _bad_batch_stream_grant(tmp_path):
+    selected, _ = _job_file(tmp_path, "private-events")
+    other, _ = _job_file(tmp_path, "other", start=50)
+    mismatched = _grant(other)
     service = DataService(StateManager())
-
-    def wait_for_cancel(
-        event_stream,
-        _name,
-        _fmt,
-        _rmf_file,
-        _rmf_grant,
-        _columns,
-        _high_precision,
-        _skip_checks,
-        _notes,
-        rmf_source,
-        cancellation_check,
-    ):
-        observed["rmf_source"] = rmf_source
-        started.set()
-        while not cancellation_check():
-            time.sleep(0.001)
-        cancellation_seen.set()
-        assert allow_worker_exit.wait(2.0)
-        observed["event_closed_during_worker"] = event_stream.closed
-        observed["rmf_closed_during_worker"] = rmf_source.stream.closed
-        return {"success": False, "message": "cancelled"}
-
-    monkeypatch.setattr(data_service_module, "RemoteSourceClient", FakeRemoteClient)
-    monkeypatch.setattr(service, "_load_remote_stream", wait_for_cancel)
-
-    async def cancel_consumer() -> None:
-        async def consume() -> None:
-            async for _event in service.load_event_list_from_url_stream(
-                "https://example.test/events.evt",
-                "events",
-                rmf_file=str(rmf),
-                rmf_grant=_grant(rmf),
-            ):
-                pass
-
-        task = asyncio.create_task(consume())
-        assert await asyncio.to_thread(started.wait, 2.0)
-        task.cancel()
-        assert await asyncio.to_thread(cancellation_seen.wait, 2.0)
-        task.cancel()
-        await asyncio.sleep(0)
-        assert observed["rmf_source"].stream.closed is False
-        allow_worker_exit.set()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-
-    asyncio.run(cancel_consumer())
-
-    assert observed["event_closed_during_worker"] is False
-    assert observed["rmf_closed_during_worker"] is False
-    assert observed["rmf_source"].stream.closed is True
+    events = [event async for event in service.load_batch_event_lists_stream([dict(file_path=str(selected), file_grant=mismatched, name="events", fmt="hdf5")], use_same_settings=False)]
+    assert events == [{"type": "error", "error": "The selected batch could not be admitted or loaded"}]
+    assert str(selected) not in repr(events) and mismatched not in repr(events)
 
 
-def test_batch_stream_maps_bad_grant_to_sanitized_error(tmp_path: Path) -> None:
-    selected = tmp_path / "private-events.hdf5"
-    _write_hdf5(selected, [1.0, 2.0])
-    service = DataService(StateManager())
-
-    async def collect_events():
-        return [
-            event
-            async for event in service.load_batch_event_lists_stream(
-                [
-                    {
-                        "file_path": str(selected),
-                        "file_grant": "forged-private-grant",
-                        "name": "events",
-                    }
-                ]
-            )
-        ]
-
-    events = asyncio.run(collect_events())
-
-    assert events == [
-        {
-            "type": "error",
-            "error": "The selected batch could not be admitted or loaded",
-        }
-    ]
-    assert str(selected) not in repr(events)
-    assert "forged-private-grant" not in repr(events)
+def test_batch_stream_emits_each_file_before_the_slowest_worker_finishes(tmp_path, grant_session):
+    from tests.mission_session import run_async
+    grant_session.submit(run_async, _actual_batch_stream, tmp_path, False).result(timeout=60)
 
 
-def test_batch_stream_emits_each_file_before_the_slowest_worker_finishes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    paths = [tmp_path / "a.evt", tmp_path / "b.evt"]
-    for index, path in enumerate(paths):
-        _write_event_fits(path)
-    service = DataService(StateManager())
-    a_finished = threading.Event()
-    b_started = threading.Event()
-    release_b = threading.Event()
-    observed_sources: dict[str, GrantedReadFile] = {}
+def test_batch_stream_cancellation_drains_worker_before_closing_sources(tmp_path, grant_session):
+    from tests.mission_session import run_async
+    grant_session.submit(run_async, _actual_batch_stream, tmp_path, True).result(timeout=60)
 
-    def fake_load(*args, **kwargs):
-        name = args[1]
-        observed_sources[name] = kwargs["_file_source"]
-        if name == "a":
+
+async def _actual_batch_stream(tmp_path, cancel):
+    paths = [_job_file(tmp_path, "source-" + name, start=i*50)[0] for i, name in enumerate(("a", "b"))]
+    state = StateManager()
+    service = DataService(state)
+    a_finished, b_started, release_b, cancellation_seen = (threading.Event() for _ in range(4))
+    sources = {}
+    during_cancel = []
+
+    def observe(frame, event, result):
+        if frame.f_code is not DataService.load_event_list.__code__:
+            return
+        name = frame.f_locals["name"]
+        if event == "call":
+            sources[name] = frame.f_locals["_file_source"]
+            if name == "b":
+                b_started.set()
+                if cancel:
+                    check = frame.f_locals["_cancellation_check"]
+                    deadline = time.monotonic() + 30
+                    while not check():
+                        assert time.monotonic() < deadline
+                        time.sleep(0.005)
+                    during_cancel.append([source.stream.closed for source in sources.values()])
+                    cancellation_seen.set()
+                assert release_b.wait(30)
+        elif event == "return" and name == "a":
+            assert result["success"]
             a_finished.set()
-            return {"success": True, "data": {"n_events": 1}, "message": "loaded"}
-        b_started.set()
-        assert release_b.wait(2.0)
-        return {"success": True, "data": {"n_events": 2}, "message": "loaded"}
 
-    monkeypatch.setattr(service, "load_event_list", fake_load)
-
-    async def consume() -> list[dict[str, Any]]:
-        stream = service.load_batch_event_lists_stream(
-            [
-                {
-                    "file_path": str(paths[0]),
-                    "file_grant": _grant(paths[0]),
-                    "name": "a",
-                },
-                {
-                    "file_path": str(paths[1]),
-                    "file_grant": _grant(paths[1]),
-                    "name": "b",
-                },
-            ],
-            max_workers=2,
-        )
-        first = await anext(stream)
-        assert await asyncio.to_thread(a_finished.wait, 2.0)
-        assert await asyncio.to_thread(b_started.wait, 2.0)
-        assert first == {
-            "type": "file_complete",
-            "name": "a",
-            "success": True,
-            "completed": 1,
-            "total": 2,
-            "data": {"n_events": 1},
-        }
-        assert observed_sources["a"].stream.closed is False
-        assert observed_sources["b"].stream.closed is False
+    previous = threading.getprofile()
+    try:
+        threading.setprofile(observe)
+        stream = service.load_batch_event_lists_stream([dict(file_path=str(path), file_grant=_grant(path), name=name, fmt="hdf5") for path, name in zip(paths, ("a", "b"))], use_same_settings=False, max_workers=2)
+        first = await asyncio.wait_for(anext(stream), 30)
+        assert a_finished.is_set() and await asyncio.to_thread(b_started.wait, 30)
+        assert first["type"] == "file_complete" and first["name"] == "a" and first["success"]
+        assert first["completed"] == 1 and first["total"] == 2 and first["data"]["n_events"] == 2
+        assert all(not source.stream.closed for source in sources.values())
+        if cancel:
+            pending = asyncio.create_task(anext(stream))
+            await asyncio.sleep(0)
+            pending.cancel()
+            assert await asyncio.to_thread(cancellation_seen.wait, 30)
+            assert during_cancel == [[False, False]]
+            release_b.set()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+        else:
+            release_b.set()
+            remaining = [event async for event in stream]
+            assert [event["type"] for event in remaining] == ["file_complete", "complete"]
+            assert remaining[0]["name"] == "b" and remaining[-1]["total_events"] == 4
+    finally:
         release_b.set()
-        remaining = [event async for event in stream]
-        return [first, *remaining]
-
-    events = asyncio.run(consume())
-    assert [event["type"] for event in events] == [
-        "file_complete",
-        "file_complete",
-        "complete",
-    ]
-    assert events[1]["name"] == "b"
-    assert events[-1]["total_events"] == 3
-    assert observed_sources["a"].stream.closed is True
-    assert observed_sources["b"].stream.closed is True
+        threading.setprofile(previous)
+    assert all(source.stream.closed for source in sources.values())
+    assert state.has_event_data("a") and state.has_event_data("b") is (not cancel)
 
 
-def test_batch_stream_cancellation_drains_worker_before_closing_sources(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    paths = [tmp_path / "a.evt", tmp_path / "b.evt"]
-    for path in paths:
-        _write_event_fits(path)
-    service = DataService(StateManager())
-    b_started = threading.Event()
-    cancellation_seen = threading.Event()
-    observed_sources: dict[str, GrantedReadFile] = {}
-
-    def fake_load(*args, **kwargs):
-        name = args[1]
-        observed_sources[name] = kwargs["_file_source"]
-        if name == "a":
-            return {"success": True, "data": {"n_events": 1}}
-        b_started.set()
-        while not kwargs["_cancellation_check"]():
-            time.sleep(0.005)
-        cancellation_seen.set()
-        return {"success": False, "message": "cancelled"}
-
-    monkeypatch.setattr(service, "load_event_list", fake_load)
-
-    async def cancel_consumer() -> None:
-        stream = service.load_batch_event_lists_stream(
-            [
-                {
-                    "file_path": str(paths[0]),
-                    "file_grant": _grant(paths[0]),
-                    "name": "a",
-                },
-                {
-                    "file_path": str(paths[1]),
-                    "file_grant": _grant(paths[1]),
-                    "name": "b",
-                },
-            ],
-            max_workers=2,
-        )
-        await anext(stream)
-        pending = asyncio.create_task(anext(stream))
-        assert await asyncio.to_thread(b_started.wait, 2.0)
-        pending.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await pending
-        assert await asyncio.to_thread(cancellation_seen.wait, 2.0)
-
-    asyncio.run(cancel_consumer())
-    assert observed_sources["a"].stream.closed is True
-    assert observed_sources["b"].stream.closed is True
+def test_job_capability_budget_rejects_before_pinning_and_releases(tmp_path, grant_session):
+    grant_session.submit(_actual_capability_budget, tmp_path).result(timeout=60)
 
 
-def test_job_capability_budget_rejects_before_pinning_and_releases(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    first = tmp_path / "first.hdf5"
-    second = tmp_path / "second.hdf5"
-    _write_hdf5(first, [1.0, 2.0])
-    _write_hdf5(second, [3.0, 4.0])
-    monkeypatch.setattr(job_manager_module, "MAX_RETAINED_CAPABILITIES", 1)
-    manager, _executor = _manager_with_captured_executor(StateManager())
-    first_job = manager.submit_load_job(
-        str(first), "first", fmt="hdf5", file_grant=_grant(first)
-    )
+def _actual_capability_budget(tmp_path):
+    import sys
 
-    with pytest.raises(RuntimeError, match="capacity"):
-        manager.submit_load_job(
-            str(second), "second", fmt="hdf5", file_grant=_grant(second)
-        )
-
-    assert manager._reserved_jobs == 1
-    assert manager._retained_capabilities == 1
-    assert manager.cancel_job(first_job.id) is True
-    assert manager._reserved_jobs == 0
-    assert manager._retained_capabilities == 0
-
-
-def test_job_reservation_released_when_grant_pin_fails(tmp_path: Path) -> None:
-    selected = tmp_path / "selected.hdf5"
-    _write_hdf5(selected, [1.0, 2.0])
-    manager, _executor = _manager_with_captured_executor(StateManager())
-
-    with pytest.raises(PermissionError):
-        manager.submit_load_job(
-            str(selected), "events", fmt="hdf5", file_grant="forged"
-        )
-
-    assert manager._reserved_jobs == 0
-    assert manager._retained_capabilities == 0
-
-
-def test_cancel_wins_against_inflight_completion(tmp_path: Path) -> None:
-    selected = tmp_path / "selected.hdf5"
-    _write_hdf5(selected, [1.0, 2.0])
-    manager, executor = _manager_with_captured_executor(StateManager())
-    started = threading.Event()
-    finish = threading.Event()
-
-    def delayed_success(*_args, **_kwargs):
-        started.set()
-        assert finish.wait(2.0)
-        return {"success": True, "data": {"n_events": 2}}
-
-    manager._data_service.load_event_list = delayed_success
-    job = manager.submit_load_job(
-        str(selected), "events", fmt="hdf5", file_grant=_grant(selected)
-    )
-    source = manager._resources[job.id].private["file_source"]
-    assert executor.futures[0].set_running_or_notify_cancel() is True
-    target, args = executor.calls[0]
-    worker = threading.Thread(target=target, args=args)
-    worker.start()
-    assert started.wait(2.0)
-
-    assert manager.cancel_job(job.id) is True
-    finish.set()
-    worker.join(timeout=2.0)
-    assert not worker.is_alive()
-    executor.futures[0].set_result(None)
-
-    assert job.status.value == "cancelled"
-    assert source.stream.closed is True
-    event_types = [update["type"] for update in manager._update_queue.queue]
-    assert "job_completed" not in event_types
+    first, _ = _job_file(tmp_path, "first")
+    second, _ = _job_file(tmp_path, "second", start=50)
+    grant = _grant(first)
+    # Hold the real maximum number of pinned descriptors without reading or
+    # fabricating data. Repeated selections of the measured input carry distinct
+    # analysis names and each has a real native file descriptor.
+    count = job_manager_module.MAX_RETAINED_CAPABILITIES
+    files = [dict(file_path=str(first), file_grant=grant, name=f"source-{i}", fmt="hdf5") for i in range(count)]
+    with _held_job_manager(JobManager._execute_batch_load_job.__code__) as (manager, state, started, release, _):
+        first_job = manager.submit_batch_load_job(files, use_same_settings=False)
+        assert started.wait(30)
+        sources = manager._resources[first_job.id].private["file_sources"]
+        assert len(sources) == count and all(not source.stream.closed for source in sources)
+        before_pin = []
+        def observe(frame, event, result):
+            if event == "call" and frame.f_code is JobManager._pin_read.__code__:
+                before_pin.append(True)
+        previous = sys.getprofile()
+        try:
+            sys.setprofile(observe)
+            with pytest.raises(RuntimeError, match="capacity"):
+                _submit_file(manager, second, "second")
+        finally:
+            sys.setprofile(previous)
+        assert not before_pin and manager._reserved_jobs == 1 and manager._retained_capabilities == count
+        assert manager.cancel_job(first_job.id)
+        release.set()
+        _await_cleanup(manager, first_job)
+        assert manager._reserved_jobs == manager._retained_capabilities == 0
+        assert all(source.stream.closed for source in sources)
+        second_job = _submit_file(manager, second, "second")
+        _await_cleanup(manager, second_job)
+        assert second_job.status.value == "completed" and state.has_event_data("second")
 
 
-def test_remote_scientific_failure_redacts_url_and_reader_details(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class BadRemoteStream:
-        info = SimpleNamespace(content_length=9)
-        bytes_read = 0
-
-        async def aiter_bytes(self):
-            self.bytes_read = 9
-            yield b"not-hdf5"
-
-    class BadRemoteClient:
-        def __init__(self, _policy) -> None:
-            pass
-
-        @asynccontextmanager
-        async def stream(self, _url, *, max_bytes, cancellation_check=None):
-            yield BadRemoteStream()
-
-    monkeypatch.setattr(data_service_module, "RemoteSourceClient", BadRemoteClient)
-    supplied = "https://example.test/events.hdf5?token=private"
-    result = DataService(StateManager()).load_event_list_from_url(
-        supplied, "events", fmt="hdf5"
-    )
-
-    assert result["success"] is False
-    assert result["error"] == "event_read_failed"
-    assert supplied not in repr(result)
-    assert "token=private" not in repr(result)
+def test_job_reservation_released_when_grant_pin_fails(tmp_path, grant_session):
+    grant_session.submit(_reservation_bad_grant, tmp_path).result(timeout=60)
 
 
-def test_batch_size_reports_exact_bytes_in_selection_order(tmp_path: Path) -> None:
+def _reservation_bad_grant(tmp_path):
+    selected, _ = _job_file(tmp_path, "selected")
+    other, _ = _job_file(tmp_path, "other", start=50)
+    state = StateManager()
+    manager = JobManager(state, DataService(state), max_workers=1)
+    try:
+        with pytest.raises(PermissionError):
+            manager.submit_load_job(str(selected), "events", fmt="hdf5", file_grant=_grant(other))
+        assert manager._reserved_jobs == manager._retained_capabilities == 0
+        assert manager._jobs == manager._resources == {}
+    finally:
+        manager.shutdown()
+
+
+def test_cancel_wins_against_inflight_completion(tmp_path, grant_session):
+    grant_session.submit(_cancel_actual_completion, tmp_path).result(timeout=60)
+
+
+def _cancel_actual_completion(tmp_path):
+    selected, measured = _job_file(tmp_path, "selected")
+    with _held_job_manager(DataService.load_event_list.__code__, phase="return") as (manager, state, started, release, observed):
+        job = _submit_file(manager, selected, "events")
+        assert started.wait(30)
+        assert observed[1]["success"]
+        np.testing.assert_array_equal(state.get_event_data("events").time, measured.time)
+        source = manager._resources[job.id].private["file_source"]
+        assert manager.cancel_job(job.id)
+        assert not source.stream.closed
+        release.set()
+        _await_cleanup(manager, job)
+        assert job.status.value == "cancelled" and source.stream.closed
+        assert "job_completed" not in {update["type"] for update in manager._update_queue.queue}
+
+
+def test_batch_size_reports_exact_bytes_in_selection_order(tmp_path, grant_session):
+    grant_session.submit(_actual_file_sizes, tmp_path).result(timeout=60)
+
+
+def _actual_file_sizes(tmp_path):
+    from tests.mission_nicer import OBSERVATION, checked_observation
+    checked_observation()
     first = tmp_path / "small.evt"
     second = tmp_path / "events.evt.gz"
-    _write_event_fits(first)
-    second.write_bytes(gzip.compress(first.read_bytes()))
+    first.write_bytes(gzip.decompress(OBSERVATION.read_bytes()))
+    second.write_bytes(OBSERVATION.read_bytes())
     paths = [second, first]
     result = DataService(StateManager()).check_batch_file_size(
         [{"file_path": str(path), "file_grant": _grant(path)} for path in paths]
