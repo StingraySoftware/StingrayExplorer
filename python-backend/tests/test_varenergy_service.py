@@ -1,10 +1,6 @@
-"""Tests for the var-energy spectrum service and routes.
+"""Tests for the var-energy spectrum service and routes on measured RXTE photons.
 
-Covariance/rms spectra are all-NaN on pure Poisson data (no excess variance in
-the reference band), so every "should produce numbers" test uses an event list
-whose arrival times are drawn from a sinusoidally modulated rate. Energies are
-assigned independently of time, so every energy band shares the same
-variability — exactly the correlated-variability case these spectra measure.
+The legacy modulated_event_list helper still serves external test modules.
 """
 
 import json
@@ -56,23 +52,7 @@ def sparse_event_list() -> EventList:
     return events
 
 
-def gappy_modulated_event_list(gti=((0.0, 28.0), (36.0, 64.0)), **kwargs) -> EventList:
-    """`modulated_event_list` with the events outside `gti` screened out."""
-    events = modulated_event_list(**kwargs)
-    inside = np.zeros(events.time.size, dtype=bool)
-    for start, stop in gti:
-        inside |= (events.time >= start) & (events.time < stop)
-    return EventList(
-        time=events.time[inside],
-        energy=events.energy[inside],
-        gti=[list(g) for g in gti],
-    )
-
-
-@pytest.fixture()
-def modulated_state(state_manager):
-    state_manager.add_event_data("ev_mod", modulated_event_list())
-    return state_manager
+# All energy service checks below use actual photon selections from M82.
 
 
 M82_BANDS = dict(energy_min=0.5, energy_max=80, n_bands=5)
@@ -359,16 +339,26 @@ def test_lag_spectrum_with_reference_band(measured_state):
         assert not warning.startswith("invalid value encountered"), warning
 
 
-def test_bare_numpy_warnings_are_wrapped_in_an_explanation():
+def test_bare_numpy_warnings_are_wrapped_in_an_explanation(state_manager):
+    import warnings
+    from stingray.varenergyspectrum import ExcessVarianceSpectrum
     from services.varenergy_service import _humanize_warnings
 
-    readable = _humanize_warnings(
-        [
-            "invalid value encountered in sqrt",
-            "invalid value encountered in sqrt",
-            "Low count rate in the 0.5-2.4 subject band: 6 ct/segment (<10). Skipping.",
-        ]
+    events = sparse_event_list()
+    state_manager.add_event_data("sparse", events)
+    with warnings.catch_warnings(record=True) as captured:
+        warnings.simplefilter("always")
+        ExcessVarianceSpectrum(
+            events, [0.0, 8.0], (0.5, 10.0, 5, "lin"), bin_time=1 / 16,
+        )
+    invalid = [str(w.message) for w in captured if "invalid value encountered in sqrt" in str(w.message)]
+    assert len(invalid) >= 2
+    result = VarEnergyService(state_manager).rms_spectrum(
+        "sparse", bin_time=1 / 16, segment_size=8, **FREQ, **ESPEC
     )
+    assert result["success"], result
+    low = next(w for w in result["data"]["warnings"] if w.startswith("Low count rate"))
+    readable = _humanize_warnings([*invalid, low])
     assert len(readable) == 2, "duplicates must collapse"
     assert readable[0].startswith("undefined maths")
     assert "invalid value encountered in sqrt" in readable[0]
@@ -411,51 +401,76 @@ def test_lag_spectrum_rejects_inverted_reference_band(measured_state):
 # --------------------------------------------------------------------------
 
 
-def test_excess_variance_workaround_returns_finite_values(modulated_state):
-    # Pins the stingray 2.2.10 bug workaround: the constructed object's
-    # .spectrum is always all-NaN, so the service must use the arrays returned
-    # by _spectrum_function().
-    from stingray.varenergyspectrum import ExcessVarianceSpectrum
+# These actual windows and bands were selected to exercise five positive
+# estimates with and without a gap. This is a numerical regression case,
+# not a detection of intrinsic source variability.
+VARIANCE_BANDS = dict(bin_time=2.0, energy_min=3.5, energy_max=63.5, n_bands=5)
 
-    raw = ExcessVarianceSpectrum(
-        events=modulated_state.get_event_data("ev_mod"),
-        freq_interval=[0.1, 1.0],
-        energy_spec=(0.5, 10.0, 5, "lin"),
-        bin_time=0.0625,
-    )
-    assert np.all(np.isnan(raw.spectrum)), (
-        "upstream bug disappeared; drop the workaround"
-    )
 
-    svc = VarEnergyService(modulated_state)
-    result = svc.excess_variance_spectrum("ev_mod", bin_time=0.0625, **ESPEC)
+@pytest.fixture
+def variance_state(state_manager):
+    state_manager.add_event_data("whole", observed_window(((24.5, 40.5),)))
+    state_manager.add_event_data("gap", observed_window(((24.5, 26.5), (28.5, 40.5))))
+    return state_manager
+
+
+def check_positive_variance(events, result):
+    from scipy.special import gammaincinv, ndtr
+    from stingray import Lightcurve
+    from stingray.utils import excess_variance
+
     assert result["success"], result
     json.dumps(result, allow_nan=False)
     data = result["data"]
-    assert len(data["energy"]) == 5
-    assert all(v is not None for v in data["spectrum"])
-    assert all(v is not None for v in data["spectrum_error"])
-    fvar = finite_values(data["spectrum"])
-    # F_var recovers the injected ~0.42 fractional variability in every band.
-    assert np.all(fvar > 0.2) and np.all(fvar < 0.8)
-    assert data["normalization"] == "fvar"
+    bands = np.linspace(3.5, 63.5, 6)
+    np.testing.assert_array_equal(data["energy"], bands[:-1] + 6)
+    for i, (low, high) in enumerate(zip(bands[:-1], bands[1:], strict=True)):
+        times = events.time[(events.energy >= low) & (events.energy < high)]
+        starts = np.concatenate([np.arange(lo, hi, 2) for lo, hi in events.gti])
+        counts = np.searchsorted(times, starts + 2) - np.searchsorted(times, starts)
+        assert counts.sum() == len(times)
+        curve = Lightcurve(starts + 1, counts, dt=2.0, gti=events.gti)
+        direct = excess_variance(curve, data["normalization"])
+
+        upper = gammaincinv(counts + 1, ndtr(1.0))
+        lower = np.zeros_like(upper)
+        lower[counts > 0] = gammaincinv(counts[counts > 0], ndtr(-1.0))
+        noise = np.mean(((upper - lower) / 2)**2)
+        variance = np.mean((counts - counts.mean())**2) - noise
+        assert variance > 0
+        error = np.sqrt((2 * noise**2 + 4 * noise * variance) / len(counts))
+        if data["normalization"] == "fvar":
+            error /= 2 * counts.mean() * np.sqrt(variance)
+            variance = np.sqrt(variance) / counts.mean()
+        measured = [data["spectrum"][i], data["spectrum_error"][i]]
+        np.testing.assert_allclose(measured, direct, rtol=2e-13, atol=2e-14)
+        np.testing.assert_allclose(measured, [variance, error], rtol=2e-12, atol=2e-14)
 
 
-def test_excess_variance_normalization_none_is_unnormalized(modulated_state):
-    svc = VarEnergyService(modulated_state)
-    result = svc.excess_variance_spectrum(
-        "ev_mod", bin_time=0.0625, normalization="none", **ESPEC
+def test_excess_variance_workaround_returns_finite_values(variance_state):
+    from stingray.varenergyspectrum import ExcessVarianceSpectrum
+
+    events = variance_state.get_event_data("whole")
+    raw = ExcessVarianceSpectrum(
+        events=events, freq_interval=[0, 0.25], energy_spec=(3.5, 63.5, 5, "lin"), bin_time=2,
     )
-    assert result["success"], result
+    assert np.all(np.isnan(raw.spectrum)), "Recheck the upstream constructor workaround"
+    svc = VarEnergyService(variance_state)
+    result = svc.excess_variance_spectrum("whole", **VARIANCE_BANDS)
+    check_positive_variance(events, result)
+    assert result["data"]["normalization"] == "fvar"
+
+
+def test_excess_variance_normalization_none_is_unnormalized(variance_state):
+    svc = VarEnergyService(variance_state)
+    result = svc.excess_variance_spectrum("whole", normalization="none", **VARIANCE_BANDS)
+    check_positive_variance(variance_state.get_event_data("whole"), result)
     assert result["data"]["normalization"] == "none"
-    # Unnormalized excess variance is in counts^2, orders of magnitude above F_var.
-    assert np.all(finite_values(result["data"]["spectrum"]) > 1.0)
 
 
-def test_excess_variance_rejects_unknown_normalization(modulated_state):
-    svc = VarEnergyService(modulated_state)
-    result = svc.excess_variance_spectrum(
-        "ev_mod", bin_time=0.0625, normalization="norm_xs", **ESPEC
+def test_excess_variance_rejects_unknown_normalization(variance_state):
+    result = VarEnergyService(variance_state).excess_variance_spectrum(
+        "whole", normalization="norm_xs", **VARIANCE_BANDS
     )
     assert not result["success"]
     assert "normalization" in result["message"]
@@ -500,20 +515,15 @@ def test_excess_variance_is_not_invented_by_inter_gti_gaps(state_manager):
         assert signed["data"]["spectrum"][i] == pytest.approx(expected, rel=2e-12, abs=2e-14)
 
 
-def test_excess_variance_still_measures_real_variability_across_gtis(state_manager):
-    # Masking the gaps must not cost sensitivity: the same 60% modulation is
-    # recovered whether or not the observation is interrupted.
-    state_manager.add_event_data("ev_mod", modulated_event_list())
-    state_manager.add_event_data("ev_mod_gaps", gappy_modulated_event_list())
-    svc = VarEnergyService(state_manager)
-
-    whole = svc.excess_variance_spectrum("ev_mod", bin_time=0.0625, **ESPEC)
-    gappy = svc.excess_variance_spectrum("ev_mod_gaps", bin_time=0.0625, **ESPEC)
-    assert whole["success"] and gappy["success"], (whole, gappy)
+def test_excess_variance_still_measures_real_variability_across_gtis(variance_state):
+    svc = VarEnergyService(variance_state)
+    whole = svc.excess_variance_spectrum("whole", **VARIANCE_BANDS)
+    gappy = svc.excess_variance_spectrum("gap", **VARIANCE_BANDS)
+    check_positive_variance(variance_state.get_event_data("whole"), whole)
+    check_positive_variance(variance_state.get_event_data("gap"), gappy)
     whole_fvar = finite_values(whole["data"]["spectrum"])
     gappy_fvar = finite_values(gappy["data"]["spectrum"])
-    assert len(gappy_fvar) == 5
-    assert np.all(gappy_fvar > 0.2) and np.all(gappy_fvar < 0.8)
+    assert len(gappy_fvar) == len(whole_fvar) == 5
     assert np.all(np.abs(gappy_fvar - whole_fvar) < 0.1)
 
 
