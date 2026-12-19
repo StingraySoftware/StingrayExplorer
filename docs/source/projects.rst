@@ -33,6 +33,19 @@ archives: scientific arrays are stored losslessly as NumPy arrays with SHA-256
 checksums, so they are not limited in size or expanded into base64 text. No
 pickle or other executable format is used.
 
+The project stores missing-value masks separately from numeric data.
+Event spectra reject masked timestamps and incomplete good-time intervals.
+If you select by PI, energy or detector, supply that column without masked
+rows. A full-band spectrum can use photons with missing channel values.
+Its input record reports how many values are masked and gives the range
+of available measurements.
+
+For an Astropy quantity or a column with an attached unit, the project
+keeps its unit with the array. Only units that Astropy can reconstruct
+exactly are accepted. Earlier readers may refuse the new unit record.
+Older projects remain readable. If a previous save discarded a mask or
+unit, reload the original observation to recover that information.
+
 A save acknowledges only the renderer edits and scientific state included in
 that snapshot. Work that changes while saving remains unsaved. Running
 calculations also remain pending until their final results have been accepted.

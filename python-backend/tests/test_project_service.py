@@ -273,3 +273,48 @@ def _masked_spectrum_roundtrip(tmp_path, kind):
     assert saved_id["inputs"][0]["pi_range"] == [2, 63]
     np.testing.assert_array_equal(data["power"], spectrum.power)
     np.testing.assert_array_equal(data["power_err"], spectrum.power_err)
+
+
+def test_rxte_project_keeps_attached_energy_units(tmp_path, grant_session):
+    grant_session.submit(_energy_units_roundtrip, tmp_path).result()
+
+
+def _energy_units_roundtrip(tmp_path):
+    from astropy import units as u
+    from astropy.table import Column, MaskedColumn
+    from astropy.utils.masked import Masked
+
+    state = StateManager()
+    source = reference_events()
+    rejected = source.pi >= 64
+    energy = source.energy * u.keV
+    columns = {
+        "energy": energy,
+        "subset": Masked(energy, mask=rejected),
+        "table": Column(energy, name="ENERGY"),
+        "masked_table": MaskedColumn(energy, name="ENERGY", mask=rejected),
+    }
+    for name, column in columns.items():
+        events = reference_events()
+        events.energy = column
+        assert events.energy.unit == u.keV
+        state.add_event_data(name, events)
+    file = tmp_path / "energy.srproj"
+    saved = ProjectService(state).save(str(file), grant(file, "write"), {})
+    assert saved["success"], saved["message"]
+    reopened = StateManager()
+    loaded = ProjectService(reopened).reopen(str(file), grant(file, "read"))
+    assert loaded["success"], loaded["message"]
+    for name, original in columns.items():
+        restored = reopened.get_event_data(name).energy
+        assert getattr(restored, "unit", None) == u.keV, name
+        assert type(restored) is type(original)
+        assert getattr(restored, "name", None) == getattr(original, "name", None)
+        assert restored.dtype == original.dtype
+        np.testing.assert_array_equal(np.asarray(restored), source.energy)
+        np.testing.assert_array_equal(
+            np.ma.getmaskarray(restored), np.ma.getmaskarray(original)
+        )
+        assert np.ma.getmaskarray(restored).sum() == (
+            1690 if name in ("subset", "masked_table") else 0
+        )

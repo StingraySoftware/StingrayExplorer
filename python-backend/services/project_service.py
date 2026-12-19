@@ -8,8 +8,10 @@ import json
 import zipfile
 from datetime import datetime, timezone
 
+from astropy import units as u
 from astropy.io import fits
 from astropy.io.fits.header import _HeaderCommentaryCards
+from astropy.table import Column, MaskedColumn
 from astropy.utils.masked import Masked
 import numpy as np
 import stingray
@@ -27,6 +29,58 @@ MAX_BYTES = 128 * 1024**2
 # (and so the project format) are unchanged by registration.
 CLASSES = project_classes()
 GROUPS = ("event_data", "lightcurve_data", "spectrum_data", "analysis_results")
+
+
+def _project_unit(label):
+    if not isinstance(label, str) or len(label) > 256:
+        raise ValueError("Invalid project unit")
+    unit = u.Unit(label, parse_strict="raise")
+    if unit.to_string() != label:
+        raise ValueError("Project unit is not in canonical form")
+    return unit
+
+
+def _unit_array(value, child):
+    """Keep the numeric storage separate from its Astropy interpretation."""
+    unit = value.unit.to_string()
+    if _project_unit(unit) != value.unit:
+        raise ValueError("Cannot preserve the scientific unit in this project")
+    raw = np.asarray(value)
+    if isinstance(value, Masked) or np.ma.isMaskedArray(value):
+        raw = np.ma.array(
+            raw,
+            mask=value.mask,
+            fill_value=getattr(value, "fill_value", None),
+            copy=False,
+        )
+    column = isinstance(value, Column)
+    return {
+        "$unit_array": child(raw),
+        "unit": unit,
+        "kind": "column" if column else "quantity",
+        "name": value.name if column else None,
+    }
+
+
+def _restore_unit_array(record, child):
+    # Only the two supported array interfaces may be reconstructed. Never
+    # select a class or a callable supplied by a project.
+    unit = _project_unit(record["unit"])
+    name = record["name"]
+    raw = child(record["$unit_array"])
+    if type(raw) not in (np.ndarray, np.ma.MaskedArray):
+        raise ValueError("Invalid project unit array")
+    masked = np.ma.isMaskedArray(raw)
+    if record["kind"] == "column" and (name is None or isinstance(name, str)):
+        if masked:
+            return MaskedColumn(
+                raw, unit=unit, name=name, copy=False, fill_value=raw.fill_value
+            )
+        return Column(raw, unit=unit, name=name, copy=False)
+    if record["kind"] != "quantity" or name is not None or raw.dtype.kind not in "iufc":
+        raise ValueError("Invalid project quantity")
+    values = u.Quantity(np.asarray(raw), unit=unit, dtype=None, copy=False)
+    return Masked(values, mask=raw.mask, copy=False) if masked else values
 
 
 def encode(value, depth=0, budget=None, arrays=None):
@@ -51,6 +105,8 @@ def encode(value, depth=0, budget=None, arrays=None):
         return child(list(value))
     if isinstance(value, fits.Header):
         return {"$fits_header": value.tostring(sep="\n", endcard=False, padding=False)}
+    if isinstance(value, (u.Quantity, Column)) and value.unit is not None:
+        return _unit_array(value, child)
     if isinstance(value, Masked):
         # Astropy's MaskedNDArray is not a numpy.ma.MaskedArray. Passing it
         # directly to the ordinary array writer discards the rejection mask.
@@ -130,6 +186,8 @@ def decode(value, depth=0, arrays=None):
         return value
     if "$fits_header" in value and len(value) == 1:
         return fits.Header.fromstring(value["$fits_header"], sep="\n")
+    if set(value) == {"$unit_array", "unit", "kind", "name"}:
+        return _restore_unit_array(value, child)
     if "$masked" in value and set(value) == {"$masked", "mask", "fill"}:
         return np.ma.array(
             child(value["$masked"]),
