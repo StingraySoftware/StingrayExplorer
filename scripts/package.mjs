@@ -16,7 +16,7 @@ export function nativeTarget(requested = process.platform, architecture = proces
 }
 
 export function validateBackendReceipt(receipt, host = process.platform, architecture = process.arch) {
-  const architectures = { arm64: 'arm64', aarch64: 'arm64', x86_64: 'x64', AMD64: 'x64' };
+  const architectures = { arm64: 'arm64', ARM64: 'arm64', aarch64: 'arm64', x86_64: 'x64', AMD64: 'x64' };
   if (receipt.platform !== host || architectures[receipt.architecture] !== architecture) {
     throw new Error('The frozen Python architecture/platform does not match Electron. Use a matching native Pixi runtime.');
   }
@@ -44,10 +44,11 @@ export function main(arguments_ = process.argv.slice(2)) {
   const backendOnly = mode === 'backend';
   const architectureFlag = flags.find((flag) => flag.startsWith('--arch='));
   const architecture = architectureFlag?.slice('--arch='.length) ?? process.arch;
-  const accepted = new Set(['--dir', '--force', architectureFlag].filter(Boolean));
-  if (flags.some((flag) => !accepted.has(flag))) throw new Error('Supported options: --dir, --force, --arch=arm64|x64.');
+  const accepted = new Set(['--dir', '--force', '--unsigned', architectureFlag].filter(Boolean));
+  if (flags.some((flag) => !accepted.has(flag))) throw new Error('Supported options: --dir, --force, --unsigned (Windows only), --arch=arm64|x64.');
   nativeTarget(process.platform, architecture);
   const target = backendOnly ? null : nativeTarget(mode, architecture);
+  if (flags.includes('--unsigned') && target?.target !== 'win') throw new Error('--unsigned is supported only for Windows packaging.');
   const python = join(root, '.pixi', 'envs', 'default', process.platform === 'win32' ? 'python.exe' : 'bin/python');
   if (!existsSync(python)) throw new Error('The locked scientific runtime is missing. Run pixi install before building.');
   run(python, [join(root, 'scripts/build_backend.py'), ...(flags.includes('--force') ? ['--force'] : [])]);
@@ -63,6 +64,8 @@ export function main(arguments_ = process.argv.slice(2)) {
   run(process.execPath, [builder, `--${target.target}`, `--${target.architecture}`,
     ...(flags.includes('--dir') ? ['--dir'] : []), '--publish', 'never',
     ...(target.target === 'mac' ? ['-c.mac.identity=-'] : []),
+    ...(target.target === 'win' && flags.includes('--unsigned')
+      ? ['-c.win.signExecutable=false', '-c.win.forceCodeSigning=false'] : []),
   ], { env: { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: 'false' } });
 }
 

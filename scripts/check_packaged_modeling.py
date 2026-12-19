@@ -13,7 +13,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import platform
 import re
 import secrets
 import signal
@@ -28,6 +27,7 @@ import numpy as np
 import psutil
 from scipy.special import gammaln
 
+from build_backend import validate_frozen_architecture
 from check_packaged_backend import (
     live_owned_children,
     measured_observation,
@@ -309,7 +309,7 @@ def check_modeling(executable, output):
         raise ValueError("The frozen PSD-fit smoke currently certifies POSIX hosts")
     executable = executable.resolve(strict=True)
     receipt = json.loads((executable.parent / "build-receipt.json").read_text())
-    assert receipt["architecture"] == platform.machine()
+    validate_frozen_architecture(receipt, executable)
     output.mkdir(parents=True, exist_ok=False)
     observation = output / "rxte-m82.evt.gz"
     measured, source_sha256 = measured_observation(observation)

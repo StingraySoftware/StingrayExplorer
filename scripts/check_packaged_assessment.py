@@ -14,12 +14,12 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import platform
 
 from astropy import units as u
 import httpx
 import numpy as np
 
+from build_backend import validate_frozen_architecture
 from check_packaged_backend import live_owned_children, measured_observation, wait_for
 from check_packaged_modeling import frozen_server, measured_parent, post
 from check_packaged_posterior import (
@@ -137,7 +137,7 @@ def check_assessment(executable, output):
         )
     executable = executable.resolve(strict=True)
     receipt = json.loads((executable.parent / "build-receipt.json").read_text())
-    assert receipt["architecture"] == platform.machine()
+    validate_frozen_architecture(receipt, executable)
     assert receipt["versions"]["emcee"] == "3.1.6"
     output.mkdir(parents=True, exist_ok=False)
     observation = output / "rxte-m82.evt.gz"

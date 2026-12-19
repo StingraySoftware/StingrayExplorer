@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import platform
 import stat
+import struct
 import subprocess
 import sys
 
@@ -20,6 +21,63 @@ PUBLIC_CA_STORES = {
     "_internal/botocore/cacert.pem",
     "_internal/certifi/cacert.pem",
 }
+
+
+def windows_pe_architecture(executable: Path) -> str:
+    """Read the actual 64-bit Windows image machine, including in emulation."""
+    with executable.open("rb") as stream:
+        dos_header = stream.read(64)
+        if len(dos_header) != 64 or dos_header[:2] != b"MZ":
+            raise ValueError(f"Invalid DOS executable header: {executable}")
+        pe_offset = struct.unpack_from("<I", dos_header, 60)[0]
+        if pe_offset < len(dos_header):
+            raise ValueError(f"Invalid PE header offset: {executable}")
+        stream.seek(pe_offset)
+        pe_header = stream.read(24)
+        if len(pe_header) != 24 or pe_header[:4] != b"PE\0\0":
+            raise ValueError(f"Invalid PE executable header: {executable}")
+        machine, sections, _, _, _, optional_size, _ = struct.unpack_from(
+            "<HHIIIHH", pe_header, 4
+        )
+        architecture = {0x8664: "AMD64", 0xAA64: "ARM64"}.get(machine)
+        if architecture is None:
+            raise ValueError(
+                f"Unsupported Windows PE machine 0x{machine:04x}: {executable}"
+            )
+        optional_header = stream.read(optional_size)
+        if (
+            sections == 0
+            or optional_size < 2
+            or len(optional_header) != optional_size
+            or struct.unpack_from("<H", optional_header)[0] != 0x20B
+            or stream.tell() + sections * 40 > executable.stat().st_size
+        ):
+            raise ValueError(f"Invalid 64-bit PE image headers: {executable}")
+    return architecture
+
+
+def runtime_architecture(executable: Path | None = None) -> str:
+    """Identify the scientific process ABI, rather than an emulation host."""
+    if sys.platform == "win32":
+        return windows_pe_architecture(executable or Path(sys.executable))
+    return platform.machine()
+
+
+def validate_frozen_architecture(receipt, executable: Path) -> None:
+    """Require the receipt, active interpreter and frozen launcher to agree."""
+    expected = runtime_architecture()
+    actual = runtime_architecture(executable)
+    if (
+        receipt.get("platform") != sys.platform
+        or receipt.get("architecture") != expected
+        or actual != expected
+    ):
+        raise ValueError(
+            f"Frozen platform/architecture must match the active scientific runtime "
+            f"({sys.platform}/{expected}); receipt reports "
+            f"{receipt.get('platform')}/{receipt.get('architecture')}, "
+            f"launcher reports {actual}"
+        )
 
 
 def is_public_ca_store(path, directory):
@@ -146,7 +204,7 @@ def build_backend(
         "source_sha256": digest,
         "python": platform.python_version(),
         "platform": sys.platform,
-        "architecture": platform.machine(),
+        "architecture": runtime_architecture(),
         "versions": versions,
         "runtime_distributions": runtime_distributions(),
         "pyinstaller": PYINSTALLER_VERSION,
@@ -156,6 +214,8 @@ def build_backend(
         "layout": "onedir/_internal",
         "context_aware_warnings": True,
     }
+    if sys.platform == "win32":
+        expected["host_architecture"] = platform.machine()
     if not force and executable.is_file() and receipt_path.is_file():
         existing = json.loads(receipt_path.read_text())
         if all(existing.get(key) == value for key, value in expected.items()):
@@ -163,6 +223,7 @@ def build_backend(
             if existing.get("executable_sha256") == actual and existing.get(
                 "bundle_sha256"
             ) == bundle_digest(executable.parent):
+                validate_frozen_architecture(existing, executable)
                 print(f"Frozen backend is current: {executable}", flush=True)
                 return executable
 
@@ -202,7 +263,8 @@ def build_backend(
             env=dict(os.environ, PIP_CONFIG_FILE=os.devnull),
         )
     print(
-        f"Freezing {sys.executable} for {sys.platform}/{platform.machine()}", flush=True
+        f"Freezing {sys.executable} for {sys.platform}/{expected['architecture']}",
+        flush=True,
     )
     subprocess.run(
         [
@@ -226,6 +288,7 @@ def build_backend(
         )
     if runtime_distributions() != expected["runtime_distributions"]:
         raise RuntimeError("Scientific runtime dependencies changed while freezing.")
+    validate_frozen_architecture(expected, executable)
     if sys.platform == "darwin":
         from audit_frozen_bundle import audit_macos_bundle
 

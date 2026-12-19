@@ -15,13 +15,13 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import platform
 import sys
 
 from astropy import units as u
 import httpx
 import numpy as np
 
+from build_backend import validate_frozen_architecture
 from check_packaged_backend import live_owned_children, wait_for
 from check_packaged_modeling import frozen_server, post
 from check_packaged_posterior import read_export, wait_for_sampling_job
@@ -236,7 +236,7 @@ def check_simulator(executable, output):
         raise ValueError("The frozen simulator smoke currently certifies POSIX hosts")
     executable = executable.resolve(strict=True)
     receipt = json.loads((executable.parent / "build-receipt.json").read_text())
-    assert receipt["architecture"] == platform.machine()
+    validate_frozen_architecture(receipt, executable)
     output.mkdir(parents=True, exist_ok=False)
     checks = []
     scientific_posts = []

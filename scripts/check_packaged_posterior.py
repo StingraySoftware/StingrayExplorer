@@ -12,7 +12,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import platform
 
 from astropy.io import fits
 from astropy.table import Table
@@ -23,6 +22,7 @@ import psutil
 from scipy.special import gammaln
 from scipy.stats import invgamma
 
+from build_backend import validate_frozen_architecture
 from check_packaged_backend import (
     live_owned_children,
     measured_observation,
@@ -279,7 +279,7 @@ def check_posterior(executable, output):
         raise ValueError("The frozen posterior smoke currently certifies POSIX hosts")
     executable = executable.resolve(strict=True)
     receipt = json.loads((executable.parent / "build-receipt.json").read_text())
-    assert receipt["architecture"] == platform.machine()
+    validate_frozen_architecture(receipt, executable)
     assert receipt["versions"]["emcee"] == "3.1.6"
     output.mkdir(parents=True, exist_ok=False)
     observation = output / "rxte-m82.evt.gz"

@@ -28,6 +28,7 @@ from astropy.table import Table
 import httpx
 import numpy as np
 import psutil
+from build_backend import validate_frozen_architecture
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -189,8 +190,7 @@ def check_backend(executable: Path, output: Path, *, watch_parent=False):
         raise ValueError("Unsupported native packaged-beta smoke platform")
     executable = executable.resolve(strict=True)
     receipt = json.loads((executable.parent / "build-receipt.json").read_text())
-    assert receipt["platform"] == sys.platform, "Frozen platform must match host"
-    assert receipt["architecture"] == platform.machine(), "Frozen CPU must match host"
+    validate_frozen_architecture(receipt, executable)
     output.mkdir(parents=True, exist_ok=False)
     isolated = output / "isolated-working-directory"
     isolated.mkdir()
