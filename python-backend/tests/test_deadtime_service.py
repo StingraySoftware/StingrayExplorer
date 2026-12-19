@@ -3,7 +3,6 @@ import json
 import httpx
 import numpy as np
 import pytest
-from stingray import EventList
 
 from models.event_selection import EventSelection
 from services.deadtime_service import DeadtimeService
@@ -157,14 +156,11 @@ def _assert_same_corrected_spectrum(first, second):
 
 
 def test_model_rate_and_correction_ignore_out_of_gti_photons(state_manager):
-    rng = np.random.default_rng(42)
-    inside = np.sort(rng.uniform(0, 32, 8000))
-    outside = np.sort(rng.uniform(40, 72, 8000))
-    state_manager.add_event_data("screened", EventList(time=inside, gti=[[0, 32]]))
-    state_manager.add_event_data(
-        "with_outside", EventList(time=np.r_[inside, outside], gti=[[0, 32]])
-    )
-    original = state_manager.get_event_data("with_outside")
+    screened_events = observed_window(((0, 32),))
+    original = observed_window(((0, 32), (40, 64)))
+    original.gti = screened_events.gti.copy()
+    state_manager.add_event_data("screened", screened_events)
+    state_manager.add_event_data("with_outside", original)
     original_times = original.time.copy()
     original_gtis = original.gti.copy()
 
@@ -172,9 +168,9 @@ def test_model_rate_and_correction_ignore_out_of_gti_photons(state_manager):
     with_outside = _model_correction(state_manager, "with_outside")
 
     _assert_same_corrected_spectrum(screened, with_outside)
-    assert with_outside["rate"] == 8000 / 32
-    assert with_outside["n_events"] == 8000
-    assert with_outside["selected_n_events"] == 16000
+    assert with_outside["rate"] == len(screened_events.time) / 32
+    assert with_outside["n_events"] == len(screened_events.time) == 1089
+    assert with_outside["selected_n_events"] == len(original.time) > 1089
     assert with_outside["gti_exposure"] == 32
     assert with_outside["rate_population"] == "accepted_pds_segments"
     assert any(
@@ -187,18 +183,17 @@ def test_model_rate_and_correction_ignore_out_of_gti_photons(state_manager):
 def test_model_rate_ignores_discarded_tails_and_short_gtis(state_manager):
     # Four complete segments: [0,4), [4,8), [30,34), [34,38).
     # [8,10) is a tail and [20,22) is shorter than a segment.
-    analyzed = np.r_[np.arange(0, 8, 0.01), np.arange(30, 38, 0.01)]
-    discarded = np.r_[np.arange(8, 10, 0.005), np.arange(20, 22, 0.005)]
-    gtis = [[0, 10], [20, 22], [30, 38]]
-    state_manager.add_event_data("complete", EventList(time=analyzed, gti=gtis))
-    state_manager.add_event_data(
-        "tails", EventList(time=np.sort(np.r_[analyzed, discarded]), gti=gtis)
-    )
+    all_events = observed_window(((0, 10), (20, 22), (30, 38)))
+    usable = observed_window(((0, 8), (30, 38)))
+    usable.gti = all_events.gti.copy()
+    state_manager.add_event_data("complete", usable)
+    state_manager.add_event_data("tails", all_events)
 
     complete = _model_correction(state_manager, "complete")
     tails = _model_correction(state_manager, "tails")
 
     _assert_same_corrected_spectrum(complete, tails)
+    assert tails["n_events"] == len(usable.time)
     assert tails["n_segments"] == 4
     assert tails["exposure"] == 16
     assert tails["gti_exposure"] == 20
@@ -207,30 +202,33 @@ def test_model_rate_ignores_discarded_tails_and_short_gtis(state_manager):
 
 
 def test_model_rate_uses_half_open_segment_and_gti_boundaries(state_manager):
-    inside = np.array([0, 1, 2, 3, 8, 9, 10, 11], dtype=float)
-    gtis = [[0, 4], [8, 12]]
-    state_manager.add_event_data("boundaries", EventList(time=inside, gti=gtis))
-    state_manager.add_event_data(
-        "with_stops", EventList(time=np.sort(np.r_[inside, 4, 12]), gti=gtis)
-    )
+    source = observed_window(((0, 13),))
+    # Align each stop to a measured arrival so the source contains both
+    # excluded right endpoints, including the final photon of the selection.
+    stops = source.time[np.searchsorted(source.time, [4.0, 12.0])]
+    gtis = np.column_stack((stops - 4, stops))
+    baseline_events = observed_window(gtis)
+    full = observed_window(np.column_stack((stops - 4, np.nextafter(stops, np.inf))))
+    assert len(full.time) == len(baseline_events.time) + 2
+    full.gti = gtis.copy()
+    state_manager.add_event_data("boundaries", baseline_events)
+    state_manager.add_event_data("with_stops", full)
 
     baseline = _model_correction(state_manager, "boundaries")
     with_stops = _model_correction(state_manager, "with_stops")
 
     _assert_same_corrected_spectrum(baseline, with_stops)
-    assert with_stops["n_events"] == 8
+    assert with_stops["n_events"] == len(baseline_events.time)
     assert with_stops["exposure"] == 8
-    assert with_stops["rate"] == 1
+    assert with_stops["rate"] == len(baseline_events.time) / 8
 
 
 def test_model_correction_is_invariant_to_photon_order(state_manager):
-    rng = np.random.default_rng(12)
-    times = np.sort(rng.uniform(0, 32, 4000))
-    order = rng.permutation(times.size)
-    state_manager.add_event_data("ordered", EventList(time=times, gti=[[0, 32]]))
-    state_manager.add_event_data(
-        "shuffled", EventList(time=times[order], gti=[[0, 32]], skip_checks=True)
-    )
+    events = observed_window(((0, 32),))
+    shuffled_events = events.apply_mask(np.argsort(events.pi, kind="stable"))
+    assert np.any(np.diff(shuffled_events.time) < 0)
+    state_manager.add_event_data("ordered", events)
+    state_manager.add_event_data("shuffled", shuffled_events)
     stored = state_manager.get_event_data("shuffled")
     before = stored.time.copy()
 
@@ -242,31 +240,31 @@ def test_model_correction_is_invariant_to_photon_order(state_manager):
 
 
 def test_model_rate_applies_selection_before_segment_population(state_manager):
-    times = np.arange(-2, 22, 0.125)
-    energies = np.where(np.arange(times.size) % 2 == 0, 1.0, 3.0)
-    state_manager.add_event_data(
-        "selected", EventList(time=times, energy=energies, gti=[[0, 20]])
-    )
-    selection = EventSelection(energy_range=(0.5, 2), time_intervals=((4, 14),))
+    source = observed_window(((-2, 22),))
+    source.gti = np.array([[0, 20]], dtype=np.longdouble)
+    times, energies = source.time, source.energy
+    state_manager.add_event_data("selected", source)
+    selection = EventSelection(energy_range=(4, 8), time_intervals=((4, 14),))
     expected_count = np.count_nonzero(
-        (times >= 4) & (times < 12) & (energies >= 0.5) & (energies < 2)
+        (times >= 4) & (times < 12) & (energies >= 4) & (energies < 8)
     )
 
     selected = _model_correction(state_manager, "selected", selection=selection)
 
-    assert selected["n_events"] == expected_count
+    assert selected["n_events"] == expected_count == 51
     assert selected["exposure"] == 8
     assert selected["rate"] == expected_count / 8
-    assert selected["selected_n_events"] == 40
+    assert selected["selected_n_events"] == 59
     assert selected["gti_exposure"] == 10
-    assert selected["selection"]["energy_range_kev"] == [0.5, 2.0]
+    assert selected["selection"]["energy_range_kev"] == [4.0, 8.0]
 
 
 def test_model_rate_excludes_skipped_single_photon_segments(state_manager):
     # The first 4 s contain one photon and are skipped by the event FFT.
     # The second segment contains four photons and contributes all exposure.
-    times = np.array([1, 4, 5, 6, 7], dtype=float)
-    state_manager.add_event_data("sparse", EventList(time=times, gti=[[0, 8]]))
+    events = observed_window(((0, 8),), pi=(74, 76))
+    np.testing.assert_array_equal(np.histogram(events.time, [0, 4, 8])[0], [1, 4])
+    state_manager.add_event_data("sparse", events)
 
     sparse = _model_correction(state_manager, "sparse")
 
@@ -278,9 +276,19 @@ def test_model_rate_excludes_skipped_single_photon_segments(state_manager):
     assert sparse["warnings"]
 
 
+def _coarse_clock(duration):
+    # Re-express actual arrivals at the centres of coarser clock ticks.
+    # This exercises non-binary clock rounding, not RXTE's native cadence.
+    events = observed_window(((0, duration),))
+    events.dt = 0.3
+    events.time = (np.floor(events.time / events.dt) + 0.5) * events.dt
+    return events
+
+
 def test_model_rate_and_settings_use_actual_instrument_bin_width(state_manager):
-    times = np.arange(0.15, 24, 0.3)
-    events = EventList(time=times, gti=[[0, 24]], dt=0.3)
+    events = _coarse_clock(24)
+    times = events.time.copy()
+    assert len(times) == 836
     state_manager.add_event_data("instrument_clock", events)
 
     result = DeadtimeService(state_manager).calculate_pds_correction(
@@ -305,10 +313,8 @@ def test_model_rate_and_settings_use_actual_instrument_bin_width(state_manager):
 
 
 def test_model_correction_validates_effective_segment_after_rounding(state_manager):
-    state_manager.add_event_data(
-        "rounded_exposure",
-        EventList(time=np.arange(0.15, 3, 0.3), gti=[[0, 3]], dt=0.3),
-    )
+    events = _coarse_clock(3)
+    state_manager.add_event_data("rounded_exposure", events)
 
     result = DeadtimeService(state_manager).calculate_pds_correction(
         "rounded_exposure", dt=0.5, segment_size=3.1, dead_time=0.0001, limit_k=20
@@ -317,7 +323,7 @@ def test_model_correction_validates_effective_segment_after_rounding(state_manag
     assert result["success"], result
     assert result["data"]["segment_size"] == pytest.approx(3)
     assert result["data"]["exposure"] == pytest.approx(3)
-    assert result["data"]["rate"] == pytest.approx(10 / 3)
+    assert result["data"]["rate"] == pytest.approx(len(events.time) / 3)
 
 
 @pytest.mark.parametrize(
@@ -326,9 +332,9 @@ def test_model_correction_validates_effective_segment_after_rounding(state_manag
 def test_model_correction_preserves_binning_warnings_when_preflight_fails(
     state_manager, segment_size, message
 ):
-    state_manager.add_event_data(
-        "rounded_sparse", EventList(time=[0.5, 2.5], gti=[[0, 4]], dt=0.3)
-    )
+    events = _coarse_clock(4)
+    indices = np.searchsorted(events.time, [0.5, 2.5])
+    state_manager.add_event_data("rounded_sparse", events.apply_mask(indices))
 
     result = DeadtimeService(state_manager).calculate_pds_correction(
         "rounded_sparse",
@@ -344,21 +350,24 @@ def test_model_correction_preserves_binning_warnings_when_preflight_fails(
 
 
 @pytest.mark.parametrize(
-    "times,gtis",
-    [
-        ([], [[0, 8]]),
-        ([1, 5], [[0, 8]]),
-        ([40, 50], [[0, 8]]),
-        ([0.5, 1, 8.5, 9, 16.5, 17], [[0, 2], [8, 10], [16, 18]]),
-        ([1, 2], np.empty((0, 2))),
-    ],
+    "case", ["empty", "singletons", "outside", "fragmented", "no_exposure"]
 )
-def test_model_correction_rejects_unusable_exposure_readably(
-    state_manager, times, gtis
-):
-    state_manager.add_event_data(
-        "unusable", EventList(time=np.asarray(times), gti=gtis)
-    )
+def test_model_correction_rejects_unusable_exposure_readably(state_manager, case):
+    window = ((0, 8),)
+    if case == "empty":
+        events = empty_pi_band(window)
+    elif case == "singletons":
+        events = observed_window(window, pi=(21, 22))
+        np.testing.assert_array_equal(np.histogram(events.time, [0, 4, 8])[0], [1, 1])
+    elif case == "outside":
+        events = observed_window(((40, 50),))
+        events.gti = np.asarray(window, dtype=np.longdouble)
+    elif case == "fragmented":
+        events = observed_window(((0, 2), (8, 10), (16, 18)))
+    else:
+        events = observed_window(window)
+        events.gti = events.gti[:0]
+    state_manager.add_event_data("unusable", events)
 
     result = DeadtimeService(state_manager).calculate_pds_correction(
         "unusable", dt=0.0625, segment_size=4, dead_time=0.0001, limit_k=20
