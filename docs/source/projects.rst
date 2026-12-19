@@ -120,7 +120,12 @@ When a project comes from a different Stingray release, reopening keeps the
 saved arrays, identities and records exactly as they were. Defaults that the
 older release did not record are added without recomputing or replacing any
 saved value, and a compatibility receipt reports both versions. The migration
-history survives saving the project again.
+history survives saving the project again. Merging projects keeps the
+receipts from each import in order. Long histories are stored in groups of
+up to 1,000 receipts within the project metadata limit. If an earlier
+release refused to reopen a project because its compatibility history was
+too long, try opening the original file here and saving to a new name.
+The reader can recover the earlier flat list of versioned receipts.
 
 Extended-precision arrays keep their original bytes and floating-point format.
 A portable 64-bit copy is stored as well, when every value fits exactly in 64

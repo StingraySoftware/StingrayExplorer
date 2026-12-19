@@ -433,6 +433,7 @@ class StateManager:
         self._lightcurve_identities: Dict[str, str] = {}
         self._spectrum_data: Dict[str, Any] = {}
         self._analysis_results: Dict[str, Any] = {}
+        self._project_compatibility_history: List[Dict[str, Any]] = []
         self._lock = threading.RLock()
         self._state_revision = 0
 
@@ -1902,6 +1903,7 @@ class StateManager:
                     self._lightcurve_data,
                     self._spectrum_data,
                     self._analysis_results,
+                    self._project_compatibility_history,
                 )
             ):
                 self._workspace_changed_locked()
@@ -1928,6 +1930,7 @@ class StateManager:
             self._lightcurve_identities.clear()
             self._spectrum_data.clear()
             self._analysis_results.clear()
+            self._project_compatibility_history.clear()
 
             # Force garbage collection
             collected = _force_garbage_collection()

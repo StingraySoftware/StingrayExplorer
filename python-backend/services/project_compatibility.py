@@ -19,6 +19,65 @@ SUPPORTED = frozenset(
 POLICY = "stingray-explorer.project-compatibility.v1"
 
 
+# Earlier readers accept up to 1000 dictionaries and retain each one
+# verbatim. Keep small histories flat. For long histories use a single
+# level of bounded pages so older clients also retain the full provenance.
+_HISTORY_PAGE = "stingray-explorer.compatibility-page.v1"
+_PAGE_SIZE = 1000
+
+
+def _check_entries(entries):
+    if not isinstance(entries, list) or any(
+        not isinstance(item, dict) for item in entries
+    ):
+        raise ValueError("Invalid project compatibility history")
+    if len(entries) > _PAGE_SIZE**2:
+        raise ValueError("Project compatibility history exceeds the supported limit")
+
+
+def pack_history(reports):
+    _check_entries(reports)
+    if len(reports) < _PAGE_SIZE:
+        # Metadata is serialized after releasing the workspace lock.
+        return list(reports)
+    return [
+        {"schema": _HISTORY_PAGE, "reports": reports[i : i + _PAGE_SIZE]}
+        for i in range(0, len(reports), _PAGE_SIZE)
+    ]
+
+
+def unpack_history(entries):
+    _check_entries(entries)
+    # Older writers could save oversized flat lists that their own reader
+    # then rejected. Recover those only for actual v1 report structures,
+    # within the existing project byte limits. Never expand nested pages.
+    if len(entries) > _PAGE_SIZE and not all(
+        item.get("policy") == POLICY
+        and isinstance(item.get("opened_at"), str)
+        and isinstance(item.get("actions"), list)
+        and isinstance(item.get("source_stingray_version"), str)
+        and isinstance(item.get("runtime_stingray_version"), str)
+        and "schema" not in item
+        for item in entries
+    ):
+        raise ValueError("Project compatibility history exceeds the supported limit")
+    reports = []
+    for item in entries:
+        if item.get("schema") != _HISTORY_PAGE:
+            reports.append(item)
+            continue
+        page = item.get("reports")
+        _check_entries(page)
+        if (
+            set(item) != {"schema", "reports"}
+            or not 1 <= len(page) <= _PAGE_SIZE
+            or any(report.get("schema") == _HISTORY_PAGE for report in page)
+        ):
+            raise ValueError("Invalid project compatibility history page")
+        reports.extend(page)
+    return reports
+
+
 def checked_version(value):
     if not isinstance(value, str):
         raise ValueError("Project Stingray version is missing or invalid")

@@ -167,3 +167,69 @@ def test_project_rejects_unreadable_analysis_before_publication(
     tmp_path, grant_session, issue
 ):
     grant_session.submit(_save_analysis, tmp_path, issue).result()
+
+
+def _check_import_history(folder, reset):
+    from services.project_service import ProjectService
+    from tests.mission_session import grant
+
+    def save(state, name):
+        path = folder / (name + ".srproj")
+        result = ProjectService(state).save(str(path), grant(path, "write"), {})
+        assert result["success"], result["message"]
+        return path
+
+    def reopen(state, path):
+        result = ProjectService(state).reopen(str(path), grant(path, "read"))
+        assert result["success"], result["message"]
+        return result["data"]["compatibility"]
+
+    original = StateManager()
+    events = load_observation(original)
+    observation = save(original, "original")
+    state = StateManager()
+    initial = reopen(state, observation)
+    if reset:
+        state.clear_all()
+        load_observation(state, "next")
+        fresh = StateManager()
+        report = reopen(fresh, save(state, "after-reset"))
+        assert fresh._project_compatibility_history == [report]
+        assert fresh.get_event_identity("next") == state.get_event_identity("next")
+        return
+
+    # Merge actual import histories. Removing the event list frees the name
+    # while retaining the import history. Reusing the last saved history in
+    # both inputs exercises the limit with ten small, real project merges.
+    assert state.clear_event_data() == 1
+    reports = [initial]
+    for step in range(9):
+        previous = save(state, f"step-{step}")
+        merged = reopen(state, previous)
+        reports = [*reports, *reports, merged]
+    reports.append(reopen(state, observation))
+    assert len(reports) == 1024
+    combined = save(state, "combined")
+    from services.project_compatibility import pack_history, unpack_history
+
+    # A previous release wrote this flat list even when the reader could
+    # not reopen it. The current reader accepts the original v1 reports.
+    assert unpack_history(json.loads(json.dumps(reports))) == reports
+    pages = pack_history(reports)
+    assert [len(page["reports"]) for page in pages] == [1000, 24]
+    with pytest.raises(ValueError, match="history page"):
+        unpack_history([{**pages[0], "reports": pages}])
+    with pytest.raises(ValueError, match="history page"):
+        unpack_history([{**pages[0], "reports": reports}])
+    with pytest.raises(ValueError, match="exceeds"):
+        unpack_history([*reports, pages[0]])
+    restored = StateManager()
+    reports.append(reopen(restored, combined))
+    assert restored._project_compatibility_history == reports
+    assert restored.get_event_identity("m82") == original.get_event_identity("m82")
+    np.testing.assert_array_equal(restored.get_event_data("m82").time, events.time)
+
+
+@pytest.mark.parametrize("reset", [False, True])
+def test_mission_project_history(tmp_path, grant_session, reset):
+    grant_session.submit(_check_import_history, tmp_path, reset).result()

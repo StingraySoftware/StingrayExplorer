@@ -18,7 +18,13 @@ import stingray
 from stingray import EventList, Lightcurve, DynamicalPowerspectrum
 
 from .base_service import BaseService
-from .project_compatibility import compatibility, migrate_defaults, checked_version
+from .project_compatibility import (
+    checked_version,
+    compatibility,
+    migrate_defaults,
+    pack_history,
+    unpack_history,
+)
 from .result_registry import project_classes
 from .secure_publication import open_secure_publication
 from .utility_helpers import open_verified_read_grant
@@ -751,8 +757,8 @@ class ProjectService(BaseService):
                             payload = {
                                 "schema": ARCHIVE_SCHEMA,
                                 "stingray_version": stingray.__version__,
-                                "compatibility_history": getattr(
-                                    self.state, "_project_compatibility_history", []
+                                "compatibility_history": pack_history(
+                                    self.state._project_compatibility_history
                                 ),
                                 "created_at": datetime.now(timezone.utc).isoformat(),
                                 "state": encode(
@@ -830,15 +836,7 @@ class ProjectService(BaseService):
                     workspace = (
                         decode(payload["workspace"]) if "workspace" in payload else None
                     )
-            history = payload.get("compatibility_history", [])
-            if not isinstance(history, list) or any(
-                not isinstance(item, dict) for item in history
-            ):
-                raise ValueError("Invalid project compatibility history")
-            if len(history) > 1000:
-                raise ValueError(
-                    "Project compatibility history exceeds the supported limit"
-                )
+            history = unpack_history(payload.get("compatibility_history", []))
             json.dumps(history, allow_nan=False)
             report["source_project_schema"] = payload["schema"]
             report["source_project_created_at"] = payload.get("created_at")
@@ -983,7 +981,7 @@ class ProjectService(BaseService):
                 for group in GROUPS:
                     getattr(self.state, "_" + group).update(state[group])
                 self.state._project_compatibility_history = [
-                    *getattr(self.state, "_project_compatibility_history", []),
+                    *self.state._project_compatibility_history,
                     *history,
                     report,
                 ]
