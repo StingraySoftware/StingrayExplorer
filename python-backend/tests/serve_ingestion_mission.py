@@ -1,0 +1,242 @@
+"""Disposable loopback ingestion routes, genuine files, grants and worker jobs."""
+
+import asyncio
+from collections import Counter
+from contextlib import redirect_stdout
+import gzip
+import json
+from pathlib import Path
+import shutil
+import socket
+import sys
+
+from fastapi import FastAPI, Request, Response
+from astropy.io import fits
+from astropy.table import Table
+import uvicorn
+import numpy as np
+
+from routes import data_routes, io_utility_routes, job_routes, lightcurve_routes
+from services.data_service import DataService
+from services.job_manager import JobManager
+from services.state_manager import StateManager
+from tests import mission_nicer, mission_rxte
+from tests.extended_precision import rebuild_column, rebuild_metadata
+from tests.mission_lightcurve_files import (
+    PI_BANDS, multiband_rate_file, nicer_bins, nicer_rate_file, selection_fractions,
+)
+from tests.mission_session import _start_session, grant
+
+
+def files(root, large_source=None):
+    root.mkdir(exist_ok=True)
+    paths = {
+        "nicer": root / "ni2300020114_0mpu7_cl.evt.gz",
+        "rxte": root / "xte_gx_test.evt.gz",
+        "shared-first": root / "first" / "shared.fits",
+        "shared-second": root / "second" / "shared.fits",
+        "not-curve": root / "event-not-curve.fits",
+        "scalar": root / "nicer-measured.lc",
+        "bands": root / "nicer-bands.lc",
+        "export": root / "nicer-export.ecsv",
+    }
+    mission_nicer.checked_observation()
+    mission_rxte.checked_observation()
+    for key, source in (("nicer", mission_nicer.OBSERVATION), ("rxte", mission_rxte.OBSERVATION)):
+        if not paths[key].exists():
+            shutil.copyfile(source, paths[key])
+        assert paths[key].read_bytes() == source.read_bytes()
+    for key, source in (
+        ("shared-first", mission_rxte.OBSERVATION), ("shared-second", mission_nicer.OBSERVATION),
+        ("not-curve", mission_nicer.OBSERVATION),
+    ):
+        destination = paths[key]
+        destination.parent.mkdir(exist_ok=True)
+        if not destination.exists():
+            with gzip.open(source, "rb") as compressed, destination.open("xb") as output:
+                shutil.copyfileobj(compressed, output)
+    if not paths["scalar"].exists():
+        nicer_rate_file(paths["scalar"])
+    if not paths["bands"].exists():
+        multiband_rate_file(paths["bands"], missing_epoch=True)
+    if large_source is not None:
+        # This is the previously verified Zenodo tutorial observation, not a
+        # generated size fixture. Inspect only its headers; retain no copy.
+        large = Path(large_source).resolve(strict=True)
+        assert large.stat().st_size == 4364369280
+        with fits.open(large, memmap=True) as hdus:
+            header = hdus["EVENTS"].header
+            assert header["OBS_ID"] == "1200120106" and header["TELESCOP"] == "NICER"
+            assert header["NAXIS2"] == 111901188
+        paths["large"] = large
+    return paths
+
+
+async def run():
+    _start_session()
+    paths = files(Path(sys.argv[2]).resolve(), sys.argv[3] if len(sys.argv) > 3 else None)
+    state = StateManager()
+    service = DataService(state)
+    manager = JobManager(state, service, max_workers=2)
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.state_manager = state
+    app.state.job_manager = manager
+    app.state.performance_monitor = None
+    routes = (
+        ("/api/data/", data_routes.list_event_lists, "GET"),
+        ("/api/data/check-size", data_routes.check_file_size, "POST"),
+        ("/api/data/check-batch-size", data_routes.check_batch_file_size, "POST"),
+        ("/api/data/metadata", data_routes.get_file_metadata, "POST"),
+        ("/api/jobs/submit-load", job_routes.submit_load_job, "POST"),
+        ("/api/jobs/submit-batch", job_routes.submit_batch_job, "POST"),
+        ("/api/jobs/stream", job_routes.stream_job_updates, "GET"),
+        ("/api/jobs/", job_routes.list_jobs, "GET"),
+        ("/api/jobs/active", job_routes.get_active_jobs, "GET"),
+        ("/api/jobs/{job_id}", job_routes.get_job, "GET"),
+        ("/api/lightcurve/inspect-file", lightcurve_routes.inspect_lightcurve_file, "POST"),
+        ("/api/lightcurve/from-file", lightcurve_routes.load_lightcurve_file, "POST"),
+        ("/api/lightcurve/", lightcurve_routes.list_lightcurves, "GET"),
+        ("/api/lightcurve/stored/curve", lightcurve_routes.get_lightcurve_data, "GET"),
+        ("/api/lightcurve/{name}", lightcurve_routes.get_lightcurve_data, "GET"),
+        ("/api/utilities/io/exportable-objects", io_utility_routes.list_exportable_objects, "GET"),
+        ("/api/utilities/io/export", io_utility_routes.export_object, "POST"),
+    )
+    for path, handler, method in routes:
+        app.add_api_route(path, handler, methods=[method])
+    requests = Counter()
+    held = {}
+    armed = []
+    output = sys.stdout
+
+    def message(value):
+        print(json.dumps(value), file=output, flush=True)
+
+    @app.middleware("http")
+    async def restrict(request: Request, call_next):
+        # The renderer harness uses the actual loopback routes and signed file
+        # grants. Keep the disposable test service local and expose only these
+        # operation routes, never the main desktop's session or filesystem.
+        if request.headers.get("host") != f"127.0.0.1:{port}" or "origin" in request.headers:
+            return Response(status_code=403)
+        path = request.url.path
+        requests[path] += 1
+        if request.method == "POST":
+            if not 0 < int(request.headers.get("content-length", 0)) <= 65536:
+                return Response(status_code=403)
+            body = await request.json()
+            for key, value in body.items():
+                if key in {"file_path", "destination_path"} and value not in map(str, paths.values()):
+                    return Response(status_code=403)
+            if any(row.get("file_path") not in map(str, paths.values()) for row in body.get("files", [])):
+                return Response(status_code=403)
+        token = next((token for target, token in armed if target == path), None)
+        if token:
+            armed.remove((path, token))
+        response = await call_next(request)
+        if token:
+            message({"held": token, "status": response.status_code})
+            await held[token].wait()
+            del held[token]
+        return response
+
+    async def command(value):
+        action = value["action"]
+        if action == "select":
+            return [{"path": str(paths[key]), "grant": grant(paths[key], "read")} for key in value["keys"]]
+        if action == "save":
+            path = paths["export"]
+            return {"path": str(path), "grant": grant(path, "write")}
+        if action == "hold":
+            token = value["token"]
+            held[token] = asyncio.Event()
+            armed.append((value["path"], token))
+        elif action == "release":
+            event = held.get(value["token"])
+            if event:
+                event.set()
+        elif action == "counts":
+            return dict(requests)
+        elif action == "seed":
+            for key in value["keys"]:
+                path = paths[key]
+                result = await asyncio.to_thread(
+                    service.load_event_list, str(path), key, file_grant=grant(path, "read"),
+                    **({"additional_columns": ["DET_ID"]} if key == "nicer" else {}),
+                )
+                assert result["success"], result
+        elif action == "reset":
+            assert not manager.get_active_jobs()
+            manager.clear_completed_jobs()
+            state.clear_all()
+            requests.clear()
+            paths["export"].unlink(missing_ok=True)
+        elif action == "sizes":
+            return {key: path.stat().st_size for key, path in paths.items() if path.exists()}
+        elif action == "reference":
+            if value["key"] == "scalar":
+                time, counts, errors, fractions, _ = nicer_bins(fractions=selection_fractions())
+                counts = np.where(fractions >= .9, counts, 0)
+                errors = np.where(fractions >= .9, errors, 0)
+            else:
+                time, all_counts, all_errors, _, _ = nicer_bins(2., 30, bands=PI_BANDS)
+                counts, errors = all_counts[:, 2], all_errors[:, 2]
+            return {"time": time.tolist(), "counts": counts.tolist(), "counts_err": errors.tolist()}
+        elif action == "verify-export":
+            table = Table.read(paths["export"], format="ascii.ecsv")
+            times, channels, detectors, intervals = mission_nicer.checked_observation()
+            np.testing.assert_array_equal(rebuild_column(table, "time"), times)
+            np.testing.assert_array_equal(table["pi"], channels)
+            np.testing.assert_array_equal(table["detector_id"], detectors)
+            np.testing.assert_array_equal(rebuild_metadata(table.meta, "gti"), intervals)
+            np.testing.assert_allclose(table["energy"], channels / 100, rtol=2e-15, atol=0)
+            assert str(table["time"].unit) == "s" and str(table["energy"].unit) == "keV"
+            return len(table)
+        elif action == "verify-slice":
+            events = state.get_event_data(value["name"])
+            start, count = value["start"], value["count"]
+            times, channels, detectors, _ = mission_nicer.checked_observation()
+            selected = slice(start, start + count)
+            np.testing.assert_array_equal(events.time, times[selected])
+            np.testing.assert_array_equal(events.pi, channels[selected])
+            np.testing.assert_array_equal(events.detector_id, detectors[selected])
+            np.testing.assert_allclose(events.energy, channels[selected] / 100, rtol=2e-15, atol=0)
+            return len(events.time)
+        else:
+            raise ValueError(f"Unexpected ingestion control {action}")
+        return True
+
+    listener = socket.socket()
+    requested_port = int(sys.argv[1])
+    assert requested_port == 0 or 1024 <= requested_port <= 65535
+    if sys.platform != "win32":
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", requested_port))
+    port = listener.getsockname()[1]
+    listener.listen()
+    server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level="warning"))
+    with redirect_stdout(sys.stderr):
+        task = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            while not server.started:
+                await asyncio.sleep(.02)
+                assert not task.done()
+            message({"port": port})
+            while line := await asyncio.to_thread(sys.stdin.readline):
+                value = json.loads(line)
+                try:
+                    result = await command(value)
+                    message({"id": value["id"], "result": result})
+                except Exception as error:
+                    message({"id": value["id"], "error": str(error)})
+        finally:
+            for event in held.values():
+                event.set()
+            server.should_exit = True
+            await task
+            listener.close()
+            manager.shutdown()
+            manager._executor.shutdown(wait=True)
+
+
+if __name__ == "__main__":
+    asyncio.run(run())

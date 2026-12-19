@@ -2459,8 +2459,10 @@ const DataIngestionPage: React.FC = () => {
 
                       {/* Mode Selection */}
                       <FormControl fullWidth size="small" sx={{ mb: 2 }}>
-                        <InputLabel>Loading Mode</InputLabel>
+                        <InputLabel id="shared-partial-mode-label">Loading Mode</InputLabel>
                         <Select
+                          labelId="shared-partial-mode-label"
+                          id="shared-partial-mode"
                           value={trueLazyMode}
                           label="Loading Mode"
                           onChange={(e) => setTrueLazyMode(e.target.value as 'time_range' | 'event_count')}
