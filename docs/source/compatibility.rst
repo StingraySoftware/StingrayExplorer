@@ -263,8 +263,11 @@ binned pulsar statistic variants and template fitting, and the general
 spectroscopy API. Generated observations and energy transfer follow the
 methods in :doc:`simulator`; the generic Stingray event and inverse-CDF
 simulation interfaces and additional model shapes have their own entries.
-The newer-release bispectrum and statistical symbols remain separate until
-qualification of the release that provides them. The inventory cannot
+The newer-release bispectrum and Fourier estimators, portable-table
+functions, acceleration-search grid and statistical functions remain in the
+separate newer-release inventory until qualification of the release that
+provides them. Existing bispectrum, data exchange, pulsar and statistical
+controls have their own supported-release entries. The inventory cannot
 establish release readiness or scientific agreement.
 
 Distribution and optional components
