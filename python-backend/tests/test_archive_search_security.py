@@ -10,25 +10,23 @@ from types import SimpleNamespace
 import pytest
 import routes.archive_routes as route_module
 import services.archive_service as archive_module
-from astropy import units as u
 from astropy.coordinates import SkyCoord
-from astropy.table import Table
+from astropy.io import fits
 from routes.archive_routes import (
     SearchByCoordinatesRequest,
     SearchByNameRequest,
-    SearchByObsidRequest,
     search_by_coordinates,
     search_by_name,
-    search_by_obsid,
 )
 from services.archive_service import (
     ARCHIVE_SEARCH_TOTAL_SECONDS,
     HEASARC_TAP_URL,
-    MAX_ARCHIVE_OBSID_REMOTE_ROWS,
     MAX_ARCHIVE_SEARCH_REMOTE_ROWS,
+    SUPPORTED_CATALOGS,
     ArchiveSearchBudget,
     ArchiveService,
 )
+from tests.mission_nicer import OBSERVATION, checked_observation
 
 
 def result_envelope(message: str = "finished") -> dict[str, object]:
@@ -59,10 +57,6 @@ class RouteSearchService:
         return self.operation()
 
     def search_by_coordinates(self, **_kwargs):
-        self.calls += 1
-        return self.operation()
-
-    def search_by_obsid(self, **_kwargs):
         self.calls += 1
         return self.operation()
 
@@ -112,7 +106,7 @@ class FakeSecureArchiveClient:
         return self.tap_body, SimpleNamespace(content_type="text/xml")
 
 
-def test_archive_searches_use_one_pinned_client_per_hop_and_bound_requests(
+def test_name_search_uses_one_pinned_client_per_hop_and_bound_requests(
     state_manager, monkeypatch
 ):
     FakeSecureArchiveClient.calls = []
@@ -120,16 +114,10 @@ def test_archive_searches_use_one_pinned_client_per_hop_and_bound_requests(
     service = ArchiveService(state_manager)
 
     name_result = service.search_by_name("Crab", "NICER", max_results=100)
-    coordinate_result = service.search_by_coordinates(83.633, 22.0145, "NICER")
-    obsid_result = service.search_by_obsid("4010080142", "NICER")
 
     assert name_result["success"] is True
-    assert coordinate_result["success"] is True
-    assert obsid_result["success"] is True
     assert [call["kind"] for call in FakeSecureArchiveClient.calls] == [
         "sesame",
-        "tap",
-        "tap",
         "tap",
     ]
     sesame = FakeSecureArchiveClient.calls[0]
@@ -140,36 +128,24 @@ def test_archive_searches_use_one_pinned_client_per_hop_and_bound_requests(
         assert call["max_bytes"] == 32 * 1024**2
         assert call["max_request_bytes"] == 64 * 1024
         assert call["max_redirects"] == 0
-        assert call["fields"]["MAXREC"] in {
-            MAX_ARCHIVE_SEARCH_REMOTE_ROWS,
-            MAX_ARCHIVE_OBSID_REMOTE_ROWS,
-        }
+        assert call["fields"]["MAXREC"] == MAX_ARCHIVE_SEARCH_REMOTE_ROWS
 
 
-def test_region_and_obsid_adql_are_local_and_allowlisted(state_manager, monkeypatch):
-    service = ArchiveService(state_manager)
-    queries: list[tuple[str, int]] = []
-    monkeypatch.setattr(
-        service,
-        "_query_tap",
-        lambda query, maxrec, budget: (queries.append((query, maxrec)) or Table()),
-    )
-    coords = SkyCoord(83.633 * u.deg, 22.0145 * u.deg)
-    monkeypatch.setattr(service, "_resolve_source_name", lambda _name, _budget: coords)
+def test_region_adql_uses_catalog_columns_and_measured_pointing():
+    checked_observation()
+    with fits.open(OBSERVATION) as hdus:
+        header = hdus["EVENTS"].header
+        coords = SkyCoord(header["RA_NOM"], header["DEC_NOM"], unit="deg")
 
-    service.search_by_name("Crab", "NICER")
-    service.search_by_coordinates(83.633, 22.0145, "NICER")
-    service.search_by_obsid("4010080142", "NICER")
-
-    assert queries[0][0] == (
-        "SELECT * FROM nicermastr WHERE CONTAINS("
-        "POINT('ICRS',83.633,22.0145),CIRCLE('ICRS',83.633,22.0145,0.5))=1"
-    )
-    assert queries[0][1] == MAX_ARCHIVE_SEARCH_REMOTE_ROWS
-    assert queries[2] == (
-        "SELECT * FROM nicermastr WHERE obsid = '4010080142'",
-        MAX_ARCHIVE_OBSID_REMOTE_ROWS,
-    )
+    # Actual HEASARC TAP_SCHEMA.columns declares both ra and dec as degree
+    # double columns for every supported catalog. The query point must be the
+    # individual observation's catalog coordinates, never the cone center.
+    for info in SUPPORTED_CATALOGS.values():
+        catalog = info["catalog"]
+        assert ArchiveService._region_query(catalog, coords, .05) == (
+            f"SELECT * FROM {catalog} WHERE CONTAINS("
+            "POINT('ICRS',ra,dec),CIRCLE('ICRS',49.8399,3.369774,0.05))=1"
+        )
 
 
 def test_source_name_parser_is_local_and_does_not_use_astropy_network(monkeypatch):
@@ -200,17 +176,7 @@ def test_archive_search_budget_is_shared_and_monotonic():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "route,payload",
-    [
-        (search_by_name, SearchByNameRequest(source_name="Crab", mission="NICER")),
-        (search_by_coordinates, coordinate_request()),
-        (search_by_obsid, SearchByObsidRequest(obsid="4010080142", mission="NICER")),
-    ],
-)
-async def test_every_archive_search_route_runs_on_a_worker_thread(
-    route, payload, monkeypatch
-):
+async def test_name_search_route_runs_on_a_worker_thread(monkeypatch):
     monkeypatch.setattr(
         route_module, "ARCHIVE_SEARCH_CAPACITY", threading.BoundedSemaphore(2)
     )
@@ -220,64 +186,9 @@ async def test_every_archive_search_route_runs_on_a_worker_thread(
         lambda: (worker_threads.append(threading.get_ident()) or result_envelope())
     )
 
-    result = await route(payload, service)
+    result = await search_by_name(SearchByNameRequest(source_name="Crab", mission="NICER"), service)
     assert result["success"] is True
     assert worker_threads and worker_threads[0] != event_loop_thread
-
-
-@pytest.mark.asyncio
-async def test_archive_search_route_keeps_event_loop_responsive(monkeypatch):
-    monkeypatch.setattr(
-        route_module, "ARCHIVE_SEARCH_CAPACITY", threading.BoundedSemaphore(2)
-    )
-    release = threading.Event()
-    service = RouteSearchService(
-        lambda: (release.wait(timeout=0.5) and result_envelope()) or result_envelope()
-    )
-
-    task = asyncio.create_task(search_by_coordinates(coordinate_request(), service))
-    started_at = time.monotonic()
-    await asyncio.sleep(0.02)
-    heartbeat_elapsed = time.monotonic() - started_at
-    release.set()
-    result = await task
-    assert heartbeat_elapsed < 0.2
-    assert result["success"] is True
-
-
-@pytest.mark.asyncio
-async def test_archive_search_capacity_is_process_global_and_fail_fast(monkeypatch):
-    capacity = 2
-    monkeypatch.setattr(
-        route_module, "ARCHIVE_SEARCH_CAPACITY", threading.BoundedSemaphore(capacity)
-    )
-    monkeypatch.setattr(route_module, "ARCHIVE_SEARCH_RESPONSE_TIMEOUT_SECONDS", 1.0)
-    release = threading.Event()
-    started = [threading.Event() for _index in range(capacity)]
-
-    def blocking_operation(index):
-        started[index].set()
-        release.wait(timeout=1.0)
-        return result_envelope()
-
-    services = [
-        RouteSearchService(lambda index=index: blocking_operation(index))
-        for index in range(capacity)
-    ]
-    active = [
-        asyncio.create_task(search_by_coordinates(coordinate_request(), service))
-        for service in services
-    ]
-    for event in started:
-        assert await asyncio.to_thread(event.wait, 0.5)
-
-    rejected_service = RouteSearchService(lambda: result_envelope("unexpected"))
-    rejected = await search_by_coordinates(coordinate_request(), rejected_service)
-    assert rejected["message"] == "Too many archive searches are already active"
-    assert rejected_service.calls == 0
-
-    release.set()
-    assert all(result["success"] for result in await asyncio.gather(*active))
 
 
 @pytest.mark.asyncio

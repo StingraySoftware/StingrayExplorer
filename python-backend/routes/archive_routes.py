@@ -16,7 +16,7 @@ from typing import Annotated, Any, Callable, Literal, Optional, Tuple
 from fastapi import APIRouter, Depends, Path, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from services.archive_service import ArchiveService
+from services.archive_service import ArchiveService, MAX_RXTE_ARCHIVE_CYCLE
 
 router = APIRouter()
 
@@ -252,6 +252,7 @@ class ObservationLookupData(BaseModel):
     ra: Optional[float] = Field(default=None, ge=0.0, le=360.0)
     dec: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
     prnb: Optional[str] = Field(default=None, pattern=r"^[0-9]{1,6}$")
+    cycle: Optional[int] = Field(default=None, ge=0, le=MAX_RXTE_ARCHIVE_CYCLE)
 
 
 class ListFilesRequest(BaseModel):

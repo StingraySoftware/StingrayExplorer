@@ -8,6 +8,7 @@ import { expect, it } from 'vitest';
 import { archiveApi, type HeasarcObservation } from '@/api/archiveApi';
 import { apiClient } from '@/api/client';
 import FileBrowserDialog from '@/pages/DataIngestion/FileBrowserDialog';
+import HeasarcBrowserPanel from '@/pages/DataIngestion/HeasarcBrowserPanel';
 import { useUIStore } from '@/store/uiStore';
 
 function Dialog({ observation }: { observation: HeasarcObservation }) {
@@ -22,7 +23,7 @@ function Dialog({ observation }: { observation: HeasarcObservation }) {
   />;
 }
 
-it('browses and selects measured NICER archive files with actual HEASARC handlers', async () => {
+async function withBackend(verify: () => Promise<void>) {
   const previous = await apiClient.getPort();
   const child = spawn('python', ['-B', '-m', 'tests.serve_heasarc_browse'], {
     cwd: 'python-backend', stdio: ['pipe', 'pipe', 'inherit'],
@@ -38,7 +39,18 @@ it('browses and selects measured NICER archive files with actual HEASARC handler
     expect(port).toBeGreaterThan(0);
     expect(port).toBeLessThan(65536);
     await apiClient.setPort(port);
+    await verify();
+  } finally {
+    output.close();
+    child.stdin.end();
+    const [code] = await closed;
+    await apiClient.setPort(previous);
+    expect(code).toBe(0);
+  }
+}
 
+it('browses and selects measured NICER archive files with actual HEASARC handlers', async () => {
+  await withBackend(async () => {
     const search = await archiveApi.searchByObsid({ mission: 'NICER', obsid: '2300020114' });
     expect(search.success, search.message).toBe(true);
     expect(search.data?.observations).toHaveLength(1);
@@ -81,11 +93,37 @@ it('browses and selects measured NICER archive files with actual HEASARC handler
     });
     await user.click(screen.getByRole('button', { name: 'Close' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-  } finally {
-    output.close();
-    child.stdin.end();
-    const [code] = await closed;
-    await apiClient.setPort(previous);
-    expect(code).toBe(0);
-  }
+  });
+});
+
+it('carries the actual RXTE catalog AO cycle from search to the science file browser', async () => {
+  await withBackend(async () => {
+    const user = userEvent.setup();
+    render(<HeasarcBrowserPanel />);
+
+    await user.click(await screen.findByRole('combobox', { name: 'Mission' }));
+    await user.click(await screen.findByRole('option', { name: /RXTE/ }));
+    await user.click(screen.getByRole('button', { name: 'ObsID' }));
+    const obsid = '93087-01-02-11';
+    await user.type(screen.getByLabelText('Observation ID'), obsid);
+    await user.click(screen.getByRole('button', { name: 'Search HEASARC' }));
+    const browse = await screen.findByRole('button', { name: `Browse files for ${obsid}` }, { timeout: 35_000 });
+    expect(screen.getByText('4U_1636-53')).toBeInTheDocument();
+    await user.click(browse);
+    const file = 'SE7_1a654a70-1a654ad1.evt.gz';
+    const first = await screen.findByRole('checkbox', { name: `Select ${file}` }, { timeout: 125_000 });
+    const second = screen.getByRole('checkbox', { name: 'Select SE7_1a654af0-1a654fbe.evt.gz' });
+    expect(screen.getByText(`https://heasarc.gsfc.nasa.gov/FTP/xte/data/archive/AO12/P93087/${obsid}/`)).toBeInTheDocument();
+    expect(screen.getAllByText('Event', { exact: true }).length).toBeGreaterThanOrEqual(2);
+    const selected = screen.getByRole('checkbox', { checked: true });
+    if (selected !== first) {
+      await user.click(selected);
+      await user.click(first);
+    }
+    expect(first).toBeChecked();
+    expect(second).not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'Download' })).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
 });

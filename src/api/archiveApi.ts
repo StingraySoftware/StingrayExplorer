@@ -25,6 +25,7 @@ export interface HeasarcObservation {
   catalog: string;
   // Mission-specific fields
   prnb?: string;  // RXTE proposal number
+  cycle?: number; // RXTE proposal's catalog AO cycle
   // Swift instrument-specific exposures
   xrt_exposure?: number | null;
   bat_exposure?: number | null;
@@ -282,6 +283,7 @@ export const archiveApi = {
    * @param params.obs_data - Additional observation data for directory lookup:
    *   - ra/dec: Coordinates for locate_data query (helps find directory)
    *   - prnb: RXTE proposal number (required for RXTE)
+   *   - cycle: RXTE archive AO cycle from the catalog
    */
   async listObservationFiles(params: {
     mission: string;
@@ -291,6 +293,7 @@ export const archiveApi = {
       ra?: number | null;
       dec?: number | null;
       prnb?: string;
+      cycle?: number;
     };
     recursive?: boolean;
     max_depth?: number;

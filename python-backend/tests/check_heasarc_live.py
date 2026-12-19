@@ -1,6 +1,6 @@
 """Opt-in HEASARC qualification with NASA's measured NICER observation.
 
-Run with ``python -m tests.check_heasarc_live browse``, ``download``,
+Run with ``python -m tests.check_heasarc_live browse``, ``rxte``, ``search``, ``name``, ``download``,
 ``disconnect``, ``concurrency``, ``publication`` or ``refusal`` from python-backend. The download checks cancel one genuine
 partial transfer, then complete one authenticated SSE download into an isolated
 temporary directory. The disconnect check closes a second, larger live transfer
@@ -25,18 +25,29 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 
 import httpx
 import numpy as np
 import uvicorn
+from astropy import units as u
+from astropy.coordinates import SkyCoord
 from astropy.io import fits
+from astropy.time import Time
 from starlette.requests import Request
 
 from services.archive_service import (
     ARCHIVE_DOWNLOAD_COORDINATOR,
+    ARCHIVE_SEARCH_TOTAL_SECONDS,
+    CDS_SESAME_URL,
+    HEASARC_TAP_URL,
     MAX_AGGREGATE_ARCHIVE_DOWNLOAD_BYTES,
     MAX_ARCHIVE_DOWNLOAD_BYTES,
     MAX_CONCURRENT_ARCHIVE_DOWNLOADS,
+    MAX_ARCHIVE_OBSID_REMOTE_ROWS,
+    MAX_ARCHIVE_SEARCH_REMOTE_ROWS,
+    MAX_ARCHIVE_SEARCH_REQUEST_BYTES,
+    MAX_ARCHIVE_SEARCH_RESPONSE_BYTES,
     ArchiveService,
 )
 from services.remote_source import RemoteSourceClient
@@ -67,6 +78,12 @@ ORBIT_URL = (
 )
 ORBIT_SIZE = 40_712
 ORBIT_SHA256 = "b1d0f7c944d9df62372b1eb3c3cbea7375ab4200c6744eaacfc349e5bcb6e94d"
+RXTE_OBSID = "93087-01-02-11"
+RXTE_BASE_URL = f"https://heasarc.gsfc.nasa.gov/FTP/xte/data/archive/AO12/P93087/{RXTE_OBSID}/"
+RXTE_EVENTS = {
+    "SE7_1a654a70-1a654ad1.evt.gz": 48_638,
+    "SE7_1a654af0-1a654fbe.evt.gz": 2_189_504,
+}
 
 
 @asynccontextmanager
@@ -132,6 +149,179 @@ async def browse(client):
         # Apache directory indices show rounded human-readable file sizes.
         assert abs(cleaned[0]["size_bytes"] - SIZE) <= SIZE * 0.06, cleaned
     print("HEASARC recursive index:", len(files), "files; cleaned event:", cleaned[0], flush=True)
+
+
+async def browse_rxte(client):
+    response = await client.post("/api/archive/search/obsid", json={"mission": "RXTE", "obsid": RXTE_OBSID})
+    response.raise_for_status()
+    search = response.json()
+    assert search["success"], search
+    observations = search["data"]["observations"]
+    assert len(observations) == 1, observations
+    observation = observations[0]
+    assert observation["obsid"] == RXTE_OBSID and observation["cycle"] == 12 and observation["prnb"] == "93087", observation
+    response = await client.post("/api/archive/list-files", json={
+        "mission": "RXTE", "obsid": RXTE_OBSID, "obs_time": observation["time"],
+        "obs_data": {"prnb": observation["prnb"], "cycle": observation["cycle"]},
+        "recursive": True, "max_depth": 3,
+    })
+    response.raise_for_status()
+    listing = response.json()
+    assert listing["success"], listing
+    assert listing["data"]["base_url"] == RXTE_BASE_URL
+    files = list(files_beneath(listing["data"]["files"]))
+    science = {entry["name"]: entry for entry in files if entry["name"] in RXTE_EVENTS}
+    assert set(science) == set(RXTE_EVENTS), science
+    for name, size in RXTE_EVENTS.items():
+        entry = science[name]
+        assert entry["full_url"] == RXTE_BASE_URL + "pca/" + name
+        assert entry["file_type"] == "event"
+        assert entry["size_bytes"] is not None and abs(entry["size_bytes"] - size) <= size * .06
+    print("HEASARC RXTE catalog:", observation, "actual AO12 listing:", len(files), "files; events:", science, flush=True)
+
+
+async def search(client, *, by_name=False):
+    checked_observation()
+    with fits.open(OBSERVATION) as hdus:
+        header = hdus["EVENTS"].header
+        ra, dec = header["RA_NOM"], header["DEC_NOM"]
+        object_ra, object_dec = header["RA_OBJ"], header["DEC_OBJ"]
+        date = header["DATE-OBS"].split("T")[0]
+    common = {
+        "mission": "NICER", "radius": .05, "min_exposure": 1000.,
+        "start_date": date, "end_date": date, "max_results": 100,
+    }
+    position = {**common, "ra": ra, "dec": dec}
+    obsid = {"mission": "NICER", "obsid": OBSID}
+    no_match = {**common, "ra": object_ra, "dec": object_dec, "radius": .0001}
+    name = {**common, "source_name": "HD 20630", "radius": .04}
+    methods = {
+        ArchiveService.search_by_coordinates.__code__: "coordinates",
+        ArchiveService.search_by_obsid.__code__: "obsid",
+        ArchiveService.search_by_name.__code__: "name",
+    }
+    loop_thread = threading.get_ident()
+    ready = {key: threading.Event() for key in ("coordinates", "obsid")}
+    release = threading.Event()
+    workers = []
+    clients = []
+    tap = {}
+    resolver = {}
+    astropy_resolver = []
+
+    def observe(frame, event, result):
+        if event != "call":
+            return
+        code = frame.f_code
+        if code in methods:
+            operation = methods[code]
+            workers.append((operation, threading.get_ident()))
+            if operation in ready and not ready[operation].is_set():
+                ready[operation].set()
+                if not release.wait(10):
+                    raise TimeoutError("The search worker was not released")
+        elif code is RemoteSourceClient.__init__.__code__:
+            clients.append((frame.f_locals["policy"].name, frame.f_locals["timeouts"], frame.f_locals["max_redirects"]))
+        elif code is RemoteSourceClient.post_form_bytes.__code__:
+            fields = frame.f_locals["fields"]
+            tap[fields["QUERY"]] = (
+                frame.f_locals["url"], fields["MAXREC"], frame.f_locals["max_bytes"],
+                frame.f_locals["max_request_bytes"],
+            )
+        elif code is RemoteSourceClient.fetch_text.__code__:
+            resolver[frame.f_locals["url"]] = frame.f_locals["max_bytes"]
+        elif code is SkyCoord.from_name.__func__.__code__:
+            astropy_resolver.append(True)
+
+    def verify_response(response, operation, center, radius):
+        response.raise_for_status()
+        result = response.json()
+        assert result["success"], (operation, result)
+        observations = result["data"]["observations"]
+        matching = [row for row in observations if row["obsid"] == OBSID]
+        assert len(matching) == 1, (operation, observations)
+        assert matching[0]["name"] == "kap01_Cet" and matching[0]["exposure"] == 4910.
+        assert matching[0]["ra"] == ra and matching[0]["dec"] == dec
+        if radius is not None:
+            catalog_coords = SkyCoord([row["ra"] for row in observations], [row["dec"] for row in observations], unit=u.deg)
+            assert np.all(center.separation(catalog_coords).deg <= radius)
+            assert all(row["exposure"] >= common["min_exposure"] for row in observations)
+            date_mjd = Time(date).mjd
+            assert all(date_mjd <= float(row["time"]) <= date_mjd + 1 for row in observations)
+        print("Actual", operation, "search:", len(observations), "observations; measured event matched", flush=True)
+        return result
+
+    previous = threading.getprofile()
+    active = []
+    try:
+        threading.setprofile(observe)
+        if by_name:
+            name_response = await client.post("/api/archive/search/name", json=name)
+            name_data = name_response.json()
+            assert name_data["success"], name_data
+            name_center = SkyCoord(name_data["data"]["resolved_ra"], name_data["data"]["resolved_dec"], unit=u.deg)
+            assert name_center.separation(SkyCoord(ra, dec, unit=u.deg)).deg < .01
+            verify_response(name_response, "name", name_center, name["radius"])
+        else:
+            active = [
+                asyncio.create_task(client.post("/api/archive/search/coordinates", json=position)),
+                asyncio.create_task(client.post("/api/archive/search/obsid", json=obsid)),
+            ]
+            async with asyncio.timeout(5):
+                while not all(event.is_set() for event in ready.values()):
+                    await asyncio.sleep(.01)
+            # Two actual route workers are admitted but paused before their real
+            # searches. Admission must fail fast and the event loop stay responsive.
+            started = time.monotonic()
+            await asyncio.sleep(.02)
+            assert time.monotonic() - started < .2
+            rejected = await client.post("/api/archive/search/obsid", json=obsid)
+            assert rejected.json()["message"] == "Too many archive searches are already active"
+            assert len(workers) == 2
+            release.set()
+            coordinate_result, obsid_result = await asyncio.gather(*active)
+            verify_response(coordinate_result, "coordinates", SkyCoord(ra, dec, unit=u.deg), common["radius"])
+            verify_response(obsid_result, "ObsID", None, None)
+            absent_response = await client.post("/api/archive/search/coordinates", json=no_match)
+            absent_result = absent_response.json()
+            assert absent_result["success"] and absent_result["data"]["observations"] == [] and absent_result["data"]["count"] == 0, absent_result
+            print("Actual no-match coordinate aperture returned an empty successful result", flush=True)
+    finally:
+        release.set()
+        if active:
+            await asyncio.gather(*active, return_exceptions=True)
+        threading.setprofile(previous)
+    expected_workers = ["name"] if by_name else ["coordinates", "coordinates", "obsid"]
+    assert sorted(operation for operation, _ in workers) == expected_workers
+    assert all(thread != loop_thread for _, thread in workers)
+    assert not astropy_resolver
+    policies = [policy for policy, _, _ in clients]
+    assert policies.count("HEASARC TAP") == (1 if by_name else 3)
+    assert all(redirects == 0 and limits.total <= ARCHIVE_SEARCH_TOTAL_SECONDS for _, limits, redirects in clients)
+    obsid_query = f"SELECT * FROM nicermastr WHERE obsid = '{OBSID}'"
+    if by_name:
+        assert len(resolver) == 1 and list(resolver.values()) == [64 * 1024]
+        assert next(iter(resolver)).startswith(CDS_SESAME_URL + "?")
+        assert policies.count("CDS Sesame") == 1
+        expected_queries = {
+            "SELECT * FROM nicermastr WHERE CONTAINS(POINT('ICRS',ra,dec),"
+            f"CIRCLE('ICRS',{name_center.ra.deg:.12g},{name_center.dec.deg:.12g},{name['radius']:.12g}))=1"
+        }
+    else:
+        assert not resolver and set(policies) == {"HEASARC TAP"}
+        expected_queries = {
+            "SELECT * FROM nicermastr WHERE CONTAINS(POINT('ICRS',ra,dec),"
+            f"CIRCLE('ICRS',{ra:.12g},{dec:.12g},{common['radius']:.12g}))=1",
+            "SELECT * FROM nicermastr WHERE CONTAINS(POINT('ICRS',ra,dec),"
+            f"CIRCLE('ICRS',{object_ra:.12g},{object_dec:.12g},{no_match['radius']:.12g}))=1",
+            obsid_query,
+        }
+    assert set(tap) == expected_queries, tap
+    for query, limits in tap.items():
+        assert limits == (HEASARC_TAP_URL,
+                          MAX_ARCHIVE_OBSID_REMOTE_ROWS if query == obsid_query else MAX_ARCHIVE_SEARCH_REMOTE_ROWS,
+                          MAX_ARCHIVE_SEARCH_RESPONSE_BYTES, MAX_ARCHIVE_SEARCH_REQUEST_BYTES), limits
+    print("Actual search workers, pinned client and bounded ADQL requests verified", flush=True)
 
 
 async def sse(client, payload):
@@ -460,6 +650,12 @@ async def main(mode):
     async with backend() as (app, client, address):
         if mode == "browse":
             await browse(client)
+        elif mode == "rxte":
+            await browse_rxte(client)
+        elif mode == "search":
+            await search(client)
+        elif mode == "name":
+            await search(client, by_name=True)
         else:
             with tempfile.TemporaryDirectory(prefix="stingray-heasarc-check.") as temporary:
                 directory = Path(temporary).resolve()
@@ -477,5 +673,5 @@ async def main(mode):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("browse", "download", "disconnect", "concurrency", "publication", "refusal"))
+    parser.add_argument("mode", choices=("browse", "rxte", "search", "name", "download", "disconnect", "concurrency", "publication", "refusal"))
     asyncio.run(main(parser.parse_args().mode))

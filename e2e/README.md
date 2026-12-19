@@ -16,6 +16,9 @@ ordinary offline test runs.
 ```sh
 cd python-backend
 python -B -m tests.check_heasarc_live browse
+python -B -m tests.check_heasarc_live rxte
+python -B -m tests.check_heasarc_live search
+python -B -m tests.check_heasarc_live name
 python -B -m tests.check_heasarc_live download
 python -B -m tests.check_heasarc_live disconnect
 python -B -m tests.check_heasarc_live concurrency
@@ -33,6 +36,24 @@ Its SHA256 must be identical to the original mission fixture. Exclusive-save,
 wrong-grant, source-policy and authentication refusals must preserve the file.
 A separate granted event load must preserve all 88,403 arrival times, PI and
 detector values, and 85 GTIs. The archive index presents rounded file sizes.
+The search check uses the measured NICER nominal pointing and target coordinates
+for a successful cone and a narrower empty cone, respectively, and the exact
+observation identifier. It verifies the actual catalog coordinates and date and
+exposure filters, worker capacity, off-loop execution and the bounded TAP
+queries. HEASARC declares the `ra` and `dec` columns in degrees for all eleven
+supported catalogs. See the [HEASARC ADQL example](https://heasarc.gsfc.nasa.gov/docs/xrism/analysis/workshops/doc_feb23/Jaffe_HEASARC.pdf).
+The separate name check uses HD 20630, the SIMBAD identifier of the observed
+target. Name resolution requires the external CDS Sesame service. During the
+December 2026 qualification run its pinned primary endpoint returned a redirect, and
+direct Harvard and IDIA mirror probes timed out on the qualification host.
+The name check remains pending successful external resolution. See the
+[SIMBAD target record](https://simbad.u-strasbg.fr/simbad/sim-id?Ident=HD+20630)
+and [Sesame resolver documentation](https://cdsarc.cds.unistra.fr/doc/sesame.htx).
+The RXTE check retrieves observation 93087-01-02-11 and its actual AO12 cycle
+from XTEMASTER, traverses the official directory and identifies both measured
+PCA SE7 event files. Older records with the proposal number alone retain their
+estimated archive path. Search the exact observation again to obtain its catalog
+cycle. See the [RXTE archive guide](https://heasarc.gsfc.nasa.gov/docs/xte/archive.html).
 The disconnect check closes the real SSE response after the first progress
 event from NuSTAR observation 10002007001 (Vela X-1), FPMA cleaned event file
 (343,254,700 bytes). The backend must remove staging and join its writer
@@ -55,8 +76,9 @@ The refusal check requests a known absent object in the same genuine NICER
 observation. HEASARC returned HTTP 404. The response exposes only the status,
 and the measured NICER event file already in the destination directory keeps
 its original checksum.
-The renderer check queries the real archive routes and exercises file-tree
-selection, collapse and expansion, one-file admission and fail-closed behavior
+The renderer check queries the real archive routes and exercises RXTE cycle
+propagation from the observation form, file-tree selection, collapse and
+expansion, one-file admission and fail-closed behavior
 when a native save grant is unavailable. Native save-dialog acceptance and the
 Electron renderer's Cancel Download action remain separate checks.
 

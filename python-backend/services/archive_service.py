@@ -62,6 +62,7 @@ MAX_ARCHIVE_DIRECTORY_ENTRIES = 1_000
 MAX_ARCHIVE_CRAWL_ENTRIES = 5_000
 MAX_ARCHIVE_CRAWL_DIRECTORIES = 64
 MAX_ARCHIVE_CRAWL_DEPTH = 3
+MAX_RXTE_ARCHIVE_CYCLE = 16
 MAX_ARCHIVE_ENTRY_NAME_CHARS = 255
 MAX_ARCHIVE_ENTRY_HREF_CHARS = 1_024
 ARCHIVE_CRAWL_TOTAL_SECONDS = 120.0
@@ -435,7 +436,7 @@ class ArchiveService(BaseService):
             raise ValueError("Search radius is outside the supported range")
         return (
             f"SELECT * FROM {catalog} WHERE CONTAINS("
-            f"POINT('ICRS',{ra:.12g},{dec:.12g}),"
+            "POINT('ICRS',ra,dec),"
             f"CIRCLE('ICRS',{ra:.12g},{dec:.12g},{radius:.12g}))=1"
         )
 
@@ -612,6 +613,7 @@ class ArchiveService(BaseService):
 
         # RXTE-specific columns
         prnb_cols = ["prnb", "PRNB"]
+        cycle_cols = ["cycle", "CYCLE"]
 
         # NICER-specific columns
         nicer_status_cols = ["processing_status", "PROCESSING_STATUS"]
@@ -736,6 +738,10 @@ class ArchiveService(BaseService):
                 prnb = get_column_value(row, prnb_cols)
                 if prnb is not None:
                     obs["prnb"] = str(prnb)
+                if catalog_name == "RXTE":
+                    cycle = str(get_column_value(row, cycle_cols, ""))
+                    if len(cycle) <= 2 and cycle.isascii() and cycle.isdigit() and int(cycle) <= MAX_RXTE_ARCHIVE_CYCLE:
+                        obs["cycle"] = int(cycle)
 
                 # Only include observations with valid obsid
                 if obs["obsid"]:
@@ -1405,6 +1411,8 @@ class ArchiveService(BaseService):
         ]
         if any(p in filename_lower for p in event_patterns):
             return "event"
+        if mission == "RXTE" and filename_lower.endswith(".evt"):
+            return "event"
 
         # Calibration patterns
         cal_patterns = [
@@ -1588,7 +1596,7 @@ class ArchiveService(BaseService):
             raise ValueError("Archive recursion depth is out of range")
         if obs_data is None:
             return {}
-        if not isinstance(obs_data, dict) or not set(obs_data) <= {"ra", "dec", "prnb"}:
+        if not isinstance(obs_data, dict) or not set(obs_data) <= {"ra", "dec", "prnb", "cycle"}:
             raise ValueError("Invalid archive observation metadata")
 
         clean_data: Dict[str, Any] = {}
@@ -1614,6 +1622,11 @@ class ArchiveService(BaseService):
             if not proposal.isdigit() or len(proposal) > 6:
                 raise ValueError("Invalid archive proposal identifier")
             clean_data["prnb"] = proposal
+        cycle = obs_data.get("cycle")
+        if cycle is not None:
+            if not isinstance(cycle, int) or isinstance(cycle, bool) or not 0 <= cycle <= MAX_RXTE_ARCHIVE_CYCLE:
+                raise ValueError("Invalid RXTE archive cycle")
+            clean_data["cycle"] = cycle
         return clean_data
 
     async def _list_files_recursive(
@@ -1796,10 +1809,13 @@ class ArchiveService(BaseService):
 
         elif mission == "RXTE":
             # RXTE: /xte/data/archive/AO{cycle}/P{prnb}/{obsid}/
-            # prnb is the proposal number from the observation data
-            # The AO cycle can be estimated from the observation date or prnb
+            # The catalog's AO cycle is authoritative. Older records with
+            # only the proposal number retain the existing approximate path.
             prnb = obs_data.get("prnb")
             if prnb:
+                cycle = obs_data.get("cycle")
+                if cycle is not None:
+                    return f"{base_url}/xte/data/archive/AO{cycle}/P{prnb}/{obsid}/"
                 # Estimate AO cycle from prnb
                 # RXTE had AO cycles 1-16 (1996-2012)
                 # prnb format is typically 5 digits, early proposals are lower numbers

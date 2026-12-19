@@ -65,6 +65,7 @@ interface ObsData {
   ra?: number | null;
   dec?: number | null;
   prnb?: string;
+  cycle?: number;
 }
 
 interface FileBrowserState {
@@ -321,6 +322,7 @@ const HeasarcBrowserPanel: React.FC<HeasarcBrowserPanelProps> = ({ onDataLoaded 
         ra: obs.ra,
         dec: obs.dec,
         prnb: obs.prnb,
+        cycle: obs.cycle,
       },
     });
   };
@@ -1130,6 +1132,7 @@ const HeasarcBrowserPanel: React.FC<HeasarcBrowserPanelProps> = ({ onDataLoaded 
                         <IconButton
                           size="small"
                           color="primary"
+                          aria-label={`Browse files for ${obs.obsid}`}
                           onClick={() => handleBrowseFiles(obs)}
                         >
                           <FolderOpenIcon fontSize="small" />

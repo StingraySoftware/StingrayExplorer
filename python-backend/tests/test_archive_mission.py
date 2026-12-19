@@ -11,6 +11,9 @@ import threading
 import time
 
 import pytest
+from pydantic import ValidationError
+
+from routes.archive_routes import ListFilesRequest
 
 from services.archive_service import (
     ARCHIVE_DOWNLOAD_COORDINATOR,
@@ -33,6 +36,40 @@ from services.utility_helpers import (
 )
 from tests.mission_rxte import OBSERVATION, SHA256, checked_observation
 from tests.mission_session import grant, grant_session as grant_session, run_async
+
+
+# Actual RXTE XTEMASTER row and event products independently checked against
+# the public AO12 directory by the live HEASARC qualification.
+RXTE_ARCHIVE_OBSID = "93087-01-02-11"
+RXTE_PROPOSAL = "93087"
+
+
+def test_rxte_archive_uses_measured_catalog_cycle_and_classifies_event_products():
+    actual = ListFilesRequest.model_validate({
+        "mission": "RXTE", "obsid": RXTE_ARCHIVE_OBSID, "obs_time": "54478.52994",
+        "obs_data": {"prnb": RXTE_PROPOSAL, "cycle": 12},
+    })
+    service = ArchiveService(StateManager())
+    metadata = service._validate_archive_crawl_request(
+        actual.mission, actual.obsid, actual.obs_time, actual.obs_data.model_dump(),
+        actual.recursive, actual.max_depth,
+    )
+    archive = service._get_observation_directory_url(actual.mission, actual.obsid, actual.obs_time, metadata)
+    expected = f"https://heasarc.gsfc.nasa.gov/FTP/xte/data/archive/AO12/P{RXTE_PROPOSAL}/{RXTE_ARCHIVE_OBSID}/"
+    assert archive == expected
+    # Older saved lookup data can still use the legacy proposal estimate.
+    assert service._get_observation_directory_url(actual.mission, actual.obsid, actual.obs_time, {"prnb": RXTE_PROPOSAL}) == expected.replace("AO12", "AO11")
+    for filename in ("SE7_1a654a70-1a654ad1.evt.gz", "SE7_1a654af0-1a654fbe.evt.gz"):
+        assert service._classify_file_type(filename, "RXTE") == "event"
+
+
+@pytest.mark.parametrize("cycle", [-1, 17, True, 12.5, "12", "../../AO12"])
+def test_rxte_archive_cycle_is_strictly_bounded(cycle):
+    metadata = {"prnb": RXTE_PROPOSAL, "cycle": cycle}
+    with pytest.raises(ValidationError):
+        ListFilesRequest.model_validate({"mission": "RXTE", "obsid": RXTE_ARCHIVE_OBSID, "obs_data": metadata})
+    with pytest.raises(ValueError):
+        ArchiveService._validate_archive_crawl_request("RXTE", RXTE_ARCHIVE_OBSID, None, metadata, True, 3)
 
 
 def test_pre_cancelled_download_does_not_stage_or_start_writer(grant_session, tmp_path):

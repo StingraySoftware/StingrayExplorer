@@ -45,6 +45,7 @@ interface ObsData {
   ra?: number | null;
   dec?: number | null;
   prnb?: string;
+  cycle?: number;
 }
 
 interface FileBrowserDialogProps {
