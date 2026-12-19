@@ -6,6 +6,7 @@ from astropy.table import Table
 
 from .event_gti_clock import EventClock, gti_factors, gti_seconds, same_time_reference
 from .event_tables import EventTableError, EventTableReader
+from .fits_nulls import check_gti_boundaries
 from .lightcurve_files import _header_number
 from .lightcurve_fits_metadata import read_explorer_metadata
 
@@ -42,7 +43,7 @@ def _explorer_metadata(hdus, cancellation_check):
     return saved
 
 
-def _intervals(hdus, header, clock, saved):
+def _intervals(hdus, header, clock, saved, cancellation_check):
     tables = [hdu for hdu in hdus if hdu.name in ("GTI", "STDGTI")]
     expected = saved.get("gti_status")
     if (
@@ -64,6 +65,7 @@ def _intervals(hdus, header, clock, saved):
         raise EventTableError(
             "Split precision FITS values require the original project."
         )
+    check_gti_boundaries(hdu, EventTableError, cancellation_check)
     conversion = gti_factors(hdu, header.get("TIMEUNIT", "s"), clock.offset)
     if conversion is None:
         raise EventTableError("Unsupported generic FITS GTI units.")
@@ -155,7 +157,7 @@ def read_generic_events(source, *, cancellation_check=None):
             meta.update(dt=width, dt_unit="s")
         if not table["time"].unit:
             meta["time_unit"] = header.get("TIMEUNIT", "s")
-        intervals = _intervals(hdus, header, clock, saved)
+        intervals = _intervals(hdus, header, clock, saved, cancellation_check)
         if intervals is not None:
             meta.update(gti=intervals, gti_time_unit="s")
         table.meta = meta

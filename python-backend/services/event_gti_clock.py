@@ -7,7 +7,12 @@ import numpy as np
 from astropy.io import fits
 from stingray.gti import cross_gtis, get_gti_extensions_from_pattern, get_gti_from_hdu
 
+from .fits_nulls import check_gti_boundaries
 from .lightcurve_files import _header_number
+
+
+class EventTableError(ValueError):
+    """Fixed, user-facing guidance without paths or input values."""
 
 
 ALIGNED_GTI_NOTE = (
@@ -254,6 +259,7 @@ def read_event_timing(source, metadata, *, full_events=None, cancellation_check=
                 return None, None, [UNVERIFIED_NOTE]
             if not {"START", "STOP"} <= {name.upper() for name in hdu.columns.names}:
                 return None, None, [UNVERIFIED_NOTE]
+            check_gti_boundaries(hdu, EventTableError, cancellation_check)
             if not same_time_reference(events.header, header):
                 return None, None, [UNVERIFIED_NOTE]
             conversion = gti_factors(hdu, event_unit, clock.offset)

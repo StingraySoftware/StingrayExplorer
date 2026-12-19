@@ -5,11 +5,7 @@ import warnings
 import numpy as np
 from stingray import EventList
 
-from .event_gti_clock import _seconds_per
-
-
-class EventTableError(ValueError):
-    """Fixed, user-facing guidance without paths or input values."""
+from .event_gti_clock import EventTableError, _seconds_per
 
 
 def _factor(unit, kind):

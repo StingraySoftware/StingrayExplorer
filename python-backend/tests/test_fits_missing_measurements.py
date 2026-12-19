@@ -44,6 +44,49 @@ def _write_observation(
         hdus.writeto(path, checksum=True)
 
 
+@pytest.mark.parametrize("mode", ["preview", "full", "index", "generic"])
+def test_missing_m82_gti_boundary_is_not_exposure(tmp_path, mode):
+    raw = m82.reference_events()
+    path = tmp_path / "m82-null-stop.evt"
+    with fits.open(m82.OBSERVATION) as hdus:
+        gti = hdus[2]
+        ticks = np.ldexp(gti.data["Stop"], 24).astype(np.int64)
+        np.testing.assert_array_equal(np.ldexp(ticks.astype(float), -24), raw.gti[:, 1])
+        stop = fits.Column(name="Stop", format="K", unit="s", array=ticks)
+        hdus[2] = fits.BinTableHDU.from_columns(
+            [gti.columns[0], stop], header=gti.header
+        )
+        hdus[2].header.append(fits.Card.fromstring("TSCAL2  = 5.9604644775390625E-08"))
+        hdus[2].header["TNULL2"] = int(ticks[0])
+        if mode == "generic":
+            del hdus[3]
+            hdus[1] = fits.BinTableHDU.from_columns(
+                [hdus[1].columns[0], hdus[1].columns[4]], header=hdus[1].header
+            )
+        hdus.writeto(path, checksum=True)
+    state = StateManager()
+    service = DataService(state)
+    with path.open("rb") as stream:
+        source = GrantedReadFile(path, stream, path.stat().st_size)
+        if mode == "preview":
+            result = service.get_file_metadata(str(path), _file_source=source)
+        elif mode == "index":
+            result = service.load_event_list_by_event_count(
+                str(path), "selected", start_index=37, count=91, _file_source=source
+            )
+        else:
+            result = service.load_event_list(
+                str(path),
+                "selected",
+                fmt="fits" if mode == "generic" else "ogip",
+                _file_source=source,
+            )
+    assert not result["success"]
+    assert result["error"] == "invalid_event_table"
+    assert "GTI" in result["message"] and "STOP" in result["message"]
+    assert state.get_event_data("selected") is None
+
+
 def _missing_coordinate(path, raw, field):
     with fits.open(m82.OBSERVATION) as hdus:
         original = hdus[1]

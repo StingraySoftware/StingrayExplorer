@@ -59,6 +59,7 @@ from .event_gti_clock import (
 )
 from .event_selection import selection_mask
 from .event_tables import EventTableError, EventTableReader
+from .fits_nulls import check_gti_boundaries, missing_codes
 from .generic_event_fits import read_generic_events
 from .event_calibration import (
     IncompatibleResponse, calibration_status, channel_range, check_response_identity, mark_import,
@@ -633,7 +634,7 @@ def _preview_event_hdu(hdus):
     return fallback
 
 
-def _preview_gtis(hdus, events, clock):
+def _preview_gtis(hdus, events, clock, cancellation_check=None):
     """Intersect repeated GTI extensions on the photon clock, independent of order."""
     first_name = None
     common = None
@@ -646,6 +647,7 @@ def _preview_gtis(hdus, events, clock):
         if not {"START", "STOP"} <= {key.upper() for key in hdu.columns.names}:
             continue
         first_name = name
+        check_gti_boundaries(hdu, EventTableError, cancellation_check)
         conversion = None
         if clock is not None and same_time_reference(events.header, hdu.header):
             conversion = gti_factors(hdu, events.header.get("TIMEUNIT", "s"), clock.offset)
@@ -1008,24 +1010,12 @@ def _fits_measurement_masks(reader, rows, cancellation_check):
     required = {reader.time_column: "time", reader.detector_key: "detector ID"}
     masks = {}
     for name in set(fields.values()).union(required.keys() & set(columns.names)):
-        null = columns[name].null
-        if null is None:
-            continue
-        # Select rows before allocating a mask even for a sparse read.
-        stored = np.asarray(hdu.data)[name][rows]
-        if stored.dtype.kind not in "iu":
-            continue
-        missing = None
-        for first, block in _validation_blocks(stored, cancellation_check):
-            invalid = block == null
-            if invalid.any():
-                if name in required:
-                    raise EventTableError(
-                        f"The selected FITS rows contain a missing {required[name]}."
-                    )
-                if missing is None:
-                    missing = np.zeros(stored.shape, dtype=bool)
-                missing[first : first + len(block)] = invalid
+        failure = None
+        if name in required:
+            failure = EventTableError(
+                f"The selected FITS rows contain a missing {required[name]}."
+            )
+        missing = missing_codes(hdu, name, rows, cancellation_check, required=failure)
         if missing is not None:
             masks[name] = missing
     return {attr: masks[name] for attr, name in fields.items() if name in masks}
@@ -3613,7 +3603,7 @@ class DataService(BaseService):
                     re.search(r"GTI[0-9]{2}", hdu.name.upper()) for hdu in hdulist
                 )
                 if not detector_gtis:
-                    original_gti = _preview_gtis(hdulist, events_hdu, clock)
+                    original_gti = _preview_gtis(hdulist, events_hdu, clock, cancellation_check)
 
             _raise_if_cancelled(cancellation_check)
             if detector_gtis:
@@ -3692,6 +3682,8 @@ class DataService(BaseService):
                 message="File metadata preview cancelled",
                 error="metadata_cancelled",
             )
+        except EventTableError as exc:
+            return self.create_result(False, None, str(exc), error="invalid_event_table")
         except Exception:
             return self.create_result(
                 success=False,
