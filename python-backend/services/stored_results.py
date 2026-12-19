@@ -142,7 +142,10 @@ def deadtime_units(operation: str, norm: str) -> dict[str, str]:
     from .spectrum_products import _unit
 
     if operation == "deadtime_pds_correction" and norm == "leahy":
-        columns = ("power_model", "power_uncorrected", "power_corrected")
+        columns = (
+            "power_model", "power_uncorrected", "power_corrected",
+            "power_uncorrected_err", "power_corrected_err",
+        )
     elif operation == "deadtime_fad_correction" and norm in ("abs", "frac", "none", "leahy"):
         columns = ("pds1", "pds2", "ptot", "cs", "cs_real")
     else:

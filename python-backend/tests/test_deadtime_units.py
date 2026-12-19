@@ -31,7 +31,10 @@ def _export_deadtime(directory, kind):
         result = service.calculate_pds_correction(
             "two", dt, 24 * dt, float(4 * a.dt), limit_k=12, output_name=kind
         )
-        fields = ("power_model", "power_uncorrected", "power_corrected")
+        fields = (
+            "power_model", "power_uncorrected", "power_corrected",
+            "power_uncorrected_err", "power_corrected_err",
+        )
         unit = u.one
     else:
         result = service.calculate_fad_correction(

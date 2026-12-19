@@ -12,6 +12,9 @@ export interface PdsCorrectionData {
   freq: number[];
   power_uncorrected: Array<number | null>;
   power_corrected: Array<number | null>;
+  /** Stingray periodogram standard errors, absent in older saved results. */
+  power_uncorrected_err?: Array<number | null>;
+  power_corrected_err?: Array<number | null>;
   /** Older projects have only the measured and corrected powers. */
   power_model?: Array<number | null>;
   rate: number;

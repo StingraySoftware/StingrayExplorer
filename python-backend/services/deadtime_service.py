@@ -37,6 +37,7 @@ from .scientific_compatibility import (
     correct_pds_deadtime,
     stored_gti,
 )
+from .spectrum_products import input_snapshot
 from .stored_results import deadtime_units, output_name_error, publish_record, stored_result_field
 
 # Below this many averaged segments the FAD correction is unreliable
@@ -56,7 +57,9 @@ def _deadtime_grid_error(gti, duration, dt, *, sigma, budget: int) -> Optional[s
         bins = np.rint(np.longdouble(duration) / dt)
         windows = np.sum(segment_counts(np.asarray(gti, dtype=np.longdouble), duration))
         estimates = [
-            (bins * (384 if paired else 256), "time bins", "Increase dt or shorten the segment"),
+            # The model also retains and serializes both standard-error
+            # columns, including temporary copies for named publication.
+            (bins * (384 if paired else 320), "time bins", "Increase dt or shorten the segment"),
             (fft_segment_bytes(windows, paired=paired), "segment boundaries",
              "Use longer segments or a shorter time selection"),
         ]
@@ -100,13 +103,33 @@ def _check_fad_smoothing(sigma: float, warnings: List[str]) -> None:
         )
 
 
+def _nustar_module(events) -> Optional[str]:
+    mission = str(getattr(events, "mission", "")).strip().lower()
+    instrument = str(getattr(events, "instr", "")).strip().upper()
+    if mission == "nustar" and instrument in ("FPMA", "FPMB"):
+        return f"NuSTAR {instrument}"
+    return None
+
+
+def _nustar_local_clock(events):
+    return (
+        _nustar_module(events) is not None
+        and str(getattr(events, "timesys", "")).strip().upper() == "TT"
+        and str(getattr(events, "timeref", "")).strip().upper() == "LOCAL"
+    )
+
+
 def _single_counter(events) -> Optional[str]:
-    """Identify a single physical counter only for known detector columns.
+    """Identify a single physical counter from known instrument metadata.
 
     Detector numbers alone are local to the instrument. For example NuSTAR
-    FPMA and FPMB can both contain DET_ID 0. A mixed list can also include
+    FPMA and FPMB can both contain DET_ID 0, and all four chips in a module
+    share that module's dead time. A mixed list can also include
     counters outside the common exposure, so do not infer a conflict there.
     """
+    module = _nustar_module(events)
+    if module:
+        return module
     mission = str(getattr(events, "mission", "")).strip().lower()
     instrument = str(getattr(events, "instr", "")).strip().lower()
     if mission in ("xte", "rxte") and instrument == "pca":
@@ -242,6 +265,18 @@ class DeadtimeService(BaseService):
             if captured is None:
                 return self.create_result(False, message="The original event list was deleted")
             selected_events, dataset_id = captured
+            if _nustar_module(selected_events):
+                warning_messages.append(
+                    "NuSTAR detector-wide events and vetoes outside the selected source "
+                    "can contribute dead time. The Zhang model uses the selected detected "
+                    "rate plus the requested background_rate. Use a justified total rate "
+                    "and the housekeeping-based livetime for exposure measurements."
+                )
+            if _nustar_local_clock(selected_events):
+                warning_messages.append(
+                    "The NuSTAR input uses the TT LOCAL spacecraft clock. Apply the mission "
+                    "timing corrections before comparing periods with a Solar System ephemeris."
+                )
             selected_n_events = (
                 0 if selected_events.time is None else int(len(selected_events.time))
             )
@@ -426,6 +461,22 @@ class DeadtimeService(BaseService):
                 "warnings": warning_messages,
                 "selection": selection_record(event_list),
             }
+            # Stingray propagates its periodogram standard errors with the
+            # same factor as the powers. Keep undefined or unphysical
+            # errors unavailable while preserving the original powers.
+            for label, spectrum in (("uncorrected", pds), ("corrected", corrected)):
+                errors = getattr(spectrum, "power_err", None)
+                if errors is None:
+                    continue
+                values = np.ma.asarray(errors, dtype=float).filled(np.nan)
+                if values.shape != np.shape(pds.freq):
+                    warning_messages.append(f"The {label} power uncertainties are not aligned with the frequency grid.")
+                    continue
+                if np.any(np.isfinite(values) & (values < 0)):
+                    warning_messages.append(
+                        f"Some {label} power uncertainties are negative and are reported as unavailable."
+                    )
+                result_data[f"power_{label}_err"] = finite_list(np.where(values >= 0, values, np.nan))
             with self.state.guard_event_source(event_list_name, dataset_id):
                 stored_error = publish_record(
                     self.state,
@@ -437,6 +488,8 @@ class DeadtimeService(BaseService):
                         "name": event_list_name,
                         "dataset_id": dataset_id,
                         "selection": selection_record(event_list),
+                        **({"inputs": [input_snapshot(event_list_name, selected_events, dataset_id)]}
+                           if output_name is not None else {}),
                     },
                     parameters={
                         "dt": actual_dt,
@@ -451,7 +504,11 @@ class DeadtimeService(BaseService):
                         "fft_origin_s": fft_origin,
                         **guard,
                     },
-                    units=deadtime_units("deadtime_pds_correction", result_data["norm"]),
+                    units={
+                        key: unit
+                        for key, unit in deadtime_units("deadtime_pds_correction", result_data["norm"]).items()
+                        if key in result_data
+                    },
                 )
             if stored_error:
                 return self.create_result(
@@ -641,6 +698,17 @@ class DeadtimeService(BaseService):
                     )
 
             warning_messages: List[str] = []
+            if _nustar_module(events1) or _nustar_module(events2):
+                warning_messages.append(
+                    "NuSTAR FAD corrects Fourier powers. Absolute livetime and exposure "
+                    "require housekeeping-based measurements. The PRIOR column of a "
+                    "screened or aperture-filtered list omits other detector events."
+                )
+            if _nustar_local_clock(events1) or _nustar_local_clock(events2):
+                warning_messages.append(
+                    "The NuSTAR inputs use the TT LOCAL spacecraft clock. Apply the "
+                    "mission timing corrections before comparing periods with a Solar System ephemeris."
+                )
             if not np.isclose(requested_segment_size, segment_size, rtol=1e-12, atol=0):
                 warning_messages.append(
                     f"FAD segment_size was rounded from {requested_segment_size:g}s to "
@@ -762,6 +830,10 @@ class DeadtimeService(BaseService):
                             selection_record(events1),
                             selection_record(events2),
                         ],
+                        **({"inputs": [
+                            input_snapshot(event_list_1_name, events1, first_id),
+                            input_snapshot(event_list_2_name, events2, second_id),
+                        ]} if output_name is not None else {}),
                     },
                     parameters={
                         "dt": result_data["dt"],

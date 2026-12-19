@@ -9,6 +9,7 @@ import { STORED_RESULTS_QUERY_KEY } from '@/components/analysis/StoredResult';
 import { captureBackendEpoch, publishBackendEpoch } from '@/api/backendEpoch';
 import { rememberAnalysis, restoreAnalyses, savedAnalyses } from '@/api/projectResults';
 import capture from '@/test/crabDeadtime.json';
+import nustarCapture from '@/test/nustarDeadtime.json';
 import DeadTimeCorrectionsPage from './index';
 
 // Native views from tests.check_mission_fft --check ... --deadtime-capture ... .
@@ -28,9 +29,9 @@ async function select(label: string, detector: 1 | 2) {
   await userEvent.click(await screen.findByRole('option', { name: new RegExp('laxpc_' + detector) }));
 }
 
-function page(managed = false) {
+function page(managed = false, eventRows: unknown = capture.events) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  client.setQueryData(EVENT_LISTS_QUERY_KEY, capture.events);
+  client.setQueryData(EVENT_LISTS_QUERY_KEY, eventRows);
   const component = <DeadTimeCorrectionsPage />;
   const result = render(<QueryClientProvider client={client}>
     <MemoryRouter>{managed ? <BackendStatusProvider>{component}</BackendStatusProvider> : component}</MemoryRouter>
@@ -105,6 +106,37 @@ describe('Dead-time correction on AstroSat Crab detectors', () => {
     expect(screen.getByText(/Normalization fixed to Leahy/)).toBeInTheDocument();
     const data = model.result;
     await plotAt(0, data.freq, [data.power_uncorrected, data.power_corrected, data.power_model]);
+    expect(screen.queryByLabelText('Show power uncertainties')).toBeNull();
+  });
+
+  it('shows optional measured NuSTAR Zhang power uncertainties and preserves the FAD result', async () => {
+    // Both records were saved and reopened through the actual NuSTAR
+    // backend workflow in tests.test_nustar_deadtime.
+    const measured = nustarCapture.views['Dead-time PDS Correction'].result;
+    const pair = nustarCapture.views['FAD Correction'].result;
+    restoreAnalyses(nustarCapture.views);
+    page(false, nustarCapture.events);
+    expect(screen.getAllByText(/TT LOCAL spacecraft clock/)).toHaveLength(2);
+    expect(screen.getByText(/Absolute livetime and exposure/)).toBeInTheDocument();
+    await plotAt(0, measured.freq, [measured.power_uncorrected, measured.power_corrected, measured.power_model]);
+    await plotAt(1, pair.freq, [pair.pds1, pair.pds2, pair.ptot]);
+    const plots = () => document.querySelectorAll<HTMLElement & { data: Array<Record<string, unknown>> }>('.js-plotly-plot');
+    expect(plots()[0].data[0]).not.toHaveProperty('error_y.visible', true);
+    fireEvent.click(screen.getByLabelText('Show power uncertainties'));
+    await waitFor(() => {
+      expect(plots()[0].data[0]).toMatchObject({
+        error_y: { array: measured.power_uncorrected_err, visible: true },
+      });
+      expect(plots()[0].data[1]).toMatchObject({
+        error_y: { array: measured.power_corrected_err, visible: true },
+      });
+      expect(plots()[0].data[2]).not.toHaveProperty('error_y.visible', true);
+      expect(plots()[1].data.every(trace => !(trace.error_y as { visible?: boolean })?.visible)).toBe(true);
+    });
+    fireEvent.click(screen.getByLabelText('Show power uncertainties'));
+    await waitFor(() => expect(plots()[0].data[0]).not.toHaveProperty('error_y.visible', true));
+    expect(savedAnalyses()['Dead-time PDS Correction'].resultIdentity?.resultId)
+      .toBe(nustarCapture.views['Dead-time PDS Correction'].resultIdentity.resultId);
   });
 
   it('reports the FAD scatter without diagnosing detector dependence and displays signed CS', async () => {

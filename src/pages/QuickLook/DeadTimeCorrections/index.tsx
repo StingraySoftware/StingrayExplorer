@@ -219,6 +219,11 @@ const DeadTimeCorrectionsPage: React.FC = () => {
 
   const modelAvailable = Array.isArray(pdsResult?.power_model) && pdsResult.power_model.length === pdsResult.freq.length;
   const [showModel, setShowModel] = useWorkspaceState('QuickLook/DeadTimeCorrections:showModel', true);
+  const [showPdsErrors, setShowPdsErrors] = useWorkspaceState('QuickLook/DeadTimeCorrections:showPdsErrors', false);
+  const uncorrectedErrors = pdsResult?.power_uncorrected_err;
+  const correctedErrors = pdsResult?.power_corrected_err;
+  const hasUncorrectedErrors = Array.isArray(uncorrectedErrors) && uncorrectedErrors.length === pdsResult?.freq.length;
+  const hasCorrectedErrors = Array.isArray(correctedErrors) && correctedErrors.length === pdsResult?.freq.length;
   const pdsTraces: Data[] = pdsResult
     ? [
         {
@@ -228,6 +233,9 @@ const DeadTimeCorrectionsPage: React.FC = () => {
           mode: 'lines',
           line: { width: 1 },
           name: 'Uncorrected',
+          ...(showPdsErrors && hasUncorrectedErrors ? {
+            error_y: { type: 'data', array: uncorrectedErrors, visible: true },
+          } : {}),
         } as Data,
         {
           x: pdsResult.freq,
@@ -236,6 +244,9 @@ const DeadTimeCorrectionsPage: React.FC = () => {
           mode: 'lines',
           line: { width: 1 },
           name: 'Dead-time corrected',
+          ...(showPdsErrors && hasCorrectedErrors ? {
+            error_y: { type: 'data', array: correctedErrors, visible: true },
+          } : {}),
         } as Data,
         ...(showModel && modelAvailable ? [{
           x: pdsResult.freq,
@@ -664,6 +675,10 @@ const DeadTimeCorrectionsPage: React.FC = () => {
                   {modelAvailable && <FormControlLabel
                     label="Show Zhang model"
                     control={<Switch size="small" checked={showModel} onChange={event => setShowModel(event.target.checked)} />}
+                  />}
+                  {(hasUncorrectedErrors || hasCorrectedErrors) && <FormControlLabel
+                    label="Show power uncertainties"
+                    control={<Switch size="small" checked={showPdsErrors} onChange={event => setShowPdsErrors(event.target.checked)} />}
                   />}
                   <FormControlLabel
                     control={
