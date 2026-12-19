@@ -293,6 +293,31 @@ the export receipt. Both stored records must be unchanged, and the
 exported columns, units, shift, warnings and provenance must belong
 to the earlier result.
 
+To check display precision, start again with the unmodified M82 project.
+On **Cross Correlation**, check that **Compute** requires both lists.
+Select ``a`` and ``b``. In both sets of photon filters enter the time
+interval ``503797855.03125, 503797855.0625`` in TDB seconds. Use
+``0.000030517578125`` s (32 PCA ticks), same mode, no normalization,
+and store as ``fine_shift``. Expect 1,024 lags and −0.000030517578125 s.
+The two and one selected photons test display precision only.
+
+Clear both time filters. Check that the earlier result indicates a
+change of inputs. Use 32 s bins and variance normalization, and store
+as ``undefined_shift``. Check for a warning about negative variance and
+no shift. Switch to two bands of ``a``, 0.125 s bins and no normalization.
+With [0.5, 3) and [2, 10) keV check the shared-photon warning. Change
+the first upper bound to 2 keV. Check that the warning clears and
+the previews show 28 and 844 events. Store as ``energy_shift`` and
+expect 792 lags at a peak shift of zero.
+
+Save a new project and run
+``python -m tests.test_rxte_fine_shift PROJECT --controls``.
+The checker verifies source identities, time intervals, units and exact
+lag axes against Stingray. Allow absolute differences of 2 × 10⁻¹⁵
+and 10⁻¹² counts² for the fine and energy-selected direct sums,
+respectively, to accommodate summation order. The variance example
+must preserve all three lag coordinates with undefined values.
+
 RXTE bands with one exposure per row
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

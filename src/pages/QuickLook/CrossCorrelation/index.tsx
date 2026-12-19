@@ -28,6 +28,7 @@ import { StoreAsField, StoredResultNotice, storeAsError, storeAsParam } from '@/
 import { correlationApi, CorrelationData } from '@/api/correlationApi';
 import SchemaForm from '@/components/forms/SchemaForm';
 import { parseSchemaValue, useFormSchema } from '@/components/forms/schemaValues';
+import ShiftChip from './ShiftChip';
 
 const form = quickLookFields.CrossCorrelation;
 
@@ -164,13 +165,7 @@ const CrossCorrelationPage: React.FC = () => {
                 {result && <Chip size="small" label={`n: ${result.n.toLocaleString()}`} variant="outlined" />}
                 {result && <Chip size="small" label={`dt: ${result.dt} s`} variant="outlined" />}
                 {result && <Chip size="small" label={`mode: ${result.mode}`} variant="outlined" />}
-                {hasTimeShift && result && (
-                  <Chip
-                    size="small"
-                    color="secondary"
-                    label={`time shift: ${result.time_shift?.toFixed(4)} s`}
-                  />
-                )}
+                {result && <ShiftChip shift={result.time_shift} />}
               </Box>
               {error && (
                 <Alert severity="error" sx={{ mb: 1 }}>
