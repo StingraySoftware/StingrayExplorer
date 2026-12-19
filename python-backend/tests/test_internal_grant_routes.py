@@ -3,22 +3,25 @@
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
+from hashlib import sha256
 import time
 from pathlib import Path
 
 import httpx
 import pytest
 from main import BACKEND_SESSION_HEADER, create_app
-from routes import internal_grant_routes
 from routes.internal_grant_routes import GRANT_ISSUER_HEADER
 from services.utility_helpers import (
-    FileGrantEligibilityError,
     FILE_GRANT_SECRET_ENV,
     FILE_GRANT_TTL_SECONDS,
     FILE_GRANT_VERSION,
     verify_file_grant,
 )
 from services.windows_secure_fs import WINDOWS_FILE_GRANT_VERSION
+from tests.mission_rxte import OBSERVATION, SHA256
+from tests.mission_session import grant_session as grant_session, run_async
 
 SESSION_SECRET = "session-secret-for-route-tests-32-bytes"
 ISSUER_SECRET = "issuer-secret-for-route-tests-32-bytes"
@@ -28,6 +31,13 @@ ISSUER_HEADERS = {
     GRANT_ISSUER_HEADER: ISSUER_SECRET,
 }
 ISSUE_PATH = "/internal/file-grants/issue"
+
+
+def _selected_observation(directory):
+    selected = directory / "selected.evt.gz"
+    shutil.copyfile(OBSERVATION, selected)
+    assert sha256(selected.read_bytes()).hexdigest() == SHA256
+    return selected
 
 
 def make_client(*, issuer_secret: str | None = ISSUER_SECRET):
@@ -42,8 +52,7 @@ def make_client(*, issuer_secret: str | None = ISSUER_SECRET):
 
 @pytest.mark.asyncio
 async def test_renderer_session_alone_cannot_issue_file_grants(tmp_path):
-    selected = tmp_path / "selected.fits"
-    selected.write_bytes(b"fits")
+    selected = _selected_observation(tmp_path)
     async with make_client() as client:
         missing = await client.post(
             ISSUE_PATH,
@@ -73,8 +82,7 @@ async def test_renderer_session_alone_cannot_issue_file_grants(tmp_path):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("origin", ["null", "http://localhost:5173"])
 async def test_any_browser_origin_is_rejected_even_with_both_secrets(tmp_path, origin):
-    selected = tmp_path / "selected.fits"
-    selected.write_bytes(b"fits")
+    selected = _selected_observation(tmp_path)
     async with make_client() as client:
         response = await client.post(
             ISSUE_PATH,
@@ -86,63 +94,69 @@ async def test_any_browser_origin_is_rejected_even_with_both_secrets(tmp_path, o
     assert "grant" not in response.json()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("configured_secret", [None, "too-short"])
-async def test_missing_or_weak_issuer_configuration_fails_closed(
-    tmp_path, configured_secret, monkeypatch
-):
-    selected = tmp_path / "selected.fits"
-    selected.write_bytes(b"fits")
+def test_missing_or_weak_issuer_configuration_fails_closed(tmp_path, configured_secret, grant_session):
+    grant_session.submit(run_async, _missing_or_weak_issuer, tmp_path, configured_secret).result(timeout=60)
+
+
+async def _missing_or_weak_issuer(tmp_path, configured_secret):
+    # The disposable child owns its test-only grant configuration. Do not
+    # change application credentials in the parent process.
+    selected = _selected_observation(tmp_path)
     if configured_secret is None:
-        monkeypatch.delenv(FILE_GRANT_SECRET_ENV, raising=False)
-    async with make_client(issuer_secret=configured_secret) as client:
-        response = await client.post(
-            ISSUE_PATH,
-            headers=ISSUER_HEADERS,
-            json={"path": str(selected), "access": "read"},
-        )
-
-    assert response.status_code == 503
-    assert ISSUER_SECRET not in response.text
-
-
-@pytest.mark.asyncio
-async def test_ineligible_native_path_returns_bounded_actionable_400(
-    tmp_path, monkeypatch
-):
-    selected = tmp_path / "selected.fits"
-
-    def reject_ineligible_path(*_args, **_kwargs):
-        raise FileGrantEligibilityError(
-            "Windows reparse points, junctions, and symbolic links are not supported"
-        )
-
-    monkeypatch.setattr(
-        internal_grant_routes,
-        "issue_file_grant",
-        reject_ineligible_path,
-    )
-    async with make_client() as client:
-        response = await client.post(
-            ISSUE_PATH,
-            headers=ISSUER_HEADERS,
-            json={"path": str(selected), "access": "read"},
-        )
-
-    assert response.status_code == 400
-    detail = response.json()["detail"]
-    assert detail == (
-        "Windows reparse points, junctions, and symbolic links are not supported"
-    )
-    assert len(detail) <= 256
-    assert str(selected) not in response.text
+        os.environ.pop(FILE_GRANT_SECRET_ENV, None)
+    try:
+        async with make_client(issuer_secret=configured_secret) as client:
+            response = await client.post(
+                ISSUE_PATH, headers=ISSUER_HEADERS,
+                json={"path": str(selected), "access": "read"},
+            )
+        assert response.status_code == 503
+        assert ISSUER_SECRET not in response.text
+    finally:
+        os.environ[FILE_GRANT_SECRET_ENV] = ISSUER_SECRET
 
 
 @pytest.mark.asyncio
-async def test_main_can_issue_and_verify_read_and_write_grants(tmp_path, monkeypatch):
-    monkeypatch.setenv(FILE_GRANT_SECRET_ENV, ISSUER_SECRET)
-    selected = tmp_path / "selected.fits"
-    selected.write_bytes(b"fits")
+async def test_ineligible_native_path_returns_bounded_actionable_400(tmp_path):
+    real_parent = tmp_path / "actual-observation"
+    real_parent.mkdir()
+    selected = _selected_observation(real_parent)
+    junction = None
+    if os.name == "nt":
+        junction = tmp_path / "junction-parent"
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(junction), str(real_parent)],
+                       check=True, capture_output=True, text=True)
+        ineligible = junction / selected.name
+    else:
+        # A real directory containing an actual FITS is not a regular input
+        # file. The POSIX issuer rejects it without following a fabricated path.
+        ineligible = real_parent
+    try:
+        async with make_client() as client:
+            response = await client.post(ISSUE_PATH, headers=ISSUER_HEADERS,
+                                         json={"path": str(ineligible), "access": "read"})
+        assert response.status_code == 400
+        detail = response.json()["detail"]
+        if os.name == "nt":
+            assert "junction" in detail.lower() or "reparse" in detail.lower()
+        else:
+            assert detail == "The selected path is not eligible for the requested access"
+        assert len(detail) <= 256
+        assert str(ineligible) not in response.text
+        assert sha256(selected.read_bytes()).hexdigest() == SHA256
+    finally:
+        if junction is not None:
+            junction.rmdir()
+
+
+def test_main_can_issue_and_verify_read_and_write_grants(tmp_path, grant_session):
+    grant_session.submit(run_async, _issue_and_verify_native_grants, tmp_path).result(timeout=60)
+
+
+async def _issue_and_verify_native_grants(tmp_path):
+    os.environ[FILE_GRANT_SECRET_ENV] = ISSUER_SECRET
+    selected = _selected_observation(tmp_path)
     destination = tmp_path / "export.ecsv"
     before = int(time.time())
 
@@ -186,8 +200,7 @@ async def test_main_can_issue_and_verify_read_and_write_grants(tmp_path, monkeyp
 
 @pytest.mark.asyncio
 async def test_issuer_request_is_strict_bounded_and_hidden_from_openapi(tmp_path):
-    selected = tmp_path / "selected.fits"
-    selected.write_bytes(b"fits")
+    selected = _selected_observation(tmp_path)
     async with make_client() as client:
         invalid_access = await client.post(
             ISSUE_PATH,
