@@ -1,6 +1,7 @@
 """Prepare an observation-only project for native mission-clock qualification."""
 
 import argparse
+import json
 from hashlib import sha256
 from pathlib import Path
 from zipfile import ZipFile
@@ -13,11 +14,13 @@ from stingray.deadtime.fad import FAD
 from stingray.varenergyspectrum import CountSpectrum, CovarianceSpectrum, LagSpectrum, RmsSpectrum
 
 from models.event_selection import EventSelection
+from services.data_service import DataService
 from services.derived_events import DerivedEventService
 from services.project_archive import ArrayReader, verify
 from services.project_service import ProjectService, decode
 from services.state_manager import StateManager
-from tests.mission_astrosat import detector_pair
+from services.stored_results import list_stored_records
+from tests.mission_astrosat import SHA256, detector_pair
 from tests.mission_rxte import observed_window, reference_events
 from tests.mission_session import _start_session, grant
 from tests.test_deadtime_mission_clock import _independent_fractional_fad, _relative
@@ -67,7 +70,7 @@ def compare(actual, expected):
     )
 
 
-def check(path):
+def check(path, *, deadtime_capture=None):
     ids, state, views = read(path)
     original, _, _ = read(path.with_name("fft-input.srproj"))
     assert ids == original
@@ -129,6 +132,31 @@ def check(path):
                 compare(item["power_model"], 2 * direct_model.power / corrected.power)
         print(name, provenance["result_id"], len(record["freq"]), "bins")
 
+
+    if deadtime_capture:
+        # Keep only verified native views and their actual selector entries.
+        _start_session()
+        reopened = StateManager()
+        loaded = ProjectService(reopened).reopen(str(path), grant(path, "read"))
+        assert loaded["success"], loaded["message"]
+        events = DataService(reopened).list_event_lists()["data"]
+        events = [row for row in events if row["dataset_id"] in pair]
+        assert {row["dataset_id"] for row in events} == set(pair)
+        labels = ("Dead-time PDS Correction", "FAD Correction")
+        assert records["crab_fad"]["provenance"]["parameters"]["fad_tolerance"] == 0.05
+        capture = {
+            "observation_sha256": SHA256,
+            "events": events,
+            "views": {label: views[label] for label in labels},
+            "listing": list_stored_records(reopened),
+        }
+        # The reopened workspace here is a separate in-memory copy.
+        assert reopened.remove_analysis_result("crab_model")
+        capture["after_removal"] = list_stored_records(reopened)
+        with deadtime_capture.open("x", encoding="utf-8") as output:
+            json.dump(capture, output, allow_nan=False, indent=2)
+            output.write("\n")
+        return
 
     check_pair(state, views, pair, local, origin, dt, segment)
     check_energy(state, views, ids["m82_96s"])
@@ -267,10 +295,14 @@ if __name__ == "__main__":
     action.add_argument("--prepare", type=Path)
     action.add_argument("--check", type=Path)
     action.add_argument("--reopened", type=Path)
+    parser.add_argument("--deadtime-capture", type=Path,
+                        help="With --check, verify only the two dead-time views and save new JSON")
     args = parser.parse_args()
+    if args.deadtime_capture and not args.check:
+        parser.error("--deadtime-capture requires --check")
     if args.prepare:
         prepare(args.prepare.resolve())
     elif args.reopened:
         check_reopened(args.reopened.resolve())
     else:
-        check(args.check.resolve())
+        check(args.check.resolve(), deadtime_capture=args.deadtime_capture)

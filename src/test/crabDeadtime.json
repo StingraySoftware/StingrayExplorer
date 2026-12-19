@@ -1,0 +1,324 @@
+{
+  "observation_sha256": "c8b71a5caf767852d31cadec887d6cc70d63344d6fcf598ba7fd7d77553d9fe4",
+  "events": [
+    {
+      "name": "laxpc_1",
+      "calibration": {
+        "method": "file_energy"
+      },
+      "dataset_id": "e290799f-2457-4898-b0f7-3a98833e1df3",
+      "pulsar_clock_warnings": [
+        "TIMEREF is absent or unrecognized. Verify the input time reference before interpreting pulse phases.",
+        "TIMESYS differs from TDB and TCB. Check the ephemeris time scale before comparing frequencies or arrival times."
+      ],
+      "n_events": 139,
+      "time_range": [
+        399101682.7711911,
+        399101682.9586012
+      ],
+      "has_energy": true,
+      "has_pi": false,
+      "has_detector_id": true,
+      "lineage": {
+        "operation": "split_detector",
+        "parents": [
+          {
+            "name": "crab",
+            "dataset_id": "08cd85fe-66a8-493d-8f0e-d93d2b2d101c",
+            "n_events": 679
+          }
+        ],
+        "parameters": {
+          "output_name": "laxpc_01",
+          "duration_s": null,
+          "detector_id": 1
+        },
+        "stingray_version": "2.3.2"
+      },
+      "mission": "astrosat",
+      "gti_count": 1
+    },
+    {
+      "name": "laxpc_2",
+      "calibration": {
+        "method": "file_energy"
+      },
+      "dataset_id": "dfc01b8a-15f2-46a3-a354-98d12bf3e299",
+      "pulsar_clock_warnings": [
+        "TIMEREF is absent or unrecognized. Verify the input time reference before interpreting pulse phases.",
+        "TIMESYS differs from TDB and TCB. Check the ephemeris time scale before comparing frequencies or arrival times."
+      ],
+      "n_events": 540,
+      "time_range": [
+        399101682.77008116,
+        399101682.95801115
+      ],
+      "has_energy": true,
+      "has_pi": false,
+      "has_detector_id": true,
+      "lineage": {
+        "operation": "split_detector",
+        "parents": [
+          {
+            "name": "crab",
+            "dataset_id": "08cd85fe-66a8-493d-8f0e-d93d2b2d101c",
+            "n_events": 679
+          }
+        ],
+        "parameters": {
+          "output_name": "laxpc_02",
+          "duration_s": null,
+          "detector_id": 2
+        },
+        "stingray_version": "2.3.2"
+      },
+      "mission": "astrosat",
+      "gti_count": 1
+    }
+  ],
+  "views": {
+    "Dead-time PDS Correction": {
+      "result": {
+        "freq": [
+          208.3333385416668,
+          416.6666770833336,
+          625.0000156250004,
+          833.3333541666672,
+          1041.666692708334,
+          1250.0000312500008,
+          1458.3333697916676,
+          1666.6667083333343,
+          1875.000046875001,
+          2083.333385416668,
+          2291.666723958335
+        ],
+        "power_model": [
+          1.5687010321226824,
+          1.5726140450573434,
+          1.578838747414295,
+          1.5869509360068357,
+          1.5963977787513566,
+          1.6065354892071944,
+          1.6166731995391408,
+          1.626120041931256,
+          1.6342322300464518,
+          1.640456931926892,
+          1.6443699445079865
+        ],
+        "power_uncorrected": [
+          1.5767197990563353,
+          1.3848159607588835,
+          1.572927197175746,
+          1.3445065176908753,
+          1.6244165233725965,
+          2.595903165735568,
+          1.5260299653927092,
+          1.4040968342644318,
+          1.9205551119490207,
+          1.61704623663404,
+          1.8575636935563844
+        ],
+        "power_corrected": [
+          2.0102234482791186,
+          1.761164432063034,
+          1.9925115212073041,
+          1.6944525343347907,
+          2.0351024600437055,
+          3.2316785818614124,
+          1.8878644933654234,
+          1.7269288835489178,
+          2.350406602731646,
+          1.9714583237910992,
+          2.2593014421851256
+        ],
+        "rate": 2868.589815304489,
+        "n_events": 537,
+        "exposure": 0.18719999532,
+        "selected_n_events": 540,
+        "gti_exposure": 0.188789963722229,
+        "rate_population": "accepted_pds_segments",
+        "n_segments": 39,
+        "dt": 0.000199999995,
+        "segment_size": 0.00479999988,
+        "requested_dt": 0.000199999995,
+        "requested_segment_size": 0.00479999988,
+        "dead_time": 3.9999999e-05,
+        "background_rate": 0,
+        "limit_k": 12,
+        "norm": "leahy",
+        "warnings": [
+          "The input event list has a time resolution of 9.99999975e-06. Using a multiple of that as dt (0.000199999995).",
+          "537 of the 540 selected photons and 0.1872s of the 0.18879s GTI exposure contributed to the averaged PDS. The detected rate uses only accepted complete segments; photons outside those segments are excluded."
+        ],
+        "selection": null
+      },
+      "resultInputs": {
+        "operation": "pds_correction",
+        "output_name": "crab_model",
+        "event_list_name": "laxpc_2",
+        "expected_dataset_id": "dfc01b8a-15f2-46a3-a354-98d12bf3e299",
+        "dt": 0.000199999995,
+        "segment_size": 0.00479999988,
+        "dead_time": 3.9999999e-05,
+        "background_rate": 0,
+        "limit_k": 12
+      },
+      "resultIdentity": {
+        "resultId": "70d1f61e9507488ea470aa551f7b8bfc",
+        "backendGeneration": 1,
+        "backendSessionId": "8e81b69c-813c-4d99-92bd-e75e93f4bf4e",
+        "completedAt": "2026-12-19T15:29:55.922418+00:00"
+      },
+      "warnings": [
+        "The input event list has a time resolution of 9.99999975e-06. Using a multiple of that as dt (0.000199999995).",
+        "537 of the 540 selected photons and 0.1872s of the 0.18879s GTI exposure contributed to the averaged PDS. The detected rate uses only accepted complete segments; photons outside those segments are excluded."
+      ],
+      "stale": false
+    },
+    "FAD Correction": {
+      "result": {
+        "freq": [
+          208.3333385416668,
+          416.6666770833336,
+          625.0000156250004,
+          833.3333541666672,
+          1041.666692708334,
+          1250.0000312500008,
+          1458.3333697916676,
+          1666.6667083333343,
+          1875.000046875001,
+          2083.333385416668,
+          2291.666723958335
+        ],
+        "pds1": [
+          0.004123807418408383,
+          0.0026886979759932605,
+          0.005306749868638576,
+          0.005299900390849443,
+          0.0030548019385966906,
+          0.0035876068709856774,
+          0.0029121008434038983,
+          0.0038370798007415544,
+          0.003642576078968345,
+          0.004922335305999329,
+          0.0033979546251226254
+        ],
+        "pds2": [
+          0.0009746881009039562,
+          0.0007305910685553633,
+          0.0008124810798972879,
+          0.0007410019241918318,
+          0.0006883763866747367,
+          0.0011624706869885772,
+          0.0007780485030954357,
+          0.0006601736958222838,
+          0.001156527025419499,
+          0.0006715771421487421,
+          0.0008507589616049949
+        ],
+        "ptot": [
+          0.0008787838050676169,
+          0.0006382687683504364,
+          0.0007621245160892906,
+          0.0006730184208724572,
+          0.0005652460031610769,
+          0.0009049207412703549,
+          0.0006032364768009242,
+          0.0005955029380288216,
+          0.0008576182258011961,
+          0.0006670434692516677,
+          0.000605847839129571
+        ],
+        "cs": [
+          0.0005068813282134057,
+          0.00024518282410026967,
+          0.0003226665222735919,
+          0.00034164284959111607,
+          6.291946755237637e-05,
+          0.0002810134544698552,
+          6.35099451834961e-05,
+          9.485333821352814e-05,
+          0.0002402537655222094,
+          8.10702045787237e-05,
+          0.00033935358415946356
+        ],
+        "cs_real": [
+          0.0001916608447415976,
+          0.00024208848741953394,
+          0.00015935109854749548,
+          4.5838623911476937e-05,
+          6.203734724070345e-05,
+          0.00017790091106566555,
+          4.968885834076853e-05,
+          7.180110206661856e-05,
+          0.00021803247496935503,
+          3.755074212021641e-05,
+          0.00011573641208150379
+        ],
+        "n_segments": 34,
+        "dt": 0.000199999995,
+        "requested_segment_size": 0.00479999988,
+        "segment_size": 0.00479999988,
+        "norm": "frac",
+        "smoothing_length": 3,
+        "is_compliant": false,
+        "fad_delta": -0.056843850696298125,
+        "warnings": [
+          "\n        -------- FAD correction ----------\n        I smoothed over 3.0 power spectral bins\n        34 intervals averaged.\n        The uncorrected standard deviation of the Fourier\n        differences is 0.2936872161489342 (dead-time affected!)\n        The final standard deviation of the FAD-corrected\n        Fourier differences is 0.32349989034808335. For the results to be\n        acceptable, this should be close to 0.34299717028501764\n        to within 5.0 %.\n        In this case, the results ARE NOT complying.\n        Maybe something is not right.\n        ----------------------------------\n        ",
+          "FAD diagnostic failed. The scatter of the averaged, corrected Fourier differences is 5.68% below the theoretical value. The deviation must be less than 5%. Check for independent detectors and simultaneous exposure, and review the segment length and smoothing width."
+        ],
+        "selections": [
+          null,
+          null
+        ]
+      },
+      "resultInputs": {
+        "operation": "fad_correction",
+        "output_name": "crab_fad",
+        "event_list_1_name": "laxpc_1",
+        "event_list_2_name": "laxpc_2",
+        "expected_dataset_ids": [
+          "e290799f-2457-4898-b0f7-3a98833e1df3",
+          "dfc01b8a-15f2-46a3-a354-98d12bf3e299"
+        ],
+        "dt": 0.000199999995,
+        "segment_size": 0.00479999988,
+        "norm": "frac",
+        "smoothing_length": 3
+      },
+      "resultIdentity": {
+        "resultId": "c670ea617990447cbd469b5bd917fc07",
+        "backendGeneration": 1,
+        "backendSessionId": "8e81b69c-813c-4d99-92bd-e75e93f4bf4e",
+        "completedAt": "2026-12-19T15:29:34.878996+00:00"
+      },
+      "warnings": [],
+      "stale": false
+    }
+  },
+  "listing": [
+    {
+      "name": "crab_fad",
+      "kind": "fad_correction",
+      "result_id": "c670ea617990447cbd469b5bd917fc07",
+      "backend_session_id": "8e81b69c-813c-4d99-92bd-e75e93f4bf4e",
+      "created_at": "2026-12-19T15:29:34.878996+00:00"
+    },
+    {
+      "name": "crab_model",
+      "kind": "deadtime_pds_correction",
+      "result_id": "70d1f61e9507488ea470aa551f7b8bfc",
+      "backend_session_id": "8e81b69c-813c-4d99-92bd-e75e93f4bf4e",
+      "created_at": "2026-12-19T15:29:55.922418+00:00"
+    }
+  ],
+  "after_removal": [
+    {
+      "name": "crab_fad",
+      "kind": "fad_correction",
+      "result_id": "c670ea617990447cbd469b5bd917fc07",
+      "backend_session_id": "8e81b69c-813c-4d99-92bd-e75e93f4bf4e",
+      "created_at": "2026-12-19T15:29:34.878996+00:00"
+    }
+  ]
+}
