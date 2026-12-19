@@ -310,13 +310,44 @@ def test_likelihood_improvement_handles_extreme_mean_ratios_without_delta_cancel
     assert reverse == pytest.approx(-float(expected), rel=2e-13, abs=2e-12)
 
 
+def _threshold(statistics, exceedances):
+    """Select a boundary by rank among measured values, including the endpoints."""
+    ordered = np.sort(statistics)
+    if not exceedances:
+        return np.nextafter(ordered[-1], np.inf) if len(ordered) else 0.0
+    return ordered[-exceedances]
+
+
+@pytest.fixture(scope="module")
+def calibrated_trials():
+    from tests.test_assessment_persistence_export import _parent_template
+
+    parents = _parent_template(search=True)
+    result = assess_psd(
+        parents["null_fit"],
+        parents["alternative_fit"],
+        parents["null_posterior"],
+        simulations=512,
+        seed=1729,
+        max_iterations=20,
+        starts=2,
+    )
+    trials = result["trials"]
+    # Preserve the trial outcomes. Subsets below exercise counting identities
+    # only and must never be reported as recalibrated probabilities.
+    assert (~trials["success"]).sum() >= 32
+    return trials
+
+
 @pytest.mark.parametrize(
     "total,exceedances",
     [(1, 0), (1, 1), (32, 0), (32, 1), (32, 16), (32, 32), (2048, 0)],
 )
 def test_tail_intervals_match_independent_exact_binomial_reference(total, exceedances):
-    statistics = np.r_[np.full(exceedances, 2.0), np.zeros(total - exceedances)]
-    result = summarize_tail(1.0, statistics, np.ones(total, dtype=bool))
+    statistics = _leahy(1)[1][:total]
+    result = summarize_tail(
+        _threshold(statistics, exceedances), statistics, np.isfinite(statistics)
+    )
     assert result["exceedances"] == exceedances
     assert result["successful_trials"] == result["total_trials"] == total
     assert result["failed_trials"] == 0
@@ -340,13 +371,20 @@ def test_tail_intervals_match_independent_exact_binomial_reference(total, exceed
     "failures,exceedances", [(1, 0), (1, 15), (7, 3), (31, 1), (32, 0)]
 )
 def test_failed_refits_are_unknown_outcomes_in_the_full_trial_denominator(
-    failures, exceedances
+    failures, exceedances, calibrated_trials
 ):
     total = 32
-    valid = np.arange(total) >= failures
-    statistics = np.zeros(total)
-    statistics[failures : failures + exceedances] = 2.0
-    result = summarize_tail(1.0, statistics, valid)
+    success = calibrated_trials["success"]
+    indices = np.sort(
+        np.r_[
+            np.flatnonzero(~success)[:failures],
+            np.flatnonzero(success)[: total - failures],
+        ]
+    )
+    valid = success[indices]
+    statistics = calibrated_trials["highest_outlier"][indices]
+    observed = _threshold(statistics[valid], exceedances)
+    result = summarize_tail(observed, statistics, valid)
     assert result["total_trials"] == total
     assert result["failed_trials"] == failures
     assert result["successful_trials"] == total - failures
@@ -360,8 +398,11 @@ def test_failed_refits_are_unknown_outcomes_in_the_full_trial_denominator(
         assert result["interval"] == [0.0, 1.0]
 
 
-def test_zero_likelihood_improvement_ties_are_all_exceedances():
-    result = summarize_tail(0.0, np.zeros(32), np.ones(32, dtype=bool))
+def test_zero_likelihood_improvement_ties_are_all_exceedances(calibrated_trials):
+    lrt = calibrated_trials["lrt"]
+    valid = calibrated_trials["success"]
+    ties = np.flatnonzero(valid & (lrt == 0))[:32]
+    result = summarize_tail(0.0, lrt[ties], valid[ties])
     assert result["estimate"] == 1.0
     assert result["exceedances"] == result["total_trials"] == 32
     assert result["interval"][1] == 1.0
@@ -369,33 +410,63 @@ def test_zero_likelihood_improvement_ties_are_all_exceedances():
 
 @pytest.mark.parametrize("confidence", [0.5, 0.9, 0.99])
 def test_tail_confidence_is_used_without_assuming_posterior_tail_uniformity(confidence):
-    statistics = np.r_[np.full(5, 2.0), np.zeros(27)]
-    result = summarize_tail(1.0, statistics, np.ones(32, dtype=bool), confidence)
+    statistics = _leahy(8)[1][:32]
+    result = summarize_tail(
+        _threshold(statistics, 5), statistics, np.isfinite(statistics), confidence
+    )
     np.testing.assert_allclose(
         result["interval"], _counting_interval(5, 32, confidence=confidence), rtol=2e-14
     )
 
 
 @pytest.mark.parametrize(
-    "observed,statistics,success,confidence",
+    "damage",
     [
-        (np.nan, [1.0], [True], 0.95),
-        (-1.0, [1.0], [True], 0.95),
-        (1.0, [np.inf], [True], 0.95),
-        (1.0, [np.nan], [False], 0.95),
-        (1.0, [-1.0], [False], 0.95),
-        (1.0, [1.0], [1], 0.95),
-        (1.0, [1.0], [True, False], 0.95),
-        (1.0, [[1.0]], [[True]], 0.95),
-        (1.0, [], [], 0.95),
-        (1.0, [1.0], [True], 0.0),
-        (1.0, [1.0], [True], 1.0),
-        (1.0, [1.0], [True], True),
+        "nan_observed",
+        "negative_observed",
+        "infinite_stat",
+        "nan_failed",
+        "negative_failed",
+        "integer_mask",
+        "length",
+        "matrix",
+        "empty",
+        "zero_confidence",
+        "one_confidence",
+        "boolean_confidence",
     ],
 )
 def test_tail_refuses_malformed_or_nonfinite_counts_and_confidence(
-    observed, statistics, success, confidence
+    damage, calibrated_trials
 ):
+    ok = calibrated_trials["success"]
+    indices = [np.flatnonzero(ok)[0], np.flatnonzero(~ok)[0]]
+    statistics = calibrated_trials["highest_outlier"][indices]
+    success = ok[indices]
+    observed = statistics[0]
+    confidence = {
+        "zero_confidence": 0.0,
+        "one_confidence": 1.0,
+        "boolean_confidence": True,
+    }.get(damage, 0.95)
+    if damage == "nan_observed":
+        observed = np.nan
+    elif damage == "negative_observed":
+        observed *= -1
+    elif damage == "infinite_stat":
+        statistics[0] = np.inf
+    elif damage == "nan_failed":
+        statistics[1] = np.nan
+    elif damage == "negative_failed":
+        statistics[1] = -observed
+    elif damage == "integer_mask":
+        success = success.astype(int)
+    elif damage == "length":
+        statistics = statistics[:1]
+    elif damage == "matrix":
+        statistics, success = statistics[None, :], success[None, :]
+    elif damage == "empty":
+        statistics, success = statistics[:0], success[:0]
     with pytest.raises(ValueError):
         summarize_tail(observed, statistics, success, confidence)
 
