@@ -5,31 +5,34 @@ import warnings
 
 from astropy.table import Table
 import numpy as np
-import pytest
-from stingray import EventList
 
 from services.io_utility_service import IOUtilityService
 from services.lightcurve_service import LightcurveService
 from services.project_service import ProjectService
 from services.state_manager import StateManager
-from tests.test_io_utility_service import TEST_SECRET, make_grant
+from tests.mission_rxte import observed_window
+from tests.mission_session import grant, grant_session as grant_session
+
+REQUEST = 0.001
+TICK = 2**-20
+WIDTH = 1049 * TICK
 
 
 def _instrument_events(state):
-    """Twenty photons on a 0.3 s clock, with ten complete 0.6 s bins."""
-    events = EventList(time=np.arange(0.15, 6, 0.3), dt=0.3, gti=[[0, 6]])
+    """RXTE PCA M82 photons, with exactly 1024 complete rounded bins."""
+    events = observed_window(((0, 1024 * WIDTH),))
     state.add_event_data("instrument", events)
     return events
 
 
 def _rounded_lightcurve(state):
     result = LightcurveService(state).create_lightcurve_from_event_list(
-        "instrument", dt=0.5, output_name="rounded"
+        "instrument", dt=REQUEST, output_name="rounded"
     )
     assert result["success"], result
-    assert result["data"]["dt"] == pytest.approx(0.6)
-    assert result["data"]["parameters"]["requested_dt"] == 0.5
-    assert result["data"]["parameters"]["dt"] == pytest.approx(0.6)
+    assert result["data"]["dt"] == WIDTH
+    assert result["data"]["parameters"]["requested_dt"] == REQUEST
+    assert result["data"]["parameters"]["dt"] == WIDTH
     return result
 
 
@@ -42,16 +45,18 @@ def test_instrument_rounding_warnings_are_captured_and_frozen(state_manager):
 
     assert not leaked, [str(item.message) for item in leaked]
     captured = deepcopy(result["data"]["warnings"])
-    assert any("time resolution of 0.3" in message for message in captured)
-    assert any("dt (0.6)" in message for message in captured)
+    assert any(f"time resolution of {TICK}" in message for message in captured)
+    assert any(f"dt ({WIDTH})" in message for message in captured)
     assert captured == list(dict.fromkeys(captured))
     assert result["warnings"] == captured
     stored = state_manager.get_lightcurve_data("rounded")
     assert stored.result_identity["warnings"] == captured
-    np.testing.assert_array_equal(stored.counts, np.full(10, 2.0))
+    np.testing.assert_array_equal(
+        stored.counts, np.diff(np.searchsorted(events.time, np.arange(1025) * WIDTH))
+    )
     np.testing.assert_array_equal(events.time, original_times)
     np.testing.assert_array_equal(events.gti, original_gtis)
-    assert events.dt == 0.3
+    assert events.dt == TICK
 
     # API response edits must not relabel the stored scientific record or its
     # independently returned warning list.
@@ -78,7 +83,7 @@ def test_rebin_preserves_original_advisories_without_mutating_parent(state_manag
     )
 
     assert rebinned["success"], rebinned
-    assert rebinned["data"]["dt"] == pytest.approx(1.2)
+    assert rebinned["data"]["dt"] == 2 * WIDTH
     assert rebinned["warnings"] == rebinned["data"]["warnings"]
     assert set(parent["warnings"]).issubset(rebinned["warnings"])
     assert rebinned["data"]["result_id"] != parent["data"]["result_id"]
@@ -99,19 +104,23 @@ def test_rebin_preserves_original_advisories_without_mutating_parent(state_manag
 def test_rounding_advisories_survive_a_failed_empty_bin_selection(state_manager):
     _instrument_events(state_manager)
     result = LightcurveService(state_manager).create_lightcurve_from_event_list(
-        "instrument", dt=0.5, output_name="empty", gti=[[0.1, 0.2]]
+        "instrument", dt=REQUEST, output_name="empty", gti=[[0.1, 0.1005]]
     )
 
     assert not result["success"], result
     assert "no complete light-curve bins" in result["message"]
-    assert any("time resolution of 0.3" in message for message in result["warnings"])
+    assert any(
+        f"time resolution of {TICK}" in message for message in result["warnings"]
+    )
     assert not state_manager.has_lightcurve_data("empty")
 
 
-def test_project_and_ecsv_export_preserve_scientific_warnings(
-    state_manager, tmp_path, monkeypatch
-):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+def test_project_and_ecsv_export_preserve_scientific_warnings(grant_session, tmp_path):
+    grant_session.submit(_round_trip, tmp_path).result()
+
+
+def _round_trip(tmp_path):
+    state_manager = StateManager()
     _instrument_events(state_manager)
     created = _rounded_lightcurve(state_manager)
     rebinned = LightcurveService(state_manager).rebin_lightcurve(
@@ -123,11 +132,11 @@ def test_project_and_ecsv_export_preserve_scientific_warnings(
         for name in ("rounded", "coarser")
     }
     path = tmp_path / "with-warnings.srproj"
-    saved = ProjectService(state_manager).save(str(path), make_grant(path, "write"), {})
+    saved = ProjectService(state_manager).save(str(path), grant(path, "write"), {})
     assert saved["success"], saved
 
     restored = StateManager()
-    opened = ProjectService(restored).reopen(str(path), make_grant(path, "read"))
+    opened = ProjectService(restored).reopen(str(path), grant(path, "read"))
     assert opened["success"], opened
     for name, identity in identities.items():
         viewed = LightcurveService(restored).get_lightcurve_data(name)
@@ -146,7 +155,7 @@ def test_project_and_ecsv_export_preserve_scientific_warnings(
             name,
             "ecsv",
             str(destination),
-            make_grant(destination, "write"),
+            grant(destination, "write"),
             expected_result_id=identity["result_id"],
         )
         assert exported["success"], exported
