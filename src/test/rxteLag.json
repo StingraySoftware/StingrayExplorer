@@ -1,0 +1,179 @@
+{
+  "observation_sha256": "34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d",
+  "stingray": "2.3.2",
+  "events": [
+    {
+      "name": "m82",
+      "calibration": {
+        "method": "reader_derived"
+      },
+      "dataset_id": "6296e3dc-dc09-425a-a42d-6c5eda3a0c69",
+      "pulsar_clock_warnings": [],
+      "n_events": 3518,
+      "time_range": [
+        503797844.97045517,
+        503797946.6809172
+      ],
+      "has_energy": true,
+      "has_pi": true,
+      "has_detector_id": true,
+      "lineage": null,
+      "gti_warnings": [
+        "Applied the GTI table's own time offset or units before intersecting intervals on the event clock. Verify the resulting GTIs before analysis.",
+        "103 events (2.93%) fall outside GTI boundaries"
+      ],
+      "mission": "xte",
+      "gti_count": 1
+    }
+  ],
+  "default": {
+    "request": {
+      "event_list_name": "m82",
+      "expected_dataset_id": "6296e3dc-dc09-425a-a42d-6c5eda3a0c69",
+      "bin_time": 0.01,
+      "segment_size": 8,
+      "freq_min": 0.1,
+      "freq_max": 1,
+      "energy_min": 0.5,
+      "energy_max": 10,
+      "n_bands": 5,
+      "log_bands": false,
+      "ref_min": null,
+      "ref_max": null
+    },
+    "data": {
+      "energy": [
+        1.45,
+        3.3499999999999996,
+        5.25,
+        7.1499999999999995,
+        9.05
+      ],
+      "spectrum": [
+        -0.2115239341650149,
+        -0.10603567145273142,
+        -0.04521967064442978,
+        0.031911450292101344,
+        0.15736477050949166
+      ],
+      "spectrum_error": [
+        0.039819433382388476,
+        0.020531037544478284,
+        0.0367600656669446,
+        0.03074386537650426,
+        0.09225403813093053
+      ],
+      "freq_range": [
+        0.1,
+        1.0
+      ],
+      "ref_band": null,
+      "n_segments_hint": 12,
+      "warnings": [],
+      "selection": null
+    }
+  },
+  "empty": {
+    "request": {
+      "event_list_name": "m82",
+      "expected_dataset_id": "6296e3dc-dc09-425a-a42d-6c5eda3a0c69",
+      "bin_time": 0.01,
+      "segment_size": 8,
+      "freq_min": 0.1,
+      "freq_max": 1,
+      "energy_min": 0.5,
+      "energy_max": 1.1,
+      "n_bands": 5,
+      "log_bands": false,
+      "ref_min": null,
+      "ref_max": null
+    },
+    "data": {
+      "energy": [
+        0.56,
+        0.6799999999999999,
+        0.8,
+        0.9200000000000002,
+        1.04
+      ],
+      "spectrum": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "spectrum_error": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "freq_range": [
+        0.1,
+        1.0
+      ],
+      "ref_band": null,
+      "n_segments_hint": 12,
+      "warnings": [
+        "the lag spectrum could not be computed for any energy band. Check for photons in both the subject and reference bands during the same complete segments and for nonzero cross power in the selected frequency range. Try fewer energy bands or a longer segment_size."
+      ],
+      "selection": null
+    }
+  },
+  "reference": {
+    "request": {
+      "event_list_name": "m82",
+      "expected_dataset_id": "6296e3dc-dc09-425a-a42d-6c5eda3a0c69",
+      "bin_time": 0.01,
+      "segment_size": 8,
+      "freq_min": 0.1,
+      "freq_max": 1,
+      "energy_min": 0.5,
+      "energy_max": 10,
+      "n_bands": 5,
+      "log_bands": false,
+      "ref_min": 2,
+      "ref_max": 4
+    },
+    "data": {
+      "energy": [
+        1.45,
+        3.3499999999999996,
+        5.25,
+        7.1499999999999995,
+        9.05
+      ],
+      "spectrum": [
+        -0.07086092755884414,
+        0.039263698296199745,
+        0.20154954363615996,
+        0.5458118528503004,
+        0.35244019812171173
+      ],
+      "spectrum_error": [
+        null,
+        null,
+        0.07546240268318369,
+        0.27340798907313385,
+        null
+      ],
+      "freq_range": [
+        0.1,
+        1.0
+      ],
+      "ref_band": [
+        2.0,
+        4.0
+      ],
+      "n_segments_hint": 12,
+      "warnings": [
+        "undefined maths while computing this spectrum (numpy: invalid value encountered in sqrt). Only non-finite values or uncertainties are left blank.",
+        "undefined maths while computing this spectrum (numpy: divide by zero encountered in scalar divide). Only non-finite values or uncertainties are left blank.",
+        "3 of 5 lag uncertainties are undefined. The measured lags are retained without those error bars. For bands that overlap the reference, the estimated phase variance can be negative even with positive coherence. For disjoint bands, zero noise-corrected coherence can make the phase uncertainty undefined."
+      ],
+      "selection": null
+    }
+  }
+}

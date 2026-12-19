@@ -428,9 +428,9 @@ const LagEnergySpectrumPage: React.FC = () => {
                     <Typography sx={{
                       color: "text.secondary"
                     }}>
-                      No finite lag values in any energy band. See the warnings above for why (e.g. low
-                      count rate or no variability above the Poisson floor) and try a coarser bin, fewer
-                      bands, or a longer segment.
+                      No finite lag values in any energy band. Check for photons in both
+                      bands during the same complete segments. Try a wider energy range
+                      or a longer segment.
                     </Typography>
                   </Box>
                 ) : (

@@ -23,6 +23,7 @@ import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import type { Data } from 'plotly.js';
 import PageTemplate from '@/components/common/PageTemplate';
 import PlotlyChart from '@/components/plots/PlotlyChart';
+import RmsNoiseNote from '@/components/analysis/RmsNoiseNote';
 import EventListSelector from '@/components/analysis/EventListSelector';
 import EventSelectionField from '@/components/analysis/EventSelectionField';
 import { useEventListInput } from '@/hooks/useEventListInput';
@@ -431,37 +432,54 @@ const VariableEnergySpectrumPage: React.FC = () => {
                     <Typography variant="subtitle2" gutterBottom>
                       Fractional rms vs energy
                     </Typography>
-                    <PlotlyChart workspaceKey={form.chart2}                       data={rmsTraces}
-                      layout={{
-                        xaxis: energyAxis,
-                        yaxis: { title: { text: 'Fractional rms' } },
-                      }}
-                      height={280}
-                    />
+                    {result.rms.spectrum.some(Number.isFinite) ? (
+                      <>
+                        <PlotlyChart workspaceKey={form.chart2} data={rmsTraces}
+                          layout={{
+                            xaxis: energyAxis,
+                            yaxis: { title: { text: 'Fractional rms' } },
+                          }}
+                          height={280}
+                        />
+                        <RmsNoiseNote />
+                      </>
+                    ) : (
+                      <Typography role="status" color="text.secondary">
+                        No finite fractional rms values in the selected energy bands.
+                        Check photon counts per complete segment.
+                      </Typography>
+                    )}
                   </Box>
                   <Box>
                     <Typography variant="subtitle2" gutterBottom>
                       Lag vs energy
                     </Typography>
-                    <PlotlyChart workspaceKey={form.chart3}                       data={lagTraces}
-                      layout={{
-                        xaxis: energyAxis,
-                        yaxis: { title: { text: 'Lag (s)' } },
-                        shapes: [
-                          {
-                            type: 'line',
-                            xref: 'paper',
-                            x0: 0,
-                            x1: 1,
-                            yref: 'y',
-                            y0: 0,
-                            y1: 0,
-                            line: { color: theme.palette.divider, width: 1, dash: 'dash' },
-                          },
-                        ],
-                      }}
-                      height={280}
-                    />
+                    {result.lag.spectrum.some(Number.isFinite) ? (
+                      <PlotlyChart workspaceKey={form.chart3} data={lagTraces}
+                        layout={{
+                          xaxis: energyAxis,
+                          yaxis: { title: { text: 'Lag (s)' } },
+                          shapes: [
+                            {
+                              type: 'line',
+                              xref: 'paper',
+                              x0: 0,
+                              x1: 1,
+                              yref: 'y',
+                              y0: 0,
+                              y1: 0,
+                              line: { color: theme.palette.divider, width: 1, dash: 'dash' },
+                            },
+                          ],
+                        }}
+                        height={280}
+                      />
+                    ) : (
+                      <Typography role="status" color="text.secondary">
+                        No finite lag values in the selected energy bands.
+                        Check that both bands have photons in the same complete segments.
+                      </Typography>
+                    )}
                     <Typography variant="caption" sx={{
                       color: "text.secondary"
                     }}>

@@ -11,6 +11,10 @@ import { savedAnalyses } from '@/api/projectResults';
 import AvgCovarianceSpectrumPage from '@/pages/QuickLook/AvgCovarianceSpectrum';
 import ExcessVarianceSpectrumPage from '@/pages/QuickLook/ExcessVarianceSpectrum';
 import RmsEnergySpectrumPage from '@/pages/QuickLook/RmsEnergySpectrum';
+import LagEnergySpectrumPage from '@/pages/QuickLook/LagEnergySpectrum';
+import VariableEnergySpectrumPage from '@/pages/QuickLook/VariableEnergySpectrum';
+import lag from '@/test/rxteLag.json';
+import variable from '@/test/rxteVariable.json';
 import rms from '@/test/rxteRms.json';
 import variance from '@/test/rxteVariance.json';
 import threshold from '@/test/rxteAvgCovariance.json';
@@ -102,6 +106,84 @@ it('submits the default RMS form, verifies the stored identity and refuses reuse
   await userEvent.clear(storeAs);
   expect(screen.getByText(/Stored as 'rms run'/)).toBeInTheDocument();
 });
+function compareBands(actual: (number | null)[], expected: (number | null)[]) {
+  expect(actual).toHaveLength(expected.length);
+  expected.forEach((value, i) => {
+    if (value === null) expect(actual[i]).toBeNull();
+    else expect(actual[i]).toBeCloseTo(value, 11);
+  });
+}
+
+it('submits the measured lag with either a full or 2–4 keV reference', async () => {
+  await openM82(<LagEnergySpectrumPage />);
+  const label = 'Lag-Energy Spectrum';
+  for (const key of ['default', 'reference', 'empty'] as const) {
+    const { request, data } = lag[key];
+    const previous = savedAnalyses()[label]?.resultIdentity?.resultId;
+    if (key === 'reference') {
+      change('Ref min (keV)', '2');
+      expect(screen.getByRole('button', { name: 'Compute' })).toBeDisabled();
+      change('Ref max (keV)', '4');
+    } else if (key === 'empty') {
+      change('Ref min (keV)', '');
+      change('Ref max (keV)', '');
+      change('Energy max (keV)', '1.1');
+    }
+    await compute();
+    await waitFor(() => {
+      const current = savedAnalyses()[label];
+      expect(current?.resultIdentity?.resultId).toBeTruthy();
+      expect(current.resultIdentity?.resultId).not.toBe(previous);
+      expect(current.resultInputs).toEqual({ operation: 'lag_energy_spectrum',
+        ...request, expected_dataset_id: expect.any(String) });
+      const result = current.result as typeof data;
+      expect(result.energy).toEqual(data.energy);
+      expect(result.ref_band).toEqual(data.ref_band);
+      compareBands(result.spectrum, data.spectrum);
+      compareBands(result.spectrum_error, data.spectrum_error);
+    });
+    if (key === 'reference') {
+      expect(screen.getByText(/3 of 5 lag uncertainties are undefined/)).toBeInTheDocument();
+    }
+  }
+  expect(screen.getByText(/No finite lag values/)).toBeInTheDocument();
+  expect(document.querySelector('.js-plotly-plot')).toBeNull();
+});
+
+it('submits the measured variable energy form and keeps zero counts visible', async () => {
+  await openM82(<VariableEnergySpectrumPage />);
+  const label = 'Variable Energy Spectrum';
+  for (const key of ['default', 'sparse', 'empty'] as const) {
+    const { request, data } = variable[key];
+    const previous = savedAnalyses()[label]?.resultIdentity?.resultId;
+    if (key !== 'default') {
+      change('E min', String(request.energy_min));
+      change('E max', String(request.energy_max));
+    }
+    await compute();
+    await waitFor(() => {
+      const current = savedAnalyses()[label];
+      expect(current?.resultIdentity?.resultId).toBeTruthy();
+      expect(current.resultIdentity?.resultId).not.toBe(previous);
+      expect(current.resultInputs).toEqual({ operation: 'variable_energy_spectrum',
+        ...request, expected_dataset_id: expect.any(String) });
+      const result = current.result as typeof data;
+      expect(result.energy).toEqual(data.energy);
+      for (const panel of ['counts', 'rms', 'lag'] as const) {
+        compareBands(result[panel].spectrum, data[panel].spectrum);
+        compareBands(result[panel].error, data[panel].error);
+      }
+    });
+    await waitFor(() => {
+      const plots = document.querySelectorAll<HTMLElement & { data: unknown[] }>('.js-plotly-plot');
+      expect(plots).toHaveLength({ default: 3, sparse: 2, empty: 1 }[key]);
+      expect(plots[0]?.data[0]).toMatchObject({ y: data.counts.spectrum });
+    });
+  }
+  expect(screen.getByText(/No finite fractional rms values/)).toBeInTheDocument();
+  expect(screen.getByText(/No finite lag values/)).toBeInTheDocument();
+});
+
 let capture: typeof threshold | typeof legacy;
 
 const label = 'Averaged Covariance Spectrum';

@@ -1,109 +1,46 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { renderWithProviders } from '@/test/testUtils';
-import { useUIStore } from '@/store/uiStore';
-
-const listEventLists = vi.fn();
-vi.mock('@/api/dataApi', () => ({
-  dataApi: { listEventLists: (...a: unknown[]) => listEventLists(...a) },
-}));
-
-const variableEnergySpectrum = vi.fn();
-vi.mock('@/api/varenergyApi', () => ({
-  varenergyApi: {
-    variableEnergySpectrum: (...a: unknown[]) => variableEnergySpectrum(...a),
-  },
-}));
-type CapturedChartProps = { data: unknown[]; layout: { yaxis?: { type?: string } } };
-let plotlyChartCalls: CapturedChartProps[] = [];
-vi.mock('@/components/plots/PlotlyChart', () => ({
-  default: (props: CapturedChartProps) => {
-    plotlyChartCalls.push(props);
-    return <div data-testid="chart" />;
-  },
-}));
-
+import { describe, expect, it } from 'vitest';
+import { screen } from '@testing-library/react';
+import { checkEnergyPlot, openEnergyForm, reopenEnergyForm } from '@/test/rxteEnergyForms';
+import capture from '@/test/rxteVariable.json';
 import VariableEnergySpectrumPage from './index';
 
-describe('VariableEnergySpectrumPage', () => {
-  beforeEach(() => {
-    useUIStore.setState({ notifications: [], unreadNotificationCount: 0 });
-    listEventLists.mockReset();
-    variableEnergySpectrum.mockReset();
-    plotlyChartCalls = [];
-    listEventLists.mockResolvedValue({
-      success: true,
-      data: [{ name: 'obs1', n_events: 5000, time_range: [0, 100] }],
-      message: '',
-      error: null,
-    });
-    variableEnergySpectrum.mockResolvedValue({
-      success: true,
-      data: {
-        energy: [1, 2, 3, 4, 5],
-        // 0 is a legitimate CountSpectrum value for an empty energy band (not NaN/null),
-        // so a fix for finding 19 must render it rather than dropping it via a log axis.
-        counts: { spectrum: [100, 90, 0, 70, 60], error: [10, 9, 0, 7, 6] },
-        rms: { spectrum: [0.1, 0.12, 0.15, 0.13, 0.11], error: [0.01, 0.01, 0.01, 0.01, 0.01] },
-        lag: { spectrum: [0, 0.01, -0.01, 0.02, -0.02], error: [0.005, 0.005, 0.005, 0.005, 0.005] },
-        freq_range: [0.1, 1],
-        ref_band: null,
-        norm: 'frac',
-        n_segments_hint: 4,
-        warnings: [],
-      },
-      message: 'done',
-      error: null,
-    });
+const page = <VariableEnergySpectrumPage />;
+const reopen = (key: 'default' | 'sparse' | 'empty', changes: Record<string, number> = {}) =>
+  reopenEnergyForm(page, 'Variable Energy Spectrum', 'variable_energy_spectrum', capture.events, capture[key], changes);
+
+describe('RXTE M82 variable energy spectrum', () => {
+  it('requires an observation', () => {
+    openEnergyForm(page, capture.events);
+    expect(screen.getByRole('button', { name: 'Compute' })).toBeDisabled();
   });
 
-  it('computes the variable-energy spectrum with parsed parameters and plots three panels', async () => {
-    renderWithProviders(<VariableEnergySpectrumPage />);
-    await userEvent.click(await screen.findByLabelText('Event list'));
-    await userEvent.click(await screen.findByText(/obs1/));
-    await userEvent.click(screen.getByRole('button', { name: /Compute/ }));
-
-    await waitFor(() =>
-      expect(variableEnergySpectrum).toHaveBeenCalledWith(
-        expect.objectContaining({
-          event_list_name: 'obs1',
-          bin_time: 0.1,
-          segment_size: 8,
-          freq_min: 0.1,
-          freq_max: 1,
-          energy_min: 0.5,
-          energy_max: 10,
-          n_bands: 5,
-          log_bands: false,
-        })
-      )
-    );
-
-    const charts = await screen.findAllByTestId('chart');
-    expect(charts).toHaveLength(3);
+  it('shows true counts, fractional rms and lags with the measured uncertainties', async () => {
+    await reopen('default');
+    const { energy, counts, rms, lag } = capture.default.data;
+    await checkEnergyPlot(0, 'Counts (ct)', energy, counts.spectrum, counts.error, true);
+    await checkEnergyPlot(1, 'Fractional rms', energy, rms.spectrum, rms.error);
+    await checkEnergyPlot(2, 'Lag (s)', energy, lag.spectrum, lag.error);
     expect(screen.getByText('The reference band affects only the lag panel.')).toBeInTheDocument();
+    expect(screen.getByText(/below the Poisson noise level/)).toBeInTheDocument();
   });
 
-  it('disables Compute until an event list is selected', async () => {
-    renderWithProviders(<VariableEnergySpectrumPage />);
-    const button = await screen.findByRole('button', { name: /Compute/ });
-    expect(button).toBeDisabled();
+  it('keeps both zero counts and a single finite lag when rms is unavailable', async () => {
+    await reopen('sparse', { 'E min': 106, 'E max': 110 });
+    const { energy, counts, lag } = capture.sparse.data;
+    expect(counts.spectrum).toEqual([3, 0, 9, 0, 6]);
+    await checkEnergyPlot(0, 'Counts (ct)', energy, counts.spectrum, counts.error, true);
+    expect(screen.getByText(/No finite fractional rms values/)).toBeInTheDocument();
+    await checkEnergyPlot(1, 'Lag (s)', energy, lag.spectrum, lag.error);
+    expect(document.querySelectorAll('.js-plotly-plot')).toHaveLength(2);
   });
 
-  it('renders the counts panel on a linear y-axis so a legitimate zero-count band is visible', async () => {
-    renderWithProviders(<VariableEnergySpectrumPage />);
-    await userEvent.click(await screen.findByLabelText('Event list'));
-    await userEvent.click(await screen.findByText(/obs1/));
-    await userEvent.click(screen.getByRole('button', { name: /Compute/ }));
-
-    await waitFor(() => expect(plotlyChartCalls).toHaveLength(3));
-
-    // The counts panel is the first of the three PlotlyChart panels rendered.
-    const countsPanel = plotlyChartCalls[0];
-    expect(countsPanel.layout.yaxis?.type).toBe('linear');
-    const countsTrace = countsPanel.data[0] as { y: number[] };
-    // The zero-count band must survive untouched (not filtered out, not turned into null).
-    expect(countsTrace.y).toEqual([100, 90, 0, 70, 60]);
+  it('plots five zero counts and explains both missing Fourier panels', async () => {
+    await reopen('empty', { 'E max': 1.1 });
+    const { energy, counts } = capture.empty.data;
+    expect(counts.spectrum).toEqual([0, 0, 0, 0, 0]);
+    await checkEnergyPlot(0, 'Counts (ct)', energy, counts.spectrum, counts.error, true);
+    expect(screen.getByText(/No finite fractional rms values/)).toBeInTheDocument();
+    expect(screen.getByText(/No finite lag values/)).toBeInTheDocument();
+    expect(document.querySelectorAll('.js-plotly-plot')).toHaveLength(1);
   });
 });

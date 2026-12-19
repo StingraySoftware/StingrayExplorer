@@ -13,7 +13,13 @@ import uvicorn
 
 from routes.data_routes import list_event_lists
 from routes.result_routes import list_stored_results
-from routes.varenergy_routes import avg_covariance_spectrum, excess_variance, rms_spectrum
+from routes.varenergy_routes import (
+    avg_covariance_spectrum,
+    excess_variance,
+    lag_spectrum,
+    rms_spectrum,
+    variable_energy_spectrum,
+)
 from services.state_manager import StateManager
 from tests.mission_rxte import load_observation
 
@@ -50,6 +56,12 @@ async def run():
     )
     add_form("/api/varenergy/excess-variance", excess_variance, "rxteVariance.json")
     add_form("/api/varenergy/rms-spectrum", rms_spectrum, "rxteRms.json")
+    add_form("/api/varenergy/lag-spectrum", lag_spectrum, "rxteLag.json")
+    add_form(
+        "/api/varenergy/variable-energy-spectrum",
+        variable_energy_spectrum,
+        "rxteVariable.json",
+    )
 
     @app.middleware("http")
     async def restrict(request: Request, call_next):

@@ -244,6 +244,23 @@ and the requested frequency range. A band can have counts and still
 lack a usable rms or lag uncertainty. Keep missing values distinct
 from zero.
 
+Lag and covariance require at least two reference photons in the
+same complete segment. The total number of photons in a reference
+band can be misleading. In the RXTE M82 example, the three photons at
+106–106.2 keV occur in different 8 s segments. Two fall in the same
+24 s segment. Adjust the reference band or the segment length when
+the reference cannot be measured.
+
+An undefined lag uncertainty can accompany a finite lag. For example,
+use **Lag-Energy Spectrum** with the RXTE M82 observation, 0.01 s bins,
+8 s segments, 0.1–1 Hz, five linear bands from 0.5 to 10 keV and a
+2–4 keV reference. All five lags are finite. The first two bands overlap
+the reference and have negative estimated phase variance. In the last
+band the noise-corrected coherence is zero. Explorer leaves those three
+error bars blank. For disjoint bands it applies the Stingray 2.3
+uncertainty convention even on 2.2, which can return a finite error
+based on uncorrected coherence.
+
 For energy-resolved rms, lag and covariance, check the stored
 ``fft_origin_s`` parameter. A nonzero value is the offset in seconds
 subtracted from a working copy of the selected events and GTIs to avoid
