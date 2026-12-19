@@ -70,16 +70,21 @@ def test_identical_bins_compare_normalized_likelihood_both_orders(state):
         assert "p_value" not in data
 
 
-def test_gain_protects_nearly_equal_models():
-    power, left, right = 2.0, 2.0, np.nextafter(2.0, 3.0)
-    m = 10**12
+def test_gain_protects_nearly_equal_models(state):
+    parent = state.get_spectrum_data("parent")
+    power = left = float(parent.power[2])
+    right = np.nextafter(left, np.inf)
+    m = int(parent.m)
     with localcontext() as ctx:
         ctx.prec = 70
         a, b = Decimal(left), Decimal(float(right))
         reference = Decimal(m) * (a.ln() - b.ln() + Decimal(power) * (1 / a - 1 / b))
-    assert likelihood_gain([power], [left], [right], m) == pytest.approx(
-        float(reference), rel=1e-12, abs=0
-    )
+    actual = likelihood_gain([power], [left], [right], m)
+    assert actual == pytest.approx(float(reference), rel=1e-12, abs=0)
+    # Retain the high-weight numerical stress check on this same measured bin.
+    weight = 10**12
+    scaled = likelihood_gain([power], [left], [right], weight)
+    assert scaled == pytest.approx(float(reference) * weight / m, rel=1e-12, abs=0)
 
 
 @pytest.mark.parametrize(
@@ -88,9 +93,13 @@ def test_gain_protects_nearly_equal_models():
 def test_changed_fit_or_parent_never_publishes(state, change):
     inputs = make_fits(state, **({"max_freq": 2.5} if change == "band" else {}))
     if change == "stale":
-        inputs["expected_fit_ids"][0] = "stale"
+        assert state.remove_analysis_result("noise")
+        replacement = ModelingService(state).fit(body(state, output_name="noise"))
+        assert replacement["success"]
+        assert replacement["data"]["result_id"] != inputs["expected_fit_ids"][0]
     elif change == "source":
-        state.get_spectrum_data("parent").power[2] *= 2
+        power = state.get_spectrum_data("parent").power
+        power[[2, 3]] = power[[3, 2]]
     elif change == "duplicate":
         for v in inputs.values():
             v[1] = v[0]
@@ -102,7 +111,8 @@ def test_changed_fit_or_parent_never_publishes(state, change):
         if change == "late_fit":
             state.remove_analysis_result("peak")
         else:
-            state.get_spectrum_data("parent").power[1] *= 2
+            power = state.get_spectrum_data("parent").power
+            power[[1, 2]] = power[[2, 1]]
         with pytest.raises(ValueError):
             service.publish(request, payload, data)
     elif change == "duplicate":
