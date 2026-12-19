@@ -26,6 +26,7 @@ import {
   type PowerSpectrumData,
   type WhiteNoiseLevelData,
 } from '@/api/spectrumApi';
+import { nameError } from '@/utils/derivedName';
 import { parseNumber, parsePositiveNumber } from '@/utils/numbers';
 import { useSpectrumDiagnostic } from '@/hooks/useSpectrumDiagnostic';
 
@@ -137,6 +138,8 @@ const PowerSpectrumToolkit: React.FC<PowerSpectrumToolkitProps> = ({
     : POWER_NORMS.find((candidate) => candidate !== norm) ?? 'frac';
   const normOutput = normOutputChoice ?? derivedName(spectrumName, targetNorm);
   const noiseOutput = noiseOutputChoice ?? derivedName(spectrumName, 'nsub');
+  const normNameError = nameError(normOutput);
+  const noiseNameError = nameError(noiseOutput);
   const rmsNoise: BandRmsNoise = rmsNoiseChoice === null || (whiteNoiseSubtracted && rmsNoiseChoice === 'poisson')
     ? (whiteNoiseSubtracted ? 'none' : 'poisson')
     : rmsNoiseChoice;
@@ -166,8 +169,8 @@ const PowerSpectrumToolkit: React.FC<PowerSpectrumToolkitProps> = ({
   const identity = { name: spectrumName, expected_result_id: resultId };
 
   const handleRenormalize = (): void => {
-    if (busy || targetNorm === norm || !normOutput.trim()) return;
-    const params = { ...identity, norm: targetNorm, output_name: normOutput.trim() };
+    if (busy || targetNorm === norm || normNameError !== null) return;
+    const params = { ...identity, norm: targetNorm, output_name: normOutput };
     onDerive(() => spectrumApi.renormalizeSpectrum(params), {
       operation: 'renormalize_spectrum', ...params,
     });
@@ -181,11 +184,11 @@ const PowerSpectrumToolkit: React.FC<PowerSpectrumToolkitProps> = ({
   };
 
   const handleSubtract = (): void => {
-    if (busy || whiteNoiseSubtracted || !noiseOutput.trim()) return;
+    if (busy || whiteNoiseSubtracted || noiseNameError !== null) return;
     if (customLevel.trim() !== '' && customLevelNum === null) return;
     const params = {
       ...identity,
-      output_name: noiseOutput.trim(),
+      output_name: noiseOutput,
       ...(customLevelNum !== null ? { level: customLevelNum } : {}),
     };
     onDerive(() => spectrumApi.subtractWhiteNoise(params), {
@@ -227,11 +230,13 @@ const PowerSpectrumToolkit: React.FC<PowerSpectrumToolkitProps> = ({
         label="Store renormalised as"
         size="small"
         value={normOutput}
+        error={normNameError !== null}
+        helperText={normNameError}
         onChange={(event) => setNormOutput(event.target.value)}
       />
       <Button
         variant="outlined"
-        disabled={busy || targetNorm === norm || !normOutput.trim()}
+        disabled={busy || targetNorm === norm || normNameError !== null}
         onClick={handleRenormalize}
       >
         Renormalise
@@ -284,11 +289,13 @@ const PowerSpectrumToolkit: React.FC<PowerSpectrumToolkitProps> = ({
             label="Store noise-subtracted as"
             size="small"
             value={noiseOutput}
+            error={noiseNameError !== null}
+            helperText={noiseNameError}
             onChange={(event) => setNoiseOutput(event.target.value)}
           />
           <Button
             variant="outlined"
-            disabled={busy || !noiseOutput.trim() || (customLevel.trim() !== '' && customLevelNum === null)}
+            disabled={busy || noiseNameError !== null || (customLevel.trim() !== '' && customLevelNum === null)}
             onClick={handleSubtract}
           >
             Subtract white noise

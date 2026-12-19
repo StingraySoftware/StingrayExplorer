@@ -1,4 +1,5 @@
-import { frequencyLabel, rebinRestriction } from '@/utils/frequencyBinning';
+import { nameError } from '@/utils/derivedName';
+import { frequencyLabel, powerAxisTitle, rebinRestriction } from '@/utils/frequencyBinning';
 import { Contributions, useObservations } from './Observations';
 import { useSpectrumJob } from '@/hooks/useTimingJob';
 import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
@@ -127,18 +128,20 @@ const AvgPowerSpectrumPage: React.FC = () => {
   const sourceReady = pooling ? observations.ready : fromLightcurve
     ? lightcurveName !== ''
     : selectionError === null && eventList !== '' && dtNum !== null;
-  const canRun = sourceReady && segNum !== null && !running && backendAvailable;
+  const outputError = outputName === '' ? null : nameError(outputName);
+  const rebinNameError = nameError(rebinOutputName);
+  const canRun = outputError === null && sourceReady && segNum !== null && !running && backendAvailable;
   const rebinIssue = rebinRestriction(result, resultInputs);
   const rebinValid = logRebin ? rebinNum !== null : rebinNum !== null && rebinNum > 1;
 
   const createParams = pooling
-    ? { ...observations.params, segment_size: segNum, norm, output_name: outputName.trim() || undefined }
+    ? { ...observations.params, segment_size: segNum, norm, output_name: outputName || undefined }
     : fromLightcurve
     ? {
       lightcurve_name: lightcurveName, ...lightcurveIdentity,
       segment_size: segNum,
       norm,
-      output_name: outputName.trim() || undefined,
+      output_name: outputName || undefined,
     }
     : {
       event_list_name: eventList, ...eventIdentity, ...streaming,
@@ -146,7 +149,7 @@ const AvgPowerSpectrumPage: React.FC = () => {
       dt: dtNum,
       segment_size: segNum,
       norm,
-      output_name: outputName.trim() || undefined,
+      output_name: outputName || undefined,
     };
   const creationInputs = { operation: 'averaged_power_spectrum', ...createParams };
   const binLabel = result ? frequencyLabel(result, resultInputs) : null;
@@ -160,7 +163,7 @@ const AvgPowerSpectrumPage: React.FC = () => {
 
   const handleRun = (): void => {
     if (!canRun || !segNum) return;
-    const output_name = outputName.trim() || undefined;
+    const output_name = outputName || undefined;
     if (pooling) {
       const endpoint = '/api/spectrum/observation-average';
       void runWithProgress(spectrumJob.execute(createParams,
@@ -183,13 +186,13 @@ const AvgPowerSpectrumPage: React.FC = () => {
   };
 
   const handleRebin = (): void => {
-    if (rebinIssue || !lastStoredName || !rebinNum || !storedResultAvailable || !rebinOutputName.trim()) return;
+    if (rebinIssue || !lastStoredName || !rebinNum || !storedResultAvailable || rebinNameError !== null) return;
     const params = {
       name: lastStoredName,
       expected_result_id: result?.result_id,
       rebin_factor: rebinNum,
       log: logRebin,
-      output_name: rebinOutputName.trim(),
+      output_name: rebinOutputName,
     };
     const originalInputs = isDerivedSpectrumOperation(resultInputs?.operation)
       ? resultInputs?.creation_inputs : resultInputs;
@@ -355,7 +358,8 @@ const AvgPowerSpectrumPage: React.FC = () => {
                   value={outputName}
                   onChange={(e) => setOutputName(e.target.value)}
                   placeholder={pooling ? 'pooled_aps' : eventList ? `${eventList}_aps` : ''}
-                  helperText="Required to enable rebinning"
+                  error={outputError !== null}
+                  helperText={outputError ?? 'Required to enable rebinning'}
                 />
                 {!fromLightcurve && !pooling && (
                   <Box>
@@ -425,11 +429,12 @@ const AvgPowerSpectrumPage: React.FC = () => {
                       size="small"
                       value={rebinOutputName}
                       onChange={(event) => setRebinOutputName(event.target.value)}
-                      helperText="Creates a separate stored spectrum available in General I/O."
+                      error={rebinNameError !== null}
+                      helperText={rebinNameError ?? 'Creates a separate stored spectrum available in General I/O.'}
                     />
                     <Button
                       variant="outlined"
-                      disabled={!!rebinIssue || !rebinValid || running || !storedResultAvailable || !rebinOutputName.trim()}
+                      disabled={!!rebinIssue || !rebinValid || running || !storedResultAvailable || rebinNameError !== null}
                       onClick={handleRebin}
                     >
                       Rebin
@@ -545,7 +550,7 @@ const AvgPowerSpectrumPage: React.FC = () => {
                 <PlotlyChart workspaceKey={form.chart1}                   data={plotData}
                   layout={{
                     xaxis: { title: { text: 'Frequency (Hz)' }, type: logX ? 'log' : 'linear' },
-                    yaxis: { title: { text: 'Power' }, type: logPower ? 'log' : 'linear' },
+                    yaxis: { title: { text: powerAxisTitle(result) }, type: logPower ? 'log' : 'linear' },
                   }}
                 />
               ) : (

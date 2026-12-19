@@ -1,4 +1,5 @@
-import { frequencyLabel, rebinRestriction } from '@/utils/frequencyBinning';
+import { nameError } from '@/utils/derivedName';
+import { frequencyLabel, powerAxisTitle, rebinRestriction } from '@/utils/frequencyBinning';
 import Multitaper from './Multitaper';
 import GtiPeriodogram from './GtiPeriodogram';
 import { useSpectrumJob } from '@/hooks/useTimingJob';
@@ -122,7 +123,9 @@ const PowerSpectrumPage: React.FC = () => {
   const sourceReady = fromLightcurve
     ? lightcurveName !== ''
     : selectionError === null && eventList !== '' && dtNum !== null;
-  const canRun = sourceReady && !running && backendAvailable;
+  const outputError = outputName === '' ? null : nameError(outputName);
+  const rebinNameError = nameError(rebinOutputName);
+  const canRun = outputError === null && sourceReady && !running && backendAvailable;
   const rebinIssue = rebinRestriction(result, resultInputs);
   const rebinValid = logRebin ? rebinNum !== null : rebinNum !== null && rebinNum > 1;
 
@@ -130,14 +133,14 @@ const PowerSpectrumPage: React.FC = () => {
     ? {
       lightcurve_name: lightcurveName, ...lightcurveIdentity,
       norm,
-      output_name: outputName.trim() || undefined,
+      output_name: outputName || undefined,
     }
     : {
       event_list_name: eventList, ...eventIdentity,
       ...(selection ? { selection } : {}),
       dt: dtNum,
       norm,
-      output_name: outputName.trim() || undefined,
+      output_name: outputName || undefined,
     };
   const creationInputs = { operation: 'power_spectrum', ...createParams };
   const binLabel = result ? frequencyLabel(result, resultInputs) : null;
@@ -151,7 +154,7 @@ const PowerSpectrumPage: React.FC = () => {
 
   const handleRun = (): void => {
     if (!canRun) return;
-    const output_name = outputName.trim() || undefined;
+    const output_name = outputName || undefined;
     const params = fromLightcurve
       ? { lightcurve_name: lightcurveName, ...lightcurveIdentity, norm, output_name }
       : {
@@ -165,13 +168,13 @@ const PowerSpectrumPage: React.FC = () => {
   };
 
   const handleRebin = (): void => {
-    if (rebinIssue || !lastStoredName || !rebinNum || !storedResultAvailable || !rebinOutputName.trim()) return;
+    if (rebinIssue || !lastStoredName || !rebinNum || !storedResultAvailable || rebinNameError !== null) return;
     const params = {
       name: lastStoredName,
       expected_result_id: result?.result_id,
       rebin_factor: rebinNum,
       log: logRebin,
-      output_name: rebinOutputName.trim(),
+      output_name: rebinOutputName,
     };
     const originalInputs = isDerivedSpectrumOperation(resultInputs?.operation)
       ? resultInputs?.creation_inputs : resultInputs;
@@ -329,7 +332,8 @@ const PowerSpectrumPage: React.FC = () => {
                   value={outputName}
                   onChange={(e) => setOutputName(e.target.value)}
                   placeholder={eventList ? `${eventList}_ps` : ''}
-                  helperText="Required to enable rebinning"
+                  error={outputError !== null}
+                  helperText={outputError ?? 'Required to enable rebinning'}
                 />
                 {spectrumJob.controls}
                 <Button
@@ -383,11 +387,12 @@ const PowerSpectrumPage: React.FC = () => {
                       size="small"
                       value={rebinOutputName}
                       onChange={(event) => setRebinOutputName(event.target.value)}
-                      helperText="Creates a separate stored spectrum available in General I/O."
+                      error={rebinNameError !== null}
+                      helperText={rebinNameError ?? 'Creates a separate stored spectrum available in General I/O.'}
                     />
                     <Button
                       variant="outlined"
-                      disabled={!!rebinIssue || !rebinValid || running || !storedResultAvailable || !rebinOutputName.trim()}
+                      disabled={!!rebinIssue || !rebinValid || running || !storedResultAvailable || rebinNameError !== null}
                       onClick={handleRebin}
                     >
                       Rebin
@@ -501,7 +506,7 @@ const PowerSpectrumPage: React.FC = () => {
                 <PlotlyChart workspaceKey={form.chart1}                   data={plotData}
                   layout={{
                     xaxis: { title: { text: 'Frequency (Hz)' }, type: logX ? 'log' : 'linear' },
-                    yaxis: { title: { text: 'Power' }, type: logPower ? 'log' : 'linear' },
+                    yaxis: { title: { text: powerAxisTitle(result) }, type: logPower ? 'log' : 'linear' },
                   }}
                 />
               ) : (

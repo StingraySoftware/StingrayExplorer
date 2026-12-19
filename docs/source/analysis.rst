@@ -682,7 +682,15 @@ Power-spectrum tools
 
 Once a power spectrum or averaged power spectrum is stored under a name, its
 page offers these tools. Renormalising and subtracting white noise each store a
-new derived spectrum.
+new derived spectrum. Leave **Store as** empty for an unnamed calculation.
+For a stored result, enter a name of 1 to 64 characters starting with a
+letter or digit. The name can include spaces, dots, underscores and hyphens.
+Remove leading or trailing spaces before submitting.
+
+For example, at 0.0625 s per bin, an 8.01 s request produces 128 bins per
+segment, or 8 s. The reported frequency step is 0.125 Hz. The result
+retains both durations. A fractional rms power density has units of
+inverse Hz. Its integral over frequency is dimensionless.
 
 - **Rebin presets** fill in a common logarithmic fraction (0.01 to 0.1) or
   linear factor (2 to 16). Rebin the original spectrum when changing a
@@ -702,7 +710,9 @@ new derived spectrum.
 - **Fractional rms in a band** gives ``compute_rms`` with its uncertainty, and
   the integrated power (``integrate_power_in_frequency_range``), after removing
   the ideal level, a custom level, or nothing when the noise was already
-  subtracted.
+  subtracted. The rms includes whole bins with centres in the requested
+  band. The integral weights bins by the portion of their width inside
+  the band, so it can differ from the squared rms.
 
 Significance and limits
 -----------------------

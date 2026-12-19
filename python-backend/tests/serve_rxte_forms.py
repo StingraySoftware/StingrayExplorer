@@ -27,6 +27,13 @@ from routes.lightcurve_routes import (
 )
 from routes.result_routes import list_stored_results
 from routes.schema_routes import get_form_schema
+from routes.spectrum_routes import (
+    band_rms,
+    create_averaged_power_spectrum,
+    list_spectra,
+    modulation_upper_limit,
+    subtract_white_noise,
+)
 from routes.timing_routes import calculate_coherence, calculate_time_lags, create_bispectrum
 from routes.varenergy_routes import (
     avg_covariance_spectrum,
@@ -41,6 +48,7 @@ from tests.mission_rxte import load_observation
 from tests.rxte_bispectrum_cases import bispectrum_cases
 from tests.rxte_correlation_cases import correlation_cases
 from tests.rxte_event_cases import add_inspection
+from tests.rxte_power_cases import averaged_request, toolkit_requests
 from tests.rxte_timing_cases import timing_cases
 
 
@@ -77,6 +85,18 @@ async def run():
         dict(event_list_name="m82", expected_dataset_id=identity, dt=dt, output_name=name)
         for dt, name in ((1, curve_label), (1, "m82_lc"), (0.3, "m82_round"))
     ]
+    prefix = "/api/spectrum/"
+    averaged = prefix + "averaged-power-spectrum"
+    app.add_api_route(prefix, list_spectra, methods=["GET"])
+    app.add_api_route(averaged, create_averaged_power_spectrum, methods=["POST"])
+    allowed[averaged] = [averaged_request(identity)]
+    toolkit = {
+        prefix + "band-rms": band_rms,
+        prefix + "modulation-upper-limit": modulation_upper_limit,
+        prefix + "subtract-white-noise": subtract_white_noise,
+    }
+    for route, handler in toolkit.items():
+        app.add_api_route(route, handler, methods=["POST"])
     correlations = correlation_cases(state)
     bispectrum = "/api/timing/bispectrum"
     allowed[bispectrum] = list(bispectrum_cases(state).values())
@@ -175,11 +195,19 @@ async def run():
                 return Response(status_code=403)
         if request.method == "POST":
             if (
-                request.url.path not in allowed
+                (request.url.path not in allowed and request.url.path not in toolkit)
                 or not 0 < int(request.headers.get("content-length", 0)) <= 4096
             ):
                 return Response(status_code=403)
-            if await request.json() not in allowed[request.url.path]:
+            if request.url.path in toolkit:
+                parent = state.get_spectrum_data("m82_aps")
+                if parent is None:
+                    return Response(status_code=403)
+                actions = toolkit_requests(parent.result_identity["result_id"])
+                accepted = [actions[request.url.path.removeprefix(prefix)]]
+            else:
+                accepted = allowed[request.url.path]
+            if await request.json() not in accepted:
                 return Response(status_code=422)
         return await call_next(request)
 

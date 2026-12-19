@@ -11,6 +11,7 @@ export interface PowerSpectrumData {
   freq: number[];
   power: Array<number | null>;
   power_phase?: Array<number | null> | null;
+  metadata?: { units?: { freq?: string; power?: string; power_phase?: string } };
   norm?: string;
   n_freq: number;
   df?: number | number[];

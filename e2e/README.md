@@ -17,6 +17,8 @@ python -m pytest -q python-backend/tests/test_rxte_averaged_covariance.py python
 node node_modules/vitest/vitest.mjs run --config e2e/mission.vitest.config.ts e2e/energy-forms.mission.test.tsx
 python -m pytest -q python-backend/tests/test_rxte_lightcurve_view.py
 node node_modules/vitest/vitest.mjs run --config e2e/mission.vitest.config.ts e2e/lightcurve.mission.test.tsx
+python -m pytest -q python-backend/tests/test_rxte_power_view.py
+node node_modules/vitest/vitest.mjs run --config e2e/mission.vitest.config.ts e2e/power.mission.test.tsx
 ```
 
 The Python check compares registered route responses with Stingray and
@@ -60,6 +62,13 @@ lifecycle and status store. Deletion requires the current identity and
 is limited to the disposable inspection selection and two test curves
 (`m82_lc` and `m82/01 + PCA`). Closing the test process input stops the
 listener. Native window and package checks remain separate.
+
+The averaged power check follows the [Stingray example](https://docs.stingray.science/en/stable/notebooks/Powerspectrum/Powerspectrum_tutorial.html)
+with fractional rms normalization and twelve 8 s windows. The test
+requests 0.06250001 s bins and 8.01 s segments to check rounding.
+It compares the 1–3 Hz rms, integrated power, 95% modulation limit
+and noise-subtracted spectrum. The loopback server requires the
+actual parent ID for each of those operations.
 
 ## Native bispectrum
 
