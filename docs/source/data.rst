@@ -179,7 +179,15 @@ Light Curve
    The loader respects ``TIMEZERO``, ``MJDREF``, ``TIMEUNIT``, GTI
    extensions, fractional exposure and error columns. Column names are
    case insensitive. For example, the generic FITS export's ``counts_err``
-   column supplies the count uncertainties on re-import.
+   column supplies the count uncertainties on re-import. Explorer also
+   writes the light curve's active mission, instrument and error model
+   as ``TELESCOP``, ``INSTRUME`` and ``ERR_DIST`` when available.
+   Viewing Poisson intervals before export leaves the model unchanged.
+   For older exports without ``ERR_DIST``, the importer checks these
+   labels in a single v1 metadata record up to 1 MiB. Check the warning
+   if labels cannot be recovered. The imported result receives a new
+   identity and the SHA-256 digest of the selected file.
+
    A file in days without
    ``MJDREF`` loads with relative times. A file in seconds without ``MJDREF``
    asks you for the reference epoch. Each table keeps its own entry until

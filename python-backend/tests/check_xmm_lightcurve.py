@@ -87,6 +87,7 @@ def check(directory):
     assert record["error_column"] == "COUNTS_ERR" and imported.err_dist == "gauss"
     assert imported.dt == 100 and imported.mjdref == 50814
     assert (imported.timesys, imported.timeref) == ("TT", "LOCAL")
+    assert (imported.mission, imported.instr) == ("XMM", "EPN")
     for key, values in expected.items():
         np.testing.assert_array_equal(getattr(imported, key), values)
     np.testing.assert_array_equal(imported.gti, intervals)

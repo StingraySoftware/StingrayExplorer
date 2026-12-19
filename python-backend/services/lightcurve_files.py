@@ -29,6 +29,8 @@ from stingray import Lightcurve
 from stingray.gti import create_gti_from_condition
 from stingray.io import lcurve_from_fits
 
+from .lightcurve_fits_metadata import legacy_curve_cards
+
 RATE_COLUMNS = ("RATE", "RATE1", "COUNTS")
 ERROR_COLUMNS = {
     "RATE": ("ERROR", "RATE_ERR"),
@@ -511,6 +513,12 @@ def read_lightcurve_fits(
         )
 
         captured = []
+        if exported and "ERR_DIST" not in header:
+            # Older generic tables record the model alongside mission labels.
+            # Keep the original header intact and prefer its explicit cards.
+            header = header.copy()
+            for keyword, value in legacy_curve_cards(hdul, captured).items():
+                header.setdefault(keyword, value)
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             if stingray_can_read:
@@ -555,11 +563,22 @@ def read_lightcurve_fits(
                 fields["time"] = np.asarray(fields["time"], dtype=np.float64)
                 fields["gti"] = np.asarray(fields["gti"], dtype=np.float64)
                 time_precision = "float64"
+            model = "gauss" if errors is not None else "poisson"
+            if exported:
+                declared = str(header.get("ERR_DIST", "")).strip().lower()
+                if declared == "poisson":
+                    # Viewing a Poisson curve can cache its display intervals.
+                    # They do not change the counting model.
+                    model = "poisson"
+                elif declared == "gauss" and errors is None:
+                    raise LightcurveFileError("Exported Gaussian curve has no uncertainty column.")
+                elif declared and declared != "gauss":
+                    raise LightcurveFileError("Unrecognized exported light curve error model.")
             lightcurve = Lightcurve(
                 **fields,
                 err=errors,
                 input_counts=True,
-                err_dist="gauss" if errors is not None else "poisson",
+                err_dist=model,
                 skip_checks=False,
             )
         captured.extend(
@@ -625,6 +644,8 @@ def read_lightcurve_fits(
             "timesys": header.get("TIMESYS"),
             "stingray_version": stingray.__version__,
         }
+        if exported:
+            provenance["err_dist"] = model
         if sampling:
             provenance["exported_sampling_columns"] = sorted(sampling)
         if corrections:

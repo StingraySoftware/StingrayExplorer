@@ -33,6 +33,7 @@ from stingray.bispectrum import Bispectrum
 from stingray.io import high_precision_keyword_read, pi_to_energy, read_rmf
 
 from .ecsv_header import EcsvTextWriter
+from .lightcurve_fits_metadata import curve_cards
 from .event_calibration import IncompatibleResponse, check_response_identity, response_identity
 from .result_registry import REGISTRY, kind_of
 from . import presto_export, spectral_exchange, verified_table, xspec_export
@@ -2279,6 +2280,8 @@ def _fits_hdul_for_table(
     hdus: list[fits.hdu.base.ExtensionHDU | fits.PrimaryHDU] = [primary, data_hdu]
     if object_type in {"event_list", "lightcurve"}:
         data_hdu.header.update(_clock_cards(table))
+        if object_type == "lightcurve":
+            data_hdu.header.update(curve_cards(table.meta))
         if table.meta.get("gti_status") == "present":
             gti_array = _normalize_gti_array(table.meta["gti"])
             gti_columns = {
@@ -4546,6 +4549,10 @@ class IOUtilityService(BaseService):
                             if "DATASUM" not in hdu.header or hdu.verify_datasum() != 1:
                                 raise ValueError("FITS DATASUM verification failed")
                         reopened_rows = int(hdul[1].header.get("NAXIS2", 0) or 0)
+                        if object_type == "lightcurve":
+                            for keyword, value in curve_cards(table.meta).items():
+                                if hdul[1].header.get(keyword) != value:
+                                    raise ValueError(f"FITS {keyword} changed on reopen")
                         if object_type in {"event_list", "lightcurve"}:
                             for keyword, value in _clock_cards(table).items():
                                 if hdul[1].header.get(keyword) != value or (

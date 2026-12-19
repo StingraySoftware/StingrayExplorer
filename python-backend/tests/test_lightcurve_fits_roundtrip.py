@@ -5,11 +5,13 @@ from hashlib import sha256
 from astropy.io import fits
 import numpy as np
 
+from services.curve_exposure import measurement_variance
 from services.curve_transforms import CurveTransformRequest, CurveTransformService, observed_runs
 from services.io_utility_service import IOUtilityService
 from services.lightcurve_files import describe_lightcurve_hdus, read_lightcurve_fits
 from services.lightcurve_service import LightcurveService
 from services.state_manager import StateManager
+from tests.mission_rxte import reference_events
 from tests.mission_session import grant, grant_session as grant_session
 from tests.test_curve_corrections import baseline_source, dense_baseline, measured_fits
 from tests.test_curve_transforms import apply, install
@@ -188,3 +190,36 @@ def _background(directory):
     ):
         np.testing.assert_allclose(getattr(net, key), values, rtol=1e-14, atol=1e-14)
         np.testing.assert_array_equal(getattr(net, key), getattr(state.get_lightcurve_data("net"), key))
+
+
+def test_inspecting_errors_keeps_poisson_model(grant_session, tmp_path):
+    grant_session.submit(_poisson, tmp_path).result(timeout=60)
+
+
+def _poisson(directory):
+    events = reference_events()
+    curve = events.to_lc(dt=0.125)
+    for attr in ("mission", "instr", "timesys", "timeref", "ephem"):
+        setattr(curve, attr, getattr(events, attr))
+    state = StateManager()
+    state.add_lightcurve_data("viewed", curve)
+    displayed = curve.counts_err.copy()
+    copy = _export_import(state, "viewed", directory)
+    assert copy.err_dist == curve.err_dist == "poisson"
+    np.testing.assert_array_equal(copy.counts_err, displayed)
+    np.testing.assert_array_equal(measurement_variance(copy, slice(None)), curve.counts)
+    with fits.open(directory / "viewed.fits") as saved:
+        header = saved["DATA"].header
+        assert header["TELESCOP"] == events.mission and header["INSTRUME"] == events.instr
+        assert header["ERR_DIST"] == "poisson"
+        # Earlier v1 exports carry the model and labels only in METADATA.
+        for key in ("TELESCOP", "INSTRUME", "ERR_DIST"):
+            del header[key]
+        saved.writeto(directory / "v1.fits", checksum=True)
+    with (directory / "v1.fits").open("rb") as stream:
+        old, _, _ = read_lightcurve_fits(stream)
+    for restored in (copy, old):
+        for attr in ("mission", "instr", "timesys", "timeref", "ephem", "err_dist"):
+            assert getattr(restored, attr) == getattr(curve, attr)
+        np.testing.assert_array_equal(restored.counts_err, displayed)
+        np.testing.assert_array_equal(measurement_variance(restored, slice(None)), curve.counts)
