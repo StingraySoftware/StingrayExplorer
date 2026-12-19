@@ -54,6 +54,31 @@ def _measured_bins(averages, n_bins):
     return frequency[:n_bins].copy(), power[:n_bins].copy()
 
 
+def _nicer_peak_fit_input():
+    # Measured 256 s MAXI J1820+070, PI [100,1000), four complete 64 s segments.
+    # Rebuild from the actual CC BY tutorial archive with check_nicer_psd.py.
+    from tests.check_nicer_psd import load_reference
+
+    record = load_reference()
+    frequency = np.asarray(record["freq_hz"])
+    power = np.asarray(record["power"])
+    m = record["calculation"]["m"]
+    np.testing.assert_array_equal(frequency, np.fft.rfftfreq(8000, .008)[1:-1])
+    np.testing.assert_array_equal(record["power_err"], power / np.sqrt(m))
+    select = frequency <= 60
+    # A descriptive fit to the measured broad excess, with interior bounds;
+    # neither the selected component nor these errors establish a QPO.
+    parameters = {
+        "noise": _parameter(1.5, 0.01, 10),
+        "continuum_amplitude": _parameter(200, 0.01, 2000),
+        "continuum_index": _parameter(1.6, 0, 4),
+        "lorentzian_amplitude": _parameter(50, 0, 1000),
+        "lorentzian_frequency": _parameter(2, 0.001, 8),
+        "lorentzian_fwhm": _parameter(2, 0.001, 20),
+    }
+    return frequency[select], power[select], m, parameters
+
+
 def _parameter(value, lower, upper, fixed=False):
     return {"value": value, "lower": lower, "upper": upper, "fixed": fixed}
 
@@ -566,15 +591,13 @@ def test_seeded_continuum_and_lorentzian_recover_frequency_width_and_height():
 def test_lorentzian_covariance_matches_independent_observed_curvature():
     # Noisy powers make the second derivatives of the model contribute. The
     # oracle differentiates scipy's Gamma density, not production derivatives.
-    frequency = np.linspace(0.05, 16.0, 512)
-    mean = 2 + 3 / frequency**1.1 + 8 / (1 + 4 * ((frequency - 5) / 0.6) ** 2)
-    power = np.random.default_rng(81721).gamma(8, mean / 8)
+    frequency, power, averages, parameters = _nicer_peak_fit_input()
     result = fit_psd(
         frequency,
         power,
-        8,
+        averages,
         "power_law_lorentzian_constant",
-        _lorentzian_parameters(),
+        parameters,
         starts=3,
     )
     assert result["convergence"]["success"] is True
@@ -599,7 +622,7 @@ def test_lorentzian_covariance_matches_independent_observed_curvature():
                 ** 2
             )
         )
-        return -gamma.logpdf(power, a=8, scale=model / 8).sum()
+        return -gamma.logpdf(power, a=averages, scale=model / averages).sum()
 
     hessian = np.empty((len(order), len(order)))
     origin = independent_objective(optimum)
@@ -637,14 +660,11 @@ def test_lorentzian_covariance_matches_independent_observed_curvature():
 
 @pytest.mark.parametrize("scale", [5e-5, 5e5])
 def test_nonlinear_fit_and_covariance_transform_between_power_units(scale):
-    frequency = np.linspace(0.05, 16.0, 1024)
-    mean = 2 + 3 / frequency**1.1 + 8 / (1 + 4 * ((frequency - 5) / 0.6) ** 2)
-    power = np.random.default_rng(665512).gamma(32, mean / 32)
-    parameters = _lorentzian_parameters()
+    frequency, power, averages, parameters = _nicer_peak_fit_input()
     original = fit_psd(
         frequency,
         power,
-        32,
+        averages,
         "power_law_lorentzian_constant",
         parameters,
         starts=3,
@@ -657,7 +677,7 @@ def test_nonlinear_fit_and_covariance_transform_between_power_units(scale):
     changed = fit_psd(
         frequency,
         power * scale,
-        32,
+        averages,
         "power_law_lorentzian_constant",
         scaled_parameters,
         starts=3,
