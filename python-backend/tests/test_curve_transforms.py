@@ -7,28 +7,60 @@ from stingray import Lightcurve
 from services.curve_transforms import CurveTransformRequest, CurveTransformService
 from services.scientific_compatibility import stored_gti
 from services.state_manager import StateManager
-from tests.test_process_jobs import _client, _wait, app as app
+from tests.mission_rxte import reference_events
+from tests.test_process_jobs import _client, _wait, worker_application
+
+
+@pytest.fixture
+def app():
+    yield from worker_application(StateManager())
+
+
+def sampled_bands(fractions, *, dt=0.5, offset=0):
+    """Select the leading live interval of each bin from the actual M82 GTI.
+
+    These are analysis cuts, not an estimate of detector dead time. The
+    disjoint PI bands use the same detector aperture and same time cuts.
+    """
+    events = reference_events()
+    start, stop = events.gti[0]
+    edges = start + offset + np.arange(len(fractions) + 1) * dt
+    assert start <= edges[0] and edges[-1] <= stop
+    ends = edges[:-1] + np.asarray(fractions) * dt
+    live = (ends - edges[:-1]) / dt
+    np.testing.assert_array_equal(live, fractions)
+    counts = []
+    for select in (events.pi < 64, events.pi >= 64):
+        times = events.time[select]
+        first = np.searchsorted(times, edges[:-1])
+        last = np.searchsorted(times, ends)
+        counts.append((last - first).astype(float))
+    return events, edges, live, *counts
 
 
 def install(state, name="base", offset=0):
-    t = np.arange(12) * 0.5 + 0.25 + offset
-    c = Lightcurve(
-        t,
-        np.arange(12) + 10.0,
-        dt=0.5,
-        err=np.arange(12) + 0.25,
-        err_dist="gauss",
-        frac_exp=np.linspace(0.7, 1, 12),
-        bg_counts=np.arange(12) + 3,
-        bg_ratio=np.arange(12) + 1,
-        mjdref=58000.5,
-        gti=np.array([[0, 2.5], [4, 6]]) + offset,
-        skip_checks=True,
-        mission="detector",
-        instr="test",
+    events, edges, live, source, control = sampled_bands(
+        np.minimum(np.arange(10, 22), 16) / 16, offset=offset
     )
-    c.timesys = "TT"
-    c.timeref = "LOCAL"
+    # Supply the measured standard errors explicitly to exercise the
+    # Gaussian propagation path including partial exposures.
+    c = Lightcurve(
+        edges[:-1] + 0.25,
+        source,
+        dt=0.5,
+        err=np.sqrt(source),
+        err_dist="gauss",
+        frac_exp=live,
+        bg_counts=control,
+        bg_ratio=np.ones_like(control),
+        mjdref=events.mjdref,
+        gti=edges[[[0, 5], [8, 12]]],
+        skip_checks=True,
+        mission=events.mission,
+        instr=events.instr,
+    )
+    c.timesys = events.timesys
+    c.timeref = events.timeref
     state.add_lightcurve_data(name, c)
     return dict(name=name, expected_result_id=state.get_lightcurve_identity(name))
 
@@ -53,38 +85,38 @@ def test_trim_preserves_exposure_errors_and_full_bins_only():
     args = install(state)
     base = state.get_lightcurve_data("base")
     original_gti = base.gti.copy()
-    apply(state, args, "trim", "result", start=0.26, stop=5.6)
+    origin = base.gti[0, 0]
+    apply(state, args, "trim", "result", start=origin + 0.26, stop=origin + 5.6)
     result = state.get_lightcurve_data("result")
     keep = [1, 2, 3, 4, 8, 9, 10]
     for key in ("time", "counts", "counts_err", "bg_counts", "bg_ratio", "frac_exp"):
         np.testing.assert_array_equal(getattr(result, key), getattr(base, key)[keep])
-    np.testing.assert_array_equal(result.gti, [[0.5, 2.5], [4, 5.5]])
+    np.testing.assert_array_equal(result.gti, origin + np.array([[0.5, 2.5], [4, 5.5]]))
     np.testing.assert_array_equal(base.gti, original_gti)
-    assert result.tstart == 0.5 and result.tseg == 5
+    assert result.tstart == origin + 0.5 and result.tseg == 5
     assert (result.mission, result.instr, result.timesys, result.timeref) == (
-        "detector",
-        "test",
-        "TT",
-        "LOCAL",
+        "xte", "PCA", "tdb", "solarsystem"
     )
 
 
 @pytest.mark.parametrize(
     "method,params,offset",
-    [("epoch", {"mjdref": 57999.5}, 86400), ("shift", {"offset": -1.75}, -1.75)],
+    [("epoch", {"mjdref": None}, 86400), ("shift", {"offset": -1.75}, -1.75)],
 )
 def test_shift_and_change_epoch(method, params, offset):
     state = StateManager()
     args = install(state)
     base = state.get_lightcurve_data("base")
     before = base.time.copy()
+    if method == "epoch":
+        params = dict(mjdref=float(base.mjdref) - 1)
     apply(state, args, method, "output", **params)
     curve = state.get_lightcurve_data("output")
     np.testing.assert_array_equal(curve.time, before + offset)
     np.testing.assert_array_equal(curve.gti, base.gti + offset)
     np.testing.assert_array_equal(base.time, before)
     np.testing.assert_array_equal(curve.counts_err, base.counts_err)
-    assert curve.tstart == offset and curve.tseg == 6
+    assert curve.tstart == base.tstart + offset and curve.tseg == 6
     assert curve.mjdref == params.get("mjdref", base.mjdref)
     if method == "epoch":
         np.testing.assert_array_equal(
@@ -94,7 +126,12 @@ def test_shift_and_change_epoch(method, params, offset):
 
 def test_missing_gti_stays_missing_after_shift_and_split_tracks_sampling_gaps():
     state = StateManager()
-    curve = Lightcurve([1, 2, 5, 6], [3, 5, 2, 4], dt=1, skip_checks=True)
+    measured = reference_events().to_lc(dt=1)
+    keep = [0, 1, 4, 5]
+    curve = Lightcurve(
+        measured.time[keep], measured.counts[keep], dt=1,
+        mjdref=measured.mjdref, skip_checks=True,
+    )
     state.add_lightcurve_data("base", curve)
     args = dict(name="base", expected_result_id=state.get_lightcurve_identity("base"))
     apply(state, args, "shift", "shifted", offset=0.25)
@@ -147,7 +184,8 @@ def test_failed_transforms_are_atomic(problem):
     if problem == "stale":
         install(state, "other", 12)
     if problem == "empty":
-        method, params = "trim", dict(start=2.6, stop=3.9)
+        origin = state.get_lightcurve_data("base").gti[0, 0]
+        method, params = "trim", dict(start=origin + 2.6, stop=origin + 3.9)
     if problem == "collision":
         install(state, "part_02")
         method, params = "split", {}

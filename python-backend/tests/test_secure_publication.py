@@ -7,6 +7,8 @@ import time
 
 import pytest
 
+from tests.mission_session import grant_session as grant_session
+
 import services.secure_publication as publication_module
 import services.utility_helpers as utility_helpers
 from services.secure_publication import open_secure_publication
@@ -26,7 +28,10 @@ requires_posix_publication = pytest.mark.skipif(
 
 
 @pytest.fixture(autouse=True)
-def file_grant_secret(monkeypatch):
+def file_grant_secret(request, monkeypatch):
+    if "grant_session" in request.fixturenames:
+        # Mission checks use an isolated backend session in a child.
+        return
     monkeypatch.setenv(FILE_GRANT_SECRET_ENV, TEST_SECRET)
 
 
@@ -630,7 +635,11 @@ def test_dynamical_diagnostics_reopen_and_export(tmp_path):
 
 
 @requires_posix_publication
-def test_curve_transforms_project_and_scientific_exports(tmp_path):
+def test_curve_transforms_project_and_scientific_exports(tmp_path, grant_session):
+    grant_session.submit(_curve_transforms_project_and_scientific_exports, tmp_path).result()
+
+
+def _curve_transforms_project_and_scientific_exports(tmp_path):
     import numpy as np
     from astropy.table import Table
 
@@ -642,9 +651,11 @@ def test_curve_transforms_project_and_scientific_exports(tmp_path):
     state = StateManager()
     args = install(state)
     parts = apply(state, args, "split", "pieces")
-    apply(state, args, "trim", "trimmed", start=0.25, stop=5.75)
+    base = state.get_lightcurve_data("base")
+    origin = base.gti[0, 0]
+    apply(state, args, "trim", "trimmed", start=origin + 0.25, stop=origin + 5.75)
     apply(state, args, "shift", "shifted", offset=4)
-    apply(state, args, "epoch", "epoch", mjdref=58001.5)
+    apply(state, args, "epoch", "epoch", mjdref=float(base.mjdref) + 1)
     apply(state, dict(
         name="pieces_01", expected_result_id=parts[0]["result_id"],
         second_name="pieces_02", second_result_id=parts[1]["result_id"],
@@ -860,7 +871,11 @@ def test_split_event_project_and_columns(tmp_path):
 
 
 @requires_posix_publication
-def test_exposure_correction_project_and_ecsv(tmp_path):
+def test_exposure_correction_project_and_ecsv(tmp_path, grant_session):
+    grant_session.submit(_exposure_correction_project_and_ecsv, tmp_path).result()
+
+
+def _exposure_correction_project_and_ecsv(tmp_path):
     import numpy as np
     from astropy.table import Table
 
@@ -882,7 +897,8 @@ def test_exposure_correction_project_and_ecsv(tmp_path):
     assert opened["success"], opened
     curve = restored.get_lightcurve_data("scaled")
     assert curve.result_identity == state.get_lightcurve_data("scaled").result_identity
-    np.testing.assert_array_equal(curve.gti, [[1, 2.5], [4, 6]])
+    base = state.get_lightcurve_data("base")
+    np.testing.assert_array_equal(curve.gti, base.gti[0, 0] + np.array([[1, 2.5], [4, 6]]))
     path = tmp_path / "scaled.ecsv"
     exported = IOUtilityService(restored).export_object(
         "lightcurve", "scaled", "ecsv", str(path), _write_grant(path),
@@ -891,14 +907,18 @@ def test_exposure_correction_project_and_ecsv(tmp_path):
     assert exported["success"], exported
     table = Table.read(path, format="ascii.ecsv")
     pick = np.array([2, 3, 4, 8, 9, 10, 11])
-    fractions = .7 + pick * .3 / 11
-    np.testing.assert_allclose(table["counts"], (pick + 10) / fractions)
-    np.testing.assert_allclose(table["counts_err"], (pick + .25) / fractions)
+    fractions = base.frac_exp[pick]
+    np.testing.assert_allclose(table["counts"], base.counts[pick] / fractions)
+    np.testing.assert_allclose(table["counts_err"], np.sqrt(base.counts[pick]) / fractions)
     np.testing.assert_allclose(table["input_frac_exp"], fractions)
 
 
 @requires_posix_publication
-def test_curve_background_project_and_ecsv(tmp_path):
+def test_curve_background_project_and_ecsv(tmp_path, grant_session):
+    grant_session.submit(_curve_background_project_and_ecsv, tmp_path).result()
+
+
+def _curve_background_project_and_ecsv(tmp_path):
     import numpy as np
     from astropy.table import Table
 
@@ -932,10 +952,13 @@ def test_curve_background_project_and_ecsv(tmp_path):
     )
     assert exported["success"], exported
     table = Table.read(path, format="ascii.ecsv")
-    np.testing.assert_array_equal(table["counts"], [8, -2, 2, 4.5])
-    np.testing.assert_allclose(table["counts_err"], np.sqrt([10.5, 5.5, 3.25, 5.125]))
-    np.testing.assert_array_equal(table["background_estimate"], [2, 6, 1, .5])
-    np.testing.assert_allclose(table["background_error"], np.sqrt([8, 24, 4, 2]) * .25)
+    source = state.get_lightcurve_data("source").counts
+    control = state.get_lightcurve_data("sky").counts
+    variance = source + control / 16
+    np.testing.assert_array_equal(table["counts"], source - control / 4)
+    np.testing.assert_allclose(table["counts_err"], np.sqrt(variance))
+    np.testing.assert_array_equal(table["background_estimate"], control / 4)
+    np.testing.assert_allclose(table["background_error"], np.sqrt(control) / 4)
     path = tmp_path / "coarse.ecsv"
     exported = IOUtilityService(restored).export_object(
         "lightcurve", "coarse", "ecsv", str(path), _write_grant(path),
@@ -943,13 +966,18 @@ def test_curve_background_project_and_ecsv(tmp_path):
     )
     assert exported["success"], exported
     table = Table.read(path, format="ascii.ecsv")
-    np.testing.assert_array_equal(table["background_estimate"], [8, 1.5])
-    np.testing.assert_allclose(table["background_error"], np.sqrt([32, 6]) / 4)
-    np.testing.assert_allclose(table["counts_err"], np.sqrt([16, 8.375]))
+    summed = control.reshape(-1, 2).sum(axis=1)
+    np.testing.assert_array_equal(table["background_estimate"], summed / 4)
+    np.testing.assert_allclose(table["background_error"], np.sqrt(summed) / 4)
+    np.testing.assert_allclose(table["counts_err"], np.sqrt(variance.reshape(-1, 2).sum(axis=1)))
 
 
 @requires_posix_publication
-def test_curve_baseline_project_and_ecsv(tmp_path):
+def test_curve_baseline_project_and_ecsv(tmp_path, grant_session):
+    grant_session.submit(_curve_baseline_project_and_ecsv, tmp_path).result()
+
+
+def _curve_baseline_project_and_ecsv(tmp_path):
     import numpy as np
     from astropy.table import Table
 
