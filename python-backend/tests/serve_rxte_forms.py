@@ -15,6 +15,7 @@ from routes.correlation_routes import auto_correlation, cross_correlation
 from routes.data_routes import list_event_lists, preview_event_selection
 from routes.result_routes import list_stored_results
 from routes.schema_routes import get_form_schema
+from routes.timing_routes import calculate_coherence, calculate_time_lags
 from routes.varenergy_routes import (
     avg_covariance_spectrum,
     color_evolution,
@@ -26,6 +27,7 @@ from routes.varenergy_routes import (
 from services.state_manager import StateManager
 from tests.mission_rxte import load_observation
 from tests.rxte_correlation_cases import correlation_cases
+from tests.rxte_timing_cases import timing_cases
 
 
 async def run():
@@ -45,6 +47,16 @@ async def run():
     app.add_api_route("/api/schemas/{form}", get_form_schema, methods=["GET"])
     allowed = {}
     correlations = correlation_cases(state)
+    timings = timing_cases(state)
+    for name, handler in (("coherence", calculate_coherence), ("time-lags", calculate_time_lags)):
+        route = f"/api/timing/{name}"
+        defaults = (dict(intrinsic_adjust_bias=False) if name == "coherence"
+                    else dict(spectrum_type="averaged"))
+        allowed[route] = [defaults | payload for payload in timings[name].values()]
+        app.add_api_route(route, handler, methods=["POST"])
+    allowed["/api/timing/time-lags"].append(
+        dict(timings["time-lags"]["lags"], spectrum_type="averaged", freq_range=[1.001, 1.01])
+    )
     for name, handler in (("auto", auto_correlation), ("cross", cross_correlation)):
         route = f"/api/correlation/{name}-correlation"
         allowed[route] = [

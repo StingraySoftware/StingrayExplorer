@@ -37,11 +37,9 @@ import { parsePositiveNumber } from '@/utils/numbers';
 const form = quickLookFields.Coherence;
 
 /**
- * Y-axis range for the coherence plot. The default [0, 1.2] suits the raw
- * coherence, but the intrinsic coherence is deliberately not clipped to [0, 1]
- * (Vaughan & Nowak 1997 can exceed 1 or fall below 0 through noise), so the
- * range widens to include every finite intrinsic value and its error bar. The
- * raw trace keeps the fixed range it had before intrinsic coherence existed.
+ * The intrinsic estimate can exceed [0, 1] through noise. Even at zero
+ * raw coherence, the finite-average error bar can extend below zero.
+ * Keep the usual range when both traces and their uncertainties fit.
  */
 function coherenceAxisRange(
   series: Array<{ y: ReadonlyArray<number | null>; err?: ReadonlyArray<number | null> | null }>,
@@ -125,7 +123,10 @@ const CoherencePage: React.FC = () => {
   // stored before intrinsic coherence existed lack it.
   const predatesIntrinsic = result != null && result.intrinsic_coherence === undefined;
   const yRange = result
-    ? coherenceAxisRange(intrinsic ? [{ y: intrinsic, err: result.intrinsic_coherence_err }] : [])
+    ? coherenceAxisRange([
+        { y: result.coherence, err: result.coherence_err },
+        ...(intrinsic ? [{ y: intrinsic, err: result.intrinsic_coherence_err }] : []),
+      ])
     : ([0, 1.2] as [number, number]);
   const traces: Data[] = result
     ? [

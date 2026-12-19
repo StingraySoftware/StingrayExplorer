@@ -9,6 +9,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { apiClient } from '@/api/client';
 import { savedAnalyses } from '@/api/projectResults';
 import type { CorrelationData } from '@/api/correlationApi';
+import type { CoherenceData, TimeLagsData } from '@/api/timingApi';
+import CoherencePage from '@/pages/QuickLook/Coherence';
+import TimeLagsPage from '@/pages/QuickLook/TimeLags';
+import timing from '@/test/rxteTiming.json';
 import AutoCorrelationPage from '@/pages/QuickLook/AutoCorrelation';
 import CrossCorrelationPage from '@/pages/QuickLook/CrossCorrelation';
 import correlations from '@/test/rxteCorrelations.json';
@@ -25,6 +29,93 @@ import rms from '@/test/rxteRms.json';
 import variance from '@/test/rxteVariance.json';
 import threshold from '@/test/rxteAvgCovariance.json';
 import legacy from '@/test/rxteAvgCovariance22.json';
+
+async function openTiming(page: React.ReactNode, dt: number) {
+  await openForm(page);
+  for (const [label, name] of [['Event list 1', /^soft \(/], ['Event list 2', /^hard \(/]] as const) {
+    await userEvent.click(screen.getByLabelText(label));
+    await userEvent.click(await screen.findByText(name));
+  }
+  change('Time bin dt (s)', String(dt));
+  change('Segment size (s)', '8');
+}
+
+async function submitTiming(key: 'intrinsic' | 'iterate' | 'lags' | 'single') {
+  const { request, data } = timing[key];
+  const coherence = 'coherence' in data;
+  const name = coherence ? 'Coherence' : 'Time Lags';
+  const previous = savedAnalyses()[name]?.resultIdentity?.resultId;
+  await compute();
+  await waitFor(() => {
+    const current = savedAnalyses()[name];
+    expect(current?.resultIdentity?.resultId).toBeTruthy();
+    expect(current.resultIdentity?.resultId).not.toBe(previous);
+    expect(current.resultInputs).toEqual({ operation: coherence ? 'coherence' : 'time_lags',
+      ...request, expected_dataset_ids: [expect.any(String), expect.any(String)] });
+    const measured = current.result as CoherenceData | TimeLagsData;
+    compareBands(measured.freq, data.freq);
+    if ('coherence' in measured && 'coherence' in data) {
+      compareBands(measured.coherence, data.coherence);
+      expect(measured.intrinsic_adjust_bias).toBe(data.intrinsic_adjust_bias);
+      if (measured.intrinsic_coherence_unavailable) {
+        expect(measured.intrinsic_coherence_unavailable).toMatch(/needs Stingray/);
+        expect(measured.intrinsic_coherence).toBeNull();
+      } else {
+        compareBands(measured.intrinsic_coherence ?? [], data.intrinsic_coherence);
+        compareBands(measured.intrinsic_coherence_err ?? [], data.intrinsic_coherence_err);
+      }
+    } else if ('time_lags' in measured && 'time_lags' in data) {
+      compareBands(measured.time_lags, data.time_lags);
+      compareBands(measured.phase_lags ?? [], data.phase_lags);
+      if (data.time_lags_err) compareBands(measured.time_lags_err ?? [], data.time_lags_err);
+      else expect(measured.time_lags_err).toBeNull();
+    } else throw Error('Unexpected measurement type');
+  });
+}
+
+async function checkNamedTiming(key: 'iterate' | 'lags') {
+  const { output_name } = timing[key].request;
+  change('Store as (optional)', '../bad');
+  expect(screen.getByRole('button', { name: 'Compute' })).toBeDisabled();
+  change('Store as (optional)', output_name);
+  await submitTiming(key);
+  expect(await screen.findByText(new RegExp(`Stored as '${output_name}'`))).toBeVisible();
+  const name = key === 'iterate' ? 'Coherence' : 'Time Lags';
+  const stored = savedAnalyses()[name];
+  await compute();
+  expect(await screen.findByText(/already exists/)).toBeVisible();
+  expect(savedAnalyses()[name]).toEqual(stored);
+}
+
+it('submits RXTE coherence with default and iterated bias and protects the stored result', async () => {
+  await openTiming(<CoherencePage />, 1);
+  await submitTiming('intrinsic');
+  await userEvent.click(screen.getByLabelText(/Iterate the intrinsic-coherence bias/));
+  await checkNamedTiming('iterate');
+});
+
+it('submits RXTE time lags after correcting a range without Fourier bins', async () => {
+  await openTiming(<TimeLagsPage />, 0.5);
+  change('Store as (optional)', timing.lags.request.output_name);
+  change('f min (Hz)', '1.001');
+  change('f max (Hz)', '1.01');
+  await compute();
+  expect(await screen.findByText(/No sampled frequencies.*0.125 Hz/)).toBeVisible();
+  change('f min (Hz)', '');
+  change('f max (Hz)', '');
+  await checkNamedTiming('lags');
+});
+
+it('submits RXTE single-spectrum lags without a segment size', async () => {
+  await openTiming(<TimeLagsPage />, 1);
+  await userEvent.click(screen.getByLabelText('Cross spectrum'));
+  await userEvent.click(await screen.findByText('Single (non-averaged)'));
+  expect(screen.getByLabelText('Segment size (s)')).toBeDisabled();
+  change('f min (Hz)', '0.1');
+  change('f max (Hz)', '0.2');
+  await submitTiming('single');
+  expect(screen.getByText('single spectrum: no errors')).toBeVisible();
+});
 
 it('submits the RXTE autocorrelation, shows the clock warning and verifies its stored name', async () => {
   await openM82(<AutoCorrelationPage />);

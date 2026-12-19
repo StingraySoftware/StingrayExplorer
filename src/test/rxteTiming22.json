@@ -1,0 +1,676 @@
+{
+  "observation_sha256": "34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d",
+  "stingray": "2.2",
+  "events": [
+    {
+      "name": "m82",
+      "calibration": {
+        "method": "reader_derived"
+      },
+      "dataset_id": "9f6b2680-9f58-455e-8293-5bdab2f8ed60",
+      "pulsar_clock_warnings": [],
+      "n_events": 3518,
+      "time_range": [
+        503797844.97045517,
+        503797946.6809172
+      ],
+      "has_energy": true,
+      "has_pi": true,
+      "has_detector_id": true,
+      "lineage": null,
+      "gti_warnings": [
+        "Applied the GTI table's own time offset or units before intersecting intervals on the event clock. Verify the resulting GTIs before analysis.",
+        "Converted photon times and resolution to seconds using the event column unit, header units and time offset. The stored FITS header retains the original units.",
+        "103 events (2.93%) fall outside GTI boundaries"
+      ],
+      "mission": "xte",
+      "gti_count": 1
+    },
+    {
+      "name": "soft",
+      "calibration": {
+        "method": "reader_derived"
+      },
+      "dataset_id": "fac4e810-d480-40cb-afba-be2cea5f7e16",
+      "pulsar_clock_warnings": [],
+      "n_events": 1828,
+      "time_range": [
+        503797844.97045517,
+        503797946.63460857
+      ],
+      "has_energy": true,
+      "has_pi": true,
+      "has_detector_id": true,
+      "lineage": null,
+      "mission": "xte",
+      "gti_count": 1
+    },
+    {
+      "name": "hard",
+      "calibration": {
+        "method": "reader_derived"
+      },
+      "dataset_id": "7688d835-2b95-4f6c-a36a-7f93898d7512",
+      "pulsar_clock_warnings": [],
+      "n_events": 1690,
+      "time_range": [
+        503797846.9062954,
+        503797946.6809172
+      ],
+      "has_energy": true,
+      "has_pi": true,
+      "has_detector_id": true,
+      "lineage": null,
+      "mission": "xte",
+      "gti_count": 1
+    }
+  ],
+  "raw": {
+    "request": {
+      "event_list_1_name": "soft",
+      "event_list_2_name": "hard",
+      "expected_dataset_ids": [
+        "fac4e810-d480-40cb-afba-be2cea5f7e16",
+        "7688d835-2b95-4f6c-a36a-7f93898d7512"
+      ],
+      "dt": 0.5,
+      "segment_size": 8
+    },
+    "data": {
+      "name": null,
+      "dt": 0.5,
+      "segment_size": 8.0,
+      "requested_segment_size": 8.0,
+      "warnings": [
+        "n_ave is below 30. Please note that the error bars on the quantities derived from the cross spectrum are only reliable for a large number of averaged powers.",
+        "invalid value encountered in sqrt",
+        "Some error bars in the Averaged Crossspectrum are invalid.Defaulting to sqrt(2 / M) in Leahy norm, rescaled to the appropriate norm.",
+        "Number of segments used in averaging is significantly low; Gaussian coherence uncertainty estimates may be unreliable.",
+        "Intrinsic coherence needs Stingray 2.3.0 or newer. Older releases only offer estimate_intrinsic_coherence, which has no uncertainty and does not mark powers too close to the Poisson level as undefined."
+      ],
+      "selections": [
+        null,
+        null
+      ],
+      "freq": [
+        0.125,
+        0.25,
+        0.375,
+        0.5,
+        0.625,
+        0.75,
+        0.875
+      ],
+      "coherence": [
+        0.41207350929076086,
+        0.0,
+        0.0,
+        0.14874163078052333,
+        0.0,
+        0.0449936465695444,
+        0.0
+      ],
+      "coherence_err": [
+        0.15407591372154533,
+        0.08333333333333333,
+        0.08333333333333333,
+        0.13403000657998335,
+        0.08333333333333333,
+        0.08333333333333333,
+        0.08333333333333333
+      ],
+      "n_segments": 12,
+      "intrinsic_coherence": null,
+      "intrinsic_coherence_err": null,
+      "intrinsic_coherence_unavailable": "Intrinsic coherence needs Stingray 2.3.0 or newer. Older releases only offer estimate_intrinsic_coherence, which has no uncertainty and does not mark powers too close to the Poisson level as undefined.",
+      "intrinsic_adjust_bias": false,
+      "metadata": {
+        "units": {
+          "freq": "Hz",
+          "coherence": "1",
+          "coherence_err": "1"
+        },
+        "coherence_definition": "Ingram (2019) raw coherence max(|<C>|^2 - b^2, 0) / (<P1><P2>), b^2 the m-average noise bias, 0 above 500 averages, as Stingray 2.3 AveragedCrossspectrum.raw_coherence; 0 where the bias exceeds the cross power; uncertainty VN97 sqrt(2) g^2 (1 - g^2) / sqrt(g^2 m), at least 1/m",
+        "intrinsic_coherence_definition": "Vaughan & Nowak (1997) (|<C>|^2 - b^2) / ((<P1> - N1)(<P2> - N2)) from stingray.fourier.intrinsic_coherence; b^2 from Ingram (2019), 0 above 500 averages; uncertainty VN97 eq. 8 (high powers, high coherence); null where a power is within 3 sigma of its Poisson level; not clipped to [0, 1]"
+      },
+      "provenance": {
+        "operation": "timing_coherence",
+        "input_source": {
+          "kind": "event_list_pair",
+          "names": [
+            "soft",
+            "hard"
+          ],
+          "dataset_ids": [
+            "fac4e810-d480-40cb-afba-be2cea5f7e16",
+            "7688d835-2b95-4f6c-a36a-7f93898d7512"
+          ],
+          "selections": [
+            null,
+            null
+          ]
+        },
+        "parameters": {
+          "dt": 0.5,
+          "segment_size": 8.0,
+          "requested_segment_size": 8.0,
+          "coherence_estimator": "raw_noise_bias_corrected_with_n_averaged",
+          "intrinsic_coherence_estimator": null,
+          "intrinsic_adjust_bias": false,
+          "output_name": null,
+          "fft_origin_s": "0"
+        },
+        "stingray_version": "2.2"
+      }
+    }
+  },
+  "intrinsic": {
+    "request": {
+      "event_list_1_name": "soft",
+      "event_list_2_name": "hard",
+      "expected_dataset_ids": [
+        "fac4e810-d480-40cb-afba-be2cea5f7e16",
+        "7688d835-2b95-4f6c-a36a-7f93898d7512"
+      ],
+      "dt": 1,
+      "segment_size": 8
+    },
+    "data": {
+      "name": null,
+      "dt": 1.0,
+      "segment_size": 8.0,
+      "requested_segment_size": 8.0,
+      "warnings": [
+        "n_ave is below 30. Please note that the error bars on the quantities derived from the cross spectrum are only reliable for a large number of averaged powers.",
+        "invalid value encountered in sqrt",
+        "Some error bars in the Averaged Crossspectrum are invalid.Defaulting to sqrt(2 / M) in Leahy norm, rescaled to the appropriate norm.",
+        "Number of segments used in averaging is significantly low; Gaussian coherence uncertainty estimates may be unreliable.",
+        "Intrinsic coherence needs Stingray 2.3.0 or newer. Older releases only offer estimate_intrinsic_coherence, which has no uncertainty and does not mark powers too close to the Poisson level as undefined."
+      ],
+      "selections": [
+        null,
+        null
+      ],
+      "freq": [
+        0.125,
+        0.25,
+        0.375
+      ],
+      "coherence": [
+        0.3973558577964135,
+        0.007654407881261356,
+        0.0
+      ],
+      "coherence_err": [
+        0.15508690326585053,
+        0.08333333333333333,
+        0.08333333333333333
+      ],
+      "n_segments": 12,
+      "intrinsic_coherence": null,
+      "intrinsic_coherence_err": null,
+      "intrinsic_coherence_unavailable": "Intrinsic coherence needs Stingray 2.3.0 or newer. Older releases only offer estimate_intrinsic_coherence, which has no uncertainty and does not mark powers too close to the Poisson level as undefined.",
+      "intrinsic_adjust_bias": false,
+      "metadata": {
+        "units": {
+          "freq": "Hz",
+          "coherence": "1",
+          "coherence_err": "1"
+        },
+        "coherence_definition": "Ingram (2019) raw coherence max(|<C>|^2 - b^2, 0) / (<P1><P2>), b^2 the m-average noise bias, 0 above 500 averages, as Stingray 2.3 AveragedCrossspectrum.raw_coherence; 0 where the bias exceeds the cross power; uncertainty VN97 sqrt(2) g^2 (1 - g^2) / sqrt(g^2 m), at least 1/m",
+        "intrinsic_coherence_definition": "Vaughan & Nowak (1997) (|<C>|^2 - b^2) / ((<P1> - N1)(<P2> - N2)) from stingray.fourier.intrinsic_coherence; b^2 from Ingram (2019), 0 above 500 averages; uncertainty VN97 eq. 8 (high powers, high coherence); null where a power is within 3 sigma of its Poisson level; not clipped to [0, 1]"
+      },
+      "provenance": {
+        "operation": "timing_coherence",
+        "input_source": {
+          "kind": "event_list_pair",
+          "names": [
+            "soft",
+            "hard"
+          ],
+          "dataset_ids": [
+            "fac4e810-d480-40cb-afba-be2cea5f7e16",
+            "7688d835-2b95-4f6c-a36a-7f93898d7512"
+          ],
+          "selections": [
+            null,
+            null
+          ]
+        },
+        "parameters": {
+          "dt": 1.0,
+          "segment_size": 8.0,
+          "requested_segment_size": 8.0,
+          "coherence_estimator": "raw_noise_bias_corrected_with_n_averaged",
+          "intrinsic_coherence_estimator": null,
+          "intrinsic_adjust_bias": false,
+          "output_name": null,
+          "fft_origin_s": "0"
+        },
+        "stingray_version": "2.2"
+      }
+    }
+  },
+  "compact": {
+    "request": {
+      "event_list_1_name": "soft",
+      "event_list_2_name": "hard",
+      "expected_dataset_ids": [
+        "fac4e810-d480-40cb-afba-be2cea5f7e16",
+        "7688d835-2b95-4f6c-a36a-7f93898d7512"
+      ],
+      "dt": 2,
+      "segment_size": 8
+    },
+    "data": {
+      "name": null,
+      "dt": 2.0,
+      "segment_size": 8.0,
+      "requested_segment_size": 8.0,
+      "warnings": [
+        "n_ave is below 30. Please note that the error bars on the quantities derived from the cross spectrum are only reliable for a large number of averaged powers.",
+        "invalid value encountered in sqrt",
+        "Some error bars in the Averaged Crossspectrum are invalid.Defaulting to sqrt(2 / M) in Leahy norm, rescaled to the appropriate norm.",
+        "Number of segments used in averaging is significantly low; Gaussian coherence uncertainty estimates may be unreliable.",
+        "Intrinsic coherence needs Stingray 2.3.0 or newer. Older releases only offer estimate_intrinsic_coherence, which has no uncertainty and does not mark powers too close to the Poisson level as undefined."
+      ],
+      "selections": [
+        null,
+        null
+      ],
+      "freq": [
+        0.125
+      ],
+      "coherence": [
+        0.3952151692437926
+      ],
+      "coherence_err": [
+        0.15521799426378832
+      ],
+      "n_segments": 12,
+      "intrinsic_coherence": null,
+      "intrinsic_coherence_err": null,
+      "intrinsic_coherence_unavailable": "Intrinsic coherence needs Stingray 2.3.0 or newer. Older releases only offer estimate_intrinsic_coherence, which has no uncertainty and does not mark powers too close to the Poisson level as undefined.",
+      "intrinsic_adjust_bias": false,
+      "metadata": {
+        "units": {
+          "freq": "Hz",
+          "coherence": "1",
+          "coherence_err": "1"
+        },
+        "coherence_definition": "Ingram (2019) raw coherence max(|<C>|^2 - b^2, 0) / (<P1><P2>), b^2 the m-average noise bias, 0 above 500 averages, as Stingray 2.3 AveragedCrossspectrum.raw_coherence; 0 where the bias exceeds the cross power; uncertainty VN97 sqrt(2) g^2 (1 - g^2) / sqrt(g^2 m), at least 1/m",
+        "intrinsic_coherence_definition": "Vaughan & Nowak (1997) (|<C>|^2 - b^2) / ((<P1> - N1)(<P2> - N2)) from stingray.fourier.intrinsic_coherence; b^2 from Ingram (2019), 0 above 500 averages; uncertainty VN97 eq. 8 (high powers, high coherence); null where a power is within 3 sigma of its Poisson level; not clipped to [0, 1]"
+      },
+      "provenance": {
+        "operation": "timing_coherence",
+        "input_source": {
+          "kind": "event_list_pair",
+          "names": [
+            "soft",
+            "hard"
+          ],
+          "dataset_ids": [
+            "fac4e810-d480-40cb-afba-be2cea5f7e16",
+            "7688d835-2b95-4f6c-a36a-7f93898d7512"
+          ],
+          "selections": [
+            null,
+            null
+          ]
+        },
+        "parameters": {
+          "dt": 2.0,
+          "segment_size": 8.0,
+          "requested_segment_size": 8.0,
+          "coherence_estimator": "raw_noise_bias_corrected_with_n_averaged",
+          "intrinsic_coherence_estimator": null,
+          "intrinsic_adjust_bias": false,
+          "output_name": null,
+          "fft_origin_s": "0"
+        },
+        "stingray_version": "2.2"
+      }
+    }
+  },
+  "iterate": {
+    "request": {
+      "event_list_1_name": "soft",
+      "event_list_2_name": "hard",
+      "expected_dataset_ids": [
+        "fac4e810-d480-40cb-afba-be2cea5f7e16",
+        "7688d835-2b95-4f6c-a36a-7f93898d7512"
+      ],
+      "dt": 1,
+      "segment_size": 8,
+      "intrinsic_adjust_bias": true,
+      "output_name": "Run 17"
+    },
+    "data": {
+      "name": "Run 17",
+      "dt": 1.0,
+      "segment_size": 8.0,
+      "requested_segment_size": 8.0,
+      "warnings": [
+        "n_ave is below 30. Please note that the error bars on the quantities derived from the cross spectrum are only reliable for a large number of averaged powers.",
+        "invalid value encountered in sqrt",
+        "Some error bars in the Averaged Crossspectrum are invalid.Defaulting to sqrt(2 / M) in Leahy norm, rescaled to the appropriate norm.",
+        "Number of segments used in averaging is significantly low; Gaussian coherence uncertainty estimates may be unreliable.",
+        "Intrinsic coherence needs Stingray 2.3.0 or newer. Older releases only offer estimate_intrinsic_coherence, which has no uncertainty and does not mark powers too close to the Poisson level as undefined."
+      ],
+      "selections": [
+        null,
+        null
+      ],
+      "freq": [
+        0.125,
+        0.25,
+        0.375
+      ],
+      "coherence": [
+        0.3973558577964135,
+        0.007654407881261356,
+        0.0
+      ],
+      "coherence_err": [
+        0.15508690326585053,
+        0.08333333333333333,
+        0.08333333333333333
+      ],
+      "n_segments": 12,
+      "intrinsic_coherence": null,
+      "intrinsic_coherence_err": null,
+      "intrinsic_coherence_unavailable": "Intrinsic coherence needs Stingray 2.3.0 or newer. Older releases only offer estimate_intrinsic_coherence, which has no uncertainty and does not mark powers too close to the Poisson level as undefined.",
+      "intrinsic_adjust_bias": true,
+      "metadata": {
+        "units": {
+          "freq": "Hz",
+          "coherence": "1",
+          "coherence_err": "1"
+        },
+        "coherence_definition": "Ingram (2019) raw coherence max(|<C>|^2 - b^2, 0) / (<P1><P2>), b^2 the m-average noise bias, 0 above 500 averages, as Stingray 2.3 AveragedCrossspectrum.raw_coherence; 0 where the bias exceeds the cross power; uncertainty VN97 sqrt(2) g^2 (1 - g^2) / sqrt(g^2 m), at least 1/m",
+        "intrinsic_coherence_definition": "Vaughan & Nowak (1997) (|<C>|^2 - b^2) / ((<P1> - N1)(<P2> - N2)) from stingray.fourier.intrinsic_coherence; b^2 from Ingram (2019), 0 above 500 averages; uncertainty VN97 eq. 8 (high powers, high coherence); null where a power is within 3 sigma of its Poisson level; not clipped to [0, 1]"
+      },
+      "provenance": {
+        "operation": "timing_coherence",
+        "input_source": {
+          "kind": "event_list_pair",
+          "names": [
+            "soft",
+            "hard"
+          ],
+          "dataset_ids": [
+            "fac4e810-d480-40cb-afba-be2cea5f7e16",
+            "7688d835-2b95-4f6c-a36a-7f93898d7512"
+          ],
+          "selections": [
+            null,
+            null
+          ]
+        },
+        "parameters": {
+          "dt": 1.0,
+          "segment_size": 8.0,
+          "requested_segment_size": 8.0,
+          "coherence_estimator": "raw_noise_bias_corrected_with_n_averaged",
+          "intrinsic_coherence_estimator": null,
+          "intrinsic_adjust_bias": true,
+          "output_name": "Run 17",
+          "fft_origin_s": "0"
+        },
+        "stingray_version": "2.2",
+        "result_id": "4cdd3af521dd4ff2975b63067af194b3",
+        "backend_session_id": "ef0dcd8a-da83-42a0-a07e-2b2a5bc56afa",
+        "created_at": "2026-12-19T18:00:47.799281+00:00"
+      }
+    }
+  },
+  "lags": {
+    "request": {
+      "event_list_1_name": "soft",
+      "event_list_2_name": "hard",
+      "expected_dataset_ids": [
+        "fac4e810-d480-40cb-afba-be2cea5f7e16",
+        "7688d835-2b95-4f6c-a36a-7f93898d7512"
+      ],
+      "dt": 0.5,
+      "segment_size": 8,
+      "output_name": "Lag 17"
+    },
+    "data": {
+      "name": "Lag 17",
+      "dt": 0.5,
+      "segment_size": 8.0,
+      "requested_segment_size": 8.0,
+      "spectrum_type": "averaged",
+      "n_segments": 12,
+      "warnings": [
+        "n_ave is below 30. Please note that the error bars on the quantities derived from the cross spectrum are only reliable for a large number of averaged powers.",
+        "invalid value encountered in sqrt",
+        "Some error bars in the Averaged Crossspectrum are invalid.Defaulting to sqrt(2 / M) in Leahy norm, rescaled to the appropriate norm.",
+        "SIMON says: Number of segments used in averaging is significantly low. The result might not follow the expected statistical distributions.",
+        "4 of 7 lag uncertainties are undefined (zero or invalid raw coherence); those error bars are null."
+      ],
+      "selections": [
+        null,
+        null
+      ],
+      "freq": [
+        0.125,
+        0.25,
+        0.375,
+        0.5,
+        0.625,
+        0.75,
+        0.875
+      ],
+      "time_lags": [
+        -3.256280103758033,
+        1.7186073167802989,
+        -1.1394296662926537,
+        -0.1980451941956324,
+        0.0855074467430687,
+        0.4118144935286589,
+        -0.42233296821257404
+      ],
+      "time_lags_err": [
+        0.3104407072491274,
+        null,
+        null,
+        0.1554386209186727,
+        null,
+        0.19956334809828064,
+        null
+      ],
+      "phase_lags": [
+        -2.5574764129992116,
+        2.6995820604013265,
+        -2.684717901680453,
+        -0.6221773271637627,
+        0.3357869581440564,
+        1.9406300812671544,
+        -2.32189676303444
+      ],
+      "phase_lags_err": [
+        0.2438195613172696,
+        null,
+        null,
+        0.48832482956223083,
+        null,
+        0.9404201224670116,
+        null
+      ],
+      "lag_error_method": "Bendat & Piersol (2011) sqrt((1 - g^2) / (2 g^2 m)), with g^2 the raw coherence after removing its m-average noise bias, set to 0 (undefined uncertainty) where the bias exceeds the cross power, as in Stingray 2.3 (stingray.fourier.error_on_averaged_cross_spectrum)",
+      "freq_range": null,
+      "metadata": {
+        "units": {
+          "freq": "Hz",
+          "time_lags": "s",
+          "time_lags_err": "s",
+          "phase_lags": "rad",
+          "phase_lags_err": "rad"
+        },
+        "non_column_fields": [
+          "freq_range"
+        ],
+        "phase_lag_definition": "numpy.angle of the Stingray cross spectrum, radians on (-pi, pi]; time_lags = phase_lags / (2 pi freq)"
+      },
+      "provenance": {
+        "operation": "timing_time_lags",
+        "input_source": {
+          "kind": "event_list_pair",
+          "names": [
+            "soft",
+            "hard"
+          ],
+          "dataset_ids": [
+            "fac4e810-d480-40cb-afba-be2cea5f7e16",
+            "7688d835-2b95-4f6c-a36a-7f93898d7512"
+          ],
+          "selections": [
+            null,
+            null
+          ]
+        },
+        "parameters": {
+          "dt": 0.5,
+          "segment_size": 8.0,
+          "requested_segment_size": 8.0,
+          "spectrum_type": "averaged",
+          "freq_range": null,
+          "output_name": "Lag 17",
+          "fft_origin_s": "0"
+        },
+        "stingray_version": "2.2",
+        "lag_error_method": "Bendat & Piersol (2011) sqrt((1 - g^2) / (2 g^2 m)), with g^2 the raw coherence after removing its m-average noise bias, set to 0 (undefined uncertainty) where the bias exceeds the cross power, as in Stingray 2.3 (stingray.fourier.error_on_averaged_cross_spectrum)",
+        "result_id": "bebe8ea25b3c4866bdd6544d4507e896",
+        "backend_session_id": "ef0dcd8a-da83-42a0-a07e-2b2a5bc56afa",
+        "created_at": "2026-12-19T18:00:47.803689+00:00"
+      }
+    }
+  },
+  "single": {
+    "request": {
+      "event_list_1_name": "soft",
+      "event_list_2_name": "hard",
+      "expected_dataset_ids": [
+        "fac4e810-d480-40cb-afba-be2cea5f7e16",
+        "7688d835-2b95-4f6c-a36a-7f93898d7512"
+      ],
+      "dt": 1,
+      "spectrum_type": "single",
+      "freq_range": [
+        0.1,
+        0.2
+      ]
+    },
+    "data": {
+      "name": null,
+      "dt": 1.0,
+      "segment_size": null,
+      "requested_segment_size": null,
+      "spectrum_type": "single",
+      "n_segments": 1,
+      "warnings": [
+        "Excluded the incomplete final bin (0.00435471534729 s) from the common exposure. Used 99 complete bins.",
+        "n_ave is below 30. Please note that the error bars on the quantities derived from the cross spectrum are only reliable for a large number of averaged powers.",
+        "invalid value encountered in sqrt",
+        "Lag uncertainties are unavailable for a single (non-averaged) cross spectrum: Stingray's Crossspectrum.phase_lag and time_lag return no errors. Average over segments for error bars."
+      ],
+      "selections": [
+        null,
+        null
+      ],
+      "freq": [
+        0.10101010101010102,
+        0.11111111111111112,
+        0.12121212121212122,
+        0.13131313131313133,
+        0.14141414141414144,
+        0.15151515151515152,
+        0.16161616161616163,
+        0.17171717171717174,
+        0.18181818181818182,
+        0.19191919191919193
+      ],
+      "time_lags": [
+        -3.4364364406942616,
+        -3.3942249328407503,
+        -3.880185252225143,
+        -3.560173677453876,
+        3.321007861486413,
+        -2.347336734947932,
+        -1.7875998944553335,
+        -2.5932443006790633,
+        -2.500434181897071,
+        -0.5940437592013811
+      ],
+      "time_lags_err": null,
+      "phase_lags": [
+        -2.18098656093199,
+        -2.3696160252541802,
+        -2.95514217768678,
+        -2.937373759953679,
+        2.950819284893643,
+        -2.2346593460648108,
+        -1.8152438613264696,
+        -2.797931174699154,
+        -2.8564893296845972,
+        -0.7163358926573845
+      ],
+      "phase_lags_err": null,
+      "lag_error_method": "unavailable for a single cross spectrum",
+      "freq_range": [
+        0.1,
+        0.2
+      ],
+      "metadata": {
+        "units": {
+          "freq": "Hz",
+          "time_lags": "s",
+          "phase_lags": "rad"
+        },
+        "non_column_fields": [
+          "freq_range"
+        ],
+        "phase_lag_definition": "numpy.angle of the Stingray cross spectrum, radians on (-pi, pi]; time_lags = phase_lags / (2 pi freq)"
+      },
+      "provenance": {
+        "operation": "timing_time_lags",
+        "input_source": {
+          "kind": "event_list_pair",
+          "names": [
+            "soft",
+            "hard"
+          ],
+          "dataset_ids": [
+            "fac4e810-d480-40cb-afba-be2cea5f7e16",
+            "7688d835-2b95-4f6c-a36a-7f93898d7512"
+          ],
+          "selections": [
+            null,
+            null
+          ]
+        },
+        "parameters": {
+          "dt": 1.0,
+          "segment_size": null,
+          "requested_segment_size": null,
+          "spectrum_type": "single",
+          "freq_range": [
+            0.1,
+            0.2
+          ],
+          "output_name": null,
+          "analysis_gti": [
+            [
+              "503797844.7161176",
+              "503797943.7161176"
+            ]
+          ]
+        },
+        "stingray_version": "2.2",
+        "lag_error_method": "unavailable for a single cross spectrum"
+      }
+    }
+  }
+}
