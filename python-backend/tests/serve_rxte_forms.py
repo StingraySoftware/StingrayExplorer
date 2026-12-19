@@ -31,9 +31,14 @@ from routes.spectrum_routes import (
     band_rms,
     create_averaged_power_spectrum,
     create_power_spectrum,
+    delete_spectrum,
     list_spectra,
     modulation_upper_limit,
+    rebin_spectrum,
+    renormalize_spectrum,
+    significant_powers,
     subtract_white_noise,
+    white_noise_level,
 )
 from routes.timing_routes import calculate_coherence, calculate_time_lags, create_bispectrum
 from routes.varenergy_routes import (
@@ -49,7 +54,7 @@ from tests.mission_rxte import load_observation
 from tests.rxte_bispectrum_cases import bispectrum_cases
 from tests.rxte_correlation_cases import correlation_cases
 from tests.rxte_event_cases import add_inspection
-from tests.rxte_power_cases import averaged_request, toolkit_requests
+from tests.rxte_power_cases import allowed_power_requests, averaged_request
 from tests.rxte_timing_cases import timing_cases
 
 
@@ -87,14 +92,17 @@ async def run():
         for dt, name in ((1, curve_label), (1, "m82_lc"), (0.3, "m82_round"))
     ]
     prefix = "/api/spectrum/"
-    single = prefix + "power-spectrum"
-    app.add_api_route(single, create_power_spectrum, methods=["POST"])
-    allowed[single] = []
+    app.add_api_route(prefix + "{name}", delete_spectrum, methods=["DELETE"])
     averaged = prefix + "averaged-power-spectrum"
     app.add_api_route(prefix, list_spectra, methods=["GET"])
     app.add_api_route(averaged, create_averaged_power_spectrum, methods=["POST"])
     allowed[averaged] = [averaged_request(identity)]
     toolkit = {
+        prefix + "power-spectrum": create_power_spectrum,
+        prefix + "rebin": rebin_spectrum,
+        prefix + "renormalize": renormalize_spectrum,
+        prefix + "white-noise-level": white_noise_level,
+        prefix + "significant-powers": significant_powers,
         prefix + "band-rms": band_rms,
         prefix + "modulation-upper-limit": modulation_upper_limit,
         prefix + "subtract-white-noise": subtract_white_noise,
@@ -170,8 +178,8 @@ async def run():
             or "origin" in request.headers
         ):
             return Response(status_code=403)
-        # Only the disposable selection and the exact in-memory test curve
-        # can be deleted. No file or general management routes are exposed.
+        # Deletions require the exact temporary product and its current ID.
+        # No file or general management routes are exposed.
         if request.url.path == named_curve:
             handle = state.get_lightcurve_identity(curve_label)
             if (
@@ -183,6 +191,12 @@ async def run():
         elif request.method == "DELETE" and request.url.path == "/api/lightcurve/m82_lc":
             handle = state.get_lightcurve_identity("m82_lc")
             if not handle or request.query_params.multi_items() != [("expected_result_id", handle)]:
+                return Response(status_code=403)
+        elif request.method == "DELETE" and request.url.path == prefix + "m82_again":
+            product = state.get_spectrum_data("m82_again")
+            if product is None or request.query_params.multi_items() != [
+                ("expected_result_id", product.result_identity["result_id"])
+            ]:
                 return Response(status_code=403)
         elif request.method == "DELETE":
             if request.url.path != "/api/data/inspection" or request.query_params.multi_items() != [
@@ -204,16 +218,7 @@ async def run():
             ):
                 return Response(status_code=403)
             if request.url.path in toolkit:
-                parent = state.get_spectrum_data("m82_aps")
-                if parent is None:
-                    return Response(status_code=403)
-                actions = toolkit_requests(parent.result_identity["result_id"])
-                accepted = [actions[request.url.path.removeprefix(prefix)]]
-            elif request.url.path == single:
-                handle = state.get_lightcurve_identity("m82_lc")
-                accepted = [] if not handle else [dict(
-                    lightcurve_name="m82_lc", expected_lightcurve_id=handle, norm="leahy"
-                )]
+                accepted = allowed_power_requests(state, request.url.path.removeprefix(prefix))
             else:
                 accepted = allowed[request.url.path]
             if await request.json() not in accepted:

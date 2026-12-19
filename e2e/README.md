@@ -19,6 +19,8 @@ python -m pytest -q python-backend/tests/test_rxte_lightcurve_view.py
 node node_modules/vitest/vitest.mjs run --config e2e/mission.vitest.config.ts e2e/lightcurve.mission.test.tsx
 python -m pytest -q python-backend/tests/test_rxte_power_view.py
 node node_modules/vitest/vitest.mjs run --config e2e/mission.vitest.config.ts e2e/power.mission.test.tsx
+python -m pytest -q python-backend/tests/test_rxte_single_power.py python-backend/tests/test_rxte_log_power.py
+node node_modules/vitest/vitest.mjs run --config e2e/mission.vitest.config.ts e2e/single-power.mission.test.tsx
 ```
 
 The Python check compares registered route responses with Stingray and
@@ -59,8 +61,8 @@ The light curve check compares the 1 s and clock-adjusted 0.3 s bins with
 Stingray and independent photon counts. It exercises duplicate refusal,
 saved warnings and a fresh server on the same port through the desktop
 lifecycle and status store. Deletion requires the current identity and
-is limited to the disposable inspection selection and two test curves
-(`m82_lc` and `m82/01 + PCA`). Closing the test process input stops the
+is limited to the disposable inspection selection and the test products
+`m82_lc`, `m82/01 + PCA` and `m82_again`. Closing the test process input stops the
 listener. Native window and package checks remain separate.
 
 The averaged power check follows the [Stingray example](https://docs.stingray.science/en/stable/notebooks/Powerspectrum/Powerspectrum_tutorial.html)
@@ -69,6 +71,18 @@ requests 0.06250001 s bins and 8.01 s segments to check rounding.
 It compares the 1–3 Hz rms, integrated power, 95% modulation limit
 and noise-subtracted spectrum. The loopback server requires the
 actual parent ID for each of those operations.
+
+For a single spectrum, use the same event list and time bin with Leahy
+normalization. Compare the 791 positive frequencies below Nyquist and
+their uncertainties. At a 1% threshold check seven single-trial peaks
+and zero after correcting for all frequencies. Repeat with the 2–10 keV
+selection and check both corrected peaks. The period search must keep
+the unfiltered source identity and decline a filtered handoff. Check the
+same-port restart and name reuse cases with the disposable server.
+For logarithmic binning, check the 143 groups against geometric edges,
+the mean frequencies and powers, and the propagated errors. Regenerate
+the saved display with `python -m tests.test_rxte_log_power` from
+`python-backend` and direct stdout to a fresh JSON file.
 
 ## Native light curve and averaged spectrum
 

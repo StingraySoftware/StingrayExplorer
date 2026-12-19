@@ -1,12 +1,17 @@
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { dataApi } from '@/api/dataApi';
 import { lightcurveApi } from '@/api/lightcurveApi';
-import { savedAnalyses } from '@/api/projectResults';
-import { setWorkspaceFields } from '@/api/workspaceSession';
+import { selectM82 } from '@/test/rxteEnergyForms';
+import { PULSAR_DRAFT_KEYS } from '@/api/pulsarDraft';
+import { spectrumApi, type PowerSpectrumData } from '@/api/spectrumApi';
+import { restoreAnalyses, savedAnalyses } from '@/api/projectResults';
+import {
+  readWorkspaceField, restoreWorkspaceSession, setWorkspaceFields, workspaceSession,
+} from '@/api/workspaceSession';
 import { publishBackendEpoch } from '@/api/backendEpoch';
 import { BackendStatusProvider } from '@/context/BackendContext';
 import { lightcurveToSpectra } from '@/utils/sendTo';
@@ -27,12 +32,22 @@ const button = (name: string) => screen.getByRole('button', { name });
 
 function open(Page = PowerSpectrumPage) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  const view = render(<QueryClientProvider client={client}>
+  const content = (page: React.ReactNode) => <QueryClientProvider client={client}>
     <BackendStatusProvider source={backend.source}>
-      <MemoryRouter><Page /></MemoryRouter>
+      <MemoryRouter>{page}</MemoryRouter>
     </BackendStatusProvider>
-  </QueryClientProvider>);
-  return { client, view };
+  </QueryClientProvider>;
+  const view = render(content(<Page />));
+  function reopen() {
+    const workspace = workspaceSession();
+    const records = savedAnalyses();
+    view.rerender(content(null));
+    restoreWorkspaceSession();
+    restoreAnalyses(records);
+    restoreWorkspaceSession(workspace);
+    view.rerender(content(<Page />));
+  }
+  return { client, reopen };
 }
 
 async function makeCurve() {
@@ -93,4 +108,224 @@ it.each([
   } finally {
     expect((await lightcurveApi.deleteLightcurve('m82_lc', current)).success).toBe(true);
   }
+});
+
+const change = (label: string, value: string) =>
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const plot = () => document.querySelector<HTMLElement & {
+  data: { name: string; x: number[]; y: number[] }[]; layout: unknown;
+}>('.js-plotly-plot');
+const trace = (name: string) => plot()?.data?.find(line => line.name === name);
+
+async function compute(name: string, band = false) {
+  const observation = (await dataApi.listEventLists()).data?.find(e => e.name === 'm82');
+  if (!observation?.dataset_id) throw new Error('Missing RXTE observation');
+  const page = open();
+  await waitFor(() => expect(screen.getByLabelText('Event list')).not.toHaveAttribute('aria-disabled', 'true'));
+  await selectM82();
+  change('Time bin dt (s)', '0.06250001');
+  change('Store as (optional)', name);
+  if (band) {
+    await userEvent.click(button('Energy'));
+    change('From (keV)', '2');
+    expect(button('Compute')).toBeDisabled();
+    change('To (keV)', '10');
+  }
+  await userEvent.click(button('Compute'));
+  await waitFor(() => expect(button('Rebin')).toBeEnabled());
+  const record = savedAnalyses()[label];
+  const data = record.result as PowerSpectrumData;
+  expect(record.resultInputs).toEqual({
+    operation: 'power_spectrum', event_list_name: 'm82', expected_dataset_id: observation.dataset_id,
+    dt: 0.06250001, norm: 'leahy', output_name: name,
+    ...(band ? { selection: { energy_range: [2, 10] } } : {}),
+  });
+  expect(data.n_freq).toBe(791);
+  expect(data.result_id).toBeTruthy();
+  expect(data.result_id).toBe(record.resultIdentity?.resultId);
+  await waitFor(() => expect(trace('Power')).toMatchObject({ x: data.freq, y: data.power }));
+  expect(plot()?.layout).toMatchObject({
+    xaxis: { type: 'log', title: { text: 'Frequency (Hz)' } },
+    yaxis: { type: 'log', title: { text: 'Power' } },
+  });
+  return { ...page, record, data, observation };
+}
+
+const findPeaks = () => userEvent.click(button('Find significant powers'));
+
+it('draws RXTE markers at measured powers, transfers the exact peak and preserves a failed rerun', async () => {
+  const { data, observation, reopen } = await compute('m82_ps');
+  const endpoints = [data.freq[0], data.freq.at(-1)];
+  await userEvent.click(button('Show white-noise level'));
+  await waitFor(() => expect(trace('White-noise level')).toMatchObject({ x: endpoints, y: [2, 2] }));
+  await userEvent.click(screen.getByLabelText('Draw on plot'));
+  await waitFor(() => expect(trace('White-noise level')).toBeUndefined());
+
+  const threshold = 'Detection level (p = 0.01)';
+  await findPeaks();
+  expect(await screen.findByText(/No power is below p = 0.01/)).toBeVisible();
+  await waitFor(() => expect(trace(threshold)?.y[0]).toBeCloseTo(22.546907094936238, 10));
+  expect(trace('Significant powers')).toBeUndefined();
+  await userEvent.click(screen.getByLabelText('Correct for every frequency bin'));
+  await findPeaks();
+  expect(await screen.findByText(/7 of 791 bins below/)).toBeVisible();
+  const level = -2 * Math.log(0.01);
+  const indices = data.power.map((_, i) => i).filter(i => Number(data.power[i]) > level)
+    .sort((a, b) => Number(data.power[b]) - Number(data.power[a]));
+  expect(indices[0]).toBe(43);
+  expect(indices).toHaveLength(7);
+  await waitFor(() => expect(trace('Significant powers')).toMatchObject({
+    mode: 'markers', x: indices.map(i => data.freq[i]), y: indices.map(i => data.power[i]),
+  }));
+  expect(trace(threshold)?.x).toEqual(endpoints);
+  for (const y of trace(threshold)!.y) expect(y).toBeCloseTo(level, 11);
+  const frequency = data.freq[43];
+  expect(frequency).toBeCloseTo(44 / 99, 14);
+  expect(data.power[43]).toBeCloseTo(13.355382598701274, 11);
+  await userEvent.click(button(`Search around ${frequency} Hz`));
+  expect(readWorkspaceField(PULSAR_DRAFT_KEYS.search)).toMatchObject({
+    selectedSource: JSON.stringify(['m82', observation.dataset_id]), frequency: String(frequency),
+    frequencyMin: String(frequency - 1 / 198), frequencyMax: String(frequency + 1 / 198), frequencyCount: '101',
+  });
+
+  await userEvent.click(screen.getByLabelText('Normalization'));
+  await userEvent.click(await screen.findByRole('option', { name: 'frac' }));
+  expect(screen.getByText('Inputs have changed since this result.')).toBeVisible();
+  const panel = screen.getByRole('region', { name: 'Result identity' });
+  await userEvent.click(within(panel).getByRole('button', { name: 'Original calculation inputs' }));
+  expect(within(panel).getByText('leahy')).toBeVisible();
+  await userEvent.click(button('Compute'));
+  expect(await screen.findByText(/The latest request failed/)).toBeVisible();
+  expect(within(panel).getByText('Result ID: ' + data.result_id)).toBeVisible();
+  expect(screen.getByText('norm: leahy')).toBeVisible();
+  expect(data.warnings?.length).toBeGreaterThan(0);
+  for (const warning of data.warnings!) expect(screen.getAllByText(warning)).toHaveLength(1);
+  change('Time bin dt (s)', '0.125');
+  await userEvent.click(screen.getByLabelText('log f'));
+  change('Store rebinned as', 'unsent_derived');
+  reopen();
+  await waitFor(() => expect(trace('Power')).toMatchObject({ x: data.freq, y: data.power }));
+  expect(screen.getByLabelText('Time bin dt (s)')).toHaveValue('0.125');
+  expect(screen.getByLabelText('log f')).not.toBeChecked();
+  expect(screen.getByLabelText('Store rebinned as')).toHaveValue('unsent_derived');
+  expect(screen.getByText('norm: leahy')).toBeVisible();
+  expect(screen.getByText('Inputs have changed since this result.')).toBeVisible();
+  for (const warning of data.warnings!) expect(screen.getAllByText(warning)).toHaveLength(1);
+});
+
+it('keeps the RXTE energy selection on both corrected peaks and prevents an unfiltered search', async () => {
+  const { data } = await compute('m82_band', true);
+  expect(data.inputs?.[0]).toMatchObject({ selection: { energy_range_kev: [2, 10], n_events: 844 } });
+  await findPeaks();
+  expect(await screen.findByText(/2 of 791 bins below/)).toBeVisible();
+  await waitFor(() => expect(trace('Significant powers')?.x).toHaveLength(2));
+  expect(screen.queryByRole('button', { name: /Search around/ })).toBeNull();
+  expect(screen.getAllByText(/Requires an unfiltered event list/)).toHaveLength(2);
+});
+
+async function derivative(action: string, name: string, parent: PowerSpectrumData,
+  creation: unknown, params: Record<string, unknown>) {
+  await userEvent.click(button(action));
+  expect(await screen.findByText('Stored result: ' + name)).toBeVisible();
+  const saved = savedAnalyses()[label];
+  const result = saved.result as PowerSpectrumData;
+  expect(result.result_id).toBeTruthy();
+  expect(result.result_id).not.toBe(parent.result_id);
+  expect(saved.resultInputs).toEqual({
+    name: parent.name, expected_result_id: parent.result_id, output_name: name,
+    creation_inputs: creation, ...params,
+  });
+  await waitFor(() => expect(trace('Power')).toMatchObject({ x: result.freq, y: result.power }));
+  return result;
+}
+
+it('rebins the RXTE fractional spectrum twice by its displayed identity with the original inputs intact', async () => {
+  const { data, record } = await compute('m82_norm');
+  const original = record.resultInputs;
+  let parent = await derivative('Renormalise', 'm82_norm_frac', data, original, {
+    operation: 'renormalize_spectrum', norm: 'frac',
+  });
+  expect(screen.getByText('norm: frac')).toBeVisible();
+  expect(screen.queryByText('Inputs have changed since this result.')).toBeNull();
+  const fractional = data.power.map(p => Number(p) * 99 / 3415);
+  expect(parent.freq).toEqual(data.freq);
+  expect(parent.power).toHaveLength(fractional.length);
+  parent.power.forEach((value, i) => expect(value).toBeCloseTo(fractional[i], 12));
+  for (const [factor, width, name] of [[4, 4, 'm82_four'], [2, 8, 'm82_eight']] as const) {
+    await waitFor(() => expect(button('Rebin')).toBeEnabled());
+    await userEvent.click(screen.getByText('×' + factor));
+    expect(screen.getByLabelText('Linear rebin factor (× df)')).toHaveValue(String(factor));
+    change('Store rebinned as', name);
+    parent = await derivative('Rebin', name, parent, original, {
+      operation: 'rebin_spectrum', rebin_factor: factor, log: false,
+    });
+    expect(parent.power).toHaveLength(Math.floor(fractional.length / width));
+    parent.power.forEach((value, i) => {
+      const group = fractional.slice(i * width, (i + 1) * width);
+      expect(value).toBeCloseTo(group.reduce((sum, p) => sum + p, 0) / width, 11);
+      expect(parent.freq[i]).toBeCloseTo((i * width + (width + 1) / 2) / 99, 11);
+    });
+  }
+});
+
+it('preserves the RXTE logarithmic widths and refuses to discard frequency weights', async () => {
+  const { data, record } = await compute('m82_log');
+  change('Store rebinned as', 'm82_variable');
+  const log = await derivative('Rebin', 'm82_variable', data, record.resultInputs, {
+    operation: 'rebin_spectrum', rebin_factor: 0.02, log: true,
+  });
+  expect(log.frequency_bin_width).toHaveLength(log.n_freq);
+  expect(new Set(log.frequency_bin_width).size).toBeGreaterThan(1);
+  expect(screen.getByText('Variable frequency bin widths')).toBeVisible();
+  expect(screen.getByText(/Further rebinning would lose frequency weights/)).toBeVisible();
+  expect(button('Rebin')).toBeDisabled();
+});
+
+it('preserves every signed RXTE power on a linear scale', async () => {
+  const { data, record } = await compute('m82_signed');
+  const signed = await derivative('Subtract white noise', 'm82_signed_nsub', data, record.resultInputs, {
+    operation: 'subtract_white_noise',
+  });
+  expect(signed.white_noise_subtracted).toBe(true);
+  expect(signed.power.some(p => Number(p) < 0)).toBe(true);
+  expect(signed.power).toEqual(data.power.map(p => Number(p) - 2));
+  expect(screen.getByText(/power axis is linear/)).toBeVisible();
+  expect(screen.getByLabelText('log P')).toBeDisabled();
+  expect(plot()?.layout).toMatchObject({ yaxis: { type: 'linear' } });
+  expect(screen.getByText(/already been subtracted/)).toBeVisible();
+});
+
+async function checkReadOnly(data: PowerSpectrumData) {
+  expect(button('Rebin')).toBeDisabled();
+  expect(screen.queryByRole('button', { name: /Export result/ })).toBeNull();
+  expect(savedAnalyses()[label].resultIdentity?.resultId).toBe(data.result_id);
+  await waitFor(() => expect(trace('Power')).toMatchObject({ x: data.freq, y: data.power }));
+}
+
+it('keeps the original RXTE plot read-only when another spectrum takes its name', async () => {
+  const name = 'm82_again';
+  const { data, client, observation } = await compute(name);
+  expect((await spectrumApi.deleteSpectrum(name, data.result_id)).success).toBe(true);
+  const next = await spectrumApi.createPowerSpectrum({
+    event_list_name: 'm82', expected_dataset_id: observation.dataset_id, dt: 0.06250001,
+    norm: 'frac', output_name: name,
+  });
+  expect(next.success).toBe(true);
+  expect(next.data?.result_id).not.toBe(data.result_id);
+  await act(async () => { await client.invalidateQueries({ queryKey: ['spectra'] }); });
+  expect(await screen.findByText(/stored spectrum was deleted or replaced/)).toBeVisible();
+  expect(screen.getByText('norm: leahy')).toBeVisible();
+  await checkReadOnly(data);
+});
+
+it('keeps the RXTE plot read-only through a real backend restart on the same port', async () => {
+  const { data } = await compute('m82_restart');
+  const original = await backend.source.getBackendStatus();
+  await act(async () => { await backend.restart(); });
+  const current = await backend.source.getBackendStatus();
+  expect(current.port).toBe(original.port);
+  expect(current.generation).toBeGreaterThan(original.generation);
+  expect((await spectrumApi.listSpectra()).data).toEqual([]);
+  expect(await screen.findByText(/previous backend session and is read-only/)).toBeVisible();
+  await checkReadOnly(data);
 });
