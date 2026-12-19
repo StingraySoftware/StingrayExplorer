@@ -136,16 +136,8 @@ class JobManager:
                 job.cancel()
                 self._broadcast_update("job_cancelled", job)
         self._executor.shutdown(wait=False, cancel_futures=True)
-        with self._lock:
-            finished_ids = [
-                job_id
-                for job_id, future in self._futures.items()
-                if isinstance(future, Future) and (future.cancelled() or future.done())
-            ]
-            resources = [self._resources.pop(job_id, None) for job_id in finished_ids]
-        for resource in resources:
-            if resource is not None:
-                resource.close()
+        # Each scheduled future owns a completion callback that closes its
+        # resources. A done future can still be executing that cleanup.
         logger.info("JobManager shutdown complete")
 
     # =========================================================================
@@ -221,14 +213,9 @@ class JobManager:
             if not submitting:
                 self._broadcast_update("job_cancelled", job)
 
-            cancelled_before_start = bool(
-                isinstance(future, Future) and not future.done() and future.cancel()
-            )
+            if isinstance(future, Future) and not future.done():
+                future.cancel()
             logger.info(f"Cancelled job {job_id}")
-            if cancelled_before_start:
-                resource = self._resources.pop(job_id, None)
-                if resource is not None:
-                    resource.close()
             return True
 
     def clear_completed_jobs(self) -> int:
@@ -252,14 +239,11 @@ class JobManager:
             return to_remove
 
     def _drained_jobs_locked(self) -> list[Job]:
-        # Cancellation becomes visible before a running worker releases its
-        # input grants. Never evict that worker (or an in-flight submission).
+        # A Future reports completion before its callbacks finish. Retain the
+        # job until its completion callback has released all input resources.
         finished_jobs = []
         for job_id, job in self._jobs.items():
-            future = self._futures.get(job_id)
-            if job.is_finished and (
-                future is None or (isinstance(future, Future) and future.done())
-            ):
+            if job.is_finished and job_id not in self._futures and job_id not in self._resources:
                 finished_jobs.append(job)
         return finished_jobs
 
@@ -1172,12 +1156,11 @@ class JobManager:
     def _on_job_complete(self, job_id: str, future: Future) -> None:
         """Callback when a job future completes."""
         with self._lock:
-            self._futures.pop(job_id, None)
-            resource = self._resources.pop(job_id, None)
-        if resource is not None:
-            resource.close()
+            resource = self._resources.get(job_id)
 
         try:
+            if resource is not None:
+                resource.close()
             if not future.cancelled():
                 future.result()  # Will re-raise any exception
         except Exception as error:
@@ -1186,6 +1169,9 @@ class JobManager:
                 self._fail_active_job(job, "The background job failed unexpectedly")
                 logger.error("Job %s future raised %s", job_id, type(error).__name__)
         finally:
+            with self._lock:
+                self._resources.pop(job_id, None)
+                self._futures.pop(job_id, None)
             # Several workers can finish after the last submission.
             self._cleanup_old_jobs()
 
