@@ -227,3 +227,102 @@ async def _refused_archive(directory, case):
         assert sha256(target.read_bytes()).hexdigest() == SHA256
     else:
         assert not list(directory.iterdir())
+
+
+@pytest.mark.parametrize("stage", ["writer", "verifier"])
+def test_archive_cancellation_joins_real_descriptor_owner(grant_session, tmp_path, stage):
+    grant_session.submit(run_async, _cancel_descriptor_owner, tmp_path, stage).result(timeout=60)
+
+
+async def _cancel_descriptor_owner(directory, stage):
+    checked_observation()
+    target = directory / OBSERVATION.name
+    raw = OBSERVATION.read_bytes()
+    entered = threading.Event()
+    release = threading.Event()
+    completed_io = threading.Event()
+    calls = []
+    if stage == "writer":
+        code = ArchiveArtifactWriter._run.__code__
+        method = "write"
+    else:
+        code = ArchiveService._verify_download_artifact.__code__
+        method = "read"
+
+    def observe(frame, event, function):
+        if frame.f_code is code and getattr(function, "__name__", None) == method:
+            if event == "c_call":
+                calls.append(method)
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError("The descriptor-owner check was not released")
+            elif event == "c_return":
+                completed_io.set()
+
+    async def wait_for(event):
+        async with asyncio.timeout(3):
+            while not event.is_set():
+                await asyncio.sleep(.01)
+
+    with open_secure_publication(str(target), grant(target, "write")) as publication:
+        publication.assert_destination_available()
+        publication.reserve_staging(".download")
+        if stage == "verifier":
+            with publication.open_writer("wb", encoding=None) as writer:
+                writer.write(raw)
+        previous = threading.getprofile()
+        try:
+            # Pause the worker during its actual file operation, after the
+            # native publication has exposed the owned staging descriptor.
+            # No descriptor, stream or timing function is substituted.
+            threading.setprofile(observe)
+            if stage == "writer":
+                writer = ArchiveArtifactWriter(publication)
+                writer.start()
+                try:
+                    await writer.write(raw, None)
+                    await wait_for(entered)
+                    with pytest.raises(RemoteSourceCancelled):
+                        await writer.finish(lambda: True)
+                    join = asyncio.create_task(writer.abort_and_join())
+                    await asyncio.sleep(0)
+                    assert not join.done() and not target.exists()
+                    release.set()
+                    await asyncio.wait_for(join, timeout=3)
+                    assert not any(t.name == "archive-artifact-writer" for t in threading.enumerate())
+                finally:
+                    release.set()
+                    await writer.abort_and_join()
+            else:
+                cancelled = threading.Event()
+                cancellation_observed = threading.Event()
+
+                def check_cancelled():
+                    if cancelled.is_set():
+                        cancellation_observed.set()
+                        return True
+                    return False
+
+                verification = asyncio.create_task(ArchiveService._run_download_verification(
+                    publication, len(raw), bytes.fromhex(SHA256), check_cancelled,
+                ))
+                try:
+                    await wait_for(entered)
+                    requested_at = time.monotonic()
+                    cancelled.set()
+                    await wait_for(cancellation_observed)
+                    assert not verification.done() and not target.exists()
+                    release.set()
+                    with pytest.raises(RemoteSourceCancelled):
+                        await asyncio.wait_for(verification, timeout=3)
+                    assert time.monotonic() - requested_at < 1
+                finally:
+                    release.set()
+                    if not verification.done():
+                        await asyncio.gather(verification, return_exceptions=True)
+        finally:
+            release.set()
+            threading.setprofile(previous)
+        assert completed_io.is_set() and calls == [method]
+        assert not target.exists() and list(directory.iterdir())
+    assert not list(directory.iterdir())
