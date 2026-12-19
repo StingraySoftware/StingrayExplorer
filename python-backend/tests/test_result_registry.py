@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 from astropy.table import Table
-from stingray import EventList
 
 from services.project_service import CLASSES, ProjectService
 from services.result_registry import (
@@ -19,7 +18,8 @@ from services.result_registry import (
 )
 from services.io_utility_service import EXPORT_OBJECT_TYPES, IOUtilityService
 from services.state_manager import StateManager
-from tests.test_io_utility_service import TEST_SECRET, make_grant
+from tests.mission_rxte import observed_window
+from tests.mission_session import grant, grant_session as grant_session
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 PROJECT = FIXTURES / "pre_registry_project.srproj"
@@ -32,14 +32,14 @@ GETTERS = {
 }
 
 
-@pytest.fixture
-def reopened(tmp_path, monkeypatch):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+def _reopened(tmp_path):
+    # Keep the original historical project byte-for-byte for schema compatibility.
+    # Its legacy data is not used as a scientific mission reference.
     copy = tmp_path / "old.srproj"
     shutil.copy(PROJECT, copy)
     state = StateManager()
     opened = ProjectService(state_manager=state).reopen(
-        str(copy), make_grant(copy, "read")
+        str(copy), grant(copy, "read")
     )
     assert opened["success"], opened
     return state, opened, tmp_path
@@ -104,8 +104,12 @@ def test_project_codec_classes_come_from_the_registry():
     assert CLASSES == project_classes()
 
 
-def test_every_kind_in_an_old_project_is_registered(reopened):
-    state, _, _ = reopened
+def test_every_kind_in_an_old_project_is_registered(tmp_path, grant_session):
+    grant_session.submit(_every_kind_in_an_old_project_is_registered, tmp_path).result(timeout=60)
+
+
+def _every_kind_in_an_old_project_is_registered(tmp_path):
+    state, _, _ = _reopened(tmp_path)
     for group, getter in GETTERS.items():
         for name, obj in getattr(state, getter)():
             kind = kind_of(group, obj)
@@ -113,52 +117,62 @@ def test_every_kind_in_an_old_project_is_registered(reopened):
 
 
 def test_dict_results_are_identified_by_their_operation():
-    assert (
-        kind_of(
-            "analysis_results", {"provenance": {"operation": "timing_time_lags"}}
-        ).key
-        == "time_lags"
+    from services.timing_service import TimingService
+
+    state = StateManager()
+    source = observed_window()
+    state.add_event_data("measured", source)
+    result = TimingService(state).calculate_time_lags(
+        "measured", "measured", dt=1 / 16, segment_size=8, output_name="lags"
     )
-    assert kind_of("analysis_results", {"value": [1, 2]}).key == "table"
-    assert kind_of("analysis_results", Table({"value": [1, 2]})).key == "table"
+    assert result["success"], result
+    assert kind_of("analysis_results", state.get_analysis_result("lags")).key == "time_lags"
+    rows = {"time": source.time[:2], "pi": source.pi[:2]}
+    assert kind_of("analysis_results", rows).key == "table"
+    assert kind_of("analysis_results", Table(rows)).key == "table"
 
 
 # --- enforcement ---------------------------------------------------------
 
 
-class Unregistered:
-    pass
+def _incompatible_product(method):
+    measured = observed_window()
+    if method == "add_event_data":
+        return Table({"time": measured.time, "pi": measured.pi})
+    if method == "add_spectrum_data_if_absent":
+        return {"time": measured.time[:2].tolist()}
+    return measured
 
 
 @pytest.mark.parametrize(
-    "method,obj",
+    "method",
     [
-        ("add_event_data", Unregistered()),
-        ("add_lightcurve_data", EventList(time=[1.0, 2.0])),
-        ("add_spectrum_data", EventList(time=[1.0, 2.0])),
-        ("add_analysis_result", Unregistered()),
-        ("add_analysis_result_if_absent", Unregistered()),
-        ("add_spectrum_data_if_absent", {"value": 1}),
+        "add_event_data", "add_lightcurve_data", "add_spectrum_data",
+        "add_analysis_result", "add_analysis_result_if_absent", "add_spectrum_data_if_absent",
     ],
 )
-def test_publishing_an_unregistered_kind_fails(method, obj):
+def test_publishing_an_unregistered_kind_fails(method):
     state = StateManager()
     with pytest.raises(UnregisteredResultKind):
-        getattr(state, method)("x", obj)
+        getattr(state, method)("x", _incompatible_product(method))
 
 
 def test_unregistered_kinds_never_reach_state():
     state = StateManager()
     with pytest.raises(UnregisteredResultKind):
-        state.add_analysis_result("x", Unregistered())
+        state.add_analysis_result("x", observed_window())
     assert state.get_analysis_result() == []
 
 
 # --- backward compatibility ----------------------------------------------
 
 
-def test_a_project_saved_before_the_registry_reopens_unchanged(reopened):
-    state, opened, _ = reopened
+def test_a_project_saved_before_the_registry_reopens_unchanged(tmp_path, grant_session):
+    grant_session.submit(_a_project_saved_before_the_registry_reopens_unchanged, tmp_path).result(timeout=60)
+
+
+def _a_project_saved_before_the_registry_reopens_unchanged(tmp_path):
+    state, opened, _ = _reopened(tmp_path)
     for group, getter in GETTERS.items():
         restored = {name: type(obj).__name__ for name, obj in getattr(state, getter)()}
         assert restored == MANIFEST[group], group
@@ -172,11 +186,15 @@ def test_a_project_saved_before_the_registry_reopens_unchanged(reopened):
     assert state.get_event_data("a mid").event_lineage["operation"] == "filter"
 
 
-def test_resaving_an_old_project_keeps_its_saved_format(reopened):
-    state, opened, tmp_path = reopened
+def test_resaving_an_old_project_keeps_its_saved_format(tmp_path, grant_session):
+    grant_session.submit(_resaving_an_old_project_keeps_its_saved_format, tmp_path).result(timeout=60)
+
+
+def _resaving_an_old_project_keeps_its_saved_format(tmp_path):
+    state, opened, tmp_path = _reopened(tmp_path)
     copy = tmp_path / "resaved.srproj"
     saved = ProjectService(state_manager=state).save(
-        str(copy), make_grant(copy, "write"), opened["data"]["renderer"], None
+        str(copy), grant(copy, "write"), opened["data"]["renderer"], None
     )
     assert saved["success"], saved
     old, new = _normalized_state(PROJECT), _normalized_state(copy)
@@ -189,8 +207,12 @@ def test_resaving_an_old_project_keeps_its_saved_format(reopened):
     assert added and all("/dps/attributes/" in path for path in added), added
 
 
-def test_export_listing_names_each_kind_and_its_default_plot(reopened):
-    state, _, _ = reopened
+def test_export_listing_names_each_kind_and_its_default_plot(tmp_path, grant_session):
+    grant_session.submit(_export_listing_names_each_kind_and_its_default_plot, tmp_path).result(timeout=60)
+
+
+def _export_listing_names_each_kind_and_its_default_plot(tmp_path):
+    state, _, _ = _reopened(tmp_path)
     listed = IOUtilityService(state).list_exportable_objects()["data"]["objects"]
     by_name = {entry["name"]: entry for entry in listed}
     assert by_name["dps"]["kind"] == "dynamical_power_spectrum"
