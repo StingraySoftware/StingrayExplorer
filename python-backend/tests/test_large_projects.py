@@ -7,55 +7,97 @@ import numpy as np
 import pytest
 import stingray
 from stingray import EventList
+from tests.mission_rxte import load_observation, reference_events
+from tests.mission_session import grant, grant_session as grant_session
 from services.project_service import ProjectService, SCHEMA, encode
 from services.state_manager import StateManager
 from tests.test_io_utility_service import TEST_SECRET, make_grant
 
 
-def test_large_session_roundtrip_preserves_arrays_results_and_workspace(
-    tmp_path, monkeypatch
-):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+def _large_roundtrip(tmp_path):
+    from services.lightcurve_service import LightcurveService
+    from services.spectrum_service import SpectrumService
+
     state = StateManager()
-    # One input array alone exceeds the previous cap; all data are actually written.
-    times = np.arange(17_000_000, dtype=np.float64)
-    state.add_event_data(
-        "large", EventList(time=times, gti=[[0, 17_000_000]], skip_checks=True)
+    events = load_observation(state)
+    raw = reference_events()
+    origin = raw.gti[0, 0]
+    stop = origin + 17
+    dt = raw.dt
+    assert dt == 2**-20 and stop < raw.gti[0, 1]
+    interval = events.apply_mask(
+        (events.time >= origin) & (events.time < stop), inplace=False
     )
-    state.add_analysis_result(
-        "complex",
-        {
-            "values": np.array([1 + 2j, 3 - 4j]),
-            "provenance": {"original_input": state.get_event_identity("large")},
-        },
+    interval.gti = np.array([[origin, stop]])
+    state.add_event_data("first17", interval)
+    result = LightcurveService(state).create_lightcurve_from_event_list(
+        "first17", dt, "native", expected_dataset_id=state.get_event_identity("first17")
     )
+    assert result["success"], result["message"]
+    lc = state.get_lightcurve_data("native")
+    assert lc.time.nbytes > 128 * 1024**2
+    assert len(lc.time) == 17 * 2**20
+
+    # Check every occupied cell independently, including simultaneous photons.
+    selected = raw.time[(raw.time >= origin) & (raw.time < stop)]
+    bins, counts = np.unique(
+        np.floor((selected - origin) / dt).astype(np.int64), return_counts=True
+    )
+    np.testing.assert_array_equal(np.flatnonzero(lc.counts), bins)
+    np.testing.assert_array_equal(lc.counts[bins], counts)
+    np.testing.assert_array_equal(lc.time[bins], origin + (bins + 0.5) * dt)
+    assert lc.counts.sum() == len(selected)
+    for name, mask in (("soft", events.pi < 64), ("hard", events.pi >= 64)):
+        state.add_event_data(name, events.apply_mask(mask, inplace=False))
+    cross = SpectrumService(state).create_cross_spectrum(
+        "soft", "hard", 0.125, output_name="complex"
+    )
+    assert cross["success"], cross["message"]
+    spectrum = state.get_spectrum_data("complex")
+    assert np.iscomplexobj(spectrum.power)
     renderer = {
-        "analysis": {
-            "result": {"power": [1, 2]},
-            "resultInputs": {"name": "large"},
+        "Cross Spectrum": {
+            "result": cross["data"],
+            "resultInputs": {"name1": "soft", "name2": "hard", "dt": 0.125},
+            "warnings": cross["warnings"],
             "stale": False,
         }
     }
     workspace = {"version": 1, "fields": {"draft": "unfinished."}}
     path = tmp_path / "large.srproj"
-    saved = ProjectService(state_manager=state).save(
-        str(path), make_grant(path, "write"), renderer, workspace
-    )
-    assert saved["success"], saved
+    saved = ProjectService(state).save(str(path), grant(path, "write"), renderer, workspace)
+    assert saved["success"], saved["message"]
     assert path.stat().st_size > 128 * 1024**2
     assert saved["data"]["bytes"] == path.stat().st_size
     target = StateManager()
-    opened = ProjectService(state_manager=target).reopen(
-        str(path), make_grant(path, "read")
-    )
-    assert opened["success"], opened
-    np.testing.assert_array_equal(target.get_event_data("large").time, times)
-    np.testing.assert_array_equal(
-        target.get_analysis_result("complex")["values"], [1 + 2j, 3 - 4j]
-    )
-    assert target.get_event_identity("large") == state.get_event_identity("large")
+    opened = ProjectService(target).reopen(str(path), grant(path, "read"))
+    assert opened["success"], opened["message"]
+    np.testing.assert_array_equal(target.get_event_data("m82").time, raw.time)
+    np.testing.assert_array_equal(target.get_event_data("first17").time, selected)
+    restored = target.get_lightcurve_data("native")
+    for field in ("time", "counts"):
+        expected = getattr(lc, field)
+        actual = getattr(restored, field)
+        assert expected.dtype == actual.dtype and expected.shape == actual.shape
+        for start in range(0, len(expected), 2**18):
+            chunk = slice(start, start + 2**18)
+            np.testing.assert_array_equal(actual[chunk], expected[chunk])
+    assert restored.result_identity == lc.result_identity
+    restored_cross = target.get_spectrum_data("complex")
+    np.testing.assert_array_equal(restored_cross.power, spectrum.power)
+    np.testing.assert_array_equal(restored_cross.power_err, spectrum.power_err)
+    assert restored_cross.result_identity == spectrum.result_identity
+    assert state._event_identities == target._event_identities
     assert opened["data"]["renderer"] == renderer
     assert opened["data"]["workspace"] == workspace
+    print(f"Verified {len(selected)} photons, {len(bins)} occupied bins, "
+          f"{len(lc.time)} samples, {path.stat().st_size} bytes")
+
+
+def test_large_session_roundtrip_preserves_arrays_results_and_workspace(
+    tmp_path, grant_session
+):
+    grant_session.submit(_large_roundtrip, tmp_path).result()
 
 
 def make_project(tmp_path, monkeypatch):
