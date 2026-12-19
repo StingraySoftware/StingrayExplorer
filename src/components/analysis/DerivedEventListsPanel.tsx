@@ -92,7 +92,9 @@ const DerivedEventListsPanel: React.FC<DerivedEventListsPanelProps> = ({
   const filter = useEventSelection(`${KEY}:selection`);
   const [busy, setBusy] = React.useState(false);
   const [outcome, setOutcome] = React.useState<
-    { severity: 'success' | 'error'; message: string } | null
+    | { severity: 'success'; message: string }
+    | { severity: 'error'; message: string; requestKey: string }
+    | null
   >(null);
 
   const deadTimeValue = Number(deadTime);
@@ -105,6 +107,14 @@ const DerivedEventListsPanel: React.FC<DerivedEventListsPanelProps> = ({
   const sourceId = datasetId || eventLists.find(item => item.name === source)?.dataset_id;
   const pinnedSource = { event_list_name: source, ...(sourceId && { expected_dataset_id: sourceId }) };
   const staleJoin = !joinSourcesCurrent(joinNames, eventLists, joinIds);
+  // Inputs can change while a request is pending. Associate any failure with
+  // the submitted draft, even if its response arrives after the next edit.
+  const requestKey = JSON.stringify([
+    generation, operation, outputName,
+    operation === 'join' ? [joinNames, joinIds, gtiStrategy, staleJoin] : [source, sourceId],
+    operation === 'filter' && filter.draft,
+    operation === 'deadtime' && [deadTime, paralyzable],
+  ]);
   let inputProblem: string | null = null;
   if (operation === 'join') {
     if (staleJoin) inputProblem = 'A joined observation was removed or replaced. Reselect the intended observations.';
@@ -162,7 +172,7 @@ const DerivedEventListsPanel: React.FC<DerivedEventListsPanelProps> = ({
       void queryClient.invalidateQueries({ queryKey: EVENT_LISTS_QUERY_KEY });
       onCreated?.();
     } else {
-      setOutcome({ severity: 'error', message: response.message || response.error || 'Failed' });
+      setOutcome({ severity: 'error', requestKey, message: response.message || response.error || 'Failed' });
     }
   };
 
@@ -333,7 +343,9 @@ const DerivedEventListsPanel: React.FC<DerivedEventListsPanelProps> = ({
             </Box>
           </>
         )}
-        {outcome && <Alert severity={outcome.severity}>{outcome.message}</Alert>}
+        {outcome && (outcome.severity === 'success' || outcome.requestKey === requestKey) && (
+          <Alert severity={outcome.severity}>{outcome.message}</Alert>
+        )}
       </Stack>
     </Paper>
   );

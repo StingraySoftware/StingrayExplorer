@@ -551,3 +551,46 @@ harmonics 1 through 27 with the same absolute noise residual and uncertainty
 formula as Stingray 2.3.2. The relative tolerance of 2 × 10⁻¹² allows for
 summation order and noise subtraction. The Leahy comparison uses 10⁻¹²
 absolute and relative tolerance for Fourier bins near zero.
+
+Event join and clock mismatch
+-----------------------------
+
+Follow the Stingray
+`EventList.join API <https://docs.stingray.science/en/stable/api.html#stingray.events.EventList.join>`_
+using the RXTE M82 observation and interval conventions above. In
+``python-backend``, run the following command with a new directory name.
+
+.. code-block:: console
+
+   python -m tests.check_mission_join /path/to/observations --prepare
+
+The input project contains all RXTE photons split by PI into ``low``
+[0, 64) and ``later`` [64, 256). The second band uses
+``change_mjdref`` to express the same times relative to an epoch 0.125 days
+later. The third input is the 1,000-row AstroSat LAXPC Crab excerpt
+``laxpc_file_read.fits`` in Stingray 2.3.2, observation
+``C07_014T01_9000005314`` from 2022-08-25. This UTC excerpt has no GTI
+table. Use it only to check clock rejection and preservation of the input.
+
+#. On a fresh desktop, choose **Home → Load Data**. Open
+   ``join-inputs.srproj`` from the File menu. Check that the catalog shows
+   1,828, 1,690 and 1,000 events without a manual refresh.
+#. In **Derive event lists → Join**, choose ``low`` and ``crab``, leave GTI
+   handling at **Infer** and request ``combined``. Expect a TIMESYS error
+   and no new product. Deselect ``crab`` and select ``later``. The error
+   must disappear before submitting again. Keep the output name.
+#. Create the event list. Check the success message, both parent names,
+   3,518 events and one GTI. Export ``combined`` as ``combined.ecsv`` in
+   **Utilities → I/O Functionality**. Save a fresh project as
+   ``joined.srproj`` in the same directory and run the check.
+
+.. code-block:: console
+
+   python -m tests.check_mission_join /path/to/observations --snapshot joined.srproj --export combined.ecsv
+
+Expect exact equality to the original rows and to a direct Stingray
+join after aligning both reference epochs. The shift is exactly 10,800 s.
+Stingray 2.3.2 can treat these different epochs as close enough to skip the
+shift when joining directly. The check compares seconds, keV, PI, detector
+IDs, GTI, clock metadata, parent identities and lineage. No binning,
+normalization or uncertainty estimate applies to this operation.
