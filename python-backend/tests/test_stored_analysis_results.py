@@ -23,6 +23,7 @@ from services.cross_products import CovarianceRequest, CrossProductService
 from services.curve_pairs import CurvePairRequest, CurvePairService
 from services.bayesian_blocks import BlockRequest, BlockService
 from services.bayesian_variance import VarianceRequest, VarianceService
+from services.harmonic_waveform import WaveformRequest, WaveformService
 from services.curve_segments import SegmentRequest, SegmentService
 from services.dynamical_diagnostics import DiagnosticRequest, DiagnosticService
 from services.spectrum_service import SpectrumService
@@ -119,12 +120,15 @@ def _product_request(state, operation):
         return dict(fit_names=["noise", "peak"], expected_fit_ids=[
             state.get_analysis_result(name)["result_id"] for name in ("noise", "peak")
         ])
-    if operation in ("multitaper", "bayesian_blocks", "bayesian_excess_variance"):
+    if operation in ("multitaper", "bayesian_blocks", "bayesian_excess_variance", "harmonic_waveform"):
         from tests.mission_rxte import reference_events
 
         if state.get_lightcurve_data("m82_counts") is None:
             state.add_lightcurve_data("m82_counts", reference_events().to_lc(dt=0.125))
-        return dict(name="m82_counts", expected_result_id=state.get_lightcurve_identity("m82_counts"))
+        parameters = dict(name="m82_counts", expected_result_id=state.get_lightcurve_identity("m82_counts"))
+        if operation == "harmonic_waveform":
+            parameters["fundamental_bin"] = 8
+        return parameters
     if operation == "gti_periodogram":
         return dict(name="sampled", expected_result_id=state.get_lightcurve_identity("sampled"))
     if operation == "dynamical_cross_spectrum":
@@ -211,6 +215,12 @@ CASES = {
             **_product_request(s, "dynamical_cross_spectrum"), **kw
         )),
         ("time", "freq", "power_real", "power_imag", "phase"),
+    ),
+    "harmonic_waveform": (
+        lambda s, **kw: WaveformService(s).run(WaveformRequest(
+            **_product_request(s, "harmonic_waveform"), **kw
+        )),
+        ("phase", "rate", "rate_err"),
     ),
     "bayesian_excess_variance": (
         lambda s, **kw: VarianceService(s).run(VarianceRequest(
@@ -567,6 +577,7 @@ ROUTES = {
     "multitaper": ("/api/spectrum/multitaper", {}),
     "gti_periodogram": ("/api/spectrum/gti-periodogram", {}),
     "dynamical_cross_spectrum": ("/api/spectrum/lightcurve-pair", {}),
+    "harmonic_waveform": ("/api/lightcurve/harmonic-waveform", {}),
     "bayesian_excess_variance": ("/api/lightcurve/bayesian-excess-variance", {}),
     "bayesian_blocks": ("/api/lightcurve/bayesian-blocks", {}),
     "lightcurve_segments": ("/api/lightcurve/segments", {}),

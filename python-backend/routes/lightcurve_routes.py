@@ -11,6 +11,7 @@ from models.event_selection import EventSelection
 
 from services.bayesian_blocks import BlockRequest, BlockService
 from services.bayesian_variance import VarianceRequest, VarianceService
+from services.harmonic_waveform import WaveformRequest, WaveformService
 from services.curve_segments import SegmentRequest, SegmentService
 from services.curve_transforms import CurveTransformRequest, CurveTransformService
 from services.lightcurve_service import DEFAULT_MAX_PLOT_POINTS, LightcurveService
@@ -136,6 +137,16 @@ async def create_lightcurve_from_arrays(
         counts=request.counts,
         dt=request.dt,
         output_name=request.output_name,
+    )
+
+
+@router.post("/harmonic-waveform")
+async def harmonic_waveform(request: WaveformRequest, http_request: Request):
+    state = http_request.app.state
+    return await asyncio.to_thread(
+        WaveformService(state.state_manager).run,
+        request,
+        getattr(state, "job_manager", None),
     )
 
 

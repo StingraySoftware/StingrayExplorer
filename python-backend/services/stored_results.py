@@ -36,6 +36,7 @@ from .utility_helpers import operation_provenance, validate_derived_name
 
 #: operation -> (registry key, label, default plot)
 STORED_OPERATIONS: Dict[str, tuple] = {
+    "harmonic_waveform": ("harmonic_waveform", "Harmonic waveform", "table"),
     "bayesian_excess_variance": ("bayesian_excess_variance", "Bayesian excess variance", "table"),
     "bayesian_blocks": ("bayesian_blocks", "Bayesian blocks", "lightcurve"),
     "lightcurve_segments": ("lightcurve_segments", "Light curve segment variability", "lightcurve"),
