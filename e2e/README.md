@@ -19,6 +19,7 @@ python -B -m tests.check_heasarc_live browse
 python -B -m tests.check_heasarc_live download
 python -B -m tests.check_heasarc_live disconnect
 python -B -m tests.check_heasarc_live concurrency
+python -B -m tests.check_heasarc_live publication
 cd ..
 node node_modules/vitest/vitest.mjs run --config e2e/heasarc-live.vitest.config.ts
 ```
@@ -39,6 +40,16 @@ The concurrency check holds one genuine partial FPMA and one FPMB transfer
 from the same NuSTAR observation. A replayed destination grant and an
 over-capacity request must be refused before another remote client starts.
 Closing both initial streams must remove all staging and join both writers.
+The publication check downloads the distinct NICER orbit product
+``ni2300020114.orb.gz`` (40,712 bytes, SHA256
+``b1d0f7c944d9df62372b1eb3c3cbea7375ab4200c6744eaacfc349e5bcb6e94d``).
+It closes the real HTTP connection immediately after native publication and
+verifies both FITS HDU checksums, the 637-row ORBIT extension and the retained
+artifact's exact digest. The backend must close publication handles before
+producing completion, and a fresh granted retry must preserve the artifact.
+The check records the ASGI disconnect decision and receipt serialization. A
+closed TCP client may lose the receipt before the server observes disconnect;
+the client still has an unconfirmed outcome.
 The renderer check queries the real archive routes and exercises file-tree
 selection, collapse and expansion, one-file admission and fail-closed behavior
 when a native save grant is unavailable. Native save-dialog acceptance and the

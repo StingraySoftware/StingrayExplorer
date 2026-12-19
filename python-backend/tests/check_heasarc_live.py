@@ -1,12 +1,13 @@
 """Opt-in HEASARC qualification with NASA's measured NICER observation.
 
 Run with ``python -m tests.check_heasarc_live browse``, ``download``,
-``disconnect`` or ``concurrency`` from python-backend. The download checks cancel one genuine
+``disconnect``, ``concurrency`` or ``publication`` from python-backend. The download checks cancel one genuine
 partial transfer, then complete one authenticated SSE download into an isolated
 temporary directory. The disconnect check closes a second, larger live transfer
 after the first SSE progress event, before publication is possible. Concurrency
 holds two measured partial transfers while duplicate and over-capacity requests
-are refused.
+are refused. Publication closes an HTTP response at the commit point of a
+distinct small NICER orbit product and verifies the retained FITS artifact.
 Ordinary pytest runs require no archive network access.
 """
 
@@ -15,6 +16,7 @@ import asyncio
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import secrets
 import socket
@@ -25,14 +27,18 @@ import threading
 import httpx
 import numpy as np
 import uvicorn
+from astropy.io import fits
+from starlette.requests import Request
 
 from services.archive_service import (
+    ARCHIVE_DOWNLOAD_COORDINATOR,
     MAX_AGGREGATE_ARCHIVE_DOWNLOAD_BYTES,
     MAX_ARCHIVE_DOWNLOAD_BYTES,
     MAX_CONCURRENT_ARCHIVE_DOWNLOADS,
     ArchiveService,
 )
 from services.remote_source import RemoteSourceClient
+from services.secure_publication import PosixSecurePublication, WindowsSecurePublication, open_secure_publication
 from tests.mission_nicer import OBSERVATION, SHA256, checked_observation
 from tests.mission_session import _start_session, grant
 
@@ -52,6 +58,13 @@ NUSTAR_SIZE = 343_254_700
 NUSTAR_B_NAME = "nu10002007001B01_cl.evt.gz"
 NUSTAR_B_URL = NUSTAR_URL.replace(NUSTAR_NAME, NUSTAR_B_NAME)
 NUSTAR_B_SIZE = 329_791_003
+ORBIT_NAME = "ni2300020114.orb.gz"
+ORBIT_URL = (
+    "https://heasarc.gsfc.nasa.gov/FTP/nicer/data/obs/2019_12/"
+    f"{OBSID}/auxil/{ORBIT_NAME}"
+)
+ORBIT_SIZE = 40_712
+ORBIT_SHA256 = "b1d0f7c944d9df62372b1eb3c3cbea7375ab4200c6744eaacfc349e5bcb6e94d"
 
 
 @asynccontextmanager
@@ -216,22 +229,45 @@ async def disconnect(app, client, directory):
         "url": NUSTAR_URL, "destination_path": str(target),
         "destination_grant": grant(target, "write"),
     }
-    async with aclosing(sse(client, payload)) as stream:
-        first = await anext(stream)
-        assert first["type"] == "progress", first
-        assert 0 < first["bytes_downloaded"] < NUSTAR_SIZE, first
-        if first["total_bytes"]:
-            assert first["total_bytes"] == NUSTAR_SIZE, first
-        assert not target.exists() and list(directory.iterdir())
-        # Closing the real HTTP response exercises StreamingResponse's
-        # disconnect and generator-close behavior, not a supplied callback.
-    async with asyncio.timeout(30):
-        while list(directory.iterdir()) or any(
-            thread.name == "archive-artifact-writer" for thread in threading.enumerate()
-        ):
-            await asyncio.sleep(.05)
+    callback_checks = []
+
+    def observe(frame, event, result):
+        if event == "call" and frame.f_code is ArchiveService.download_file_to_disk.__code__:
+            callback = frame.f_locals.get("cancellation_check")
+            callback_checks.append(
+                isinstance(getattr(callback, "__self__", None), Request)
+                and getattr(callback, "__func__", None) is Request.is_disconnected
+            )
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        async with aclosing(sse(client, payload)) as stream:
+            first = await anext(stream)
+            assert first["type"] == "progress", first
+            assert 0 < first["bytes_downloaded"] < NUSTAR_SIZE, first
+            if first["total_bytes"]:
+                assert first["total_bytes"] == NUSTAR_SIZE, first
+            assert not target.exists() and list(directory.iterdir())
+            # Closing the real HTTP response exercises StreamingResponse's
+            # disconnect and generator-close behavior.
+        async with asyncio.timeout(30):
+            while list(directory.iterdir()) or any(
+                thread.name == "archive-artifact-writer" for thread in threading.enumerate()
+            ):
+                await asyncio.sleep(.05)
+    finally:
+        sys.setprofile(previous)
+    assert callback_checks and all(callback_checks), callback_checks
+    # A new genuine native grant for the same path can acquire the exclusive
+    # claim immediately after disconnect, without repeating a data transfer.
+    with open_secure_publication(str(target), grant(target, "write")) as publication:
+        key = sha256(os.fsencode(os.path.normcase(str(publication.path)))).digest()
+        with ARCHIVE_DOWNLOAD_COORDINATOR.claim(key):
+            publication.assert_destination_available()
+    assert not list(directory.iterdir())
     assert not app.state.state_manager.list_event_names()
-    print("Closed NuSTAR HTTP SSE after", first["bytes_downloaded"], "bytes; no staging, destination or state", flush=True)
+    print("Closed NuSTAR HTTP SSE after", first["bytes_downloaded"], "bytes; actual request callback bound, claim released, no staging, destination or state", flush=True)
 
 
 async def concurrency(app, directory):
@@ -285,6 +321,112 @@ async def concurrency(app, directory):
     print("Concurrent genuine NuSTAR FPMA/B partial transfers:", [transfer[-1] for transfer in transfers], "bytes; active replay and over-capacity refused; both cleaned", flush=True)
 
 
+async def publication_boundary(app, client, address, directory):
+    target = directory / ORBIT_NAME
+    payload = {
+        "url": ORBIT_URL, "destination_path": str(target),
+        "destination_grant": grant(target, "write"),
+    }
+    published = threading.Event()
+    response_closed = threading.Event()
+    release = threading.Event()
+    publication_closed = threading.Event()
+    completion = []
+    receipt_steps = []
+    original_request = []
+    publish_codes = {PosixSecurePublication.publish.__code__, WindowsSecurePublication.publish.__code__}
+    close_codes = {PosixSecurePublication.close.__code__, WindowsSecurePublication.close.__code__}
+
+    def observe(frame, event, result):
+        # Coordinate a real HTTP close exactly after the successful native
+        # publication, without replacing the publication or any network code.
+        if event == "return" and frame.f_code in publish_codes and isinstance(result, list):
+            assert target.exists()
+            published.set()
+            if not release.wait(10):
+                raise TimeoutError("The HTTP client did not close at publication")
+        elif event == "return" and frame.f_code in close_codes:
+            publication_closed.set()
+        elif event == "return" and frame.f_code is ArchiveService.download_file_to_disk.__code__:
+            product = frame.f_locals.get("completion_event")
+            if product and not completion:
+                completion.append((product, publication_closed.is_set()))
+        elif event == "return" and frame.f_code is Request.is_disconnected.__code__:
+            if isinstance(result, bool):
+                request_id = id(frame.f_locals["self"])
+                if not original_request:
+                    original_request.append(request_id)
+                if completion and request_id == original_request[0]:
+                    receipt_steps.append(("disconnected", result))
+        elif event == "call" and frame.f_code is json.dumps.__code__:
+            product = frame.f_locals.get("obj")
+            if isinstance(product, dict) and product.get("type") == "complete":
+                receipt_steps.append(("serialized", True))
+
+    def close_client_after_publication():
+        try:
+            # The independent client thread can close the real connection
+            # while the server is paused at native publication's return.
+            with httpx.Client(base_url=address, headers=client.headers, trust_env=False, timeout=60) as connection:
+                with connection.stream("POST", "/api/archive/download-to-disk", json=payload) as response:
+                    response.raise_for_status()
+                    for line in response.iter_lines():
+                        if line.startswith("data: "):
+                            event = json.loads(line.removeprefix("data: "))
+                            assert event["type"] == "progress", event
+                            assert published.wait(30), "Native publication was not reached"
+                            break
+                    else:
+                        raise AssertionError("No actual transfer progress was received")
+            response_closed.set()
+        finally:
+            release.set()
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        await asyncio.to_thread(close_client_after_publication)
+        async with asyncio.timeout(15):
+            while not publication_closed.is_set() or not completion:
+                await asyncio.sleep(.01)
+        assert response_closed.is_set() and published.is_set()
+        product, handles_closed_before_completion = completion[0]
+        assert handles_closed_before_completion
+        assert product["type"] == "complete" and product["file_name"] == ORBIT_NAME
+        assert product["warnings"] == []
+        assert target.stat().st_size == product["size_bytes"] == ORBIT_SIZE
+        digest = sha256(target.read_bytes()).hexdigest()
+        assert digest == product["sha256"] == ORBIT_SHA256
+        # A fresh granted retry must fail before network I/O, even when the
+        # client never received the successful completion receipt.
+        retry = [event async for event in sse(client, {
+            **payload, "destination_grant": grant(target, "write"),
+        })]
+        assert retry == [{"type": "error", "error": "A file already exists at the selected destination"}], retry
+        # A TCP close can reach the operating system before the ASGI request
+        # notices it. If the route encodes a receipt it must still have seen
+        # the request as connected; the closed client cannot receive it.
+        if ("serialized", True) in receipt_steps:
+            serialization = receipt_steps.index(("serialized", True))
+            assert ("disconnected", False) in receipt_steps[:serialization], receipt_steps
+            assert ("disconnected", True) not in receipt_steps[:serialization], receipt_steps
+    finally:
+        release.set()
+        sys.setprofile(previous)
+    assert list(directory.iterdir()) == [target] and not app.state.state_manager.list_event_names()
+    assert_writer_joined()
+    assert sha256(target.read_bytes()).hexdigest() == digest
+    with fits.open(target) as hdus:
+        records = [dict(name=hdu.name, rows=hdu.header.get("NAXIS2"), obsid=hdu.header.get("OBS_ID"),
+                        mission=hdu.header.get("TELESCOP"), checksum=hdu.verify_checksum(),
+                        datasum=hdu.verify_datasum()) for hdu in hdus]
+        print("Closed actual HEASARC HTTP response after publication:", product, "FITS HDUs:", records, flush=True)
+        assert all(record["checksum"] == record["datasum"] == 1 for record in records), records
+        assert any(record["obsid"] == OBSID and record["mission"] == "NICER" for record in records), records
+    print("ASGI receipt decisions:", receipt_steps, flush=True)
+    print("Client closed before completion; publication handles closed; no-overwrite retry preserved exact artifact", flush=True)
+
+
 async def main(mode):
     async with backend() as (app, client, address):
         if mode == "browse":
@@ -296,11 +438,13 @@ async def main(mode):
                     await download(app, client, address, directory)
                 elif mode == "disconnect":
                     await disconnect(app, client, directory)
-                else:
+                elif mode == "concurrency":
                     await concurrency(app, directory)
+                else:
+                    await publication_boundary(app, client, address, directory)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("browse", "download", "disconnect", "concurrency"))
+    parser.add_argument("mode", choices=("browse", "download", "disconnect", "concurrency", "publication"))
     asyncio.run(main(parser.parse_args().mode))

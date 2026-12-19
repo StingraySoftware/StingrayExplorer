@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import hashlib
-import io
 import json
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import httpx
@@ -212,45 +211,6 @@ async def test_route_does_not_reflect_missing_or_malformed_grants(
 
 
 @pytest.mark.asyncio
-async def test_route_disconnect_closes_the_resource_owning_generator():
-    cleanup_completed = False
-    captured_cancellation_check = None
-
-    class DisconnectingRequest:
-        async def is_disconnected(self):
-            return True
-
-    class ResourceOwningService:
-        async def download_file_to_disk(self, **kwargs):
-            nonlocal cleanup_completed, captured_cancellation_check
-            captured_cancellation_check = kwargs["cancellation_check"]
-            try:
-                yield {
-                    "type": "progress",
-                    "bytes_downloaded": 1,
-                    "total_bytes": 2,
-                    "percent": 50.0,
-                }
-            finally:
-                cleanup_completed = True
-
-    request = DisconnectingRequest()
-    response = await download_to_disk(
-        DownloadToDiskRequest(
-            url=APPROVED_URL,
-            destination_path="/native/download.evt",
-            destination_grant="synthetic-grant",
-        ),
-        request,
-        ResourceOwningService(),
-    )
-
-    assert [chunk async for chunk in response.body_iterator] == []
-    assert cleanup_completed is True
-    assert captured_cancellation_check == request.is_disconnected
-
-
-@pytest.mark.asyncio
 async def test_disconnect_after_publication_suppresses_sse_but_preserves_commit(
     tmp_path,
     state_manager,
@@ -295,46 +255,6 @@ async def test_disconnect_after_publication_suppresses_sse_but_preserves_commit(
         }
     ]
     assert len(remote_client.calls) == 1
-
-
-@pytest.mark.asyncio
-async def test_early_route_disconnect_cleans_staging_and_releases_claim(
-    tmp_path,
-    state_manager,
-    monkeypatch,
-):
-    body = b"private bytes that must not survive an early disconnect"
-    destination = tmp_path / "cancelled.evt"
-    remote_client = FakeRemoteClient(FakeRemoteStream([body], content_length=len(body)))
-    install_remote_client(monkeypatch, remote_client)
-    grant = write_grant(destination)
-
-    class DisconnectedRequest:
-        async def is_disconnected(self):
-            return True
-
-    response = await download_to_disk(
-        DownloadToDiskRequest(
-            url=APPROVED_URL,
-            destination_path=str(destination),
-            destination_grant=grant,
-        ),
-        DisconnectedRequest(),
-        ArchiveService(state_manager),
-    )
-
-    assert [chunk async for chunk in response.body_iterator] == []
-    assert not destination.exists()
-    assert list(tmp_path.glob(".stingray-export-*")) == []
-
-    retry = await collect_download(
-        ArchiveService(state_manager),
-        url=APPROVED_URL,
-        destination_path=str(destination),
-        destination_grant=grant,
-    )
-    assert retry[-1]["type"] == "complete"
-    assert destination.read_bytes() == body
 
 
 @pytest.mark.asyncio
@@ -463,100 +383,6 @@ async def test_partial_content_response_is_never_published(
             "error": "The HEASARC download failed validation",
         }
     ]
-    assert not destination.exists()
-    assert list(tmp_path.glob(".stingray-export-*")) == []
-
-
-@pytest.mark.asyncio
-async def test_publication_context_closes_before_terminal_success_is_yielded(
-    tmp_path, state_manager, monkeypatch
-):
-    class TrackedPublication:
-        def __init__(self):
-            self.path = tmp_path / "download.evt"
-            self.filename = "download.evt"
-            self.data = b""
-            self.context_closed = False
-
-        def revalidate(self, _message):
-            return None
-
-        def assert_destination_available(self):
-            return None
-
-        def reserve_staging(self, _extension):
-            return None
-
-        @contextmanager
-        def open_writer(self, _mode, *, encoding=None):
-            del encoding
-            stream = io.BytesIO()
-            yield stream
-            self.data = stream.getvalue()
-
-        @contextmanager
-        def open_reader(self, _mode, *, encoding=None):
-            del encoding
-            yield io.BytesIO(self.data)
-
-        def verified_size(self):
-            return len(self.data)
-
-        def publish(self):
-            return []
-
-    publication = TrackedPublication()
-
-    @contextmanager
-    def tracked_publication(*_args, **_kwargs):
-        try:
-            yield publication
-        finally:
-            publication.context_closed = True
-
-    monkeypatch.setattr(archive_module, "open_secure_publication", tracked_publication)
-    remote_client = FakeRemoteClient(
-        FakeRemoteStream([b"verified bytes"], content_length=14)
-    )
-    install_remote_client(monkeypatch, remote_client)
-    stream = ArchiveService(state_manager).download_file_to_disk(
-        url=APPROVED_URL,
-        destination_path=str(publication.path),
-        destination_grant="synthetic-grant",
-    )
-
-    assert (await anext(stream))["type"] == "progress"
-    complete = await anext(stream)
-
-    assert complete["type"] == "complete"
-    assert publication.context_closed is True
-    with pytest.raises(StopAsyncIteration):
-        await anext(stream)
-
-
-@pytest.mark.asyncio
-async def test_cancellation_check_after_transfer_prevents_publication(
-    tmp_path, state_manager, monkeypatch
-):
-    remote_client = FakeRemoteClient(
-        FakeRemoteStream([b"complete private bytes"], content_length=22)
-    )
-    install_remote_client(monkeypatch, remote_client)
-    destination = tmp_path / "download.evt"
-
-    def cancelled() -> bool:
-        return True
-
-    events = await collect_download(
-        ArchiveService(state_manager),
-        url=APPROVED_URL,
-        destination_path=str(destination),
-        destination_grant=write_grant(destination),
-        cancellation_check=cancelled,
-    )
-
-    assert events[-1] == {"type": "error", "error": "Download cancelled"}
-    assert remote_client.calls[0]["cancellation_check"] is cancelled
     assert not destination.exists()
     assert list(tmp_path.glob(".stingray-export-*")) == []
 
