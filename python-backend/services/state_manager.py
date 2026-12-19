@@ -25,6 +25,57 @@ from .scientific_compatibility import copy_stored_gti, stored_gti
 logger = logging.getLogger(__name__)
 
 
+def _same_lightcurve_input(curve, live):
+    """Compare the analysis inputs while the source lock is held, without inferring GTIs."""
+    if live is None:
+        return False
+
+    # Stingray may cache derived counts or uncertainties on first access.
+    # Leave the actual workspace object untouched even for rate inputs.
+    live = copy.copy(live)
+
+    def equal(a, b):
+        if a is None or b is None:
+            return a is b
+        if isinstance(a, dict) or isinstance(b, dict):
+            return (
+                isinstance(a, dict) and isinstance(b, dict)
+                and a.keys() == b.keys() and all(equal(a[k], b[k]) for k in a)
+            )
+        if isinstance(a, (list, tuple)) or isinstance(b, (list, tuple)):
+            return (
+                type(a) is type(b) and len(a) == len(b)
+                and all(equal(x, y) for x, y in zip(a, b))
+            )
+        left, right = np.asarray(a), np.asarray(b)
+        if left.dtype != right.dtype:
+            return False
+        return np.array_equal(left, right, equal_nan=left.dtype.kind == "f")
+
+    fields = (
+        "time",
+        "counts",
+        "dt",
+        "err_dist",
+        "mjdref",
+        "timesys",
+        "timeref",
+        "ephem",
+        "mission",
+        "instr",
+        "result_identity",
+        "gti_selection",
+        "exposure_accepted",
+        "frac_exp",
+        "input_frac_exp",
+    )
+    if str(getattr(curve, "err_dist", "")).lower() == "gauss":
+        fields += ("counts_err",)
+    return equal(stored_gti(curve), stored_gti(live)) and all(
+        equal(getattr(curve, key, None), getattr(live, key, None)) for key in fields
+    )
+
+
 def _bounded_utf8_size(value: str, limit: Optional[int]) -> int:
     """Count UTF-8 bytes without allocating an encoded copy of the full string."""
     if limit is not None and len(value) > limit:
@@ -697,9 +748,13 @@ class StateManager:
             return self._lightcurve_identities.get(name)
 
     def copy_lightcurve_data_with_identity(
-        self, name: str, expected_result_id: Optional[str] = None
+        self, name: str, expected_result_id: Optional[str] = None, *, freeze_samples=False
     ) -> Any:
-        """Capture a read-only analysis wrapper and its exact insertion identity."""
+        """Capture an analysis wrapper and its exact insertion identity.
+
+        Workers that recheck scientific inputs at publication must detach their
+        samples too. Other callers retain the low-memory read-only wrapper.
+        """
         with self._lock:
             lightcurve = self._lightcurve_data.get(name)
             if lightcurve is None:
@@ -709,6 +764,8 @@ class StateManager:
                 raise ValueError(
                     "The selected light curve result is no longer available; refresh the object list"
                 )
+            if freeze_samples:
+                return copy.deepcopy(lightcurve), identity
             detached = copy.copy(lightcurve)
             copy_stored_gti(lightcurve, detached)
             for field in (
@@ -990,7 +1047,7 @@ class StateManager:
             return True
 
     @contextmanager
-    def guard_lightcurve_source(self, name, expected_result_id):
+    def guard_lightcurve_source(self, name, expected_result_id, *, snapshot=None):
         """Check a selected curve and hold its identity through publication."""
         if expected_result_id is None:
             yield
@@ -998,6 +1055,10 @@ class StateManager:
         with self._lock:
             if self._lightcurve_identities.get(name) != expected_result_id:
                 raise ValueError("The original light curve was deleted or replaced during the analysis")
+            if snapshot is not None and not _same_lightcurve_input(
+                snapshot, self._lightcurve_data.get(name)
+            ):
+                raise ValueError("The selected light curve changed during the analysis")
             yield
 
     @contextmanager

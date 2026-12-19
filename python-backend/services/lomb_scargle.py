@@ -163,7 +163,9 @@ class LombScargleService(BaseService):
                 return self.create_result(False, message=problem)
             session = self.state.session_id
             captured = self.state.copy_lightcurve_data_with_identity(
-                lightcurve_name, expected_result_id=expected_lightcurve_id
+                lightcurve_name,
+                expected_result_id=expected_lightcurve_id,
+                freeze_samples=True,
             )
             if captured is None:
                 raise ValueError("The selected light curve no longer exists")
@@ -179,11 +181,11 @@ class LombScargleService(BaseService):
             )
 
             def publish(data):
-                with self.state._lock:
+                with self.state.guard_lightcurve_source(
+                    lightcurve_name, identity, snapshot=curve
+                ):
                     if (
                         self.state.session_id != session
-                        or self.state.get_lightcurve_identity(lightcurve_name)
-                        != identity
                         or data["lightcurve_id"] != identity
                         or data["lightcurve_name"] != lightcurve_name
                     ):
