@@ -86,10 +86,22 @@ def _observed_grid(curve, origin, dt):
         raise ValueError("Use non-negative light curves with Poisson counting errors")
     precision = np.finfo(raw.dtype).eps if raw.dtype.kind == "f" else 0
     tolerance = 8 * max(precision, np.finfo(float).eps) * np.maximum(1, np.abs(times))
+    # At RXTE mission epochs the usual roundoff allowance can span
+    # almost a full native tick. In that regime require exact alignment
+    # and resolvable half-bin edges, including at the GTI boundaries.
+    fine = tolerance >= dt / 4
+    if np.any(fine):
+        centres = times[fine]
+        if (
+            np.any(centres - (centres - dt / 2) != dt / 2)
+            or np.any((centres + dt / 2) - centres != dt / 2)
+            or (raw.dtype.kind == "f" and np.any(np.spacing(np.abs(raw[fine])) > dt / 2))
+        ):
+            raise ValueError("The timestamp precision cannot resolve the bin edges.")
+        tolerance[fine] = 0
     steps = np.rint((times - origin) / dt)
     if (
-        np.any(tolerance >= dt / 4)
-        or np.any(np.abs(steps) >= 2**52)
+        np.any(np.abs(steps) >= 2**52)
         or np.any(np.abs((times - origin) - steps * dt) > tolerance)
         or np.any(np.diff(steps) < 1)
     ):

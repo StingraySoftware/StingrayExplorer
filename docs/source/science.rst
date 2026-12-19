@@ -583,6 +583,14 @@ Averaging takes whole segments of at least three bins from each common run
 and drops incomplete tails. Check the original selections for shared photons
 that can bias the cross spectrum and coherence.
 
+At large mission times the floating-point tolerance can approach the bin
+width. If it reaches a quarter of a bin, Explorer requires exactly aligned
+centres and resolvable half-bin edges. For example, at 503797845 s the
+RXTE GoodXenon tick of :math:`2^{-20}` s spans 16 double-precision steps. Two bands
+on that grid can be paired. A shift of even one of those steps fails the
+alignment check. A resolved clock does not imply a statistically useful
+measurement. Inspect photon counts and the number of segments.
+
 * For averaged spectra, Stingray gives the Bendat & Piersol uncertainty
   sqrt((1 - g²)/(2 g² m)), where g² is the raw coherence and m the number of
   segments. It holds only for many segments. Where g² is zero the uncertainty
