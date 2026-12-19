@@ -112,7 +112,11 @@ export function restoreWorkspaceSession(value?: WorkspaceSession): void {
 }
 /** Isolate plot zoom and display preferences when browsing an older result. */
 export const WorkspaceViewScope = createContext('');
-export function useWorkspaceState<T>(fieldKey: string, initial: T | (() => T)): [T, Dispatch<SetStateAction<T>>] {
+export function useWorkspaceState<T>(
+  fieldKey: string,
+  initial: T | (() => T),
+  { presentation = false, persistDefault = !presentation }: { presentation?: boolean; persistDefault?: boolean } = {},
+): [T, Dispatch<SetStateAction<T>>] {
   const key = useContext(WorkspaceViewScope) + fieldKey;
   const resolveDefault = (): { key: string; value: T } => ({ key, value: typeof initial === 'function' ? (initial as () => T)() : initial });
   const [storedDefaults, setStoredDefaults] = useState(resolveDefault);
@@ -125,18 +129,23 @@ export function useWorkspaceState<T>(fieldKey: string, initial: T | (() => T)): 
   const read = useCallback((): T => {
     current();
     const defaultValue = fallback();
-    if (!(key in fields) || (defaultValue === null && fields[key] !== null && typeof fields[key] !== 'string') || (defaultValue !== null && typeof fields[key] !== typeof defaultValue) || Array.isArray(fields[key]) !== Array.isArray(defaultValue) || (defaultValue !== null && fields[key] === null)) fields[key] = defaultValue;
+    if (!(key in fields) || (defaultValue === null && fields[key] !== null && typeof fields[key] !== 'string') || (defaultValue !== null && typeof fields[key] !== typeof defaultValue) || Array.isArray(fields[key]) !== Array.isArray(defaultValue) || (defaultValue !== null && fields[key] === null)) {
+      // Opt-in lazy fields keep the recorded workspace intact during reads
+      // and use the default until an explicit edit.
+      if (!persistDefault) return defaultValue;
+      fields[key] = defaultValue;
+    }
     return fields[key] as T;
-  }, [key, fallback]);
+  }, [key, fallback, persistDefault]);
   const value = useSyncExternalStore(subscribe, read, read);
   const setValue = useCallback<Dispatch<SetStateAction<T>>>((next) => {
     current();
-    const previous = key in fields ? fields[key] as T : fallback();
+    const previous = !persistDefault ? read() : key in fields ? fields[key] as T : fallback();
     const value = typeof next === 'function' ? (next as (value: T) => T)(previous) : next;
     if (sameFieldValue(previous, value)) return;
     fields[key] = structuredClone(value);
-    if (tracksWorkspaceEdit(key)) markWorkspaceChanged('Workspace edit');
+    if (!presentation && tracksWorkspaceEdit(key)) markWorkspaceChanged('Workspace edit');
     notify();
-  }, [key, fallback]);
+  }, [key, fallback, presentation, persistDefault, read]);
   return [value, setValue];
 }

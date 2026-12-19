@@ -103,7 +103,7 @@ function Measurement() {
 }
 
 export default function PhaseDispersion() {
-  const [open, setOpen] = useWorkspaceState(key + 'expanded', false);
+  const [open, setOpen] = useWorkspaceState(key + 'expanded', false, { presentation: true });
   return <Card variant="outlined" component="section" aria-label="Phase dispersion minimization" sx={{ mb: 2 }}>
     <CardContent>
       <Button aria-expanded={open} onClick={() => setOpen(!open)}>Phase dispersion minimization · Stored light curve</Button>

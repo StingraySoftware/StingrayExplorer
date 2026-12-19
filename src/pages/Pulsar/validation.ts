@@ -2,14 +2,16 @@ import type { PulsarAnalysisRequest, PulsarMethod, PulsarSearchRequest } from '@
 import type { PulsarOperation } from '@/api/pulsarSession';
 import type { usePulsarDraft } from '@/api/pulsarDraft';
 import type { EventListSummary } from '@/api/dataApi';
+import { validateDerivedName } from '@/utils/utilityInputs';
 
 const finite = (text: string): number | null => text.trim() !== '' && Number.isFinite(Number(text)) ? Number(text) : null;
 const integer = (value: number | null, low: number, high: number): value is number => value !== null && Number.isInteger(value) && value >= low && value <= high;
 const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 
 export function pulsarInputs(operation: PulsarOperation, draft: ReturnType<typeof usePulsarDraft>, source: EventListSummary | undefined): { request: PulsarAnalysisRequest | null; error: string } {
-  const name = draft.text('outputName').trim();
-  if (!/^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$/.test(name)) return { request: null, error: 'Choose a valid result name of at most 64 characters.' };
+  const name = draft.text('outputName');
+  const invalidName = validateDerivedName(name);
+  if (invalidName) return { request: null, error: invalidName };
   const reference = draft.text('referenceTime').trim();
   if (reference && (reference.length > 128 || !decimal.test(reference) || !Number.isFinite(Number(reference)))) return { request: null, error: 'Enter a finite decimal reference epoch in seconds, or leave it blank for the first GTI start.' };
   const nbin = finite(draft.text('nbin'));

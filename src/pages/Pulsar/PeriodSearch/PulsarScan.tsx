@@ -180,7 +180,7 @@ function GridSearch({ draft, source, isCurrent }: Props) {
 }
 
 export default function PulsarScan(props: Props) {
-  const [open, setOpen] = useWorkspaceState(key + 'expanded', false);
+  const [open, setOpen] = useWorkspaceState(key + 'expanded', false, { presentation: true });
   return <Card variant="outlined" component="section" aria-label="Acceleration and transient searches">
     <CardContent>
       <Button aria-expanded={open} onClick={() => setOpen(!open)}>Acceleration and transient searches</Button>

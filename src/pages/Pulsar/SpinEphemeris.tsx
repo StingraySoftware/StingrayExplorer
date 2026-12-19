@@ -29,7 +29,7 @@ type Props = {
 };
 
 export default function SpinEphemeris({ operation, source, active, available, canApply }: Props) {
-  const [text, setText] = useWorkspaceState('Pulsar/Ephemeris:' + operation, '');
+  const [text, setText] = useWorkspaceState('Pulsar/Ephemeris:' + operation, '', { persistDefault: false });
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [checked, setChecked] = useState<Inspection>();

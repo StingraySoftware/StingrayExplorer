@@ -5,6 +5,9 @@ conditional estimates compare the same measured photons, GTIs and declared
 epoch in Explorer and Stingray; they are not barycentric spin measurements.
 """
 
+import json
+from pathlib import Path
+
 import numpy as np
 import pytest
 from scipy.optimize import brentq
@@ -174,3 +177,19 @@ def test_local_magnetar_search_fold_and_phaseogram(module, best_index, best_valu
     np.testing.assert_allclose(np.sum(phaseogram["exposure_matrix"], axis=0), exposure, rtol=2e-12, atol=2e-8)
     record = state.get_analysis_result("phaseogram")
     assert record["source_event_list"]["result_id"] == state.get_event_identity("selected")
+    if module == "A":
+        # The real renderer capture uses the same measured source and an
+        # explicitly retained decimal residual (10^-15 s) at the origin.
+        capture = json.loads((Path(__file__).parents[2] / "src/test/nustarPulsar.json").read_bytes())
+        assert capture["provenance"]["photons"] == len(times)
+        assert capture["request"]["reference_time"] == EPOCH + ".000000000000001"
+        np.testing.assert_array_equal(capture["search"]["arrays"]["frequencies"], frequencies)
+        np.testing.assert_allclose(capture["search"]["arrays"]["statistics"], expected, rtol=2e-12, atol=2e-10)
+        assert capture["search"]["refinement"]["frequency"] == pytest.approx(peak, abs=3e-14)
+        assert capture["search"]["refinement"]["frequency_error"] == pytest.approx(error, rel=2e-4)
+        np.testing.assert_array_equal(capture["fold"]["arrays"]["phase_edges"], phase_edges)
+        np.testing.assert_array_equal(capture["fold"]["arrays"]["counts"], counts)
+        np.testing.assert_allclose(capture["fold"]["arrays"]["exposure"], exposure, rtol=2e-12, atol=2e-8)
+        np.testing.assert_allclose(capture["phaseogram"]["arrays"]["time_edges"], time_edges, rtol=0, atol=2e-11)
+        np.testing.assert_array_equal(capture["phaseogram"]["arrays"]["counts_matrix"], count_matrix)
+        np.testing.assert_allclose(capture["phaseogram"]["arrays"]["exposure_matrix"], phaseogram["exposure_matrix"], rtol=2e-12, atol=2e-8)

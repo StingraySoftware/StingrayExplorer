@@ -137,7 +137,7 @@ function Bands({ source, draft, isCurrent }: Props) {
 }
 
 export default function PulsedFraction(props: Props) {
-  const [open, setOpen] = useWorkspaceState(key + 'expanded', false);
+  const [open, setOpen] = useWorkspaceState(key + 'expanded', false, { presentation: true });
   return <Card variant="outlined" component="section" aria-label="Pulsed fraction by band">
     <CardContent>
       <Button aria-expanded={open} onClick={() => setOpen(!open)}>Pulsed fraction by band</Button>
