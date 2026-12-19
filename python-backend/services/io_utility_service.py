@@ -3531,6 +3531,56 @@ def _verify_spectrum_table(
     return checks
 
 
+def _verify_json_export(table, payload, reopened_json, semantic_projection):
+    """Check both the written envelope and its fidelity to the source table."""
+    spectrum_checks = None
+    if reopened_json.get("schema") != "stingray-explorer.tabular.v1":
+        raise ValueError("JSON verification found an unexpected schema")
+    reopened_rows = int(reopened_json.get("row_count", -1))
+    if reopened_json != payload or list(
+        reopened_json.get("columns", {})
+    ) != list(payload["columns"]):
+        raise ValueError(
+            "JSON semantic verification changed values, units, metadata or column order"
+        )
+    if semantic_projection:
+        # Comparing JSON only to its encoded payload cannot
+        # detect loss in that encoding (e.g. float128 ->
+        # float64). Reconstruct numeric columns and compare
+        # them to the original scientific table as well.
+        reopened = Table()
+        for name, values in reopened_json["columns"].items():
+            cells = np.asarray(values, dtype=object)
+            missing = np.asarray(
+                [value is None for value in cells.flat]
+            ).reshape(cells.shape)
+            if not np.any(missing):
+                # A full recovery row has fixed-shape numeric
+                # trajectories. A one-dimensional row mask
+                # cannot be attached to that two-dimensional
+                # array; retain its actual cell dimensions.
+                reopened[name] = Column(
+                    np.asarray(values),
+                    unit=reopened_json["column_units"].get(name),
+                )
+            else:
+                reopened[name] = MaskedColumn(
+                    np.asarray(
+                        [
+                            0 if absent else value
+                            for value, absent in zip(
+                                cells.flat, missing.flat, strict=True
+                            )
+                        ]
+                    ).reshape(cells.shape),
+                    mask=missing,
+                    unit=reopened_json["column_units"].get(name),
+                )
+        reopened.meta = reopened_json["metadata"]
+        spectrum_checks = _verify_spectrum_table(table, reopened, "json")
+    return reopened_rows, spectrum_checks
+
+
 class IOUtilityService(BaseService):
     """General I/O Utilities service with exact native-file grant checks."""
 
@@ -4553,52 +4603,9 @@ class IOUtilityService(BaseService):
                         json_digest = hashlib.file_digest(
                             reopened_stream, "sha256"
                         ).hexdigest()
-                    if reopened_json.get("schema") != "stingray-explorer.tabular.v1":
-                        raise ValueError("JSON verification found an unexpected schema")
-                    reopened_rows = int(reopened_json.get("row_count", -1))
-                    if reopened_json != payload or list(
-                        reopened_json.get("columns", {})
-                    ) != list(payload["columns"]):
-                        raise ValueError(
-                            "JSON semantic verification changed values, units, metadata or column order"
-                        )
-                    if semantic_projection:
-                        # Comparing JSON only to its encoded payload cannot
-                        # detect loss in that encoding (e.g. float128 ->
-                        # float64). Reconstruct numeric columns and compare
-                        # them to the original scientific table as well.
-                        reopened = Table()
-                        for name, values in reopened_json["columns"].items():
-                            cells = np.asarray(values, dtype=object)
-                            missing = np.asarray(
-                                [value is None for value in cells.flat]
-                            ).reshape(cells.shape)
-                            if not np.any(missing):
-                                # A full recovery row has fixed-shape numeric
-                                # trajectories. A one-dimensional row mask
-                                # cannot be attached to that two-dimensional
-                                # array; retain its actual cell dimensions.
-                                reopened[name] = Column(
-                                    np.asarray(values),
-                                    unit=reopened_json["column_units"].get(name),
-                                )
-                            else:
-                                reopened[name] = MaskedColumn(
-                                    np.asarray(
-                                        [
-                                            0 if absent else value
-                                            for value, absent in zip(
-                                                cells.flat, missing.flat, strict=True
-                                            )
-                                        ]
-                                    ).reshape(cells.shape),
-                                    mask=missing,
-                                    unit=reopened_json["column_units"].get(name),
-                                )
-                        reopened.meta = reopened_json["metadata"]
-                        spectrum_checks = _verify_spectrum_table(
-                            table, reopened, requested_format
-                        )
+                    reopened_rows, spectrum_checks = _verify_json_export(
+                        table, payload, reopened_json, semantic_projection
+                    )
             if reopened_rows != row_count:
                 raise ValueError(
                     f"Reopened artifact has {reopened_rows:,} rows; expected {row_count:,}"

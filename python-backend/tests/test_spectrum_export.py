@@ -1,6 +1,9 @@
 """Real spectrum exports retain complex values and immutable result identity."""
 
 import copy
+from fractions import Fraction
+import io
+import sys
 import json
 
 import httpx
@@ -15,47 +18,15 @@ from services import io_utility_service as io_module
 from services.io_utility_service import IOUtilityService
 from services.lightcurve_service import LightcurveService
 from services.spectrum_service import SpectrumService
+from services.secure_publication import open_secure_publication
 from tests.extended_precision import rebuild_column
-from tests.test_io_utility_service import TEST_SECRET, make_grant
-
-
-@pytest.fixture(autouse=True)
-def file_grant_secret(monkeypatch):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+from tests.mission_spectra import spectra as mission_spectra, export_spectrum as _export
+from tests.mission_session import grant, grant_session as grant_session, run_async
 
 
 @pytest.fixture
-def spectra(loaded_state):
-    service = SpectrumService(loaded_state)
-    for name, method, extra in (
-        ("power", service.create_power_spectrum, {}),
-        ("average_power", service.create_averaged_power_spectrum, {"segment_size": 8}),
-        ("cross", service.create_cross_spectrum, {"event_list_2_name": "ev2"}),
-        (
-            "average_cross",
-            service.create_averaged_cross_spectrum,
-            {"event_list_2_name": "ev2", "segment_size": 8},
-        ),
-    ):
-        first_name = "event_list_1_name" if "cross" in name else "event_list_name"
-        result = method(
-            **{first_name: "ev1", "dt": 0.0625, "output_name": name, **extra}
-        )
-        assert result["success"], result
-    return loaded_state
-
-
-def _export(service, state, name, destination, format):
-    spectrum = state.get_spectrum_data(name)
-    identity = getattr(spectrum, "result_identity", {})
-    return service.export_object(
-        "spectrum",
-        name,
-        format,
-        str(destination),
-        make_grant(destination, "write"),
-        expected_result_id=identity.get("result_id", "missing-result-id"),
-    )
+def spectra():
+    return mission_spectra()
 
 
 def test_inventory_includes_named_power_cross_and_rebinned_products(spectra):
@@ -90,10 +61,15 @@ def test_inventory_includes_named_power_cross_and_rebinned_products(spectra):
 @pytest.mark.parametrize("name", ["power", "average_power", "cross", "average_cross"])
 @pytest.mark.parametrize("format", ["csv", "ecsv", "json", "fits", "hdf5"])
 def test_real_spectrum_exports_preserve_numeric_products_and_original_inputs(
-    spectra, tmp_path, name, format
+    grant_session, tmp_path, name, format
 ):
     if format == "hdf5" and io_module._optional_hdf5_runtime()[0] is None:
         pytest.skip("Optional h5py runtime is unavailable")
+    grant_session.submit(_export_product, tmp_path, name, format).result()
+
+
+def _export_product(tmp_path, name, format):
+    spectra = mission_spectra(name)
     spectrum = spectra.get_spectrum_data(name)
     identity = copy.deepcopy(getattr(spectrum, "result_identity", {}))
     # The export must read the saved product's provenance rather than the
@@ -151,18 +127,26 @@ def test_real_spectrum_exports_preserve_numeric_products_and_original_inputs(
 
 
 def test_export_rejects_missing_or_stale_spectrum_identity_before_publication(
-    spectra, tmp_path
+    grant_session, tmp_path
 ):
+    grant_session.submit(_stale, tmp_path).result()
+
+
+def _stale(tmp_path):
+    spectra = mission_spectra("power", "cross")
     service = IOUtilityService(spectra)
     destination = tmp_path / "stale.ecsv"
-    for expected_id in (None, "different-result-id"):
+    for expected_id in (
+        None,
+        spectra.get_spectrum_data("cross").result_identity["result_id"],
+    ):
         arguments = {} if expected_id is None else {"expected_result_id": expected_id}
         result = service.export_object(
             "spectrum",
             "power",
             "ecsv",
             str(destination),
-            make_grant(destination, "write"),
+            grant(destination, "write"),
             **arguments,
         )
         assert not result["success"], result
@@ -170,17 +154,30 @@ def test_export_rejects_missing_or_stale_spectrum_identity_before_publication(
         assert list(tmp_path.glob(".stingray-export-*")) == []
 
 
-def test_spectrum_export_refuses_overwrite(spectra, tmp_path):
+def test_spectrum_export_refuses_overwrite(grant_session, tmp_path):
+    grant_session.submit(_duplicate, tmp_path).result()
+
+
+def _duplicate(tmp_path):
+    spectra = mission_spectra("power", "cross")
     destination = tmp_path / "power.ecsv"
-    destination.write_text("preserve existing artifact")
-    result = _export(IOUtilityService(spectra), spectra, "power", destination, "ecsv")
+    service = IOUtilityService(spectra)
+    saved = _export(service, spectra, "power", destination, "ecsv")
+    assert saved["success"], saved
+    data = destination.read_bytes()
+    result = _export(service, spectra, "cross", destination, "ecsv")
     assert not result["success"]
-    assert destination.read_text() == "preserve existing artifact"
+    assert destination.read_bytes() == data
 
 
 def test_deleted_then_recreated_name_cannot_export_a_stale_catalog_identity(
-    spectra, tmp_path
+    grant_session, tmp_path
 ):
+    grant_session.submit(_reused, tmp_path).result()
+
+
+def _reused(tmp_path):
+    spectra = mission_spectra("power")
     previous = spectra.get_spectrum_data("power").result_identity["result_id"]
     spectra.remove_spectrum_data("power")
     created = SpectrumService(spectra).create_power_spectrum(
@@ -194,131 +191,169 @@ def test_deleted_then_recreated_name_cannot_export_a_stale_catalog_identity(
         "power",
         "ecsv",
         str(destination),
-        make_grant(destination, "write"),
+        grant(destination, "write"),
         expected_result_id=previous,
     )
     assert not result["success"], result
     assert not destination.exists()
 
 
-@pytest.mark.parametrize("corruption", ["numeric", "identity", "units"])
-def test_spectrum_semantic_reopen_rejects_same_size_corruption(
-    spectra, tmp_path, monkeypatch, corruption
+@pytest.mark.parametrize(
+    "fmt,corruption",
+    [(fmt, field) for fmt in ("json", "ecsv") for field in ("numeric", "identity")]
+    + [("ecsv", "units"), ("json", "column_order"), ("json", "encoder")],
+)
+def test_staged_spectrum_corruption_is_never_published(
+    tmp_path, grant_session, fmt, corruption
 ):
-    original_read = Table.read
+    grant_session.submit(_corrupt_file, tmp_path, fmt, corruption).result()
 
-    def corrupted_read(*args, **kwargs):
-        reopened = original_read(*args, **kwargs)
+
+def _corrupt_file(tmp_path, fmt, corruption):
+    state = mission_spectra("power", "cross")
+    ps = state.get_spectrum_data("cross")
+    table = io_module._export_table_for_object(ps, "spectrum")
+    other_id = state.get_spectrum_data("power").result_identity["result_id"]
+    destination = tmp_path / f"corrupt-{corruption}.{fmt}"
+    if fmt == "ecsv":
+
+        def encode(t):
+            stream = io.StringIO()
+            t.write(stream, format="ascii.ecsv")
+            return stream.getvalue().encode()
+
+        before = encode(table)
+        changed = table.copy()
         if corruption == "numeric":
-            reopened["power_real"][0] += 1
+            changed["power_real"][:2] = table["power_real"][:2][::-1]
         elif corruption == "identity":
-            reopened.meta["result_identity"]["result_id"] = "wrong-result"
+            changed.meta["result_identity"]["result_id"] = other_id
         else:
-            reopened["freq"].unit = "s"
-        return reopened
-
-    monkeypatch.setattr(io_module.Table, "read", corrupted_read)
-    destination = tmp_path / f"corrupt-{corruption}.ecsv"
-    result = _export(IOUtilityService(spectra), spectra, "cross", destination, "ecsv")
-    assert not result["success"], result
-    assert "semantic verification" in result["error"]
-    assert not destination.exists()
-    assert list(tmp_path.glob(".stingray-export-*")) == []
-
-
-@pytest.mark.parametrize("corruption", ["numeric", "identity", "column_order"])
-def test_json_spectrum_verifies_values_identity_and_column_order(
-    spectra, tmp_path, monkeypatch, corruption
-):
-    original_load = json.load
-
-    def corrupted_load(*args, **kwargs):
-        payload = original_load(*args, **kwargs)
-        if corruption == "numeric":
-            payload["columns"]["power_real"][0] += 1
+            changed["freq"].unit = "ct"
+        damaged = encode(changed)
+    else:
+        payload = io_module._json_export_payload(
+            table, object_type="spectrum", object_name="cross", warnings_out=[]
+        )
+        before = json.dumps(payload, allow_nan=False).encode()
+        altered = copy.deepcopy(payload)
+        if corruption in ("numeric", "encoder"):
+            values = altered["columns"]["power_real"]
+            values[:2] = values[:2][::-1]
         elif corruption == "identity":
-            payload["metadata"]["result_identity"]["result_id"] = "wrong-result"
+            altered["metadata"]["result_identity"]["result_id"] = other_id
         else:
-            payload["columns"] = dict(reversed(list(payload["columns"].items())))
-        return payload
-
-    monkeypatch.setattr(io_module.json, "load", corrupted_load)
-    destination = tmp_path / f"corrupt-{corruption}.json"
-    result = _export(IOUtilityService(spectra), spectra, "cross", destination, "json")
-    assert not result["success"], result
-    assert "semantic verification" in result["error"]
+            altered["columns"] = dict(reversed(list(altered["columns"].items())))
+        damaged = json.dumps(altered, allow_nan=False).encode()
+        if corruption == "encoder":
+            # Both the encoded envelope and bytes agree, but the power
+            # no longer matches the original scientific table.
+            payload = altered
+    assert len(damaged) == len(before) and damaged != before
+    with pytest.raises(ValueError, match="semantic verification"):
+        with open_secure_publication(
+            str(destination), grant(destination, "write")
+        ) as publication:
+            publication.assert_destination_available()
+            publication.reserve_staging(destination.suffix)
+            with publication.open_writer("wb", encoding=None) as stream:
+                stream.write(damaged)
+            with publication.open_reader("rb", encoding=None) as stream:
+                if fmt == "ecsv":
+                    io_module._verify_spectrum_table(
+                        table, Table.read(stream, format="ascii.ecsv"), fmt
+                    )
+                else:
+                    io_module._verify_json_export(
+                        table, payload, json.load(stream), True
+                    )
+            publication.publish()
     assert not destination.exists()
-    assert list(tmp_path.glob(".stingray-export-*")) == []
-
-
-def test_json_spectrum_compares_encoded_numbers_to_original_scientific_values(
-    spectra, tmp_path, monkeypatch
-):
-    encode_payload = io_module._json_export_payload
-
-    def rounded_payload(*args, **kwargs):
-        payload = encode_payload(*args, **kwargs)
-        # The emitted JSON is internally consistent, but its encoder changed
-        # a scientific value. Comparing the file to that same payload cannot
-        # establish a lossless scientific round trip.
-        payload["columns"]["power"][0] += 1
-        return payload
-
-    monkeypatch.setattr(io_module, "_json_export_payload", rounded_payload)
-    destination = tmp_path / "changed-by-encoder.json"
-    result = _export(IOUtilityService(spectra), spectra, "power", destination, "json")
-    assert not result["success"], result
-    assert "semantic verification" in result["error"]
-    assert not destination.exists()
-    assert list(tmp_path.glob(".stingray-export-*")) == []
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_spectrum_snapshot_caps_run_before_deepcopy_or_projection(
-    spectra, tmp_path, monkeypatch
+    grant_session, tmp_path
 ):
-    def unexpected_allocation(*args, **kwargs):
-        raise AssertionError(
-            "A rejected export must not allocate a snapshot or projection"
-        )
+    grant_session.submit(_large_spectrum, tmp_path).result()
 
-    monkeypatch.setattr(io_module, "MAX_EXPORT_ROWS", 2)
-    monkeypatch.setattr(io_module.copy, "deepcopy", unexpected_allocation)
-    monkeypatch.setattr(io_module, "spectrum_table", unexpected_allocation)
+
+def _large_spectrum(tmp_path):
+    from stingray import Powerspectrum
+    from services.spectrum_products import attach_spectrum_identity, input_snapshot
+    from services.state_manager import StateManager
+    from tests.mission_rxte import load_observation
+
+    state = StateManager()
+    events = load_observation(state, "ev1")
+    # 64 seconds of actual photons at sixteen native ticks per bin.
+    dt = 1 / 65536
+    start = events.gti[0, 0]
+    curve = events.to_lc(dt=dt, tstart=start, tseg=64)
+    assert len(curve.time) == 2**22
+    ps = Powerspectrum.from_lightcurve(curve, norm="leahy")
+    assert len(ps.freq) == 2**21 - 1 > io_module.MAX_EXPORT_ROWS
+    attach_spectrum_identity(
+        ps,
+        operation="power_spectrum",
+        backend_session_id=state.session_id,
+        inputs=[input_snapshot("ev1", events, state.get_event_identity("ev1"))],
+        parameters={
+            "dt": dt,
+            "norm": "leahy",
+            "analysis_gti": [[str(start), str(start + 64)]],
+        },
+        warnings=[],
+    )
+    state.add_spectrum_data("power", ps)
     destination = tmp_path / "too-large.ecsv"
-    result = _export(IOUtilityService(spectra), spectra, "power", destination, "ecsv")
-    assert not result["success"], result
-    assert "cap" in result["error"].lower()
-    assert not destination.exists()
+    seen = []
+
+    def observe(frame, event, arg):
+        if event != "call":
+            return
+        if frame.f_code is copy.deepcopy.__code__ and frame.f_locals["x"] is ps:
+            seen.append("snapshot")
+        if frame.f_code is io_module.spectrum_table.__code__:
+            seen.append("projection")
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        result = _export(IOUtilityService(state), state, "power", destination, "ecsv")
+    finally:
+        sys.setprofile(previous)
+    assert not result["success"] and "cap" in result["error"].lower(), result
+    assert not seen and not destination.exists()
 
 
-@pytest.mark.parametrize(
-    "expected,actual",
-    [
-        (np.asarray([2**53 + 1], dtype=np.int64), np.asarray([float(2**53)])),
-        (np.asarray([2**63 - 1], dtype=np.int64), np.asarray([2**63], dtype=np.uint64)),
-    ],
-)
-def test_semantic_verifier_does_not_round_distinct_large_numeric_values(
-    expected, actual
-):
-    original = Table({"freq": [1.0], "n_averaged": expected})
-    reopened = Table({"freq": [1.0], "n_averaged": actual})
+@pytest.mark.parametrize("kind", ["float", "unsigned"])
+def test_semantic_verifier_does_not_round_distinct_large_numeric_values(kind):
+    from tests.mission_rxte import reference_events
+
+    # Express a real barycentric photon timestamp in ns. A rounding
+    # discrepancy here disappears if both sides are promoted to float64.
+    when = reference_events().time[0]
+    numerator, denominator = when.as_integer_ratio()
+    ns = round(Fraction(numerator * 10**9, denominator))
+    rounded = int(float(ns))
+    assert ns != rounded and ns > 2**53
+    original = Table({"time_ns": np.asarray([ns], dtype=np.int64)})
+    column = np.asarray(
+        [rounded], dtype=np.uint64 if kind == "unsigned" else np.float64
+    )
+    reopened = Table({"time_ns": column})
     with pytest.raises(ValueError, match="values"):
         io_module._verify_spectrum_table(original, reopened, "csv")
 
 
 @pytest.mark.parametrize("corruption", ["shape", "normalization"])
-def test_inventory_disables_invalid_projection_even_without_optional_hdf5(
-    spectra, monkeypatch, corruption
-):
+def test_inventory_disables_invalid_projection(spectra, corruption):
     spectrum = spectra.get_spectrum_data("power")
     if corruption == "shape":
         spectrum.power = spectrum.power[:-1]
     else:
         spectrum.norm = "unrecognized"
-    monkeypatch.setattr(
-        io_module, "_optional_hdf5_runtime", lambda: (None, "not installed")
-    )
     catalog = IOUtilityService(spectra).list_exportable_objects()
     assert catalog["success"], catalog
     entry = next(row for row in catalog["data"]["objects"] if row["name"] == "power")
@@ -344,8 +379,13 @@ def test_dynamical_spectrum_catalog_advertises_full_grid_exports(
 
 
 def test_identified_lightcurve_catalog_export_and_stale_guard_preserve_original_inputs(
-    spectra, tmp_path
+    grant_session, tmp_path
 ):
+    grant_session.submit(_curve, tmp_path).result()
+
+
+def _curve(tmp_path):
+    spectra = mission_spectra("power")
     curves = LightcurveService(spectra)
     created = curves.create_lightcurve_from_event_list("ev1", 0.5, "selected_curve")
     assert created["success"], created
@@ -366,7 +406,7 @@ def test_identified_lightcurve_catalog_export_and_stale_guard_preserve_original_
         "selected_curve",
         "ecsv",
         str(destination),
-        make_grant(destination, "write"),
+        grant(destination, "write"),
         expected_result_id=identity["result_id"],
     )
     assert exported["success"], exported
@@ -384,17 +424,21 @@ def test_identified_lightcurve_catalog_export_and_stale_guard_preserve_original_
         "selected_curve",
         "ecsv",
         str(stale_destination),
-        make_grant(stale_destination, "write"),
+        grant(stale_destination, "write"),
         expected_result_id=identity["result_id"],
     )
     assert not rejected["success"], rejected
     assert not stale_destination.exists()
 
 
-@pytest.mark.asyncio
-async def test_export_route_forwards_exact_selected_spectrum_identity(
-    spectra, tmp_path
+def test_export_route_forwards_exact_selected_spectrum_identity(
+    grant_session, tmp_path
 ):
+    grant_session.submit(run_async, _route, tmp_path).result()
+
+
+async def _route(tmp_path):
+    spectra = mission_spectra("cross")
     app = FastAPI()
     app.state.state_manager = spectra
     app.state.performance_monitor = None
@@ -405,7 +449,7 @@ async def test_export_route_forwards_exact_selected_spectrum_identity(
         "object_name": "cross",
         "format": "json",
         "destination_path": str(destination),
-        "destination_grant": make_grant(destination, "write"),
+        "destination_grant": grant(destination, "write"),
     }
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
@@ -428,7 +472,6 @@ async def test_export_route_forwards_exact_selected_spectrum_identity(
 
 
 def test_catalog_projects_each_spectrum_once_and_revalidates_on_next_request(spectra):
-    import sys
 
     result = SpectrumService(spectra).create_dynamical_power_spectrum(
         "ev1", 0.0625, 8, output_name="dynamic"
