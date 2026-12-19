@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       include_windows:
-        description: Include deferred Windows validation (known FITS cleanup failures)
+        description: Include the full Windows backend matrix, desktop build and project exchange
         type: boolean
         default: false
 

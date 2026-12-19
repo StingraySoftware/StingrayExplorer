@@ -23,6 +23,12 @@ Small adapters keep new calculations and exports consistent across releases.
 They:
 
 * bin events on the instrument clock in the same way on every release;
+* on early readers, identify the unique RXTE PCA ``XTE_SE`` extension
+  when the primary header lacks a mission, and use ``TIMEPIXR`` and
+  ``TIMEDEL`` to apply missing photon centering exactly once;
+* use the AstroSat LAXPC detector and keV energy columns on releases
+  whose mission database omits those names, including detector-specific
+  good-time intervals;
 * propagate standard light-curve errors on both sides of Stingray's rebin-error
   fix;
 * use the number of averaged spectra in the raw-coherence bias term;
@@ -109,11 +115,11 @@ Continuous integration
 ``.github/workflows/cross-platform.yml`` runs on every push to ``main`` and on
 pull requests:
 
-* the full backend suite on Ubuntu for each of the 13 releases, with a
-  standalone qualification manifest for each matrix job;
+* the full backend suite on Ubuntu for each of the 13 releases and on
+  macOS for 2.3.2, with a standalone qualification manifest for each job;
 * the renderer and Electron unit tests, type checking, ESLint and the
   production build, with a desktop source qualification manifest;
-* reopening project files written by the backend jobs;
+* reopening project files written by the 2.2.10 backend jobs;
 * a repository check that no ``AI_DOCS/`` or ``.claude/`` path is tracked.
 
 The scientific stack is pinned in ``ci/scientific-constraints.txt`` and the
@@ -125,9 +131,26 @@ fails if the requirements CI installs would refuse a release in the matrix.
 Windows
 -------
 
-Windows jobs are opt-in: a manual run with ``include_windows`` adds them. They
-are not yet part of the default run because a third-party FITS mapping keeps
-temporary OGIP/FITS snapshots open, which makes their cleanup fail on NTFS.
+The Windows secure export workflow checks NTFS grants, publication and FITS
+snapshot cleanup on pull requests to ``main``. The complete Windows version
+matrix and desktop build remain opt-in through ``include_windows``.
+
+An open memory mapping can prevent Windows from removing a temporary FITS
+file. The importer detaches borrowed columns before adjusting the photon
+clock. RXTE calibration can also leave the input slice reachable through
+temporary tracebacks. The importer collects those cycles before cleanup.
+For a focused Windows check, run the following from the repository root
+on a local NTFS volume with the development dependencies installed.
+
+.. code-block:: console
+
+   python -m pytest -q python-backend/tests/test_fits_snapshot_lifetime.py python-backend/tests/test_windows_mission_files.py
+
+The checks cover the RXTE M82 and AstroSat Crab excerpts described in
+:doc:`qualification`. Confirm that all cases execute on Windows. The NTFS
+publication checks skip on other systems. A local run on Windows Arm64
+with x64 Python covers the filesystem behaviour under emulation. Native
+x64 packaging, installation and removal require separate verification.
 
 Windows source installs need the Microsoft Visual C++ v14 runtime, which the
 scientific extension wheels use; without it NumExpr and PyTables may fail to
