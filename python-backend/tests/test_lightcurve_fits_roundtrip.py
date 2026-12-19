@@ -4,6 +4,7 @@ from hashlib import sha256
 
 from astropy.io import fits
 import numpy as np
+from stingray.io import lcurve_from_fits
 
 from services.curve_exposure import measurement_variance
 from services.curve_transforms import CurveTransformRequest, CurveTransformService, observed_runs
@@ -223,3 +224,42 @@ def _poisson(directory):
             assert getattr(restored, attr) == getattr(curve, attr)
         np.testing.assert_array_equal(restored.counts_err, displayed)
         np.testing.assert_array_equal(measurement_variance(restored, slice(None)), curve.counts)
+
+
+def test_quiet_rxte_bins_distinguish_zero_errors_from_missing(tmp_path):
+    events = reference_events()
+    curve = events.to_lc(dt=1 / 32)[:7]
+    left = curve.time[0] - curve.dt / 2
+    right = curve.time[-1] + curve.dt / 2
+    assert np.searchsorted(events.time, left) == np.searchsorted(events.time, right)
+    np.testing.assert_array_equal(curve.counts, 0)
+    for supplied in (True, False):
+        columns = [
+            fits.Column(name="TIME", format="D", unit="s", array=curve.time),
+            fits.Column(name="RATE", format="D", unit="ct/s", array=curve.counts / curve.dt),
+        ]
+        if supplied:
+            columns.append(fits.Column(name="ERROR", format="D", unit="ct/s",
+                                       array=np.sqrt(curve.counts) / curve.dt))
+        rate = fits.BinTableHDU.from_columns(columns, name="RATE")
+        rate.header.update(
+            TIMEUNIT="s", TIMEDEL=curve.dt, TSTART=left, TSTOP=right,
+            TIMESYS=events.timesys, TIMEREF=events.timeref, MJDREF=float(events.mjdref),
+            TELESCOP=events.mission, INSTRUME=events.instr,
+        )
+        dest = tmp_path / f"quiet-{supplied}.lc"
+        fits.HDUList([fits.PrimaryHDU(), rate]).writeto(dest, checksum=True)
+        direct = lcurve_from_fits(str(dest), ratecolumn="RATE")
+        with dest.open("rb") as stream:
+            actual, record, _ = read_lightcurve_fits(stream)
+        np.testing.assert_array_equal(actual.time, direct["time"])
+        np.testing.assert_array_equal(actual.counts, direct["counts"])
+        np.testing.assert_array_equal(actual.gti, direct["gti"])
+        if supplied:
+            assert record["error_column"] == "ERROR"
+            np.testing.assert_array_equal(actual.counts_err, direct["err"])
+            assert actual.err_dist == "gauss"
+        else:
+            assert record["error_column"] is None
+            assert actual.err_dist == "poisson"
+            np.testing.assert_array_equal(actual.counts_err, curve.counts_err)

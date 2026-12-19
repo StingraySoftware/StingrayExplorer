@@ -183,6 +183,10 @@ Light Curve
    writes the light curve's active mission, instrument and error model
    as ``TELESCOP``, ``INSTRUME`` and ``ERR_DIST`` when available.
    Viewing Poisson intervals before export leaves the model unchanged.
+   For mission tables, a supplied error column is retained even when
+   all values are zero. Without a column the loader uses Poisson
+   counting errors. Check whether zeros represent usable uncertainties
+   before fitting.
    For older exports without ``ERR_DIST``, the importer checks these
    labels in a single v1 metadata record up to 1 MiB. Check the warning
    if labels cannot be recovered. The imported result receives a new

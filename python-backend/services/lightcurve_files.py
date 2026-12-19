@@ -265,7 +265,7 @@ def _from_stingray(stream, candidate, column, gti_extension, fracexp_limit):
     return {
         "time": np.asarray(data["time"]),
         "counts": np.asarray(data["counts"], dtype=float),
-        "err": errors if np.any(errors != 0) else None,
+        "err": errors,
         "gti": np.asarray(data["gti"]),
         "mjdref": float(data["mjdref"]),
         "dt": float(data["dt"]),
@@ -379,7 +379,10 @@ def _sampling_columns(hdu, column, band, limit):
     good = np.isfinite(selected(column))
     if fractions is not None:
         good &= np.isfinite(fractions) & (fractions >= limit) & (fractions > 0) & (fractions <= 1)
-    alternate = selected(error).copy() if error in ("RATE_ERR", "COUNTS_ERR") else None
+    # Stingray falls back to zeros for absent or unreadable ERROR fields.
+    # Validate a declared field before interpreting its returned zeros.
+    supplied = selected(error) if error else None
+    alternate = supplied.copy() if error in ("RATE_ERR", "COUNTS_ERR") else None
     return fractions, good, error, alternate
 
 
@@ -544,6 +547,8 @@ def read_lightcurve_fits(
                 raise LightcurveFileError("The reader did not preserve the referenced GTI table.")
             timepixr, center_offset = _center_time_bins(fields, header, gti_extension)
             errors = fields.pop("err")
+            if error_column is None:
+                errors = None
             # lcurve_from_fits reads ERROR/ERROR1 only. Apply the same unit
             # and exposure factors to supported alternative error columns.
             if stingray_can_read and alternate is not None:
