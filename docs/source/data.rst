@@ -310,6 +310,12 @@ are available.
   endpoint onto a photon that is still inside the window. If decisions
   change, ``boundary_corrections`` in the lineage counts affected rows.
   Times, GTIs and the original event list are preserved.
+  All photons share one window by default. **Independent window per
+  detector ID** uses a separate window for each distinct nonnegative
+  integer ID, preserving input order even for simultaneous detections.
+  This requires complete IDs, a fixed duration, at most 64 detectors
+  and at most 2,000,000 photons. Use this option only when IDs uniquely
+  identify independent readouts. See :doc:`simulator` for assumptions.
 * **Split** groups photons by integer detector ID, stored GTI row or fixed
   duration. The detector method keeps all photons and the original GTIs.
   Time and GTI splits use the stored exposure and include each start but

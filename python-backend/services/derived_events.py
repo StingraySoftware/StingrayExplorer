@@ -22,7 +22,7 @@ from .base_service import BaseService
 from .event_selection import _PRESERVED_FIELDS, apply_event_selection
 from .scientific_compatibility import stored_gti
 from .spectrum_products import _decimal, _public_lineage
-from .utility_helpers import validate_derived_name
+from .utility_helpers import MAX_EXPORT_ROWS, validate_derived_name
 
 GTI_STRATEGIES = ("infer", "intersection", "union", "append", "none")
 
@@ -174,6 +174,28 @@ def _fixed_deadtime_mask(times, duration, paralyzable):
             else:
                 return mask, changed
     return mask, changed
+
+
+def _detector_deadtime(times, column, duration, paralyzable):
+    """Apply a separate window per ID while preserving the original row order."""
+    if len(times) > MAX_EXPORT_ROWS:
+        raise ValueError(f"Independent detector windows support up to {MAX_EXPORT_ROWS:,} photons")
+    if np.ma.is_masked(column):
+        raise ValueError("Detector IDs contain masked rows. Select valid photons first.")
+    detectors = np.asarray(column)
+    if detectors.shape != times.shape or detectors.dtype.kind not in "iu" or np.any(detectors < 0):
+        raise ValueError("Independent clocks need one nonnegative integer detector ID per photon")
+    # Sort row indices only. Stable order matters for simultaneous arrivals.
+    order = np.argsort(detectors, kind="stable")
+    ids, starts = np.unique(detectors[order], return_index=True)
+    if len(ids) > 64:
+        raise ValueError("Independent clocks support up to 64 detector IDs")
+    mask = np.empty(times.size, dtype=bool)
+    changed = 0
+    for indices in np.split(order, starts[1:]):
+        mask[indices], corrections = _fixed_deadtime_mask(times[indices], duration, paralyzable)
+        changed += corrections
+    return mask, changed, ids.tolist()
 
 
 class DerivedEventService(BaseService):
@@ -328,6 +350,7 @@ class DerivedEventService(BaseService):
         paralyzable: bool = False,
         dt_sigma: Optional[float] = None,
         expected_dataset_id: Optional[str] = None,
+        per_detector: bool = False,
     ) -> Dict[str, Any]:
         """Simulate detector dead time by removing photons inside dead windows."""
         try:
@@ -345,6 +368,9 @@ class DerivedEventService(BaseService):
             if dt_sigma is not None and (not np.isfinite(dt_sigma) or dt_sigma < 0):
                 raise ValueError("dt_sigma must be finite and nonnegative")
             changed = 0
+            detector_settings = {}
+            if per_detector and dt_sigma:
+                raise ValueError("Independent detector clocks require a fixed dead time")
             if dt_sigma:
                 dead = copy(parent).apply_deadtime(
                     dead_time,
@@ -353,7 +379,13 @@ class DerivedEventService(BaseService):
                     dt_sigma=dt_sigma,
                 )
             else:
-                mask, changed = _fixed_deadtime_mask(times, dead_time, paralyzable)
+                if per_detector:
+                    mask, changed, ids = _detector_deadtime(
+                        times, getattr(parent, "detector_id", None), dead_time, paralyzable
+                    )
+                    detector_settings = {"per_detector": True, "detector_ids": ids}
+                else:
+                    mask, changed = _fixed_deadtime_mask(times, dead_time, paralyzable)
                 dead = copy(parent).apply_mask(mask, inplace=False)
             if stored_gti(parent) is None:
                 dead.gti = None
@@ -367,6 +399,7 @@ class DerivedEventService(BaseService):
                     "dead_time": float(dead_time),
                     "paralyzable": bool(paralyzable),
                     "dt_sigma": None if dt_sigma is None else float(dt_sigma),
+                    **detector_settings,
                     **({"boundary_corrections": int(changed)} if changed else {}),
                 },
             )

@@ -110,6 +110,7 @@ export const selectionApi = {
     expected_dataset_id?: string;
     dead_time: number;
     paralyzable: boolean;
+    per_detector?: boolean;
     dt_sigma?: number | null;
     output_name: string;
   }): Promise<ApiResponse<DerivedEventList>> {

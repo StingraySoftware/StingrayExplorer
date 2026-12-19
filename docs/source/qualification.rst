@@ -679,7 +679,8 @@ The input project contains all RXTE photons split by PI into ``low``
 later. The third input is the 1,000-row AstroSat LAXPC Crab excerpt
 ``laxpc_file_read.fits`` in Stingray 2.3.2, observation
 ``C07_014T01_9000005314`` from 2022-08-25. This UTC excerpt has no GTI
-table. Use it only to check clock rejection and preservation of the input.
+table. In this join check, use it for clock rejection and preservation
+of the input.
 
 #. On a fresh desktop, choose **Home → Load Data**. Open
    ``join-inputs.srproj`` from the File menu. Check that the catalog shows
@@ -703,6 +704,42 @@ Stingray 2.3.2 can treat these different epochs as close enough to skip the
 shift when joining directly. The check compares seconds, keV, PI, detector
 IDs, GTI, clock metadata, parent identities and lineage. No binning,
 normalization or uncertainty estimate applies to this operation.
+
+Independent detector dead-time comparison
+------------------------------------------
+
+Open the original ``join-inputs.srproj`` from the preceding example.
+Use all 1,000 Crab arrivals in their recorded order, UTC seconds at
+MJDREF 55197. See ``tests/mission_astrosat.py`` for the file digest.
+There are 453 photons from detector 1 and 547 from detector 2.
+The excerpt has no exposure table or FITS checksums. Compare individual
+arrivals only. The duration here is an illustrative setting.
+
+#. In **Data Ingestion → Derive event lists → Dead time** select
+   ``crab``, leave 0.0025 s, and enable **Independent window per detector ID**.
+   Enter ``crab`` as the new name and confirm creation is disabled.
+   Change it to ``crab_dead`` and create the product. Expect 236 events.
+#. Use the same input with **Paralyzable detector** enabled. Store as
+   ``crab_par``. Expect 79 events. For comparison, one shared clock
+   would retain 191 and 58 events respectively.
+#. Export both results as ASCII ECSV from their catalog entries. Save
+   a new project as ``crab-results.srproj``. Reopen it in a fresh session
+   and check both switches, parent, duration, labels and counts.
+   From ``python-backend``, run the checks with the saved paths.
+
+.. code-block:: console
+
+   python -m tests.check_crab_deadtime crab-results.srproj crab_dead.ecsv
+   python -m tests.check_crab_deadtime crab-results.srproj crab_par.ecsv --paralyzable
+
+For each ID separately, follow the
+`Stingray EventList.apply_deadtime example <https://docs.stingray.science/en/stable/api.html#stingray.events.EventList.apply_deadtime>`_
+with the measured times and the same duration and model. Require
+exact agreement with the saved rows and an independent elapsed-time
+check using one last-trigger timestamp per ID. Check seconds, keV,
+detector order, missing GTIs, source lineage and export identities.
+There is no binning, normalization or uncertainty estimate. The
+1 µs regression also checks the tied pair at indices 987 and 988.
 
 NuSTAR response and cross-mission refusal
 -----------------------------------------

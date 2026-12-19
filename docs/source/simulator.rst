@@ -47,6 +47,31 @@ table as two independent pairs of columns. ``time`` (s) and ``counts``
 (dimensionless) span half as many rows and have trailing blanks.
 The shape describes the input to the simulator.
 
+Adding detector dead time to measured photons
+----------------------------------------------
+
+Use **Data Ingestion → Derive event lists → Dead time**. Start from
+an ordered event list. The operation tests every recorded arrival,
+including rows outside GTIs. Filter before applying the model if the
+intended input is a subset. Filtering first removes triggers from
+excluded photons, which changes the physical assumption. A GTI
+boundary alone does not reset a window.
+
+By default the detector is live at the first event and all arrivals
+share a clock. Choose **Independent window per detector ID** when
+readouts are independent. Distinct instruments can reuse a numeric ID,
+so check the IDs before joining observations. A simultaneous photon
+from another independent detector can still be recorded. Switch on
+**Paralyzable detector** if even a rejected arrival extends the blind
+interval. The setting affects all clocks in the model.
+
+The result is a new event list with fewer or equal rows. It retains
+the original event times, detector labels, energies and available GTIs.
+This experiment adds losses to data that may already include instrument
+effects. It cannot infer missing events or estimate the instrument's
+actual dead time. For noise correction in a power spectrum see
+:doc:`analysis`.
+
 Predicting a delayed signal from observations
 ---------------------------------------------
 

@@ -59,7 +59,9 @@ const OPERATION_LABELS: Record<string, string> = {
 
 /** Short lineage text for chips and tooltips, e.g. "filtered from obs1". */
 export function describeLineage(lineage: EventLineage): string {
-  const operation = OPERATION_LABELS[lineage.operation] ?? lineage.operation;
+  const operation = lineage.operation === 'apply_deadtime' && lineage.parameters?.per_detector === true
+    ? 'independent detector dead time'
+    : OPERATION_LABELS[lineage.operation] ?? lineage.operation;
   const parents = lineage.parents.map((parent) => `'${parent.name}'`).join(' + ');
   return `${operation} from ${parents}`;
 }
@@ -88,6 +90,7 @@ const DerivedEventListsPanel: React.FC<DerivedEventListsPanelProps> = ({
   const [gtiStrategy, setGtiStrategy] = useWorkspaceState<GtiStrategy>(`${KEY}:gtiStrategy`, 'infer');
   const [deadTime, setDeadTime] = useWorkspaceState(`${KEY}:deadTime`, '0.0025');
   const [paralyzable, setParalyzable] = useWorkspaceState(`${KEY}:paralyzable`, false);
+  const [perDetector, setPerDetector] = useWorkspaceState(`${KEY}:perDetector`, false);
   const [outputName, setOutputName] = useWorkspaceState(`${KEY}:outputName`, '');
   const filter = useEventSelection(`${KEY}:selection`);
   const [busy, setBusy] = React.useState(false);
@@ -113,7 +116,7 @@ const DerivedEventListsPanel: React.FC<DerivedEventListsPanelProps> = ({
     generation, operation, outputName,
     operation === 'join' ? [joinNames, joinIds, gtiStrategy, staleJoin] : [source, sourceId],
     operation === 'filter' && filter.draft,
-    operation === 'deadtime' && [deadTime, paralyzable],
+    operation === 'deadtime' && [deadTime, paralyzable, perDetector],
   ]);
   let inputProblem: string | null = null;
   if (operation === 'join') {
@@ -158,6 +161,7 @@ const DerivedEventListsPanel: React.FC<DerivedEventListsPanelProps> = ({
         ...pinnedSource,
         dead_time: deadTimeValue,
         paralyzable,
+        ...(perDetector && { per_detector: true }),
         output_name: name,
       });
     }
@@ -300,7 +304,9 @@ const DerivedEventListsPanel: React.FC<DerivedEventListsPanelProps> = ({
               value={deadTime}
               onChange={(event) => setDeadTime(event.target.value)}
               error={deadTime !== '' && !deadTimeValid}
-              helperText="Photons arriving within this time of an earlier one are removed"
+              helperText={paralyzable
+                ? 'Every photon restarts the dead window, including rejected photons.'
+                : 'Only an accepted photon starts a dead window.'}
             />
             <FormControlLabel
               control={
@@ -311,6 +317,16 @@ const DerivedEventListsPanel: React.FC<DerivedEventListsPanelProps> = ({
               }
               label="Paralyzable detector"
             />
+            <FormControlLabel
+              control={<Switch checked={perDetector} onChange={event => setPerDetector(event.target.checked)} />}
+              label="Independent window per detector ID"
+            />
+            <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+              {perDetector
+                ? 'Use only for independent readouts with distinct IDs. Up to 64 IDs and 2,000,000 photons. Each ID uses the same fixed duration.'
+                : 'All photons share one dead window, even across detector IDs.'}
+              {' '}This adds dead time to recorded events. It cannot recover lost photons.
+            </Typography>
           </>
         )}
         {operation === 'split' ? <EventSplitPanel onCreated={onCreated} /> : operation === 'calibrate' ? (

@@ -411,6 +411,7 @@ class DeriveDeadtimeRequest(_DerivedRequest):
     dead_time: float = Field(gt=0)
     paralyzable: bool = False
     dt_sigma: Optional[float] = Field(default=None, ge=0)
+    per_detector: bool = Field(default=False, strict=True)
 
 
 @router.post("/derived/split")
@@ -480,6 +481,7 @@ async def derive_deadtime(
         request.paralyzable,
         request.dt_sigma,
         expected_dataset_id=request.expected_dataset_id,
+        per_detector=request.per_detector,
     )
 
 
