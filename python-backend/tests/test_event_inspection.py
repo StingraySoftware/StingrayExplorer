@@ -99,6 +99,41 @@ def test_overlapping_windows_allow_inspection_without_double_counting(view):
     np.testing.assert_array_equal(stored_gti(observed), bounds)
 
 
+@pytest.mark.parametrize("view", ["get_event_list_info", "get_event_list_full_preview"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_arrival_statistics_preserve_measured_order_and_precision(view, reverse):
+    state = StateManager()
+    observed = reference_events()
+    times = observed.time.copy()
+    gaps = np.diff(times)
+    if reverse:
+        observed = observed.apply_mask(np.arange(len(times) - 1, -1, -1))
+    original = observed.time.copy()
+    np.testing.assert_array_equal(original, times[::-1] if reverse else times)
+    state.add_event_data("input", observed)
+    response = getattr(DataService(state), view)("input")
+    assert response["success"], response["message"]
+    data = response["data"]
+    for key in ("min", "max", "mean", "median", "std"):
+        assert data[f"{key}_time_diff"] == float(getattr(np, key)(gaps))
+    np.testing.assert_array_equal(data["time_range"], times[[0, -1]])
+    assert data["per_gti_rates"][0]["events"] == 3415
+    if view == "get_event_list_full_preview":
+        np.testing.assert_array_equal(data["times_preview"], original[:10])
+    np.testing.assert_array_equal(observed.time, original)
+
+
+def test_ordered_arrivals_reuse_measured_storage_even_with_ties():
+    from services.data_service import _ordered_arrivals
+
+    arrivals = crab_events().time
+    assert arrivals[987] == arrivals[988]
+    assert _ordered_arrivals(arrivals) is arrivals
+    reverse = _ordered_arrivals(arrivals[::-1])
+    assert not np.shares_memory(reverse, arrivals)
+    np.testing.assert_array_equal(reverse, arrivals)
+
+
 def test_inspection_does_not_invent_gti_or_modify_stored_events():
     state = StateManager()
     observation = crab_events()

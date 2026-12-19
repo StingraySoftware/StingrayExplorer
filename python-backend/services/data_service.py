@@ -1093,6 +1093,34 @@ def _arrival_span(times):
     return _to_python_float(times.max() - times.min()) if len(times) else None
 
 
+def _ordered_arrivals(times):
+    """Reuse an ordered photon array for read-only inspection, including ties."""
+    if np.ma.isMaskedArray(times):
+        return np.sort(times)
+    for first, block in _validation_blocks(times, None):
+        if first and not block[0] >= times[first - 1]:
+            return np.sort(times)
+        if not np.all(block[1:] >= block[:-1]):
+            return np.sort(times)
+    return times
+
+
+def _arrival_statistics(sorted_times):
+    if len(sorted_times) < 2:
+        return {}
+    # Only the private differences may be partitioned. Finish all reductions
+    # in the original order first to keep their floating-point results exact.
+    gaps = sorted_times[1:] - sorted_times[:-1]
+    result = {
+        "min_time_diff": _to_python_float(gaps.min()),
+        "max_time_diff": _to_python_float(gaps.max()),
+        "mean_time_diff": _to_python_float(np.mean(gaps)),
+        "std_time_diff": _to_python_float(np.std(gaps)),
+    }
+    result["median_time_diff"] = _to_python_float(np.median(gaps, overwrite_input=True))
+    return result
+
+
 def _invalid_gti_count(intervals, cancellation_check=None):
     """Count each bad row once, including conflicts across validation blocks."""
     bounds = np.asarray(intervals)
@@ -2427,7 +2455,7 @@ class DataService(BaseService):
 
             event_list, dataset_id = captured
             intervals = stored_gti(event_list)
-            sorted_times = np.sort(event_list.time)
+            sorted_times = _ordered_arrivals(event_list.time)
 
             # Basic info - use helper functions for numpy type conversion
             duration = _arrival_span(event_list.time)
@@ -2459,18 +2487,12 @@ class DataService(BaseService):
 
             # Time statistics
             if len(event_list.time) > 1:
-                # Sort times to get accurate time differences
-                time_diffs = sorted_times[1:] - sorted_times[:-1]
+                info.update(_arrival_statistics(sorted_times))
                 info["mean_count_rate"] = (
                     _to_python_float(len(event_list.time) / duration)
                     if duration and duration > 0
                     else None
                 )
-                info["min_time_diff"] = _to_python_float(time_diffs.min())
-                info["max_time_diff"] = _to_python_float(time_diffs.max())
-                info["mean_time_diff"] = _to_python_float(np.mean(time_diffs))
-                info["median_time_diff"] = _to_python_float(np.median(time_diffs))
-                info["std_time_diff"] = _to_python_float(np.std(time_diffs))
 
             # Notes
             info["notes"] = getattr(event_list, "notes", None) or None
@@ -2721,7 +2743,7 @@ class DataService(BaseService):
 
             event_list, dataset_id = captured
             intervals = stored_gti(event_list)
-            sorted_times = np.sort(event_list.time)
+            sorted_times = _ordered_arrivals(event_list.time)
 
             # Build comprehensive preview
             # Use helper functions to convert numpy types (including longdouble) to Python types
@@ -2787,14 +2809,7 @@ class DataService(BaseService):
                     len(event_list.time) / duration
                 )
 
-            if len(event_list.time) > 1:
-                time_diffs = sorted_times[1:] - sorted_times[:-1]
-                preview["min_time_diff"] = _to_python_float(time_diffs.min())
-                preview["max_time_diff"] = _to_python_float(time_diffs.max())
-                preview["mean_time_diff"] = _to_python_float(time_diffs.mean())
-                # Enhanced time statistics
-                preview["median_time_diff"] = _to_python_float(np.median(time_diffs))
-                preview["std_time_diff"] = _to_python_float(np.std(time_diffs))
+            preview.update(_arrival_statistics(sorted_times))
 
             # Check for additional columns
             additional_cols = []
