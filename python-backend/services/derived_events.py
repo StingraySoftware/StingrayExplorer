@@ -16,13 +16,51 @@ from astropy.utils.masked import Masked
 
 from models.event_selection import EventSelection
 
+from .analysis_helpers import _reference_value
 from .base_service import BaseService
 from .event_selection import _PRESERVED_FIELDS, apply_event_selection
 from .scientific_compatibility import stored_gti
-from .spectrum_products import _public_lineage
+from .spectrum_products import _decimal, _public_lineage
 from .utility_helpers import validate_derived_name
 
 GTI_STRATEGIES = ("infer", "intersection", "union", "append", "none")
+
+
+def _join_clock(reference, events, name, shifts):
+    """Align the same physical time scale to the first input's reference epoch."""
+    for field in ("timesys", "timeref", "ephem"):
+        if _reference_value(events, field) != _reference_value(reference, field):
+            raise ValueError(f"Incompatible {field.upper()} values. Align the clocks before joining.")
+    source = _reference_value(events, "mjdref")
+    target = _reference_value(reference, "mjdref")
+    aligned = copy(events)
+    if source != target:
+        # A relative tolerance on MJDREF can treat hours as zero. Express
+        # both arrival times and GTIs on one origin before Stingray sorts.
+        if source is None or target is None or _reference_value(events, "timesys") not in {
+            "tdb", "tt", "tai", "tcb", "tcg", "gps",
+        }:
+            raise ValueError("Align MJDREF explicitly before joining these time scales.")
+        offset = (source - target) * 86400
+        aligned = events.change_mjdref(target)
+        for before, after in (
+            (events.time, aligned.time),
+            (stored_gti(events), stored_gti(aligned)),
+        ):
+            if before is None:
+                continue
+            if not np.isfinite(after).all() or np.any(after == before):
+                raise ValueError("Cannot resolve the MJDREF shift at the available precision.")
+            if not np.array_equal(after - offset, before):
+                raise ValueError("Changing MJDREF would lose timestamp precision.")
+        shifts.append({
+            "name": name, "source_mjdref": _decimal(source),
+            "target_mjdref": _decimal(target), "offset_s": _decimal(offset),
+        })
+    # Keep equivalent aliases from becoming a comma-separated clock name.
+    for field in ("timesys", "timeref", "ephem"):
+        setattr(aligned, field, getattr(reference, field, None))
+    return aligned
 
 
 def _join_photons(first, second, strategy):
@@ -182,16 +220,18 @@ class DerivedEventService(BaseService):
                 (name, *self._capture(name, expected_dataset_ids[i] if expected_dataset_ids else None))
                 for i, name in enumerate(event_list_names)
             ]
-            joined = captured[0][1]
-            for _, events, _ in captured[1:]:
-                joined = _join_photons(joined, events, gti_strategy)
+            reference = joined = captured[0][1]
+            shifts = []
+            for name, events, _ in captured[1:]:
+                aligned = _join_clock(reference, events, name, shifts)
+                joined = _join_photons(joined, aligned, gti_strategy)
             joined.energy_origin = "joined"
             return self._publish(
                 output_name,
                 joined,
                 "join",
                 [parent_record(name, events, dataset) for name, events, dataset in captured],
-                {"gti_strategy": gti_strategy},
+                {"gti_strategy": gti_strategy, **({"epoch_shifts": shifts} if shifts else {})},
             )
         except Exception as error:
             return self.handle_error(

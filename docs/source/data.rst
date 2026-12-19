@@ -242,7 +242,12 @@ are available.
 
 * **filter** keeps the photons a selection keeps.
 * **join** merges lists into one time-ordered list, for example NuSTAR FPMA and
-  FPMB.
+  FPMB. Match the time scale, reference position and ephemeris first. For
+  TT, TAI, TDB, TCB, TCG and GPS, differing reference epochs are aligned to
+  the first list's MJDREF. This shifts both photon times and GTIs. The
+  lineage records the original and target epochs and the offset in seconds.
+  For UTC, UT1 or an unspecified time scale, align the epochs before
+  joining. Missing channel measurements stay masked through the merge.
 * **sort** puts photons in time order, keeping every column aligned.
 * **dead time** simulates detector dead time by removing photons that arrive
   inside a dead window.

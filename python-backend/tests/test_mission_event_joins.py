@@ -123,3 +123,57 @@ def test_three_rxte_bands_rejoin_with_their_masks_and_extra_columns():
         set(state.get_event_data(name).array_attrs()) == set(raw.array_attrs())
         for name in bands
     )
+
+
+def test_rxte_join_aligns_epochs_even_inside_stingray_relative_tolerance():
+    raw = reference_events()
+    low = raw.filter_energy_range([0, 64], use_pi=True)
+    high = raw.filter_energy_range([64, 256], use_pi=True)
+    # Express the same TDB arrivals with an origin three hours later.
+    later = high.change_mjdref(high.mjdref + 0.125)
+    np.testing.assert_array_equal(later.time + 10800, high.time)
+    np.testing.assert_array_equal(later.gti + 10800, high.gti)
+    state = StateManager()
+    state.add_event_data("low", low)
+    state.add_event_data("later", later)
+    result = DerivedEventService(state).derive_joined(["low", "later"], "combined")
+    assert result["success"], result["message"]
+    combined = state.get_event_data("combined")
+    direct = low.join(later.change_mjdref(low.mjdref), strategy="infer")
+    for field in (
+        "time",
+        "gti",
+        "energy",
+        "pi",
+        "mjdref",
+        "timesys",
+        "timeref",
+        "ephem",
+    ):
+        np.testing.assert_array_equal(getattr(combined, field), getattr(raw, field))
+        np.testing.assert_array_equal(getattr(combined, field), getattr(direct, field))
+    np.testing.assert_array_equal(later.time, high.time - 10800)
+    np.testing.assert_array_equal(later.gti, high.gti - 10800)
+    shifts = combined.event_lineage["parameters"]["epoch_shifts"]
+    assert shifts == [
+        {
+            "name": "later",
+            "source_mjdref": str(np.longdouble(later.mjdref)),
+            "target_mjdref": str(np.longdouble(low.mjdref)),
+            "offset_s": "10800.0",
+        }
+    ]
+    restored = decode(encode(combined))
+    assert restored.event_lineage == combined.event_lineage
+    np.testing.assert_array_equal(restored.time, raw.time)
+
+
+def test_join_refuses_mixed_tdb_and_utc_without_publishing():
+    state = StateManager()
+    state.add_event_data("m82", reference_events())
+    state.add_event_data("crab", crab_events())
+    before = state.event_catalog()[1]
+    result = DerivedEventService(state).derive_joined(["m82", "crab"], "mixed")
+    assert not result["success"], result["message"]
+    assert "TIMESYS" in result["message"]
+    assert state.event_catalog()[1] == before

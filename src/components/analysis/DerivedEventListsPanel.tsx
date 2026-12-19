@@ -272,7 +272,8 @@ const DerivedEventListsPanel: React.FC<DerivedEventListsPanelProps> = ({
               </Select>
             </FormControl>
             <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-              For example NuSTAR FPMA and FPMB. Photons are merged in time order.
+              Join observations with matching clocks, such as NuSTAR FPMA and FPMB.
+              Compatible reference epochs are aligned to the first list before sorting.
             </Typography>
           </>
         )}
