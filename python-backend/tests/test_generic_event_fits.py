@@ -226,3 +226,47 @@ def test_partial_plain_fits_preserves_file_order_and_offset(
     tmp_path, grant_session, mode
 ):
     grant_session.submit(_partial, tmp_path, mode, False).result()
+
+
+def _scaled_channels(root, partial):
+    state = StateManager()
+    raw = load_observation(state)
+    path = root / "m82-channels.fits"
+    # Channel 6 is stored as 12, which is itself a real physical PI.
+    codes = raw.pi.astype(np.int32) * 2
+    table = fits.BinTableHDU.from_columns(
+        [
+            fits.Column(name="TIME", format="D", unit="s", array=raw.time),
+            fits.Column(name="PI", format="J", array=codes),
+            fits.Column(name="ENERGY", format="D", unit="keV", array=raw.energy),
+        ]
+    )
+    table.header.update(TSCAL2=0.5, TNULL2=12, MJDREF=float(raw.mjdref))
+    table.writeto(path, checksum=True)
+    if partial:
+        rows = slice(123, 601)
+        response = DataService(state).load_event_list_by_event_count(
+            str(path),
+            "read",
+            start_index=123,
+            count=478,
+            fmt="fits",
+            file_grant=grant(path, "read"),
+        )
+    else:
+        rows = slice(None)
+        response = _load(state, path)
+    assert response["success"], response["message"]
+    events = state.get_event_data("read")
+    pi = raw.pi[rows]
+    missing = pi == 6
+    assert missing.any() and (pi == 12).any()
+    np.testing.assert_array_equal(np.ma.getmaskarray(events.pi), missing)
+    np.testing.assert_array_equal(events.pi[~missing], pi[~missing])
+    np.testing.assert_array_equal(events.energy, raw.energy[rows])
+    np.testing.assert_array_equal(events.time, raw.time[rows])
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_generic_fits_null_is_in_stored_channel_space(tmp_path, grant_session, partial):
+    grant_session.submit(_scaled_channels, tmp_path, partial).result()

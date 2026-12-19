@@ -6,7 +6,7 @@ from astropy.table import Table
 
 from .event_gti_clock import EventClock, gti_factors, gti_seconds, same_time_reference
 from .event_tables import EventTableError, EventTableReader
-from .fits_nulls import check_gti_boundaries
+from .fits_nulls import check_gti_boundaries, missing_codes
 from .lightcurve_files import _header_number
 from .lightcurve_fits_metadata import read_explorer_metadata
 
@@ -173,6 +173,12 @@ class GenericEventTable:
             hdu = fits.BinTableHDU(data=hdu.data[rows], header=hdu.header)
         table = Table.read(hdu, format="fits")
         for key, name in self.names.items():
+            column = hdu.data.columns[name]
+            if column.null is not None and column.format.dtype.base.kind in "iu":
+                # Astropy compares TNULL with decoded values. A valid physical
+                # channel may equal the stored code of a different channel.
+                mask = missing_codes(hdu, name, slice(None), cancellation_check)
+                table[name].mask = False if mask is None else mask
             if name != key:
                 table.rename_column(name, key)
         if rows is not None:
