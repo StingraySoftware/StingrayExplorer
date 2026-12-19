@@ -2098,8 +2098,10 @@ def _table_for_object(
         table = _analysis_table(obj)
         explicit_gti = None
     else:
-        # Capture the backing GTI before to_astropy_table accesses the public
-        # property and can synthesize/cache an implicit interval.
+        # Isolate Stingray's lazy metadata caches for the entire projection.
+        # Even meta_attrs() can materialize implicit GTIs. Reusing the same
+        # input must never turn them into explicit exposure on a later pass.
+        obj = copy.copy(obj)
         explicit_gti = _gti_array_for_export(
             obj, preserve_dtype=preserve_timing_precision
         )

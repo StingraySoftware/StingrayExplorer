@@ -456,6 +456,21 @@ def test_measured_rxte_rms_matches_stingray_and_fourier_sum():
     check_rms(result["data"], events)
 
 
+def test_crab_repeated_table_projection_preserves_absent_gtis():
+    from services.io_utility_service import _export_table_for_object
+    from services.scientific_compatibility import stored_gti
+    from tests.mission_astrosat import crab_events
+
+    events = crab_events()
+    for precision in (False, True):
+        table = _export_table_for_object(
+            events, "event_list", preserve_timing_precision=precision
+        )
+        np.testing.assert_array_equal(table["time"], events.time)
+        assert table.meta["gti_status"] == "missing" and "gti" not in table.meta
+        assert stored_gti(events) is None
+
+
 @pytest.mark.parametrize("operation", ["filter", "sort", "deadtime"])
 def test_crab_derived_product_preserves_absent_gtis(operation):
     from services.derived_events import DerivedEventService
