@@ -3,9 +3,8 @@
 Expected values below are constructed from rational interval intersections,
 explicit event histograms and Fourier sums.  They do not call the production
 phase, exposure, selection or search helpers, nor the corresponding Stingray
-wrappers.  The synthetic source is an independently specified inhomogeneous
-Poisson process with a coherent sinusoidal intensity, not the Simulator's
-stochastic damped oscillator.
+wrappers. RXTE PCA M82 photons supply all observation inputs. Deliberate
+clock aliases exercise extreme statistics without implying a detection.
 """
 
 from decimal import Decimal, localcontext
@@ -116,21 +115,13 @@ def _fourier_statistic(times, frequency, reference_time, harmonics):
     return 2 * math.fsum(terms) / len(times)
 
 
-def _coherent_events(
-    *, seed=81173, frequency=4.0, amplitude=0.75, rate=100.0, gtis=((0.0, 64.0),)
-):
-    """Exact thinning of lambda(t)=rate*(1+a*cos(2*pi*f*t))."""
-    rng = np.random.Generator(np.random.PCG64(seed))
-    retained = []
-    for begin, end in gtis:
-        proposals = rng.uniform(
-            begin, end, rng.poisson(rate * (1 + abs(amplitude)) * (end - begin))
-        )
-        acceptance = (1 + amplitude * np.cos(2 * np.pi * frequency * proposals)) / (
-            1 + abs(amplitude)
-        )
-        retained.append(proposals[rng.uniform(size=len(proposals)) < acceptance])
-    return np.sort(np.concatenate(retained))
+def _quarter_second_ticks(arrivals):
+    # The 4 Hz alias is known exactly from the imposed time resolution.
+    # This tests the kernel only. A coarse clock cannot establish a pulsar.
+    measured = _selected(arrivals, [[0.0, 64.0]])
+    ticks = np.floor(measured * 4) / 4
+    assert len(measured) == 2198 and np.all((measured - ticks) < 0.25)
+    return ticks
 
 
 def _fold_settings(**changes):
@@ -346,8 +337,8 @@ def test_phaseogram_counts_and_exposure_match_independent_two_dimensional_integr
 
 
 @pytest.mark.parametrize("harmonics", [1, 2, 4])
-def test_z2_search_matches_unbinned_fourier_sum_at_every_frequency(harmonics):
-    times = _coherent_events(seed=882, gtis=((0.0, 8.0),), rate=40.0)
+def test_z2_search_matches_unbinned_fourier_sum_at_every_frequency(arrivals, harmonics):
+    times = _selected(arrivals, [[0.0, 8.0]])
     settings = _search_settings(
         frequency_min=3.5, frequency_max=4.5, frequency_count=9, nharm=harmonics
     )
@@ -361,11 +352,12 @@ def test_z2_search_matches_unbinned_fourier_sum_at_every_frequency(harmonics):
     np.testing.assert_allclose(
         result["arrays"]["statistics"], expected, rtol=2e-12, atol=2e-12
     )
-    assert frequencies[np.argmax(result["arrays"]["statistics"])] == 4.0
+    assert frequencies[np.argmax(result["arrays"]["statistics"])] == 3.875
+    assert frequencies[np.argmax(expected)] == 3.875
 
 
-def test_epoch_folding_search_matches_pearson_count_statistic_including_last_photon():
-    times = np.asarray([0.0, 0.125, 0.25, 0.5, 0.75, 1.0, 1.375, 1.875, 1.999])
+def test_epoch_folding_search_matches_pearson_count_statistic_including_last_photon(arrivals):
+    times = _selected(arrivals, [[0.0, 2.0]])
     settings = _search_settings(method="epoch_folding", nbin=8, frequency_count=5)
     result = compute_pulsar_search(times, [[0.0, 2.0]], settings)
     expected_profiles = np.asarray(
@@ -384,8 +376,8 @@ def test_epoch_folding_search_matches_pearson_count_statistic_including_last_pho
     )
 
 
-def test_known_coherent_source_is_recovered_without_treating_damped_qpo_as_truth():
-    times = _coherent_events(seed=81173)
+def test_known_clock_alias_is_recovered_over_a_resolved_frequency_grid(arrivals):
+    times = _quarter_second_ticks(arrivals)
     result = compute_pulsar_search(
         times,
         [[0.0, 64.0]],
@@ -395,6 +387,9 @@ def test_known_coherent_source_is_recovered_without_treating_damped_qpo_as_truth
     )
     arrays = result["arrays"]
     assert arrays["frequencies"][np.argmax(arrays["statistics"])] == 4.0
+    expected = [_fourier_statistic(times, f, "0", 1) for f in arrays["frequencies"]]
+    np.testing.assert_allclose(arrays["statistics"], expected, rtol=2e-12, atol=2e-12)
+    assert max(arrays["statistics"]) == pytest.approx(2 * len(times))
     assert max(arrays["statistics"]) > 1000
     folded = compute_pulsar_fold(
         times, [[0.0, 64.0]], _fold_settings(frequency=4, nbin=16)
@@ -403,9 +398,9 @@ def test_known_coherent_source_is_recovered_without_treating_damped_qpo_as_truth
     np.testing.assert_allclose(folded["arrays"]["exposure"], np.full(16, 4.0))
 
 
-def test_uneven_phase_exposure_never_receives_naive_chi_square_probability():
+def test_uneven_phase_exposure_never_receives_naive_chi_square_probability(arrivals):
     gtis = [[0.0, 0.125], [1.0, 1.125], [2.0, 2.125]]
-    times = _coherent_events(seed=21, amplitude=0, rate=400, gtis=gtis)
+    times = _selected(arrivals, gtis)
     result = compute_pulsar_search(
         times,
         gtis,
@@ -416,8 +411,8 @@ def test_uneven_phase_exposure_never_receives_naive_chi_square_probability():
     assert result["inference"]["global_p_value"] is None
 
 
-def test_search_does_not_invent_global_significance_from_oversampled_grid_length():
-    times = _coherent_events(seed=174, amplitude=0, gtis=((0.0, 8.0),), rate=50)
+def test_search_does_not_invent_global_significance_from_oversampled_grid_length(arrivals):
+    times = _selected(arrivals, [[0.0, 8.0]])
     result = compute_pulsar_search(
         times,
         [[0.0, 8.0]],
@@ -465,9 +460,9 @@ def test_empty_search_is_explicitly_refused_instead_of_nan_statistic():
 
 @pytest.mark.parametrize("method", ["epoch_folding", "z2_n"])
 def test_dense_complete_cycle_local_probabilities_match_declared_chi_square_null(
-    method,
+    arrivals, method,
 ):
-    times = _coherent_events(seed=18, amplitude=0, gtis=((0.0, 16.0),), rate=100)
+    times = _selected(arrivals, [[0.0, 16.0]])
     result = compute_pulsar_search(
         times,
         [[0.0, 16.0]],
@@ -489,9 +484,9 @@ def test_dense_complete_cycle_local_probabilities_match_declared_chi_square_null
     assert result["inference"]["global_p_value"] is None
 
 
-def test_uniform_phase_histogram_exposure_does_not_prove_continuous_phase_uniformity():
+def test_uniform_phase_histogram_exposure_does_not_prove_continuous_phase_uniformity(arrivals):
     gtis = [[index / 8, index / 8 + 1 / 16] for index in range(8)]
-    times = _coherent_events(seed=127, amplitude=0, rate=300, gtis=gtis)
+    times = _selected(arrivals, gtis)
     result = compute_pulsar_search(
         times,
         gtis,
@@ -506,8 +501,8 @@ def test_uniform_phase_histogram_exposure_does_not_prove_continuous_phase_unifor
     assert result["inference"]["local_p_values"][0] is None
 
 
-def test_exact_unbinned_z_statistic_is_independent_of_display_phase_bin_count():
-    times = _coherent_events(seed=918, gtis=((0.0, 8.0),), rate=50)
+def test_exact_unbinned_z_statistic_is_independent_of_display_phase_bin_count(arrivals):
+    times = _selected(arrivals, [[0.0, 8.0]])
     first = compute_pulsar_search(
         times,
         [[0.0, 8.0]],
@@ -591,14 +586,15 @@ def test_phaseogram_decimal_epoch_keeps_exact_gti_start_photon(
     assert result["arrays"]["counts_matrix"].sum() == 2
 
 
-def test_strong_coherent_source_preserves_finite_log_probability_after_linear_underflow():
-    times = _coherent_events(seed=81173)
+def test_strong_clock_alias_preserves_finite_log_probability_after_linear_underflow(arrivals):
+    times = _quarter_second_ticks(arrivals)
     result = compute_pulsar_search(
         times,
         [[0.0, 64.0]],
         _search_settings(frequency_min=3, frequency_max=4, frequency_count=2, nharm=1),
     )
     statistic = result["arrays"]["statistics"][1]
+    assert statistic == pytest.approx(2 * len(times))
     assert statistic > 1600
     assert result["inference"]["local_p_values"][1] == 0.0
     assert result["inference"]["local_log_p_values"][1] == pytest.approx(
@@ -607,22 +603,27 @@ def test_strong_coherent_source_preserves_finite_log_probability_after_linear_un
     assert any("underflow" in warning.lower() for warning in result["warnings"])
 
 
-def test_independent_homogeneous_poisson_cohort_has_correct_z2_null_scale():
+def test_disjoint_m82_windows_match_independent_z2_sums_and_scale(arrivals):
+    # Empirical diagnostic only. This observation is not known to be an
+    # independent homogeneous Poisson process. Test one full cycle in
+    # each non-overlapping half-second interval, with no phase scrambling.
     statistics = []
-    for replicate in range(128):
-        times = _coherent_events(
-            seed=31_000 + replicate, amplitude=0, rate=40, gtis=((0.0, 4.0),)
-        )
+    for index in range(128):
+        gtis = [[index / 2, (index + 1) / 2]]
+        times = _selected(arrivals, gtis)
         result = compute_pulsar_search(
             times,
-            [[0.0, 4.0]],
+            gtis,
             _search_settings(
-                frequency_min=1, frequency_max=2, frequency_count=2, nharm=2
+                frequency_min=2, frequency_max=4, frequency_count=2, nharm=2
             ),
         )
+        expected = [_fourier_statistic(times, f, "0", 2) for f in (2, 4)]
+        np.testing.assert_allclose(
+            result["arrays"]["statistics"], expected, rtol=2e-12, atol=2e-12
+        )
         statistics.append(result["arrays"]["statistics"][0])
-    # Chi-square(4) has mean 4 and variance 8. This fixed-seed independent
-    # Poisson cohort checks the normalization, not just algebraic agreement.
+    # Retain the chi-square(4) scale check as a broad diagnostic.
     expected_mean, expected_variance = 4.0, 8.0
     six_standard_errors = 6 * np.sqrt(expected_variance / len(statistics))
     assert abs(np.mean(statistics) - expected_mean) < six_standard_errors
