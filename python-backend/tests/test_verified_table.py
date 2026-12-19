@@ -26,6 +26,49 @@ def export(service, name, path, identity, kind="analysis_result"):
     )
 
 
+@pytest.mark.parametrize("bins", [250_000, 262_144])
+def test_export_receipt_counts_scalar_cells(tmp_path, grant_session, bins):
+    grant_session.submit(_fast_curve_receipt, tmp_path, bins).result()
+
+
+def _fast_curve_receipt(tmp_path, bins):
+    state = StateManager()
+    events = load_observation(state)
+    start = float(events.gti[0, 0])
+    dt = 1 / 8192
+    end = start + bins * dt
+    result = LightcurveService(state).create_lightcurve_from_event_list(
+        "m82", dt, "fast", gti=[[start, end]]
+    )
+    assert result["success"], result["message"]
+    service = IOUtilityService(state)
+    path = tmp_path / "fast.json"
+    original = state.get_lightcurve_data("fast").result_identity["result_id"]
+    receipt = export(service, "fast", path, original, "lightcurve")
+    assert receipt["success"], receipt["message"]
+    raw = path.read_bytes()
+    assert len(raw) < MAX_BYTES
+    data = receipt["data"]
+    assert data["verified"] and data["sha256"] == sha256(raw).hexdigest()
+    columns = json.loads(raw)["columns"]
+    assert set(columns) == {"time", "counts"}
+    edges = start + dt * np.arange(bins + 1)
+    np.testing.assert_array_equal(columns["time"], edges[:-1] + dt / 2)
+    counts = np.diff(np.searchsorted(reference_events().time, edges))
+    np.testing.assert_array_equal(columns["counts"], counts)
+    imported = service.import_verified_table(
+        str(path), make_grant(path, "read"), data["sha256"], "copy"
+    )
+    if bins == 250_000:
+        assert imported["success"], imported["message"]
+        assert not data.get("import_limitation")
+    else:
+        assert not imported["success"] and not state.get_analysis_result()
+        assert "500,000 scalar cells" in data["import_limitation"]
+        assert data["import_limitation"] in imported["message"]
+    assert path.read_bytes() == raw
+
+
 def test_power_table_verified_even_after_project_reopen(tmp_path, grant_session):
     grant_session.submit(_round_trip, tmp_path).result()
 

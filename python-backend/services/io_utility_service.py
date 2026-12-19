@@ -4514,6 +4514,7 @@ class IOUtilityService(BaseService):
 
             # Hash the exact staged bytes, including any platform line endings.
             json_digest = None
+            import_limitation = None
             hdf5_checks: list[str] | None = None
             spectrum_checks: list[str] | None = None
             with publication.open_reader(
@@ -4598,12 +4599,18 @@ class IOUtilityService(BaseService):
                             table, reopened, requested_format
                         )
                 else:
-                    reopened_json = json.load(reopened_stream)
-                    if reopened_stream.tell() <= verified_table.MAX_BYTES:
-                        reopened_stream.seek(0)
-                        json_digest = hashlib.file_digest(
-                            reopened_stream, "sha256"
-                        ).hexdigest()
+                    raw = reopened_stream.read()
+                    reopened_json = None
+                    if len(raw) <= verified_table.MAX_BYTES:
+                        json_digest = hashlib.sha256(raw).hexdigest()
+                        reopened_json, import_limitation = verified_table.check_export(
+                            raw, json_digest
+                        )
+                    else:
+                        import_limitation = "Choose a JSON table up to 8 MiB"
+                    if reopened_json is None:
+                        reopened_json = json.loads(raw)
+                    del raw
                     reopened_rows, spectrum_checks = _verify_json_export(
                         table, payload, reopened_json, semantic_projection
                     )
@@ -4642,6 +4649,8 @@ class IOUtilityService(BaseService):
             }
             if json_digest:
                 data["sha256"] = json_digest
+            if import_limitation:
+                data["import_limitation"] = import_limitation
             source_identity = (
                 fit_identity(obj)
                 if claims_psd_fit(obj)

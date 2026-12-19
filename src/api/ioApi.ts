@@ -194,6 +194,7 @@ export interface PrestoObservation {
 export interface ExportResult extends UtilityMetadata {
   sha256?: string;
   source_sha256?: string;
+  import_limitation?: string;
   path: string;
   bytes: number;
   format: UtilityExportFormat;

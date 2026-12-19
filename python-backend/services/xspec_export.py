@@ -9,6 +9,7 @@ import numpy as np
 from astropy.io import fits
 
 from .spectral_exchange import export_identity, geometry, publish_exchange_file
+from .verified_table import check_export
 
 _GUIDE = """Stingray Explorer XSPEC exchange v1
 
@@ -261,6 +262,7 @@ def export_xspec(publication, obj, payload, expected_id, warnings):
             np.savetxt(stream, values, fmt="%.17g")
             archive.writestr(name, stream.getvalue())
     digest = hashlib.sha256(source).hexdigest()
+    _, limitation = check_export(source, digest)
     receipt = publish_exchange_file(
         publication,
         payload,
@@ -276,4 +278,6 @@ def export_xspec(publication, obj, payload, expected_id, warnings):
         ],
     )
     receipt["source_sha256"] = digest
+    if limitation:
+        receipt["import_limitation"] = limitation
     return receipt

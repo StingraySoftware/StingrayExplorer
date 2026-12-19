@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .curve_transforms import observed_runs
 from .spectral_exchange import publish_exchange_file
+from .verified_table import check_export
 
 MAX_BINS = 131_072
 CLOCKS = {("TT", "LOCAL"): 0, ("TDB", "SOLARSYSTEM"): 1, ("TDB", "BARYCENTER"): 1}
@@ -213,6 +214,7 @@ def export_presto(publication, lc, payload, expected_id, warnings, fields):
             ):
                 raise ValueError("PRESTO observation fields changed")
 
+    _, limitation = check_export(source, digest)
     receipt = publish_exchange_file(
         publication,
         payload,
@@ -228,5 +230,7 @@ def export_presto(publication, lc, payload, expected_id, warnings, fields):
         ],
     )
     receipt["source_sha256"] = digest
+    if limitation:
+        receipt["import_limitation"] = limitation
     receipt["observation"] = observation
     return receipt

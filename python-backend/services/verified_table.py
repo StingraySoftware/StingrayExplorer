@@ -16,6 +16,16 @@ from .utility_helpers import (
 OPERATION = "verified_table_import"
 
 
+def check_export(raw, digest):
+    """Report read-only import eligibility independently of export fidelity."""
+    try:
+        return parse(raw, digest), None
+    except ValueError as exc:
+        # A valid export may exceed the narrower limits of the table reader.
+        # The writer still verifies its own document before publication.
+        return None, str(exc)
+
+
 def claims(record):
     return (
         isinstance(record, dict)

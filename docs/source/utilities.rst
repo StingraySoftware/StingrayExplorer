@@ -148,7 +148,14 @@ changes since the receipt was made. It cannot establish authorship.
 Choose a new result name and press **Verify and import**. The app checks
 the digest, column lengths, units mapping and array shapes. The limits
 are 256 columns and 500,000 scalar values, counting every element of
-array-valued rows. Inspect the first values and metadata preview.
+array-valued rows. The export receipt checks these limits for JSON
+and for the ``source.json`` in PRESTO and XSPEC archives. If a table
+cannot be imported, the receipt explains why. Keep the export for
+external analysis. A two-column light curve with 262,144 rows has
+524,288 scalar values even when the file is smaller than 8 MiB.
+Use a shorter interval for read-only import.
+
+Inspect the first values and metadata preview.
 The result is a read-only table with a new ID. It preserves the exact
 file, including original units, nulls and calculation metadata. It
 does not reconstruct a live scientific object or recover information

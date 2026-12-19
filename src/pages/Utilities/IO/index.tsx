@@ -1033,6 +1033,7 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
     receipt.path === destination.path && receipt.format === format &&
     receipt.object_type === selectedObject.object_type && receipt.object_name === selectedObject.name &&
     (receipt.result_id ?? null) === (selectedObject.result_id ?? null);
+  const canImport = currentReceipt && !receipt.import_limitation;
 
   return (
     <Stack spacing={2.5}>
@@ -1208,7 +1209,7 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
                 <Typography component="code" sx={{ overflowWrap: 'anywhere' }}>
                   source.json SHA-256 {exportRunner.result.source_sha256}
                 </Typography>
-                {currentReceipt && <Button onClick={() => selectExportDigest(exportRunner.result!.source_sha256!)}>
+                {canImport && <Button onClick={() => selectExportDigest(exportRunner.result!.source_sha256!)}>
                   Use checksum for extracted source.json
                 </Button>}
               </Stack>}
@@ -1216,10 +1217,13 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
                 <Typography component="code" sx={{ overflowWrap: 'anywhere' }}>
                   SHA-256 {exportRunner.result.sha256}
                 </Typography>
-                {currentReceipt && <Button onClick={() => selectExportDigest(exportRunner.result!.sha256!)}>
+                {canImport && <Button onClick={() => selectExportDigest(exportRunner.result!.sha256!)}>
                   Use this checksum for import
                 </Button>}
               </Stack>}
+              {exportRunner.result.import_limitation && <Alert severity="info">
+                Read-only table import is unavailable for this export. {exportRunner.result.import_limitation}
+              </Alert>}
               <UtilityWarnings warnings={exportRunner.result.warnings} />
               {exportRunner.result.verification ? (
                 <Stack spacing={1.5} aria-label="Export verification metadata">
