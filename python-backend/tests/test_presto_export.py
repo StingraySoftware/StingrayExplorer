@@ -148,6 +148,7 @@ def _stream_and_epoch(tmp_path, target):
     path = tmp_path / (target + ".zip")
     result = write(service, lc, path, params)
     assert result["success"], result
+    assert result["message"] == "Exported verified PRESTO time series"
     original = path.read_bytes()
     with ZipFile(path) as archive:
         assert set(archive.namelist()) == {

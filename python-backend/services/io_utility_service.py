@@ -4421,8 +4421,9 @@ class IOUtilityService(BaseService):
                     receipt = writer(
                         publication, obj, payload, expected_result_id, warning_messages
                     )
+                product = "time series" if requested_format == "presto" else "spectrum"
                 return self.create_result(
-                    True, receipt, f"Exported verified {requested_format.upper()} spectrum",
+                    True, receipt, f"Exported verified {requested_format.upper()} {product}",
                     warnings=warning_messages,
                 )
             hdf5_manifest: list[dict[str, Any]] | None = None

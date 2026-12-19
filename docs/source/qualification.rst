@@ -367,6 +367,43 @@ compatibility calculation evaluates √(g² m) in one step and Stingray
 for those two square roots and their product. The separate Fourier
 check uses the same 10⁻¹² tolerances as above.
 
+PRESTO time series and read-only re-import
+-------------------------------------------
+
+Follow the `Stingray light curve example <https://docs.stingray.science/en/stable/notebooks/Lightcurve/Lightcurve%20tutorial.html>`_
+and `event energy filter <https://docs.stingray.science/en/stable/api.html#stingray.events.EventList.filter_energy_range>`_
+using the RXTE PCA M82 GoodXenon file identified above. Load it as
+``m82``. In **QuickLook Analysis → Light Curve** create ``test`` with
+0.125 s bins, energies from 2 inclusive to 8 exclusive in keV and
+no other cuts. Keep the 99 complete seconds from the common GTI
+starting at 503797844.7161176 s. The clock is TDB at the solar system
+barycentre. No further correction is needed.
+
+#. In **Utilities → I/O Functionality → Export / conversion** select
+   ``test`` and PRESTO. Enter ``M82_ULX``, right ascension 148.958375°,
+   declination +69.679444°, 2 and 8 keV, and diameter 3600 arcsec.
+   Save the ZIP to a fresh path. These fields describe the selection.
+#. Extract ``source.json`` in a new directory. Select **Use checksum for
+   extracted source.json** and import the file as ``M82_readback``.
+   Check the preview for 792 rows, with first counts 0, 0 and 9.
+   Use **Save As** to preserve the project. Export the imported result
+   to a new JSON file. Its SHA-256 must equal the original source receipt.
+#. From ``python-backend`` run
+
+   .. code-block:: console
+
+      python -m tests.check_rxte_presto PROJECT.srproj M82-presto.zip M82_readback.json
+
+The checker compares all 792 times in seconds and all 687 counts
+exactly with ``EventList.to_lc`` and a separate count of FITS PHA
+channels 5 through 18. The first bin starts at the reported MJD to
+within half the last printed decimal place (5 × 10⁻¹⁷ d). The check
+uses the stored clock precision. The saved curve supplies the Poisson
+errors. Compare them exactly with Stingray and within 2 × 10⁻¹⁴
+relative error for independent chi-square quantiles and subtraction.
+The PRESTO count stream carries no error column. Reading the archive
+here does not test a PRESTO installation.
+
 RXTE PCA binned light curves
 ----------------------------
 
