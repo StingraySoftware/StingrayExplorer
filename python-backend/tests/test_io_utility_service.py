@@ -2725,74 +2725,93 @@ def _export_cleanup_retains_replacement_staging_directory(tmp_path):
     assert any("identity changed" in warning for warning in result["warnings"])
 
 
-@pytest.mark.parametrize(
-    ("failure_kind", "failure_role"),
-    [
-        ("fstat", "write"),
-        ("stream", "write"),
-        ("fstat", "read"),
-        ("stream", "read"),
-    ],
-)
-@pytest.mark.skipif(
-    os.name != "posix",
-    reason="POSIX descriptor injection; NTFS races are tested in test_windows_secure_publication",
-)
-def test_export_closes_raw_descriptors_on_setup_failure(
-    service, tmp_path, monkeypatch, failure_kind, failure_role
-):
-    import services.io_utility_service as module
-    import services.secure_publication as publication_module
+@pytest.mark.parametrize("role", ["write", "read"])
+@pytest.mark.skipif(os.name != "posix", reason="Native POSIX descriptor lifecycle")
+def test_export_closes_raw_descriptors_on_stream_setup_failure(tmp_path, role, grant_session):
+    grant_session.submit(_export_closes_raw_descriptors, tmp_path, role).result(timeout=60)
 
-    destination = tmp_path / "events.json"
-    real_open = os.open
-    real_fstat = os.fstat
-    real_file_io = publication_module.io.FileIO
-    captured: dict[str, int] = {}
 
-    def tracked_open(name, flags, *args, **kwargs):
-        descriptor = real_open(name, flags, *args, **kwargs)
-        if str(name).startswith("artifact"):
-            access_mode = flags & os.O_ACCMODE
-            role = "write" if access_mode in {os.O_WRONLY, os.O_RDWR} else "read"
-            captured[role] = descriptor
-        return descriptor
+def _export_closes_raw_descriptors(tmp_path, role):
+    from services.secure_publication import open_secure_publication, _descriptor_stream
 
-    def injected_fstat(descriptor):
-        if failure_kind == "fstat" and descriptor == captured.get(failure_role):
-            raise OSError(f"synthetic {failure_role} fstat failure")
-        return real_fstat(descriptor)
+    observed = observed_window()
+    path = tmp_path / "events.csv"
+    captured = []
 
-    def injected_file_io(descriptor, *args, **kwargs):
-        if failure_kind == "stream" and descriptor == captured.get(failure_role):
-            raise OSError(f"synthetic {failure_role} stream failure")
-        return real_file_io(descriptor, *args, **kwargs)
+    def observe(frame, event, result):
+        if event == "call" and frame.f_code is _descriptor_stream.__wrapped__.__code__:
+            captured.append(frame.f_locals["descriptor"])
 
-    monkeypatch.setattr(module.os, "open", tracked_open)
-    monkeypatch.setattr(module.os, "fstat", injected_fstat)
-    monkeypatch.setattr(publication_module.io, "FileIO", injected_file_io)
-    result = service.export_object(
-        "event_list",
-        "events",
-        "json",
-        str(destination),
-        make_grant(destination, "write"),
-    )
-
-    assert result["success"] is False
-    assert f"synthetic {failure_role} {failure_kind} failure" in result["message"]
-    assert not destination.exists()
-    assert failure_role in captured
-    for descriptor in set(captured.values()):
+    with open_secure_publication(str(path), grant(path, "write")) as publication:
+        publication.reserve_staging(".csv")
+        if role == "read":
+            with publication.open_writer("w", encoding="utf-8") as stream:
+                Table({"time": observed.time, "PI": observed.pi}).write(stream, format="ascii.csv")
+        open_stream = publication.open_writer if role == "write" else publication.open_reader
+        previous = sys.getprofile()
+        try:
+            sys.setprofile(observe)
+            # Actual stream construction rejects the unsupported codec after
+            # acquiring an owned descriptor and constructing the raw stream.
+            with pytest.raises(LookupError, match="unknown encoding"):
+                with open_stream("w" if role == "write" else "r", encoding="invalid-publication-encoding"):
+                    pytest.fail("Unknown encoding unexpectedly constructed a stream")
+        finally:
+            sys.setprofile(previous)
+        assert len(captured) == 1
         with pytest.raises(OSError):
-            real_fstat(descriptor)
-    staging_entries = list(tmp_path.glob(".stingray-export-*"))
-    if (failure_kind, failure_role) == ("fstat", "write"):
-        # The artifact identity could not be authenticated, so fail closed and
-        # retain the private entry rather than risk deleting a replacement.
-        assert len(staging_entries) == 1
+            os.fstat(captured[0])
+    assert not path.exists()
+    assert not list(tmp_path.glob(".stingray-export-*"))
+
+
+@pytest.mark.parametrize("role", ["write", "read"])
+@pytest.mark.skipif(os.name != "posix", reason="Native POSIX descriptor lifecycle")
+def test_export_invalidated_descriptor_fails_closed(tmp_path, role, grant_session):
+    grant_session.submit(_export_invalidated_descriptor_fails_closed, tmp_path, role).result(timeout=60)
+
+
+def _export_invalidated_descriptor_fails_closed(tmp_path, role):
+    from services.secure_publication import PosixSecurePublication
+
+    service = IOUtilityService(actual_state())
+    path = tmp_path / "events.json"
+    lines = []
+    code = (
+        PosixSecurePublication.reserve_staging.__code__ if role == "write"
+        else PosixSecurePublication.open_reader.__wrapped__.__code__
+    )
+    descriptor_name = "descriptor" if role == "write" else "read_descriptor"
+
+    def trace(frame, event, argument):
+        if frame.f_code is not code:
+            return None
+        if event == "line" and descriptor_name in frame.f_locals and not lines:
+            # Close the private native descriptor after its real open and
+            # before its real fstat. No call is replaced, and no scientific
+            # inputs or published destinations can be affected.
+            descriptor = frame.f_locals[descriptor_name]
+            os.close(descriptor)
+            lines.append(descriptor)
+        return trace
+
+    token = grant(path, "write")
+    previous = sys.gettrace()
+    try:
+        sys.settrace(trace)
+        result = service.export_object("event_list", "events", "json", str(path), token)
+    finally:
+        sys.settrace(previous)
+    assert len(lines) == 1 and not result["success"], result
+    assert "Bad file descriptor" in result["message"], result
+    assert not path.exists()
+    entries = list(tmp_path.glob(".stingray-export-*"))
+    if role == "write":
+        # The artifact identity was never authenticated, so fail closed and
+        # retain the private file for inspection instead of deleting blindly.
+        assert len(entries) == 1
     else:
-        assert staging_entries == []
+        assert not entries
 
 
 def test_success_payloads_are_strict_json_serializable(grant_session):
@@ -3394,20 +3413,31 @@ def _ecsv_event_import_applies_pinned_response_and_keeps_all_columns(tmp_path):
 
 
 @pytest.mark.parametrize("fmt", ["ecsv", "fits"])
-def test_corrected_event_times_keep_active_clock_and_both_parent_ids(
-    service, io_state, tmp_path, fmt
-):
+def test_corrected_event_times_keep_active_clock_and_both_parent_ids(tmp_path, fmt, grant_session):
+    grant_session.submit(_corrected_event_times_keep_active_clock, tmp_path, fmt).result(timeout=60)
+
+
+def _corrected_event_times_keep_active_clock(tmp_path, fmt):
     from services.pulsar_delays import DelayRequest, DelayService
     from services.data_service import DataService
+    from tests.mission_rxte import geocentric_input
 
-    events = io_state.get_event_data("events")
-    events.timesys, events.timeref, events.mjdref = "tt", "geocenter", 58000.125
+    # Invert the measured RXTE coordinate representation for the exact FITS
+    # sky direction; the binary step is a deliberately trial timing model.
+    measured = observed_window(((0, 4), (7, 10)))
+    events, direction = geocentric_input(measured)
+    io_state = StateManager()
+    io_state.add_event_data("events", events)
+    service = IOUtilityService(io_state)
     parent_id = io_state.get_event_identity("events")
     first = DelayService(io_state).run(DelayRequest(
         event_list_name="events", expected_dataset_id=parent_id, output_name="ssb",
-        method="geocentric", ra_deg=24., dec_deg=-45.,
+        method="geocentric", **direction,
     ))
     assert first["success"], first
+    barycentric = io_state.get_event_data("ssb")
+    np.testing.assert_allclose(barycentric.time, measured.time, rtol=0, atol=1e-8)
+    np.testing.assert_allclose(barycentric.gti, measured.gti, rtol=0, atol=1e-8)
     second = DelayService(io_state).run(DelayRequest(
         event_list_name="ssb", expected_dataset_id=first["data"]["dataset_id"],
         output_name="emission", method="binary", period_s=2000., axis_light_s=2.,
@@ -3416,14 +3446,14 @@ def test_corrected_event_times_keep_active_clock_and_both_parent_ids(
     assert second["success"], second
     path = tmp_path / f"emission.{fmt}"
     result = service.export_object(
-        "event_list", "emission", fmt, str(path), make_grant(path, "write"), second["data"]["dataset_id"]
+        "event_list", "emission", fmt, str(path), grant(path, "write"), second["data"]["dataset_id"]
     )
     assert result["success"], result
     expected = io_state.get_event_data("emission")
     if fmt == "ecsv":
         meta = Table.read(path, format="ascii.ecsv").meta
         loaded = DataService(io_state).load_event_list(
-            str(path), "readback", fmt="ascii.ecsv", file_grant=make_grant(path, "read")
+            str(path), "readback", fmt="ascii.ecsv", file_grant=grant(path, "read")
         )
         assert loaded["success"], loaded
         copy = io_state.get_event_data("readback")
@@ -3468,7 +3498,11 @@ def _multiline_provenance_round_trips_in_ecsv(tmp_path, text):
 
 
 @pytest.mark.parametrize("fmt", ["ecsv", "json"])
-def test_missing_pulse_limits_stay_missing_on_export(tmp_path, fmt):
+def test_missing_pulse_limits_stay_missing_on_export(tmp_path, fmt, grant_session):
+    grant_session.submit(_missing_pulse_limits_stay_missing_on_export, tmp_path, fmt).result(timeout=60)
+
+
+def _missing_pulse_limits_stay_missing_on_export(tmp_path, fmt):
     from tests.test_pulsed_fraction import install, run
 
     io_state = StateManager()
@@ -3478,7 +3512,7 @@ def test_missing_pulse_limits_stay_missing_on_export(tmp_path, fmt):
     assert response["success"]
     path = tmp_path / f"bands.{fmt}"
     out = service.export_object(
-        "analysis_result", "profile", fmt, str(path), make_grant(path, "write"),
+        "analysis_result", "profile", fmt, str(path), grant(path, "write"),
         response["stored_result"]["result_id"],
     )
     assert out["success"], out
@@ -3495,7 +3529,11 @@ def test_missing_pulse_limits_stay_missing_on_export(tmp_path, fmt):
 
 
 @pytest.mark.parametrize("fmt", ["ecsv", "fits"])
-def test_transient_scan_export_preserves_original_window_times_and_gaps(tmp_path, fmt):
+def test_transient_scan_export_preserves_original_window_times_and_gaps(tmp_path, fmt, grant_session):
+    grant_session.submit(_transient_scan_export_preserves_original_window_times_and_gaps, tmp_path, fmt).result(timeout=60)
+
+
+def _transient_scan_export_preserves_original_window_times_and_gaps(tmp_path, fmt):
     from tests.test_pulsar_scan import install, run
 
     io_state = StateManager()
@@ -3505,7 +3543,7 @@ def test_transient_scan_export_preserves_original_window_times_and_gaps(tmp_path
     assert response["success"]
     path = tmp_path / f"trials.{fmt}"
     out = service.export_object(
-        "analysis_result", "trial", fmt, str(path), make_grant(path, "write"),
+        "analysis_result", "trial", fmt, str(path), grant(path, "write"),
         response["stored_result"]["result_id"],
     )
     assert out["success"], out
