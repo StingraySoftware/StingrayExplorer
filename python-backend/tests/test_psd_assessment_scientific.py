@@ -660,6 +660,37 @@ def _cyg_band():
     return record["identity"], freq[:33], powers[:33], record["m"]
 
 
+def test_calibrated_assessment_preserves_recorded_v1_continuum_starts():
+    from services.psd_assessment_math import _evaluate_dataset
+
+    _, frequency, power, averages = _cyg_band()
+    null = {
+        "noise": _parameter(1.2, 1.2, 1.2, True),
+        "continuum_amplitude": _parameter(0.9, 0.001, 100.0),
+        "continuum_index": _parameter(1.1, 0.2, 3.0),
+    }
+    df = frequency[0]
+    alternative = {
+        **null,
+        "lorentzian_amplitude": _parameter(0, 0, 2000),
+        "lorentzian_frequency": _parameter(df, df, df, True),
+        "lorentzian_fwhm": _parameter(2 * df, 2 * df, 2 * df, True),
+    }
+    result, failure, diagnostics = _evaluate_dataset(
+        frequency, power, averages, null, alternative, 500, 3, lambda: False
+    )
+    assert failure is None, failure
+    assert result["lrt"] >= 0
+    # The archived v1 refit protocol specifies the previous deterministic
+    # starting scheme. Preserve its exact third-start index in each refit.
+    for role in ("null", "alternative"):
+        attempts = diagnostics[role]["attempts"]
+        assert len(attempts) == 3
+        initial = attempts[0]["initial_values"]["continuum_index"]
+        expected = np.clip(initial - 0.3, 0.2, 3.0)
+        assert attempts[2]["initial_values"]["continuum_index"] == expected
+
+
 @pytest.fixture(scope="module")
 def excess_inputs():
     return _real_parent_inputs(*_cyg_band(), low_frequency=True)

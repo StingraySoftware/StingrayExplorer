@@ -750,6 +750,9 @@ def _evaluate_dataset(
         null_parameters,
         max_iterations=max_iterations,
         starts=starts,
+        # Preserve the recorded v1 calibrated-refit start protocol. New
+        # standalone PSD fits can use the additional measured slope start.
+        measured_continuum_start=False,
         should_cancel=should_cancel,
     )
     if not null_fit["convergence"]["success"]:
@@ -781,6 +784,7 @@ def _evaluate_dataset(
         configured,
         max_iterations=max_iterations,
         starts=starts,
+        measured_continuum_start=False,
         should_cancel=should_cancel,
     )
     diagnostics = {

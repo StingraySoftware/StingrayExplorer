@@ -421,7 +421,7 @@ def _positive_median(values):
     return float(ordered[middle - 1] / 2 + ordered[middle] / 2)
 
 
-def _starting_values(frequency, power, model, configured, starts):
+def _starting_values(frequency, power, model, configured, starts, measured_continuum_start):
     original = {name: row["value"] for name, row in configured.items()}
     candidates = [original]
     if starts == 1:
@@ -446,7 +446,11 @@ def _starting_values(frequency, power, model, configured, starts):
         # slope from the measured band, so the subsequent attempts explore
         # substantially different continuum shapes.
         log_span = np.mean(np.log(frequency[-count:])) - np.log(low_frequency)
-        if log_span > 0 and not configured["continuum_index"]["fixed"]:
+        if (
+            measured_continuum_start
+            and log_span > 0
+            and not configured["continuum_index"]["fixed"]
+        ):
             row = configured["continuum_index"]
             measured_index = float(np.clip(
                 (np.log(low_power) - np.log(noise)) / log_span,
@@ -676,6 +680,7 @@ def fit_psd(
     fourier_resolution=None,
     max_iterations: int = 1000,
     starts: int = 3,
+    measured_continuum_start: bool = True,
     should_cancel: Callable[[], bool] | None = None,
 ) -> dict:
     """Fit a preset with deterministic starts and qualified observed-Hessian errors.
@@ -836,7 +841,8 @@ def fit_psd(
         )
     else:
         for index, start_values in enumerate(
-            _starting_values(frequencies, observed, model, configured, starts)
+            _starting_values(frequencies, observed, model, configured, starts,
+                             measured_continuum_start)
         ):
             check_cancelled()
             start = pack(start_values)
