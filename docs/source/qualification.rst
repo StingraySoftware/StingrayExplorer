@@ -1369,6 +1369,29 @@ above for Cyg X-2. Check exact equality of the earlier result's
 re-exported arrays, units, data types and metadata values. The order
 of ECSV metadata keys can change when a project reopens.
 
+Array exchange without a desktop runtime
+----------------------------------------
+
+For a separate check of the project array reader and writer, start with
+the four files from ``scripts/project_platform_fixture.py write DIRECTORY``
+on the Mac. Use the same files on each host. Run the following in a
+checkout with NumPy and psutil, using new filenames for each writer.
+
+.. code-block:: console
+
+   python scripts/check_project_codec.py DIRECTORY/Darwin.srproj --write mac.zip
+   python scripts/check_project_codec.py DIRECTORY/Darwin.srproj --read mac.zip
+
+Run the read step on the destination. Exchange a fresh ZIP in the
+opposite direction by reversing the hosts. The ZIP carries measured
+arrays only. Keep the two original projects and their JSON and NPZ
+references for verification. The checker verifies both project digests,
+array members and the producer's reference values. It promotes measured
+real and complex values to the host's extended types without changing
+their values, then requires exact equality on the receiver. This
+isolates differences in floating-point representation. Qualify full
+project reopening, desktop startup and installation separately.
+
 Power Colors after a platform exchange
 --------------------------------------
 
