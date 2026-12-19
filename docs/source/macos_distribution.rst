@@ -128,16 +128,20 @@ copies these notices into ``Contents/Resources/licenses``:
 * the Stingray license that covers the sample data.
 
 ``THIRD_PARTY_NOTICES.md`` indexes each component with its version and
-declared license. It also marks the few packages that ship no license file
-of their own. The build fails if the Electron notices or a package's cached
-license files are missing. Review that index for each release candidate.
+declared license. ``NOTICE_PROVENANCE.md`` identifies the additional verified
+notice material, its source, and components that still require review.
+``SUPPLEMENTARY_NOTICE_SOURCES.md`` records the source descriptions and
+checksums for the supplementary license texts. The notice staging check
+reports unresolved components separately, including applicable GCC runtime
+source obligations and FreeType attribution terms. Verify the review against
+the locked candidate before distribution.
 
 The nine bundled samples match the installed Stingray 2.3.2 test fixtures by
-SHA-256. They are redistributed under the Stingray license, staged next to
-the other notices, and ``files/data/DATA_README.txt`` identifies each file
-and its origin. Confirm per-file permission and attribution before the first
-public release, or use documented redistributable fixtures and requalify the
-resulting payload.
+SHA-256. The upstream MIT license is staged next to the other notices.
+``files/data/DATA_README.txt`` identifies each byte-for-byte copy and its
+available provenance, including which examples are test fixtures. Confirm
+per-file redistribution permissions and attribution before the first public
+release; if the payload changes, qualify the resulting artifact.
 
 The summary generator verifies the local gate evidence and emits only
 selected hashes, counts and status fields. A rehearsal summary records an
