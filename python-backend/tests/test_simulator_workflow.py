@@ -6,12 +6,10 @@ Poisson counts, Fourier powers and finite-sample decisions are independently
 derived from NumPy/SciPy and the declared numerical protocol.
 """
 
-import asyncio
 from copy import deepcopy
 from fractions import Fraction
 import hashlib
 import json
-from uuid import uuid4
 import zipfile
 
 from astropy import units as u
@@ -21,8 +19,12 @@ import pytest
 from scipy.stats import beta, gamma
 
 from services.project_archive import verify
-from tests.rxte_simulator_cases import conditional_measured_rate, measured_short_counts, sparse_measured_rate
-from tests.test_io_utility_service import TEST_SECRET, make_grant
+from tests.rxte_simulator_cases import (
+    conditional_measured_rate,
+    measured_short_counts,
+    sparse_measured_rate,
+)
+from tests.mission_session import grant, grant_session as grant_session, run_async
 from tests.test_modeling_workflow import (
     _assert_exact,
     _new_app,
@@ -55,7 +57,7 @@ def _recipe(**changes):
     }
 
 
-def _generate_request(output_name="synthetic_observation", **changes):
+def _generate_request(output_name="m82_conditioned_observation", **changes):
     return {
         "output_name": output_name,
         "recipe": _recipe(),
@@ -108,7 +110,7 @@ def _recovery_request(observation, frequency, **changes):
     return {
         "observation_name": observation["name"],
         "expected_observation_id": observation["result_id"],
-        "output_name": "synthetic_recovery",
+        "output_name": "m82_conditioned_recovery",
         "calibration_trials": 32,
         "null_trials": 32,
         "injection_trials": 32,
@@ -592,7 +594,7 @@ async def _export(client, name, result_id, destination, format_name):
             ),
             "format": format_name,
             "destination_path": str(destination),
-            "destination_grant": make_grant(destination, "write"),
+            "destination_grant": grant(destination, "write"),
         },
     )
     assert exported.status_code == 200, exported.text
@@ -661,177 +663,169 @@ def _workspace_drafts(observation, generation, recovery):
 
 
 async def _build_workspace(directory):
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
-        app = _new_app()
-        async with client_for(app) as client:
-            generation_request = _generate_request()
-            observation_view = (
-                await _success(client, "/api/simulator/generate", generation_request)
-            )["data"]
-            state = app.state.state_manager
-            observation = deepcopy(
-                state.get_analysis_result(generation_request["output_name"])
-            )
-            _independent_observation_replay(observation)
-            _assert_native_observation(state, observation)
-            assert observation["psd"]["status"] == "available"
-            native_spectrum = observation["native_outputs"]["spectrum"]
-            recomputed = (
-                await _success(
-                    client,
-                    "/api/spectrum/averaged-power-spectrum",
-                    {
-                        "lightcurve_name": observation["native_outputs"]["lightcurve"][
-                            "name"
-                        ],
-                        "segment_size": generation_request["recipe"]["segment_size"],
-                        "norm": "leahy",
-                        "output_name": "simulator_recomputed_psd",
-                    },
-                )
-            )["data"]
-            np.testing.assert_array_equal(
-                recomputed["freq"], observation["psd"]["data"]["freq"]
-            )
-            np.testing.assert_allclose(
-                recomputed["power"],
-                observation["psd"]["data"]["power"],
-                rtol=1e-12,
-                atol=1e-12,
-            )
-            fit_request = {
-                "name": native_spectrum["name"],
-                "expected_result_id": native_spectrum["result_id"],
-                "output_name": "simulator_fit",
-                "model": "power_law_lorentzian_constant",
-                "parameters": _fit_parameters(observation["psd"]["data"]["freq"]),
-                "min_freq": 0.5,
-                "max_freq": 7.0,
-                "max_iterations": 500,
-                "starts": 3,
-                "background": False,
-            }
-            fit_view = (await _success(client, "/api/modeling/fit", fit_request))[
-                "data"
-            ]
-            fitted = deepcopy(state.get_analysis_result(fit_request["output_name"]))
-            assert fitted["parent"]["result_id"] == native_spectrum["result_id"]
-            mean = _physical_mean(
-                np.asarray(fitted["freq"]),
-                [row["value"] for row in fitted["parameters"]],
-            )
-            expected_ll = gamma.logpdf(
-                fitted["power"], a=fitted["m"], scale=mean / fitted["m"]
-            ).sum()
-            assert fitted["statistics"]["log_likelihood"] == pytest.approx(
-                expected_ll, rel=1e-11, abs=1e-8
-            )
-            recovery_request = _recovery_request(
-                observation_view, observation["psd"]["data"]["freq"]
-            )
-            recovery_view = (
-                await _success(client, "/api/simulator/recover", recovery_request)
-            )["data"]
-            recovery = deepcopy(
-                state.get_analysis_result(recovery_request["output_name"])
-            )
-            _assert_recovery_science(recovery, recovery_request)
-            assert recovery["threshold"]["status"] == "available"
-            assert np.count_nonzero(recovery["trials"]["success"]) > 0
-            assert recovery["metrics"]["injected"][-1]["detections"] > 0
-            _assert_exact(observation, state.get_analysis_result(observation["name"]))
-            _assert_native_observation(state, observation)
-            baseline_exports = {}
-            for role, product in (("observation", observation), ("recovery", recovery)):
-                destination = directory / f"{role}-baseline.json"
-                await _export(
-                    client, product["name"], product["result_id"], destination, "json"
-                )
-                baseline_exports[role] = destination
-            related_exports = {}
-            for role, identity in {
-                **observation["native_outputs"],
-                "fit": {"name": fitted["name"], "result_id": fitted["result_id"]},
-            }.items():
-                if identity is not None:
-                    destination = directory / f"native-{role}-baseline.json"
-                    await _export(
-                        client,
-                        identity["name"],
-                        identity["result_id"],
-                        destination,
-                        "json",
-                    )
-                    related_exports[role] = destination
-            renderer = _renderer_snapshot(
-                observation_view, recovery_view, generation_request, recovery_request
-            )
-            renderer["PSD Fitting"] = {
-                "result": deepcopy(fit_view),
-                "resultInputs": {
-                    key: value
-                    for key, value in fit_request.items()
-                    if key != "background"
-                },
-                "resultIdentity": {
-                    "resultId": fit_view["result_id"],
-                    "backendGeneration": 1,
-                    "backendSessionId": fit_view["backend_session_id"],
-                    "completedAt": fit_view["created_at"],
-                },
-                "warnings": list(fit_view["warnings"]),
-                "stale": False,
-            }
-            workspace = _workspace_drafts(
-                observation, generation_request, recovery_request
-            )
-            project = directory / "simulator-workspace.srproj"
-            before_save = (await client.get("/api/projects/status")).json()["data"]
-            saved = await _success(
+    app = _new_app()
+    async with client_for(app) as client:
+        generation_request = _generate_request()
+        observation_view = (
+            await _success(client, "/api/simulator/generate", generation_request)
+        )["data"]
+        state = app.state.state_manager
+        observation = deepcopy(
+            state.get_analysis_result(generation_request["output_name"])
+        )
+        _independent_observation_replay(observation)
+        _assert_native_observation(state, observation)
+        assert observation["psd"]["status"] == "available"
+        native_spectrum = observation["native_outputs"]["spectrum"]
+        recomputed = (
+            await _success(
                 client,
-                "/api/projects/save",
+                "/api/spectrum/averaged-power-spectrum",
                 {
-                    "destination_path": str(project),
-                    "destination_grant": make_grant(project, "write"),
-                    "renderer": renderer,
-                    "workspace": workspace,
+                    "lightcurve_name": observation["native_outputs"]["lightcurve"][
+                        "name"
+                    ],
+                    "segment_size": generation_request["recipe"]["segment_size"],
+                    "norm": "leahy",
+                    "output_name": "simulator_recomputed_psd",
                 },
             )
-            assert saved["data"]["state_revision"] == before_save["state_revision"]
-            for name, value in {
-                "observation-product": observation,
-                "observation-view": observation_view,
-                "recovery-product": recovery,
-                "recovery-view": recovery_view,
-                "source-fit": fitted,
-            }.items():
-                (directory / f"{name}.json").write_text(
-                    json.dumps(_json_plain(value), allow_nan=False), encoding="utf-8"
+        )["data"]
+        np.testing.assert_array_equal(
+            recomputed["freq"], observation["psd"]["data"]["freq"]
+        )
+        np.testing.assert_allclose(
+            recomputed["power"],
+            observation["psd"]["data"]["power"],
+            rtol=1e-12,
+            atol=1e-12,
+        )
+        fit_request = {
+            "name": native_spectrum["name"],
+            "expected_result_id": native_spectrum["result_id"],
+            "output_name": "simulator_fit",
+            "model": "power_law_lorentzian_constant",
+            "parameters": _fit_parameters(observation["psd"]["data"]["freq"]),
+            "min_freq": 0.5,
+            "max_freq": 7.0,
+            "max_iterations": 500,
+            "starts": 3,
+            "background": False,
+        }
+        fit_view = (await _success(client, "/api/modeling/fit", fit_request))["data"]
+        fitted = deepcopy(state.get_analysis_result(fit_request["output_name"]))
+        assert fitted["parent"]["result_id"] == native_spectrum["result_id"]
+        mean = _physical_mean(
+            np.asarray(fitted["freq"]),
+            [row["value"] for row in fitted["parameters"]],
+        )
+        expected_ll = gamma.logpdf(
+            fitted["power"], a=fitted["m"], scale=mean / fitted["m"]
+        ).sum()
+        assert fitted["statistics"]["log_likelihood"] == pytest.approx(
+            expected_ll, rel=1e-11, abs=1e-8
+        )
+        recovery_request = _recovery_request(
+            observation_view, observation["psd"]["data"]["freq"]
+        )
+        recovery_view = (
+            await _success(client, "/api/simulator/recover", recovery_request)
+        )["data"]
+        recovery = deepcopy(state.get_analysis_result(recovery_request["output_name"]))
+        _assert_recovery_science(recovery, recovery_request)
+        assert recovery["threshold"]["status"] == "available"
+        assert np.count_nonzero(recovery["trials"]["success"]) > 0
+        assert recovery["metrics"]["injected"][-1]["detections"] > 0
+        _assert_exact(observation, state.get_analysis_result(observation["name"]))
+        _assert_native_observation(state, observation)
+        baseline_exports = {}
+        for role, product in (("observation", observation), ("recovery", recovery)):
+            destination = directory / f"{role}-baseline.json"
+            await _export(
+                client, product["name"], product["result_id"], destination, "json"
+            )
+            baseline_exports[role] = destination
+        related_exports = {}
+        for role, identity in {
+            **observation["native_outputs"],
+            "fit": {"name": fitted["name"], "result_id": fitted["result_id"]},
+        }.items():
+            if identity is not None:
+                destination = directory / f"native-{role}-baseline.json"
+                await _export(
+                    client,
+                    identity["name"],
+                    identity["result_id"],
+                    destination,
+                    "json",
                 )
-            return {
-                "directory": directory,
-                "project": project,
-                "project_sha256": hashlib.sha256(project.read_bytes()).hexdigest(),
-                "observation": observation,
-                "observation_view": observation_view,
-                "recovery": recovery,
-                "recovery_view": recovery_view,
-                "generation_request": generation_request,
-                "recovery_request": recovery_request,
-                "fitted": fitted,
-                "fit_request": fit_request,
+                related_exports[role] = destination
+        renderer = _renderer_snapshot(
+            observation_view, recovery_view, generation_request, recovery_request
+        )
+        renderer["PSD Fitting"] = {
+            "result": deepcopy(fit_view),
+            "resultInputs": {
+                key: value for key, value in fit_request.items() if key != "background"
+            },
+            "resultIdentity": {
+                "resultId": fit_view["result_id"],
+                "backendGeneration": 1,
+                "backendSessionId": fit_view["backend_session_id"],
+                "completedAt": fit_view["created_at"],
+            },
+            "warnings": list(fit_view["warnings"]),
+            "stale": False,
+        }
+        workspace = _workspace_drafts(observation, generation_request, recovery_request)
+        project = directory / "simulator-workspace.srproj"
+        before_save = (await client.get("/api/projects/status")).json()["data"]
+        saved = await _success(
+            client,
+            "/api/projects/save",
+            {
+                "destination_path": str(project),
+                "destination_grant": grant(project, "write"),
                 "renderer": renderer,
                 "workspace": workspace,
-                "baseline_exports": baseline_exports,
-                "related_exports": related_exports,
-                "original_session": state.session_id,
-            }
+            },
+        )
+        assert saved["data"]["state_revision"] == before_save["state_revision"]
+        for name, value in {
+            "observation-product": observation,
+            "observation-view": observation_view,
+            "recovery-product": recovery,
+            "recovery-view": recovery_view,
+            "source-fit": fitted,
+        }.items():
+            (directory / f"{name}.json").write_text(
+                json.dumps(_json_plain(value), allow_nan=False), encoding="utf-8"
+            )
+        return {
+            "directory": directory,
+            "project": project,
+            "project_sha256": hashlib.sha256(project.read_bytes()).hexdigest(),
+            "observation": observation,
+            "observation_view": observation_view,
+            "recovery": recovery,
+            "recovery_view": recovery_view,
+            "generation_request": generation_request,
+            "recovery_request": recovery_request,
+            "fitted": fitted,
+            "fit_request": fit_request,
+            "renderer": renderer,
+            "workspace": workspace,
+            "baseline_exports": baseline_exports,
+            "related_exports": related_exports,
+            "original_session": state.session_id,
+        }
 
 
 @pytest.fixture(scope="module")
-def scientific_workspace(tmp_path_factory):
-    return asyncio.run(_build_workspace(tmp_path_factory.mktemp("simulator-http")))
+def scientific_workspace(tmp_path_factory, grant_session):
+    return grant_session.submit(
+        run_async, _build_workspace, tmp_path_factory.mktemp("simulator-http")
+    ).result()
 
 
 async def _reopen(client, fixture):
@@ -840,14 +834,9 @@ async def _reopen(client, fixture):
         "/api/projects/open",
         {
             "file_path": str(fixture["project"]),
-            "file_grant": make_grant(fixture["project"], "read"),
+            "file_grant": grant(fixture["project"], "read"),
         },
     )
-
-
-@pytest.fixture(autouse=True)
-def signed_grants(monkeypatch):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
 
 
 @pytest.mark.asyncio
@@ -985,12 +974,21 @@ async def test_events_and_gaps_do_not_change_the_full_latent_or_poisson_realizat
         assert len({product["result_id"] for product in products}) == 3
 
 
-@pytest.mark.asyncio
-async def test_sparse_realizations_keep_failed_trials_and_unknown_outcomes(tmp_path):
+def test_sparse_realizations_keep_failed_trials_and_unknown_outcomes(
+    grant_session, tmp_path
+):
+    grant_session.submit(
+        run_async,
+        _sparse_realizations_keep_failed_trials_and_unknown_outcomes,
+        tmp_path,
+    ).result()
+
+
+async def _sparse_realizations_keep_failed_trials_and_unknown_outcomes(tmp_path):
     app = _new_app()
     request = _generate_request(
         "sparse_observation",
-        recipe=_recipe(mean_rate=sparse_measured_rate() * .064, generate_events=False),
+        recipe=_recipe(mean_rate=sparse_measured_rate() * 0.064, generate_events=False),
     )
     async with client_for(app) as client:
         observation_view = (await _success(client, "/api/simulator/generate", request))[
@@ -1147,8 +1145,18 @@ def _assert_full_product_export(table, metadata, product):
     assert table["psd_power"].shape == np.asarray(product["trials"]["psd_power"]).shape
 
 
-@pytest.mark.asyncio
-async def test_authenticated_simulator_save_fresh_reopen_and_verified_exports(
+def test_authenticated_simulator_save_fresh_reopen_and_verified_exports(
+    grant_session, scientific_workspace, tmp_path
+):
+    grant_session.submit(
+        run_async,
+        _authenticated_simulator_save_fresh_reopen_and_verified_exports,
+        scientific_workspace,
+        tmp_path,
+    ).result()
+
+
+async def _authenticated_simulator_save_fresh_reopen_and_verified_exports(
     scientific_workspace, tmp_path
 ):
     fixture = scientific_workspace
@@ -1282,8 +1290,17 @@ async def test_authenticated_simulator_save_fresh_reopen_and_verified_exports(
     assert not list(tmp_path.glob(".stingray-export-*"))
 
 
-@pytest.mark.asyncio
-async def test_reopened_simulator_catalogs_preserve_full_parent_authority(
+def test_reopened_simulator_catalogs_preserve_full_parent_authority(
+    grant_session, scientific_workspace
+):
+    grant_session.submit(
+        run_async,
+        _reopened_simulator_catalogs_preserve_full_parent_authority,
+        scientific_workspace,
+    ).result()
+
+
+async def _reopened_simulator_catalogs_preserve_full_parent_authority(
     scientific_workspace,
 ):
     fixture = scientific_workspace
@@ -1318,8 +1335,9 @@ async def test_reopened_simulator_catalogs_preserve_full_parent_authority(
             )
             assert valid.status_code == 200 and valid.json()["success"]
             assert valid.json()["data"] == fixture[f"{key}_view"]
+            other_key = "recovery" if key == "observation" else "observation"
             stale = await client.get(
-                endpoint, params={"expected_result_id": str(uuid4())}
+                endpoint, params={"expected_result_id": fixture[other_key]["result_id"]}
             )
             assert stale.status_code in (200, 409)
             if stale.status_code == 200:
@@ -1328,7 +1346,6 @@ async def test_reopened_simulator_catalogs_preserve_full_parent_authority(
         assert app.state.state_manager.workspace_status() == before
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "invalid_control",
     [
@@ -1349,14 +1366,25 @@ async def test_reopened_simulator_catalogs_preserve_full_parent_authority(
         "trajectory_budget",
     ],
 )
-async def test_invalid_recovery_cannot_publish_replace_or_dirty(
+def test_invalid_recovery_cannot_publish_replace_or_dirty(
+    grant_session, scientific_workspace, invalid_control
+):
+    grant_session.submit(
+        run_async,
+        _invalid_recovery_cannot_publish_replace_or_dirty,
+        scientific_workspace,
+        invalid_control,
+    ).result()
+
+
+async def _invalid_recovery_cannot_publish_replace_or_dirty(
     scientific_workspace, invalid_control
 ):
     fixture = scientific_workspace
     request = deepcopy(fixture["recovery_request"])
     request["output_name"] = "refused_recovery"
     if invalid_control == "stale_parent":
-        request["expected_observation_id"] = str(uuid4())
+        request["expected_observation_id"] = fixture["recovery"]["result_id"]
     elif invalid_control == "missing_parent":
         request["observation_name"] = "missing_observation"
     elif invalid_control == "occupied_name":
@@ -1425,7 +1453,6 @@ async def test_native_name_collision_prevents_the_entire_generated_bundle():
         assert not state.has_spectrum_data("occupied_psd")
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "corruption",
     [
@@ -1435,7 +1462,19 @@ async def test_native_name_collision_prevents_the_entire_generated_bundle():
         "coherent_threshold_forgery",
     ],
 )
-async def test_checksum_valid_malformed_simulator_project_is_rejected_atomically(
+def test_checksum_valid_malformed_simulator_project_is_rejected_atomically(
+    grant_session, scientific_workspace, tmp_path, corruption
+):
+    grant_session.submit(
+        run_async,
+        _checksum_valid_malformed_simulator_project_is_rejected_atomically,
+        scientific_workspace,
+        tmp_path,
+        corruption,
+    ).result()
+
+
+async def _checksum_valid_malformed_simulator_project_is_rejected_atomically(
     scientific_workspace, tmp_path, corruption
 ):
     fixture = scientific_workspace
@@ -1457,7 +1496,7 @@ async def test_checksum_valid_malformed_simulator_project_is_rejected_atomically
                 elif corruption == "renderer_wrapper_identity":
                     renderer["Injection Recovery"]["$dict"]["resultIdentity"]["$dict"][
                         "resultId"
-                    ] = str(uuid4())
+                    ] = fixture["observation"]["result_id"]
                 else:
                     recovery = analyses[fixture["recovery"]["name"]]["$dict"]
                     recovery["threshold"]["$dict"]["value"] += 0.5
@@ -1476,7 +1515,7 @@ async def test_checksum_valid_malformed_simulator_project_is_rejected_atomically
         await _refused(
             client,
             "/api/projects/open",
-            {"file_path": str(damaged), "file_grant": make_grant(damaged, "read")},
+            {"file_path": str(damaged), "file_grant": grant(damaged, "read")},
         )
     assert state.workspace_status() == before
     assert state.get_analysis_result("existing") == existing

@@ -5,24 +5,29 @@ publication and input validation are not substituted by test doubles.
 """
 
 from copy import deepcopy
-from uuid import uuid4
 
 import httpx
 import numpy as np
 import pytest
 
 from services.simulator_service import SimulatorService
+from services.spectrum_service import SpectrumService
 from tests.mission_rxte import observed_window
-from tests.test_io_utility_service import TEST_SECRET, make_grant
+from tests.mission_session import grant, grant_session as grant_session, run_async
+from tests.rxte_simulator_cases import conditional_measured_rate
 from tests.test_modeling_workflow import _assert_exact, _new_app
 from tests.test_spectrum_identity_routes import client_for
 
 
 def _recipe(**changes):
+    # Four RXTE M82 photons in the observed 1/16 s bin condition the original
+    # 64 counts/s model without changing its numerical stress scenario.
+    rate = conditional_measured_rate(0.125, 0.1875)
+    assert rate == 64.0
     return {
         "duration": 64.0,
         "dt": 0.125,
-        "mean_rate": 64.0,
+        "mean_rate": rate,
         "red_rms": 0.1,
         "red_timescale": 2.0,
         "qpo_rms": 0.15,
@@ -81,12 +86,10 @@ def _parameters():
     }
 
 
-def _recovery_request(observation=None, **changes):
+def _recovery_request(observation, **changes):
     return {
         "observation_name": "observation",
-        "expected_observation_id": observation["result_id"]
-        if observation is not None
-        else "unselected-observation",
+        "expected_observation_id": observation["result_id"],
         "output_name": "recovery",
         "calibration_trials": 32,
         "null_trials": 32,
@@ -106,23 +109,64 @@ def _recovery_request(observation=None, **changes):
 
 
 @pytest.mark.asyncio
-async def test_every_simulator_endpoint_requires_session_authentication():
-    app = _new_app()
-    before = app.state.state_manager.workspace_status()
+async def test_every_simulator_endpoint_requires_session_authentication(recovered_app):
+    app = recovered_app
+    state = app.state.state_manager
+    observation = state.get_analysis_result("observation")
+    recovery = state.get_analysis_result("recovery")
+    state.add_event_data("auth_m82", observed_window())
+    spectrum = SpectrumService(state).create_averaged_power_spectrum(
+        "auth_m82", dt=0.125, segment_size=8.0, norm="leahy", output_name="auth_psd"
+    )
+    assert spectrum["success"], spectrum
+    before = state.workspace_status()
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
         for path in (
             "/api/simulator/configuration",
             "/api/simulator/observations",
-            "/api/simulator/observations/example?expected_result_id=example-id",
+            f"/api/simulator/observations/observation?expected_result_id={observation['result_id']}",
             "/api/simulator/recoveries",
-            "/api/simulator/recoveries/example?expected_result_id=example-id",
+            f"/api/simulator/recoveries/recovery?expected_result_id={recovery['result_id']}",
         ):
             assert (await client.get(path)).status_code == 401
-        for path in ("/api/simulator/generate", "/api/simulator/recover"):
-            assert (await client.post(path, json={})).status_code == 401
-    assert app.state.state_manager.workspace_status() == before
+        for path, body in (
+            (
+                "/api/simulator/generate",
+                _generation_request(output_name="forbidden_observation"),
+            ),
+            (
+                "/api/simulator/recover",
+                _recovery_request(observation, output_name="forbidden_recovery"),
+            ),
+            (
+                "/api/simulator/psd",
+                {
+                    "name": "auth_psd",
+                    "expected_result_id": spectrum["data"]["result_id"],
+                    "mode": "measured",
+                    "seed": 1909,
+                    "rms": 0.4,
+                },
+            ),
+            (
+                "/api/simulator/pulse-recovery",
+                {
+                    "event_list_name": "auth_m82",
+                    "expected_event_list_id": state.get_event_identity("auth_m82"),
+                    "frequency": 1.25,
+                    "step_hz": 0.0025,
+                    "half_steps": 16,
+                    "amplitude": 0.25,
+                    "peak_phase": 0.125,
+                    "trials": 32,
+                    "seed": 1909,
+                },
+            ),
+        ):
+            assert (await client.post(path, json=body)).status_code == 401
+    assert state.workspace_status() == before
 
 
 @pytest.mark.asyncio
@@ -213,12 +257,15 @@ async def test_malformed_generation_requests_are_rejected_before_admission(chang
         {"unexpected": "not accepted"},
     ],
 )
-async def test_malformed_recovery_requests_are_rejected_before_parent_capture(changes):
-    app = _new_app()
+async def test_malformed_recovery_requests_are_rejected_before_parent_capture(
+    generated_app, changes
+):
+    app = generated_app
+    observation = app.state.state_manager.get_analysis_result("observation")
     before = app.state.state_manager.workspace_status()
     async with client_for(app) as client:
         response = await client.post(
-            "/api/simulator/recover", json=_recovery_request(**changes)
+            "/api/simulator/recover", json=_recovery_request(observation, **changes)
         )
         assert response.status_code == 422, response.text
     assert app.state.state_manager.workspace_status() == before
@@ -260,8 +307,7 @@ async def test_invalid_geometry_and_generation_budgets_refuse_before_computation
     assert not state.list_spectrum_names()
 
 
-@pytest.fixture
-def generated_app():
+def _generated_app():
     app = _new_app()
     generated = SimulatorService(app.state.state_manager).generate(
         _generation_request()
@@ -270,13 +316,18 @@ def generated_app():
     return app
 
 
+@pytest.fixture
+def generated_app():
+    return _generated_app()
+
+
 def test_optional_event_admission_counts_observed_exposure_without_clipping_gaps():
     app = _new_app()
     state = app.state.state_manager
     request = _generation_request(
         output_name="gapped_event_limit",
         recipe=_recipe(
-            mean_rate=2000.0,
+            mean_rate=conditional_measured_rate(0.125, 0.1875) * 31.25,
             red_rms=0.0,
             qpo_rms=0.0,
             gti=[[0.0, 8.0]],
@@ -323,14 +374,16 @@ async def test_configuration_catalogs_and_identity_lookups_are_read_only(generat
         assert missing_id.status_code == 422
         stale_id = await client.get(
             "/api/simulator/observations/observation",
-            params={"expected_result_id": str(uuid4())},
+            params={
+                "expected_result_id": record["native_outputs"]["spectrum"]["result_id"]
+            },
         )
         assert stale_id.status_code == 200 and not stale_id.json()["success"]
         missing_recovery_id = await client.get("/api/simulator/recoveries/missing")
         assert missing_recovery_id.status_code == 422
         missing_recovery = await client.get(
             "/api/simulator/recoveries/missing",
-            params={"expected_result_id": str(uuid4())},
+            params={"expected_result_id": record["result_id"]},
         )
         assert missing_recovery.status_code == 200
         assert not missing_recovery.json()["success"]
@@ -494,6 +547,11 @@ async def test_recovery_identity_and_warning_authority_match_the_selected_parent
     assert record["warnings"], (
         "the generated model must retain its scientific qualifications"
     )
+    other = SimulatorService(state).generate(
+        _generation_request(output_name="other_observation", seed=2026111608)
+    )
+    assert other["success"], other
+    other_id = other["data"]["result_id"]
     before = state.workspace_status()
     async with client_for(app) as client:
         valid_id = await client.post(
@@ -503,7 +561,7 @@ async def test_recovery_identity_and_warning_authority_match_the_selected_parent
         assert set(record["warnings"]) <= set(valid_id.json()["warnings"])
         stale_id = await client.post(
             "/api/simulator/recover",
-            json=_recovery_request(record, expected_observation_id=str(uuid4())),
+            json=_recovery_request(record, expected_observation_id=other_id),
         )
         assert stale_id.status_code == 200 and not stale_id.json()["success"]
         assert stale_id.json().get("warnings") == []
@@ -517,14 +575,19 @@ async def test_recovery_identity_and_warning_authority_match_the_selected_parent
     assert not state.has_analysis_result("recovery")
 
 
-@pytest.fixture
-def recovered_app(generated_app):
-    state = generated_app.state.state_manager
+def _recovered_app(app=None):
+    app = _generated_app() if app is None else app
+    state = app.state.state_manager
     observation = state.get_analysis_result("observation")
     completed = SimulatorService(state).recover(_recovery_request(observation))
     assert completed["success"], completed
     assert state.get_analysis_result("recovery") is not None
-    return generated_app
+    return app
+
+
+@pytest.fixture
+def recovered_app(generated_app):
+    return _recovered_app(generated_app)
 
 
 async def _export_entry(client, name):
@@ -544,18 +607,27 @@ async def _export_request(client, entry, destination):
             "expected_result_id": entry["result_id"],
             "format": "json",
             "destination_path": str(destination),
-            "destination_grant": make_grant(destination, "write"),
+            "destination_grant": grant(destination, "write"),
         },
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("field", ["counts", "latent_rate"])
-async def test_published_recovery_get_copy_and_export_refuse_changed_matching_parent(
-    recovered_app, tmp_path, monkeypatch, field
+def test_published_recovery_get_copy_and_export_refuse_changed_matching_parent(
+    grant_session, tmp_path, field
 ):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
-    app = recovered_app
+    grant_session.submit(
+        run_async,
+        _published_recovery_get_copy_and_export_refuse_changed_matching_parent,
+        tmp_path,
+        field,
+    ).result()
+
+
+async def _published_recovery_get_copy_and_export_refuse_changed_matching_parent(
+    tmp_path, field
+):
+    app = _recovered_app()
     state = app.state.state_manager
     recovery = deepcopy(state.get_analysis_result("recovery"))
     parent = state.get_analysis_result("observation")
@@ -593,13 +665,22 @@ async def test_published_recovery_get_copy_and_export_refuse_changed_matching_pa
     _assert_exact(state.get_analysis_result("recovery"), recovery)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("parent_state", ["missing", "different_identity"])
-async def test_historical_recovery_remains_readable_without_its_matching_parent(
-    recovered_app, tmp_path, monkeypatch, parent_state
+def test_historical_recovery_remains_readable_without_its_matching_parent(
+    grant_session, tmp_path, parent_state
 ):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
-    app = recovered_app
+    grant_session.submit(
+        run_async,
+        _historical_recovery_remains_readable_without_its_matching_parent,
+        tmp_path,
+        parent_state,
+    ).result()
+
+
+async def _historical_recovery_remains_readable_without_its_matching_parent(
+    tmp_path, parent_state
+):
+    app = _recovered_app()
     state = app.state.state_manager
     recovery = deepcopy(state.get_analysis_result("recovery"))
     old_parent = deepcopy(state.get_analysis_result("observation"))

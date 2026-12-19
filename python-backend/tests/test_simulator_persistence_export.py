@@ -28,17 +28,14 @@ from services.project_service import ProjectService, decode, encode
 from services.result_registry import kind_of
 from services.state_manager import StateManager
 from tests.rxte_simulator_cases import (
-    conditional_measured_rate, measured_short_counts, projection_generation_request, projection_recovery_request,
+    conditional_measured_rate,
+    measured_short_counts,
+    projection_generation_request,
+    projection_recovery_request,
     sparse_measured_rate,
 )
-from tests.test_io_utility_service import TEST_SECRET, make_grant
+from tests.mission_session import grant, grant_session as grant_session
 from tests.test_psd_fit_persistence_export import _read_independently
-
-
-@pytest.fixture(autouse=True)
-def file_grant_secret(monkeypatch):
-    # This is a public synthetic fixture; no host credentials are read.
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
 
 
 def _plain(value):
@@ -98,7 +95,7 @@ def _export(state, name, destination, format_name, *, expected_id=None):
         name,
         format_name,
         str(destination),
-        make_grant(destination, "write"),
+        grant(destination, "write"),
         expected_result_id=record["result_id"] if expected_id is None else expected_id,
     )
 
@@ -725,21 +722,20 @@ def _make_recovery_state(*, empty_counts=False):
     return state
 
 
-@pytest.fixture()
-def observation_state():
-    return _make_generated_state()
-
-
-@pytest.fixture()
-def recovery_state():
-    return _make_recovery_state()
+def _product_state(kind):
+    if kind == "observation":
+        return _make_generated_state(), "observation"
+    return _make_recovery_state(), "recovery"
 
 
 @pytest.fixture(params=["observation", "recovery"])
 def product_state(request):
-    if request.param == "observation":
-        return _make_generated_state(), "observation"
-    return _make_recovery_state(), "recovery"
+    return _product_state(request.param)
+
+
+@pytest.fixture(params=["observation", "recovery"])
+def product_kind(request):
+    return request.param
 
 
 def _renderer(state, names):
@@ -812,6 +808,18 @@ def _assert_native_observation(state, record):
 @pytest.mark.parametrize("events", [False, True])
 @pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
 def test_observation_export_has_complete_bins_events_and_independent_physics(
+    grant_session, tmp_path, colored, events, format_name
+):
+    grant_session.submit(
+        _observation_export_has_complete_bins_events_and_independent_physics,
+        tmp_path,
+        colored,
+        events,
+        format_name,
+    ).result()
+
+
+def _observation_export_has_complete_bins_events_and_independent_physics(
     tmp_path, colored, events, format_name
 ):
     state = _make_generated_state(colored=colored, events=events)
@@ -880,6 +888,17 @@ def test_optional_events_do_not_change_the_latent_or_count_realization():
 @pytest.mark.parametrize("empty_counts", [False, True])
 @pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
 def test_recovery_exports_every_full_trajectory_psd_fit_and_failed_stage(
+    grant_session, tmp_path, empty_counts, format_name
+):
+    grant_session.submit(
+        _recovery_exports_every_full_trajectory_psd_fit_and_failed_stage,
+        tmp_path,
+        empty_counts,
+        format_name,
+    ).result()
+
+
+def _recovery_exports_every_full_trajectory_psd_fit_and_failed_stage(
     tmp_path, empty_counts, format_name
 ):
     state = _make_recovery_state(empty_counts=empty_counts)
@@ -1279,8 +1298,20 @@ def test_historical_recovery_view_rejects_impossible_sampled_decisions_and_quali
 
 @pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
 def test_save_fresh_reopen_and_export_preserve_full_products_without_stochastic_work(
-    product_state, tmp_path, format_name
+    grant_session, product_kind, tmp_path, format_name
 ):
+    grant_session.submit(
+        _save_fresh_reopen_and_export_preserve_full_products_without_stochastic_work,
+        product_kind,
+        tmp_path,
+        format_name,
+    ).result()
+
+
+def _save_fresh_reopen_and_export_preserve_full_products_without_stochastic_work(
+    product_kind, tmp_path, format_name
+):
+    product_state = _product_state(product_kind)
     from services import (
         psd_assessment_math,
         psd_fit_math,
@@ -1298,14 +1329,18 @@ def test_save_fresh_reopen_and_export_preserve_full_products_without_stochastic_
     }
     path = tmp_path / "simulator.srproj"
     saved = ProjectService(state).save(
-        str(path), make_grant(path, "write"), renderer, workspace
+        str(path), grant(path, "write"), renderer, workspace
     )
     assert saved["success"], saved
 
     restored = StateManager()
-    with _observe_calls(simulator_math.simulate_observation, recovery_math.recover_qpo,
-                        psd_fit_math.fit_psd, psd_assessment_math.fit_psd) as calls:
-        opened = ProjectService(restored).reopen(str(path), make_grant(path, "read"))
+    with _observe_calls(
+        simulator_math.simulate_observation,
+        recovery_math.recover_qpo,
+        psd_fit_math.fit_psd,
+        psd_assessment_math.fit_psd,
+    ) as calls:
+        opened = ProjectService(restored).reopen(str(path), grant(path, "read"))
     assert calls == []
     assert opened["success"], opened
     assert opened["data"]["renderer"] == renderer
@@ -1317,8 +1352,12 @@ def test_save_fresh_reopen_and_export_preserve_full_products_without_stochastic_
         )
     _assert_native_observation(restored, originals["observation"])
     destination = tmp_path / f"reopened.{format_name}"
-    with _observe_calls(simulator_math.simulate_observation, recovery_math.recover_qpo,
-                        psd_fit_math.fit_psd, psd_assessment_math.fit_psd) as calls:
+    with _observe_calls(
+        simulator_math.simulate_observation,
+        recovery_math.recover_qpo,
+        psd_fit_math.fit_psd,
+        psd_assessment_math.fit_psd,
+    ) as calls:
         exported = _export(restored, name, destination, format_name)
     assert calls == []
     assert exported["success"], exported
@@ -1359,25 +1398,53 @@ def test_full_product_copy_is_detached_and_requires_immutable_identity(product_s
 
 @pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
 def test_simulator_export_never_overwrites_existing_scientific_file(
-    product_state, tmp_path, format_name
+    grant_session, product_kind, tmp_path, format_name
 ):
+    grant_session.submit(
+        _simulator_export_never_overwrites_existing_scientific_file,
+        product_kind,
+        tmp_path,
+        format_name,
+    ).result()
+
+
+def _simulator_export_never_overwrites_existing_scientific_file(
+    product_kind, tmp_path, format_name
+):
+    product_state = _product_state(product_kind)
     state, name = product_state
     destination = tmp_path / f"existing.{format_name}"
-    destination.write_bytes(b"Original scientific file")
+    from tests.mission_rxte import OBSERVATION, checked_observation
+
+    checked_observation()
+    protected = OBSERVATION.read_bytes()
+    destination.write_bytes(protected)
     result = _export(state, name, destination, format_name)
     assert not result["success"], result
-    assert destination.read_bytes() == b"Original scientific file"
+    assert destination.read_bytes() == protected
     assert not list(tmp_path.glob(".stingray-export-*"))
 
 
-def test_missing_or_stale_export_identity_cannot_publish(product_state, tmp_path):
+def test_missing_or_stale_export_identity_cannot_publish(
+    grant_session, product_kind, tmp_path
+):
+    grant_session.submit(
+        _missing_or_stale_export_identity_cannot_publish, product_kind, tmp_path
+    ).result()
+
+
+def _missing_or_stale_export_identity_cannot_publish(product_kind, tmp_path):
+    product_state = _product_state(product_kind)
     state, name = product_state
     path = tmp_path / "wrong-id.json"
     before = state.workspace_status()
-    stale = _export(state, name, path, "json", expected_id="stale-id")
+    other_identity = state.get_analysis_result("observation")["native_outputs"][
+        "lightcurve"
+    ]["result_id"]
+    stale = _export(state, name, path, "json", expected_id=other_identity)
     assert not stale["success"], stale
     missing = IOUtilityService(state).export_object(
-        "analysis_result", name, "json", str(path), make_grant(path, "write")
+        "analysis_result", name, "json", str(path), grant(path, "write")
     )
     assert not missing["success"], missing
     assert not path.exists()
@@ -1395,8 +1462,19 @@ def test_generic_registration_cannot_overwrite_simulator_product(product_state):
 
 
 def test_old_product_identity_cannot_export_a_generic_name_replacement(
-    product_state, tmp_path
+    grant_session, product_kind, tmp_path
 ):
+    grant_session.submit(
+        _old_product_identity_cannot_export_a_generic_name_replacement,
+        product_kind,
+        tmp_path,
+    ).result()
+
+
+def _old_product_identity_cannot_export_a_generic_name_replacement(
+    product_kind, tmp_path
+):
+    product_state = _product_state(product_kind)
     state, name = product_state
     identity = state.get_analysis_result(name)["result_id"]
     assert state.remove_analysis_result(name)
@@ -1416,7 +1494,9 @@ def test_metadata_budget_precedes_export_table_allocation(product_state):
     record = deepcopy(state.get_analysis_result(name))
     # Corrupt only metadata of the genuine product. The real conservative
     # JSON budget accounts for up to six encoded bytes per input character.
-    record["warnings"].append("\u2605" * (simulator_products.MAX_METADATA_BYTES // 6 + 1))
+    record["warnings"].append(
+        "\u2605" * (simulator_products.MAX_METADATA_BYTES // 6 + 1)
+    )
     with _observe_calls(simulator_products.Table.__init__) as calls:
         with pytest.raises(ValueError, match="32 MiB metadata budget"):
             simulator_products.simulator_table(record)
@@ -1507,6 +1587,17 @@ def test_malformed_full_simulator_claims_never_become_generic_tables(kind, chang
 @pytest.mark.parametrize("empty_counts", [False, True])
 @pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
 def test_native_event_export_preserves_full_scientific_lineage_and_explicit_empty_events(
+    grant_session, tmp_path, empty_counts, format_name
+):
+    grant_session.submit(
+        _native_event_export_preserves_full_scientific_lineage_and_explicit_empty_events,
+        tmp_path,
+        empty_counts,
+        format_name,
+    ).result()
+
+
+def _native_event_export_preserves_full_scientific_lineage_and_explicit_empty_events(
     tmp_path, empty_counts, format_name
 ):
     state = _make_generated_state(colored=False, events=True, empty_counts=empty_counts)
@@ -1520,7 +1611,7 @@ def test_native_event_export_preserves_full_scientific_lineage_and_explicit_empt
         descriptor["name"],
         format_name,
         str(path),
-        make_grant(path, "write"),
+        grant(path, "write"),
     )
     assert result["success"], result
     table, metadata = _read_independently(path, format_name)
@@ -1613,7 +1704,7 @@ def _rewrite_project_state_with_positive_control(original, directory, mutate):
         with zipfile.ZipFile(destination) as archive:
             verify(archive)
     control = ProjectService(StateManager()).reopen(
-        str(control_path), make_grant(control_path, "read")
+        str(control_path), grant(control_path, "read")
     )
     assert control["success"], control
     return corrupt_path
@@ -1624,7 +1715,7 @@ def _assert_atomic_reopen_failure(path):
     existing = measured_short_counts()
     target.add_analysis_result("existing", existing)
     before = target.workspace_status()
-    response = ProjectService(target).reopen(str(path), make_grant(path, "read"))
+    response = ProjectService(target).reopen(str(path), grant(path, "read"))
     assert not response["success"], response
     assert target.workspace_status() == before
     assert target.list_analysis_result_names() == ["existing"]
@@ -1647,13 +1738,20 @@ def test_coherent_same_id_gap_count_change_rejects_captured_recovery_publication
 
 
 def test_coherent_same_id_gap_count_change_rejects_project_save(
-    recovery_state, tmp_path
+    grant_session, tmp_path
 ):
+    grant_session.submit(
+        _coherent_same_id_gap_count_change_rejects_project_save, tmp_path
+    ).result()
+
+
+def _coherent_same_id_gap_count_change_rejects_project_save(tmp_path):
+    recovery_state = _make_recovery_state()
     _mutate_gap_count_in_groups(_groups(recovery_state))
     path = tmp_path / "changed-source.srproj"
     response = ProjectService(recovery_state).save(
         str(path),
-        make_grant(path, "write"),
+        grant(path, "write"),
         _renderer(recovery_state, ["observation", "recovery"]),
     )
     assert not response["success"], response
@@ -1662,12 +1760,19 @@ def test_coherent_same_id_gap_count_change_rejects_project_save(
 
 
 def test_checksum_valid_coherent_gap_count_change_rejects_reopen(
-    recovery_state, tmp_path
+    grant_session, tmp_path
 ):
+    grant_session.submit(
+        _checksum_valid_coherent_gap_count_change_rejects_reopen, tmp_path
+    ).result()
+
+
+def _checksum_valid_coherent_gap_count_change_rejects_reopen(tmp_path):
+    recovery_state = _make_recovery_state()
     path = tmp_path / "original.srproj"
     saved = ProjectService(recovery_state).save(
         str(path),
-        make_grant(path, "write"),
+        grant(path, "write"),
         _renderer(recovery_state, ["observation", "recovery"]),
     )
     assert saved["success"], saved
@@ -1708,20 +1813,32 @@ def _mutate_native(groups, role):
 @pytest.mark.parametrize("role", ["lightcurve", "events", "spectrum"])
 @pytest.mark.parametrize("mode", ["save", "reopen"])
 def test_same_id_native_output_changes_cannot_disagree_with_full_observation(
-    observation_state, tmp_path, role, mode
+    grant_session, tmp_path, role, mode
 ):
+    grant_session.submit(
+        _same_id_native_output_changes_cannot_disagree_with_full_observation,
+        tmp_path,
+        role,
+        mode,
+    ).result()
+
+
+def _same_id_native_output_changes_cannot_disagree_with_full_observation(
+    tmp_path, role, mode
+):
+    observation_state = _make_generated_state()
     original = tmp_path / "original.srproj"
     renderer = _renderer(observation_state, ["observation"])
     if mode == "save":
         _mutate_native(_groups(observation_state), role)
         response = ProjectService(observation_state).save(
-            str(original), make_grant(original, "write"), renderer
+            str(original), grant(original, "write"), renderer
         )
         assert not response["success"], response
         assert not original.exists()
     else:
         saved = ProjectService(observation_state).save(
-            str(original), make_grant(original, "write"), renderer
+            str(original), grant(original, "write"), renderer
         )
         assert saved["success"], saved
 
@@ -1735,7 +1852,17 @@ def test_same_id_native_output_changes_cannot_disagree_with_full_observation(
 
 
 @pytest.mark.parametrize("kind", ["observation", "recovery"])
-def test_bounded_previews_preserve_full_export_authority_and_original_rows(kind, tmp_path):
+def test_bounded_previews_preserve_full_export_authority_and_original_rows(
+    grant_session, kind, tmp_path
+):
+    grant_session.submit(
+        _bounded_previews_preserve_full_export_authority_and_original_rows,
+        kind,
+        tmp_path,
+    ).result()
+
+
+def _bounded_previews_preserve_full_export_authority_and_original_rows(kind, tmp_path):
     from services.simulator_service import SimulatorService
 
     state = StateManager()
@@ -1744,8 +1871,12 @@ def test_bounded_previews_preserve_full_export_authority_and_original_rows(kind,
     if kind == "observation":
         # A measured bright conditional rate gives the large actual PSD and
         # optional event product; the sparse model supplies recovery below.
-        request["recipe"].update(mean_rate=conditional_measured_rate(4.125, 4.1875),
-                                 red_rms=.1, qpo_rms=.2, generate_events=True)
+        request["recipe"].update(
+            mean_rate=conditional_measured_rate(4.125, 4.1875),
+            red_rms=0.1,
+            qpo_rms=0.2,
+            generate_events=True,
+        )
     generated = service.generate(dict(request, background=False))
     assert generated["success"], generated
     name = request["output_name"]
@@ -1811,19 +1942,30 @@ def test_bounded_previews_preserve_full_export_authority_and_original_rows(kind,
 
 
 def test_historical_preview_without_full_product_cannot_authorize_export(
-    product_state, tmp_path
+    grant_session, product_kind, tmp_path
 ):
+    grant_session.submit(
+        _historical_preview_without_full_product_cannot_authorize_export,
+        product_kind,
+        tmp_path,
+    ).result()
+
+
+def _historical_preview_without_full_product_cannot_authorize_export(
+    product_kind, tmp_path
+):
+    product_state = _product_state(product_kind)
     state, name = product_state
     record = deepcopy(state.get_analysis_result(name))
     renderer = _renderer(state, [name])
     assert state.remove_analysis_result(name)
     project = tmp_path / "history.srproj"
     response = ProjectService(state).save(
-        str(project), make_grant(project, "write"), renderer
+        str(project), grant(project, "write"), renderer
     )
     assert response["success"], response
     restored = StateManager()
-    opened = ProjectService(restored).reopen(str(project), make_grant(project, "read"))
+    opened = ProjectService(restored).reopen(str(project), grant(project, "read"))
     assert opened["success"], opened
     assert not restored.has_analysis_result(name)
     historical = opened["data"]["renderer"][name]["result"]
@@ -1836,7 +1978,7 @@ def test_historical_preview_without_full_product_cannot_authorize_export(
         name,
         "json",
         str(destination),
-        make_grant(destination, "write"),
+        grant(destination, "write"),
         expected_result_id=record["result_id"],
     )
     assert not exported["success"], exported
@@ -1852,7 +1994,7 @@ def test_historical_preview_without_full_product_cannot_authorize_export(
     ],
 )
 def test_partial_historical_recovery_summaries_respect_sampled_outcomes_and_subsets(
-    change
+    change,
 ):
     from services import simulator_products
     from services.recovery_math import summarize_recovery
@@ -1866,7 +2008,9 @@ def test_partial_historical_recovery_summaries_respect_sampled_outcomes_and_subs
 
     # Actual larger recovery runs trigger the production preview limit; no
     # global display cap or scientific routine is patched for the test.
-    view = simulator_products.qpo_recovery_projection(_direct_recovery_template(bounded=True))
+    view = simulator_products.qpo_recovery_projection(
+        _direct_recovery_template(bounded=True)
+    )
     assert len(view["trials"]["index"]) < view["display"]["original_trials"]
     if change == "sampled_heldout_contradiction":
         trials = view["trials"]
