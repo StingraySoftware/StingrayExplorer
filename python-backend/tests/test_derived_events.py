@@ -2,28 +2,31 @@
 
 import json
 
-import httpx
 import numpy as np
 import pytest
-from stingray import EventList
 
-from main import create_app
 from models.event_selection import EventSelection
 from services.data_service import DataService
 from services.derived_events import DerivedEventService
 from services.project_service import decode, encode
 from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
-from tests.backend_auth import TEST_BACKEND_AUTH_HEADERS, TEST_BACKEND_SESSION_SECRET
-from tests.conftest import make_event_list
+from tests.mission_rxte import reference_events
+from tests.mission_session import grant, grant_session as grant_session
+from tests.test_process_jobs import _client, worker_application
+
+
+def mission_state():
+    manager = StateManager()
+    raw = reference_events()
+    for name, band in (("a", [0, 64]), ("b", [64, 256])):
+        manager.add_event_data(name, raw.filter_energy_range(band, use_pi=True))
+    return manager
 
 
 @pytest.fixture
 def state():
-    manager = StateManager()
-    manager.add_event_data("a", make_event_list(1))
-    manager.add_event_data("b", make_event_list(2))
-    return manager
+    return mission_state()
 
 
 @pytest.fixture
@@ -54,11 +57,13 @@ def test_filter_stores_a_selected_copy_with_lineage(state, service):
     assert data["name"] == "a 2-5 keV"
     assert data["n_events"] == len(derived.time)
     assert np.all((derived.energy >= 2.0) & (derived.energy < 5.0))
-    assert len(state.get_event_data("a").time) == 20000
+    source = state.get_event_data("a")
+    assert len(source.time) == 1828
+    np.testing.assert_array_equal(derived.time, source.filter_energy_range([2, 5]).time)
     lineage = _lineage(state, "a 2-5 keV")
     assert lineage["operation"] == "filter"
     assert lineage["parents"] == [
-        {"name": "a", "dataset_id": state.get_event_identity("a"), "n_events": 20000}
+        {"name": "a", "dataset_id": state.get_event_identity("a"), "n_events": 1828}
     ]
     assert lineage["parameters"]["selection"]["energy_range_kev"] == [2.0, 5.0]
     assert data["lineage"] == lineage
@@ -73,14 +78,17 @@ def test_filter_requires_a_selection(service):
 # --- join ----------------------------------------------------------------
 
 
-def test_join_merges_detectors_into_one_time_ordered_list(state, service):
+def test_join_merges_bands_into_one_time_ordered_list(state, service):
     data = _ok(
-        service.derive_joined(["a", "b"], output_name="FPMA and FPMB", gti_strategy="infer")
+        service.derive_joined(["a", "b"], output_name="M82 all channels", gti_strategy="infer")
     )
-    joined = state.get_event_data("FPMA and FPMB")
-    assert data["n_events"] == 40000 == len(joined.time)
+    joined = state.get_event_data("M82 all channels")
+    assert data["n_events"] == 3518 == len(joined.time)
     assert np.all(np.diff(joined.time) >= 0)
-    lineage = _lineage(state, "FPMA and FPMB")
+    raw = reference_events()
+    for column in ("time", "energy", "pi", "detector_id", "gti"):
+        np.testing.assert_array_equal(getattr(joined, column), getattr(raw, column))
+    lineage = _lineage(state, "M82 all channels")
     assert lineage["operation"] == "join"
     assert [parent["name"] for parent in lineage["parents"]] == ["a", "b"]
     assert lineage["parameters"] == {"gti_strategy": "infer"}
@@ -96,16 +104,17 @@ def test_join_needs_two_distinct_lists(service):
 
 
 def test_sort_orders_photons_and_keeps_their_columns(state, service):
-    rng = np.random.default_rng(5)
-    times = rng.uniform(0, 10, 500)
-    energy = times * 2
-    state.add_event_data(
-        "shuffled", EventList(time=times, energy=energy, gti=[[0.0, 10.0]])
-    )
+    raw = reference_events()
+    reverse = raw.apply_mask(np.arange(len(raw.time))[::-1], inplace=False)
+    assert np.any(np.diff(reverse.time) < 0)
+    state.add_event_data("shuffled", reverse)
     _ok(service.derive_sorted("shuffled", output_name="sorted"))
     ordered = state.get_event_data("sorted")
     assert np.all(np.diff(ordered.time) >= 0)
-    np.testing.assert_allclose(ordered.energy, ordered.time * 2)
+    direct = reverse.sort(inplace=False)
+    for column in ("time", "energy", "pi", "detector_id", "gti"):
+        np.testing.assert_array_equal(getattr(ordered, column), getattr(direct, column))
+        np.testing.assert_array_equal(getattr(ordered, column), getattr(raw, column))
     assert _lineage(state, "sorted")["operation"] == "sort"
 
 
@@ -120,8 +129,24 @@ def test_dead_time_removes_photons_inside_the_dead_window(state, service, paraly
         )
     )
     dead = state.get_event_data("dead")
-    assert 0 < data["n_events"] == len(dead.time) < 20000
-    assert np.min(np.diff(dead.time)) >= 0.01 or paralyzable
+    assert 0 < data["n_events"] == len(dead.time) < 1828
+    source = state.get_event_data("a")
+    direct = source.apply_deadtime(0.01, inplace=False, paralyzable=paralyzable)
+    # A rejected photon extends the blind interval only for a paralyzable detector.
+    kept = []
+    last = -np.inf
+    for i, t in enumerate(source.time):
+        live = t - last >= 0.01
+        if live:
+            kept.append(i)
+        if live or paralyzable:
+            last = t
+    assert np.min(np.diff(dead.time)) >= 0.01
+    for column in ("time", "energy", "pi", "detector_id"):
+        actual = getattr(dead, column)
+        np.testing.assert_array_equal(actual, getattr(direct, column))
+        np.testing.assert_array_equal(actual, getattr(source, column)[kept])
+    np.testing.assert_array_equal(dead.gti, source.gti)
     lineage = _lineage(state, "dead")
     assert lineage["operation"] == "apply_deadtime"
     assert lineage["parameters"] == {
@@ -180,18 +205,11 @@ def test_lineage_chains_through_derived_parents(state, service):
 
 @pytest.fixture
 def app(state):
-    application = create_app(session_secret=TEST_BACKEND_SESSION_SECRET)
-    application.state.state_manager = state
-    application.state.performance_monitor = None
-    return application
+    yield from worker_application(state)
 
 
 async def _post(app, path, body):
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
-        headers=TEST_BACKEND_AUTH_HEADERS,
-    ) as client:
+    async with await _client(app) as client:
         return await client.post(path, json=body)
 
 
@@ -253,12 +271,16 @@ async def test_filter_route_reports_inapplicable_selection_as_422(app):
 
 
 def test_derived_lists_and_selected_results_survive_a_saved_project(
-    tmp_path, monkeypatch, state, service
+    tmp_path, grant_session
 ):
-    from services.project_service import ProjectService
-    from tests.test_io_utility_service import TEST_SECRET, make_grant
+    grant_session.submit(_save_and_reopen, tmp_path).result()
 
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+
+def _save_and_reopen(tmp_path):
+    from services.project_service import ProjectService
+
+    state = mission_state()
+    service = DerivedEventService(state)
     _ok(service.derive_filtered("a", EventSelection(energy_range=[2, 5]), "a mid"))
     _ok(service.derive_joined(["a mid", "b"], output_name="joined"))
     spectrum = SpectrumService(state).create_power_spectrum(
@@ -271,12 +293,12 @@ def test_derived_lists_and_selected_results_survive_a_saved_project(
 
     path = tmp_path / "selection.srproj"
     saved = ProjectService(state_manager=state).save(
-        str(path), make_grant(path, "write"), {}, None
+        str(path), grant(path, "write"), {}, None
     )
     assert saved["success"], saved
     target = StateManager()
     opened = ProjectService(state_manager=target).reopen(
-        str(path), make_grant(path, "read")
+        str(path), grant(path, "read")
     )
     assert opened["success"], opened
 
@@ -293,7 +315,7 @@ def test_filter_replacement_between_capture_and_selection(state, service):
     import sys
 
     original = state.get_event_identity("a")
-    replacement = EventList(time=[1.0], energy=[3.5], gti=[[0, 5]])
+    replacement = reference_events().filter_energy_range([2, 5])
 
     def replace_parent(frame, event, arg):
         if (event == "return" and frame.f_code is DerivedEventService._capture.__code__
@@ -325,7 +347,7 @@ async def test_selection_rejects_replaced_sources(app, state, operation):
     if operation != "preview":
         args["output_name"] = "output"
     path = "/api/data/" + ("selection-preview" if operation == "preview" else "derived/" + operation)
-    state.add_event_data("a", make_event_list(3))
+    state.add_event_data("a", reference_events().filter_energy_range([0, 32], use_pi=True))
     response = await _post(app, path, args)
     assert response.status_code == 200, response.text
     assert not response.json()["success"]
