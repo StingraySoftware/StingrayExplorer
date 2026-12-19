@@ -1,0 +1,166 @@
+"""Generic event tables and the separate clock and GTI records in Explorer FITS."""
+
+import numpy as np
+from astropy.io import fits
+from astropy.table import Table
+
+from .event_gti_clock import EventClock, gti_factors, gti_seconds, same_time_reference
+from .event_tables import EventTableError, EventTableReader
+from .lightcurve_files import _header_number
+from .lightcurve_fits_metadata import read_explorer_metadata
+
+
+def _check_cancelled(check):
+    if check is not None and check():
+        raise InterruptedError("The data operation was cancelled")
+
+
+def _explorer_metadata(hdus, cancellation_check):
+    # Only the exported scientific fields below may enter the EventList.
+    # An export history records prior identities, never a new workspace ID.
+    for hdu in hdus:
+        _check_cancelled(cancellation_check)
+        if hdu.verify_checksum() == 0 or hdu.verify_datasum() == 0:
+            raise EventTableError("Explorer FITS checksum verification failed.")
+    saved = read_explorer_metadata(hdus)
+    if saved is None:
+        raise EventTableError(
+            "Expected one Explorer v1 FITS metadata record up to 1 MiB."
+        )
+    if saved.get("extended_precision"):
+        raise EventTableError(
+            "Split precision FITS values require the original project."
+        )
+    history = saved.get("event_export_history", [])
+    if not isinstance(history, list) or not all(
+        isinstance(row, dict)
+        and row.keys() == {"name", "result_id", "backend_session_id"}
+        and all(isinstance(value, str) for value in row.values())
+        for row in history
+    ):
+        raise EventTableError("Invalid Explorer event export history.")
+    return saved
+
+
+def _intervals(hdus, header, clock, saved):
+    tables = [hdu for hdu in hdus if hdu.name in ("GTI", "STDGTI")]
+    expected = saved.get("gti_status")
+    if (
+        len(tables) > 1
+        or (expected == "present" and not tables)
+        or (expected == "missing" and tables)
+    ):
+        raise EventTableError(
+            "Missing or ambiguous GTI table in the generic FITS file."
+        )
+    if not tables:
+        return None
+    (hdu,) = tables
+    if not isinstance(hdu, fits.BinTableHDU) or not same_time_reference(
+        header, hdu.header
+    ):
+        raise EventTableError("The event and GTI tables need the same time reference.")
+    if any("residual" in name.lower() for name in hdu.columns.names):
+        raise EventTableError(
+            "Split precision FITS values require the original project."
+        )
+    conversion = gti_factors(hdu, header.get("TIMEUNIT", "s"), clock.offset)
+    if conversion is None:
+        raise EventTableError("Unsupported generic FITS GTI units.")
+    intervals = gti_seconds(hdu, *conversion)
+    if "gti" in saved and not np.array_equal(
+        intervals, np.asarray(saved["gti"]).reshape(-1, 2)
+    ):
+        raise EventTableError("The GTI table disagrees with the exported observation.")
+    return intervals
+
+
+def read_generic_events(source, *, cancellation_check=None):
+    """Use Stingray's table conversion, without forwarding OGIP-only arguments."""
+    with fits.open(source, memmap=False) as hdus:
+        candidates = [
+            hdu
+            for hdu in hdus
+            if isinstance(hdu, fits.BinTableHDU)
+            and "TIME" in {name.upper() for name in hdu.columns.names}
+        ]
+        if len(candidates) != 1:
+            raise EventTableError(
+                "Choose a generic FITS file with one event time table."
+            )
+        (hdu,) = candidates
+        header = hdu.header
+        explorer = (
+            header.get("HDUCLASS") == "STINGRAY"
+            and header.get("HDUCLAS1") == "GENERIC"
+            and hdu.name == "EVENTS"
+        )
+        saved = _explorer_metadata(hdus, cancellation_check) if explorer else {}
+        names = {name.lower(): name for name in hdu.columns.names}
+        if len(names) != len(hdu.columns.names) or any(
+            key.startswith("time_residual") for key in names
+        ):
+            raise EventTableError(
+                "Ambiguous event columns or split precision time values."
+            )
+        clock = EventClock.from_hdu(hdu, names["time"])
+        if clock is None:
+            raise EventTableError("Unsupported generic FITS time unit.")
+        _check_cancelled(cancellation_check)
+        table = Table.read(hdu, format="fits")
+        for key, name in names.items():
+            if name != key:
+                table.rename_column(name, key)
+        # Discard FITS structural cards. Use column units first, then the
+        # header time unit. TIMEDEL is independent of the TIME column unit.
+        meta = {
+            key: saved[key]
+            for key in (
+                "mission",
+                "instr",
+                "mode",
+                "timesys",
+                "timeref",
+                "ephem",
+                "energy_calibration",
+                "event_export_history",
+                "event_lineage",
+                "energy_unit",
+                "notes",
+            )
+            if key in saved
+        }
+        for field, card in (
+            ("mission", "TELESCOP"),
+            ("instr", "INSTRUME"),
+            ("timesys", "TIMESYS"),
+            ("timeref", "TIMEREF"),
+            ("ephem", "PLEPHEM"),
+        ):
+            if card in header:
+                if (
+                    field in meta
+                    and str(meta[field]).strip().lower()
+                    != str(header[card]).strip().lower()
+                ):
+                    raise EventTableError(
+                        "Conflicting generic FITS observation labels."
+                    )
+                meta[field] = header[card]
+        epoch = _header_number(header, "MJDREF")
+        if epoch is not None:
+            meta["mjdref"] = epoch
+        width = clock.keyword_seconds(header, "TIMEDEL")
+        if width is not None:
+            meta.update(dt=width, dt_unit="s")
+        if not table["time"].unit:
+            meta["time_unit"] = header.get("TIMEUNIT", "s")
+        intervals = _intervals(hdus, header, clock, saved)
+        if intervals is not None:
+            meta.update(gti=intervals, gti_time_unit="s")
+        table.meta = meta
+        _check_cancelled(cancellation_check)
+        events = EventTableReader.from_astropy_table(table)
+        if clock.offset:
+            events.time = np.asarray(events.time, dtype=np.longdouble) + clock.offset
+        return events

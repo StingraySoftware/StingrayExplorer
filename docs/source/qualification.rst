@@ -1695,3 +1695,37 @@ and result IDs before starting. Use a fresh desktop profile.
    unsaved-work prompt. The selected curve and both file hashes must
    still match. Check that the normal ready-state command can be used
    again and that cancelling a native picker keeps the current workspace.
+
+Generic FITS event readback
+---------------------------
+
+Use the RXTE PCA M82 observation and photon clock described above.
+From ``python-backend``, write to a new file in an empty directory.
+
+.. code-block:: console
+
+   python -m tests.check_rxte_generic --prepare /path/to/m82.fits
+
+#. In **Data Ingestion**, open ``m82.fits`` with **FITS (generic)** and
+   the name ``m82``. Load the whole file. Expect 3,518 photons and one GTI,
+   with 103 photons outside it.
+#. Follow the
+   `Stingray light curve tutorial <https://docs.stingray.science/en/stable/notebooks/Lightcurve/Lightcurve%20tutorial.html>`_.
+   In **Light Curve**, select ``m82`` without further cuts, leave the
+   weight blank, enter 0.125 s and store as ``fits_counts``. Generate
+   the curve and save a new project beside the FITS file.
+
+.. code-block:: console
+
+   python -m tests.check_rxte_generic --check /path/to/generic-counts.srproj
+
+Compare the input and output file hashes with the run log. The checker
+verifies the export history, new dataset ID, clock and detector columns.
+Direct Stingray generic FITS reading recovers the photon columns alone.
+Explorer also reads the separate GTI and the time resolution. The reference
+uses ``EventList.to_lc`` with the original intersection. Stingray retains
+the full interval. Explorer records that interval in the selection and
+assigns 99 complete seconds to the curve, excluding the last 0.004354715 s.
+Require exact agreement on 792 centres, 3,415 counts and the Stingray
+errors. Independent one-sigma Poisson limits use gamma quantiles with
+relative tolerance 2 × 10⁻¹⁴ for quantile rounding.

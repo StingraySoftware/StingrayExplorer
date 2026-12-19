@@ -59,6 +59,7 @@ from .event_gti_clock import (
 )
 from .event_selection import selection_mask
 from .event_tables import EventTableError, EventTableReader
+from .generic_event_fits import read_generic_events
 from .event_calibration import (
     IncompatibleResponse, calibration_status, channel_range, check_response_identity, mark_import,
 )
@@ -682,6 +683,8 @@ def _event_columns_to_read(file_type_info, requested=None):
 
 
 def _read_scientific_events(source, fmt, options, *, prepare_reader=False, cancellation_check=None):
+    if fmt == "fits":
+        return read_generic_events(source, cancellation_check=cancellation_check)
     if fmt == "ascii.ecsv":
         # EventList forwards unknown keywords to StingrayObject.read, which
         # only accepts the source and format. ECSV already reads all columns.

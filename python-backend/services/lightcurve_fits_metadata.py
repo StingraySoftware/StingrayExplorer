@@ -17,8 +17,8 @@ def curve_cards(metadata):
     return cards
 
 
-def legacy_curve_cards(hdul, messages):
-    """Read three scalar fields only. Never restore object IDs or paths."""
+def read_explorer_metadata(hdul):
+    """Return bounded v1 metadata, an empty dict if absent, or None if malformed."""
     tables = [hdu for hdu in hdul if hdu.name == "METADATA"]
     if not tables:
         return {}
@@ -43,9 +43,17 @@ def legacy_curve_cards(hdul, messages):
         try:
             values = json.loads(meta.data["JSON"][0])
             if isinstance(values, dict):
-                return curve_cards(values)
+                return values
         except (ValueError, RecursionError, TypeError):
             pass
+    return None
+
+
+def legacy_curve_cards(hdul, messages):
+    """Read three scalar fields only. Never restore object IDs or paths."""
+    values = read_explorer_metadata(hdul)
+    if values is not None:
+        return curve_cards(values)
     messages.append(
         "Could not read the legacy Explorer labels and error model from a single "
         "v1 metadata record up to 1 MiB. Check the header and inferred error model."

@@ -8,9 +8,19 @@ The **Data Ingestion** page loads data into the current workspace. Its tabs
 offer four sources:
 
 Local File
-   Event files read with Stingray's ``EventList.read``. Batch mode loads
+   Choose **OGIP/FITS** for mission event products. Choose **FITS (generic)**
+   for an event list exported as FITS from General I/O. Batch mode loads
    several files at once. **Reselect Last Files** shows the earlier paths
    and asks you to choose the files again to renew access.
+
+   For a generic event table, load the whole file. The reader expects one
+   binary table with a TIME column. It converts times to seconds and
+   energies to keV. A separate GTI or STDGTI table must use the same time
+   reference. If there is no exposure table, verify exposure before using
+   a rate. Explorer exports keep the original dataset ID as history and
+   receive a new ID on import. The reader checks available FITS checksums
+   and compares exposure with the saved metadata. Use the original project
+   for split precision values or metadata records larger than 1 MiB.
 
    Shared options apply to the entire batch. When the selection mixes
    recognized FITS event files, HDF5 and ECSV, the reader detects each
