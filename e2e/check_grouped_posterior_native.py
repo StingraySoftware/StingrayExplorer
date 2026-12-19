@@ -1,32 +1,35 @@
 """Independent numerical readback for measured grouped native PSD sampling."""
 
 import argparse
+import gzip
 from hashlib import sha256
-from io import BytesIO
 import json
 from pathlib import Path
 import sys
 from zipfile import ZipFile
 
 from astropy import units as u
+from astropy.modeling.models import Const1D
 from astropy.table import Table
 import numpy as np
 from scipy.stats import gamma
 from stingray import AveragedPowerspectrum
+from stingray.modeling import PSDLogLikelihood
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python-backend"))
 from tests.mission_rxte import OBSERVATION, reference_events  # noqa: E402
+from services.project_archive import ArrayReader, verify  # noqa: E402
 
 
-def decode(archive, value):
+def decode(arrays, value):
     if isinstance(value, dict):
         if set(value) == {"$dict"}:
-            return {key: decode(archive, item) for key, item in value["$dict"].items()}
+            return {key: decode(arrays, item) for key, item in value["$dict"].items()}
         if "$array_file" in value:
-            return np.load(BytesIO(archive.read(value["$array_file"])), allow_pickle=False)
-        return {key: decode(archive, item) for key, item in value.items()}
+            return arrays(value)
+        return {key: decode(arrays, item) for key, item in value.items()}
     if isinstance(value, list):
-        return [decode(archive, item) for item in value]
+        return [decode(arrays, item) for item in value]
     return value
 
 
@@ -50,8 +53,13 @@ def independent_spectrum():
     starts = np.cumsum(sizes) - sizes
     grouped_frequency = (starts + (sizes + 1) / 2) / segment
     grouped_power = np.array([powers[start:start + size].mean() for start, size in zip(starts, sizes)])
+    grouped_error = np.array([
+        np.sqrt(np.sum(powers[start:start + size] ** 2 / 12)) / size
+        for start, size in zip(starts, sizes)
+    ])
     np.testing.assert_array_equal(grouped.freq, grouped_frequency)
     np.testing.assert_allclose(grouped.power, grouped_power, rtol=2e-13, atol=1e-12)
+    np.testing.assert_allclose(grouped.power_err, grouped_error, rtol=2e-13, atol=1e-12)
     return direct, grouped, sizes, grouped_power
 
 
@@ -69,7 +77,10 @@ def check_native_results(directory, direct, grouped, sizes, power):
     for observed, reference in ((original, direct), (grouped_view, grouped)):
         np.testing.assert_array_equal(observed["freq"], reference.freq)
         np.testing.assert_allclose(observed["power"], reference.power, rtol=2e-13, atol=1e-12)
-        np.testing.assert_allclose(observed["power_err"], reference.power_err, rtol=2e-13, atol=1e-12)
+        # Quicklook's bounded projection may omit errors. The authoritative
+        # archived spectrum is compared unconditionally in check_project.
+        if "power_err" in observed:
+            np.testing.assert_allclose(observed["power_err"], reference.power_err, rtol=2e-13, atol=1e-12)
     np.testing.assert_array_equal(grouped_view["n_averaged"], 12 * sizes)
     assert fit["parent"]["result_id"] == grouped_view["result_id"]
     assert fit["settings"]["requested"]["grouped_parent_id"] == original["result_id"]
@@ -109,23 +120,24 @@ def check_native_results(directory, direct, grouped, sizes, power):
         np.testing.assert_array_equal(trace["y"], expected)
     assert report["rendered"]["x"] == "Frequency (Hz)"
     assert report["rendered"]["y"] == "Power (leahy)"
-    print(f"Verified actual native response and rendered plot: {direct.freq.size} powers/errors, {sizes.size} group centers/means/counts, 160 samples and predictive quantiles")
+    print(f"Verified actual native response and rendered plot: {direct.freq.size} powers, {sizes.size} group centers/means/counts, 160 samples and predictive quantiles")
 
 
 def check_project(filename, ids, direct, grouped, sizes, power):
     with ZipFile(filename) as archive:
         assert archive.testzip() is None
-        root = json.loads(archive.read("manifest.json"))
+        root = verify(archive)
+        arrays = ArrayReader(archive, root)
         state = root["state"]["$dict"]
         spectra = state["spectrum_data"]["$dict"]
         for name, key, reference in (("group_source", "parent", direct), ("grouped_source", "grouped", grouped)):
-            item = decode(archive, spectra[name]["attributes"])
+            item = decode(arrays, spectra[name]["attributes"])
             assert item["result_identity"]["result_id"] == ids[key]
             for field in ("freq", "power", "power_err", "m"):
                 np.testing.assert_allclose(item[field], getattr(reference, field), rtol=2e-13, atol=1e-12)
         results = state["analysis_results"]["$dict"]
-        fit = decode(archive, results["grouped_fit"])
-        posterior = decode(archive, results["grouped_posterior"])
+        fit = decode(arrays, results["grouped_fit"])
+        posterior = decode(arrays, results["grouped_posterior"])
         assert fit["result_id"] == ids["fit"] and fit["parent"]["result_id"] == ids["grouped"]
         assert fit["settings"]["requested"]["grouped_parent_id"] == ids["parent"]
         assert posterior["result_id"] == ids["posterior"]
@@ -152,6 +164,17 @@ def check_project(filename, ids, direct, grouped, sizes, power):
         prior = -np.log(noise) - np.log(np.log(100))
         for key, expected in (("log_prior", prior), ("log_likelihood", likelihood), ("log_posterior", likelihood + prior)):
             np.testing.assert_allclose(posterior[key], expected, rtol=2e-13, atol=2e-11)
+        # Stingray's averaged PSD statistic has twice the centered log-density
+        # difference of the normalized Gamma likelihood used in the app.
+        upstream = PSDLogLikelihood(grouped.freq, power, Const1D(weighted_noise), m=shapes)
+        reference = upstream.evaluate([weighted_noise])
+        upstream_difference = np.array([
+            (upstream.evaluate([sample]) - reference) / 2 for sample in noise.ravel()
+        ])
+        np.testing.assert_allclose(
+            posterior["log_likelihood"].ravel() - fit_density, upstream_difference,
+            rtol=2e-11, atol=2e-10,
+        )
         prediction = posterior["predictive"]
         rng = np.random.default_rng(prediction["seed"])
         indices = rng.integers(0, noise.size, size=32, dtype=np.int64)
@@ -160,7 +183,7 @@ def check_project(filename, ids, direct, grouped, sizes, power):
         simulated_measurement = model * rng.gamma(shapes, 1 / shapes, size=model.shape)
         for key, values in (("mean_model_quantiles", model), ("observed_power_quantiles", simulated_measurement)):
             np.testing.assert_allclose(prediction[key], np.quantile(values, prediction["levels"], axis=0), rtol=2e-13)
-        fields = decode(archive, root["workspace"]["$dict"]["fields"])
+        fields = decode(arrays, root["workspace"]["$dict"]["fields"])
         assert fields["Modeling/PSD Posterior:priors"]["noise"]["upper"] == "9"
         return posterior
 
@@ -178,6 +201,10 @@ def main(directory, archives_only=False, native_results_only=False):
     assert report["status"] == "passed"
     source = directory / report["source"]["sample"]
     assert sha256(source.read_bytes()).hexdigest() == sha256(OBSERVATION.read_bytes()).hexdigest() == report["source"]["sha256"]
+    selected = report["source"].get("selectedSample", report["source"]["sample"])
+    if selected != report["source"]["sample"]:
+        assert sha256((directory / selected).read_bytes()).hexdigest() == report["source"]["decodedSha256"]
+        assert (directory / selected).read_bytes() == gzip.decompress(source.read_bytes())
     records = [check_project(directory / filename, report["group"], direct, grouped, sizes, power)
                for filename in ("grouped.srproj", "reopened.srproj")]
     for key in ("chain", "log_prior", "log_likelihood", "log_posterior", "freq", "power"):

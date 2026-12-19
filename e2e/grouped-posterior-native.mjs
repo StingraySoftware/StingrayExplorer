@@ -1,12 +1,14 @@
 /** Source Electron acceptance for measured RXTE grouped PSD sampling. */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { copyFile, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { gunzipSync } from 'node:zlib';
 import { nativeMacosPicker } from './native-macos-picker.mjs';
 import { checkGroupedPosterior, checkGroupedPosteriorPlot } from './psd-components.mjs';
 
@@ -15,6 +17,8 @@ const { values } = parseArgs({ options: {
   python: { type: 'string' },
 } });
 assert.ok(values.output, 'Pass an unused output directory');
+const linux = process.platform === 'linux';
+assert.ok(linux || process.platform === 'darwin', 'Native picker requires macOS or Linux');
 const root = values.root ? resolve(values.root) : resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const output = resolve(values.output);
 await mkdir(output);
@@ -23,11 +27,13 @@ await mkdir(envDir);
 const requireProject = createRequire(join(root, 'package.json'));
 const requireTools = values['tools-dir'] ? createRequire(join(resolve(values['tools-dir']), 'package.json')) : requireProject;
 const { _electron: electron } = requireTools('playwright');
-const { createServer } = await import(pathToFileURL(requireProject.resolve('vite')).href);
-const { default: react } = await import(pathToFileURL(requireProject.resolve('@vitejs/plugin-react')).href);
+const { createServer, preview } = await import(pathToFileURL(requireProject.resolve('vite')).href);
 const python = values.python ?? join(root, '.pixi', 'envs', 'default', 'bin', 'python');
-const server = await createServer({
-  configFile: false, envDir, root, plugins: [react()], resolve: { alias: { '@': join(root, 'src') } },
+const server = linux ? await preview({
+  configFile: false, envDir: false, root, build: { outDir: join(root, 'dist') },
+  preview: { host: 'localhost', port: 5173, strictPort: true }, logLevel: 'warn',
+}) : await createServer({
+  configFile: false, envDir, root, plugins: [(await import(pathToFileURL(requireProject.resolve('@vitejs/plugin-react')).href)).default()], resolve: { alias: { '@': join(root, 'src') } },
   server: { host: 'localhost', port: 5173, strictPort: true,
     fs: { allow: [root, dirname(requireProject.resolve('vite/package.json')), dirname(requireProject.resolve('@fontsource/ibm-plex-sans/package.json')), dirname(requireProject.resolve('@fontsource/ibm-plex-mono/package.json')), dirname(requireProject.resolve('@fontsource/jetbrains-mono/package.json'))] },
     watch: { ignored: ['**/.pixi/**', '**/node_modules/**', '**/.git/**', '**/dist/**', '**/dist-electron/**'] } },
@@ -91,7 +97,8 @@ print(json.dumps([p.pid for p in live]))
 async function launch(profile) {
   app = await electron.launch({
     executablePath: requireProject('electron'), cwd: root,
-    args: [root, `--user-data-dir=${join(output, profile)}`], timeout: 120_000,
+    args: [root, `--user-data-dir=${join(output, profile)}`, ...(linux ? ['--ozone-platform=x11'] : [])],
+    ...(linux ? { chromiumSandbox: true } : {}), timeout: 120_000,
   });
   child = app.process();
   page = await app.firstWindow();
@@ -100,6 +107,7 @@ async function launch(profile) {
   await page.waitForURL(url => url.origin === rendererUrl, { waitUntil: 'domcontentloaded', timeout: 120_000 });
   await poll(() => page.evaluate(() => window.electronAPI.getBackendStatus()), status => status.phase === 'ready', 'authenticated backend', 240_000);
   await page.getByRole('button', { name: 'toggle sidebar', exact: true }).waitFor({ timeout: 120_000 });
+  if (linux) assert.equal(await app.evaluate(({ app }) => app.commandLine.hasSwitch('no-sandbox')), false);
   ownedProcesses = await processes();
 }
 
@@ -118,6 +126,12 @@ async function clickMenu(labels) {
 }
 
 async function picker(path, action, save = false) {
+  if (linux) {
+    const helper = join(dirname(fileURLToPath(import.meta.url)), 'native-linux-workspace-picker.py');
+    const input = spawn('/usr/bin/python3', [helper, 'select', path], { stdio: 'inherit' });
+    await Promise.all([action(), once(input, 'exit').then(([code]) => assert.equal(code, 0, 'Actual GTK picker failed'))]);
+    return;
+  }
   await nativeMacosPicker(child.pid, path, action, save);
 }
 
@@ -127,17 +141,32 @@ async function importObservation() {
   await copyFile(join(root, 'files', 'data', sample), path);
   const sha256 = createHash('sha256').update(await readFile(path)).digest('hex');
   assert.equal(sha256, '34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d');
-  await picker(path, () => clickMenu(['File', 'Open Data File...']));
-  const field = page.getByLabel('Event list name for ' + sample, { exact: true });
+  // GTK's mission-file filter accepts the exact decompressed FITS telemetry.
+  const selectedSample = linux ? 'm82.evt' : sample;
+  const selectedPath = join(output, selectedSample);
+  const decoded = gunzipSync(await readFile(path));
+  const decodedSha256 = createHash('sha256').update(decoded).digest('hex');
+  if (linux) {
+    await writeFile(selectedPath, decoded, { flag: 'wx' });
+    await navigate('/data-ingestion', 'Data Ingestion');
+    await picker(selectedPath, () => page.getByRole('button', { name: 'Browse Files', exact: true }).click());
+  } else {
+    await picker(path, () => clickMenu(['File', 'Open Data File...']));
+  }
+  const field = page.getByLabel('Event list name for ' + selectedSample, { exact: true });
   await field.fill('example');
-  await page.getByRole('button', { name: 'Load Event List', exact: true }).click();
-  const observation = await poll(() => page.evaluate(async () => {
-    const { dataApi } = await import('/src/api/dataApi.ts');
-    return (await dataApi.listEventLists()).data?.find(row => row.name === 'example');
-  }), row => !!row, 'imported actual M82 observation');
+  const [delivery] = await Promise.all([
+    page.waitForResponse(async response => {
+      if (new URL(response.url()).pathname !== '/api/data/' || response.request().method() !== 'GET' || response.status() !== 200) return false;
+      const body = await response.json();
+      return body.success && body.data?.some(row => row.name === 'example');
+    }, { timeout: 120_000 }),
+    page.getByRole('button', { name: 'Load Event List', exact: true }).click(),
+  ]);
+  const observation = (await delivery.json()).data.find(row => row.name === 'example');
   assert.equal(observation.n_events, 3518);
   assert.ok(observation.dataset_id);
-  return { sample, sha256, eventId: observation.dataset_id };
+  return { sample, sha256, selectedSample, decodedSha256, eventId: observation.dataset_id };
 }
 
 async function choose(label, item) {
@@ -159,6 +188,11 @@ async function responseAfter(endpoint, action) {
   return payload;
 }
 async function settled() {
+  if (linux) {
+    const button = page.getByRole('button', { name: 'Save analysis project', exact: true });
+    await poll(() => button.isEnabled(), Boolean, 'saved workspace acknowledgement');
+    return;
+  }
   await poll(() => page.evaluate(async () => {
     const { getWorkspaceChanges } = await import('/src/api/workspaceChanges.ts');
     return getWorkspaceChanges();
@@ -203,7 +237,7 @@ async function quit() {
 }
 
 try {
-  await server.listen();
+  if (!linux) await server.listen();
   rendererUrl = 'http://localhost:5173';
   await launch('first-profile');
   const operations = () => ({ page, choose, navigate, responseAfter });
