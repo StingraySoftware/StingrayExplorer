@@ -30,6 +30,7 @@ from routes.schema_routes import get_form_schema
 from routes.spectrum_routes import (
     band_rms,
     create_averaged_power_spectrum,
+    create_dynamical_power_spectrum,
     create_power_spectrum,
     delete_spectrum,
     list_spectra,
@@ -193,6 +194,15 @@ async def run():
     allowed[preview].append(dict(event_list_name="m82", expected_dataset_id=identity,
                                  selection=dict(pi_range=[0, 64])))
     app.add_api_route(power_colors, calculate_power_colors, methods=["POST"])
+
+    dynamic = prefix + "dynamical-power-spectrum"
+    dynamic_capture = json.loads((root / "src/test/rxteDynamical.json").read_bytes())
+    dynamic_request = dict(dynamic_capture["request"], expected_dataset_id=identity)
+    allowed[dynamic] = [
+        dynamic_request,
+        {k: v for k, v in dynamic_request.items() if k != "output_name"},
+    ]
+    app.add_api_route(dynamic, create_dynamical_power_spectrum, methods=["POST"])
 
     # A test may hold one real response until the page changes. The control
     # channel is the parent process pipe, never a network management route.

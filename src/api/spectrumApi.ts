@@ -152,6 +152,7 @@ export interface DynamicalPowerSpectrumData {
   backend_session_id?: string;
   inputs?: unknown[];
   parameters?: Record<string, unknown>;
+  warnings?: string[];
 }
 
 export interface SpectrumSummary {

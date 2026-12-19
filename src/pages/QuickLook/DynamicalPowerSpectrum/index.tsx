@@ -36,6 +36,8 @@ import { BACKGROUND_CANCELLED_MESSAGE, runBackgroundAnalysis } from '@/api/backg
 import { jobApi } from '@/api/jobApi';
 import type { Job } from '@/types/job';
 import { parsePositiveNumber } from '@/utils/numbers';
+import { nameError } from '@/utils/derivedName';
+import { UtilityWarnings } from '@/components/utilities/UtilityResult';
 import { dynamicalDisplay } from '@/utils/dynamicalDisplay';
 
 const form = quickLookFields.DynamicalPowerSpectrum;
@@ -69,13 +71,15 @@ const DynamicalPowerSpectrumPage: React.FC = () => {
   const [background, setBackground] = useWorkspaceState(form.background, false);
   const [backgroundJob, setBackgroundJob] = React.useState<Job | null>(null);
   const [preview, setPreview] = React.useState<DynamicalPreview | null>(null);
-  const { result, running, error, run, resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable } = useAnalysisRunner<DynamicalPowerSpectrumData>(
+  const { result, running, error, warnings, run, resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable } = useAnalysisRunner<DynamicalPowerSpectrumData>(
     'Dynamical Power Spectrum'
   );
 
   const dtNum = parsePositiveNumber(dt);
   const segNum = parsePositiveNumber(segmentSize);
-  const canRun = selectionError === null && eventList !== '' && dtNum !== null && segNum !== null && !running && backendAvailable;
+  const outputError = outputName === '' ? null : nameError(outputName);
+  const scientificWarnings = [...new Set([...warnings, ...(result?.warnings ?? [])])];
+  const canRun = outputError === null && selectionError === null && eventList !== '' && dtNum !== null && segNum !== null && !running && backendAvailable;
 
   const currentInputs = {
     operation: 'dynamical_power_spectrum',
@@ -84,17 +88,17 @@ const DynamicalPowerSpectrumPage: React.FC = () => {
     dt: dtNum,
     segment_size: segNum,
     norm,
-    output_name: outputName.trim() || undefined,
+    output_name: outputName || undefined,
   };
   const handleRun = (): void => {
-    if (!dtNum || !segNum || !backendAvailable) return;
+    if (!canRun || !dtNum || !segNum) return;
     const params = {
       event_list_name: eventList, ...eventIdentity,
       ...(selection ? { selection } : {}),
       dt: dtNum,
       segment_size: segNum,
       norm,
-      output_name: outputName.trim() || undefined,
+      output_name: outputName || undefined,
     };
     const inputs = { operation: 'dynamical_power_spectrum', ...params };
     if (!background) {
@@ -210,7 +214,8 @@ const DynamicalPowerSpectrumPage: React.FC = () => {
                   size="small"
                   value={outputName}
                   onChange={(e) => setOutputName(e.target.value)}
-                  helperText="Leave blank to generate a name and retain the full matrix."
+                  error={outputError !== null}
+                  helperText={outputError ?? "Leave blank to generate a name and retain the full matrix."}
                 />
                 <FormControlLabel
                   control={
@@ -264,6 +269,7 @@ const DynamicalPowerSpectrumPage: React.FC = () => {
                   {error}
                 </Alert>
               )}
+              <UtilityWarnings warnings={scientificWarnings} />
               {jobRunning && backgroundJob && (
                 <Box sx={{ mb: 2 }} data-testid="background-job">
                   <Stack direction="row" spacing={1} sx={{ alignItems: 'center', mb: 0.5 }}>
