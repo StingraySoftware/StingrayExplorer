@@ -18,7 +18,9 @@ from .event_selection import selection_record
 from .analysis_helpers import (
     analysis_event_copy,
     collect_warnings,
+    common_gtis,
     finite_list,
+    localize_fft_clock,
     overlap_error,
     pair_binning_error,
     segment_size_error,
@@ -230,6 +232,9 @@ class DeadtimeService(BaseService):
                         ),
                         warnings=warning_messages,
                     )
+                fft_origin = localize_fft_clock(
+                    event_list.gti, actual_segment_size, event_list
+                )
                 # Match the event FFT's half-open complete segments and its
                 # exclusion of intervals containing fewer than two photons.
                 # This cheap preflight avoids upstream None-result dereferences
@@ -373,6 +378,7 @@ class DeadtimeService(BaseService):
                         "limit_k": int(limit_k),
                         "norm": "leahy",
                         "model": "Zhang et al. (1995) non-paralyzable",
+                        "fft_origin_s": fft_origin,
                     },
                     units={"freq": "Hz"},
                 )
@@ -572,9 +578,13 @@ class DeadtimeService(BaseService):
             with collect_warnings(warning_messages):
                 # strict=False (stingray's default): a non-compliant FAD
                 # diagnostic must degrade to a warning, never a RuntimeError.
+                first_input, second_input = _detached_copy(events1), _detached_copy(events2)
+                fft_origin = localize_fft_clock(
+                    common_gtis(first_input, second_input), segment_size, first_input, second_input
+                )
                 results = FAD(
-                    _detached_copy(events1),
-                    _detached_copy(events2),
+                    first_input,
+                    second_input,
                     segment_size,
                     dt=dt,
                     norm=norm,
@@ -670,6 +680,7 @@ class DeadtimeService(BaseService):
                             None if smoothing_length is None else float(smoothing_length)
                         ),
                         "smoothing_length": result_data["smoothing_length"],
+                        "fft_origin_s": fft_origin,
                         # cs holds |cs| of the corrected cross spectrum; cs_real
                         # its real part (the signed cospectrum).
                         "cs_columns": {"cs": "magnitude", "cs_real": "real part"},

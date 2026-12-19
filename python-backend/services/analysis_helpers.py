@@ -309,6 +309,27 @@ def analysis_event_copy(events, *, filter_gtis=False):
     return detached
 
 
+def localize_fft_clock(intervals, segment_size, *working_events):
+    """Translate detached FFT inputs together when mission seconds lose precision.
+
+    Stingray steps through each GTI with arange. At a large starting epoch
+    the rounded increment can move photons to other bins over many segments.
+    Keep the existing arrays for exactly representable steps or clocks already
+    close to zero. This is only for frequency-domain outputs, never a change
+    to the source MJDREF or to saved photon and selection times.
+    """
+    start = intervals[0, 0]
+    starts = intervals[:, 0]
+    if abs(start) <= intervals[-1, 1] - start or np.all(
+        (starts + segment_size) - starts == segment_size
+    ):
+        return "0"
+    for events in working_events:
+        events.time = np.subtract(events.time, start, dtype=np.longdouble)
+        events.gti = events.gti - start
+    return str(start)
+
+
 def single_event_cross_spectrum(first, second, gti, dt, norm, warnings):
     """Run Stingray on one common, complete-bin window of sorted photons.
 

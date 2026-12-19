@@ -239,6 +239,15 @@ duration. The original request remains in the record. A supplied
 smoothing length is a Gaussian width in frequency bins. Leave it blank
 to use the default width of 3 Hz.
 
+Both corrections can use a local time origin for the Fourier calculation.
+At large mission times, stepping through segments in absolute seconds can
+move photons across bin edges. To reproduce a stored result with Stingray,
+read ``fft_origin_s`` from its provenance parameters and subtract that many
+seconds from the photon times and GTIs on working copies before computing
+the spectrum. Use the same offset for both FAD inputs. The original times,
+reference epoch and selections are preserved. Older records without this
+parameter used the original mission seconds.
+
 When a plot offers **Export result**, it opens General I/O with the
 displayed result selected. Editing a calculation form does not change
 which result the button exports. Check the result ID before saving.
