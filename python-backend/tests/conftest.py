@@ -10,9 +10,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import numpy as np
 import pytest
-from stingray import EventList
 
 from services.state_manager import StateManager
 
@@ -38,16 +36,6 @@ def pytest_configure(config):
     sys.addaudithook(refuse_git)
 
 
-def make_event_list(
-    seed: int, n_events: int = 20000, length: float = 64.0
-) -> EventList:
-    """Deterministic synthetic event list spanning [0, length] seconds."""
-    rng = np.random.default_rng(seed)
-    times = np.sort(rng.uniform(0.0, length, n_events))
-    energy = rng.uniform(0.5, 10.0, n_events)
-    return EventList(time=times, energy=energy, gti=[[0.0, length]])
-
-
 @pytest.fixture()
 def state_manager() -> StateManager:
     return StateManager()
@@ -69,11 +57,4 @@ def m82_pair(state_manager: StateManager) -> StateManager:
 
     for name, band in (("ev1", (0, 64)), ("ev2", (64, 256))):
         state_manager.add_event_data(name, observed_window(pi=band))
-    return state_manager
-
-
-@pytest.fixture()
-def loaded_state(state_manager: StateManager) -> StateManager:
-    state_manager.add_event_data("ev1", make_event_list(1))
-    state_manager.add_event_data("ev2", make_event_list(2))
     return state_manager

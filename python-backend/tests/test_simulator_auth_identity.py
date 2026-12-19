@@ -10,10 +10,9 @@ from uuid import uuid4
 import httpx
 import numpy as np
 import pytest
-from stingray import Lightcurve
 
 from services.simulator_service import SimulatorService
-from tests.conftest import make_event_list
+from tests.mission_rxte import observed_window
 from tests.test_io_utility_service import TEST_SECRET, make_grant
 from tests.test_modeling_workflow import _assert_exact, _new_app
 from tests.test_spectrum_identity_routes import client_for
@@ -368,23 +367,32 @@ async def test_recovery_cannot_use_an_existing_native_product_name(generated_app
 async def test_generation_child_name_collisions_refuse_atomic_bundle_admission(
     store, name
 ):
+    from services.timing_service import TimingService
+
     app = _new_app()
     state = app.state.state_manager
-    if store == "analysis":
-        state.add_analysis_result(name, {"value": np.asarray([7.0])})
-    elif store == "events":
-        state.add_event_data(name, make_event_list(13, 20, 1.0))
-    else:
-        state.add_lightcurve_data(
-            name, Lightcurve([0.25, 0.75], [2, 3], dt=0.5, gti=[[0, 1]])
+    observation = observed_window(((0, 24), (32, 64)))
+    request = _generation_request(
+        recipe=_recipe(
+            mean_rate=len(observation.time) / 56,
+            gti=observation.gti.astype(float).tolist(),
         )
+    )
+    if store == "analysis":
+        state.add_event_data("m82", observed_window())
+        measured = TimingService(state).create_bispectrum(
+            "m82", dt=0.125, maxlag=4, output_name=name
+        )
+        assert measured["success"], measured["message"]
+    elif store == "events":
+        state.add_event_data(name, observation)
+    else:
+        state.add_lightcurve_data(name, observation.to_lc(dt=0.125))
     before = state.workspace_status()
     with pytest.raises(ValueError, match="already uses"):
-        SimulatorService(state)._prepare_generation(_generation_request())
+        SimulatorService(state)._prepare_generation(request)
     async with client_for(app) as client:
-        response = await client.post(
-            "/api/simulator/generate", json=_generation_request()
-        )
+        response = await client.post("/api/simulator/generate", json=request)
         assert response.status_code == 200 and not response.json()["success"], (
             response.text
         )
