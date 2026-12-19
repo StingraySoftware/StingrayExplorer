@@ -75,7 +75,6 @@ import {
   FileSizeInfo,
   EventListFullPreview,
   FileMetadata,
-  SingleFileConfig,
   BatchSizeResult,
   ValidationIssue,
   type EventInputFormat,
@@ -84,6 +83,7 @@ import { ioApi, type UtilityExportFormat } from '@/api/ioApi';
 import { jobApi } from '@/api/jobApi';
 import type { BatchFileConfig, TimeOrigin } from '@/types/job';
 import TimeOriginField from './TimeOriginField';
+import { detectFormatFromExtension, selectedDraft, withoutSelected, type PerFileUiConfig } from './fileDrafts';
 import DerivedEventListsPanel, { describeLineage } from '@/components/analysis/DerivedEventListsPanel';
 import type { GrantedFileSelection } from '@/components/utilities/GrantedFileField';
 import { batchFileOverLimit, exceedsEventLimit, exportRowWarning, recommendPartialLoading } from './sizeLimits';
@@ -137,11 +137,6 @@ const requestedColumns = (names?: string[]): string[] | undefined => {
   return columns?.length ? columns : undefined;
 };
 
-type PerFileUiConfig = Omit<
-  Partial<SingleFileConfig>,
-  'file_path' | 'file_grant' | 'name' | 'rmf_file' | 'rmf_grant' | keyof PartialWindow
-> & PartialWindow;
-
 type LegacySaveFormat = Extract<UtilityExportFormat, 'hdf5' | 'ecsv'>;
 
 export const saveLastLoadedFiles = (
@@ -191,12 +186,7 @@ export const getLastLoadedFiles = (): LastLoadedFilesData | null => {
   }
 };
 
-export const detectFormatFromExtension = (filePath: string): EventInputFormat => {
-  const ext = filePath.toLowerCase().split('.').pop();
-  if (ext === 'hdf5' || ext === 'h5') return 'hdf5';
-  if (ext === 'ecsv') return 'ascii.ecsv';
-  return 'ogip';
-};
+export { detectFormatFromExtension };
 
 export const validateRemoteSourceUrl = (value: string): string | null => {
   try {
@@ -681,14 +671,22 @@ const DataIngestionPage: React.FC = () => {
     selectedFilesRef.current = mergedFiles;
     setSelectedFiles(mergedFiles);
 
+    const drafts = Object.fromEntries(newFiles.map(({ path }) => [path, selectedDraft(path, perFileConfigs)]));
     if (newFiles.length > 0 && wasEmpty) {
-      automaticFormat.current = true;
-      changeFileFormat(detectFormatFromExtension(newFiles[0].path));
+      const first = newFiles[0].path;
+      const savedFormat = drafts[first].sharedFormat;
+      automaticFormat.current = !savedFormat;
+      changeFileFormat(savedFormat ?? detectFormatFromExtension(first));
     }
 
     setFileNames((previous) => {
       const mergedNames = previousAuthorityIsCurrent ? { ...previous } : {};
       newFiles.forEach((file) => {
+        const savedName = drafts[file.path].draftName;
+        if (savedName !== undefined) {
+          mergedNames[file.path] = savedName;
+          return;
+        }
         const filename = file.path.split(/[\\/]/).pop() || 'event_list';
         const fallbackName = filename.split('.')[0] || 'event_list';
         const preferredName = preferredNames[file.path]?.trim();
@@ -704,24 +702,7 @@ const DataIngestionPage: React.FC = () => {
       return mergedNames;
     });
 
-    setPerFileConfigs((previous) => {
-      const mergedConfigs = previousAuthorityIsCurrent ? { ...previous } : {};
-      newFiles.forEach((file) => {
-        mergedConfigs[file.path] = {
-          fmt: detectFormatFromExtension(file.path),
-          high_precision: false,
-          skip_checks: false,
-          use_partial_loading: false,
-          partial_mode: 'time_range',
-          time_range_start: 0,
-          time_range_end: 100,
-          event_start_index: 0,
-          event_count: 10000,
-          notes: '',
-        };
-      });
-      return mergedConfigs;
-    });
+    setPerFileConfigs(previous => ({ ...previous, ...drafts }));
 
     if (mergedFiles.length > 1) {
       void checkBatchFileSize(mergedFiles);
@@ -805,9 +786,8 @@ const DataIngestionPage: React.FC = () => {
     setFileNames(newNames);
 
     // Update per-file configs
-    const newConfigs = { ...perFileConfigs };
-    delete newConfigs[filePath];
-    setPerFileConfigs(newConfigs);
+    setPerFileConfigs(previous => withoutSelected(previous, [filePath]));
+    setExpandedFileSettings(previous => withoutSelected(previous, [filePath]));
 
     setPerFileRmfSelections((previous) => {
       const updated = { ...previous };
@@ -830,19 +810,24 @@ const DataIngestionPage: React.FC = () => {
     }
   };
 
+  const discardSelectedDrafts = (): void => {
+    const paths = selectedFiles.map(file => file.path);
+    setPerFileConfigs(previous => withoutSelected(previous, paths));
+    setExpandedFileSettings(previous => withoutSelected(previous, paths));
+  };
+
   // Clear all selected files
   const handleClearSelection = (): void => {
     invalidateSelectionDetails();
     selectedFilesRef.current = [];
     setSelectedFiles([]);
     setFileNames({});
-    setPerFileConfigs({});
+    discardSelectedDrafts();
     setPerFileRmfSelections({});
     setBatchSizeInfo(null);
     setBatchSizeSelectionPaths([]);
     setFileSizeInfo(null);
     // Batch result cleared (job queue handles results)
-    setExpandedFileSettings({});
   };
 
   // Historical paths are display hints only. A fresh native selection creates new grants.
@@ -888,6 +873,7 @@ const DataIngestionPage: React.FC = () => {
 
   // Update file name
   const handleFileNameChange = (filePath: string, newName: string): void => {
+    handlePerFileConfigChange(filePath, { draftName: newName });
     setFileNames((prev) => ({
       ...prev,
       [filePath]: newName,
@@ -998,7 +984,10 @@ const DataIngestionPage: React.FC = () => {
     const error = partialWindowError(perFileConfigs[file.path] ?? {});
     return error && `File ${index + 1} — ${error}`;
   }).find(Boolean);
-  const selectionError = useSameSettings ? sharedError : individualError;
+  const invalidIndex = selectedFiles.findIndex(file => perFileConfigs[file.path]?.invalidDraft);
+  const selectionError = invalidIndex >= 0
+    ? `File ${invalidIndex + 1} has invalid saved settings. Remove it and select it again to start with defaults.`
+    : useSameSettings ? sharedError : individualError;
 
   // Handle loading files (single or batch) - submits background jobs
   const handleLoadFile = async (): Promise<void> => {
@@ -1019,7 +1008,7 @@ const DataIngestionPage: React.FC = () => {
     }
 
     // Validate names
-    const names = Object.values(fileNames);
+    const names = selectedFiles.map(file => fileNames[file.path]?.trim());
     const emptyNames = selectedFiles.filter((file) => !fileNames[file.path]?.trim());
     if (emptyNames.length > 0) {
       showAlert('Please provide names for all selected files', 'warning');
@@ -1165,9 +1154,8 @@ const DataIngestionPage: React.FC = () => {
     rmfDialogRequest.current += 1;
     setSelectedFiles([]);
     setFileNames({});
-    setPerFileConfigs({});
+    discardSelectedDrafts();
     setPerFileRmfSelections({});
-    setExpandedFileSettings({});
     setRmfSelection(null);
     setAdditionalColumns('');
     setEventNotes('');
@@ -1599,6 +1587,13 @@ const DataIngestionPage: React.FC = () => {
                     }}>
                     Previous path hints (fresh native selection required): {lastLoadedHints.join(', ')}
                   </Typography>
+                )}
+
+                {selectedFiles.length === 0 && Object.keys(perFileConfigs).length > 0 && (
+                  <Alert severity="info" sx={{ mt: 1 }}>
+                    Select the same files to recover their saved settings. Check the observations and time ranges
+                    before loading. Choose any response files again.
+                  </Alert>
                 )}
 
                 {/* Selected Files List */}
@@ -2134,7 +2129,9 @@ const DataIngestionPage: React.FC = () => {
                     label="File Format"
                     onChange={(e) => {
                       automaticFormat.current = false;
-                      changeFileFormat(e.target.value as EventInputFormat);
+                      const format = e.target.value as EventInputFormat;
+                      if (selectedFiles.length) handlePerFileConfigChange(selectedFiles[0].path, { sharedFormat: format });
+                      changeFileFormat(format);
                     }}
                   >
                     <MenuItem value="ogip">OGIP/FITS (recommended)</MenuItem>

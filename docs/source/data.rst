@@ -207,8 +207,13 @@ lower and upper bound is identical. These point values are flagged and
 provide no channel widths.
 
 Files are always chosen through the operating system's file dialog. The
-renderer never sends a typed path to the scientific service; it sends a
-short-lived grant that names the file you chose.
+renderer sends a short-lived grant for the file you chose. Opening a
+project clears any previous file selections. Choose the event files
+again at the same paths to recover saved per-file settings, including
+unfinished time or row ranges. Check that the files still contain the
+intended observations and review the clock choice for each range.
+Choose any response files again before loading. Removing a file from
+the selection also discards its draft.
 
 After loading, the preview tabs show the event list's overview, time data,
 energy and PI columns, GTIs, metadata, the FITS header and validation results.
