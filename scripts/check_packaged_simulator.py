@@ -9,12 +9,14 @@ environment files are never read.
 from __future__ import annotations
 
 import argparse
+from functools import lru_cache
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
 import platform
+import sys
 
 from astropy import units as u
 import httpx
@@ -79,7 +81,53 @@ def same_table(left, right):
         assert u.Unit(left[column].unit or "") == u.Unit(right[column].unit or "")
 
 
-def recipe(*, mean_rate=128.0, events=True, gapped=True):
+@lru_cache(maxsize=1)
+def measured_rate_anchors():
+    """Preserve the historical stress controls using real M82 rate conditions."""
+    sys.path.insert(0, str(ROOT / "python-backend"))
+    try:
+        from tests.mission_rxte import OBSERVATION, SHA256, observed_window
+        from tests.rxte_simulator_cases import (
+            conditional_measured_rate,
+            sparse_measured_rate,
+        )
+
+        bright = conditional_measured_rate(3.9375, 4.0)
+        # A modeled transmission of 64e-6 applied to the measured single
+        # photon in 64 s gives the historical deliberately faint scenario.
+        sparse = sparse_measured_rate()
+        faint = sparse * 64e-6
+        assert bright == 128.0 and faint == 0.000001
+        measured = observed_window(((3.9375, 4.0),))
+        assert len(measured.time) == 8
+        assert source_hash(OBSERVATION) == SHA256
+        return {
+            "source_sha256": SHA256,
+            "mission": str(measured.mission),
+            "instrument": str(measured.instr),
+            "object": "M82_ULX",
+            "obs_id": None,
+            "date_obs": "2009-12-18T23:51:44",
+            "mjdref": str(measured.mjdref),
+            "timesys": str(measured.timesys),
+            "timeref": str(measured.timeref),
+            "bright": {"interval_s": [3.9375, 4.0], "photons": 8, "mean_rate": bright},
+            "faint": {
+                "interval_s": [0.0, 64.0],
+                "pi_range": [165, 166],
+                "photons": 1,
+                "measured_rate": sparse,
+                "modeled_transmission": 64e-6,
+                "mean_rate": faint,
+            },
+        }
+    finally:
+        sys.path.pop(0)
+
+
+def recipe(*, mean_rate=None, events=True, gapped=True):
+    if mean_rate is None:
+        mean_rate = measured_rate_anchors()["bright"]["mean_rate"]
     return {
         "duration": 32.0,
         "dt": 1 / 64,
@@ -198,7 +246,8 @@ def check_simulator(executable, output):
         "backend_receipt": receipt,
         "checks": checks,
         "scientific_posts": scientific_posts,
-        "host_python_role": "Authenticated HTTP orchestration, owned-process observation and independent numerical export readers only",
+        "host_python_role": "Measured rate verification, authenticated HTTP orchestration, owned-process observation and independent numerical export readers only",
+        "measured_rate_anchors": measured_rate_anchors(),
         "harness_source_sha256": source_hash(__file__),
     }
 
@@ -246,6 +295,10 @@ def check_simulator(executable, output):
             )
             assert unauthorized.status_code == 401
             record("frozen simulator routes retain authenticated-session protection")
+            record(
+                "measured RXTE M82 rates condition the declared simulator and faint control",
+                **report["measured_rate_anchors"],
+            )
             original_exports = output / "original-exports"
             original_exports.mkdir()
             generation_request = {
@@ -367,7 +420,11 @@ def check_simulator(executable, output):
             # as invalid PSDs, never redrawn or silently dropped from m.
             zero_request = {
                 "output_name": "frozen_zero_observation",
-                "recipe": recipe(mean_rate=0.000001, events=False, gapped=False),
+                "recipe": recipe(
+                    mean_rate=measured_rate_anchors()["faint"]["mean_rate"],
+                    events=False,
+                    gapped=False,
+                ),
                 "seed": 2026111606,
                 "background": True,
             }
