@@ -128,3 +128,61 @@ def test_transforms_preserve_photons_and_band_columns(method):
     assert not CurveTransformService(state).run(request)["success"]
     for record, curve in zip(products, outputs, strict=True):
         assert state.get_lightcurve_data(record["name"]) is curve
+
+
+@pytest.mark.parametrize("method,kind", [
+    ("split", "numpy"), ("join", "quantity"), ("split", "column"), ("join", "mismatch")
+])
+def test_m82_auxiliary_columns_keep_masks_and_units(method, kind):
+    from astropy import units as u
+    from astropy.table import MaskedColumn
+    from astropy.utils.masked import Masked
+
+    from services.project_service import decode, encode
+
+    state, request, _, low, high = observation(method)
+    # Keep the low-energy band only where at least as many photons were
+    # measured in it as in the higher band. The full-band series stays intact.
+    missing = low.counts < high.counts
+    parts = [("m82", slice(None))] if method == "split" else [
+        ("m82", slice(0, 353)), ("later", slice(391, None))
+    ]
+    for name, rows in parts:
+        source = state.get_lightcurve_data(name)
+        values = low.counts[rows]
+        if kind == "numpy":
+            column = np.ma.array(values, mask=missing[rows])
+        elif kind == "column":
+            column = MaskedColumn(values, mask=missing[rows], unit="ct", name="band_counts")
+        else:
+            quantity = values * u.ct
+            if name == "later" and kind == "mismatch":
+                quantity = quantity / (low.dt * u.s)
+            column = Masked(quantity, mask=missing[rows])
+        source.band_counts = column
+
+    result = CurveTransformService(state).run(request)
+    if kind == "mismatch":
+        assert not result["success"]
+        assert "unit" in result["message"].lower()
+        assert not state.has_lightcurve_data("selected")
+        return
+    assert result["success"], result["message"]
+    indices = np.r_[0:353, 391:792]
+    outputs = [state.get_lightcurve_data(p["name"]) for p in result["data"]["products"]]
+    for products in (outputs, decode(encode(outputs))):
+        columns = [item.band_counts for item in products]
+        np.testing.assert_array_equal(
+            np.concatenate([np.ma.getmaskarray(col) for col in columns]), missing[indices]
+        )
+        np.testing.assert_array_equal(
+            np.concatenate([np.asarray(col) for col in columns]), low.counts[indices]
+        )
+        if kind != "numpy":
+            assert all(col.unit == u.ct for col in columns)
+        if kind == "column":
+            assert all(col.name == "band_counts" for col in columns)
+    for name, rows in parts:
+        np.testing.assert_array_equal(
+            np.ma.getmaskarray(state.get_lightcurve_data(name).band_counts), missing[rows]
+        )

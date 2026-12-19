@@ -4,6 +4,9 @@ from copy import deepcopy
 from typing import Literal
 
 import numpy as np
+from astropy import units as u
+from astropy.table import Column, MaskedColumn
+from astropy.utils.masked import Masked
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from stingray import Lightcurve
 
@@ -173,9 +176,23 @@ def _build(curves, indices, times, intervals, epoch):
             for col, curve in zip(columns, curves)
         ):
             raise ValueError(f"Incompatible {key} columns")
-        return np.concatenate(
-            [np.asarray(col)[index] for col, index in zip(columns, indices)]
-        )
+        unit = getattr(columns[0], "unit", None)
+        if any(getattr(col, "unit", None) != unit for col in columns[1:]):
+            raise ValueError(f"Cannot combine {key} columns with different units")
+        selected = [col[index] for col, index in zip(columns, indices, strict=True)]
+        values = np.concatenate([np.asarray(part) for part in selected])
+        mask = None
+        if any(np.ma.is_masked(part) for part in selected):
+            mask = np.concatenate([np.ma.getmaskarray(part) for part in selected])
+        if isinstance(columns[0], Column):
+            options = dict(unit=unit, name=columns[0].name, copy=False)
+            if mask is not None:
+                return MaskedColumn(values, mask=mask, **options)
+            return Column(values, **options)
+        if unit is not None:
+            quantity = u.Quantity(values, unit=unit, dtype=None, copy=False)
+            return Masked(quantity, mask=mask, copy=False) if mask is not None else quantity
+        return np.ma.array(values, mask=mask, copy=False) if mask is not None else values
 
     # Supplied standard errors must survive unchanged. Do not materialise a
     # synthetic error array on a Poisson source that never supplied one.

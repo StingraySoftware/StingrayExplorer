@@ -305,7 +305,10 @@ links to view or export each product.
 * **Join observations** requires disjoint observations with the same
   reference, instrument, bin width and error model. Only complete bins
   within good times are retained. The app preserves gaps and places
-  the earlier observation first.
+  the earlier observation first. Extra columns must have matching units.
+  For instance, counts and counts per second cannot share one column.
+  Split and joined curves retain the units and missing values of the
+  corresponding rows in extra columns.
 * **Shift times** adds seconds to the bin centres and GTIs while leaving
   the reference epoch fixed. This changes physical times.
 * **Change reference epoch** preserves physical times by adding
