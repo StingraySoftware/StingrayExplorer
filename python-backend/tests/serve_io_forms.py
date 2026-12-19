@@ -3,12 +3,15 @@
 import asyncio
 from contextlib import redirect_stdout
 import gzip
+from decimal import Decimal
 from fractions import Fraction
+from hashlib import sha256
 import json
 from pathlib import Path
 import socket
 import sys
 from tempfile import TemporaryDirectory
+from zipfile import ZipFile
 
 from astropy import units as u
 from astropy.io import fits
@@ -16,6 +19,7 @@ from astropy.table import MaskedColumn, Table
 from fastapi import FastAPI, Request, Response
 import numpy as np
 from stingray.varenergyspectrum import CovarianceSpectrum
+from stingray import Powerspectrum
 import uvicorn
 
 from models.event_selection import EventSelection
@@ -35,6 +39,9 @@ from tests.test_io_utility_service import (
     measured_fits_hdus,
     measured_response_copy,
 )
+from tests.test_presto_export import FIELDS as PRESTO_FIELDS
+from tests.test_qdp import auxiliary as qdp_metadata
+from tests.test_xspec_export import check_product as check_xspec_product
 
 PREFIX = "/api/utilities/io/"
 DESTINATIONS = {
@@ -42,6 +49,7 @@ DESTINATIONS = {
     "curve.ecsv", "power.ecsv", "older.ecsv", "newer.ecsv",
     "analysis.hdf5", "analysis.json", "second.ecsv", "first.ecsv",
     "measured-table.json", "recovered-table.json", "adapter.py",
+    "power.qdp", "power-xspec.zip", "presto-curve.zip", "presto-revised.zip",
 }
 MEASURED_TABLE = "measured <b>raw</b>"
 
@@ -88,6 +96,10 @@ def seed_workspace(state, *, include_nustar=True):
     source_id = state.get_event_identity("events")
     require(LightcurveService(state).create_lightcurve_from_event_list(
         "events", 0.5, "curve", expected_dataset_id=source_id,
+    ))
+    require(LightcurveService(state).create_lightcurve_from_event_list(
+        "events", 0.5, "presto-curve", expected_dataset_id=source_id,
+        selection=EventSelection(energy_range=[PRESTO_FIELDS["energy_min"], PRESTO_FIELDS["energy_max"]]),
     ))
     require(SpectrumService(state).create_power_spectrum(
         lightcurve_name="curve", expected_lightcurve_id=state.get_lightcurve_identity("curve"),
@@ -166,6 +178,67 @@ def replace_product(state, kind):
         raise ValueError("Unexpected product replacement")
 
 
+def verify_exchange(state, path, format):
+    """Reopen files written by the actual renderer using their external formats."""
+    if format in {"qdp", "xspec"}:
+        spectrum = state.get_spectrum_data("power")
+        curve = state.get_lightcurve_data("curve")
+        counts = np.asarray(curve.counts)
+        expected = 2 * abs(np.fft.rfft(counts)[1:-1]) ** 2 / counts.sum()
+        frequency = np.fft.rfftfreq(len(counts), curve.dt)[1:-1]
+        direct = Powerspectrum(curve, norm="leahy")
+        np.testing.assert_array_equal(spectrum.freq, frequency)
+        np.testing.assert_allclose(spectrum.power, expected, rtol=2e-13, atol=2e-13)
+        np.testing.assert_array_equal(spectrum.power_err, direct.power_err)
+        identity = spectrum.result_identity["result_id"]
+        rows = len(spectrum.freq)
+        if format == "qdp":
+            reopened = Table.read(path, format="ascii.qdp", table_id=0)
+            np.testing.assert_array_equal(reopened["col1"], spectrum.freq)
+            np.testing.assert_allclose(reopened["col1_err"], spectrum.df / 2)
+            np.testing.assert_array_equal(reopened["col2"], spectrum.power)
+            np.testing.assert_array_equal(reopened["col2_err"], spectrum.power_err)
+            metadata = qdp_metadata(path)
+        else:
+            with ZipFile(path) as archive:
+                assert archive.testzip() is None
+                metadata = json.loads(archive.read("source.json"))
+                half = spectrum.df / 2
+                check_xspec_product(
+                    archive, "power", spectrum.freq - half, spectrum.freq + half,
+                    spectrum.power, spectrum.power_err,
+                )
+        assert metadata["metadata"]["result_identity"]["result_id"] == identity
+        assert metadata["column_units"]["freq"] == "Hz"
+    else:
+        assert format == "presto"
+        curve = state.get_lightcurve_data("presto-curve")
+        events = state.get_event_data("events")
+        band = (events.energy >= PRESTO_FIELDS["energy_min"]) & (events.energy < PRESTO_FIELDS["energy_max"])
+        start = events.gti[0, 0]
+        edges = start + np.arange(len(curve.counts) + 1) * curve.dt
+        expected = np.diff(np.searchsorted(events.time[band], edges))
+        np.testing.assert_array_equal(curve.counts, expected)
+        identity = curve.result_identity["result_id"]
+        rows = len(expected)
+        with ZipFile(path) as archive:
+            assert archive.testzip() is None
+            assert set(archive.namelist()) == {"curve.dat", "curve.inf", "source.json", "observation.json"}
+            np.testing.assert_array_equal(np.frombuffer(archive.read("curve.dat"), dtype="<f4"), expected)
+            fields = [line[41:].strip() for line in archive.read("curve.inf").decode("ascii").splitlines()[:17]]
+            assert fields[3:6] == ["M82_ULX", "09:55:50.010000", "+69:40:45.998400"]
+            epoch = Decimal(np.format_float_positional(curve.mjdref, unique=False, precision=28))
+            epoch += Decimal(np.format_float_positional(start, unique=False, precision=28)) / 86400
+            assert abs(Decimal(fields[7]) - epoch) <= Decimal("5e-17")
+            assert int(fields[8]) == 1 and int(fields[9]) == rows and float(fields[10]) == curve.dt
+            observation = json.loads(archive.read("observation.json"))
+            assert observation["parameters"] == PRESTO_FIELDS
+            assert observation["source_sha256"] == sha256(archive.read("source.json")).hexdigest()
+            metadata = json.loads(archive.read("source.json"))
+            assert metadata["metadata"]["result_identity"]["result_id"] == identity
+    return {"result_id": identity, "rows": rows, "sha256": sha256(path.read_bytes()).hexdigest()}
+
+
 async def test_server(root):
     _start_session()
     inputs, bounds = measurement_inputs(root)
@@ -218,10 +291,10 @@ async def test_server(root):
                 if (
                     body.get("destination_path") not in outputs_by_path
                     or body.get("object_name") not in (
-                        "events", "fpma-det3", "power", "cross", "curve", "first", "second",
+                        "events", "fpma-det3", "power", "cross", "curve", "presto-curve", "first", "second",
                         MEASURED_TABLE, "verified-measured", "verified-copy",
                     )
-                    or body.get("format") not in ("csv", "ecsv", "json", "fits", "hdf5")
+                    or body.get("format") not in ("csv", "ecsv", "json", "fits", "hdf5", "qdp", "xspec", "presto")
                 ):
                     return Response(status_code=403)
             elif action == "inspect-file":
@@ -303,6 +376,10 @@ async def test_server(root):
                     }
                 elif action == "requests":
                     result = observed.get(command["route"], [])
+                elif action == "verify-exchange":
+                    names = {"qdp": "power.qdp", "xspec": "power-xspec.zip", "presto": "presto-revised.zip"}
+                    format = command["format"]
+                    result = verify_exchange(state, outputs[names[format]], format)
                 elif action == "corrupt-file":
                     inputs["selected"].write_bytes(inputs["nicer"].read_bytes()[:100])
                 elif action == "recover-file":

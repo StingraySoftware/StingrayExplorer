@@ -99,11 +99,12 @@ export function missionBackend({ diagnosticCurves = false, dynamicalJobs = false
     },
     async ioCommand<T>(command: {
       action: 'grant' | 'reference' | 'requests' | 'corrupt-file' | 'recover-file' |
-        'empty' | 'seed' | 'replace' | 'hold' | 'wait' | 'release';
+        'empty' | 'seed' | 'replace' | 'hold' | 'wait' | 'release' | 'verify-exchange';
       access?: 'read' | 'write';
       name?: string;
       route?: string;
       kind?: 'spectrum' | 'lightcurve' | 'analysis_result';
+      format?: 'qdp' | 'xspec' | 'presto';
     }): Promise<T> {
       if (!generalIO || !control) throw new Error('General I/O service is unavailable');
       const current = control;

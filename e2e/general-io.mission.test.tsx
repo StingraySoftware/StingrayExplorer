@@ -314,6 +314,90 @@ it('verifies the actual cross spectrum ECSV and its recorded immutable identity'
 });
 
 it.each([
+  ['QDP', 'qdp', 'power.qdp', 'qdp'],
+  ['XSPEC', 'xspec', 'power-xspec.zip', 'zip'],
+] as const)('exports the actual %s spectrum with original identity, axes and uncertainties', async (label, format, name, extension) => {
+  await mount();
+  await tab('Export / conversion');
+  await chooseExport('power', label);
+  const entry = await object('power');
+  expect(entry.formats).toContain(format);
+  expect(await screen.findByText(`Spectrum result: ${entry.result_id}`)).toBeVisible();
+  const path = await destination(name);
+  expect(saveOptions.at(-1)).toEqual({
+    title: 'Export power', defaultPath: `power.${extension}`,
+    filters: [{ name: label, extensions: [extension] }],
+  });
+  await userEvent.click(button('Export'));
+  expect(await screen.findByText('Reopened / verified')).toBeVisible();
+  expect((await requests('export')).at(-1)).toEqual({
+    object_type: 'spectrum', object_name: 'power', format, destination_path: path,
+    expected_result_id: entry.result_id,
+  });
+  const verified = await backend.ioCommand<{ result_id: string; rows: number; sha256: string }>({
+    action: 'verify-exchange', format,
+  });
+  expect(verified).toEqual({
+    result_id: entry.result_id, rows: entry.row_count,
+    sha256: createHash('sha256').update(readFileSync(path)).digest('hex'),
+  });
+});
+
+it('exports real PRESTO counts and invalidates the destination when observation fields change', async () => {
+  await mount();
+  await tab('Export / conversion');
+  await chooseExport('presto-curve', 'PRESTO');
+  const entry = await object('presto-curve');
+  expect(entry.formats).toContain('presto');
+  expect(button('Choose destination')).toBeDisabled();
+  expect(button('Export')).toBeDisabled();
+  const fields = {
+    'Target name': 'M82_ULX',
+    'J2000 right ascension (deg)': '148.958375',
+    'J2000 declination (deg)': '69.679444',
+    'Lower energy (keV)': '2',
+    'Upper energy (keV)': '8',
+    'Field diameter (arcsec)': '3600',
+  };
+  for (const [label, value] of Object.entries(fields)) change(label, value);
+  const cancelledPath = await destination('presto-curve.zip');
+  expect(saveOptions.at(-1)).toEqual({
+    title: 'Export presto-curve', defaultPath: 'presto-curve.zip',
+    filters: [{ name: 'PRESTO', extensions: ['zip'] }],
+  });
+  change('Lower energy (keV)', '8');
+  expect(field('Destination')).toHaveValue('');
+  expect(button('Choose destination')).toBeDisabled();
+  expect(button('Export')).toBeDisabled();
+  change('Lower energy (keV)', '2');
+  expect(button('Choose destination')).toBeEnabled();
+  expect(button('Export')).toBeDisabled();
+  const path = await destination('presto-revised.zip');
+  await userEvent.click(button('Export'));
+  expect(await screen.findByText('Reopened / verified')).toBeVisible();
+  expect(existsSync(cancelledPath)).toBe(false);
+  expect((await requests('export')).at(-1)).toEqual({
+    object_type: 'lightcurve', object_name: 'presto-curve', format: 'presto',
+    destination_path: path, expected_result_id: entry.result_id,
+    presto: {
+      target: 'M82_ULX', ra_deg: 148.958375, dec_deg: 69.679444,
+      energy_min: 2, energy_max: 8, diameter_arcsec: 3600,
+    },
+  });
+  const verified = await backend.ioCommand<{ result_id: string; rows: number; sha256: string }>({
+    action: 'verify-exchange', format: 'presto',
+  });
+  expect(verified).toEqual({
+    result_id: entry.result_id, rows: entry.row_count,
+    sha256: createHash('sha256').update(readFileSync(path)).digest('hex'),
+  });
+  change('Field diameter (arcsec)', '3599');
+  expect(field('Destination')).toHaveValue('');
+  expect(button('Export')).toBeDisabled();
+  expect(screen.getByText(`Previous successful export to ${path}`)).toBeVisible();
+});
+
+it.each([
   ['spectrum', 'power'],
   ['lightcurve', 'curve'],
   ['analysis_result', 'first'],
