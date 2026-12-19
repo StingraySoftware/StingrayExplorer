@@ -1034,3 +1034,21 @@ async def test_anonymous_selected_correlation_job_retains_no_catalogue_record(in
             assert not state.list_analysis_result_names()
     finally:
         jobs.shutdown()
+
+
+def test_single_fit_ecsv_preserves_complex_columns_and_identity(tmp_path):
+    from tests.test_cross_delay import check_delay_table, delay_for_export
+
+    state, parent, response, identity = delay_for_export()
+    path = tmp_path / "delay.ecsv"
+    exported = IOUtilityService(state).export_object(
+        "analysis_result",
+        "delay",
+        "ecsv",
+        str(path),
+        make_grant(path, "write"),
+        expected_result_id=identity,
+    )
+    assert exported["success"], exported
+    table = Table.read(path, format="ascii.ecsv")
+    check_delay_table(table, parent, response, identity)
