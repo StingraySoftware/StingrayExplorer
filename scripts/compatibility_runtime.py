@@ -1,7 +1,7 @@
 """Provision and identify the scientific runtimes used by the release matrix."""
 
 import hashlib
-from importlib import metadata
+from importlib import metadata, util
 import json
 import os
 from pathlib import Path
@@ -184,6 +184,79 @@ def stingray_fingerprint(origin):
     return {"sha256": digest.hexdigest(), "files": len(entries)}
 
 
+def optional_evidence_capabilities():
+    """Probe the actual test inputs and optional reader/encoder installations."""
+    fixtures = Path(__file__).resolve().parents[1] / "python-backend/tests/fixtures"
+    nas_mount = Path("/Volumes/data")
+    nas = nas_mount / "StingrayExplorer"
+    observations = nas / "mission-observations"
+    nustar = observations / "nustar/30001023002"
+    vela = observations / "nustar/10002007001"
+    xrism = observations / "xrism/201114010-jaxa-rev3"
+    response = xrism / "xa201114010rsl_p0px1000.rmf"
+    spectrum = xrism / "xa201114010rsl_p0px1000_src.pi.gz"
+    workspace = (
+        nas / "validation-evidence/q7-linux-workspace-98e12ac-2026-12-20/native-ui2"
+    )
+    smb = False
+    if (
+        sys.platform == "darwin"
+        and nas_mount.is_mount()
+        and nas.is_dir()
+        and not nas.is_symlink()
+    ):
+        import psutil
+
+        candidates = [
+            mount
+            for mount in psutil.disk_partitions(all=True)
+            if nas.resolve().is_relative_to(Path(mount.mountpoint))
+        ]
+        if candidates:
+            mount = max(candidates, key=lambda item: len(Path(item.mountpoint).parts))
+            smb = (
+                mount.fstype == "smbfs"
+                and nas.stat().st_dev == Path(mount.mountpoint).stat().st_dev
+            )
+    return {
+        "nicer_tutorial": (
+            observations / "nicer/1200120106-zenodo-v1/ni1200120106_0mpu7_cl_bary.evt"
+        ).is_file(),
+        "nustar_a": any(
+            (directory / "nu30001023002A01_cl.evt.gz").is_file()
+            for directory in (fixtures, nustar)
+        ),
+        "nustar_b": any(
+            (directory / "nu30001023002B01_cl.evt.gz").is_file()
+            for directory in (fixtures, nustar)
+        ),
+        "nustar_a_nas": (nustar / "nu30001023002A01_cl.evt.gz").is_file(),
+        "vela_pair": all(
+            (vela / f"nu10002007001{module}01_cl.evt.gz").is_file()
+            for module in ("A", "B")
+        ),
+        "xrism_native": response.is_file() and spectrum.is_file(),
+        "xrism_compressed": all(
+            path.is_file()
+            for path in (response, spectrum, response.with_suffix(".rmf.gz"))
+        ),
+        "native_linux_workspace_a": any(
+            (directory / "project-a.srproj").is_file()
+            for directory in (workspace, fixtures / "native-linux-workspace")
+        ),
+        "native_linux_workspace_b": any(
+            (directory / "project-b.srproj").is_file()
+            for directory in (workspace, fixtures / "native-linux-workspace")
+        ),
+        "darwin_smb": smb,
+        "compress_encoder": shutil.which("compress") is not None,
+        "uncompresspy": util.find_spec("uncompresspy") is not None,
+        "hendrics": util.find_spec("hendrics") is not None,
+        "xarray": util.find_spec("xarray") is not None,
+        "lightkurve": util.find_spec("lightkurve") is not None,
+    }
+
+
 def runtime_identity(expected, target):
     import astropy
     import emcee
@@ -196,6 +269,14 @@ def runtime_identity(expected, target):
     from services.project_compatibility import SUPPORTED
     from services.utility_helpers import SECURE_DIR_FD_OPERATIONS_SUPPORTED
     import stingray
+    import stingray.power_colors
+    from stingray.bispectrum import Bispectrum
+    from services.scientific_compatibility import (
+        _bispectrum_offers_estimator_choice,
+        _original_is_sorted,
+        _sort_check_rejects_long_double,
+    )
+    from services.io_utility_service import _optional_hdf5_runtime
 
     actual = Version(stingray.__version__)
     if actual != Version(expected) or actual not in SUPPORTED:
@@ -233,6 +314,19 @@ def runtime_identity(expected, target):
         "python": sys.version,
         "python_binary_sha256": sha256(Path(sys.executable).resolve()),
         "os_name": os.name,
+        "sys_platform": sys.platform,
+        "optional_evidence": optional_evidence_capabilities(),
+        "sort_check_requires_fallback": _sort_check_rejects_long_double(
+            _original_is_sorted
+        ),
+        "bispectrum_estimator_choice": _bispectrum_offers_estimator_choice(Bispectrum),
+        "hue_from_power_color_available": hasattr(
+            stingray.power_colors, "hue_from_power_color"
+        ),
+        "hdf5_runtime_available": _optional_hdf5_runtime()[0] is not None,
+        "longdouble_exceeds_float64_range": bool(
+            numpy.finfo(numpy.longdouble).maxexp > numpy.finfo(numpy.float64).maxexp
+        ),
         "platform": platform.platform(),
         "machine": platform.machine(),
         "dependencies": distributions,

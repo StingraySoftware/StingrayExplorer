@@ -61,6 +61,8 @@ def verify_semantics(gate_id, attempt, run, profile):
         from scientific_compatibility import SUPPORTED_RELEASES
 
         releases = result["releases"]
+        if profile != "ci-backend" and not result["release_qualified"]:
+            raise ValueError("Portable CI evidence cannot qualify a local release")
         if profile == "local-release" and set(releases) != set(SUPPORTED_RELEASES):
             raise ValueError("Local release needs all supported Stingray releases")
         if profile == "ci-backend" and (len(releases) != 1 or result["coverage"] != "full"):
@@ -192,6 +194,7 @@ def parser_for_cli():
     parser.add_argument("--actionlint")
     parser.add_argument("--runtime-root", type=Path)
     parser.add_argument("--coverage", choices=("full", "focused"))
+    parser.add_argument("--portable-ci", action="store_true", help="Report exact unavailable evidence in one hosted backend compatibility suite")
     parser.add_argument("--release")
     parser.add_argument("--matrix-jobs", type=int, default=2)
     parser.add_argument("--allow-git", action="store_true")
@@ -263,6 +266,8 @@ def main():
             if value is not None:
                 setattr(args, name, value.resolve())
         args.coverage = args.coverage or ("full" if args.release else "focused")
+        if args.portable_ci and (args.stage != "compatibility" or not args.release or args.coverage != "full"):
+            raise ValueError("--portable-ci requires compatibility with a single release and full coverage")
         if args.stage == "full":
             if platform.system() != "Darwin" or platform.machine() != "arm64":
                 raise ValueError("Full native release qualification requires native macOS arm64")

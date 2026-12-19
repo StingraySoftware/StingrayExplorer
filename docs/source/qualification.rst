@@ -169,7 +169,14 @@ Gate evidence has its own scope, such as source, frozen backend, named native
 workflow or portable startup. Test logs and JUnit XML keep warnings, failures
 and test outcomes. The matrix includes the declared test coverage, runtime
 versions, exact skip identities and allowances. Unexpected skips fail the
-appropriate gate.
+appropriate gate. Local source and release qualification also fail when
+required mission or optional adapter evidence is unavailable.
+
+Hosted backend CI explicitly requests ``--portable-ci`` for each full,
+single-release run. The ``ci-backend`` collector preserves exact pending
+cases and their reasons in the compatibility evidence, with
+``release_qualified`` set to false. The local release collector requires the
+strict compatibility evidence.
 
 The candidate build receipt binds the backend executable and runtime tree to
 the sources and dependencies used to build them. The application and archive

@@ -313,6 +313,96 @@ def test_platform_skip_policy_preserves_identity_and_reason(
     assert changed["skips"] != expected
 
 
+def test_portable_ci_preserves_actual_pending_evidence_and_rejects_changed_skip(
+    tmp_path,
+):
+    """A genuine fault-control gap may qualify CI accounting, never a release."""
+    import subprocess
+
+    from compatibility_runtime import isolated_environment
+    from qualification_skip_policy import expected_skips, pending_evidence_skips
+    from scientific_compatibility import (
+        classify_skip_evidence,
+        read_identity,
+        read_junit,
+    )
+    import stingray
+
+    for directory in ("tmp", "matplotlib", "numba-cache"):
+        (tmp_path / directory).mkdir()
+    backend = ROOT / "python-backend"
+    pending_node = "test_dns_rebinding_cannot_change_numeric_connection_target"
+    measured_node = "test_real_localhost_resolution_is_rejected"
+    module = backend / "tests/test_remote_source.py"
+    report = tmp_path / "actual.xml"
+    log = tmp_path / "actual.log"
+    with log.open("wb") as stream:
+        subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                ROOT / "scripts/scientific_compatibility.py",
+                "--worker",
+                stingray.__version__,
+                "",
+                "-q",
+                "-p",
+                "no:cacheprovider",
+                "--junitxml",
+                report,
+                "--basetemp",
+                tmp_path / "pytest",
+                f"{module}::{pending_node}",
+                f"{module}::{measured_node}",
+            ],
+            cwd=ROOT,
+            env=isolated_environment(Path(sys.executable), tmp_path, backend=backend),
+            stdout=stream,
+            stderr=subprocess.STDOUT,
+            timeout=90,
+            check=True,
+        )
+    identity = read_identity(log)
+    observed = read_junit(report)
+    assert observed["statistics"]["passed"] == 1
+    assert observed["statistics"]["skipped"] == 1
+    selected = {tuple(case) for case in observed["identities"]}
+    allowances = [
+        case
+        for case in expected_skips(identity, allow_git=True)
+        if (case["classname"], case["name"]) in selected
+    ]
+    pending = [
+        case
+        for case in pending_evidence_skips(identity)
+        if (case["classname"], case["name"]) in selected
+    ]
+    assert len(pending) == 1 and pending[0]["name"] == pending_node
+    assert observed["skips"] == pending
+    with pytest.raises(ValueError, match="Required qualification evidence unavailable"):
+        classify_skip_evidence(
+            observed["skips"], allowances, pending, portable_ci=False
+        )
+    accounted = classify_skip_evidence(
+        observed["skips"], allowances, pending, portable_ci=True
+    )
+    assert accounted["pending_evidence_skips"] == pending
+    assert accounted["release_qualified"] is False
+
+    # Alter only the actual skipped result's reason, preserving the original
+    # case identity and passed/skipped counts.
+    tree = ET.parse(report)
+    skipped = tree.find(".//skipped")
+    assert skipped is not None
+    skipped.set("message", skipped.attrib["message"] + "-changed")
+    altered = tmp_path / "altered.xml"
+    tree.write(altered, encoding="utf-8")
+    changed = read_junit(altered)
+    assert changed["statistics"] == observed["statistics"]
+    with pytest.raises(ValueError, match="Unexpected pytest skips"):
+        classify_skip_evidence(changed["skips"], allowances, pending, portable_ci=True)
+
+
 def test_actual_failure_stays_in_attempt_history(run, evidence):
     passed = execute(run)
     failed = execute(run, "fixture", "raise SystemExit(19)")

@@ -160,6 +160,11 @@ def test_native_rxte_workspace_requires_exact_numeric_abi(
         "q7-linux-workspace-98e12ac-2026-12-20/native-ui2"
     ) / f"project-{name}.srproj"
     if not path.is_file():
+        # Portable qualification may stage the identical native Electron
+        # project into a private checkout. The exact archived digest is still
+        # checked before opening any member or issuing a real file grant.
+        path = Path(__file__).parent / "fixtures/native-linux-workspace" / f"project-{name}.srproj"
+    if not path.is_file():
         pytest.skip("Optional native Linux RXTE workspace archive unavailable")
     grant_session.submit(
         _native_rxte_workspace_requires_exact_numeric_abi, path, digest, spectra

@@ -10,7 +10,7 @@ from qualification_evidence import (
     process_passed,
     resolve_executable,
 )
-from qualification_skip_policy import expected_skips
+from qualification_skip_policy import expected_skips, pending_evidence_skips
 from scientific_compatibility import read_junit as read_pytest_junit, read_summary
 
 
@@ -278,9 +278,16 @@ def run_source(run, args, subset):
         _check_vite_inputs(run.root)
     results = {}
     failures = []
+    config_directory = run.workdir / "source-config"
+    cache_directory = run.workdir / "source-cache"
+    for directory in (config_directory, cache_directory):
+        for package in ("astropy", "astroquery", "lightkurve"):
+            (directory / package).mkdir(parents=True, exist_ok=True)
     python_cache = {
         "MPLCONFIGDIR": str(run.workdir / "source-matplotlib-cache"),
         "NUMBA_CACHE_DIR": str(run.workdir / "source-numba-cache"),
+        "XDG_CONFIG_HOME": str(config_directory),
+        "XDG_CACHE_HOME": str(cache_directory),
         "MPL_IGNORE_SYSTEM_FONTS": "1",
         "OMP_NUM_THREADS": "1",
         "OPENBLAS_NUM_THREADS": "1",
@@ -317,6 +324,7 @@ def run_source(run, args, subset):
                 cwd=run.workdir,
                 env=python_cache,
                 watch=backend_watch,
+                timeout=7200 if gate == "backend-full" else 1800,
             )
         elif gate == "desktop-runtime":
             attempt = run.execute(
@@ -553,6 +561,9 @@ def verify_source(gate_id, attempt, run):
                 )
             allow_git = "--qualification-no-git" not in command
             skip_cases = expected_skips(runtime, allow_git=allow_git)
+            missing_evidence = pending_evidence_skips(runtime)
+            if missing_evidence:
+                raise ValueError(f"Required mission or optional-reader evidence is unavailable: {missing_evidence}")
             expected = _pytest_command(
                 command[0], directory, run.root, allow_git=allow_git
             )

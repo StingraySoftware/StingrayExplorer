@@ -99,11 +99,20 @@ the supported Stingray packages alone. Each release gets its own working
 folder because older Stingray releases write probe files with fixed names.
 
 The output includes ``results.json`` (schema
-``stingray-explorer.compatibility.v2``), per-release logs and JUnit XML. It
+``stingray-explorer.compatibility.v3``), per-release logs and JUnit XML. It
 records declared coverage, source and evidence digests, actual runtime
 versions, warning summaries, process exits and exact observed skip reasons.
-Only approved skip identities and reasons for the observed runtime are
-accepted. Full and focused results can overlap.
+Strict qualification requires every applicable mission and optional reader
+case to run. Full and focused results can overlap.
+
+Hosted backend CI uses the explicitly selected ``--portable-ci`` option with
+one release and full coverage. Its report includes exact unavailable evidence
+in ``pending_evidence_skips`` and sets ``release_qualified`` to false. Cases
+with missing private mission files or dependencies must match the declared
+case, reason and runtime capability. Exact controlled remote failure cases
+with no genuine test harness also remain explicit pending evidence.
+Unrecognized or missing skip identities and test failures still fail the run. Use the strict default with verified
+mission inputs for release qualification.
 
 To check project interchange, run the following from the repository root.
 Use a new output directory and supply the actual release string for each

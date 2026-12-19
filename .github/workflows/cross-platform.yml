@@ -82,7 +82,7 @@ jobs:
       - name: Run the complete backend suite
         run: >-
           python scripts/qualify_release.py compatibility --release "${{ matrix.stingray }}"
-          --coverage full --allow-git --output "${{ runner.temp }}/stingray-backend-qualification"
+          --coverage full --allow-git --portable-ci --output "${{ runner.temp }}/stingray-backend-qualification"
       - name: Collect backend qualification evidence
         if: always()
         run: >-

@@ -36,6 +36,7 @@ from qualification_skip_policy import (
     FOCUSED_TESTS,
     PULSAR_TESTS,
     expected_skips,
+    pending_evidence_skips,
 )
 
 
@@ -56,7 +57,7 @@ SUPPORTED_RELEASES = (
     "2.3.1",
     "2.3.2",
 )
-SCHEMA = "stingray-explorer.compatibility.v2"
+SCHEMA = "stingray-explorer.compatibility.v3"
 STATISTICS = ("tests", "passed", "failures", "errors", "skipped")
 SUMMARY_COUNTS = ("passed", "failed", "error", "skipped", "warning", "deselected")
 PYTEST_SUMMARY = re.compile(
@@ -249,7 +250,38 @@ def validate_case_scope(report, coverage, root=ROOT):
             raise ValueError(f"Explicitly deselected case appeared in JUnit: {node}")
 
 
-def inspect_release(output, version, target, coverage, allow_git, root, python_digest):
+def classify_skip_evidence(observed, allowances, pending, *, portable_ci):
+    """Validate complete exact case/reason lists and retain pending CI evidence."""
+    expected = (
+        sorted(allowances + pending, key=lambda skip: (skip["classname"], skip["name"]))
+        if portable_ci
+        else allowances
+    )
+    if pending and not portable_ci:
+        raise ValueError(f"Required qualification evidence unavailable: {pending}")
+    if observed != expected:
+        raise ValueError(
+            f"Unexpected pytest skips: observed {observed}; expected {expected}; "
+            f"known unavailable evidence (required for release): {pending}"
+        )
+    return {
+        "allowed_skips": allowances,
+        "pending_evidence_skips": pending if portable_ci else [],
+        "release_qualified": not portable_ci,
+    }
+
+
+def inspect_release(
+    output,
+    version,
+    target,
+    coverage,
+    allow_git,
+    root,
+    python_digest,
+    *,
+    portable_ci=False,
+):
     identity = read_identity(output / "pytest.log")
     expected_name = version if version != "2.2" else "2.2.0"
     if identity["version"] not in {version, expected_name}:
@@ -292,16 +324,16 @@ def inspect_release(output, version, target, coverage, allow_git, root, python_d
             "Pytest results disagree, contain failures or differ from declared coverage"
         )
     allowances = expected_skips(identity, coverage=coverage, allow_git=allow_git)
-    if report["skips"] != allowances:
-        raise ValueError(
-            f"Unexpected pytest skips: observed {report['skips']}; expected {allowances}"
-        )
+    pending = pending_evidence_skips(identity, coverage=coverage)
+    classification = classify_skip_evidence(
+        report["skips"], allowances, pending, portable_ci=portable_ci
+    )
     return {
         "identity": identity,
         **report,
         "warnings": summary["warning"],
         "deselected": summary["deselected"],
-        "allowed_skips": allowances,
+        **classification,
     }
 
 
@@ -377,6 +409,7 @@ def run_release(version, target, context):
             allow_git,
             root,
             context["python_sha256"],
+            portable_ci=context["portable_ci"],
         )
         row["success"] = True
     except (OSError, ValueError, ET.ParseError, KeyError) as error:
@@ -395,6 +428,7 @@ def verify_shared_runtime(rows):
         "shared_module_origins",
         "shared_module_versions",
         "python_binary_sha256",
+        "optional_evidence",
     )
     for row in rows[1:]:
         item = row["observed"]
@@ -465,6 +499,13 @@ def settings(args):
         raise ValueError("One or more Stingray runtime target directories are missing")
     if not 1 <= args.jobs <= len(SUPPORTED_RELEASES) or args.timeout <= 0:
         raise ValueError("Invalid compatibility worker count or timeout")
+    portable_ci = getattr(args, "portable_ci", False)
+    if portable_ci and (
+        args.coverage != "full" or len(release_targets) != 1 or args.require_supported
+    ):
+        raise ValueError(
+            "Portable CI evidence requires one full per-release backend suite"
+        )
     return {
         "root": root,
         "python": python,
@@ -476,6 +517,7 @@ def settings(args):
         "jobs": args.jobs,
         "coverage": args.coverage,
         "allow_git": args.allow_git,
+        "portable_ci": portable_ci,
         "install": args.install_runtimes,
         "timeout": args.timeout,
     }
@@ -513,6 +555,9 @@ def run_matrix(args):
                         "success": row["success"],
                         "statistics": row.get("observed", {}).get("statistics"),
                         "warnings": row.get("observed", {}).get("warnings"),
+                        "pending_evidence_skips": row.get("observed", {}).get(
+                            "pending_evidence_skips"
+                        ),
                         "error": row.get("error"),
                     }
                 ),
@@ -538,6 +583,8 @@ def run_matrix(args):
         "finished_at": utc_now(),
         "coverage": context["coverage"],
         "allow_git": context["allow_git"],
+        "portable_ci": context["portable_ci"],
+        "release_qualified": not errors and not context["portable_ci"],
         "selection": profile(context["coverage"]),
         "platform": platform.platform(),
         "python_executable": str(context["python"]),
@@ -577,6 +624,8 @@ def run_compatibility(run, args):
         ]
         if args.allow_git:
             result.append("--allow-git")
+        if getattr(args, "portable_ci", False):
+            result.append("--portable-ci")
         if args.release:
             target = runtime_root / args.release if runtime_root else ""
             result.extend(["--runtime", f"{args.release}={target}"])
@@ -618,6 +667,8 @@ def verify_compatibility(gate_id, attempt, run):
         or result["coverage"] != context["coverage"]
         or result["selection"] != json.loads(json.dumps(profile(context["coverage"])))
         or result["allow_git"] is not context["allow_git"]
+        or result["portable_ci"] is not context["portable_ci"]
+        or result["release_qualified"] is not (not context["portable_ci"])
         or result["installation_requested"] is not context["install"]
         or result["python_executable"] != str(context["python"])
         or result["python_sha256"] != context["python_sha256"]
@@ -693,6 +744,7 @@ def verify_compatibility(gate_id, attempt, run):
                 context["allow_git"],
                 run.root,
                 context["python_sha256"],
+                portable_ci=context["portable_ci"],
             )
         ):
             raise ValueError(f"Compatibility evidence differs for Stingray {version}")
@@ -721,11 +773,14 @@ def verify_compatibility(gate_id, attempt, run):
     return {
         "schema": result["schema"],
         "coverage": result["coverage"],
+        "portable_ci": result["portable_ci"],
+        "release_qualified": result["release_qualified"],
         "releases": {
             version: {
                 **row["observed"]["statistics"],
                 "warnings": row["observed"]["warnings"],
                 "deselected": row["observed"]["deselected"],
+                "pending_evidence_skips": row["observed"]["pending_evidence_skips"],
                 "package": row["observed"]["identity"]["package"],
             }
             for version, row in releases.items()
@@ -761,6 +816,11 @@ def parser_for_matrix(default_coverage="full", *, receipt=False):
     )
     parser.add_argument("--require-supported", action="store_true")
     parser.add_argument("--allow-git", action="store_true")
+    parser.add_argument(
+        "--portable-ci",
+        action="store_true",
+        help="Report exact unavailable private mission/optional adapter evidence as pending in a single hosted CI suite",
+    )
     return parser
 
 
