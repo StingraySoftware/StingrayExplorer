@@ -11,7 +11,7 @@ import json
 
 import numpy as np
 import pytest
-from scipy.optimize import minimize
+from scipy.optimize import brentq, minimize, minimize_scalar
 from scipy.stats import gamma
 from stingray import AveragedPowerspectrum
 
@@ -27,13 +27,12 @@ from tests.mission_rxte import observed_window
 
 
 @lru_cache
-def _measured_spectrum(averages):
+def _measured_spectrum(averages, dt=1 / 128):
     """Independent FFT of the measured M82 [0,64) s event selection."""
     events = observed_window()
-    dt = 1 / 128
     duration = 64 / averages
     n_bins = int(duration / dt)
-    counts = np.diff(np.searchsorted(events.time, np.arange(8193) * dt))
+    counts = np.diff(np.searchsorted(events.time, np.arange(averages * n_bins + 1) * dt))
     assert counts.sum() == len(events.time)
     blocks = counts.reshape(averages, n_bins)
     power = 2 * np.sum(abs(np.fft.rfft(blocks)[:, 1:-1]) ** 2, axis=0) / counts.sum()
@@ -500,95 +499,90 @@ def test_nonphysical_frequency_coordinates_are_refused(damage):
         fit_psd(frequency, power, 4, "constant", _constant_parameters(), starts=1)
 
 
-def test_seeded_constant_ensemble_has_the_expected_local_error_scale():
-    # An ensemble sanity check complements the exact deterministic curvature
-    # tests. It is not a guarantee of nominal coverage at arbitrary bounds,
-    # model misspecification, or small effective sample sizes.
-    rng = np.random.default_rng(92311)
-    frequency = np.linspace(0.05, 10.0, 128)
-    averages, truth, repeats = 8, 2.0, 64
+def test_measured_high_frequency_ensemble_has_the_expected_local_error_scale():
+    # The upper half of the measured M82 Leahy spectrum is compared with the
+    # nominal Poisson level. This empirical sanity check cannot establish
+    # repeated-observation error coverage or independence of adjacent bins.
+    averages, nominal_noise = 8, 2.0
+    frequency, measured = _measured_spectrum(averages, dt=1 / 4096)
     standardized = []
-    for _ in range(repeats):
-        power = rng.gamma(averages, truth / averages, frequency.size)
+    for indices in np.split(np.arange(frequency.size - 8192, frequency.size), 64):
         result = fit_psd(
-            frequency,
-            power,
-            averages,
-            "constant",
-            _constant_parameters(1.5),
-            starts=1,
+            frequency[indices], measured[indices], averages, "constant",
+            _constant_parameters(1.5), starts=1,
         )
         assert result["convergence"]["success"] is True
         row = _row(result, "noise")
-        standardized.append((row["value"] - truth) / row["standard_error"])
+        standardized.append((row["value"] - nominal_noise) / row["standard_error"])
     standardized = np.asarray(standardized)
     assert abs(standardized.mean()) < 0.35
     assert 0.7 < standardized.std(ddof=1) < 1.3
     assert np.count_nonzero(np.abs(standardized) <= 1.96) >= 55
 
 
-def test_seeded_continuum_realizations_recover_the_known_parameters():
-    frequency = np.linspace(0.05, 16.0, 2048)
-    truth = np.array([2.0, 4.0, 1.3])
-    mean_power = truth[0] + truth[1] * frequency ** (-truth[2])
-    estimates = []
-    for seed in (617, 818, 1009, 1210):
-        power = np.random.default_rng(seed).gamma(64, mean_power / 64)
-        result = fit_psd(
-            frequency,
-            power,
-            64,
-            "power_law_constant",
-            _continuum_parameters(2.5, 3.0, 1.0),
-            starts=3,
-        )
-        assert result["convergence"]["success"] is True
-        estimates.append(
-            [
-                _value(result, name)
-                for name in ("noise", "continuum_amplitude", "continuum_index")
-            ]
-        )
-    estimates = np.asarray(estimates)
-    # Tolerances allow realization scatter rather than demanding that a noisy
-    # observation equal the injected parameters exactly.
-    np.testing.assert_allclose(estimates.mean(axis=0), truth, rtol=0.025)
-    assert np.all(np.abs(estimates[:, 2] - truth[2]) < 0.08)
+@pytest.mark.parametrize("n_bins", [17, 24, 33])
+def test_measured_continuum_fit_matches_independent_optimum(n_bins):
+    from tests.test_psd_assessment_scientific import _cyg_band
+
+    _, frequency, power, averages = _cyg_band()
+    frequency, power = frequency[:n_bins], power[:n_bins]
+    parameters = _continuum_parameters(noise=2.5, amplitude=3, index=1)
+    bounds = [(row["lower"], row["upper"]) for row in parameters.values()]
+
+    def objective(values):
+        model = values[0] + values[1] * frequency ** -values[2]
+        return averages * np.sum(np.log(model) + power / model)
+
+    reference = minimize(objective, [1.0, 0.4, 1.2], jac="cs", bounds=bounds,
+                         method="SLSQP", options={"ftol": 1e-11, "maxiter": 500})
+    assert reference.success, reference.message
+    fit = fit_psd(frequency, power, averages, "power_law_constant", parameters, starts=3)
+    assert fit["convergence"]["success"] is True
+    values = np.array([_value(fit, name) for name in parameters])
+    np.testing.assert_allclose(values, reference.x, rtol=2e-4, atol=1e-5)
+    assert objective(values) == pytest.approx(reference.fun, abs=1e-6)
 
 
-def test_seeded_continuum_and_lorentzian_recover_frequency_width_and_height():
-    frequency = np.linspace(0.05, 16.0, 2048)
-    noise, amplitude, index = 2.0, 3.0, 1.1
-    height, center, width = 8.0, 5.0, 0.6
-    mean_power = (
-        noise
-        + amplitude * frequency ** (-index)
-        + height / (1 + 4 * ((frequency - center) / width) ** 2)
-    )
-    estimates = []
-    for seed in (5501, 6602, 7703, 8804):
-        power = np.random.default_rng(seed).gamma(64, mean_power / 64)
-        result = fit_psd(
-            frequency,
-            power,
-            64,
-            "power_law_lorentzian_constant",
-            _lorentzian_parameters(),
-            starts=3,
+@pytest.mark.parametrize("frequency_limit", [30, 60])
+def test_measured_continuum_and_lorentzian_match_independent_optimum(frequency_limit):
+    frequency, power, averages, parameters = _nicer_peak_fit_input()
+    select = frequency <= frequency_limit
+    frequency, power = frequency[select], power[select]
+    bounds = [(row["lower"], row["upper"]) for row in parameters.values()]
+
+    def objective(values):
+        noise, amplitude, index, height, center, width = values
+        model = noise + amplitude * frequency ** -index + height / (
+            1 + 4 * ((frequency - center) / width)**2
         )
-        assert result["convergence"]["success"] is True
-        estimates.append(
-            [
-                _value(result, "lorentzian_amplitude"),
-                _value(result, "lorentzian_frequency"),
-                _value(result, "lorentzian_fwhm"),
-            ]
-        )
-    estimates = np.asarray(estimates)
-    np.testing.assert_allclose(
-        estimates.mean(axis=0), [height, center, width], rtol=0.04
-    )
-    assert np.max(np.abs(estimates[:, 1] - center)) < 0.03
+        # Scale the loss for the independent optimizer's stopping criterion.
+        return np.mean(np.log(model) + power / model)
+
+    # Optimize positive power and width parameters in logarithmic coordinates
+    # using a separately derived objective and complex-step gradient.
+    log_indices = [0, 1, 3, 5]
+    # Peak amplitude may reach zero; its finite positive lower trial is many
+    # orders below any resolved component in the selected descriptive fit.
+    bounds[3] = (1e-10, bounds[3][1])
+    log_bounds = [(np.log(lo), np.log(hi)) if i in log_indices else (lo, hi)
+                  for i, (lo, hi) in enumerate(bounds)]
+
+    def decode(values):
+        physical = values.copy()
+        physical[log_indices] = np.exp(physical[log_indices])
+        return physical
+
+    initial = np.array([1.8, 40, 1.5, 200, .15, 2.0])
+    initial[log_indices] = np.log(initial[log_indices])
+    reference = minimize(lambda values: objective(decode(values)), initial, jac="cs",
+                         bounds=log_bounds, method="SLSQP",
+                         options={"ftol": 1e-14, "maxiter": 800})
+    assert reference.success, reference.message
+    fit = fit_psd(frequency, power, averages, "power_law_lorentzian_constant", parameters, starts=3)
+    assert fit["convergence"]["success"] is True
+    values = np.array([_value(fit, name) for name in parameters])
+    np.testing.assert_allclose(values, decode(reference.x), rtol=2e-3, atol=1e-5)
+    assert objective(values) == pytest.approx(reference.fun, abs=1e-8)
 
 
 def test_lorentzian_covariance_matches_independent_observed_curvature():
@@ -745,37 +739,43 @@ def test_cooperative_cancellation_cannot_return_a_successful_partial_fit():
     assert calls >= 4
 
 
-@pytest.mark.parametrize("width_in_bins", [0.5, 1.5])
-def test_narrow_lorentzian_preserves_frequency_resolution_qualifications(
-    width_in_bins,
-):
-    frequency = np.arange(1, 101, dtype=float) / 10
-    bin_width = 0.1
-    width = width_in_bins * bin_width
-    mean = 2 + 3 / frequency**1.1 + 8 / (1 + 4 * ((frequency - 5) / width) ** 2)
+@pytest.mark.parametrize("height,sub_bin", [(3000, True), (700, False)])
+def test_narrow_lorentzian_preserves_frequency_resolution_qualifications(height, sub_bin):
+    frequency, power, averages, _ = _nicer_peak_fit_input()
+    select = (frequency >= .25) & (frequency <= .70)
+    frequency, power = frequency[select], power[select]
+    bin_width = 1 / 64
+    center = 27 / 64
+    # Conditional localized fits on the measured broad excess. Keep the
+    # continuum, center, and trial amplitude fixed to expose both numerical
+    # linewidth qualification branches, without inferring a physical QPO.
     parameters = {
-        "noise": _parameter(2, 0.05, 10, fixed=True),
-        "continuum_amplitude": _parameter(3, 0.05, 30, fixed=True),
-        "continuum_index": _parameter(1.1, 0, 3, fixed=True),
-        "lorentzian_amplitude": _parameter(8, 0.01, 30, fixed=True),
-        "lorentzian_frequency": _parameter(5, 3, 7, fixed=True),
-        "lorentzian_fwhm": _parameter(width, 0.001, 1),
+        "noise": _parameter(250, 1, 500, fixed=True),
+        "continuum_amplitude": _parameter(34.4, 1, 100, fixed=True),
+        "continuum_index": _parameter(1.704, 0, 4, fixed=True),
+        "lorentzian_amplitude": _parameter(height, 1, 10000, fixed=True),
+        "lorentzian_frequency": _parameter(center, .25, .70, fixed=True),
+        "lorentzian_fwhm": _parameter(bin_width, .01 * bin_width, 8 * bin_width),
     }
-    result = fit_psd(
-        frequency,
-        mean,
-        32,
-        "power_law_lorentzian_constant",
-        parameters,
-        starts=1,
-    )
+
+    def objective(width_in_bins):
+        model = 250 + 34.4 * frequency ** -1.704 + height / (
+            1 + 4 * ((frequency - center) / (width_in_bins * bin_width)) ** 2
+        )
+        return -gamma.logpdf(power, a=averages, scale=model / averages).sum()
+
+    reference = minimize_scalar(objective, bounds=(.01, 8), method="bounded",
+                                options={"xatol": 1e-10})
+    assert reference.success, reference.message
+    assert (reference.x < 1) == sub_bin
+    assert reference.x < 2
+    result = fit_psd(frequency, power, averages, "power_law_lorentzian_constant",
+                     parameters, starts=1)
     assert result["convergence"]["success"] is True
+    assert _value(result, "lorentzian_fwhm") == pytest.approx(reference.x * bin_width, rel=1e-4)
     assert any("not well resolved" in warning for warning in result["warnings"])
     assert any("significance" in warning for warning in result["warnings"])
-    if width_in_bins < 1:
-        # A center-evaluated Gamma likelihood can have a numerical curvature
-        # even below one Fourier bin. It cannot validate a physical linewidth
-        # error without accounting for the window and finite-bin response.
+    if sub_bin:
         assert result["uncertainty"]["status"] == "unavailable"
         assert result["uncertainty"]["covariance"] is None
         assert _row(result, "lorentzian_fwhm")["standard_error"] is None
@@ -823,27 +823,29 @@ def test_steep_low_frequency_start_cannot_masquerade_as_a_converged_continuum(
 
 @pytest.mark.parametrize("power_scale", [1e-4, 1, 1e6])
 @pytest.mark.parametrize("initial_factor", [1e-6, 1e6])
-def test_six_order_start_separation_recovers_the_same_physical_noise(
-    power_scale, initial_factor
-):
-    frequency = np.linspace(0.05, 16, 512)
-    noise = 2 * power_scale
-    mean = power_scale * (2 + 3 * frequency**-1.1)
+def test_six_order_start_separation_recovers_the_same_physical_noise(power_scale, initial_factor):
+    from tests.test_psd_assessment_scientific import _cyg_band
+
+    _, frequency, power, averages = _cyg_band()
+    continuum = 0.4 * frequency ** -1.2
+
+    def score(noise):
+        model = noise + continuum
+        return np.sum((model - power) / model**2)
+
+    reference = brentq(score, .01, 20, xtol=1e-13)
+    noise = reference * power_scale
     parameters = {
         "noise": _parameter(noise * initial_factor, noise * 1e-12, noise * 1e12),
-        "continuum_amplitude": _parameter(
-            3 * power_scale, 0, 100 * power_scale, fixed=True
-        ),
-        "continuum_index": _parameter(1.1, 0, 4, fixed=True),
+        "continuum_amplitude": _parameter(.4 * power_scale, 0, 100 * power_scale, fixed=True),
+        "continuum_index": _parameter(1.2, 0, 4, fixed=True),
     }
-    result = fit_psd(frequency, mean, 16, "power_law_constant", parameters, starts=1)
-    # With the continuum fixed and powers equal to the declared mean, each
-    # term has its global maximum at this noise. Six-order initial offsets
-    # exercise the optimization path without a second heuristic starting fit.
+    result = fit_psd(frequency, power * power_scale, averages, "power_law_constant", parameters, starts=1)
     assert result["convergence"]["success"] is True
     assert _value(result, "noise") == pytest.approx(noise, rel=1e-5)
     assert result["uncertainty"]["status"] == "available"
-    expected_standard_error = 1 / np.sqrt(np.sum(16 / (mean / power_scale) ** 2))
+    model = reference + continuum
+    expected_standard_error = 1 / np.sqrt(np.sum(averages * (2 * power - model) / model**3))
     assert _row(result, "noise")["standard_error"] / power_scale == pytest.approx(
         expected_standard_error, rel=1e-4
     )
@@ -910,8 +912,11 @@ def _independent_continuum_score_and_hessian(frequency, power, averages, result)
 
 @pytest.mark.parametrize("averages", [1e8, 2**53 - 1])
 def test_convergence_precision_uses_the_full_gamma_statistical_scale(averages):
-    frequency = np.linspace(0.05, 16, 256)
-    power = 2 + 10 * frequency**-1.2
+    from tests.test_psd_assessment_scientific import _cyg_band
+
+    _, frequency, power, _ = _cyg_band()
+    # The extreme averaging values isolate numerical precision qualification
+    # on the actual measured bin vector. They do not describe the observation.
     result = fit_psd(
         frequency,
         power,
