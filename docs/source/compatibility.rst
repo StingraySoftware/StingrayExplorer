@@ -198,6 +198,19 @@ to every option of the upstream API. For example,
   the exposure-corrected first-harmonic maximum. The acceleration grid
   does not run an FFT acceleration search. The phaseogram measures a
   maximum without fitting a template.
+  The overlap-and-save routines in the inventory support Stingray's FFT
+  convolution. They have no separate controls. Interbinning and FFT
+  search powers remain distinct from the measured event-phase grid.
+* Time filters on event inputs retain one selected observation with its
+  full set of good intervals. On stored light curves, trimming retains
+  complete accepted bins, joining requires compatible disjoint samples
+  and rebinning propagates the supplied measurement errors. These
+  controls cover specific operations on observations. They do not
+  expose arbitrary arithmetic on generic time series.
+* The Astropy adapter in :doc:`utilities` projects verified count
+  curves and checks the original clock, flux and errors on return.
+  The optional xarray and Lightkurve mappings remain pending until
+  round trips with those packages have been verified.
 * :doc:`modeling` describes the bounded PSD fits, including up to four
   Lorentzians, and the constant Poisson rate with measured live time.
   The complex delay fit uses a single nonnegative magnitude and one delay.
