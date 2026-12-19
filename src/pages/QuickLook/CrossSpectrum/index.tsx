@@ -49,7 +49,7 @@ const CrossSpectrumPage: React.FC = () => {
   const [eventList1, setEventList1] = useWorkspaceState(form.eventList1, '');
   const [eventList2, setEventList2] = useWorkspaceState(form.eventList2, '');
   const curves = useCurvePair('CrossSpectrum');
-  const pair = usePairedSelection(form.prefix);
+  const pair = usePairedSelection(form.prefix, curves.active);
   const sources = useTimingSources('CrossSpectrum', pair.twoBand);
   const effectiveEventList2 = pair.twoBand ? eventList1 : eventList2;
   const [dt, setDt] = useWorkspaceState(form.dt, '0.0625');
@@ -384,7 +384,7 @@ const CrossSpectrumPage: React.FC = () => {
                   <Typography sx={{
                     color: "text.secondary"
                   }}>
-                    Choose two event lists and compute their cross spectrum.
+                    Choose {pair.inputLabel} and compute their cross spectrum.
                   </Typography>
                 </Box>
               )}

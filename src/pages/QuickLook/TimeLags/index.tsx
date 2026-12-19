@@ -43,7 +43,7 @@ const TimeLagsPage: React.FC = () => {
   const [eventList1, setEventList1] = useWorkspaceState(form.eventList1, '');
   const [eventList2, setEventList2] = useWorkspaceState(form.eventList2, '');
   const curves = useCurvePair('TimeLags');
-  const pair = usePairedSelection(form.prefix);
+  const pair = usePairedSelection(form.prefix, curves.active);
   const sources = useTimingSources('TimeLags', pair.twoBand);
   const effectiveEventList2 = pair.twoBand ? eventList1 : eventList2;
   const [dt, setDt] = useWorkspaceState(form.dt, '0.0625');
@@ -351,7 +351,7 @@ const TimeLagsPage: React.FC = () => {
                   <Typography sx={{
                     color: "text.secondary"
                   }}>
-                    Choose two event lists and compute their time lags.
+                    Choose {pair.inputLabel} and compute their time lags.
                   </Typography>
                 </Box>
               )}

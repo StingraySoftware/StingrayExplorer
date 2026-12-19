@@ -50,7 +50,7 @@ const AvgCrossSpectrumPage: React.FC = () => {
   const [eventList1, setEventList1] = useWorkspaceState(form.eventList1, '');
   const [eventList2, setEventList2] = useWorkspaceState(form.eventList2, '');
   const curves = useCurvePair('AvgCrossSpectrum');
-  const pair = usePairedSelection(form.prefix);
+  const pair = usePairedSelection(form.prefix, curves.active);
   const sources = useTimingSources('AvgCrossSpectrum', pair.twoBand);
   const effectiveEventList2 = pair.twoBand ? eventList1 : eventList2;
   const [dt, setDt] = useWorkspaceState(form.dt, '0.0625');
@@ -403,7 +403,7 @@ const AvgCrossSpectrumPage: React.FC = () => {
                   <Typography sx={{
                     color: "text.secondary"
                   }}>
-                    Choose two event lists and compute their averaged cross spectrum.
+                    Choose {pair.inputLabel} and compute their averaged cross spectrum.
                   </Typography>
                 </Box>
               )}

@@ -24,6 +24,7 @@ def check(project, exports, *, renderer=False, coherence=False):
         reader = ArrayReader(archive, manifest)
         state = decode(manifest["state"], arrays=reader)
         views = decode(manifest["renderer"], arrays=reader)
+        workspace = decode(manifest["workspace"], arrays=reader)
     print(
         "Stingray saved", manifest["stingray_version"], "direct", stingray.__version__
     )
@@ -175,7 +176,13 @@ def check(project, exports, *, renderer=False, coherence=False):
         script = Path(__file__).resolve().parents[2] / "e2e/check-timing-warnings.mjs"
         subprocess.run(
             ["node", str(script)],
-            input=json.dumps({key: views[key] for key in labels}, allow_nan=False),
+            input=json.dumps(
+                {
+                    "records": {key: views[key] for key in labels},
+                    "workspace": workspace,
+                },
+                allow_nan=False,
+            ),
             text=True,
             check=True,
         )

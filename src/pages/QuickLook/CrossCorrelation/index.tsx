@@ -239,7 +239,7 @@ const CrossCorrelationPage: React.FC = () => {
                   <Typography sx={{
                     color: "text.secondary"
                   }}>
-                    Choose two event lists and compute their cross-correlation.
+                    Choose {pair.inputLabel} and compute their cross-correlation.
                   </Typography>
                 </Box>
               )}
