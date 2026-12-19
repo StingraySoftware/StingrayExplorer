@@ -2218,7 +2218,24 @@ def _fits_hdul_for_table(
     # dropping metadata while emitting process-global warnings.
     fits_table = table.copy(copy_data=True)
     fits_table.meta.clear()
+    # FITS has no native dex unit. The original analysis unit is already
+    # preserved in METADATA. Avoid emitting Astropy's misleading warning
+    # that the unit cannot be recovered, and tell FITS readers where it is.
+    uses_dex_metadata = False
+    metadata = table.meta.get("metadata")
+    declared = metadata.get("units") if isinstance(metadata, dict) else None
+    if object_type == "analysis_result" and isinstance(declared, dict):
+        for column in fits_table.itercols():
+            if column.unit == u.dex and declared.get(column.name) == "dex":
+                column.unit = None
+                uses_dex_metadata = True
+                warnings_out.append(
+                    f"FITS stores the dex unit for {column.name} in METADATA "
+                    "(metadata.units). Use ECSV to keep the unit on the column."
+                )
     data_hdu = fits.table_to_hdu(fits_table)
+    if uses_dex_metadata:
+        data_hdu.header.add_history("For dex column units, see METADATA JSON metadata.units.")
     data_hdu.name = extension_name
     data_hdu.header["HDUCLASS"] = "STINGRAY"
     data_hdu.header["HDUCLAS1"] = "GENERIC"

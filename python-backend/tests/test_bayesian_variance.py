@@ -175,3 +175,46 @@ async def test_worker(app, action):
         assert saved["provenance"]["result_id"] == result["stored_result"]["result_id"]
         assert saved["cdf"] == result["data"]["cdf"]
         assert saved["n_observed"] == 792
+
+
+def export_fits(root):
+    import json
+    from astropy.io import fits
+    from services.io_utility_service import IOUtilityService
+
+    state = StateManager()
+    state.add_lightcurve_data("m82_start", reference_events().to_lc(dt=0.125)[:12])
+    response = VarianceService(state).run(
+        VarianceRequest(
+            name="m82_start",
+            expected_result_id=state.get_lightcurve_identity("m82_start"),
+            output_name="scatter",
+        )
+    )
+    assert response["success"], response["message"]
+    record = state.get_analysis_result("scatter")
+    dest = root / "scatter.fits"
+    exported = IOUtilityService(state).export_object(
+        "analysis_result",
+        "scatter",
+        "fits",
+        str(dest),
+        grant(dest, "write"),
+        expected_result_id=record["provenance"]["result_id"],
+    )
+    assert exported["success"] and exported["data"]["verified"], exported
+    with fits.open(dest, checksum=True, memmap=False) as hdus:
+        meta = json.loads(hdus["METADATA"].data["JSON"][0])
+        assert meta["provenance"] == record["provenance"]
+        assert meta["metadata"]["units"]["scatter_dex"] == "dex"
+        if not hdus["DATA"].columns["scatter_dex"].unit:
+            assert any(
+                "dex" in warning and "METADATA" in warning
+                for warning in exported["data"]["warnings"]
+            ), exported["data"]["warnings"]
+        for key in ("scatter_dex", "cdf"):
+            np.testing.assert_array_equal(hdus["DATA"].data[key], record[key])
+
+
+def test_fits_logarithmic_units(tmp_path, grant_session):
+    grant_session.submit(export_fits, tmp_path).result()
