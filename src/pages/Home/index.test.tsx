@@ -11,6 +11,10 @@ function CurrentRoute() {
 
 it('opens each home shortcut at its working analysis route', async () => {
   renderWithProviders(<><HomePage /><CurrentRoute /></>);
+  expect(screen.getByRole('button', {
+    name: /Load Data Load FITS light curves or FITS, HDF5 and ECSV event lists/,
+  })).toBeVisible();
+  expect(screen.queryByText('Stingray 2.0+')).not.toBeInTheDocument();
   for (const [label, route] of [
     ['Load Data', '/data-ingestion'], ['QuickLook Analysis', '/quicklook/power-spectrum'],
     ['Pulsar Analysis', '/pulsar/search'], ['Modeling', '/modeling/builder'],
