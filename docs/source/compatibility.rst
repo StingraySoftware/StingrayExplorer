@@ -105,9 +105,25 @@ versions, warning summaries, process exits and exact observed skip reasons.
 Only approved skip identities and reasons for the observed runtime are
 accepted. Full and focused results can overlap.
 
-``python-backend/tests/run_project_compatibility_matrix.py`` does the same for
-projects: every chosen release writes a project and every one reopens it, and
-the saved arrays and identity records are compared.
+To check project interchange, run the following from the repository root.
+Use a new output directory and supply the actual release string for each
+installed runtime. An empty path selects the running Python installation.
+
+.. code-block:: bash
+
+   python python-backend/tests/run_project_compatibility_matrix.py \
+     --runtime 2.2.10=/path/to/sr-2.2.10 --runtime 2.3.2= \
+     --directory /path/to/new/project-matrix
+
+Each runtime writes the RXTE PCA M82 excerpt as a project and as legacy
+inline JSON. The two event selections use PI below 64 and PI at least 64,
+with the same intersected GTIs and TDB clock. Each reader checks the
+events, 0.125 s light curve, spectra, 8 s averages, dynamical spectrum,
+bispectrum and saved identities. It also checks the export columns and
+resaves to a temporary file to verify the version history. Rebinning by
+two is compared with direct Stingray and independent bin means. The latter
+allow for floating-point overlap at measured bin edges. Cross-spectrum
+errors propagate separately for the real and imaginary components.
 
 Continuous integration
 ----------------------

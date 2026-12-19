@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 
 def main():
@@ -18,16 +19,20 @@ def main():
     parser.add_argument("--runtime", action="append", required=True)
     parser.add_argument("--directory", required=True)
     args = parser.parse_args()
-    directory = Path(args.directory)
+    directory = Path(args.directory).absolute()
     directory.mkdir(parents=True, exist_ok=False)
     runtimes = [item.split("=", 1) for item in args.runtime]
-    worker = Path(__file__).with_name("project_compatibility_worker.py")
+    worker = Path(__file__).resolve().with_name("project_compatibility_worker.py")
 
     def run(mode, version, package, path):
         command = [sys.executable, str(worker), mode, str(path), "--expected", version]
         if package:
-            command.extend(["--package-dir", package])
-        result = subprocess.run(command, capture_output=True, text=True)
+            command.extend(["--package-dir", str(Path(package).absolute())])
+        # Some upstream releases write fixed-name probe files on import.
+        with tempfile.TemporaryDirectory() as workdir:
+            result = subprocess.run(
+                command, capture_output=True, text=True, cwd=workdir
+            )
         if result.returncode:
             raise RuntimeError(
                 f"{mode} {version} {path.name}\n{result.stdout}\n{result.stderr}"
@@ -44,8 +49,14 @@ def main():
             for source, _ in runtimes
             for version, package in runtimes
         ]
+        failures = []
         for job in jobs:
-            print(job.result(), flush=True)
+            try:
+                print(job.result(), flush=True)
+            except RuntimeError as error:
+                failures.append(str(error))
+        if failures:
+            raise RuntimeError("\n".join(failures))
     print(
         f"PASS: {len(runtimes)} real writers, {len(jobs)} real reopen/rebin/export-projection checks"
     )
