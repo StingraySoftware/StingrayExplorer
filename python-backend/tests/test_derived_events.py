@@ -156,6 +156,36 @@ def test_dead_time_removes_photons_inside_the_dead_window(state, service, paraly
     }
 
 
+@pytest.mark.parametrize("paralyzable", [False, True])
+def test_dead_time_edges_on_mission_clock(state, service, paralyzable):
+    raw = reference_events()
+    times = raw.time.copy()
+    state.add_event_data("m82", raw)
+    # The first gap tests adding a delay to a large mission timestamp.
+    # The shortest gap also occurs far from the origin of a relative clock.
+    gap = np.diff(times)[0] if paralyzable else np.diff(times).min()
+    for name, duration in (("equal", gap), ("inside", np.nextafter(gap, np.inf))):
+        data = _ok(service.derive_deadtime("m82", duration, name, paralyzable))
+        last = -np.inf
+        keep = []
+        for i, t in enumerate(times):
+            accepted = t - last >= duration
+            if accepted:
+                keep.append(i)
+            if accepted or paralyzable:
+                last = t
+        actual = state.get_event_data(name)
+        assert data["n_events"] == len(keep)
+        original = raw.apply_deadtime(float(duration), paralyzable=paralyzable)
+        corrected = len(original.time) - len(keep)
+        assert data["lineage"]["parameters"].get("boundary_corrections", 0) == corrected
+        for column in ("time", "energy", "pi", "detector_id"):
+            np.testing.assert_array_equal(getattr(actual, column), getattr(raw, column)[keep])
+        np.testing.assert_array_equal(actual.gti, raw.gti)
+        np.testing.assert_array_equal(state.get_event_data("m82").time, times)
+    assert len(state.get_event_data("inside").time) < len(state.get_event_data("equal").time)
+
+
 # --- shared behaviour ----------------------------------------------------
 
 

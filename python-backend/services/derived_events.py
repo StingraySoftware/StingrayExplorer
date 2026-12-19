@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 import stingray
 from astropy.utils.masked import Masked
+from stingray.filters import get_deadtime_mask
 
 from models.event_selection import EventSelection
 
@@ -121,6 +122,58 @@ def make_lineage(operation, parents, parameters):
             "stingray_version": stingray.__version__,
         }
     )
+
+
+def _fixed_deadtime_mask(times, duration, paralyzable):
+    """Check Stingray's blind-window endpoints on the measured time grid."""
+    # This is the mask used by EventList.apply_deadtime. The additional
+    # output's uf_mask in 2.3.2 is all True even when it rejects photons.
+    times = times.astype(np.result_type(times.dtype, np.float64), copy=False)
+    mask = get_deadtime_mask(times, duration, paralyzable=paralyzable)
+    if paralyzable:
+        # Every arrival resets the clock. Adding duration to the previous
+        # absolute time can round the end down onto the next arrival.
+        live = np.diff(times) >= duration
+        changed = np.count_nonzero(mask[1:] != live)
+        if changed:
+            mask[1:] = live
+        return mask, changed
+
+    # Only a kept photon starts a window. Even on the relative clock used
+    # by Stingray, a short delay can round onto a later time. Check both
+    # the next accepted event and the last rejection in each window.
+    accepted = np.flatnonzero(mask)
+    changed = 0
+    resume = 0
+    # Cap validation temporaries for long event streams.
+    for offset in range(0, len(accepted), 65536):
+        rows = accepted[offset:offset + 65536]
+        next_rows = accepted[offset + 1:offset + 1 + len(rows)]
+        ends = np.empty_like(rows)
+        ends[-1] = len(times) - 1
+        ends[:len(next_rows)] = next_rows - 1
+        starts = times[rows]
+        inconsistent = times[ends] - starts >= duration
+        inconsistent[:len(next_rows)] |= times[next_rows] - starts[:len(next_rows)] < duration
+        for row in rows[inconsistent]:
+            if row < resume:
+                continue
+            # A correction can shift subsequent triggers. After both
+            # histories accept the same photon, their clocks agree again.
+            trigger = times[row]
+            for i in range(row + 1, len(times)):
+                live = times[i] - trigger >= duration
+                if live and mask[i]:
+                    resume = i
+                    break
+                if live != mask[i]:
+                    changed += 1
+                    mask[i] = live
+                if live:
+                    trigger = times[i]
+            else:
+                return mask, changed
+    return mask, changed
 
 
 class DerivedEventService(BaseService):
@@ -282,16 +335,26 @@ class DerivedEventService(BaseService):
             if not np.isfinite(dead_time) or dead_time <= 0:
                 raise ValueError("dead_time must be finite and greater than zero")
             parent, dataset_id = self._capture(event_list_name, expected_dataset_id)
-            if not np.all(np.diff(np.asarray(parent.time)) >= 0):
+            times = np.asarray(parent.time)
+            if times.ndim != 1 or not times.size or not np.isfinite(times).all():
+                raise ValueError("Dead time requires a nonempty finite photon time vector")
+            if np.any(times[1:] < times[:-1]):
                 raise ValueError(
                     "Dead time needs time-ordered photons; sort the EventList first"
                 )
-            dead = copy(parent).apply_deadtime(
-                dead_time,
-                inplace=False,
-                paralyzable=paralyzable,
-                dt_sigma=dt_sigma,
-            )
+            if dt_sigma is not None and (not np.isfinite(dt_sigma) or dt_sigma < 0):
+                raise ValueError("dt_sigma must be finite and nonnegative")
+            changed = 0
+            if dt_sigma:
+                dead = copy(parent).apply_deadtime(
+                    dead_time,
+                    inplace=False,
+                    paralyzable=paralyzable,
+                    dt_sigma=dt_sigma,
+                )
+            else:
+                mask, changed = _fixed_deadtime_mask(times, dead_time, paralyzable)
+                dead = copy(parent).apply_mask(mask, inplace=False)
             if stored_gti(parent) is None:
                 dead.gti = None
             self._keep_metadata(parent, dead)
@@ -304,6 +367,7 @@ class DerivedEventService(BaseService):
                     "dead_time": float(dead_time),
                     "paralyzable": bool(paralyzable),
                     "dt_sigma": None if dt_sigma is None else float(dt_sigma),
+                    **({"boundary_corrections": int(changed)} if changed else {}),
                 },
             )
         except Exception as error:

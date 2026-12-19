@@ -302,7 +302,14 @@ are available.
   joining. Missing channel measurements stay masked through the merge.
 * **sort** puts photons in time order, keeping every column aligned.
 * **dead time** simulates detector dead time by removing photons that arrive
-  inside a dead window.
+  inside a dead window. A photon exactly at the end of the window
+  is live. In the paralyzable model, every arrival restarts the
+  window. In the non-paralyzable model only accepted arrivals do.
+  For fixed durations Explorer checks Stingray's mask against elapsed
+  times. Adding a short delay to a mission timestamp can round the
+  endpoint onto a photon that is still inside the window. If decisions
+  change, ``boundary_corrections`` in the lineage counts affected rows.
+  Times, GTIs and the original event list are preserved.
 * **Split** groups photons by integer detector ID, stored GTI row or fixed
   duration. The detector method keeps all photons and the original GTIs.
   Time and GTI splits use the stored exposure and include each start but

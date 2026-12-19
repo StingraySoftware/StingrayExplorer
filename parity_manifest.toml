@@ -172,7 +172,7 @@ target_stingray = "2.3.2"
 "stingray.filters.Optimal1D" = "planned:phase-4"
 "stingray.filters.Window1D" = "planned:phase-4"
 "stingray.filters.filter_for_deadtime" = "planned:phase-4"
-"stingray.filters.get_deadtime_mask" = "planned:phase-4"
+"stingray.filters.get_deadtime_mask" = "page:data-ingestion"
 
 # stingray.fourier
 "stingray.fourier.avg_cs_from_iterables" = "planned:phase-3"
