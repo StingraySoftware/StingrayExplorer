@@ -54,6 +54,7 @@ from .spectrum_products import (
 )
 from .spectrum_binning import (
     frequency_bin_widths, propagate_cross_errors, rebin_history, rebin_linear_spectrum,
+    require_spectrum_measurements,
 )
 from .display_projection import dynamical_projection
 from .utility_helpers import MAX_GTI_ROWS, validate_derived_name
@@ -1131,6 +1132,7 @@ class SpectrumService(BaseService):
                 raise ValueError(f"Spectrum '{name}' not found")
             parent_identity = spectrum_identity(spectrum)
 
+            require_spectrum_measurements(spectrum)
             widths = frequency_bin_widths(spectrum)
             if any(
                 operation.get("log") for operation in rebin_history(spectrum)
@@ -1204,6 +1206,7 @@ class SpectrumService(BaseService):
                 f"'{name}' is not a single or averaged power spectrum; this tool "
                 "works on power spectra only"
             )
+        require_spectrum_measurements(spectrum)
         frequency_bin_widths(spectrum)
         return spectrum, spectrum_identity(spectrum)
 

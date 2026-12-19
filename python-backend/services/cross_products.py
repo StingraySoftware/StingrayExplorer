@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from stingray.fourier import cross_to_covariance
 
 from .analysis_helpers import collect_warnings
-from .spectrum_binning import frequency_bin_widths
+from .spectrum_binning import frequency_bin_widths, require_spectrum_measurements
 from .spectrum_products import spectrum_identity
 from .spectrum_service import SpectrumService
 from .stored_results import output_name_error, publish_record, stored_result_field
@@ -68,6 +68,7 @@ def cross_source(state, request):
         or getattr(spectrum, "power_type", "all") != "all"
     ):
         raise ValueError("Choose a stored full complex cross spectrum")
+    require_spectrum_measurements(spectrum)
     frequency_bin_widths(spectrum)
     identity = spectrum_identity(spectrum)
     if len(identity["inputs"]) != 2:

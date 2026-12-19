@@ -20,7 +20,7 @@ import stingray
 
 from .analysis_helpers import event_gtis
 from .event_calibration import channel_range
-from .spectrum_binning import frequency_bin_widths
+from .spectrum_binning import frequency_bin_widths, rebin_history, require_spectrum_columns
 
 
 def _decimal(value):
@@ -218,7 +218,7 @@ def _unit(norm):
     }.get(norm)
 
 
-def _numeric_column(value, length, name, unit):
+def _numeric_column(value, length, name, unit, missing=False):
     array = np.asarray(value)
     if array.ndim == 0:
         array = np.full(length, array.item(), dtype=array.dtype)
@@ -226,7 +226,7 @@ def _numeric_column(value, length, name, unit):
         raise ValueError(
             f"Spectrum column '{name}' must be real and aligned with frequency"
         )
-    mask = ~np.isfinite(array)
+    mask = ~np.isfinite(array) | np.ma.getmask(value) | missing
     return MaskedColumn(
         np.where(mask, np.zeros((), dtype=array.dtype), array),
         mask=mask,
@@ -238,6 +238,7 @@ def _numeric_column(value, length, name, unit):
 
 def dynamical_spectrum_geometry(spectrum):
     """Validate the stored grid without creating a display or export copy."""
+    require_spectrum_columns(spectrum, "dyn_ps", "freq", "time", "gti")
     matrix = getattr(spectrum, "dyn_ps", None)
     if not isinstance(matrix, np.ndarray) or np.ma.isMaskedArray(matrix):
         raise ValueError("Dynamical power must be an unmasked numeric array")
@@ -343,6 +344,8 @@ def spectrum_table(spectrum):
     identity = spectrum_identity(spectrum)
     if getattr(spectrum, "dyn_ps", None) is not None:
         return dynamical_spectrum_table(spectrum)
+    require_spectrum_columns(spectrum, "freq", "gti")
+    missing = np.ma.getmask(getattr(spectrum, "power", None))
     frequency = np.asarray(getattr(spectrum, "freq", None))
     power = np.asarray(getattr(spectrum, "power", None))
     if (
@@ -373,21 +376,22 @@ def spectrum_table(spectrum):
             ("power_magnitude", np.abs(power), unit),
             ("power_phase", np.angle(power), u.rad),
         ):
-            table[name] = _numeric_column(values, len(table), name, column_unit)
+            table[name] = _numeric_column(values, len(table), name, column_unit, missing)
     else:
-        table["power"] = _numeric_column(power, len(table), "power", unit)
+        table["power"] = _numeric_column(power, len(table), "power", unit, missing)
     error = getattr(spectrum, "power_err", None)
     if error is not None:
+        missing = np.ma.getmask(error)
         error = np.asarray(error)
         if np.iscomplexobj(error):
             table["power_err_real"] = _numeric_column(
-                error.real, len(table), "power_err_real", unit
+                error.real, len(table), "power_err_real", unit, missing
             )
             table["power_err_imag"] = _numeric_column(
-                error.imag, len(table), "power_err_imag", unit
+                error.imag, len(table), "power_err_imag", unit, missing
             )
         else:
-            table["power_err"] = _numeric_column(error, len(table), "power_err", unit)
+            table["power_err"] = _numeric_column(error, len(table), "power_err", unit, missing)
     for name, attribute, column_unit in (
         ("df", "df", u.Hz),
         ("n_averaged", "m", u.dimensionless_unscaled),
@@ -412,8 +416,8 @@ def spectrum_table(spectrum):
         "Real and imaginary errors propagated separately in quadrature over "
         "independent input bins using their fractional weights. "
         "These errors describe individual components only."
-        if (identity.get("parameters") or {}).get("complex_error_propagation")
-        == "component_quadrature"
+        if any(step.get("complex_error_propagation") == "component_quadrature"
+               for step in rebin_history(spectrum))
         else "power_err is the upstream Stingray estimate; complex errors retain separate "
         "real/imaginary components and are not magnitude or phase uncertainties"
     )
@@ -425,8 +429,11 @@ spectrum_export_table = spectrum_table
 
 def spectrum_projection(spectrum):
     """Keep the renderer's magnitude/phase contract while adding exact components."""
+    require_spectrum_columns(spectrum, "freq")
     frequency = np.asarray(spectrum.freq)
     power = np.asarray(spectrum.power)
+    if np.ma.is_masked(spectrum.power):
+        power = np.where(np.ma.getmask(spectrum.power), np.nan, power)
     if frequency.ndim != 1 or not frequency.size or power.shape != frequency.shape:
         raise ValueError(
             "Spectrum power must be one-dimensional and aligned with frequency"

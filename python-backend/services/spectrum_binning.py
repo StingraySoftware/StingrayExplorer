@@ -21,6 +21,23 @@ def rebin_history(spectrum):
     return list(reversed(operations))
 
 
+def require_spectrum_columns(spectrum, *fields):
+    """Do not silently recover withheld entries when converting to NumPy."""
+    for field in fields:
+        if np.ma.is_masked(getattr(spectrum, field, None)):
+            raise ValueError(f"Resolve masked spectrum values in {field} first")
+
+
+def require_spectrum_measurements(spectrum):
+    """Stingray can also transform unnormalized arrays and both auto spectra."""
+    for product in (spectrum, getattr(spectrum, "pds1", None), getattr(spectrum, "pds2", None)):
+        if product is not None:
+            require_spectrum_columns(
+                product, "freq", "df", "k", "m", "power", "power_err",
+                "unnorm_power", "unnorm_power_err",
+            )
+
+
 def frequency_bin_widths(spectrum):
     """Actual widths: linear rebin updates df; logarithmic rebin stores df*k.
 
@@ -28,6 +45,7 @@ def frequency_bin_widths(spectrum):
     logarithmically binned product. Historical products with that ancestry
     remain preservable, but cannot supply trustworthy integration weights.
     """
+    require_spectrum_columns(spectrum, "freq", "df", "k")
     logarithmic = False
     for operation in rebin_history(spectrum):
         if logarithmic:
