@@ -1,5 +1,7 @@
 """Read frequency-bin geometry without changing saved spectra or their records."""
 
+from copy import copy
+
 import numpy as np
 
 
@@ -58,6 +60,56 @@ def frequency_bin_widths(spectrum):
             "The spectrum's frequency-bin widths must be finite and positive"
         )
     return widths
+
+
+def _indexed_spectrum(source, grid):
+    """Detach the frequency coordinates including both cross-spectrum parents."""
+    if len(source.freq) != len(grid) or not np.allclose(
+        np.diff(source.freq), source.df, rtol=1e-7, atol=0
+    ):
+        raise ValueError("Cannot repair a nonuniform or misaligned Fourier grid")
+    indexed = copy(source)
+    indexed.freq = grid
+    indexed.df = 1.
+    for field in ("pds1", "pds2"):
+        auto = getattr(source, field, None)
+        if auto is not None:
+            setattr(indexed, field, _indexed_spectrum(auto, grid))
+    return indexed
+
+
+def _restore_hz(child, parent, expected):
+    if len(child.freq) != expected:
+        raise ValueError("Stingray did not return every complete linear frequency group")
+    child.freq = parent.freq[0] + (child.freq - 1.) * parent.df
+    child.df *= parent.df
+    for field in ("pds1", "pds2"):
+        auto = getattr(parent, field, None)
+        if auto is not None:
+            _restore_hz(getattr(child, field), auto, expected)
+
+
+def rebin_linear_spectrum(spectrum, factor, warnings):
+    """Use Stingray, preserving full integer groups at rounded endpoints."""
+    # The first positional argument is spacing in Hz, not a factor.
+    result = spectrum.rebin(f=factor)
+    if not float(factor).is_integer() or factor < 1:
+        return result
+    expected = len(spectrum.freq) // int(factor)
+    if len(result.freq) == expected:
+        return result
+    # In rebin_data a duration ratio of e.g. 8.999999999999998 can
+    # discard the entire ninth group. On a regular grid, translation
+    # and scaling to bin indices preserve exactly the same membership.
+    grid = np.arange(1, len(spectrum.freq) + 1, dtype=float)
+    indexed = _indexed_spectrum(spectrum, grid)
+    result = indexed.rebin(f=factor)
+    _restore_hz(result, spectrum, expected)
+    warnings.append(
+        "Corrected frequency edge rounding by running Stingray on Fourier "
+        "bin indices and restoring the grouped frequencies in Hz."
+    )
+    return result
 
 
 def require_unrebinned_frequencies(spectrum):

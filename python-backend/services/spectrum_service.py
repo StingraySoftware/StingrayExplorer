@@ -52,7 +52,7 @@ from .spectrum_products import (
     spectrum_identity,
     spectrum_projection,
 )
-from .spectrum_binning import frequency_bin_widths, rebin_history
+from .spectrum_binning import frequency_bin_widths, rebin_history, rebin_linear_spectrum
 from .display_projection import dynamical_projection
 from .utility_helpers import MAX_GTI_ROWS, validate_derived_name
 
@@ -1145,8 +1145,7 @@ class SpectrumService(BaseService):
                 if log:
                     rebinned = spectrum.rebin_log(rebin_factor)
                 else:
-                    # stingray rebin()'s positional arg is df (Hz), not a factor; use f=
-                    rebinned = spectrum.rebin(f=rebin_factor)
+                    rebinned = rebin_linear_spectrum(spectrum, rebin_factor, warnings)
             data = self._complete(
                 rebinned,
                 output_name,

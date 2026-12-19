@@ -462,6 +462,14 @@ before interpreting this common-mean spectrum.
 Power-spectrum binning and limits
 ---------------------------------
 
+A whole-number linear rebin combines complete groups of consecutive
+Fourier bins. An incomplete final group is omitted. When rounding the
+frequency spacing in Hz changes the number of complete groups, Explorer
+repeats the Stingray rebin in units of the original bin spacing, restores
+the frequencies in Hz and records a warning. This also keeps both auto
+spectra aligned with a rebinned cross spectrum. Saved results retain
+their original grids.
+
 Integrated power uses each frequency bin's effective width. Logarithmic
 rebinning keeps the original frequency spacing in Stingray's ``df`` and the
 per-bin rebin factors in ``k``. The effective widths are ``df * k``.
