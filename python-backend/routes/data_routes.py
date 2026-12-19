@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from models.event_formats import InputEventFormat
+from models.event_formats import InputEventFormat, TimeOrigin
 from models.event_selection import EventSelection
 from services.data_service import DataService
 from services.derived_events import GTI_STRATEGIES, DerivedEventService
@@ -116,6 +116,7 @@ class LoadByTimeRangeRequest(GrantedInputRequest):
     start_time: TimeValue
     end_time: TimeValue
     scan_all_times: bool = False
+    time_origin: TimeOrigin = "auto"
     fmt: InputEventFormat = "ogip"
     notes: Optional[NoteText] = None
 
@@ -156,6 +157,7 @@ class SingleFileConfig(OptionalRmfRequest):
     use_partial_loading: bool = False
     partial_mode: Literal["time_range", "event_count"] = "time_range"
     scan_all_times: bool = False
+    time_origin: TimeOrigin = "auto"
     time_range_start: Optional[TimeValue] = None
     time_range_end: Optional[TimeValue] = None
     event_start_index: Optional[int] = Field(default=None, ge=0, le=100_000_000)
@@ -196,6 +198,7 @@ class BatchLoadEventListRequest(StrictRequest):
     shared_skip_checks: bool = False
     shared_use_partial_loading: bool = False
     shared_partial_mode: Literal["time_range", "event_count"] = "time_range"
+    shared_time_origin: TimeOrigin = "auto"
     shared_time_range_start: Optional[TimeValue] = None
     shared_time_range_end: Optional[TimeValue] = None
     shared_event_start_index: Optional[int] = Field(default=None, ge=0, le=100_000_000)
@@ -551,6 +554,7 @@ async def load_event_list_by_time_range(
         start_time=request.start_time,
         end_time=request.end_time,
         scan_all_times=request.scan_all_times,
+        time_origin=request.time_origin,
         fmt=request.fmt,
         notes=request.notes,
     )
@@ -680,6 +684,7 @@ async def load_batch_event_lists(
         shared_skip_checks=request.shared_skip_checks,
         shared_use_partial_loading=request.shared_use_partial_loading,
         shared_partial_mode=request.shared_partial_mode,
+        shared_time_origin=request.shared_time_origin,
         shared_time_range_start=request.shared_time_range_start,
         shared_time_range_end=request.shared_time_range_end,
         shared_event_start_index=request.shared_event_start_index,
@@ -721,6 +726,7 @@ async def load_batch_event_lists_stream(
             shared_skip_checks=request.shared_skip_checks,
             shared_use_partial_loading=request.shared_use_partial_loading,
             shared_partial_mode=request.shared_partial_mode,
+            shared_time_origin=request.shared_time_origin,
             shared_time_range_start=request.shared_time_range_start,
             shared_time_range_end=request.shared_time_range_end,
             shared_event_start_index=request.shared_event_start_index,

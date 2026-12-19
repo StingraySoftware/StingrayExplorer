@@ -15,6 +15,13 @@ InputEventFormat = Literal[
     "ascii.ecsv",
 ]
 OutputEventFormat = Literal["hdf5", "ascii.ecsv"]
+TimeOrigin = Literal["auto", "absolute", "gti_start"]
+
+
+def require_time_origin(value: Any) -> TimeOrigin:
+    if not isinstance(value, str) or value not in get_args(TimeOrigin):
+        raise ValueError("Choose auto, absolute or gti_start for the time origin")
+    return cast(TimeOrigin, value)
 
 INPUT_EVENT_FORMATS: Final[frozenset[str]] = frozenset(
     cast(tuple[str, ...], get_args(InputEventFormat))
@@ -59,6 +66,8 @@ def require_batch_input_formats(
     validated_files: list[dict[str, Any]] = []
     for index, file_config in enumerate(files):
         validated_config = dict(file_config)
+        if "time_origin" in validated_config:
+            require_time_origin(validated_config["time_origin"])
         if "fmt" in validated_config:
             try:
                 validated_config["fmt"] = require_input_event_format(

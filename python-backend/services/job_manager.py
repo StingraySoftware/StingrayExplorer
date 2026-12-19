@@ -17,6 +17,8 @@ from datetime import datetime, timezone
 from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Tuple
 
 from models.event_formats import (
+    TimeOrigin,
+    require_time_origin,
     require_batch_input_formats,
     require_input_event_format,
     shared_batch_formats,
@@ -536,9 +538,11 @@ class JobManager:
         file_grant: str | None = None,
         rmf_grant: str | None = None,
         scan_all_times: bool = False,
+        time_origin: TimeOrigin = "auto",
     ) -> Job:
         """Pin all local inputs before scheduling a single load."""
         fmt = require_input_event_format(fmt)
+        require_time_origin(time_origin)
         name_error = validate_derived_name(name)
         if name_error:
             raise ValueError(name_error)
@@ -574,6 +578,7 @@ class JobManager:
                 "partial_mode": partial_mode,
                 "time_range_start": time_range_start,
                 "scan_all_times": scan_all_times,
+                "time_origin": time_origin,
                 "time_range_end": time_range_end,
                 "event_start_index": event_start_index,
                 "event_count": event_count,
@@ -609,8 +614,10 @@ class JobManager:
         shared_event_start_index: Optional[int] = None,
         shared_event_count: Optional[int] = None,
         shared_rmf_grant: str | None = None,
+        shared_time_origin: TimeOrigin = "auto",
     ) -> Job:
         """Pin every batch input before scheduling any scientific work."""
+        require_time_origin(shared_time_origin)
         files, shared_fmt = require_batch_input_formats(files, shared_fmt)
         for item in files:
             name_error = validate_derived_name(item.get("name", ""))
@@ -680,6 +687,7 @@ class JobManager:
                 "shared_skip_checks": shared_skip_checks,
                 "shared_use_partial_loading": shared_use_partial_loading,
                 "shared_partial_mode": shared_partial_mode,
+                "shared_time_origin": shared_time_origin,
                 "shared_time_range_start": shared_time_range_start,
                 "shared_time_range_end": shared_time_range_end,
                 "shared_event_start_index": shared_event_start_index,
@@ -915,6 +923,7 @@ class JobManager:
                         name=params["name"],
                         start_time=params["time_range_start"],
                         scan_all_times=params.get("scan_all_times", False),
+                        time_origin=params.get("time_origin", "auto"),
                         end_time=params["time_range_end"],
                         fmt=params["fmt"],
                         notes=params.get("notes"),
@@ -999,6 +1008,7 @@ class JobManager:
                     skip_checks = params.get("shared_skip_checks", False)
                     use_partial = params.get("shared_use_partial_loading", False)
                     partial_mode = params.get("shared_partial_mode", "time_range")
+                    time_origin = params.get("shared_time_origin", "auto")
                     range_start = params.get("shared_time_range_start")
                     range_end = params.get("shared_time_range_end")
                     event_start = params.get("shared_event_start_index")
@@ -1010,7 +1020,10 @@ class JobManager:
                     high_precision = file_config.get("high_precision", False)
                     skip_checks = file_config.get("skip_checks", False)
                     use_partial = file_config.get("use_partial_loading", False)
-                    partial_mode = file_config.get("partial_mode", "time_range")
+                    # FileConfig accepts an omitted or null mode as a time
+                    # range. model_dump includes that key with value None.
+                    partial_mode = file_config.get("partial_mode") or "time_range"
+                    time_origin = file_config.get("time_origin", "auto")
                     range_start = file_config.get("time_range_start")
                     range_end = file_config.get("time_range_end")
                     event_start = file_config.get("event_start_index")
@@ -1024,6 +1037,7 @@ class JobManager:
                             name=name,
                             start_time=range_start,
                             scan_all_times=file_config.get("scan_all_times", False),
+                            time_origin=time_origin,
                             end_time=range_end,
                             fmt=fmt,
                             notes=notes,

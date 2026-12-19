@@ -14,7 +14,7 @@ from fastapi import APIRouter, HTTPException, Path, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from models.event_formats import InputEventFormat
+from models.event_formats import InputEventFormat, TimeOrigin
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +88,7 @@ class SubmitLoadJobRequest(OptionalRmfRequest):
         default="time_range", description="Partial loading mode"
     )
     scan_all_times: bool = False
+    time_origin: TimeOrigin = "auto"
     time_range_start: Optional[TimeValue] = Field(
         default=None, description="Start time for time range loading"
     )
@@ -131,6 +132,7 @@ class FileConfig(OptionalRmfRequest):
     use_partial_loading: Optional[bool] = None
     partial_mode: Optional[Literal["time_range", "event_count"]] = None
     scan_all_times: bool = False
+    time_origin: TimeOrigin = "auto"
     time_range_start: Optional[TimeValue] = None
     time_range_end: Optional[TimeValue] = None
     event_start_index: Optional[int] = Field(default=None, ge=0, le=100_000_000)
@@ -183,6 +185,7 @@ class SubmitBatchJobRequest(StrictRequest):
     shared_partial_mode: Literal["time_range", "event_count"] = Field(
         default="time_range", description="Shared partial loading mode"
     )
+    shared_time_origin: TimeOrigin = "auto"
     shared_time_range_start: Optional[TimeValue] = Field(
         default=None, description="Shared time range start"
     )
@@ -299,6 +302,7 @@ async def submit_load_job(request: Request, body: SubmitLoadJobRequest) -> ApiRe
             partial_mode=body.partial_mode,
             time_range_start=body.time_range_start,
             scan_all_times=body.scan_all_times,
+            time_origin=body.time_origin,
             time_range_end=body.time_range_end,
             event_start_index=body.event_start_index,
             event_count=body.event_count,
@@ -347,6 +351,7 @@ async def submit_batch_job(
             shared_skip_checks=body.shared_skip_checks,
             shared_use_partial_loading=body.shared_use_partial_loading,
             shared_partial_mode=body.shared_partial_mode,
+            shared_time_origin=body.shared_time_origin,
             shared_time_range_start=body.shared_time_range_start,
             shared_time_range_end=body.shared_time_range_end,
             shared_event_start_index=body.shared_event_start_index,

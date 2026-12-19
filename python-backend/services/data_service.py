@@ -43,6 +43,8 @@ except ImportError:  # Optional format support must not prevent app startup.
     h5py = None
 
 from models.event_formats import (
+    TimeOrigin,
+    require_time_origin,
     require_batch_input_formats,
     require_input_event_format,
     shared_batch_formats,
@@ -2742,6 +2744,7 @@ class DataService(BaseService):
         file_grant: str | None = None,
         *,
         scan_all_times: bool = False,
+        time_origin: TimeOrigin = "auto",
         additional_columns: Optional[List[str]] = None,
         _file_source: GrantedReadFile | None = None,
         _rmf_source: GrantedReadFile | None = None,
@@ -2749,6 +2752,7 @@ class DataService(BaseService):
     ) -> Dict[str, Any]:
         """Load a time slice after retaining the exact granted input."""
         fmt = require_input_event_format(fmt)
+        require_time_origin(time_origin)
         name_error = validate_derived_name(name)
         if name_error:
             raise ValueError(name_error)
@@ -2770,6 +2774,7 @@ class DataService(BaseService):
                 additional_columns=additional_columns,
                 rmf_source=_rmf_source,
                 scan_all_times=scan_all_times,
+                time_origin=time_origin,
             )
 
     def _load_event_list_by_time_range_from_stream(
@@ -2783,6 +2788,7 @@ class DataService(BaseService):
         cancellation_check=None,
         *,
         scan_all_times=False,
+        time_origin: TimeOrigin = "auto",
         additional_columns=None,
         rmf_source=None,
     ) -> Dict[str, Any]:
@@ -2795,8 +2801,9 @@ class DataService(BaseService):
         Args:
             file_path: Path to the FITS event file
             name: Name to assign to the loaded event list
-            start_time: Start time (in seconds from file start or absolute)
-            end_time: End time (in seconds from file start or absolute)
+            start_time: Inclusive lower bound in seconds
+            end_time: Exclusive upper bound in seconds
+            time_origin: Event clock, first GTI start or legacy auto selection
             fmt: File format (only FITS formats supported for lazy loading)
             notes: Optional user notes/comments about this data
 
@@ -2860,8 +2867,18 @@ class DataService(BaseService):
                 total_events = _event_row_count(reader)
                 _raise_if_cancelled(cancellation_check)
 
-                # Calculate absolute times if relative times are provided
-                # If start_time is small (< 1000), treat as relative to GTI start
+                has_gti = original_gti is not None and len(original_gti) > 0
+                if time_origin == "gti_start" and not has_gti:
+                    return self.create_result(
+                        success=False, data=None,
+                        message="Offsets require a first GTI. Choose absolute event times for this file.",
+                        error="Missing GTI for relative time range",
+                    )
+                # Only legacy auto mode infers an origin from the numeric bounds.
+                relative = has_gti and (
+                    time_origin == "gti_start"
+                    or (time_origin == "auto" and start_time < 1000 and end_time < 1000)
+                )
                 # Corrected intervals are already on the returned photon clock.
                 converted = clock is not None and clock.changed
                 offset = 0 if converted or aligned_gtis is not None or original_gti is None else reader.timezero
@@ -2870,13 +2887,12 @@ class DataService(BaseService):
                         success=False, data=None, message="No common good time intervals",
                         error="Empty time range",
                     )
-                if original_gti is not None and len(original_gti) > 0:
+                if has_gti:
                     gti_start = float(original_gti[0, 0])
                     gti_end = float(original_gti[-1, 1])
                     total_duration = float(np.sum(original_gti[:, 1] - original_gti[:, 0]))
 
-                    # If times look relative (small values), convert to absolute
-                    if start_time < 1000 and end_time < 1000:
+                    if relative:
                         abs_start = gti_start + start_time
                         abs_end = gti_start + end_time
                     else:
@@ -2906,7 +2922,7 @@ class DataService(BaseService):
                     hdus[1] is not reader.data_hdu if hdus is not None
                     else file_type_info["details"].get("extension_index", 1) != 1
                 )
-                absolute_clock = bool(offset) and not (start_time < 1000 and end_time < 1000)
+                absolute_clock = bool(offset) and not relative
                 exact_slice = converted or original_gti is not None and len(original_gti) > 0 and (
                     aligned_gtis is not None or absolute_clock or later_extension
                     or reader.time_column.upper() != "TIME"
@@ -3039,6 +3055,8 @@ class DataService(BaseService):
                     "method": "time_range",
                     "scanned_all_times": scanned_all_times,
                     "requested_range": [start_time, end_time],
+                    "time_origin": time_origin,
+                    "resolved_time_origin": "gti_start" if relative else "absolute",
                     "actual_range": [float(abs_start + offset), float(abs_end + offset)],
                     "loaded_duration": loaded_duration,
                     "total_file_duration": total_duration,
@@ -3048,6 +3066,16 @@ class DataService(BaseService):
                     else 0,
                 },
             }
+
+            if time_origin != "auto":
+                event_list.gti_selection = {
+                    "operation": "fits_time_range",
+                    "units": "s",
+                    "time_origin": time_origin,
+                    "requested_range": [start_time, end_time],
+                    "actual_range": list(summary["lazy_loading_info"]["actual_range"]),
+                    "scanned_all_times": scanned_all_times,
+                }
 
             message = (
                 f"Lazy loaded '{name}': {len(event_list.time)} events "
@@ -3746,6 +3774,7 @@ class DataService(BaseService):
         shared_event_count: Optional[int] = None,
         max_workers: Optional[int] = None,
         *,
+        shared_time_origin: TimeOrigin = "auto",
         _file_sources: List[GrantedReadFile] | None = None,
         _rmf_sources: List[GrantedReadFile | None] | None = None,
         _shared_rmf_source: GrantedReadFile | None = None,
@@ -3753,6 +3782,7 @@ class DataService(BaseService):
         _on_file_complete: Callable[[Dict[str, Any]], None] | None = None,
     ) -> Dict[str, Any]:
         """Pin an entire batch before loading and never reopen selected paths."""
+        require_time_origin(shared_time_origin)
         files, shared_fmt = require_batch_input_formats(files, shared_fmt)
         for item in files:
             name_error = validate_derived_name(item.get("name", ""))
@@ -3846,6 +3876,7 @@ class DataService(BaseService):
                     skip_checks = shared_skip_checks
                     use_partial = shared_use_partial_loading
                     partial_mode = shared_partial_mode
+                    time_origin = shared_time_origin
                     range_start = shared_time_range_start
                     range_end = shared_time_range_end
                     event_start = shared_event_start_index
@@ -3858,6 +3889,7 @@ class DataService(BaseService):
                     skip_checks = bool(item.get("skip_checks", False))
                     use_partial = bool(item.get("use_partial_loading", False))
                     partial_mode = item.get("partial_mode", "time_range")
+                    time_origin = item.get("time_origin", "auto")
                     range_start = item.get("time_range_start")
                     range_end = item.get("time_range_end")
                     event_start = item.get("event_start_index")
@@ -3878,6 +3910,7 @@ class DataService(BaseService):
                             fmt,
                             notes,
                             scan_all_times=item.get("scan_all_times", False),
+                            time_origin=time_origin,
                             additional_columns=columns,
                             _rmf_source=retained_rmfs[index],
                             _file_source=retained_files[index],
@@ -4002,10 +4035,13 @@ class DataService(BaseService):
         shared_event_start_index: Optional[int] = None,
         shared_event_count: Optional[int] = None,
         max_workers: Optional[int] = None,
+        *,
+        shared_time_origin: TimeOrigin = "auto",
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """Stream one redacted completion event as each file finishes."""
         # Format policy is an admission decision, not a runtime SSE failure.
         # Preserve fail-fast behavior before any worker or native I/O exists.
+        require_time_origin(shared_time_origin)
         files, shared_fmt = require_batch_input_formats(files, shared_fmt)
         cancellation_signal = threading.Event()
         loop = asyncio.get_running_loop()
@@ -4035,6 +4071,7 @@ class DataService(BaseService):
                     shared_event_start_index,
                     shared_event_count,
                     max_workers,
+                    shared_time_origin=shared_time_origin,
                     _cancellation_check=cancellation_signal.is_set,
                     _on_file_complete=enqueue,
                 )
