@@ -7,6 +7,23 @@ It uses the harnesses documented below. The extracted-app smoke checks launch,
 runtime isolation, and clean shutdown. Named workflow acceptance also exercises
 the actual analysis, persistence, and export paths.
 
+## Toolbar accessibility and reduced motion
+
+Run the real source renderer in an isolated headless Chromium session using
+the Playwright tools from the desktop acceptance setup below.
+
+```sh
+node e2e/toolbar-accessibility.mjs --tools-dir /tmp/stingray-workspace-acceptance-tools
+```
+
+Install Chromium for that Playwright version if it is unavailable. Use
+`--browser-executable` with the path to an existing compatible Chromium
+binary when appropriate. The check verifies the visible Home content with
+reduced motion, the normal-motion preference, the processing indicator's
+keyboard focus, and the navigation and toolbar controls. It does not need to
+start Python, load an observation or intercept any API responses. The
+temporary renderer cache and browser session are closed after each run.
+
 ## RXTE analysis forms
 
 Run the following checks from the repository root with the project Python

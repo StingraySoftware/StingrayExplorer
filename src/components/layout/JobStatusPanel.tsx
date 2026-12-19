@@ -51,7 +51,8 @@ const getStatusIcon = (status: JobStatus): React.ReactNode => {
     case 'pending':
       return <HourglassEmptyIcon fontSize="small" color="action" />;
     case 'running':
-      return <SyncIcon fontSize="small" color="primary" sx={{ animation: 'spin 1s linear infinite' }} />;
+      return <SyncIcon fontSize="small" color="primary" sx={{ animation: 'spin 1s linear infinite',
+        '@media (prefers-reduced-motion: reduce)': { animation: 'none' } }} />;
     case 'completed':
       return <CheckCircleIcon fontSize="small" color="success" />;
     case 'failed':

@@ -285,3 +285,18 @@ body::after {
   border-top-color: #00d4aa;
   animation: spin 1s ease-in-out infinite;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .stagger-reveal > *,
+  .animate-fade-in,
+  .animate-slide-in,
+  .animate-fade-in-up,
+  .loading-spinner {
+    animation: none;
+  }
+
+  /* The reveal animation normally changes initially transparent content. */
+  .stagger-reveal > * {
+    opacity: 1;
+  }
+}

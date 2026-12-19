@@ -209,6 +209,7 @@ const Header: React.FC<HeaderProps> = ({
           edge="start"
           color="inherit"
           aria-label="toggle sidebar"
+          aria-expanded={sidebarOpen}
           onClick={onToggleSidebar}
           className="titlebar-no-drag"
           sx={{ mr: 2, color: 'text.primary' }}
@@ -388,6 +389,7 @@ const Header: React.FC<HeaderProps> = ({
                   fontSize: 10,
                   color: isReady ? '#22c55e' : error ? '#ef4444' : '#f59e0b',
                   animation: isReady ? 'glowPulse 3s ease-in-out infinite' : 'none',
+                  '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
                   filter: isReady ? 'drop-shadow(0 0 4px rgba(34, 197, 94, 0.5))' : 'none',
                 }}
               />
@@ -416,6 +418,7 @@ const Header: React.FC<HeaderProps> = ({
           <Tooltip title="Restart Python backend">
             <IconButton
               color="inherit"
+              aria-label="Restart Python backend"
               onClick={handleRestartBackend}
               sx={{ color: 'text.secondary' }}
             >
@@ -427,6 +430,7 @@ const Header: React.FC<HeaderProps> = ({
           <Tooltip title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}>
             <IconButton
               color="inherit"
+              aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
               onClick={toggleDarkMode}
               sx={{ color: 'text.secondary' }}
             >
@@ -448,6 +452,7 @@ const Header: React.FC<HeaderProps> = ({
             edge="end"
             color="inherit"
             aria-label="toggle right toolbar"
+            aria-expanded={rightToolbarOpen}
             onClick={onToggleRightToolbar}
             className="titlebar-no-drag"
             sx={{

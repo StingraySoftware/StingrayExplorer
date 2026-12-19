@@ -137,6 +137,7 @@ const HomePage: React.FC = () => {
                 `,
                 pointerEvents: 'none',
                 animation: 'starTwinkle 8s ease-in-out infinite alternate',
+                '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
               }
             : {},
         }}

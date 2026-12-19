@@ -318,13 +318,27 @@ const RightToolbar: React.FC<RightToolbarProps> = ({ visible = true }) => {
           </Box>
         }
         placement="left"
+        describeChild
       >
-        <Box sx={{ position: 'relative', display: 'inline-flex' }}>
-          <IconButton
-            size="small"
-            color={isProcessing ? 'primary' : 'default'}
+        <Box
+          role="status"
+          aria-label={`${isProcessing ? processingMessage || 'Processing...' : 'System idle'}. Backend: ${backendReady ? `Connected (port ${backendPort})` : 'Disconnected'}`}
+          tabIndex={0}
+          sx={{
+            position: 'relative', display: 'inline-flex', borderRadius: '50%',
+            '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 1 },
+          }}
+        >
+          <Box
+            component="span"
             sx={{
+              display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+              p: '5px', color: isProcessing ? 'primary.main' : 'action.active',
               animation: isProcessing ? 'pulse 1.5s infinite' : 'none',
+              '@media (prefers-reduced-motion: reduce)': {
+                animation: 'none',
+                '& .MuiCircularProgress-root, & .MuiCircularProgress-circle': { animation: 'none' },
+              },
               '@keyframes pulse': {
                 '0%': { opacity: 0.6 },
                 '50%': { opacity: 1 },
@@ -341,7 +355,7 @@ const RightToolbar: React.FC<RightToolbarProps> = ({ visible = true }) => {
             ) : (
               <HourglassEmptyIcon fontSize="small" />
             )}
-          </IconButton>
+          </Box>
           {/* Backend status dot */}
           <Box
             sx={{
@@ -355,6 +369,7 @@ const RightToolbar: React.FC<RightToolbarProps> = ({ visible = true }) => {
               border: '1px solid',
               borderColor: 'background.paper',
               animation: backendReady ? 'statusPulse 3s ease-in-out infinite' : 'none',
+              '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
               boxShadow: backendReady ? '0 0 6px rgba(34, 197, 94, 0.4)' : 'none',
             }}
           />
@@ -365,10 +380,13 @@ const RightToolbar: React.FC<RightToolbarProps> = ({ visible = true }) => {
       <Tooltip title={monitoringActive ? 'System resources (click to configure)' : 'Start resource monitoring'} placement="left">
         <IconButton
           size="small"
+          aria-label={monitoringActive ? 'System resources (click to configure)' : 'Start resource monitoring'}
+          aria-expanded={Boolean(resourcesAnchor)}
           onClick={(e) => setResourcesAnchor(e.currentTarget)}
           color={getResourceColor()}
           sx={{
             animation: monitoringActive ? 'pulse-slow 3s infinite' : 'none',
+            '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
             '@keyframes pulse-slow': {
               '0%, 100%': { opacity: 1 },
               '50%': { opacity: 0.7 },
@@ -383,6 +401,8 @@ const RightToolbar: React.FC<RightToolbarProps> = ({ visible = true }) => {
       <Tooltip title={logPanelOpen ? 'Hide console' : 'Show console'} placement="left">
         <IconButton
           onClick={handleToggleTerminal}
+          aria-label={logPanelOpen ? 'Hide console' : 'Show console'}
+          aria-expanded={logPanelOpen}
           size="small"
           color={logPanelOpen ? 'primary' : 'default'}
         >
@@ -398,6 +418,8 @@ const RightToolbar: React.FC<RightToolbarProps> = ({ visible = true }) => {
       <Tooltip title="Notifications" placement="left">
         <IconButton
           onClick={(e) => setNotificationsAnchor(e.currentTarget)}
+          aria-label="Notifications"
+          aria-expanded={Boolean(notificationsAnchor)}
           size="small"
         >
           <Badge badgeContent={unreadNotificationCount} color="error" max={9}>
@@ -410,6 +432,8 @@ const RightToolbar: React.FC<RightToolbarProps> = ({ visible = true }) => {
       <Tooltip title="Help & Support" placement="left">
         <IconButton
           onClick={(e) => setHelpAnchor(e.currentTarget)}
+          aria-label="Help & Support"
+          aria-expanded={Boolean(helpAnchor)}
           size="small"
         >
           <HelpOutlineIcon fontSize="small" />
@@ -420,6 +444,8 @@ const RightToolbar: React.FC<RightToolbarProps> = ({ visible = true }) => {
       <Tooltip title="Debug tools" placement="left">
         <IconButton
           onClick={(e) => setDebugAnchor(e.currentTarget)}
+          aria-label="Debug tools"
+          aria-expanded={Boolean(debugAnchor)}
           size="small"
         >
           <BugReportIcon fontSize="small" />
@@ -437,6 +463,7 @@ const RightToolbar: React.FC<RightToolbarProps> = ({ visible = true }) => {
       <Tooltip title="About Stingray Explorer" placement="left">
         <IconButton
           onClick={() => setAboutOpen(true)}
+          aria-label="About Stingray Explorer"
           size="small"
         >
           <InfoIcon fontSize="small" />
@@ -445,7 +472,7 @@ const RightToolbar: React.FC<RightToolbarProps> = ({ visible = true }) => {
 
       {/* Quit */}
       <Tooltip title="Quit application" placement="left">
-        <IconButton onClick={handleQuitApp} size="small" color="error">
+        <IconButton onClick={handleQuitApp} aria-label="Quit application" size="small" color="error">
           <LogoutIcon fontSize="small" />
         </IconButton>
       </Tooltip>

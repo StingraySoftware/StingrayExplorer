@@ -95,6 +95,7 @@ const PageTemplate: React.FC<PageTemplateProps> = ({
               color: 'text.disabled',
               mb: 2,
               animation: 'statusPulse 3s ease-in-out infinite',
+              '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
             }}
           />
           <Typography
