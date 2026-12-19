@@ -18,6 +18,7 @@ interface Delay extends Components {
   amplitude: number;
   relative_residual_power: number;
   norm: string;
+  metadata?: { units?: Record<string, string> };
   parent_result_id: string;
   warnings: string[];
 }
@@ -41,6 +42,7 @@ export default function CrossDelay({ page, name, id, disabled }: {
   const [cancelError, setCancelError] = useState('');
   const runner = useAnalysisRunner<Delay>(page + ' delay fit');
   const { result, job, running, backendAvailable, resultInputs, resultIdentity } = runner;
+  const powerLabel = [result?.norm, result?.metadata?.units?.cross_real].filter(Boolean).join(', ');
   const min = parseNumber(low);
   const max = parsePositiveNumber(high);
   const duration = parsePositiveNumber(limit);
@@ -98,14 +100,14 @@ export default function CrossDelay({ page, name, id, disabled }: {
     {result?.warnings.map((message, index) => <Alert severity="warning" key={index}>{message}</Alert>)}
     {result && <>
       <Typography variant="subtitle2">
-        Delay {result.delay.toPrecision(7)} s · Magnitude {result.amplitude.toPrecision(6)} ({result.norm})
+        Delay {result.delay.toPrecision(7)} s · Magnitude {result.amplitude.toPrecision(6)} ({powerLabel})
         {' '}· Residual power fraction {result.relative_residual_power.toPrecision(6)}
       </Typography>
       {(['real', 'imag'] as const).map(part => (
         <PlotlyChart key={part} workspaceKey={key + part + resultIdentity?.resultId} data={delayTraces(result, part)}
           layout={{
             xaxis: { title: { text: 'Frequency (Hz)' } },
-            yaxis: { title: { text: (part === 'real' ? 'Real' : 'Imaginary') + ' cross power (' + result.norm + ')' } },
+            yaxis: { title: { text: (part === 'real' ? 'Real' : 'Imaginary') + ' cross power (' + powerLabel + ')' } },
           }} height={300} />
       ))}
     </>}

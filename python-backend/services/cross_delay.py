@@ -179,6 +179,14 @@ class DelayService(BaseService):
                         "abs": "ct2 / (Hz s2)",
                         "none": "ct2",
                     }[data["norm"]]
+                    units = {
+                        "freq": "Hz",
+                        **{
+                            key: unit
+                            for key in data
+                            if key.endswith(("_real", "_imag"))
+                        },
+                    }
                     issue = publish_record(
                         self.state,
                         name,
@@ -195,14 +203,7 @@ class DelayService(BaseService):
                             method="unweighted_complex_least_squares",
                             sign="positive_first_lags_second",
                         ),
-                        units={
-                            "freq": "Hz",
-                            **{
-                                key: unit
-                                for key in data
-                                if key.endswith(("_real", "_imag"))
-                            },
-                        },
+                        units=units,
                     )
                     if issue:
                         raise ValueError(issue)
@@ -213,7 +214,7 @@ class DelayService(BaseService):
                     result_id=stored.get("stored_result", {}).get("result_id", ""),
                 ), self.create_result(
                     True,
-                    data,
+                    {**data, "metadata": {"units": units}},
                     "Fitted cross-spectrum delay",
                     warnings=data["warnings"],
                     **stored,

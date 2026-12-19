@@ -205,7 +205,9 @@ async def run():
     ]
     app.add_api_route(dynamic, create_dynamical_power_spectrum, methods=["POST"])
     cross_children = {}
+    cross_delay = "/api/modeling/cross-delay"
     if "--cross-workflows" in sys.argv[2:]:
+        from routes.modeling_routes import fit_delay
         from routes.spectrum_routes import (
             complex_covariance, cospectral_significance, create_averaged_cross_spectrum,
             create_cross_spectrum, lightcurve_pair, renormalize_cross,
@@ -235,6 +237,9 @@ async def run():
             cross_children[endpoint] = fields
 
         cross_capture = json.loads((root / "src/test/rxteCrossSpectrum.json").read_bytes())
+        delay_capture = json.loads((root / "src/test/rxteCrossDelayView.json").read_bytes())
+        app.add_api_route(cross_delay, fit_delay, methods=["POST"])
+        allowed[cross_delay] = []
         for key, route, handler in (
             ("single", "cross-spectrum", create_cross_spectrum),
             ("averaged", "averaged-cross-spectrum", create_averaged_cross_spectrum),
@@ -446,6 +451,14 @@ async def run():
                 accepted = [] if parent is None else [
                     dict(cross_children[request.url.path], name="curve_pair_view",
                          expected_result_id=parent.result_identity["result_id"])
+                ]
+            elif request.url.path == cross_delay:
+                parent = state.get_spectrum_data("m82_cross_single")
+                accepted = [] if parent is None else [
+                    dict(delay_capture["params"], name="m82_cross_single",
+                         expected_result_id=parent.result_identity["result_id"],
+                         output_name=name, background=True)
+                    for name in ("m82_delay_single", "m82_delay_cancel")
                 ]
             elif simulator_workflows and request.url.path == simulator_prefix + "recover":
                 current = recovery_request(state)
