@@ -26,6 +26,38 @@ export interface ApiResponse<T = unknown> {
   stored_result?: StoredResultIdentity;
 }
 
+interface HttpErrorFields {
+  detail?: unknown;
+  message?: string;
+  error?: string;
+  warnings?: unknown;
+}
+
+/** Preserve actionable validation details and scientific advisories on HTTP failures. */
+export function apiHttpFailure<T>(status: number, statusText: string, errorData: HttpErrorFields): ApiResponse<T> {
+  const validationMessage = Array.isArray(errorData.detail)
+    ? errorData.detail
+        .map((issue: { loc?: Array<string | number>; msg?: string }) => {
+          const field = issue.loc?.slice(1).join('.') || 'request';
+          return `${field}: ${issue.msg || 'invalid value'}`;
+        })
+        .join('; ')
+    : typeof errorData.detail === 'string'
+      ? errorData.detail
+      : null;
+  return {
+    success: false,
+    data: null,
+    message: errorData.message || validationMessage || `HTTP error: ${status}`,
+    error: errorData.error || validationMessage || statusText,
+    warnings: Array.isArray(errorData.warnings)
+      ? errorData.warnings.filter(
+          (warning: unknown): warning is string => typeof warning === 'string'
+        )
+      : undefined,
+  };
+}
+
 class ApiClient {
   private baseUrl: string = 'http://127.0.0.1:8765';
   private port: number = 8765;
@@ -99,27 +131,7 @@ class ApiClient {
         const errorData = await response.json().catch(() => ({}));
         if (!isBackendEpochCurrent(epoch)) return obsoleteResponse();
         console.error(`[ApiClient] HTTP ${response.status}`);
-        const validationMessage = Array.isArray(errorData.detail)
-          ? errorData.detail
-              .map((issue: { loc?: Array<string | number>; msg?: string }) => {
-                const field = issue.loc?.slice(1).join('.') || 'request';
-                return `${field}: ${issue.msg || 'invalid value'}`;
-              })
-              .join('; ')
-          : typeof errorData.detail === 'string'
-            ? errorData.detail
-            : null;
-        return {
-          success: false,
-          data: null,
-          message: errorData.message || validationMessage || `HTTP error: ${response.status}`,
-          error: errorData.error || validationMessage || response.statusText,
-          warnings: Array.isArray(errorData.warnings)
-            ? errorData.warnings.filter(
-                (warning: unknown): warning is string => typeof warning === 'string'
-              )
-            : undefined,
-        };
+        return apiHttpFailure<T>(response.status, response.statusText, errorData);
       }
 
       const data = await response.json();

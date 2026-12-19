@@ -6,7 +6,7 @@ import { BackendStatusStore } from '../electron/backendStatus';
 import { apiClient } from '@/api/client';
 import type { BackendStatus, BackendStatusSource } from '@/types/backendStatus';
 
-export function actualJobBackend() {
+export function actualJobBackend(module = 'tests.serve_rxte_job_stream') {
   const listeners = new Set<(status: BackendStatus) => void>();
   const status = new BackendStatusStore(next => {
     for (const listener of listeners) listener(next);
@@ -22,6 +22,7 @@ export function actualJobBackend() {
   let port = 0;
   let previous: number;
   let exitOutsideLifecycle: (() => Promise<void>) | undefined;
+  let stopDelay: Promise<void> | undefined;
   const lifecycle = new BackendLifecycle({
     publish: transition => status.publish(transition),
     onError: error => { throw error; },
@@ -30,11 +31,12 @@ export function actualJobBackend() {
       let ready = false;
       return {
         async start() {
-          const backend = spawn('python', ['-B', '-m', 'tests.serve_rxte_job_stream', String(port)], {
+          const backend = spawn('python', ['-B', '-m', module, String(port)], {
             cwd: 'python-backend', stdio: ['pipe', 'pipe', 'inherit'],
           });
           const closed = once(backend, 'close');
           close = async () => {
+            if (stopDelay) await stopDelay;
             control = undefined;
             exitOutsideLifecycle = undefined;
             if (!backend.stdin.writableEnded) backend.stdin.end();
@@ -78,6 +80,12 @@ export function actualJobBackend() {
       try { await lifecycle.stop(); } finally { await apiClient.setPort(previous); }
     },
     restart: () => lifecycle.restart(),
+    holdNextStop() {
+      if (stopDelay) throw new Error('Already holding process shutdown');
+      let release!: () => void;
+      stopDelay = new Promise<void>(resolve => { release = resolve; });
+      return () => { stopDelay = undefined; release(); };
+    },
     async exitUnexpectedly() {
       if (!exitOutsideLifecycle) throw new Error('Backend is unavailable');
       await exitOutsideLifecycle();
