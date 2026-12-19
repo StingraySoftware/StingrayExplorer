@@ -336,7 +336,19 @@ class ColorService(BaseService):
                     warnings.append(message)
 
             exposure_total = float(np.sum(durations))
-            exposure_used = float(np.sum(stops - starts))
+            # Stingray's endpoint tolerance can put the last nominal stop
+            # just outside its GTI. Clip only the exposure, preserving the
+            # actual windows used by get_intensity_evolution for N/T.
+            parent = np.searchsorted(gti[:, 0], starts, side="right") - 1
+            covered = np.maximum(0, np.minimum(stops, gti[parent, 1]) - starts)
+            exposure_used = float(np.sum(covered))
+            lost = float(np.sum((stops - starts) - covered))
+            if lost > 0:
+                warnings.append(
+                    "Stingray's GTI endpoint tolerance extends a segment beyond "
+                    f"its GTI. Coverage excludes {lost:.6g} s outside good time. "
+                    "The intensity and its uncertainty use the nominal segment length."
+                )
             if segment_size is not None:
                 dropped = int(np.count_nonzero(durations + GTI_EPSILON < segment_size))
                 if dropped:

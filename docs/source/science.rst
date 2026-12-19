@@ -587,6 +587,10 @@ in keV or PI channels, in each segment, with Stingray's
 * Segments of the chosen length are laid out inside each good-time interval;
   GTIs shorter than a segment are skipped, with a warning that gives the
   exposure used. Without a segment length each GTI is one segment.
+  Stingray can accept a segment that ends slightly beyond a GTI boundary.
+  In that case the page warns you and reports only the covered time inside
+  that GTI. The segment edges, intensity and its uncertainty retain
+  Stingray's nominal duration.
 * A segment with no photons in one of a colour's bands has no colour and is
   left as a gap. Stingray skips segments with at most one photon; the page
   reports how many.
