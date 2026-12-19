@@ -929,3 +929,56 @@ The mismatch must leave the two loaded lists intact. Save a new project
 and run ``python -m tests.check_rxte_batch columns PROJECT.srproj``.
 Expect 3,518 ECSV rows and 257 OGIP events. Require exact agreement with
 the centered FITS times, anodes, direct Stingray arrays and clipped GTIs.
+
+
+Linear Fourier groups and a constant noise fit
+-----------------------------------------------
+
+Use the RXTE PCA M82 observation described above and Stingray's
+`power spectrum <https://docs.stingray.science/en/stable/notebooks/Powerspectrum/Powerspectrum_tutorial.html>`_,
+`cross spectrum <https://docs.stingray.science/en/stable/notebooks/Crossspectrum/Crossspectrum_tutorial.html>`_
+and `modeling <https://docs.stingray.science/en/stable/notebooks/Modeling/ModelingExamples.html>`_
+examples. From ``python-backend``, create a fresh input file.
+
+.. code-block:: console
+
+   python -m tests.check_rxte_linear linear-input.srproj --prepare
+
+#. Open the project. In **Avg Power Spectrum** choose ``m82``. In
+   **Avg Cross Spectrum** use ``soft`` (PI 0–63) first and ``hard``
+   (PI 64–255) second. For each page use 0.125 s bins, 4.75 s segments,
+   Leahy normalization and the original intersected GTIs. Keep streaming
+   off. Store the originals as ``m82_avg`` and ``m82_cross``.
+#. On each page turn off **Logarithmic** and apply factor 2. Store as
+   ``m82_pairs`` and ``m82_cross_pairs``, respectively. Check the warnings
+   about rounding and the small number of temporal averages. Export
+   each grouped spectrum to ECSV using its default name.
+#. In **Modeling → MLE Fitting** choose ``m82_pairs``. Verify fitting is
+   disabled until **Use grouped Gamma likelihood** is checked. Keep the
+   entire frequency range and the free constant noise preset, starting
+   at 2 with bounds 1e-12 to 1e12. Store as ``m82_constant``. Export
+   the fit as ECSV. Save a new project alongside the three exports.
+
+.. code-block:: console
+
+   python -m tests.check_rxte_linear linear-results.srproj
+
+Expect 3,268 photons (1,703 soft and 1,565 hard) in 20 complete
+segments. The 18 positive frequencies below Nyquist give nine pairs.
+Stingray 2.3.2 drops the final pair through floating-point rounding in
+Hz. Explorer groups on bin indices when needed. The checker compares
+all common frequencies and powers directly, then checks every pair
+against complex sums over the binned photons. Separate quadrature for
+real and imaginary errors assumes independent frequency bins. Direct
+complex squaring in this Stingray version mixes the two components.
+Treat errors with caution given the small sample.
+
+Each pair contributes 40 powers to the Gamma fit. Expect a constant of
+2.24615803 with a local standard error of 0.11838292. The checker uses
+the normalized SciPy Gamma density for the absolute likelihood.
+For averaged powers Stingray 2.3.2 uses a factor of twice the number
+of averages and omits a model-independent constant. Its
+``PSDLogLikelihood`` gain from 2 to the optimum is 5.04358641,
+twice the normalized gain. The optimum is unchanged. Check the saved
+views, axes, units, parameters and uncertainties to absolute and
+relative tolerances of 1e-12 for roundoff on this small grid.
