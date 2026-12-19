@@ -1026,9 +1026,21 @@ def validate_simulated_native_outputs(
             snapshot = record["psd"]["data"]
             if (
                 type(obj) is not stingray.AveragedPowerspectrum
+                or any(
+                    np.ma.is_masked(getattr(obj, field, None))
+                    for field in (
+                        "freq", "power", "power_err", "unnorm_power",
+                        "unnorm_power_err", "dt", "df", "n", "nphots", "m", "gti",
+                        "segment_size", "mean",
+                    )
+                )
                 or not np.array_equal(obj.freq, snapshot["freq"])
                 or not np.array_equal(obj.power, snapshot["power"])
+                or not np.array_equal(obj.gti, record["gti"])
                 or obj.m != snapshot["m"]
+                or obj.n != snapshot["n"]
+                or obj.dt != snapshot["dt"]
+                or obj.segment_size != snapshot["segment_size"]
                 or obj.norm != "leahy"
                 or not _equal(
                     getattr(obj, "result_identity", None),
@@ -1036,6 +1048,23 @@ def validate_simulated_native_outputs(
                 )
             ):
                 _fail("native PSD disagrees with full observation")
+            # The canonical record already verifies these Leahy estimates
+            # against the complete, nonempty measured-count segments. The
+            # native product must also preserve the raw power and statistical
+            # errors used by downstream fits, normalizations and integrations.
+            nphots = snapshot["mean_segment_counts"]
+            normalized = np.asarray(snapshot["power"])
+            unnormalized = normalized * nphots / 2
+            _close(obj.df, snapshot["df"], "native PSD frequency resolution", rtol=1e-12, atol=0)
+            _close(obj.nphots, nphots, "native PSD photon normalization", rtol=1e-12, atol=0)
+            _close(obj.mean, nphots / snapshot["n"], "native PSD mean counts", rtol=1e-12, atol=0)
+            _close(obj.unnorm_power, unnormalized, "native PSD unnormalized powers")
+            _close(obj.power_err, normalized / np.sqrt(snapshot["m"]), "native PSD normalized errors")
+            _close(
+                obj.unnorm_power_err,
+                unnormalized / np.sqrt(snapshot["m"]),
+                "native PSD unnormalized errors",
+            )
     return record
 
 

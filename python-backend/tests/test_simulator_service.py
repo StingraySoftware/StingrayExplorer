@@ -10,10 +10,13 @@ import httpx
 import numpy as np
 import psutil
 import pytest
+from astropy.table import Table
 
 from main import create_app
 from services.data_service import DataService
 from services.job_manager import JobManager
+from services.io_utility_service import IOUtilityService
+from services.project_service import ProjectService
 from services.simulator_service import (
     SimulatorService,
     compute_qpo_recovery,
@@ -23,6 +26,7 @@ from services.state_manager import StateManager
 from tests.backend_auth import TEST_BACKEND_AUTH_HEADERS, TEST_BACKEND_SESSION_SECRET
 from tests.test_modeling_workflow import _assert_exact
 from tests.mission_rxte import observed_window
+from tests.mission_session import grant, grant_session as grant_session
 
 
 @lru_cache(maxsize=1)
@@ -223,6 +227,100 @@ def test_native_array_mutation_cannot_disagree_with_canonical_bundle(generated, 
     assert not state.list_lightcurve_names()
     assert not state.list_event_names()
     assert not state.list_spectrum_names()
+
+
+@pytest.mark.parametrize(
+    "field", [
+        "power_err", "unnorm_power", "unnorm_power_err", "dt", "df", "n", "nphots",
+        "gti", "segment_size", "mean", "masked_power_err",
+    ]
+)
+def test_native_psd_uncertainties_and_grid_must_match_canonical_bundle(generated, field):
+    payload, outcome = deepcopy(generated)
+    spectrum = outcome["spectrum"]
+    if field == "masked_power_err":
+        spectrum.power_err = np.ma.array(spectrum.power_err, mask=False)
+        spectrum.power_err.mask[0] = True
+    else:
+        value = getattr(spectrum, field)
+        if isinstance(value, np.ndarray):
+            value.flat[0] += 1
+        else:
+            setattr(spectrum, field, value + 1)
+    state = StateManager()
+    state.session_id = payload["session_id"]
+    with pytest.raises(ValueError):
+        SimulatorService(state)._publish_generation(payload, outcome)
+    assert not state.list_analysis_result_names()
+    assert not state.list_lightcurve_names()
+    assert not state.list_event_names()
+    assert not state.list_spectrum_names()
+
+
+def test_native_psd_all_false_error_mask_remains_compatible(generated):
+    payload, outcome = deepcopy(generated)
+    spectrum = outcome["spectrum"]
+    expected = spectrum.power_err.copy()
+    spectrum.power_err = np.ma.array(expected, mask=False)
+    state = StateManager()
+    state.session_id = payload["session_id"]
+    published = SimulatorService(state)._publish_generation(payload, outcome)
+    assert published["success"], published
+    actual = state.get_spectrum_data("reference_psd").power_err
+    assert not np.ma.is_masked(actual)
+    np.testing.assert_array_equal(actual, expected)
+
+
+def _native_psd_project_roundtrip(directory):
+    source = StateManager()
+    generated = SimulatorService(source).generate(generation_body())
+    assert generated["success"], generated
+    spectrum = source.get_spectrum_data("reference_psd")
+    # Older archives can carry a mask without withheld cells. The measured
+    # uncertainties must remain usable through that representation.
+    spectrum.power_err = np.ma.array(spectrum.power_err, mask=False)
+    destination = directory / "original.srproj"
+    response = ProjectService(source).save(
+        str(destination), grant(destination, "write"), {},
+    )
+    assert response["success"], response
+    restored = StateManager()
+    response = ProjectService(restored).reopen(
+        str(destination), grant(destination, "read"),
+    )
+    assert response["success"], response
+    reopened = restored.get_spectrum_data("reference_psd")
+    for field in ("freq", "power", "power_err", "unnorm_power", "unnorm_power_err", "gti"):
+        np.testing.assert_array_equal(getattr(reopened, field), getattr(spectrum, field))
+    for field in ("dt", "df", "n", "m", "nphots", "mean"):
+        assert getattr(reopened, field) == getattr(spectrum, field)
+    assert reopened.result_identity == spectrum.result_identity
+    assert not np.ma.is_masked(reopened.power_err)
+    exported = directory / "original-psd.ecsv"
+    response = IOUtilityService(restored).export_object(
+        "spectrum", "reference_psd", "ecsv", str(exported),
+        grant(exported, "write"), expected_result_id=spectrum.result_identity["result_id"],
+    )
+    assert response["success"], response
+    table = Table.read(exported, format="ascii.ecsv")
+    for field in ("freq", "power", "power_err"):
+        np.testing.assert_array_equal(table[field], getattr(spectrum, field))
+    assert table.meta["result_identity"] == spectrum.result_identity
+    # A mutated native uncertainty cannot be written into a valid bundle.
+    # A previous archive remains unchanged, and the fresh destination is
+    # absent rather than publishing an internally inconsistent project.
+    original_bytes = destination.read_bytes()
+    reopened.power_err[0] += 1
+    invalid = directory / "corrupted.srproj"
+    response = ProjectService(restored).save(str(invalid), grant(invalid, "write"), {})
+    assert not response["success"], response
+    assert "normalized errors" in response["message"]
+    assert not invalid.exists()
+    assert destination.read_bytes() == original_bytes
+
+
+def test_native_psd_project_roundtrip_and_uncertainty_guard(tmp_path, grant_session):
+    grant_session.submit(_native_psd_project_roundtrip, tmp_path).result(timeout=60)
 
 
 def test_recovery_capture_detaches_parent_and_resolves_declared_default_tolerance(
