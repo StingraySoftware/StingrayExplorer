@@ -26,7 +26,7 @@ export interface PerGtiRate {
   stop: number;
   events: number;
   duration: number;
-  rate: number;
+  rate: number | null;
 }
 
 /** FITS header information extracted from the event file */
@@ -93,7 +93,7 @@ export interface EventListInfo extends EventListSummary {
   mission?: string;
   instrument?: string;
   // Time statistics
-  mean_count_rate?: number;
+  mean_count_rate?: number | null;
   good_time_count_rate?: number;
   min_time_diff?: number;
   max_time_diff?: number;

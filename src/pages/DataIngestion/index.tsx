@@ -3409,7 +3409,7 @@ const DataIngestionPage: React.FC = () => {
                                 <TableCell sx={{ fontFamily: 'monospace' }}>{gti.stop.toFixed(6)}</TableCell>
                                 <TableCell>{gti.events.toLocaleString()}</TableCell>
                                 <TableCell sx={{ fontFamily: 'monospace' }}>{gti.duration.toFixed(6)}</TableCell>
-                                <TableCell sx={{ fontFamily: 'monospace' }}>{gti.rate.toFixed(6)}</TableCell>
+                                <TableCell sx={{ fontFamily: 'monospace' }}>{gti.rate?.toFixed(6) ?? 'N/A'}</TableCell>
                               </TableRow>
                             ))}
                           </TableBody>

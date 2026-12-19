@@ -1113,7 +1113,7 @@ def _inspection_rates(sorted_times, intervals):
             "stop": _to_python_float(stop),
             "events": int(count),
             "duration": float(width),
-            "rate": float(count / width) if width > 0 else 0,
+            "rate": float(count / width) if width > 0 else None,
         })
     result = {
         "gti_count": len(rows),
@@ -2449,7 +2449,7 @@ class DataService(BaseService):
                 info["mean_count_rate"] = (
                     _to_python_float(len(event_list.time) / duration)
                     if duration and duration > 0
-                    else 0
+                    else None
                 )
                 info["min_time_diff"] = _to_python_float(time_diffs.min())
                 info["max_time_diff"] = _to_python_float(time_diffs.max())

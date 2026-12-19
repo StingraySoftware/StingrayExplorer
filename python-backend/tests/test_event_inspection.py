@@ -47,6 +47,35 @@ def test_inspection_counts_half_open_gtis_once(view):
     np.testing.assert_array_equal(observations.time, times)
 
 
+@pytest.mark.parametrize("view", ["get_event_list_info", "get_event_list_full_preview"])
+def test_tied_arrivals_have_no_elapsed_time_rate(view):
+    observed = crab_events()
+    tied = observed.apply_mask(observed.time == observed.time[987])
+    assert len(tied.time) == 2 and np.ptp(tied.time) == 0
+    state = StateManager()
+    state.add_event_data("tie", tied)
+    result = getattr(DataService(state), view)("tie")
+    assert result["success"], result["message"]
+    assert result["data"]["duration"] == 0
+    assert result["data"].get("mean_count_rate") is None
+
+
+@pytest.mark.parametrize("view", ["get_event_list_info", "get_event_list_full_preview"])
+def test_zero_width_selection_cannot_measure_a_rate(view):
+    # A legacy selection between the two recorded LAXPC rows at the same
+    # timestamp has zero exposure. Retain the endpoints for inspection.
+    observed = crab_events()
+    observed.gti = observed.time[[[987, 988]]]
+    state = StateManager()
+    state.add_event_data("tie", observed)
+    result = getattr(DataService(state), view)("tie")
+    assert result["success"], result["message"]
+    row, = result["data"]["per_gti_rates"]
+    assert row["duration"] == row["events"] == 0
+    assert row["rate"] is None
+    assert result["data"].get("good_time_count_rate") is None
+
+
 def test_inspection_does_not_invent_gti_or_modify_stored_events():
     state = StateManager()
     observation = crab_events()
