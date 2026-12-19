@@ -2744,9 +2744,11 @@ def test_multiline_provenance_round_trips_in_ecsv(service, io_state, tmp_path, t
 
 
 @pytest.mark.parametrize("fmt", ["ecsv", "json"])
-def test_missing_pulse_limits_stay_missing_on_export(service, io_state, tmp_path, fmt):
+def test_missing_pulse_limits_stay_missing_on_export(tmp_path, fmt):
     from tests.test_pulsed_fraction import install, run
 
+    io_state = StateManager()
+    service = IOUtilityService(io_state)
     request = install(io_state)
     response = run(io_state, dict(request, fixed_model=False))
     assert response["success"]
