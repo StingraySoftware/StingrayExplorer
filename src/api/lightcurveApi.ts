@@ -16,6 +16,7 @@ export interface LightcurveData {
   backend_session_id?: string;
   inputs?: unknown[];
   parameters?: Record<string, unknown>;
+  provenance?: { original_parameters?: Record<string, unknown> };
   warnings?: string[];
   plot_stride?: number;
   /** Accepted count before display decimation, when exposure flags exclude bins. */

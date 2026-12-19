@@ -83,6 +83,11 @@ const LightCurvePage: React.FC = () => {
   const { generation } = useBackendContext();
   const { result, running, error, warnings, job, runWithProgress, run, resultInputs, resultIdentity, resultStatus, resultStale, backendAvailable } = useAnalysisRunner<LightcurveData>('Light Curve');
   const scientificWarnings = [...new Set([...warnings, ...(result?.warnings ?? [])])];
+  // Rebinned curves record the factor in parameters and retain the original
+  // weighting in provenance. The editable form may now refer to other data.
+  const savedWeight = result?.parameters?.weight_column ??
+    result?.provenance?.original_parameters?.weight_column;
+  const weightColumn = typeof savedWeight === 'string' ? savedWeight : undefined;
 
   const selectionBackend = React.useRef(`${generation}:${backendAvailable}`);
   useEffect(() => {
@@ -390,8 +395,7 @@ const LightCurvePage: React.FC = () => {
                 <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
                   {result?.name ? `Light curve: ${result.name}` : 'Result'}
                 </Typography>
-                {typeof result?.parameters?.weight_column === 'string' &&
-                  <Chip label={`Weights from ${result.parameters.weight_column}`} size="small" />}
+                {weightColumn && <Chip label={`Weights from ${weightColumn}`} size="small" />}
                 {result && <Chip size="small" label={`${result.n_bins.toLocaleString()} bins`} />}
                 {result?.n_accepted !== undefined && (
                   <Chip size="small" label={`${result.n_accepted.toLocaleString()} accepted`} />
@@ -400,7 +404,7 @@ const LightCurvePage: React.FC = () => {
                 {result?.count_rate_mean !== undefined && (
                   <Chip
                     size="small"
-                    label={`${result.n_accepted === undefined ? 'mean' : 'accepted mean'} ${result.count_rate_mean.toFixed(2)} cts/s`}
+                    label={`${result.n_accepted === undefined ? 'mean' : 'accepted mean'} ${result.count_rate_mean.toFixed(2)} ${weightColumn ? 'weighted cts/s' : 'cts/s'}`}
                     variant="outlined"
                   />
                 )}
@@ -441,7 +445,7 @@ const LightCurvePage: React.FC = () => {
                 <PlotlyChart workspaceKey={form.chart1}                   data={plotData}
                   layout={{
                     xaxis: { title: { text: 'Time (s)' } },
-                    yaxis: { title: { text: `${result.parameters?.weight_column ? 'Sum of weights' : 'Counts'} / ${result.dt} s bin` } },
+                    yaxis: { title: { text: `${weightColumn ? 'Sum of weights' : 'Counts'} / ${result.dt} s bin` } },
                   }}
                 />
               ) : (
