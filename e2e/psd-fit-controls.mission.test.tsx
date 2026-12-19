@@ -1,41 +1,47 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { publishBackendEpoch } from '@/api/backendEpoch';
-import type { ApiResponse } from '@/api/client';
-import type { PSDFitRequest, PSDSource } from '@/api/modelingApi';
+import { modelingApi, type PSDFitRequest, type PSDSource } from '@/api/modelingApi';
 import { restoreWorkspaceSession, workspaceSession } from '@/api/workspaceSession';
-import { BackendContext } from '@/context/BackendContext';
-import PSDModelingWorkbench from './PSDModelingWorkbench';
+import { BackendStatusProvider } from '@/context/BackendContext';
+import { getWorkspaceChanges } from '@/api/workspaceChanges';
+import PSDModelingWorkbench from '@/components/modeling/PSDModelingWorkbench';
+import { modelingBackend } from './modelingBackend';
 
 const workspaceKey = 'Modeling/PSD Fitting';
-const source: PSDSource = {
-  name: 'original-averaged-psd', result_id: '11111111-1111-4111-8111-111111111111',
-  backend_session_id: 'scientific-parent-session', kind: 'averaged_power_spectrum', norm: 'leahy',
-  n_bins: 128, frequency_range: [0.25, 32], averages: 8, eligible: true, reason: null, warnings: [],
-};
+const backend = modelingBackend('tests.serve_modeling_forms');
 const clients: QueryClient[] = [];
+let source: PSDSource;
 let catalog: PSDSource[];
-let submitted: PSDFitRequest[];
+let baseline: number;
 
-function response<T>(data: T): ApiResponse<T> {
-  return { success: true, data, message: 'Done', error: null, warnings: [] };
+async function submitted() {
+  const requests = JSON.parse(await backend.command('submissions')) as { fit: PSDFitRequest[] };
+  return requests.fit.slice(baseline);
 }
-
-function jsonResponse(payload: unknown): Response {
-  return new Response(JSON.stringify(payload), { status: 200, headers: { 'Content-Type': 'application/json' } });
-}
+beforeAll(async () => {
+  await backend.start();
+  const response = await modelingApi.listSpectra();
+  catalog = response.data ?? [];
+  const measured = catalog.find(item => item.name === 'original-averaged-psd');
+  if (!measured?.result_id || !measured.eligible) throw new Error(response.message);
+  source = measured;
+  expect(source.n_bins).toBe(127);
+  expect(source.averages).toBe(24);
+});
+afterAll(async () => { await backend.stop(); publishBackendEpoch(null, true); });
 
 function renderWorkbench() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   clients.push(client);
   return render(
     <QueryClientProvider client={client}>
-      <BackendContext.Provider value={{ generation: 1, phase: 'ready', port: 50001, isReady: true, error: null }}>
+      <BackendStatusProvider source={backend.source}>
         <MemoryRouter><PSDModelingWorkbench /></MemoryRouter>
-      </BackendContext.Provider>
+      </BackendStatusProvider>
     </QueryClientProvider>,
   );
 }
@@ -44,8 +50,14 @@ function change(label: string, value: string) {
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 }
 
+async function sourceSelect() {
+  const select = await screen.findByRole('combobox', { name: 'Stored power spectrum' });
+  await waitFor(() => expect(select).not.toHaveAttribute('aria-disabled', 'true'));
+  return select;
+}
+
 async function chooseSource() {
-  await userEvent.click(await screen.findByRole('combobox', { name: 'Stored power spectrum' }));
+  await userEvent.click(await sourceSelect());
   await userEvent.click(await screen.findByRole('option', { name: /original-averaged-psd/ }));
   await waitFor(() => expect(screen.getByRole('button', { name: /^Fit PSD$/ })).toBeEnabled());
 }
@@ -62,48 +74,32 @@ function setParameter(label: string, value: string, lower: string, upper: string
 }
 
 describe('PSD fitting controls and submitted scientific configuration', () => {
-  beforeEach(() => {
-    publishBackendEpoch(1, true);
-    catalog = [source];
-    submitted = [];
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, options?: RequestInit) => {
-      const path = new URL(String(input)).pathname;
-      if (path === '/api/modeling/spectra') return jsonResponse(response(catalog));
-      if (path === '/api/modeling/fit') {
-        submitted.push(JSON.parse(String(options?.body)) as PSDFitRequest);
-        // The request controls are under test. Stop at the HTTP submission
-        // boundary without inventing a fitted scientific result.
-        return jsonResponse({ success: false, data: null, message: 'Controlled submission received', error: null, warnings: [] });
-      }
-      throw new Error(`Unexpected request: ${path}`);
-    }));
+  beforeEach(async () => {
+    baseline = (JSON.parse(await backend.command('submissions')).fit as PSDFitRequest[]).length;
   });
 
   afterEach(() => {
     cleanup();
     for (const client of clients.splice(0)) client.clear();
-    vi.unstubAllGlobals();
-    publishBackendEpoch(null, true);
   });
 
   it('explains ineligible spectra, disables their options, and prevents fitting without an eligible source', async () => {
-    catalog = [
-      { ...source, name: 'rebinned-psd', kind: 'rebinned_power_spectrum', eligible: false,
-        reason: 'Rebinned powers do not have the supported independent Gamma likelihood.' },
-      { ...source, name: 'complex-spectrum', result_id: null, kind: 'cross_spectrum', eligible: false,
-        reason: 'Cross spectra are not supported by this PSD likelihood.' },
-    ];
+    const fractional = catalog.find(item => item.name === 'fractional-rebin');
+    const cross = catalog.find(item => item.name === 'complex-spectrum');
+    if (!fractional?.reason || !cross?.reason) throw new Error('Missing actual unsupported spectrum records');
+    expect(fractional.eligible).toBe(false);
+    expect(cross.eligible).toBe(false);
     renderWorkbench();
-    expect(await screen.findByText('rebinned-psd: Rebinned powers do not have the supported independent Gamma likelihood.')).toBeInTheDocument();
-    expect(screen.getByText('complex-spectrum: Cross spectra are not supported by this PSD likelihood.')).toBeInTheDocument();
+    expect(await screen.findByText(`${fractional.name}: ${fractional.reason}`)).toBeInTheDocument();
+    expect(screen.getByText(`${cross.name}: ${cross.reason}`)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('combobox', { name: 'Stored power spectrum' }));
-    expect(screen.getByRole('option', { name: /rebinned-psd/ })).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByRole('option', { name: /fractional-rebin/ })).toHaveAttribute('aria-disabled', 'true');
     expect(screen.getByRole('option', { name: /complex-spectrum/ })).toHaveAttribute('aria-disabled', 'true');
     await userEvent.keyboard('{Escape}');
     change('Minimum frequency (Hz)', '1');
     change('Maximum frequency (Hz)', '4');
     expect(screen.getByRole('button', { name: /^Fit PSD$/ })).toBeDisabled();
-    expect(submitted).toHaveLength(0);
+    expect(await submitted()).toHaveLength(0);
   });
 
   it('offers all three presets with their own controls, explicit conventions, and retained parameter drafts', async () => {
@@ -147,9 +143,9 @@ describe('PSD fitting controls and submitted scientific configuration', () => {
     change('Maximum iterations', '2500');
     change('Store fit as', '  fitted-source  ');
     await userEvent.click(screen.getByRole('button', { name: /^Fit PSD$/ }));
-    await waitFor(() => expect(submitted).toHaveLength(1));
-    expect(submitted[0]).toEqual({
-      name: 'original-averaged-psd', expected_result_id: '11111111-1111-4111-8111-111111111111',
+    await waitFor(async () => expect(await submitted()).toHaveLength(1), { timeout: 20_000 });
+    expect((await submitted())[0]).toEqual({
+      name: 'original-averaged-psd', expected_result_id: source.result_id,
       output_name: 'fitted-source', model: 'power_law_lorentzian_constant', background: true,
       min_freq: 0.5, max_freq: 12.5, max_iterations: 2500, starts: 5,
       parameters: {
@@ -162,8 +158,8 @@ describe('PSD fitting controls and submitted scientific configuration', () => {
       },
     });
     expect(screen.getByText(/fixed 1 Hz reference/)).toBeInTheDocument();
-    await screen.findByText('Controlled submission received');
-  });
+    await waitFor(() => expect(getWorkspaceChanges().pending).toBe(false), { timeout: 60_000 });
+  }, 90_000);
 
   it('rejects empty, nonfinite and inconsistent parameter values while allowing equal bounds only for fixed parameters', async () => {
     renderWorkbench();
@@ -182,7 +178,7 @@ describe('PSD fitting controls and submitted scientific configuration', () => {
       change(label, value);
       expect(fit).toBeDisabled();
       fireEvent.click(fit);
-      expect(submitted).toHaveLength(0);
+      expect(await submitted()).toHaveLength(0);
     }
     setParameter('Noise level', '2', '2', '2');
     expect(fit).toBeDisabled();
@@ -214,19 +210,20 @@ describe('PSD fitting controls and submitted scientific configuration', () => {
       change(label, value);
       expect(fit).toBeDisabled();
       fireEvent.click(fit);
-      expect(submitted).toHaveLength(0);
+      expect(await submitted()).toHaveLength(0);
     }
   });
 
   it('renders malformed restored parameters safely and preserves an unknown preset until explicitly corrected', async () => {
     const malformed = { noise: { value: 7, lower: null, upper: '10', fixed: false } };
-    restoreWorkspaceSession({ version: 1, fields: {
+    renderWorkbench();
+    await sourceSelect();
+    act(() => restoreWorkspaceSession({ version: 1, fields: {
       [`${workspaceKey}:selected`]: JSON.stringify([source.name, source.result_id, source.backend_session_id]),
       [`${workspaceKey}:model`]: 'unknown', [`${workspaceKey}:parameters`]: malformed,
       [`${workspaceKey}:minFreq`]: '1', [`${workspaceKey}:maxFreq`]: '4',
-    } });
-    renderWorkbench();
-    await screen.findByText(/128 bins; 8 averaged powers per bin/);
+    } }));
+    await screen.findByText(/127 bins; 24 averaged powers per bin/);
     expect(screen.getByLabelText('Noise level starting value')).toHaveValue('');
     expect(screen.getByLabelText('Noise level lower bound')).toHaveValue('');
     expect(screen.getByLabelText('Noise level upper bound')).toHaveValue('10');
@@ -238,17 +235,18 @@ describe('PSD fitting controls and submitted scientific configuration', () => {
     expect(screen.getByRole('button', { name: /^Fit PSD$/ })).toBeDisabled();
     await chooseModel('Constant noise');
     expect(screen.getByRole('button', { name: /^Fit PSD$/ })).toBeEnabled();
-    expect(submitted).toHaveLength(0);
+    expect(await submitted()).toHaveLength(0);
   });
 
   it('leaves missing restored parameter fields blank and prevents a fit until the draft is repaired', async () => {
-    restoreWorkspaceSession({ version: 1, fields: {
+    renderWorkbench();
+    await sourceSelect();
+    act(() => restoreWorkspaceSession({ version: 1, fields: {
       [`${workspaceKey}:selected`]: JSON.stringify([source.name, source.result_id, source.backend_session_id]),
       [`${workspaceKey}:model`]: 'constant', [`${workspaceKey}:parameters`]: {},
       [`${workspaceKey}:minFreq`]: '1', [`${workspaceKey}:maxFreq`]: '4',
-    } });
-    renderWorkbench();
-    await screen.findByText(/128 bins; 8 averaged powers per bin/);
+    } }));
+    await screen.findByText(/127 bins; 24 averaged powers per bin/);
     expect(screen.getByLabelText('Noise level starting value')).toHaveValue('');
     expect(screen.getByLabelText('Noise level lower bound')).toHaveValue('');
     expect(screen.getByLabelText('Noise level upper bound')).toHaveValue('');
@@ -256,6 +254,6 @@ describe('PSD fitting controls and submitted scientific configuration', () => {
     expect(workspaceSession().fields[`${workspaceKey}:parameters`]).toEqual({});
     setParameter('Noise level', '2', '0.1', '10');
     expect(screen.getByRole('button', { name: /^Fit PSD$/ })).toBeEnabled();
-    expect(submitted).toHaveLength(0);
+    expect(await submitted()).toHaveLength(0);
   });
 });

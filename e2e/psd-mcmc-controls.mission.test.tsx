@@ -1,27 +1,53 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { publishBackendEpoch } from '@/api/backendEpoch';
-import type { PosteriorFitSource, PSDSamplingRequest } from '@/api/posteriorApi';
+import { posteriorApi, type PosteriorFitSource, type PSDSamplingRequest } from '@/api/posteriorApi';
 import { PSD_POSTERIOR_WORKSPACE_KEY } from '@/api/posteriorSession';
 import { restoreWorkspaceSession, workspaceSession } from '@/api/workspaceSession';
-import { BackendContext } from '@/context/BackendContext';
-import PSDMCMCWorkbench from './PSDMCMCWorkbench';
-import { complexSource, jsonResponse, response, sourceA } from './posteriorTestFixtures';
+import { BackendStatusProvider } from '@/context/BackendContext';
+import { getWorkspaceChanges } from '@/api/workspaceChanges';
+import PSDMCMCWorkbench from '@/components/modeling/PSDMCMCWorkbench';
+import { modelingBackend } from './modelingBackend';
 
+type BoundSource = PosteriorFitSource & { parent: NonNullable<PosteriorFitSource['parent']> };
+const backend = modelingBackend('tests.serve_modeling_forms');
 const clients: QueryClient[] = [];
+let sourceA: BoundSource;
+let complexSource: BoundSource;
+let wideSource: BoundSource;
 let catalog: PosteriorFitSource[];
-let submitted: PSDSamplingRequest[];
+let baseline: number;
+
+async function submitted() {
+  const requests = JSON.parse(await backend.command('submissions')) as { sample: PSDSamplingRequest[] };
+  return requests.sample.slice(baseline);
+}
+beforeAll(async () => {
+  await backend.start();
+  const response = await posteriorApi.listFits();
+  catalog = response.data ?? [];
+  const get = (name: string): BoundSource => {
+    const source = catalog.find(item => item.name === name);
+    if (!source?.parent || !source.eligible) throw new Error(JSON.stringify(source));
+    return source as BoundSource;
+  };
+  sourceA = get('stored-fit-a');
+  complexSource = get('complex-stored-fit');
+  wideSource = get('wide-fit');
+  expect(wideSource.n_bins).toBe(20_000);
+});
+afterAll(async () => { await backend.stop(); publishBackendEpoch(null, true); });
 
 function renderWorkbench() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   clients.push(client);
   return render(<QueryClientProvider client={client}>
-    <BackendContext.Provider value={{ generation: 1, phase: 'ready', port: 50001, isReady: true, error: null }}>
+    <BackendStatusProvider source={backend.source}>
       <MemoryRouter><PSDMCMCWorkbench /></MemoryRouter>
-    </BackendContext.Provider>
+    </BackendStatusProvider>
   </QueryClientProvider>);
 }
 
@@ -29,8 +55,14 @@ function change(label: string, value: string) {
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 }
 
+async function fitSelect() {
+  const select = await screen.findByRole('combobox', { name: 'Stored fit' });
+  await waitFor(() => expect(select).not.toHaveAttribute('aria-disabled', 'true'));
+  return select;
+}
+
 async function chooseFit(name = sourceA.name) {
-  await userEvent.click(await screen.findByRole('combobox', { name: 'Stored fit' }));
+  await userEvent.click(await fitSelect());
   await userEvent.click(await screen.findByRole('option', { name: new RegExp(name) }));
 }
 
@@ -50,41 +82,29 @@ function setPrior(parameter: string, lower: string, upper: string) {
 }
 
 describe('PSD MCMC prior and sampler controls', () => {
-  beforeEach(() => {
-    publishBackendEpoch(1, true);
-    catalog = [sourceA];
-    submitted = [];
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, options?: RequestInit) => {
-      const path = new URL(String(input)).pathname;
-      if (path === '/api/modeling/posterior/fits') return jsonResponse(response(catalog));
-      if (path === '/api/modeling/sample') {
-        submitted.push(JSON.parse(String(options?.body)) as PSDSamplingRequest);
-        return jsonResponse({ success: false, data: null, message: 'Controlled sampling request received', error: null, warnings: [] });
-      }
-      throw new Error(`Unexpected request: ${path}`);
-    }));
+  beforeEach(async () => {
+    baseline = (JSON.parse(await backend.command('submissions')).sample as PSDSamplingRequest[]).length;
   });
-
   afterEach(() => {
     cleanup();
     for (const client of clients.splice(0)) client.clear();
-    vi.unstubAllGlobals();
-    publishBackendEpoch(null, true);
   });
 
   it('explains ineligible fits and cannot submit without an eligible immutable fit', async () => {
-    catalog = [
-      { ...sourceA, name: 'all-fixed-fit', eligible: false, reason: 'At least one parameter must be free for MCMC.' },
-      { ...sourceA, name: 'legacy-fit', parent: null, eligible: false, reason: 'The stored spectrum identity is unavailable.' },
-    ];
+    const fixed = catalog.find(item => item.name === 'all-fixed-fit');
+    const removed = catalog.find(item => item.name === 'legacy-fit');
+    if (!fixed?.reason || !removed?.reason) throw new Error('Missing actual ineligible fits');
+    expect(fixed.eligible).toBe(false);
+    expect(removed.eligible).toBe(false);
     renderWorkbench();
-    expect(await screen.findByText(/all-fixed-fit: At least one parameter must be free for MCMC\./)).toBeInTheDocument();
+    expect(await screen.findByText(`${fixed.name}: ${fixed.reason}`)).toBeInTheDocument();
+    expect(screen.getByText(`${removed.name}: ${removed.reason}`)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('combobox', { name: 'Stored fit' }));
     expect(screen.getByRole('option', { name: /all-fixed-fit/ })).toHaveAttribute('aria-disabled', 'true');
     expect(screen.getByRole('option', { name: /legacy-fit/ })).toHaveAttribute('aria-disabled', 'true');
     await userEvent.keyboard('{Escape}');
     expect(screen.getByRole('button', { name: /^Sample posterior$/ })).toBeDisabled();
-    expect(submitted).toHaveLength(0);
+    expect(await submitted()).toHaveLength(0);
   });
 
   it('requires an explicit prior choice instead of silently treating optimizer bounds as priors', async () => {
@@ -93,15 +113,15 @@ describe('PSD MCMC prior and sampler controls', () => {
     expect(screen.getByLabelText('Noise level lower prior bound')).toHaveValue('');
     expect(screen.getByLabelText('Noise level upper prior bound')).toHaveValue('');
     expect(screen.getByRole('button', { name: /^Sample posterior$/ })).toBeDisabled();
-    expect(screen.getByText(/The original observation has a recorded instrument advisory/)).toBeInTheDocument();
+    expect(sourceA.warnings.some(warning => warning.includes('resolution'))).toBe(true);
+    expect(screen.getByText(`Parent fit: ${sourceA.warnings.find(warning => warning.includes('resolution'))!}`)).toBeInTheDocument();
     await initializePriors();
     expect(screen.getByLabelText('Noise level lower prior bound')).toHaveValue('0.01');
     expect(screen.getByLabelText('Noise level upper prior bound')).toHaveValue('10');
-    expect(submitted).toHaveLength(0);
+    expect(await submitted()).toHaveLength(0);
   });
 
   it('submits exact explicit priors and sampler settings while keeping fixed parameters in the stored fit', async () => {
-    catalog = [complexSource];
     renderWorkbench();
     await chooseFit(complexSource.name);
     await initializePriors();
@@ -115,8 +135,8 @@ describe('PSD MCMC prior and sampler controls', () => {
     setPrior('Noise level', '0.5', '7');
     setPrior('Continuum index', '-1', '3');
     await choosePrior('Lorentzian peak height', 'Log-uniform');
-    setPrior('Lorentzian peak height', '1', '40');
-    setPrior('Lorentzian FWHM (Hz)', '0.1', '2');
+    setPrior('Lorentzian peak height', '0.001', '40');
+    setPrior('Lorentzian FWHM (Hz)', '0.01', '3');
     change('Walkers', '16');
     change('Warmup steps', '50');
     change('Retained steps', '100');
@@ -124,19 +144,19 @@ describe('PSD MCMC prior and sampler controls', () => {
     change('Predictive draws', '64');
     change('Store posterior as', '  sampled-complex-fit  ');
     await userEvent.click(screen.getByRole('button', { name: /^Sample posterior$/ }));
-    await waitFor(() => expect(submitted).toHaveLength(1));
-    expect(submitted[0]).toEqual({
+    await waitFor(async () => expect(await submitted()).toHaveLength(1), { timeout: 20_000 });
+    expect((await submitted())[0]).toEqual({
       fit_name: complexSource.name, expected_fit_id: complexSource.result_id, output_name: 'sampled-complex-fit',
       priors: {
         noise: { kind: 'log_uniform', lower: 0.5, upper: 7 },
         continuum_index: { kind: 'uniform', lower: -1, upper: 3 },
-        lorentzian_amplitude: { kind: 'log_uniform', lower: 1, upper: 40 },
-        lorentzian_fwhm: { kind: 'uniform', lower: 0.1, upper: 2 },
+        lorentzian_amplitude: { kind: 'log_uniform', lower: 0.001, upper: 40 },
+        lorentzian_fwhm: { kind: 'uniform', lower: 0.01, upper: 3 },
       },
       walkers: 16, warmup_steps: 50, sample_steps: 100, seed: 43, predictive_draws: 64, background: true,
     });
-    await screen.findByText('Controlled sampling request received');
-  });
+    await waitFor(() => expect(getWorkspaceChanges().pending).toBe(false), { timeout: 60_000 });
+  }, 90_000);
 
   it('rejects malformed or improper priors and starts outside the selected prior support', async () => {
     renderWorkbench();
@@ -149,9 +169,8 @@ describe('PSD MCMC prior and sampler controls', () => {
       setPrior('Noise level', lower, upper);
       expect(sample).toBeDisabled();
       fireEvent.click(sample);
-      expect(submitted).toHaveLength(0);
+      expect(await submitted()).toHaveLength(0);
     }
-    catalog = [complexSource];
     await userEvent.click(screen.getByRole('button', { name: 'Refresh fits' }));
     await chooseFit(complexSource.name);
     await initializePriors();
@@ -183,14 +202,13 @@ describe('PSD MCMC prior and sampler controls', () => {
       change(label, value);
       expect(sample).toBeDisabled();
       fireEvent.click(sample);
-      expect(submitted).toHaveLength(0);
+      expect(await submitted()).toHaveLength(0);
     }
   });
 
   it('checks actual draw and likelihood-work budgets without changing the stored fitted bin set', async () => {
-    catalog = [{ ...sourceA, n_bins: 20_000 }];
     renderWorkbench();
-    await chooseFit();
+    await chooseFit(wideSource.name);
     await userEvent.click(screen.getByRole('button', { name: 'Use fit bounds as uniform priors' }));
     const sample = screen.getByRole('button', { name: /^Sample posterior$/ });
     expect(sample).toBeDisabled();
@@ -201,21 +219,22 @@ describe('PSD MCMC prior and sampler controls', () => {
     change('Walkers', '8'); change('Retained steps', '100');
     expect(sample).toBeEnabled();
     await userEvent.click(sample);
-    await waitFor(() => expect(submitted).toHaveLength(1));
-    expect(submitted[0].fit_name).toBe(sourceA.name);
-    expect(submitted[0].expected_fit_id).toBe(sourceA.result_id);
-    expect(submitted[0]).not.toHaveProperty('frequency_indices');
-    expect(submitted[0]).not.toHaveProperty('rebin');
-  });
+    await waitFor(async () => expect(await submitted()).toHaveLength(1), { timeout: 20_000 });
+    expect((await submitted())[0].fit_name).toBe(wideSource.name);
+    expect((await submitted())[0].expected_fit_id).toBe(wideSource.result_id);
+    expect((await submitted())[0]).not.toHaveProperty('frequency_indices');
+    expect((await submitted())[0]).not.toHaveProperty('rebin');
+    await waitFor(() => expect(getWorkspaceChanges().pending).toBe(false), { timeout: 60_000 });
+  }, 90_000);
 
   it('preserves malformed restored prior fields and requires their explicit repair before sampling', async () => {
     const malformed = { noise: { kind: 'unknown', lower: 0.5, upper: '10' } };
-    restoreWorkspaceSession({ version: 1, fields: {
+    renderWorkbench();
+    await fitSelect();
+    act(() => restoreWorkspaceSession({ version: 1, fields: {
       [`${PSD_POSTERIOR_WORKSPACE_KEY}:selected`]: JSON.stringify([sourceA.name, sourceA.result_id, sourceA.backend_session_id, sourceA.parent.result_id, sourceA.parent.backend_session_id]),
       [`${PSD_POSTERIOR_WORKSPACE_KEY}:priors`]: malformed,
-    } });
-    renderWorkbench();
-    await screen.findByRole('combobox', { name: 'Stored fit' });
+    } }));
     await waitFor(() => expect(screen.getByLabelText('Noise level lower prior bound')).toBeInTheDocument());
     expect(screen.getByLabelText('Noise level lower prior bound')).toHaveValue('');
     expect(screen.getByLabelText('Noise level upper prior bound')).toHaveValue('10');
