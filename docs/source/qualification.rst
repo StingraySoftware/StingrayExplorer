@@ -527,6 +527,51 @@ compatibility calculation evaluates √(g² m) in one step and Stingray
 for those two square roots and their product. The separate Fourier
 check uses the same 10⁻¹² tolerances as above.
 
+Two-band timing with NICER and NuSTAR
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The same Stingray cross spectra guide can be followed with the original
+NICER observation 2300020114 (κ¹ Cet) and NuSTAR FPMA observation
+30001023002 (4U 0142+61). Load the cleaned event files and retain their
+recorded TT local clocks. Choose **Two bands of one event list** and
+the following PI ranges and time selections on both channels:
+
+* NICER, ``ni2300020114_0mpu7_cl.evt.gz``: PI [20, 100) and [100, 1500),
+  ``187470884, 187470948`` in **Time intervals (s)**, dt 0.0625 s.
+  With 16 s segments and Leahy normalization, expect four averaged
+  segments and 127 positive Fourier frequencies. There are 717 and 240
+  measured photons in the two bands.
+* NuSTAR, ``nu30001023002A01_cl.evt.gz``: PI [35, 135) and [135, 1950),
+  dt 0.25 s. Use ``133623621, 133623685; 133624255, 133624319`` as the
+  time intervals in **Avg Cross Spectrum**. With 16 s segments and
+  Leahy normalization, expect eight segments across the two GTIs and
+  31 positive frequencies. The measured counts are 82 and 67 in the
+  two bands. Keep the full cleaned detector aperture and the original
+  spacecraft clock (``CLOCKAPP=False``).
+
+For **Cross Spectrum**, use the first 64 s interval in each observation.
+The single spectra have 511 and 127 frequencies, respectively. Use
+**Send to → Time Lags** from each result. The averaged spectra can also
+be sent to **Coherence**. Leave iterative intrinsic bias correction off.
+Expect undefined averaged lag errors at frequencies with zero or invalid
+coherence. The few averages limit statistical interpretation; retain the
+reported warnings.
+
+Run the measured reference checks from the repository root using the
+development Python runtime:
+
+.. code-block:: console
+
+   python -m pytest python-backend/tests/test_mission_cross_reference.py -q
+
+The checks verify the mission files' SHA-256 digests and FITS checksums,
+the actual photon selections and Fourier grids, direct Stingray complex
+powers and uncertainties, independent Fourier sums and noise-corrected
+raw coherence. With Stingray 2.3.2, the intrinsic coherence masks and
+any finite estimates and errors also agree. The optional NuSTAR case uses the
+checksummed official HEASARC FPMA event file when installed in the
+repository's mission fixtures or the configured observation archive.
+
 PRESTO time series and read-only re-import
 -------------------------------------------
 

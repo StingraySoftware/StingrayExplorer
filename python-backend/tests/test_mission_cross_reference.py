@@ -1,6 +1,7 @@
 """Measured NICER and NuSTAR FFT, lag and coherence on their original clocks."""
 
 import numpy as np
+from packaging.version import Version
 import pytest
 import stingray
 from stingray import AveragedCrossspectrum, Crossspectrum
@@ -108,7 +109,7 @@ def test_measured_cross_spectrum_lag_and_coherence(mission):
             direct_lag, lag_error = direct.time_lag()
             np.testing.assert_allclose(measured["time_lags"], direct_lag, rtol=2e-13, atol=1e-12)
             np.testing.assert_allclose(measured["phase_lags"], phase, rtol=2e-13, atol=1e-12)
-            if tuple(map(int, stingray.__version__.split(".")[:2])) >= (2, 3):
+            if Version(stingray.__version__) >= Version("2.3"):
                 # JSON null represents an upstream undefined error.
                 for field, expected_error in (("time_lags_err", lag_error), ("phase_lags_err", phase_error)):
                     np.testing.assert_array_equal([value is None for value in measured[field]], ~np.isfinite(expected_error))
@@ -121,13 +122,23 @@ def test_measured_cross_spectrum_lag_and_coherence(mission):
             assert measured["metadata"]["units"]["coherence"] == "1"
             px, py = [2*np.mean(abs(z)**2, axis=0)/count for z, count in zip((x,y), counts)]
             independent = np.maximum(abs(power)**2 - (2*px + 2*py - 4)/m, 0)/(px*py)
+            # Bendat–Piersol lag errors and VN97 raw-coherence uncertainty,
+            # with the measured m-average noise correction and error floor.
+            independent_phase_error = np.full_like(independent, np.nan)
+            finite = (independent > 0) & (independent <= 1)
+            independent_phase_error[finite] = np.sqrt((1 - independent[finite]) / (2 * independent[finite] * m))
+            independent_coh_error = np.maximum(1/m, np.sqrt(2*independent/m)*(1-independent))
+            for field, expected_error in (("phase_lags_err", independent_phase_error), ("time_lags_err", independent_phase_error/(2*np.pi*frequency))):
+                np.testing.assert_array_equal([value is None for value in lag["data"][field]], ~finite)
+                np.testing.assert_allclose(np.asarray(lag["data"][field], float)[finite], expected_error[finite], rtol=2e-13, atol=1e-12)
             np.testing.assert_array_equal(measured["freq"], frequency)
             np.testing.assert_allclose(measured["coherence"], independent, rtol=2e-13, atol=1e-12)
-            if hasattr(direct, "raw_coherence"):
+            np.testing.assert_allclose(measured["coherence_err"], independent_coh_error, rtol=2e-13, atol=1e-12)
+            if Version(stingray.__version__) >= Version("2.3"):
                 raw_coherence, error = direct.raw_coherence()
                 np.testing.assert_allclose(measured["coherence"], raw_coherence, rtol=2e-13, atol=1e-12)
                 np.testing.assert_allclose(np.asarray(measured["coherence_err"], float), error, rtol=2e-13, atol=1e-12, equal_nan=True)
-            if tuple(map(int, stingray.__version__.split(".")[:3])) >= (2, 3, 1):
+            if Version(stingray.__version__) >= Version("2.3.1"):
                 intrinsic, intrinsic_error = direct.intrinsic_coherence(adjust_bias=False)
                 for field, expected_values in (("intrinsic_coherence", intrinsic), ("intrinsic_coherence_err", intrinsic_error)):
                     finite = np.isfinite(expected_values)
