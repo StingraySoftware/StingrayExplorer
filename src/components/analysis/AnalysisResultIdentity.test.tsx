@@ -1,12 +1,15 @@
 import { useLocation } from 'react-router';
 import { renderWithProviders } from '@/test/testUtils';
 import { workspaceSession, restoreWorkspaceSession, WorkspaceViewScope } from '@/api/workspaceSession';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import AnalysisResultIdentity from './AnalysisResultIdentity';
 
 import capture from '@/test/rxteIdentity.json';
 import { captureBackendEpoch } from '@/api/backendEpoch';
+import { acceptAnalysisResult, beginAnalysisRequest, failAnalysisRequest, savedAnalyses } from '@/api/projectResults';
+import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
+import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
 
 // tests.rxte_identity captures real power spectra from two RXTE imports and
 // two backend sessions. Keep the IDs from the original response together.
@@ -21,6 +24,32 @@ const identity = {
 };
 
 describe('AnalysisResultIdentity', () => {
+  it('clears the previous attempt status during a retry and keeps the measured spectrum', () => {
+    const label = 'Power Spectrum';
+    const record = { result: product, resultInputs: inputs, resultIdentity: identity,
+      stale: false, warnings: [] };
+    expect(acceptAnalysisResult(beginAnalysisRequest(label), record)).toBe(true);
+    function Display() {
+      const runner = useAnalysisRunner<typeof product>(label);
+      return <AnalysisResultIdentity inputs={runner.resultInputs} identity={runner.resultIdentity}
+        status={runner.resultStatus} latestRequestCancelled={runner.error === BACKGROUND_CANCELLED_MESSAGE}
+        currentInputs={{ operation: product.operation, ...alternate.request }} />;
+    }
+    render(<Display />);
+    act(() => { failAnalysisRequest(beginAnalysisRequest(label), BACKGROUND_CANCELLED_MESSAGE); });
+    expect(screen.queryByText(/latest request failed/)).not.toBeInTheDocument();
+    let retry!: ReturnType<typeof beginAnalysisRequest>;
+    act(() => { retry = beginAnalysisRequest(label); });
+    try {
+      expect(screen.queryByText(/latest request failed/)).not.toBeInTheDocument();
+      expect(screen.getByText('Inputs have changed since this result.')).toBeVisible();
+      expect(screen.getByText(`Result ID: ${product.result_id}`)).toBeVisible();
+      expect(savedAnalyses()[label].result).toEqual(product);
+    } finally {
+      act(() => { failAnalysisRequest(retry, BACKGROUND_CANCELLED_MESSAGE); });
+    }
+  });
+
   it('shows frozen input values and backend identity when controls have changed', () => {
     render(
       <AnalysisResultIdentity

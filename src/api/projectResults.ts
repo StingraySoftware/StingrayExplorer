@@ -149,7 +149,11 @@ export function beginAnalysisRequest(label: string): AnalysisRequest {
   // pending; superseding this request ends only this ownership token.
   requestFinalizers.set(request, beginWorkspaceRequest(request.epoch.version));
   requests.set(label, request);
-  runtimeStates.set(label, { ...current, job: undefined, running: true, error: null, warnings: current.resultWarnings });
+  // The failure marker belongs to the attempt whose error we are clearing.
+  // Keep the last result, its warnings and its original backend lifetime.
+  runtimeStates.set(label, {
+    ...current, job: undefined, running: true, error: null, previous: false, warnings: current.resultWarnings,
+  });
   finishRequest(previous);
   notifyAnalysis(label);
   return request;
