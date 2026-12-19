@@ -279,6 +279,24 @@ def _error_on_averaged_cross_spectrum_2_3(
     return real_error, imaginary_error, phase_error, amplitude_error
 
 
+def _legacy_lag_method(cls):
+    """Require the actual upstream method and its expected error helper."""
+    import types
+
+    function = getattr(cls, "_spectrum_function", None)
+    if not (
+        isinstance(function, types.FunctionType)
+        and "error_on_averaged_cross_spectrum" in function.__code__.co_names
+        and "error_on_averaged_cross_spectrum" in function.__globals__
+    ):
+        raise RuntimeError(
+            f"Stingray {_release()}: LagSpectrum._spectrum_function no longer "
+            "takes error_on_averaged_cross_spectrum from its module, so the "
+            "Stingray 2.3 lag errors cannot be applied"
+        )
+    return function
+
+
 def compatible_lag_spectrum(*args, **kwargs):
     """Stingray's LagSpectrum with the lag errors of 2.3 on every release.
 
@@ -297,17 +315,7 @@ def compatible_lag_spectrum(*args, **kwargs):
     if _release() >= Version("2.3.0"):
         return module.LagSpectrum(*args, **kwargs)
     # Private API, reached only on the frozen releases 2.2 to 2.2.10.
-    function = getattr(module.LagSpectrum, "_spectrum_function", None)
-    if not (
-        isinstance(function, types.FunctionType)
-        and "error_on_averaged_cross_spectrum" in function.__code__.co_names
-        and "error_on_averaged_cross_spectrum" in function.__globals__
-    ):
-        raise RuntimeError(
-            f"Stingray {_release()}: LagSpectrum._spectrum_function no longer "
-            "takes error_on_averaged_cross_spectrum from its module, so the "
-            "Stingray 2.3 lag errors cannot be applied"
-        )
+    function = _legacy_lag_method(module.LagSpectrum)
     namespace = dict(
         function.__globals__,
         error_on_averaged_cross_spectrum=_error_on_averaged_cross_spectrum_2_3,
@@ -578,6 +586,20 @@ def _bispectrum_offers_estimator_choice(cls):
         return False
 
 
+def _legacy_bispectrum_methods(cls, release):
+    """Require the three installed cumulant methods before rebinding them."""
+    import types
+
+    names = ("_get_window", "_cumulant3", "_normalize_cumulant3")
+    functions = [getattr(cls, name, None) for name in names]
+    if not all(isinstance(function, types.FunctionType) for function in functions):
+        raise RuntimeError(
+            f"Stingray {release}: the Bispectrum methods that the "
+            "toeplitz workaround rebinds are missing"
+        )
+    return names, functions
+
+
 def compatible_bispectrum(lightcurve, **options):
     """Build the third-order-cumulant Bispectrum on every supported release.
 
@@ -607,13 +629,7 @@ def compatible_bispectrum(lightcurve, **options):
     if Version(stingray.__version__) >= Version("2.2.3"):
         return module.Bispectrum(lightcurve, **options)
     # Private API, reached only on the frozen releases 2.2 to 2.2.2.
-    names = ("_get_window", "_cumulant3", "_normalize_cumulant3")
-    functions = [getattr(module.Bispectrum, name, None) for name in names]
-    if not all(isinstance(function, types.FunctionType) for function in functions):
-        raise RuntimeError(
-            f"Stingray {stingray.__version__}: the Bispectrum methods that the "
-            "toeplitz workaround rebinds are missing"
-        )
+    names, functions = _legacy_bispectrum_methods(module.Bispectrum, stingray.__version__)
     namespace = dict(vars(module), toeplitz=_flattened_toeplitz)
     result = module.Bispectrum.__new__(module.Bispectrum)
     for name, function in zip(names, functions):
