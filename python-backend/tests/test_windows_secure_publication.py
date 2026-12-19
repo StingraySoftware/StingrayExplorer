@@ -3,28 +3,30 @@
 from __future__ import annotations
 
 import ctypes
+import gzip
+import hashlib
+import hmac
 import os
+import secrets
 import subprocess
+import sys
 import time
-from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
-import services.utility_helpers as utility_helpers
 from services.secure_publication import open_secure_publication
 from services.utility_helpers import (
     FILE_GRANT_MAX_FUTURE_SECONDS,
     FILE_GRANT_SECRET_ENV,
-    FILE_GRANT_TTL_SECONDS,
     FileGrantEligibilityError,
+    _windows_file_grant_message,
     issue_file_grant,
     verify_file_grant,
 )
 from services.windows_secure_fs import (
     FILE_RENAME_INFORMATION_CLASS,
     WINDOWS_FILE_GRANT_VERSION,
-    WindowsFileIdentity,
     WindowsNativeApi,
     _build_file_rename_information,
     _FILE_RENAME_INFORMATION,
@@ -33,8 +35,10 @@ from services.windows_secure_fs import (
     pin_windows_path,
     validate_windows_path_text,
 )
+from tests import mission_astrosat as crab
+from tests import mission_rxte as rxte
+from tests.mission_session import grant, grant_session as grant_session
 
-TEST_SECRET = "windows-secure-publication-test-secret-32-bytes"
 WINDOWS_REQUIRED_ENV = "STINGRAY_REQUIRE_WINDOWS_SECURE_EXPORT"
 
 requires_windows = pytest.mark.skipif(
@@ -43,23 +47,57 @@ requires_windows = pytest.mark.skipif(
 )
 
 
-@pytest.fixture(autouse=True)
-def file_grant_secret(monkeypatch):
-    monkeypatch.setenv(FILE_GRANT_SECRET_ENV, TEST_SECRET)
+def _measured_m82():
+    rxte.checked_observation()
+    return gzip.decompress(rxte.OBSERVATION.read_bytes())
 
 
-def _write_grant(path: Path) -> str:
-    return issue_file_grant(str(path), access="write").grant
+def _grant_with_expiry(path: Path, access: str, expires_at: int) -> str:
+    # Issue a real native grant in this disposable child session. Sign its
+    # actual canonical path and NTFS identity with the requested test expiry.
+    secret = secrets.token_hex(32)
+    os.environ[FILE_GRANT_SECRET_ENV] = secret
+    issued = issue_file_grant(str(path), access=access, secret=secret)
+    version, _, volume, file_id, _ = issued.grant.split(".")
+    assert version == WINDOWS_FILE_GRANT_VERSION
+    message = _windows_file_grant_message(
+        access=access,
+        expires_at=expires_at,
+        path=issued.path,
+        volume_serial=int(volume, 16),
+        file_id=bytes.fromhex(file_id),
+    )
+    digest = hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
+    return f"{version}.{expires_at}.{volume}.{file_id}.{digest}"
 
 
-def test_windows_ci_capability_gate_cannot_pass_via_skips(tmp_path):
+def test_windows_ci_capability_gate_cannot_pass_via_skips(tmp_path, grant_session):
     """The dedicated workflow sets the gate, making Windows capability required."""
     if os.environ.get(WINDOWS_REQUIRED_ENV) != "1":
         return
     assert os.name == "nt"
+    grant_session.submit(_require_native_grant_capability, tmp_path).result()
+
+
+def _require_native_grant_capability(tmp_path):
     assert WindowsNativeApi().kernel32 is not None
-    issued = issue_file_grant(str(tmp_path / "capability.bin"), access="write")
+    selected = tmp_path / "observed.fits"
+    selected.write_bytes(_measured_m82())
+    issued = issue_file_grant(str(selected), access="read")
     assert issued.grant.startswith(f"{WINDOWS_FILE_GRANT_VERSION}.")
+    assert (
+        verify_file_grant(str(selected), issued.grant, access="read", must_exist=True)
+        == selected
+    )
+    destination = tmp_path / "capability.fits"
+    issued = issue_file_grant(str(destination), access="write")
+    assert issued.grant.startswith(f"{WINDOWS_FILE_GRANT_VERSION}.")
+    assert (
+        verify_file_grant(
+            str(destination), issued.grant, access="write", must_exist=False
+        )
+        == destination
+    )
 
 
 def test_windows_path_canonicalizes_drive_case_and_separators():
@@ -102,46 +140,76 @@ def test_windows_native_rename_buffer_matches_file_rename_information_abi():
     assert raw[name_offset : name_offset + len(encoded_name)] == encoded_name
 
 
-def test_windows_native_rename_uses_nt_class_10_and_relative_parent_handle():
-    captured: dict[str, object] = {}
+@requires_windows
+def test_windows_native_rename_uses_nt_class_10_and_relative_parent_handle(
+    tmp_path, grant_session
+):
+    grant_session.submit(_native_rename, tmp_path).result()
 
-    class FakeNtdll:
-        def NtSetInformationFile(
-            self,
-            handle,
-            io_status,
-            buffer,
-            buffer_size,
-            information_class,
-        ):
-            captured["handle"] = handle.value
-            captured["io_status"] = io_status
-            captured["buffer"] = bytes(buffer)
-            captured["buffer_size"] = buffer_size
-            captured["information_class"] = information_class
-            return 0
 
-        def RtlNtStatusToDosError(self, status):
-            raise AssertionError(
-                f"Successful NT status was unexpectedly mapped: {status}"
-            )
+def _native_rename(tmp_path):
+    destination = tmp_path / "observed.fits"
+    observed = _measured_m82()
+    captured = []
+    with open_secure_publication(
+        str(destination), grant(destination, "write")
+    ) as publication:
+        publication.reserve_staging(".fits")
+        with publication.open_writer("wb", encoding=None) as stream:
+            stream.write(observed)
+        with publication.open_reader("rb", encoding=None) as stream:
+            assert stream.read() == observed
+        publication.verified_size()
+        reservation = publication._reservation
+        parent_handle = reservation.parent.handle
+        artifact_handle = reservation.artifact_handle
+        artifact_identity = reservation.api.identity(artifact_handle)
 
-    api = object.__new__(WindowsNativeApi)
-    api.ntdll = FakeNtdll()
-    parent_handle = 0x1234
-    filename = "artifact.bin"
-    api.rename_no_replace(0x5678, parent_handle, filename)
+        # Inspect the real kernel-call buffer and result after the native
+        # rename returns. No native method or its return value is replaced.
+        def observe(frame, event, result):
+            if (
+                frame.f_code is WindowsNativeApi.rename_no_replace.__code__
+                and event == "return"
+            ):
+                local = frame.f_locals
+                if "status" not in local:
+                    return
+                captured.append(
+                    (
+                        local["handle"],
+                        local["parent_handle"],
+                        local["filename"],
+                        bytes(local["buffer"]),
+                        local["buffer_size"],
+                        local["status"],
+                    )
+                )
 
-    assert captured["handle"] == 0x5678
-    assert captured["information_class"] == FILE_RENAME_INFORMATION_CLASS
-    assert captured["buffer_size"] == len(captured["buffer"])
-    raw = captured["buffer"]
-    assert isinstance(raw, bytes)
+        previous = sys.getprofile()
+        sys.setprofile(observe)
+        try:
+            assert publication.publish() == []
+        finally:
+            sys.setprofile(previous)
+
+    assert len(captured) == 1
+    handle, parent, filename, raw, buffer_size, status = captured[0]
+    assert handle == artifact_handle and parent == parent_handle
+    assert filename == destination.name
+    assert buffer_size == len(raw) and status == 0
+    assert FILE_RENAME_INFORMATION_CLASS == 10
     pointer_size = ctypes.sizeof(ctypes.c_void_p)
     root_offset = _FILE_RENAME_INFORMATION.RootDirectory.offset
     assert int.from_bytes(raw[root_offset : root_offset + pointer_size], "little") == (
         parent_handle
     )
+    name_offset = _FILE_RENAME_INFORMATION.FileName.offset
+    encoded_name = filename.encode("utf-16-le")
+    assert raw[name_offset : name_offset + len(encoded_name)] == encoded_name
+    with pin_windows_path(destination, directory=False) as pinned:
+        assert pinned.identity == artifact_identity
+    assert destination.read_bytes() == observed
 
 
 @pytest.mark.parametrize(
@@ -171,9 +239,13 @@ def test_windows_drive_root_is_really_pinned(tmp_path):
 
 
 @requires_windows
-def test_windows_v3_grant_rejects_malformed_and_future_tokens(tmp_path, monkeypatch):
+def test_windows_v3_grant_rejects_malformed_and_future_tokens(tmp_path, grant_session):
+    grant_session.submit(_malformed_and_future_tokens, tmp_path).result()
+
+
+def _malformed_and_future_tokens(tmp_path):
     selected = tmp_path / "events.fits"
-    selected.write_bytes(b"events")
+    selected.write_bytes(_measured_m82())
     issued = issue_file_grant(str(selected), access="read")
     malformed = [
         issued.grant.replace("v3.", "v2.", 1),
@@ -184,77 +256,87 @@ def test_windows_v3_grant_rejects_malformed_and_future_tokens(tmp_path, monkeypa
         with pytest.raises(PermissionError):
             verify_file_grant(str(selected), token, access="read", must_exist=True)
 
-    now = int(time.time())
-    monkeypatch.setattr("services.utility_helpers.time.time", lambda: now)
-    future = issue_file_grant(str(selected), access="read")
-    monkeypatch.setattr(
-        "services.utility_helpers.time.time",
-        lambda: now - FILE_GRANT_MAX_FUTURE_SECONDS,
+    future = _grant_with_expiry(
+        selected, "read", int(time.time()) + FILE_GRANT_MAX_FUTURE_SECONDS + 60
     )
     with pytest.raises(PermissionError, match="expiry is invalid"):
-        verify_file_grant(str(selected), future.grant, access="read", must_exist=True)
+        verify_file_grant(str(selected), future, access="read", must_exist=True)
 
 
 @requires_windows
 def test_windows_publication_is_seekable_verified_and_handle_clean(
-    tmp_path, monkeypatch
+    tmp_path, grant_session
 ):
+    grant_session.submit(_seekable_verified_and_handle_clean, tmp_path).result()
+
+
+def _seekable_verified_and_handle_clean(tmp_path):
     parent = tmp_path / "selected-parent"
     parent.mkdir()
-    destination = parent / "artifact.hdf5"
+    destination = parent / "artifact.fits"
     moved_parent = tmp_path / "moved-parent"
+    observed = _measured_m82()
+    expires_at = int(time.time()) + 15
+    short_grant = _grant_with_expiry(destination, "write", expires_at)
 
     with open_secure_publication(
         str(destination),
-        _write_grant(destination),
+        short_grant,
     ) as publication:
-        future_time = int(time.time()) + FILE_GRANT_TTL_SECONDS + 30
         reservation = publication._reservation
-        real_private_descriptor = reservation.api.private_security_descriptor
-        real_flush = reservation.api.flush
         private_descriptors: list[object] = []
         flushed_handles: list[int] = []
 
-        @contextmanager
-        def tracked_private_descriptor():
-            with real_private_descriptor() as descriptor:
-                private_descriptors.append(descriptor)
-                yield descriptor
+        def observe(frame, event, result):
+            if frame.f_locals.get("self") is not reservation.api:
+                return
+            if (
+                frame.f_code
+                is WindowsNativeApi.private_security_descriptor.__wrapped__.__code__
+                and event == "return"
+                and result is not None
+            ):
+                private_descriptors.append(result)
+            if frame.f_code is WindowsNativeApi.flush.__code__ and event == "call":
+                flushed_handles.append(frame.f_locals["handle"])
 
-        def tracked_flush(handle):
-            flushed_handles.append(handle)
-            real_flush(handle)
+        previous = sys.getprofile()
+        sys.setprofile(observe)
+        try:
+            publication.assert_destination_available()
+            publication.reserve_staging(".fits")
+            artifact_handle = reservation.artifact_handle
+            with pytest.raises(OSError):
+                parent.rename(moved_parent)
+            with publication.open_writer("w+b", encoding=None) as stream:
+                assert stream.seekable() and stream.readable() and stream.writable()
+                stream.write(observed)
+                stream.seek(0)
+                assert stream.read() == observed
+                with pytest.raises(RuntimeError, match="writer is already active"):
+                    with publication.open_writer("w+b", encoding=None):
+                        pass
+        finally:
+            sys.setprofile(previous)
 
-        monkeypatch.setattr(
-            reservation.api,
-            "private_security_descriptor",
-            tracked_private_descriptor,
-        )
-        monkeypatch.setattr(reservation.api, "flush", tracked_flush)
-        publication.assert_destination_available()
-        publication.reserve_staging(".hdf5")
-        with pytest.raises(OSError):
-            parent.rename(moved_parent)
-        with publication.open_writer("w+b", encoding=None) as stream:
-            assert stream.seekable() and stream.readable() and stream.writable()
-            stream.write(b"verified HDF5-compatible bytes")
-            stream.seek(0)
-            assert stream.read() == b"verified HDF5-compatible bytes"
-            with pytest.raises(RuntimeError, match="writer is already active"):
-                with publication.open_writer("w+b", encoding=None):
-                    pass
-        monkeypatch.setattr(utility_helpers.time, "time", lambda: future_time)
+        # The publication retains its genuine admission while a new request
+        # using this actual short-lived grant must now fail.
+        time.sleep(max(0, expires_at + 1 - time.time()))
+        with pytest.raises(PermissionError, match="expired"):
+            verify_file_grant(
+                str(destination), short_grant, access="write", must_exist=False
+            )
         with publication.open_reader("rb", encoding=None) as stream:
-            assert stream.read() == b"verified HDF5-compatible bytes"
+            assert stream.read() == observed
             with pytest.raises(RuntimeError, match="reader is already active"):
                 with publication.open_reader("rb", encoding=None):
                     pass
-        assert publication.verified_size() == len(b"verified HDF5-compatible bytes")
+        assert publication.verified_size() == len(observed)
         assert publication.publish() == []
 
     assert len(private_descriptors) == 1
-    assert len(flushed_handles) == 1
-    assert destination.read_bytes() == b"verified HDF5-compatible bytes"
+    assert flushed_handles == [artifact_handle]
+    assert destination.read_bytes() == observed
     assert list(parent.glob(".stingray-export-*")) == []
     parent.rename(moved_parent)
     moved_parent.rename(parent)
@@ -262,64 +344,105 @@ def test_windows_publication_is_seekable_verified_and_handle_clean(
 
 @requires_windows
 def test_windows_publication_rejects_grant_expired_before_admission(
-    tmp_path, monkeypatch
+    tmp_path, grant_session
 ):
-    destination = tmp_path / "expired.bin"
-    admission_time = int(time.time())
-    monkeypatch.setattr(
-        utility_helpers.time,
-        "time",
-        lambda: admission_time - FILE_GRANT_TTL_SECONDS - 1,
-    )
-    expired_grant = _write_grant(destination)
-    monkeypatch.setattr(utility_helpers.time, "time", lambda: admission_time)
+    grant_session.submit(_expired_before_admission, tmp_path).result()
+
+
+def _expired_before_admission(tmp_path):
+    destination = tmp_path / "expired.fits"
+    expired_grant = _grant_with_expiry(destination, "write", int(time.time()) - 1)
 
     with pytest.raises(PermissionError, match="expired"):
         with open_secure_publication(str(destination), expired_grant):
             pytest.fail("An expired Windows grant must not be admitted")
-
-
-@requires_windows
-def test_windows_publication_checks_final_reopen_identity(tmp_path, monkeypatch):
-    destination = tmp_path / "artifact.bin"
-
-    with pytest.raises(PermissionError, match="changed during publication"):
-        with open_secure_publication(
-            str(destination),
-            _write_grant(destination),
-        ) as publication:
-            publication.reserve_staging(".bin")
-            with publication.open_writer("wb", encoding=None) as stream:
-                stream.write(b"published bytes")
-            with publication.open_reader("rb", encoding=None) as stream:
-                assert stream.read() == b"published bytes"
-            publication.verified_size()
-
-            reservation = publication._reservation
-            real_identity = reservation.api.identity
-
-            def mismatched_final_identity(handle):
-                identity = real_identity(handle)
-                if handle != reservation.artifact_handle:
-                    return WindowsFileIdentity(
-                        volume_serial=identity.volume_serial,
-                        file_id=b"\xff" * 16,
-                    )
-                return identity
-
-            monkeypatch.setattr(reservation.api, "identity", mismatched_final_identity)
-            publication.publish()
-
-    # Rename already occurred before the final reopen check. Failures never
-    # trigger a destructive retry against the published destination.
-    assert destination.read_bytes() == b"published bytes"
+    assert not destination.exists()
     assert list(tmp_path.glob(".stingray-export-*")) == []
 
 
 @requires_windows
-def test_windows_grants_reject_junction_prefixes(tmp_path):
+def test_windows_publication_checks_final_reopen_identity(tmp_path, grant_session):
+    grant_session.submit(_final_reopen_identity, tmp_path).result()
+
+
+def _final_reopen_identity(tmp_path):
+    destination = tmp_path / "artifact.fits"
+    replacement = tmp_path / "replacement.fits"
+    observed = _measured_m82()
+    crab.checked_rows()
+    alternate = crab.OBSERVATION.read_bytes()
+    replacement.write_bytes(alternate)
+
+    with open_secure_publication(
+        str(destination), grant(destination, "write")
+    ) as publication:
+        publication.reserve_staging(".fits")
+        with publication.open_writer("wb", encoding=None) as stream:
+            stream.write(observed)
+        with publication.open_reader("rb", encoding=None) as stream:
+            assert stream.read() == observed
+        publication.verified_size()
+
+        reservation = publication._reservation
+        expected_identity = reservation.api.identity(reservation.artifact_handle)
+        reopened = []
+        identities = []
+        replacement_errors = []
+
+        # Try a real competing rename after publication's namespace change.
+        # The retained native handle must block the replacement while the final
+        # path is reopened and its measured artifact identity is checked.
+        def observe(frame, event, result):
+            local = frame.f_locals
+            if local.get("self") is not reservation.api or event != "return":
+                return
+            if (
+                frame.f_code is WindowsNativeApi.rename_no_replace.__code__
+                and local.get("status") == 0
+            ):
+                try:
+                    os.replace(replacement, destination)
+                except OSError as error:
+                    replacement_errors.append(error)
+            if (
+                frame.f_code is WindowsNativeApi.open_relative.__code__
+                and local["name"] == destination.name
+                and local["share_delete"]
+            ):
+                reopened.append(result)
+            if (
+                frame.f_code is WindowsNativeApi.identity.__code__
+                and local["handle"] in reopened
+            ):
+                identities.append(result)
+
+        previous = sys.getprofile()
+        sys.setprofile(observe)
+        try:
+            assert publication.publish() == []
+        finally:
+            sys.setprofile(previous)
+
+    assert len(replacement_errors) == 1
+    assert replacement_errors[0].winerror in {5, 32}
+    assert len(reopened) == 1 and identities == [expected_identity]
+    with pin_windows_path(destination, directory=False) as pinned:
+        assert pinned.identity == expected_identity
+    assert destination.read_bytes() == observed
+    assert replacement.read_bytes() == alternate
+    assert list(tmp_path.glob(".stingray-export-*")) == []
+
+
+@requires_windows
+def test_windows_grants_reject_junction_prefixes(tmp_path, grant_session):
+    grant_session.submit(_junction_prefixes, tmp_path).result()
+
+
+def _junction_prefixes(tmp_path):
     real_parent = tmp_path / "real-parent"
     real_parent.mkdir()
+    selected = real_parent / "observed.fits"
+    selected.write_bytes(_measured_m82())
     junction = tmp_path / "junction-parent"
     result = subprocess.run(
         ["cmd", "/c", "mklink", "/J", str(junction), str(real_parent)],
@@ -329,5 +452,10 @@ def test_windows_grants_reject_junction_prefixes(tmp_path):
     )
     assert result.returncode == 0, result.stderr or result.stdout
 
-    with pytest.raises(FileGrantEligibilityError, match="reparse points"):
-        issue_file_grant(str(junction / "artifact.bin"), access="write")
+    try:
+        with pytest.raises(FileGrantEligibilityError, match="reparse points"):
+            issue_file_grant(str(junction / "artifact.fits"), access="write")
+        with pytest.raises(FileGrantEligibilityError, match="reparse points"):
+            issue_file_grant(str(junction / selected.name), access="read")
+    finally:
+        junction.rmdir()
