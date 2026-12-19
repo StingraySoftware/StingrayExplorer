@@ -15,7 +15,7 @@ from services.utility_helpers import GrantedReadFile
 from tests import mission_nicer, mission_nustar
 
 
-def measured_cross_workflow(mission):
+def measured_cross_workflow(mission, archived_source=None):
     state = StateManager()
     if mission == "nicer":
         raw = mission_nicer.reference_events()
@@ -40,6 +40,19 @@ def measured_cross_workflow(mission):
     np.testing.assert_array_equal(source.time, raw.time)
     np.testing.assert_array_equal(source.pi, raw.pi)
     np.testing.assert_array_equal(source.gti, raw.gti)
+    if archived_source is not None:
+        # A project may have been saved on a platform with a different
+        # native clock precision. Prove its measurements against the FITS
+        # reference at the archived precision, then use that identical
+        # source for both the application service and the direct calculation.
+        for field in ("time", "pi", "energy", "detector_id", "gti", "dt", "mjdref"):
+            archived = getattr(archived_source, field)
+            expected = np.asarray(getattr(source, field), dtype=np.asarray(archived).dtype)
+            np.testing.assert_array_equal(archived, expected)
+        source = archived_source
+        raw = archived_source
+        state = StateManager()
+        state.add_event_data(mission, source)
     for lower, upper in intervals:
         assert np.any((raw.gti[:, 0] <= lower) & (raw.gti[:, 1] >= upper))
     identity = state.get_event_identity(mission)
@@ -77,9 +90,10 @@ def measured_cross_workflow(mission):
             np.testing.assert_array_equal(np.asarray(item["gti"], dtype=np.longdouble), gti)
         for field in ("freq", "power", "power_err", "unnorm_power"):
             np.testing.assert_allclose(getattr(stored, field), getattr(direct, field), rtol=2e-13, atol=1e-12, equal_nan=True)
+        assert stored.dt == direct.dt
         # Actual selected photons independently binned on native GTI edges.
-        n = round(duration/dt)
-        edges = [start + np.arange(round((stop-start)/duration)*n + 1)*dt for start, stop in selected]
+        n = round(duration/stored.dt)
+        edges = [start + np.arange(round((stop-start)/duration)*n + 1)*stored.dt for start, stop in selected]
         rows = [np.concatenate([np.diff(np.searchsorted(stream.time, edge)) for edge in edges]).reshape(-1, n) for stream in photons]
         valid = (rows[0].sum(axis=1) >= 2) & (rows[1].sum(axis=1) >= 2)
         x, y = [np.fft.rfft(row[valid], axis=1)[:, 1:-1] for row in rows]
@@ -92,7 +106,12 @@ def measured_cross_workflow(mission):
         else:
             np.testing.assert_array_equal([row.sum() for row in rows], np.sum(np.asarray(segment_counts)[:, :4], axis=1))
         power = 2*np.mean(x.conj()*y, axis=0)/np.sqrt(counts[0]*counts[1])
-        frequency = np.fft.rfftfreq(n, dt)[1:-1]
+        frequency = np.fft.rfftfreq(n, stored.dt)[1:-1]
+        # Stingray may round the requested bin to a multiple of the native
+        # instrument tick using extended precision. Compare to the physical
+        # grid at the precision of the requested double-precision bin, while
+        # the comparison above also checks the direct Stingray frequencies.
+        np.testing.assert_allclose(frequency, np.fft.rfftfreq(n, dt)[1:-1], rtol=np.finfo(float).eps, atol=0)
         np.testing.assert_array_equal(stored.freq, frequency)
         np.testing.assert_allclose(stored.power, power, rtol=2e-13, atol=1e-12)
         np.testing.assert_allclose(data["power"], abs(power), rtol=2e-13, atol=1e-12)
@@ -102,7 +121,7 @@ def measured_cross_workflow(mission):
         assert measured["provenance"]["input_source"]["dataset_ids"] == [identity, identity]
         assert measured["metadata"]["units"]["time_lags"] == "s"
         assert measured["metadata"]["units"]["phase_lags"] == "rad"
-        np.testing.assert_array_equal(measured["freq"], frequency)
+        np.testing.assert_array_equal(measured["freq"], np.asarray(frequency, dtype=float))
         np.testing.assert_allclose(measured["time_lags"], np.angle(power)/(2*np.pi*frequency), rtol=2e-13, atol=1e-12)
         verified[output] = {"spectrum": stored, "view": data, "lag": measured}
         if averaged:
@@ -133,7 +152,7 @@ def measured_cross_workflow(mission):
             for field, expected_error in (("phase_lags_err", independent_phase_error), ("time_lags_err", independent_phase_error/(2*np.pi*frequency))):
                 np.testing.assert_array_equal([value is None for value in lag["data"][field]], ~finite)
                 np.testing.assert_allclose(np.asarray(lag["data"][field], float)[finite], expected_error[finite], rtol=2e-13, atol=1e-12)
-            np.testing.assert_array_equal(measured["freq"], frequency)
+            np.testing.assert_array_equal(measured["freq"], np.asarray(frequency, dtype=float))
             np.testing.assert_allclose(measured["coherence"], independent, rtol=2e-13, atol=1e-12)
             np.testing.assert_allclose(measured["coherence_err"], independent_coh_error, rtol=2e-13, atol=1e-12)
             if Version(stingray.__version__) >= Version("2.3"):

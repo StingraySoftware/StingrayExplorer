@@ -1,7 +1,8 @@
-/** Actual macOS NICER cross-spectrum, lag and coherence acceptance. */
+/** Actual macOS or private Linux Xvfb NICER cross-spectrum, lag and coherence acceptance. */
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
@@ -13,7 +14,11 @@ import { nativeMacosPicker } from './native-macos-picker.mjs';
 const { values } = parseArgs({ options: {
   root: { type: 'string' }, 'tools-dir': { type: 'string' }, output: { type: 'string' },
   project: { type: 'string' }, 'project-sha256': { type: 'string' },
+  'resume-project': { type: 'string' }, 'resume-evidence': { type: 'string' },
+  'reopen-only': { type: 'boolean' },
 } });
+const linux = process.platform === 'linux';
+assert.ok(linux || process.platform === 'darwin', 'Native picker requires macOS or Linux');
 assert.ok(values.output && values.project && /^[a-f0-9]{64}$/.test(values['project-sha256']),
   'Pass an unused output directory and the checksummed native NICER input project');
 const root = values.root ? resolve(values.root) : resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -23,6 +28,15 @@ const project = join(output, 'nicer-cross-native.srproj');
 const sourceHash = values['project-sha256'];
 const sha = async path => createHash('sha256').update(await readFile(path)).digest('hex');
 assert.equal(await sha(source), sourceHash);
+assert.equal(Boolean(values['resume-project']), Boolean(values['resume-evidence']),
+  'Timing-storage continuation requires the saved cross project and its recorded evidence');
+const resume = values['resume-project'] ? resolve(values['resume-project']) : null;
+const prior = resume ? JSON.parse(await readFile(resolve(values['resume-evidence']), 'utf8')) : null;
+assert.ok(!values['reopen-only'] || prior, 'Reopen-only requires a saved and checksummed native result project');
+if (prior) {
+  assert.equal(prior.sourceHash, sourceHash);
+  assert.equal(await sha(resume), prior.projectHash);
+}
 await mkdir(output);
 const requireProject = createRequire(join(root, 'package.json'));
 const requireTools = values['tools-dir'] ? createRequire(join(resolve(values['tools-dir']), 'package.json')) : requireProject;
@@ -52,6 +66,16 @@ async function until(operation, predicate, description, timeout = 60_000) {
 const button = name => page.getByRole('button', { name, exact: true });
 const field = name => page.getByLabel(name, { exact: true });
 async function menu(label, shortcut) {
+  if (linux) {
+    await app.evaluate(({ Menu }, name) => {
+      const file = Menu.getApplicationMenu()?.items.find(item => item.label.replaceAll('&', '') === 'File');
+      const item = file?.submenu?.items.find(entry => entry.label.replaceAll('&', '') === name);
+      if (!item?.enabled) throw Error('Missing or disabled native File menu item: ' + name);
+      item.click();
+    }, label);
+    record(label, 'File menu');
+    return;
+  }
   const script = `on run argv
 set targetPid to item 1 of argv as integer
 set labelName to item 2 of argv
@@ -82,6 +106,13 @@ end run`;
   record(label, stdout.trim());
 }
 async function projectPicker(file, save = false) {
+  if (linux) {
+    const picker = join(dirname(fileURLToPath(import.meta.url)), 'native-linux-workspace-picker.py');
+    const input = spawn('/usr/bin/python3', [picker, 'select', file], { stdio: 'inherit' });
+    await Promise.all([menu(save ? 'Save As...' : 'Open Project...'),
+      once(input, 'exit').then(([code]) => assert.equal(code, 0, 'Actual GTK picker failed'))]);
+    return;
+  }
   await menu(save ? 'Save As...' : 'Open Project...', save ? 's' : 'o');
   await nativeMacosPicker(child.pid, file, async () => {}, save);
 }
@@ -156,12 +187,14 @@ async function post(endpoint, action) {
 }
 async function launch(profile) {
   app = await electron.launch({ executablePath: requireProject('electron'), cwd: root,
-    args: [root, `--user-data-dir=${join(output, profile)}`], timeout: 120_000 });
+    args: [root, `--user-data-dir=${join(output, profile)}`, ...(linux ? ['--ozone-platform=x11'] : [])],
+    ...(linux ? { chromiumSandbox: true } : {}), timeout: 120_000 });
   child = app.process();
   rememberProcesses();
   page = await app.firstWindow();
   page.setDefaultTimeout(60_000);
   await page.waitForURL(url => url.origin === 'http://localhost:5173');
+  if (linux) assert.equal(await app.evaluate(({ app }) => app.commandLine.hasSwitch('no-sandbox')), false);
   const ready = await until(() => page.evaluate(() => window.electronAPI.getBackendStatus()),
     status => status.phase === 'ready', 'native backend', 120_000);
   record('native backend ready', { generation: ready.generation });
@@ -173,12 +206,12 @@ async function launch(profile) {
 async function quit() {
   rememberProcesses();
   let requestError;
-  const requested = app.evaluate(({ app }) => app.quit()).catch(error => { requestError = error; });
+  const requested = page.evaluate(() => window.electronAPI.quitApplication()).catch(error => { requestError = error; });
   await until(async () => {
     if (child.exitCode !== null) return child.exitCode;
     const discard = button('Discard changes and continue');
-    if (await discard.isVisible().catch(() => false)) {
-      await discard.click({ timeout: 10_000 }).catch(error => { if (child.exitCode === null) throw error; });
+    if (await discard.isVisible().catch(() => false) && await discard.isEnabled().catch(() => false)) {
+      await discard.click({ timeout: 10_000 }).catch(error => { if (child.exitCode === null && !page.isClosed()) throw error; });
     }
     return child.exitCode;
   }, code => code === 0, 'clean native quit');
@@ -226,9 +259,23 @@ async function showLag(result) {
   await button('Phase lag').click();
   await graph(0, 0, data.freq, data.phase_lags, 'Phase lag (rad)', data.phase_lags_err);
 }
+async function showStoredResult(result, historical = false) {
+  const { name, result_id } = result.payload.stored_result;
+  assert.equal(name, result.request.output_name);
+  await page.getByText('Result ID: ' + result_id, { exact: true }).waitFor();
+  if (historical) {
+    // Restored views intentionally cannot authorize new derivations.
+    await page.getByRole('region', { name: 'Result identity' }).getByText(/This result belongs to a previous backend session and is read-only\./).waitFor();
+  } else {
+    await page.getByText(`Stored as '${name}': available in General I/O and saved with the project.`, { exact: true }).waitFor();
+  }
+}
 async function sendTo(name) {
   await button('Send to').click();
   await page.getByRole('menuitem', { name, exact: true }).click();
+  // Both route forms have identically named controls. Wait for the actual
+  // destination heading before editing any fields.
+  await page.getByRole('heading', { name: name === 'Time lags' ? 'Time Lags' : name, exact: true }).waitFor({ state: 'visible' });
 }
 async function cross(averaged) {
   const mode = averaged ? 'averaged' : 'single';
@@ -271,47 +318,96 @@ async function cross(averaged) {
     await graph(0, 0, converted.payload.data.freq, converted.payload.data.power, 'Cross magnitude (frac, 1 / Hz)', null, panel);
     results.fractional = converted;
   }
-  await sendTo('Time lags');
+  await timingFromCross(averaged);
+}
+async function timingFromCross(averaged, restored = false) {
+  const mode = averaged ? 'averaged' : 'single';
+  const path = averaged ? '/quicklook/avg-cross-spectrum' : '/quicklook/cross-spectrum';
+  const heading = averaged ? 'Averaged Cross Spectrum' : 'Cross Spectrum';
+  const identity = results[mode].payload.data.inputs[0].dataset_id;
+  if (restored) {
+    // The earlier actual handoffs are retained in the workspace drafts.
+    // Reopened spectra are historical views and cannot authorize Send to.
+    await navigate('/quicklook/time-lags', 'Time Lags');
+    await choose('Cross spectrum', averaged ? 'Averaged segments' : 'Single (non-averaged)');
+  } else await sendTo('Time lags');
   assert.equal(await field('Time bin dt (s)').inputValue(), '0.0625');
   if (averaged) assert.equal(await field('Segment size (s)').inputValue(), '16');
-  await field('Store as (optional)').fill(`nicer_lags_${mode}_native`);
+  const lagName = `nicer_lags_${mode}_native`;
+  await field('Store as (optional)').fill(lagName);
+  assert.equal(await field('Store as (optional)').inputValue(), lagName);
   const lag = await post('/api/timing/time-lags', () => button('Compute').click());
+  assert.equal(lag.request.output_name, lagName);
+  assert.ok(lag.payload.stored_result?.result_id, 'Time lag was not durably stored');
   checkSelections(lag.request, lag.payload.data, identity);
   assert.equal(lag.payload.data.spectrum_type, mode);
   assert.equal(lag.payload.data.n_segments, averaged ? 4 : 1);
   results[mode + '_lag'] = lag;
   await showLag(lag);
+  await showStoredResult(lag);
   await page.screenshot({ path: join(output, mode + '-lag.png') });
+  record(mode + ' native lag stored', { name: lagName, result: lag.payload.stored_result.result_id });
   if (averaged) {
-    await navigate(path, heading);
-    await sendTo('Coherence');
+    if (restored) await navigate('/quicklook/coherence', 'Coherence');
+    else {
+      await navigate(path, heading);
+      await sendTo('Coherence');
+    }
     assert.equal(await field('Segment size (s)').inputValue(), '16');
     await field('Store as (optional)').fill('nicer_coherence_native');
     const coherence = await post('/api/timing/coherence', () => button('Compute').click());
+    assert.equal(coherence.request.output_name, 'nicer_coherence_native');
+    assert.ok(coherence.payload.stored_result?.result_id, 'Coherence was not durably stored');
     checkSelections(coherence.request, coherence.payload.data, identity);
     assert.equal(coherence.request.intrinsic_adjust_bias, false);
     const value = coherence.payload.data;
     await graph(0, 0, value.freq, value.coherence, 'Coherence γ²', value.coherence_err);
     if (value.intrinsic_coherence) await graph(0, 1, value.freq, value.intrinsic_coherence, 'Coherence γ²', value.intrinsic_coherence_err);
+    await showStoredResult(coherence);
     results.coherence = coherence;
     await page.screenshot({ path: join(output, 'coherence.png') });
+    record('native coherence stored', { name: 'nicer_coherence_native', result: coherence.payload.stored_result.result_id });
   }
 }
 
 try {
-  await launch('first-profile');
-  await post('/api/projects/open', () => projectPicker(source));
-  record('checksummed native input opened', sourceHash);
-  await cross(false);
-  await cross(true);
-  await post('/api/projects/save', () => projectPicker(project, true));
-  assert.equal((await stat(project)).mode & 0o777, 0o600);
-  const projectHash = await sha(project);
-  assert.equal(await sha(source), sourceHash);
-  await writeFile(join(output, 'evidence.json'), JSON.stringify({ results, records, projectHash, sourceHash }, null, 2));
-  await quit();
+  if (prior) {
+    Object.assign(results, prior.results);
+    records.push(...prior.records);
+  }
+  const reopenProject = values['reopen-only'] ? resume : project;
+  if (!values['reopen-only']) {
+    await launch('first-profile');
+    await post('/api/projects/open', () => projectPicker(resume ?? source));
+    if (prior) {
+      record('checksummed prior cross project opened for timing storage', prior.projectHash);
+      for (const averaged of [false, true]) {
+        const mode = averaged ? 'averaged' : 'single';
+        await navigate(averaged ? '/quicklook/avg-cross-spectrum' : '/quicklook/cross-spectrum',
+          averaged ? 'Averaged Cross Spectrum' : 'Cross Spectrum');
+        await showCross(results[mode]);
+        // Restore the original stored cross name if the earlier navigation
+        // test edited the source draft before its destination appeared.
+        await field('Store as (optional)').fill(results[mode].request.output_name);
+        await timingFromCross(averaged, true);
+      }
+      assert.equal(await sha(resume), prior.projectHash);
+    } else {
+      record('checksummed native input opened', sourceHash);
+      await cross(false);
+      await cross(true);
+    }
+    await post('/api/projects/save', () => projectPicker(project, true));
+    assert.equal((await stat(project)).mode & 0o777, 0o600);
+    const projectHash = await sha(project);
+    assert.equal(await sha(source), sourceHash);
+    await writeFile(join(output, 'evidence.json'), JSON.stringify({ results, records, projectHash, sourceHash }, null, 2));
+    await quit();
+  }
+  const projectHash = await sha(reopenProject);
   await launch('reopen-profile');
-  await post('/api/projects/open', () => projectPicker(project));
+  await post('/api/projects/open', () => projectPicker(reopenProject));
+  record('checksummed native result project reopened', projectHash);
   await navigate('/quicklook/cross-spectrum', 'Cross Spectrum');
   await showCross(results.single);
   await navigate('/quicklook/avg-cross-spectrum', 'Averaged Cross Spectrum');
@@ -321,16 +417,20 @@ try {
   await graph(0, 0, converted.freq, converted.power, 'Cross magnitude (frac, 1 / Hz)', null, convertedPanel);
   await navigate('/quicklook/time-lags', 'Time Lags');
   await showLag(results.averaged_lag);
+  await showStoredResult(results.averaged_lag, true);
   await navigate('/quicklook/coherence', 'Coherence');
   const coherence = results.coherence.payload.data;
   await graph(0, 0, coherence.freq, coherence.coherence, 'Coherence γ²', coherence.coherence_err);
   if (coherence.intrinsic_coherence) await graph(0, 1, coherence.freq, coherence.intrinsic_coherence, 'Coherence γ²', coherence.intrinsic_coherence_err);
+  await showStoredResult(results.coherence, true);
   await page.screenshot({ path: join(output, 'coherence-reopened.png') });
   await quit();
-  assert.equal(await sha(project), projectHash);
+  assert.equal(await sha(reopenProject), projectHash);
   assert.equal(await sha(source), sourceHash);
+  if (prior) assert.equal(await sha(resume), prior.projectHash);
   await writeFile(join(output, 'evidence.json'), JSON.stringify({ results, records, projectHash, sourceHash }, null, 2));
 } catch (error) {
+  await writeFile(join(output, 'partial-evidence.json'), JSON.stringify({ results, records, sourceHash }, null, 2));
   await page?.screenshot({ path: join(output, 'failure.png'), timeout: 5_000 }).catch(() => {});
   throw error;
 } finally {
