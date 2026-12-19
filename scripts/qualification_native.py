@@ -242,9 +242,9 @@ def verify_native(gate_id, attempt, run, *, application=None, fresh_inputs=None)
     require(isinstance(command, list) and len(command) >= 2 and command[1] == str(harness)
             and flag(command, "--app") == str(app)
             and flag(command, "--output") == str(output), "Native command does not match this workflow and App")
-    verify_watched(attempt, (app, *automation_inputs(command)))
     suffix = f"{family}-fresh-reopen" if fresh else f"{WORKFLOWS[family]}-workflow"
     require(report.get("schema") == f"stingray-explorer.{suffix}.v1", "Native report has the wrong workflow schema")
+    verify_watched(attempt, (app, *automation_inputs(command)))
     checks = report.get("checks")
     require(isinstance(checks, list) and checks and all(check.get("status") == "passed" for check in checks),
             "Missing or failed native workflow checks")

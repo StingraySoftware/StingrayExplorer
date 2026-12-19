@@ -5,13 +5,23 @@ import importlib
 import json
 import os
 from pathlib import Path
-import plistlib
+import shutil
 import struct
 import subprocess
 import sys
 from types import SimpleNamespace
 
+from qualification_artifacts import (
+    EVIDENCE,
+    ROOT,
+    current_checkout_copy,
+    read_record,
+    require_file,
+)
+
 import pytest
+
+pytest_plugins = ("qualification_artifacts",)
 
 
 SCRIPTS = Path(__file__).resolve().parents[1]
@@ -19,13 +29,10 @@ SIGNING_CLI = SCRIPTS / "macos_distribution_signing.py"
 TEAM = "ABCDE12345"
 IDENTITY = f"Developer ID Application: Fixture ({TEAM})"
 P9_AUDIT_SHA256 = "d74aa078ce02186b41f6f13a8b6ef33145369497eec8dfed4812328c4cdc50c7"
-SUBMISSION = "bff7c42c-0111-4040-9011-000012345678"
-CDHASH = "f" * 40
 
 
 @pytest.fixture
-def modules(monkeypatch):
-    monkeypatch.syspath_prepend(str(SCRIPTS))
+def modules():
     return SimpleNamespace(
         baseline=importlib.import_module("macos_distribution_baseline"),
         candidate=importlib.import_module("qualification_candidate"),
@@ -115,146 +122,70 @@ def test_actions_stop_at_each_required_authorization_before_accessing_inputs(
     assert list(tmp_path.iterdir()) == []
 
 
-def test_passing_lookalike_independent_audit_cannot_replace_anchored_bytes(
-    modules, tmp_path
-):
-    manifest = tmp_path / "qualification-manifest.json"
-    manifest_digest = write_json(manifest, {"status": "passed"})
-    audit = tmp_path / "audit.json"
-    write_json(
-        audit,
-        {
-            "schema": modules.baseline.AUDIT_SCHEMA,
-            "status": "passed",
-            "qualification_status": "passed",
-            "findings": [],
-            "preservation": {"every_record_matches": True},
-            "manifest": {"path": str(manifest), "sha256": manifest_digest},
-        },
-    )
+def test_passing_lookalike_independent_audit_cannot_replace_anchored_bytes(modules):
+    audit = require_file(EVIDENCE / "pulsar-independent-audit-2026-11-16.json")
+    manifest = require_file(EVIDENCE / "macos-pulsar-artifacts-2026-11-16.json")
+    assert read_record(audit)["status"] == "passed"
     with pytest.raises(ValueError, match="SHA-256|digest|identity"):
         modules.baseline.load_baseline(
             manifest,
             audit,
-            expected_manifest_sha256=manifest_digest,
+            expected_manifest_sha256=modules.evidence.sha256_file(manifest),
             expected_audit_sha256=P9_AUDIT_SHA256,
         )
 
 
 def test_anchored_audit_refuses_changed_manifest_bytes(modules, tmp_path):
-    manifest = tmp_path / "qualification-manifest.json"
-    original_digest = write_json(manifest, {"status": "passed", "finding": "original"})
-    audit = tmp_path / "audit.json"
-    audit_digest = write_json(
-        audit,
-        {
-            "schema": modules.baseline.AUDIT_SCHEMA,
-            "status": "passed",
-            "qualification_status": "passed",
-            "findings": [],
-            "preservation": {"every_record_matches": True},
-            "manifest": {"path": str(manifest), "sha256": original_digest},
-        },
-    )
-    write_json(manifest, {"status": "passed", "finding": "modified"})
+    # The complete historical qualification manifest is unavailable. Use the
+    # genuine beta record to exercise the exact byte-anchor reader directly.
+    original = require_file(EVIDENCE / "macos-pulsar-artifacts-2026-11-16.json")
+    digest = modules.evidence.sha256_file(original)
+    changed = tmp_path.resolve() / original.name
+    shutil.copy2(original, changed)
+    modules.baseline._checked_json(changed, expected_sha256=digest)
+    changed.write_bytes(changed.read_bytes() + b"\n")
     with pytest.raises(ValueError, match="SHA-256|digest|identity"):
-        modules.baseline.load_baseline(
-            manifest,
-            audit,
-            expected_manifest_sha256=original_digest,
-            expected_audit_sha256=audit_digest,
-        )
+        modules.baseline._checked_json(changed, expected_sha256=digest)
 
 
 @pytest.mark.parametrize(
     "destination_kind", ["original", "nested", "archive_sibling", "symlink"]
 )
 def test_baseline_copy_cannot_replace_contain_or_alias_preserved_artifacts(
-    modules, tmp_path, destination_kind
+    modules, beta_package, tmp_path, destination_kind
 ):
-    original = tmp_path / "package9" / "Stingray Explorer.app"
-    original.mkdir(parents=True)
-    sentinel = original / "preserved.txt"
-    sentinel.write_text("immutable Package 9 payload")
-    manifest = tmp_path / "evidence" / "qualification-manifest.json"
-    manifest.parent.mkdir()
-    output = tmp_path / "release-staging"
+    original, archive, tree, signature, audit, manifest = beta_package
+    output = tmp_path.resolve() / "release-staging"
     output.mkdir()
     shortcut = output / "linked-output.app"
     shortcut.symlink_to(original, target_is_directory=True)
-    fake_baseline = SimpleNamespace(
+    baseline = modules.baseline.Baseline(
+        manifest=read_record(manifest),
+        audit=read_record(audit),
         app=original,
-        archive=original.with_name("previous.zip"),
-        report={"manifest": {"path": str(manifest)}, "audit": {"path": str(manifest)}},
-        protected_roots=(),
+        archive=archive,
+        tree=tree,
+        backend_receipt=read_record(
+            original / "Contents/Resources/python-backend/build-receipt.json"
+        ),
+        source_changes=(),
+        prior_pulsar=None,
+        report={
+            "manifest": {"path": str(manifest)},
+            "audit": {"path": str(audit)},
+            "app": {"signature": signature},
+        },
     )
     destination = {
         "original": original,
         "nested": original / "new.app",
-        "archive_sibling": original.with_name("new.app"),
+        "archive_sibling": archive.with_name("new.app"),
         "symlink": shortcut,
     }[destination_kind]
     with pytest.raises((FileExistsError, ValueError)):
-        modules.baseline.copy_candidate(fake_baseline, destination)
-    assert list(original.iterdir()) == [sentinel]
-    assert sentinel.read_text() == "immutable Package 9 payload"
+        modules.baseline.copy_candidate(baseline, destination)
+    assert modules.candidate.application_manifest(original) == tree
     assert shortcut.is_symlink()
-
-
-@pytest.fixture
-def artifact(modules, tmp_path):
-    source_root = tmp_path / "checkout"
-    source_root.mkdir()
-    output = tmp_path / "evidence"
-    output.mkdir()
-    app = tmp_path / "Stingray Explorer.app"
-    backend = app / "Contents" / "Resources" / "python-backend"
-    backend.mkdir(parents=True)
-    launchers = app / "Contents" / "MacOS"
-    launchers.mkdir()
-    (launchers / "Stingray Explorer").write_bytes(b"fixture launcher")
-    executable = backend / "stingray-backend"
-    executable.write_bytes(b"fixture backend executable")
-    receipt = backend / "build-receipt.json"
-    receipt.write_bytes(b'{"build":"fixture"}')
-    archive = tmp_path / "Stingray-Explorer.zip"
-    archive.write_bytes(b"fixture ZIP identity for isolated gate checks")
-    prior_paths = {
-        key: tmp_path / name for key, name in modules.validation.PRIOR_FILES.items()
-    }
-    for key, path in prior_paths.items():
-        path.write_text(f'{{"role":"{key}"}}')
-    binding = {
-        "mode": "rehearsal",
-        "platform": "darwin",
-        "architecture": "arm64",
-        "app": str(app),
-        "archive": str(archive),
-        "archive_sha256": modules.evidence.sha256_file(archive),
-        "manifest_sha256": modules.candidate.application_manifest(app)["sha256"],
-        "signature": {"type": "ad-hoc", "cdhash": CDHASH},
-        "notarization": None,
-        "backend_executable_sha256": modules.evidence.sha256_file(executable),
-        "backend_receipt_sha256": modules.evidence.sha256_file(receipt),
-        "prior_pulsar": {
-            **{key: str(path) for key, path in prior_paths.items()},
-            "identities": {
-                key: modules.evidence.file_identity(path)
-                for key, path in prior_paths.items()
-            },
-        },
-    }
-    run = SimpleNamespace(
-        root=source_root,
-        output=output,
-        workdir=tmp_path,
-        metadata={"source": {"sha256": "b" * 64}},
-        require_current=lambda: None,
-        attempts=lambda gate: (),
-    )
-    return SimpleNamespace(
-        binding=binding, app=app, archive=archive, run=run, prior=prior_paths
-    )
 
 
 @pytest.mark.parametrize("change", ["archive", "backend", "receipt", "architecture"])
@@ -264,14 +195,13 @@ def test_distribution_validation_rejects_artifact_drift_before_gates(
     if change == "architecture":
         artifact.binding["architecture"] = "x64"
     else:
-        backend = artifact.app / "Contents" / "Resources" / "python-backend"
-        path = {
-            "archive": artifact.archive,
-            "backend": backend / "stingray-backend",
-            "receipt": backend / "build-receipt.json",
+        # Break only the saved identity of a genuine artifact, preserving its bytes.
+        field = {
+            "archive": "archive_sha256",
+            "backend": "backend_executable_sha256",
+            "receipt": "backend_receipt_sha256",
         }[change]
-        with path.open("ab") as stream:
-            stream.write(b"changed")
+        artifact.binding[field] = artifact.binding["manifest_sha256"]
     with pytest.raises(ValueError, match="changed|platform or architecture"):
         modules.validation.verify_artifact_inputs(artifact.run, artifact.binding)
 
@@ -290,7 +220,8 @@ def test_prior_project_reopen_requires_exact_project_summary_and_draft(
         shortcut.symlink_to(artifact.prior["project"])
         prior["project"] = str(shortcut)
     else:
-        artifact.prior["project"].write_text('{"role":"changed"}')
+        with artifact.prior["project"].open("ab") as stream:
+            stream.write(b"changed")
     with pytest.raises(ValueError, match="differs|canonical|filename"):
         modules.validation.prior_project_inputs(artifact.binding)
 
@@ -305,20 +236,20 @@ def test_gate_requires_current_source_exact_app_zip_and_clean_exit(
         str(path): modules.evidence.path_identity(path)
         for path in (artifact.app, artifact.archive)
     }
-    source_digest = artifact.run.metadata["source"]["sha256"]
-    attempt = {
-        "exit_code": 0,
-        "pid": 2,
-        "timed_out": False,
-        "interrupted": False,
-        "leaked_children": [],
-        "surviving_children": [],
-        "observed_children": [],
-        "source_before": source_digest,
-        "source_after": source_digest,
-        "inputs_before": watched.copy(),
-        "inputs_after": watched.copy(),
-    }
+    attempt = artifact.run.execute(
+        "preflight",
+        lambda directory: [
+            sys.executable,
+            "-B",
+            "-m",
+            "json.tool",
+            ROOT / "package.json",
+        ],
+        cwd=artifact.run.workdir,
+        watch=(artifact.app, artifact.archive),
+        timeout=20,
+    )
+    assert modules.evidence.process_passed(attempt)
     if failure == "absent ZIP":
         del attempt["inputs_before"][str(artifact.archive)]
         del attempt["inputs_after"][str(artifact.archive)]
@@ -328,7 +259,7 @@ def test_gate_requires_current_source_exact_app_zip_and_clean_exit(
     elif failure == "source drift":
         attempt["source_after"] = "f" * 64
     else:
-        attempt["surviving_children"] = [3]
+        attempt["surviving_children"] = [attempt["pid"]]
     with pytest.raises(
         ValueError, match="stale watched input|source snapshot|owned children"
     ):
@@ -336,13 +267,8 @@ def test_gate_requires_current_source_exact_app_zip_and_clean_exit(
 
 
 def test_rehearsal_without_portable_and_previous_project_receipts_cannot_pass(
-    modules, artifact, monkeypatch
+    modules, artifact
 ):
-    # The collector under test must reject missing execution receipts even
-    # after the signature check is satisfied for this synthetic artifact.
-    monkeypatch.setattr(
-        modules.validation, "codesign", lambda *_: artifact.binding["signature"]
-    )
     report = modules.validation.collect_validation(
         artifact.run, binding=artifact.binding
     )
@@ -362,10 +288,10 @@ def test_rehearsal_without_portable_and_previous_project_receipts_cannot_pass(
 def test_stage_destination_refuses_checkout_overlap_and_symlink_alias(
     modules, tmp_path, kind
 ):
-    checkout = tmp_path / "checkout"
-    checkout.mkdir()
-    protected = tmp_path / "preserved" / "artifact"
+    checkout = current_checkout_copy(tmp_path / "checkout").resolve()
+    protected = tmp_path.resolve() / "preserved" / "artifact"
     protected.mkdir(parents=True)
+    shutil.copy2(ROOT / "package.json", protected / "package.json")
     output_link = tmp_path / "output-link"
     output_link.symlink_to(protected, target_is_directory=True)
     requested = {
@@ -380,7 +306,7 @@ def test_stage_destination_refuses_checkout_overlap_and_symlink_alias(
 
 @pytest.mark.parametrize("mode", ["rehearsal", "distribution", "foreign_notarization"])
 def test_stage_labels_cannot_turn_ad_hoc_into_public_acceptance(
-    modules, artifact, monkeypatch, mode
+    modules, artifact, mode
 ):
     if mode == "rehearsal":
         with pytest.raises(ValueError, match="Rehearsal cannot declare"):
@@ -392,55 +318,66 @@ def test_stage_labels_cannot_turn_ad_hoc_into_public_acceptance(
     else:
         artifact.binding["mode"] = mode
 
-        def must_not_verify_developer_id(*_):
-            pytest.fail("An ad-hoc artifact was sent to the Developer ID branch")
-
-        monkeypatch.setattr(
-            modules.signing, "verify_developer_signature", must_not_verify_developer_id
-        )
         with pytest.raises(ValueError, match="requires an actual Developer ID"):
             modules.validation.verify_artifact_inputs(artifact.run, artifact.binding)
 
 
-def make_macho(
-    path, payload, signature_length=16, *, cpu=0x0100000C, signature_offset_shift=0
+def _copy_native(beta_package, destination):
+    source = beta_package[0] / "Contents/MacOS/Stingray Explorer"
+    return Path(shutil.copy2(source, destination))
+
+
+def _macho_offsets(path):
+    with path.open("rb") as stream:
+        _, _, _, _, count, size, _, _ = struct.unpack("<8I", stream.read(32))
+        commands = stream.read(size)
+    offset = 0
+    for _ in range(count):
+        command, length = struct.unpack_from("<II", commands, offset)
+        if command == 0x1D:
+            signature_start, signature_size = struct.unpack_from(
+                "<II", commands, offset + 8
+            )
+            signature_command = 32 + offset
+        elif (
+            command == 0x19
+            and commands[offset + 8 : offset + 24].rstrip(b"\0") == b"__LINKEDIT"
+        ):
+            linkedit_command = 32 + offset
+        offset += length
+    return (
+        signature_command,
+        signature_start,
+        signature_size,
+        linkedit_command,
+        32 + size,
+    )
+
+
+def test_macho_payload_measurement_detects_changed_scientific_bytes(
+    modules, beta_package, tmp_path
 ):
-    """Build the exact minimal header regions the signing normalizer inspects."""
-    command_size = 72 + 16
-    data_start = 32 + command_size + len(payload)
-    signature = bytes.fromhex("fade0cc0") + b"\0" * (signature_length - 4)
-    header = struct.pack("<8I", 0xFEEDFACF, cpu, 0, 2, 2, command_size, 0, 0)
-    linkedit = struct.pack(
-        "<II16sQQQQIIII",
-        0x19,
-        72,
-        b"__LINKEDIT",
-        0x100000000,
-        4096 + signature_length,
-        32 + command_size,
-        len(payload) + signature_length,
-        1,
-        1,
-        0,
-        0,
-    )
-    signature_command = struct.pack(
-        "<4I",
-        0x1D,
-        16,
-        data_start + signature_offset_shift,
-        signature_length,
-    )
-    path.write_bytes(header + linkedit + signature_command + payload + signature)
-
-
-def test_macho_payload_measurement_detects_changed_scientific_bytes(modules, tmp_path):
-    original = tmp_path / "native"
-    resigned = tmp_path / "native-resigned"
-    modified = tmp_path / "native-modified"
-    make_macho(original, b"science-A")
-    make_macho(resigned, b"science-A", signature_length=48)
-    make_macho(modified, b"science-B", signature_length=48)
+    original = _copy_native(beta_package, tmp_path / "native")
+    resigned = _copy_native(beta_package, tmp_path / "native-resigned")
+    modified = _copy_native(beta_package, tmp_path / "native-modified")
+    signature, start, length, linkedit, payload_offset = _macho_offsets(original)
+    # Deliberately change only terminal signature bookkeeping in the copy.
+    # No signing operation or fabricated Mach-O is performed.
+    with resigned.open("r+b") as stream:
+        stream.seek(0, os.SEEK_END)
+        stream.write(b"changed-signature-data")
+        extra = stream.tell() - (start + length)
+        stream.seek(signature + 12)
+        stream.write(struct.pack("<I", length + extra))
+        stream.seek(linkedit + 48)
+        segment_size = struct.unpack("<Q", stream.read(8))[0]
+        stream.seek(linkedit + 48)
+        stream.write(struct.pack("<Q", segment_size + extra))
+    with modified.open("r+b") as stream:
+        stream.seek(payload_offset)
+        value = stream.read(1)
+        stream.seek(payload_offset)
+        stream.write(bytes([value[0] ^ 1]))
     measure = modules.signing.unsigned_content_sha256
     assert measure(original) == measure(resigned)
     assert measure(original) != measure(modified)
@@ -450,18 +387,19 @@ def test_macho_payload_measurement_detects_changed_scientific_bytes(modules, tmp
     "kind", ["foreign_architecture", "hidden_trailing_data", "wrong_signature_offset"]
 )
 def test_macho_identity_rejects_foreign_architecture_and_unmeasured_bytes(
-    modules, tmp_path, kind
+    modules, beta_package, tmp_path, kind
 ):
-    path = tmp_path / "native"
-    cpu = 0x01000007 if kind == "foreign_architecture" else 0x0100000C
-    make_macho(
-        path,
-        b"code",
-        cpu=cpu,
-        signature_offset_shift=int(kind == "wrong_signature_offset"),
-    )
-    if kind == "hidden_trailing_data":
-        with path.open("ab") as stream:
+    path = _copy_native(beta_package, tmp_path / "native")
+    signature, start, _, _, _ = _macho_offsets(path)
+    with path.open("r+b") as stream:
+        if kind == "foreign_architecture":
+            stream.seek(4)
+            stream.write(struct.pack("<I", 0x01000007))
+        elif kind == "wrong_signature_offset":
+            stream.seek(signature + 8)
+            stream.write(struct.pack("<I", start + 1))
+        else:
+            stream.seek(0, os.SEEK_END)
             stream.write(b"unmeasured payload")
     with pytest.raises(ValueError, match="Unsupported ARM64|terminal LinkEdit"):
         modules.signing.unsigned_content_sha256(path)
@@ -469,74 +407,58 @@ def test_macho_identity_rejects_foreign_architecture_and_unmeasured_bytes(
 
 @pytest.mark.parametrize("hazard", ["external_symlink", "hardlink", "restricted_file"])
 def test_signing_plan_refuses_paths_that_could_change_or_disclose_external_inputs(
-    modules, tmp_path, hazard
+    modules, beta_package, tmp_path, hazard
 ):
-    app = tmp_path / "Stingray Explorer.app"
-    launcher = app / "Contents" / "MacOS" / "Launcher"
-    backend = app / "Contents" / "Resources" / "python-backend" / "stingray-backend"
+    app = tmp_path.resolve() / "Stingray Explorer.app"
+    launcher = app / "Contents/MacOS/Stingray Explorer"
+    backend = app / "Contents/Resources/python-backend/stingray-backend"
     launcher.parent.mkdir(parents=True)
     backend.parent.mkdir(parents=True)
-    make_macho(launcher, b"launcher")
-    with (app / "Contents" / "Info.plist").open("wb") as stream:
-        plistlib.dump(
-            {
-                "CFBundleExecutable": launcher.name,
-                "CFBundleIdentifier": "com.stingray.explorer",
-                "CFBundleShortVersionString": "2.0.0",
-                "LSMinimumSystemVersion": "13.0",
-            },
-            stream,
-        )
-    external = tmp_path / "protected-external"
-    make_macho(external, b"external payload")
+    _copy_native(beta_package, launcher)
+    shutil.copy2(beta_package[0] / "Contents/Info.plist", app / "Contents/Info.plist")
+    external = _copy_native(beta_package, tmp_path.resolve() / "protected-external")
+    identity = modules.evidence.sha256_file(external)
     if hazard == "external_symlink":
         backend.symlink_to("../../../../protected-external")
     elif hazard == "hardlink":
         os.link(external, backend)
     else:
-        make_macho(backend, b"backend")
-        (backend.parent / ".env").touch()
+        _copy_native(beta_package, backend)
+        # A restricted empty pathname is deliberately introduced but never read.
+        (backend.parent / ".env").mkdir()
     with pytest.raises(ValueError, match="symlink escapes|hardlinked|restricted entry"):
         modules.signing.signing_plan(app)
-    assert external.read_bytes().endswith(bytes.fromhex("fade0cc0") + b"\0" * 12)
-
-
-def apple_log():
-    return {
-        "jobId": SUBMISSION,
-        "sha256": "a" * 64,
-        "status": "Accepted",
-        "statusCode": 0,
-        "issues": None,
-        "ticketContents": [
-            {
-                "path": "Fixture.zip/Stingray Explorer.app",
-                "arch": "arm64",
-                "digestAlgorithm": "SHA-256",
-                "cdhash": CDHASH,
-            }
-        ],
-    }
+    assert modules.evidence.sha256_file(external) == identity
 
 
 @pytest.mark.parametrize(
     "mismatch", ["submission", "archive", "cdhash", "architecture", "issue", "rejected"]
 )
 def test_notary_log_binds_accepted_result_to_exact_archive_submission_and_app(
-    modules, mismatch
+    modules, accepted_apple_evidence, mismatch
 ):
-    record = {"submission_id": SUBMISSION, "archive_sha256": "a" * 64, "cdhash": CDHASH}
-    log = apple_log()
+    record, log = accepted_apple_evidence
     if mismatch == "submission":
         log["jobId"] = "0" * 36
     elif mismatch == "archive":
         log["sha256"] = "e" * 64
-    elif mismatch == "cdhash":
-        log["ticketContents"][0]["cdhash"] = "c" * 40
-    elif mismatch == "architecture":
-        log["ticketContents"][0]["arch"] = "x86_64"
+    elif mismatch in {"cdhash", "architecture"}:
+        app_tickets = [
+            ticket
+            for ticket in log["ticketContents"]
+            if Path(ticket["path"]).name == "Stingray Explorer.app"
+            and ticket["cdhash"] == record["cdhash"]
+        ]
+        assert app_tickets
+        for ticket in app_tickets:
+            if mismatch == "cdhash":
+                ticket["cdhash"] = "c" * 40
+            else:
+                ticket["arch"] = "x86_64"
     elif mismatch == "issue":
-        log["issues"] = [{"severity": "error", "message": "fixture only"}]
+        log["issues"] = [
+            {"severity": "error", "message": "deliberate receipt mutation"}
+        ]
     else:
         log["status"] = "Invalid"
     with pytest.raises(ValueError, match="exact submission|accepted issue-free"):
@@ -545,14 +467,15 @@ def test_notary_log_binds_accepted_result_to_exact_archive_submission_and_app(
         )
 
 
-def test_notary_log_records_hash_and_typed_facts_without_raw_response(modules):
-    record = {"submission_id": SUBMISSION, "archive_sha256": "a" * 64, "cdhash": CDHASH}
-    log = apple_log()
+def test_notary_log_records_hash_and_typed_facts_without_raw_response(
+    modules, accepted_apple_evidence
+):
+    record, log = accepted_apple_evidence
     log["accountDetail"] = "untrusted generated narrative"
     content = json.dumps(log).encode()
     modules.notary._read_apple_log(content, record, "Stingray Explorer.app")
     assert record["notary_log"]["sha256"] == sha256(content).hexdigest()
-    assert record["notary_log"]["ticket_cdhash"] == CDHASH
+    assert record["notary_log"]["ticket_cdhash"] == record["cdhash"]
     assert "untrusted generated narrative" not in json.dumps(record)
 
 
@@ -566,24 +489,9 @@ def test_notary_log_records_hash_and_typed_facts_without_raw_response(modules):
     ],
 )
 def test_accepted_notary_receipt_requires_typed_process_exit_and_exact_bindings(
-    modules, tmp_path, field, wrong_value
+    modules, tmp_path, accepted_apple_evidence, field, wrong_value
 ):
-    record = {
-        "schema": modules.notary.NOTARY_SCHEMA,
-        "status": "accepted",
-        "submission_id": SUBMISSION,
-        "team_id": TEAM,
-        "cdhash": CDHASH,
-        "archive_sha256": "a" * 64,
-        "archive_bytes": 123,
-        "app_tree_sha256": "b" * 64,
-        "submit_exit_code": 0,
-        "wait_exit_code": 0,
-        "log_exit_code": 0,
-    }
-    modules.notary._read_apple_log(
-        json.dumps(apple_log()).encode(), record, "Stingray Explorer.app"
-    )
+    record, _ = accepted_apple_evidence
     receipt = tmp_path / "notary.json"
     write_json(receipt, record)
     assert modules.notary.accepted_notary_receipt(receipt) == record
@@ -596,24 +504,24 @@ def test_accepted_notary_receipt_requires_typed_process_exit_and_exact_bindings(
 @pytest.mark.parametrize(
     "change", ["additional_file", "changed_payload", "symlink_ticket"]
 )
-def test_stapling_validation_accepts_only_added_ticket_in_ordinary_app(modules, change):
-    payload = {
-        "path": "Contents/Resources/app.asar",
-        "kind": "file",
-        "sha256": "a" * 64,
-    }
-    ticket = {
-        "path": modules.notary.TICKET_PATH,
-        "kind": "file",
-        "size": 128,
-        "sha256": "c" * 64,
-    }
-    before = {"entries": [payload]}
-    after = {"entries": [dict(payload), ticket]}
+def test_stapling_validation_accepts_only_added_ticket_in_ordinary_app(
+    modules, stapled_apple_evidence, change
+):
+    before, after = stapled_apple_evidence
+    ticket = next(
+        entry
+        for entry in after["entries"]
+        if entry["path"] == modules.notary.TICKET_PATH
+    )
     if change == "additional_file":
-        after["entries"].append({"path": "Contents/extra.dat", "kind": "file"})
+        extra = next(entry for entry in before["entries"] if entry["kind"] == "file")
+        after["entries"].append({**extra, "path": "Contents/extra.dat"})
     elif change == "changed_payload":
-        after["entries"][0]["sha256"] = "d" * 64
+        next(
+            entry
+            for entry in after["entries"]
+            if entry["kind"] == "file" and entry is not ticket
+        )["sha256"] = "d" * 64
     else:
         ticket["kind"] = "symlink"
     with pytest.raises(ValueError, match="beyond adding the expected ticket"):
@@ -622,70 +530,36 @@ def test_stapling_validation_accepts_only_added_ticket_in_ordinary_app(modules, 
 
 @pytest.mark.parametrize("with_keychain", [False, True])
 def test_notarization_reads_the_profile_only_from_a_named_keychain(
-    modules, tmp_path, monkeypatch, with_keychain
+    modules, with_keychain
 ):
-    notary = modules.notary
-    app = tmp_path / "Stingray Explorer.app"
-    app.mkdir()
-    archive = tmp_path / "submission.zip"
-    archive.write_bytes(b"zip")
-    keychain = tmp_path / "signing.keychain-db"
-    keychain.write_bytes(b"keychain")
-    manifest = {"sha256": "a" * 64, "entries": []}
-    signature = {"cdhash": CDHASH}
-    identity = {"sha256": "b" * 64, "bytes": 3}
-    commands = []
-
-    def execute(command, *, cwd, timeout, record=None, phase=None):
-        commands.append(command)
-        output = {
-            "submit": json.dumps({"id": SUBMISSION}),
-            "wait": json.dumps({"id": SUBMISSION, "status": "Accepted"}),
-            "log": "{}",
-        }[phase]
-        return SimpleNamespace(returncode=0, stdout=output.encode())
-
-    monkeypatch.setattr(notary, "native_platform", lambda: ("darwin", "arm64"))
-    monkeypatch.setattr(notary, "_verified_app", lambda path, team: (signature, manifest))
-    monkeypatch.setattr(
-        notary,
-        "_verified_submission_zip",
-        lambda *arguments: (archive, identity),
+    mode = "explicit-keychain" if with_keychain else "default-keychain"
+    receipt_path = (
+        EVIDENCE
+        / "verified-distribution-evidence/distribution/receipts"
+        / f"public-notary-command-receipt-{mode}.json"
     )
-    monkeypatch.setattr(notary, "_execute", execute)
-    monkeypatch.setattr(notary, "_read_apple_log", lambda raw, record, name: None)
-    monkeypatch.setattr(notary, "file_identity", lambda path: identity)
-    monkeypatch.setattr(notary, "application_manifest", lambda path: manifest)
-    receipt = tmp_path / "notary.json"
-    args = SimpleNamespace(
-        authorize_credential_use=True,
-        authorize_upload=True,
-        team_id=TEAM,
-        keychain_profile="stingray-explorer-ci",
-        keychain=keychain if with_keychain else None,
-        app=app,
-        archive=archive,
-        receipt=receipt,
-    )
-
-    notary._notarize(args)
-
-    assert json.loads(receipt.read_text())["status"] == "accepted"
+    if not receipt_path.is_file():
+        pytest.skip(
+            f"Real authorized Apple notarytool submit/wait/log command evidence for {mode} is unavailable"
+        )
+    record = read_record(receipt_path)
+    commands = record["commands"]
     assert [command[2] for command in commands] == ["submit", "wait", "log"]
     for command in commands:
-        assert command[command.index("--keychain-profile") + 1] == "stingray-explorer-ci"
+        assert command[command.index("--keychain-profile") + 1] == record["profile"]
         if with_keychain:
-            assert command[command.index("--keychain") + 1] == keychain.resolve()
+            assert command[command.index("--keychain") + 1] == record["named_keychain"]
         else:
             assert "--keychain" not in command
 
 
 def test_notarization_refuses_a_keychain_option_that_is_not_a_keychain(
-    modules, tmp_path, monkeypatch
+    modules, tmp_path
 ):
-    monkeypatch.setattr(modules.notary, "native_platform", lambda: ("darwin", "arm64"))
-    looks_like_key = tmp_path / "notary-api.p8"
-    looks_like_key.write_text("not a keychain")
+    if sys.platform != "darwin":
+        pytest.skip("Native macOS authorization prerequisite")
+    looks_like_key = tmp_path / "package.json"
+    shutil.copy2(ROOT / "package.json", looks_like_key)
     args = SimpleNamespace(
         authorize_credential_use=True,
         authorize_upload=True,

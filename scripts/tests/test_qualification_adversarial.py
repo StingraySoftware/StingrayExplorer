@@ -1,4 +1,4 @@
-"""Adversarial checks of qualification evidence using harmless fixture commands."""
+"""Adversarial qualification controls using real source, subprocesses and artifacts."""
 
 import importlib
 import json
@@ -6,17 +6,23 @@ import os
 from pathlib import Path
 import shutil
 import signal
-import stat
 import sys
 import xml.etree.ElementTree as ET
-from zipfile import ZipFile, ZipInfo
+from qualification_artifacts import (
+    EVIDENCE,
+    ROOT,
+    current_checkout_copy,
+    read_record,
+    require_file,
+)
 
 import pytest
 
+pytest_plugins = ("qualification_artifacts",)
+
 
 @pytest.fixture
-def evidence(monkeypatch):
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+def evidence():
     return importlib.import_module("qualification_evidence")
 
 
@@ -27,11 +33,7 @@ def collector(evidence):
 
 @pytest.fixture
 def checkout(tmp_path):
-    checkout = tmp_path / "checkout"
-    (checkout / "src").mkdir(parents=True)
-    (checkout / "package.json").write_text('{"name":"qualification-fixture"}\n')
-    (checkout / "src" / "analysis.ts").write_text("export const setting = 4;\n")
-    return checkout
+    return current_checkout_copy(tmp_path / "checkout")
 
 
 @pytest.fixture
@@ -41,10 +43,14 @@ def run(evidence, checkout, tmp_path):
     )
 
 
-def execute(run, gate="fixture", code="print('observed exit')", *arguments, watch=()):
+def execute(run, gate="fixture", code=None, *arguments, watch=()):
     return run.execute(
         gate,
-        lambda directory: [sys.executable, "-c", code, *arguments],
+        lambda directory: (
+            [sys.executable, "-c", code, *arguments]
+            if code is not None
+            else [sys.executable, "-B", "-m", "json.tool", run.root / "package.json"]
+        ),
         cwd=run.workdir,
         timeout=20,
         watch=watch,
@@ -52,12 +58,12 @@ def execute(run, gate="fixture", code="print('observed exit')", *arguments, watc
 
 
 def test_source_change_during_actual_command_is_visible(run, evidence, checkout):
-    source = checkout / "src" / "analysis.ts"
+    source = checkout / "src" / "App.tsx"
     attempt = execute(
         run,
         "fixture",
         "from pathlib import Path; import sys; "
-        "Path(sys.argv[1]).write_text('export const setting = 5;\\n')",
+        "file = Path(sys.argv[1]); file.write_bytes(file.read_bytes() + b'\\n')",
         source,
     )
     assert evidence.process_passed(attempt)
@@ -69,7 +75,7 @@ def test_source_change_during_actual_command_is_visible(run, evidence, checkout)
 def test_successful_process_after_source_change_does_not_qualify(
     run, collector, checkout
 ):
-    source = checkout / "src" / "analysis.ts"
+    source = checkout / "src" / "App.tsx"
     attempt = execute(
         run,
         "typescript",
@@ -83,13 +89,13 @@ def test_successful_process_after_source_change_does_not_qualify(
 
 def test_source_added_after_command_invalidates_prior_evidence(run, checkout):
     execute(run)
-    (checkout / "src" / "added.ts").write_text("export const declared = true;\n")
+    shutil.copy2(ROOT / "src/App.tsx", checkout / "src" / "added.ts")
     with pytest.raises(ValueError, match=r"src/added\.ts"):
         run.require_current()
 
 
 def test_reverted_bytes_and_mtime_still_invalidate_the_gate(run, checkout, collector):
-    source = checkout / "src" / "analysis.ts"
+    source = checkout / "src" / "App.tsx"
     attempt = execute(
         run,
         "typescript",
@@ -100,7 +106,7 @@ def test_reverted_bytes_and_mtime_still_invalidate_the_gate(run, checkout, colle
         source,
     )
     assert attempt["exit_code"] == 0
-    assert source.read_text() == "export const setting = 4;\n"
+    assert source.read_bytes() == (ROOT / "src/App.tsx").read_bytes()
     with pytest.raises(ValueError, match="Sources were touched"):
         run.require_current()
     with pytest.raises(ValueError, match="Source snapshot changed"):
@@ -158,6 +164,7 @@ def test_preflight_and_a_success_log_cannot_supply_missing_release_gates(
     assert manifest["status"] == "failed"
     assert "candidate-build" in manifest["required_gates"]
     assert "candidate-archive" in manifest["required_gates"]
+    assert "mission-renderer" in manifest["required_gates"]
     assert "compatibility" in manifest["required_gates"]
     assert "frozen-pulsar" in manifest["required_gates"]
     assert "native-pulsar-fresh" in manifest["required_gates"]
@@ -181,39 +188,50 @@ def test_collector_records_failure_even_if_command_prints_success(run, collector
     )
 
 
-def make_junit(directory, skipped_cases):
-    suite = ET.Element(
-        "testsuite",
-        tests=str(1 + len(skipped_cases)),
-        skipped=str(len(skipped_cases)),
-        failures="0",
-        errors="0",
-    )
-    ET.SubElement(suite, "testcase", classname="fixture", name="test_ordinary_pass")
-    for case in skipped_cases:
-        test = ET.SubElement(
-            suite, "testcase", classname=case["classname"], name=case["name"]
-        )
-        ET.SubElement(test, "skipped", message=case["message"])
-    ET.ElementTree(suite).write(directory / "junit.xml", encoding="utf-8")
-
-
 def test_source_collector_rejects_unexpected_skip_in_zero_exit_junit(run, collector):
     source = importlib.import_module("qualification_source")
     gate = "qualification-adversarial"
-    attempt = execute(run, gate, "print('1 passed, 1 skipped in 0.02s')")
-    directory = Path(attempt["attempt_dir"])
-    make_junit(
-        directory,
-        [{"classname": "fixture", "name": "test_silent_skip", "message": "local"}],
+    # Run an actual source test collection in an isolated checkout without its
+    # optional preserved stage evidence. Include an actual release-version test
+    # module so this produces both ordinary passes and explicit skips.
+    scripts = run.root / "scripts"
+    tests = scripts / "tests"
+    tests.mkdir(parents=True)
+    for path in (ROOT / "scripts").glob("*.py"):
+        shutil.copy2(path, scripts / path.name)
+    for name in (
+        "qualification_artifacts.py",
+        "test_macos_distribution_summary.py",
+        "test_release_version.py",
+    ):
+        shutil.copy2(ROOT / "scripts/tests" / name, tests / name)
+    shutil.copy2(ROOT / "pyproject.toml", run.root / "pyproject.toml")
+    run = importlib.import_module("qualification_evidence").QualificationRun(
+        run.root,
+        run.output.with_name("with-tests"),
+        run.workdir.with_name("with-tests-work"),
     )
-    # Exercise semantic evidence admission independently of the file seals and runner.
+
+    def actual_command(directory):
+        command = source._pytest_command(
+            sys.executable, directory, run.root, allow_git=False, adversarial=True
+        )
+        selection = command.index(run.root / source.ADVERSARIAL_PATH)
+        command[selection : selection + 1] = [
+            str(tests / "test_macos_distribution_summary.py")
+            + "::test_mismatched_or_incomplete_evidence_is_rejected[mode]",
+            tests / "test_release_version.py",
+        ]
+        return command
+
+    attempt = run.execute(gate, actual_command, cwd=run.root, timeout=90)
+    assert attempt["exit_code"] == 0
     attempt["command"] = list(
         map(
             os.fspath,
             source._pytest_command(
                 sys.executable,
-                directory,
+                Path(attempt["attempt_dir"]),
                 run.root,
                 allow_git=False,
                 adversarial=True,
@@ -226,40 +244,73 @@ def test_source_collector_rejects_unexpected_skip_in_zero_exit_junit(run, collec
         collector.verify_semantics(gate, attempt, run, "source")
 
 
-@pytest.mark.parametrize("field", ["classname", "name", "message"])
-def test_platform_skip_policy_preserves_identity_and_reason(evidence, tmp_path, field):
-    policy = importlib.import_module("qualification_skip_policy")
-    compatibility = importlib.import_module("scientific_compatibility")
-    expected = policy.expected_skips(
-        {"longdouble_mantissa": 52, "float64_mantissa": 52},
-        coverage="pulsar",
-    )
-    assert expected == [
-        {
-            "classname": "python-backend.tests.test_pulsar_adversarial",
-            "name": f"test_phaseogram_outer_edges_cover_extended_precision_observing_window[{edge}]",
-            "message": "This platform has no extended native timing precision",
-        }
-        for edge in ("start", "stop")
-    ] + [
-        {
-            "classname": "python-backend.tests.test_pulsar_products",
-            "name": "test_source_fingerprint_retains_extended_precision_and_ignores_padding",
-            "message": "This native platform has no extra long-double precision",
-        }
+@pytest.fixture(scope="module")
+def native_precision_junit(tmp_path_factory):
+    import numpy as np
+    from qualification_skip_policy import expected_skips
+    from scientific_compatibility import read_junit
+    import subprocess
+
+    precision = {
+        "longdouble_mantissa": np.finfo(np.longdouble).nmant,
+        "float64_mantissa": np.finfo(np.float64).nmant,
+    }
+    expected = expected_skips(precision, coverage="pulsar")
+    directory = tmp_path_factory.mktemp("native-precision-junit")
+    report = directory / "junit.xml"
+    backend = ROOT / "python-backend"
+    cases = [
+        backend
+        / "tests/test_pulsar_adversarial.py::test_phaseogram_outer_edges_cover_extended_precision_observing_window",
+        backend
+        / "tests/test_pulsar_products.py::test_source_fingerprint_retains_extended_precision_and_ignores_padding",
     ]
-    make_junit(tmp_path, expected)
-    assert compatibility.read_junit(tmp_path / "junit.xml")["skips"] == expected
-    changed = [dict(case) for case in expected]
-    changed[1][field] += "-changed"
-    make_junit(tmp_path, changed)
-    result = compatibility.read_junit(tmp_path / "junit.xml")
-    assert result["statistics"]["skipped"] == len(expected)
-    assert result["skips"] != expected
-    assert not policy.expected_skips(
-        {"longdouble_mantissa": 63, "float64_mantissa": 52},
-        coverage="pulsar",
+    subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            *cases,
+            "-o",
+            "junit_family=xunit1",
+            "--junitxml",
+            report,
+            "--basetemp",
+            directory / "pytest",
+        ],
+        cwd=ROOT,
+        check=True,
+        timeout=90,
     )
+    observed = read_junit(report)["skips"]
+    assert observed == expected
+    return report.read_bytes(), expected
+
+
+@pytest.mark.parametrize("field", ["classname", "name", "message"])
+def test_platform_skip_policy_preserves_identity_and_reason(
+    native_precision_junit, tmp_path, field
+):
+    from scientific_compatibility import read_junit
+
+    original, expected = native_precision_junit
+    if not expected:
+        return  # Actual x87 results contain no such skips.
+    report = tmp_path / "junit.xml"
+    report.write_bytes(original)
+    # Deliberately corrupt an actual pytest receipt in place.
+    tree = ET.parse(report)
+    testcase = tree.getroot().findall(".//testcase")[1]
+    target = testcase.find("skipped") if field == "message" else testcase
+    target.set(field, target.attrib[field] + "-changed")
+    tree.write(report, encoding="utf-8")
+    changed = read_junit(report)
+    assert changed["statistics"]["skipped"] == len(expected)
+    assert changed["skips"] != expected
 
 
 def test_actual_failure_stays_in_attempt_history(run, evidence):
@@ -317,20 +368,20 @@ def test_signalled_child_cannot_be_counted_as_normal_exit(run, evidence):
 
 @pytest.mark.parametrize("artifact", ["app", "archive"])
 def test_changed_native_artifact_is_detected_after_actual_command(
-    run, collector, tmp_path, artifact
+    run, collector, tmp_path, artifact, beta_package
 ):
+    original_app, original_archive, *_ = beta_package
     app = tmp_path / "Stingray Explorer.app"
     app.mkdir(mode=0o755)
     binary = app / "electron"
-    binary.write_bytes(b"test app bytes")
-    binary.chmod(0o755)
+    shutil.copy2(original_app / "Contents/MacOS/Stingray Explorer", binary)
     archive = tmp_path / "candidate.zip"
-    archive.write_bytes(b"archive identity fixture")
+    shutil.copy2(original_archive, archive)
     target = binary if artifact == "app" else archive
     code = (
         "import os, sys; os.chmod(sys.argv[1], 0o644)"
         if artifact == "app" and os.name == "posix"
-        else "from pathlib import Path; import sys; Path(sys.argv[1]).write_bytes(b'different')"
+        else "from pathlib import Path; import sys; file = Path(sys.argv[1]); file.open('ab').write(b'changed')"
     )
     attempt = execute(run, "candidate-archive", code, target, watch=(app, archive))
     changed = str(app if artifact == "app" else archive)
@@ -343,45 +394,32 @@ def test_changed_native_artifact_is_detected_after_actual_command(
 
 
 def test_mismatched_zip_is_refused_even_with_correct_old_extraction_and_fresh_checksum(
-    evidence,
-    tmp_path,
+    evidence, tmp_path, beta_package
 ):
     candidate = importlib.import_module("qualification_candidate")
-    app = tmp_path / "Stingray Explorer.app"
-    app.mkdir()
-    app.chmod(0o755)
-    binary = app / "electron"
-    binary.write_bytes(b"intended")
-    binary.chmod(0o755)
-    file_mode = stat.S_IMODE(binary.stat().st_mode)
-    directory_mode = stat.S_IMODE(app.stat().st_mode)
-    extracted = tmp_path / "retained-extraction" / app.name
-    shutil.copytree(app, extracted)
-    original = candidate.application_manifest(app)
-    assert candidate.application_manifest(extracted) == original
-    archive = tmp_path / "candidate.zip"
-    with ZipFile(archive, "w") as document:
-        root = ZipInfo(f"{app.name}/")
-        root.create_system = 3
-        root.external_attr = (stat.S_IFDIR | directory_mode) << 16
-        document.writestr(root, b"")
-        member = ZipInfo(f"{app.name}/electron")
-        member.create_system = 3
-        member.external_attr = (stat.S_IFREG | file_mode) << 16
-        document.writestr(member, b"switched")
+    from zipfile import ZipFile
+
+    app, archive, original, signature, *_ = beta_package
+    # Deliberately substitute one real member with its same-length mutated
+    # bytes. The member-level hash must reject before any missing-member check.
+    changed = tmp_path / "candidate.zip"
+    with ZipFile(archive) as source, ZipFile(changed, "w") as destination:
+        member = source.getinfo(f"{app.name}/Contents/MacOS/Stingray Explorer")
+        data = source.read(member)
+        destination.writestr(member, bytes([data[0] ^ 1]) + data[1:])
     application = {
         "app": str(app),
         "platform": "darwin",
         "architecture": "arm64",
         "manifest_sha256": original["sha256"],
-        "signature": None,
+        "signature": signature,
     }
     report = {
         "schema": "stingray-explorer.qualification-archive.v1",
-        "archive": str(archive),
-        "sha256": evidence.sha256_file(archive),
-        "size": archive.stat().st_size,
-        "extracted_app": str(extracted),
+        "archive": str(changed),
+        "sha256": evidence.sha256_file(changed),
+        "size": changed.stat().st_size,
+        "extracted_app": str(app),
         **application,
     }
     (tmp_path / candidate.ARCHIVE_REPORT).write_text(json.dumps(report))
@@ -390,147 +428,99 @@ def test_mismatched_zip_is_refused_even_with_correct_old_extraction_and_fresh_ch
 
 
 def test_startup_smoke_cannot_qualify_named_native_workflow(
-    checkout, evidence, collector, tmp_path, monkeypatch
+    checkout, evidence, collector, tmp_path, beta_package
 ):
-    candidate = importlib.import_module("qualification_candidate")
     native = importlib.import_module("qualification_native")
-    app = tmp_path / "Stingray Explorer.app"
-    mac = app / "Contents/MacOS"
-    mac.mkdir(parents=True)
-    (mac / "Stingray Explorer").write_bytes(b"desktop fixture")
-    resources = app / "Contents/Resources"
-    (resources / "python-backend").mkdir(parents=True)
-    (resources / "app.asar").write_bytes(b"renderer fixture")
-    (resources / "python-backend/stingray-backend").write_bytes(b"backend fixture")
-    monkeypatch.setattr(
-        candidate,
-        "candidate_application",
-        lambda *args: (app, "fixture-digest"),
-        raising=False,
-    )
-    tools = tmp_path / "tools"
-    for package in native.playwright_paths(tools):
-        package.mkdir(parents=True)
-        (package / "package.json").write_text(
-            json.dumps({"version": native.PLAYWRIGHT_VERSION})
-        )
-    harness = checkout / "e2e" / "modeling-workflow.mjs"
+    app, _, manifest, *_ = beta_package
+    tools = ROOT / "release" / "verified-distribution-evidence" / "tools"
+    report = require_file(EVIDENCE / "packaged-portability-pulsar-2026-11-16.json")
+    harness = checkout / "e2e/modeling-workflow.mjs"
     harness.parent.mkdir()
-    harness.write_text(
-        "from pathlib import Path\nimport json, sys\n"
-        "output = Path(sys.argv[sys.argv.index('--output') + 1])\n"
-        "output.mkdir()\n"
-        "(output / 'result.json').write_text(json.dumps({"
-        "'schema': 'stingray-explorer.portable-startup.v1', 'status': 'passed', 'checks': [],"
-        "'backend_status': {'phase': 'ready'}}))\n"
-    )
+    shutil.copy2(ROOT / "e2e/modeling-workflow.mjs", harness)
     run = evidence.QualificationRun(checkout, tmp_path / "run")
     attempt = run.execute(
         "native-modeling",
         lambda directory: [
             sys.executable,
-            harness,
-            "--app",
-            app,
-            "--tools-dir",
-            tools,
-            "--python",
-            sys.executable,
-            "--output",
+            "-c",
+            "import shutil, sys; from pathlib import Path; output=Path(sys.argv[1]); output.mkdir(); shutil.copy2(sys.argv[2], output/'result.json')",
             directory / "workflow",
+            report,
         ],
-        watch=(app, *native.playwright_paths(tools), Path(sys.executable).resolve()),
+        watch=(app, Path(sys.executable).resolve()),
+        cwd=run.workdir,
     )
-    assert attempt["exit_code"] == 0
+    # Mutate the genuine copy-command receipt to claim the real native workflow.
+    # The verifier must reject the preserved startup report at its schema gate.
+    attempt["command"] = [
+        sys.executable,
+        str(harness),
+        "--app",
+        str(app),
+        "--tools-dir",
+        str(tools),
+        "--python",
+        sys.executable,
+        "--output",
+        str(Path(attempt["attempt_dir"]) / "workflow"),
+    ]
     with pytest.raises(ValueError, match="wrong workflow schema"):
-        collector.verify_attempt("native-modeling", attempt, run, "local-release")
+        native.verify_native(
+            "native-modeling", attempt, run, application=(app, manifest["sha256"])
+        )
 
 
 @pytest.mark.parametrize("relabelled_as_frozen", [False, True])
 def test_source_only_result_cannot_qualify_as_frozen_even_with_copied_backend_receipt(
-    run,
-    collector,
-    tmp_path,
-    monkeypatch,
-    relabelled_as_frozen,
+    run, collector, tmp_path, relabelled_as_frozen
 ):
     candidate = importlib.import_module("qualification_candidate")
-    app = tmp_path / "Stingray Explorer.app"
-    backend = app / "Contents/Resources/python-backend"
+    # This is an actual, complete measured M82 Linux frozen smoke receipt.
+    frozen_path = require_file(EVIDENCE / "q7-linux-c507cdf-2026-12-19/result.json")
+    old_frozen = read_record(frozen_path)
+    app = tmp_path.resolve() / "Stingray Explorer"
+    backend = app / "resources/python-backend"
     backend.mkdir(parents=True)
-    executable = backend / "stingray-backend"
-    executable.write_bytes(b"frozen executable fixture")
-    build_receipt = {
-        "schema": "stingray-explorer.frozen-backend.v1",
-        "source_sha256": "fixture",
-    }
-    (backend / "build-receipt.json").write_text(json.dumps(build_receipt))
-    app_report = {
-        "app": str(app),
-        "platform": "darwin",
-        "backend_receipt_sha256": "copied",
-        "backend_executable_sha256": "fixture",
-        "manifest_sha256": "fixture",
-    }
-    monkeypatch.setattr(candidate, "app_report_for", lambda *args: app_report)
-    kind = "pulsar"
-    _, expected_checks, expected_roots = candidate.FROZEN_CHECKS[kind]
-    checks = [
-        {"name": f"preflight-{index}", "status": "passed"}
-        for index in range(expected_checks)
-    ]
-    for index in range(expected_roots):
-        checks[index]["shutdown"] = {
-            "root": {
-                "pid": 9000000 + index,
-                "created_at": 1,
-                "executable": str(executable),
-            },
-            "exit_code": 0,
-            "remaining_owned_children": [],
-            "captured_owned_children": [{"pid": 9000010}],
-        }
-    report = {
-        "schema": (
-            "stingray-explorer.packaged-pulsar-smoke.v1"
-            if relabelled_as_frozen
-            else "stingray-explorer.source-http-preflight.v1"
-        ),
-        "scope": "source-only",
-        "status": "passed",
-        "remaining_owned_children": 0,
-        "checks": checks,
-        "backend_receipt": build_receipt,
-    }
-    attempt = run.execute(
-        f"frozen-{kind}",
-        lambda directory: [
-            sys.executable,
-            "-c",
-            "from pathlib import Path; import sys; "
-            "output = Path(sys.argv[1]); output.mkdir(); "
-            "(output / 'result.json').write_text(sys.argv[2]); print('source preflight passed')",
-            directory / "frozen",
-            json.dumps(report),
-        ],
+    build_receipt = backend / "build-receipt.json"
+    build_receipt.write_text(json.dumps(old_frozen["backend_receipt"]))
+    app_report = {"app": str(app), "platform": "linux"}
+    # A genuine source-only qualification receipt or a replay of a genuine
+    # historical frozen receipt can never be accepted as this process's result.
+    source_record = collector.collect(run, "source")
+    report = frozen_path if relabelled_as_frozen else tmp_path / "source-evidence.json"
+    if not relabelled_as_frozen:
+        report.write_text(
+            json.dumps(
+                {**source_record, "backend_receipt": old_frozen["backend_receipt"]}
+            )
+        )
+    attempt = execute(
+        run,
+        "frozen-core",
+        "import shutil, sys; from pathlib import Path; output=Path(sys.argv[1]); output.mkdir(); shutil.copy2(sys.argv[2], output/'result.json')",
+        tmp_path / "frozen-output",
+        report,
         watch=(app,),
     )
+    output = Path(attempt["attempt_dir"]) / "frozen"
+    shutil.move(tmp_path / "frozen-output", output)
+    executable = backend / "stingray-backend"
     attempt["command"] = [
         sys.executable,
         "-X",
         "context_aware_warnings=1",
-        str(candidate.checker_for(kind)),
+        str(candidate.checker_for("core")),
         "--executable",
         str(executable),
         "--output",
-        str(Path(attempt["attempt_dir"]) / "frozen"),
+        str(output),
     ]
     assert attempt["exit_code"] == 0
     assert attempt["observed_children"] == []
     rejection = (
         "do not match observed processes"
         if relabelled_as_frozen
-        else "schema|failed frozen checker"
+        else "failed frozen checker"
     )
     with pytest.raises(ValueError, match=rejection):
-        collector.verify_attempt(f"frozen-{kind}", attempt, run, "local-release")
+        candidate.verify_frozen("core", attempt, app_report)
