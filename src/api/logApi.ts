@@ -58,6 +58,7 @@ class LogStreamClient {
         '/api/logs/stream',
         controller.signal
       )) {
+        if (controller.signal.aborted || this.abortController !== controller) return;
         if (!opened) {
           opened = true;
           this.connected = true;
@@ -77,14 +78,13 @@ class LogStreamClient {
           });
         }
       }
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && this.abortController === controller) {
         console.warn('[LogStreamClient] Stream ended, will attempt reconnect');
         this.handleDisconnect();
       }
     } catch (error) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || this.abortController !== controller) return;
       console.error('[LogStreamClient] Failed to connect:', error);
-      this.isConnecting = false;
       this.handleDisconnect();
     }
   }
@@ -122,6 +122,7 @@ class LogStreamClient {
     this.abortController?.abort();
     this.abortController = null;
     this.connected = false;
+    this.isConnecting = false;
 
     this.scheduleReconnect();
   }

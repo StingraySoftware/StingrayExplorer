@@ -1,8 +1,9 @@
 """Loopback workspace lifecycle qualification with real mission data and routes."""
 
 import asyncio
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 import json
+import logging
 from pathlib import Path
 import socket
 import sys
@@ -17,16 +18,34 @@ import uvicorn
 
 from main import _bounded_validation_errors
 from routes import data_routes, job_routes, mission_io_routes, project_routes, spectrum_routes, statistics_routes
+from routes import log_routes
 from services.event_selection import EventSelectionError
 from services.project_service import decode
 from tests.mission_rxte import OBSERVATION, reference_events
 from tests.mission_session import _start_session, grant
 from tests.test_job_stream_delivery import mission_jobs
+from utils.log_stream import log_stream_manager
 
 
-async def run():
+@contextmanager
+def capture_renderer_logs(enabled):
+    if not enabled:
+        yield
+        return
+    root = logging.getLogger()
+    previous_level = root.level
+    root.setLevel(logging.INFO)
+    log_stream_manager.install(logging.INFO)
+    try:
+        yield
+    finally:
+        log_stream_manager.uninstall()
+        root.setLevel(previous_level)
+
+
+async def run(*, renderer_common=False):
     _start_session()
-    with mission_jobs(max_workers=2) as session, tempfile.TemporaryDirectory(prefix="stingray-workspace-") as temporary:
+    with capture_renderer_logs(renderer_common), mission_jobs(max_workers=2) as session, tempfile.TemporaryDirectory(prefix="stingray-workspace-") as temporary:
         state, manager = session.state, session.manager
         app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
         app.state.state_manager = state
@@ -45,6 +64,7 @@ async def run():
         stream_connected = asyncio.Event()
         stream_gate = asyncio.Event()
         stream_gate.set()
+        log_drop_first = False
 
         @app.exception_handler(EventSelectionError)
         async def event_selection_error(_request, exception):
@@ -96,6 +116,29 @@ async def run():
         }
         for (method, path), route in routes.items():
             app.add_api_route(path, route, methods=[method])
+        if renderer_common:
+            async def controlled_log_stream(request: Request):
+                nonlocal log_drop_first
+                response = await log_routes.stream_logs(request)
+                if log_drop_first:
+                    log_drop_first = False
+                    original = response.body_iterator
+
+                    async def close_before_delivery():
+                        # The actual backend produces a frame, but transport
+                        # EOF occurs before any event reaches the renderer.
+                        try:
+                            await anext(original)
+                        finally:
+                            await original.aclose()
+                        yield b""
+
+                    response.body_iterator = close_before_delivery()
+                return response
+
+            for path, route in (("/api/logs/stream", controlled_log_stream), ("/api/logs/status", log_routes.get_log_status)):
+                app.add_api_route(path, route, methods=["GET"])
+                routes[("GET", path)] = route
         app.add_api_route("/api/jobs/{job_id}", job_routes.get_job, methods=["GET"])
         app.add_api_route("/api/jobs/{job_id}/partials", job_routes.get_job_partials, methods=["GET"])
         app.add_api_route("/api/jobs/{job_id}/result", job_routes.get_job_result, methods=["GET"])
@@ -189,7 +232,7 @@ async def run():
             return job.to_dict()
 
         async def command(data):
-            nonlocal armed, stream_limit
+            nonlocal armed, stream_limit, log_drop_first
             action = data["action"]
             name = data.get("name")
             if action == "arm":
@@ -212,8 +255,17 @@ async def run():
                 return True
             if action == "requests":
                 return request_log.copy()
+            if action == "log-drop-first" and renderer_common:
+                log_drop_first = True
+                return True
             if action == "load":
                 return await load(name, data.get("paused", False), name == "m82")
+            if action == "failed-load" and renderer_common:
+                # The actual selected EventList has no photon at this index.
+                job = await asyncio.to_thread(session.submit, name, start=len(session.reference.time))
+                await asyncio.to_thread(session.drained, job)
+                assert job.status.value == "failed"
+                return job.to_dict()
             if action == "finish":
                 job = submitted[name]
                 if name in session.gates:
@@ -244,6 +296,26 @@ async def run():
                 token = grant(OBSERVATION, "read")
                 read_grants.add(token)
                 return {"file_path": str(OBSERVATION), "file_grant": token}
+            if action == "picker-selection" and renderer_common:
+                from tests.mission_nicer import OBSERVATION as NICER_OBSERVATION
+                from services.utility_helpers import issue_file_grant
+
+                assert data["mission"] in {"rxte", "nicer"}
+                path = OBSERVATION if data["mission"] == "rxte" else NICER_OBSERVATION
+                selected = issue_file_grant(str(path), access="read")
+                if data["mission"] == "rxte":
+                    read_grants.add(selected.grant)
+                return {"path": str(selected.path), "grant": selected.grant}
+            if action == "picker-failure" and renderer_common:
+                # The approved file disappeared before native authorization.
+                # Exercise the actual issuer's rejection, not a fake dialog error.
+                from services.utility_helpers import issue_file_grant
+
+                try:
+                    issue_file_grant(str(root / "removed-observation.evt"), access="read")
+                except (ValueError, OSError) as exc:
+                    return {"error": str(exc)}
+                raise AssertionError("A nonexistent selected observation was authorized")
             if action == "save-selection":
                 path = root / f"workspace-{len(write_grants)}.srproj"
                 token = grant(path, "write")
