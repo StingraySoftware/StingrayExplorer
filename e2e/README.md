@@ -70,6 +70,28 @@ It compares the 1–3 Hz rms, integrated power, 95% modulation limit
 and noise-subtracted spectrum. The loopback server requires the
 actual parent ID for each of those operations.
 
+## Native light curve and averaged spectrum
+
+Open `xte_gx_test.evt.gz` in OGIP mode as `m82`. Confirm 3,518 events,
+one GTI and 103 events outside it. Generate `m82_round` with 0.3 s bins.
+Keep the entire event list selected for the averaged spectrum, use the
+bin and segment requests above, and store as `m82_aps` with norm `frac`.
+Confirm 63 frequencies at 0.125 Hz spacing and 12 segments. Run the
+1–3 Hz rms with ideal Poisson noise and the whole-spectrum upper limit
+at 0.95 confidence. Keep the low averaging count warning with the rms.
+Save as a new project. Subtract the ideal level as `m82_aps_nsub`.
+Confirm a linear power axis with inverse Hz units and save separately.
+
+From `python-backend`, run
+
+```sh
+python -m tests.check_rxte_power /path/to/fractional.srproj /path/to/subtracted.srproj
+```
+
+This checks the original photons and clocks, light curve, both plots,
+complete powers and uncertainties, measured limits, parent identity and
+preserved diagnostics. The amplitude limit assumes white noise.
+
 ## Native bispectrum
 
 Open `xte_gx_test.evt.gz` in OGIP mode as `m82`. Select Bispectrum in
