@@ -1,6 +1,7 @@
 """Desktop regression for mixed RXTE exports and a batch reduced to one row selection."""
 
 import argparse
+import json
 from decimal import Decimal
 from pathlib import Path
 
@@ -139,9 +140,36 @@ def check_inspection(project):
         print(stingray.__version__, count, float(duration), "s", rate, "ct/s")
 
 
+def metadata(destination):
+    """Capture real file previews for the renderer without paths or grants."""
+    from tempfile import TemporaryDirectory
+    from tests import mission_astrosat, mission_rxte
+    from tests.test_event_time_ranges import _preview
+
+    mission_astrosat.checked_rows()
+    mission_rxte.checked_observation()
+    with TemporaryDirectory() as directory:
+        endpoints = Path(directory) / "crab-rows.fits"
+        with fits.open(mission_astrosat.OBSERVATION) as hdus:
+            for hdu in hdus[:2]:
+                for key in ("TSTART", "TSTOP"):
+                    for suffix in ("", "I", "F"):
+                        del hdu.header[key + suffix]
+            hdus.writeto(endpoints, checksum=True)
+        record = {
+            "rxte": _preview(OBSERVATION),
+            "crab": _preview(mission_astrosat.OBSERVATION),
+            "crabEndpoints": _preview(endpoints),
+            "source_sha256": [mission_rxte.SHA256, mission_astrosat.SHA256],
+        }
+    with destination.open("x", encoding="utf-8") as file:
+        json.dump(record, file, indent=2, allow_nan=False)
+        file.write("\n")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    actions = {"prepare": prepare, "check": check, "columns": check_columns, "inspection": check_inspection}
+    actions = {"prepare": prepare, "check": check, "columns": check_columns, "inspection": check_inspection, "metadata": metadata}
     parser.add_argument("action", choices=actions)
     parser.add_argument("path", type=Path)
     args = parser.parse_args()

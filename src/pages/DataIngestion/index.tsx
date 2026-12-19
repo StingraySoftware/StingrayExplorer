@@ -86,6 +86,7 @@ import type { BatchFileConfig } from '@/types/job';
 import DerivedEventListsPanel, { describeLineage } from '@/components/analysis/DerivedEventListsPanel';
 import type { GrantedFileSelection } from '@/components/utilities/GrantedFileField';
 import { batchFileOverLimit, exceedsEventLimit, exportRowWarning, recommendPartialLoading } from './sizeLimits';
+import { describeFileTiming, describeRowRequest } from './filePreview';
 import HeasarcBrowserPanel from './HeasarcBrowserPanel';
 import EnergyCalibration from '@/components/analysis/EnergyCalibration';
 import LightcurveFilePanel from './LightcurveFilePanel';
@@ -554,6 +555,7 @@ const DataIngestionPage: React.FC = () => {
   };
 
   // Fetch file metadata for true lazy loading (uses first selected file as reference)
+  const previewTiming = fileMetadata && describeFileTiming(fileMetadata);
   const fetchFileMetadata = async (): Promise<void> => {
     if (selectedFiles.length === 0) {
       showAlert('Please select a file first', 'warning');
@@ -597,9 +599,10 @@ const DataIngestionPage: React.FC = () => {
         if (response.data.recommended_loading.suggested_chunk_size) {
           setEventCount(response.data.recommended_loading.suggested_chunk_size);
         }
+        const summary = describeFileTiming(response.data).message;
         const message = selectedFiles.length > 1
-          ? `First file has ${response.data.total_events.toLocaleString()} events over ${response.data.duration.toFixed(1)}s (settings will apply to all files)`
-          : `File has ${response.data.total_events.toLocaleString()} events over ${response.data.duration.toFixed(1)}s`;
+          ? `First file has ${summary} Settings apply to all files.`
+          : summary;
         showAlert(message, 'success', 'File Metadata');
       } else {
         showAlert(response.message || 'Failed to fetch file metadata', 'error', 'Metadata Error');
@@ -2320,7 +2323,7 @@ const DataIngestionPage: React.FC = () => {
                       </Button>
 
                       {/* File Metadata Display */}
-                      {fileMetadata && (
+                      {fileMetadata && previewTiming && (
                         <Box sx={{ mb: 2, p: 1.5, bgcolor: 'background.paper', borderRadius: 1 }}>
                           <Typography
                             variant="caption"
@@ -2336,8 +2339,18 @@ const DataIngestionPage: React.FC = () => {
                               color: "text.secondary",
                               display: 'block'
                             }}>
-                            <strong>{fileMetadata.time_range_from_rows ? 'Endpoint span' : 'Duration'}:</strong> {fileMetadata.duration.toFixed(2)}s
+                            <strong>{previewTiming.label}</strong> {previewTiming.span}
                           </Typography>
+                          {previewTiming.goodTime ? (
+                            <Typography variant="caption" component="p" color="text.secondary">
+                              <strong>GTI duration</strong> {previewTiming.goodTime}
+                            </Typography>
+                          ) : (
+                            <Typography variant="caption" component="p" color="warning.main">
+                              No verified GTI duration. A file excerpt can retain the parent observation’s
+                              header bounds. Check exposure before measuring rates.
+                            </Typography>
+                          )}
                           {fileMetadata.time_range_from_rows && (
                             <Typography variant="caption" component="p" color="warning.main">
                               Only the first and last photon times were sampled. Other photons may lie outside
@@ -2477,7 +2490,7 @@ const DataIngestionPage: React.FC = () => {
                             (fileMetadata?.gti_count !== 0 && timeRangeStart < 1000 && timeRangeEnd < 1000
                               ? 'With GTIs, both values below 1,000 s are offsets from the first GTI start.'
                               : 'These are absolute times on the event clock, including TIMEZERO.')
-                          : `Load up to ${eventCount.toLocaleString()} events from index ${eventCountStart.toLocaleString()}. A row selection retains the source GTIs. Choose a time range to measure a rate.`}
+                          : 'A row selection retains any source GTIs. Choose a time range to measure a rate.'}
                       </Typography>
                     </Box>
                   )}
@@ -2491,8 +2504,8 @@ const DataIngestionPage: React.FC = () => {
                       icon={<QueryStatsIcon />}
                     >
                       {trueLazyMode === 'time_range'
-                        ? `Partial loading: Only events in [${timeRangeStart}s - ${timeRangeEnd}s] will be loaded.`
-                        : `Partial loading: Only ${eventCount.toLocaleString()} events starting at index ${eventCountStart} will be loaded.`}
+                        ? `Select events from ${timeRangeStart} s up to but excluding ${timeRangeEnd} s.`
+                        : describeRowRequest(eventCountStart, eventCount, selectedFiles.length === 1 ? fileMetadata?.total_events : undefined)}
                     </Alert>
                   )}
                 </Box>
@@ -2733,7 +2746,7 @@ const DataIngestionPage: React.FC = () => {
                         <Typography variant="body2" component="span" sx={{
                           color: "text.secondary"
                         }}>
-                          Duration: {formatTimeRange(eventList.time_range)}
+                          Photon span {formatTimeRange(eventList.time_range)}
                         </Typography>
                         {eventList.gti_count !== undefined && eventList.gti_count > 0 && (
                           <>
@@ -2865,7 +2878,7 @@ const DataIngestionPage: React.FC = () => {
                     }}>
                     <Typography variant="caption" sx={{
                       color: "text.secondary"
-                    }}>Duration</Typography>
+                    }}>Photon span</Typography>
                     <Typography variant="body1">{selectedEventListDetails.duration == null ? 'N/A' : selectedEventListDetails.duration.toFixed(6) + 's'}</Typography>
                   </Grid>
                   <Grid
@@ -3120,7 +3133,7 @@ const DataIngestionPage: React.FC = () => {
                         </Typography>
                         <Typography variant="caption" sx={{
                           color: "text.secondary"
-                        }}>Duration</Typography>
+                        }}>Photon span</Typography>
                       </Paper>
                     </Grid>
                     <Grid

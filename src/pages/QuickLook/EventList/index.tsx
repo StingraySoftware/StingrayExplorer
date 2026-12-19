@@ -259,7 +259,7 @@ const EventListPage: React.FC = () => {
                           sm: 6
                         }}>
                         <InfoRow label="Events" value={formatNum(info.n_events, 0)} />
-                        <InfoRow label="Duration (s)" value={formatNum(info.duration)} />
+                        <InfoRow label="Photon span (s)" value={formatNum(info.duration)} />
                         <InfoRow
                           label="Time range"
                           value={`${formatNum(info.time_range?.[0])} – ${formatNum(info.time_range?.[1])}`}

@@ -1,0 +1,111 @@
+{
+  "rxte": {
+    "file_size_mb": 0.033013343811035156,
+    "file_size_gb": 3.223959356546402e-05,
+    "risk_level": "safe",
+    "total_events": 3518,
+    "time_range": [
+      503797844.716118,
+      503797946.720604
+    ],
+    "time_range_from_rows": false,
+    "duration": 102.00448602437973,
+    "gti_count": 1,
+    "total_gti_time": 99.00435471534729,
+    "gti_list": [
+      [
+        503797844.7161176,
+        503797943.72047234
+      ]
+    ],
+    "mjdref": 49353.000696574076,
+    "mission": "XTE",
+    "instrument": "PCA",
+    "available_columns": [
+      "TIME",
+      "Event",
+      "PCUID",
+      "ANODEID",
+      "PHA"
+    ],
+    "recommended_loading": {
+      "can_load_full": true,
+      "recommend_lazy": false,
+      "suggested_chunk_size": null,
+      "suggested_time_chunk": null,
+      "strategy": "full"
+    }
+  },
+  "crab": {
+    "file_size_mb": 0.0384521484375,
+    "file_size_gb": 3.7550926208496094e-05,
+    "risk_level": "safe",
+    "total_events": 1000,
+    "time_range": [
+      399101682.29276115,
+      399108943.0170641
+    ],
+    "time_range_from_rows": false,
+    "duration": 7260.724302947521,
+    "gti_count": 0,
+    "total_gti_time": null,
+    "gti_list": null,
+    "mjdref": 55197.0,
+    "mission": "ASTROSAT",
+    "instrument": "LAXPC3",
+    "available_columns": [
+      "TIME",
+      "Channel",
+      "Layer",
+      "LAXPC_No.",
+      "Energy"
+    ],
+    "recommended_loading": {
+      "can_load_full": true,
+      "recommend_lazy": false,
+      "suggested_chunk_size": null,
+      "suggested_time_chunk": null,
+      "strategy": "full"
+    }
+  },
+  "crabEndpoints": {
+    "file_size_mb": 0.0384521484375,
+    "file_size_gb": 3.7550926208496094e-05,
+    "risk_level": "safe",
+    "total_events": 1000,
+    "time_range": [
+      399101682.29276115,
+      399101682.9618612
+    ],
+    "time_range_from_rows": true,
+    "duration": 0.6691000461578369,
+    "gti_count": 0,
+    "total_gti_time": null,
+    "gti_list": null,
+    "mjdref": 55197.0,
+    "mission": "ASTROSAT",
+    "instrument": "LAXPC3",
+    "available_columns": [
+      "TIME",
+      "Channel",
+      "Layer",
+      "LAXPC_No.",
+      "Energy"
+    ],
+    "recommended_loading": {
+      "can_load_full": true,
+      "recommend_lazy": false,
+      "suggested_chunk_size": null,
+      "suggested_time_chunk": null,
+      "strategy": "full"
+    },
+    "suggested_time_range": [
+      399101682.29276115,
+      399101682.96186125
+    ]
+  },
+  "source_sha256": [
+    "34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d",
+    "c8b71a5caf767852d31cadec887d6cc70d63344d6fcf598ba7fd7d77553d9fe4"
+  ]
+}
