@@ -1,5 +1,10 @@
 import { expect, it } from 'vitest';
-import { crossMapGrid } from './DynamicCross';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { restoreAnalyses, savedAnalyses } from '@/api/projectResults';
+import DynamicCross, { crossMapGrid } from './DynamicCross';
 import capture from '@/test/rxteCrossMap.json';
 
 // Verified against measured RXTE M82 photons and an independent NumPy FFT
@@ -36,3 +41,37 @@ it('preserves even a single missing sample between full segments', () => {
   const origin = data.time[0] - data.segment_size / 2;
   expect(crossMapGrid(data, 'power_real').x).toEqual([0, 2, 4, 4.125, 6.125, 8.125].map(t => origin + t));
 });
+
+it.each([true, false])('displays the measured cross-map power and phase units (metadata: %s)', async (metadata) => {
+  const data = capture.gapped;
+  const { metadata: recordedUnits, ...legacy } = data;
+  const result = metadata ? data : legacy;
+  const name = 'Dynamical cross spectrum';
+  const record = {
+    result,
+    resultInputs: { operation: 'dynamical_cross_spectrum', lightcurve_names: ['soft', 'hard'], segment_size: data.segment_size, norm: data.norm },
+    warnings: data.warnings, resultIdentity: null, stale: true,
+  };
+  restoreAnalyses({ [name]: record });
+  const original = savedAnalyses()[name];
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={queryClient}><MemoryRouter>
+    <DynamicCross pair={{ lightcurve_names: [], expected_lightcurve_ids: [] }} duration={null} norm="none" enabled={false} />
+  </MemoryRouter></QueryClientProvider>);
+  const chart = () => document.querySelector<HTMLElement & { data: unknown[]; layout: unknown }>('.js-plotly-plot');
+  const label = metadata ? `none, ${recordedUnits.units.power_real}` : 'none';
+  await waitFor(() => expect(chart()?.data[0]).toMatchObject(crossMapGrid(data, 'power_real')), { timeout: 10_000 });
+  expect(chart()?.layout).toMatchObject({ xaxis: { title: { text: 'Time (s)' } }, yaxis: { title: { text: 'Frequency (Hz)' } } });
+  expect.soft(chart()?.data[0]).toMatchObject({ colorbar: { title: { text: label } } });
+  for (const [component, title, unit] of [
+    ['power_imag', 'Imaginary cross power', label],
+    ['magnitude', 'Magnitude', label],
+    ['phase', 'Phase (rad)', 'rad'],
+  ] as const) {
+    await userEvent.click(screen.getByLabelText('Cross component'));
+    await userEvent.click(await screen.findByRole('option', { name: title }));
+    await waitFor(() => expect(chart()?.data[0]).toMatchObject(crossMapGrid(data, component)), { timeout: 10_000 });
+    expect.soft(chart()?.data[0]).toMatchObject({ colorbar: { title: { text: unit } } });
+  }
+  expect(savedAnalyses()[name]).toEqual(original);
+}, 30_000);

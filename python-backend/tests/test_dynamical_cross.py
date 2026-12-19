@@ -31,6 +31,9 @@ def test_dynamic_cells_and_mean(norm):
     np.testing.assert_array_equal(data["freq"], np.tile(np.arange(1, 8) / 2, 7))
     assert data["dropped_tail_bins"] == 8
     assert data["empty_segments"] == 0
+    unit = {"none": "ct2", "leahy": "", "frac": "1 / Hz", "abs": "ct2 / (Hz s2)"}[norm]
+    expected_units = {"time": "s", "freq": "Hz", "phase": "rad", "power_real": unit, "power_imag": unit}
+    assert data["metadata"]["units"] == state.get_analysis_result("dynamic")["metadata"]["units"] == expected_units
     assert any("clock calibration" in w for w in data["warnings"])
     provenance = state.get_analysis_result("dynamic")["provenance"]
     inputs = provenance["input_source"]["inputs"]
@@ -135,6 +138,9 @@ async def test_dynamic_worker(app, action):
         if action == "complete":
             assert job["status"] == "completed", job
             assert state.get_analysis_result("map")["n_segments"] == 7
+            result = (await client.get(f"/api/jobs/{job_id}/result")).json()
+            assert result["success"], result
+            assert result["data"]["metadata"]["units"] == state.get_analysis_result("map")["metadata"]["units"]
         else:
             assert job["status"] == ("cancelled" if action == "cancel" else "failed")
             assert state.get_analysis_result("map") is None

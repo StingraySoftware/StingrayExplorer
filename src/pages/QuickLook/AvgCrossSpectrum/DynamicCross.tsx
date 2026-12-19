@@ -23,6 +23,7 @@ interface CrossMap {
   power_imag: number[];
   phase: (number | null)[];
   norm: string;
+  metadata?: { units?: Record<string, string> };
   n_segments: number;
   n_freq: number;
   dt: number;
@@ -57,11 +58,13 @@ export function crossMapGrid(data: CrossMap, component: Component) {
 function DynamicPlot({ result, id }: { result: CrossMap; id: string }) {
   const [component, setComponent] = useWorkspaceState<Component>(prefix + 'component', 'power_real');
   const current = Object.hasOwn(components, component) ? component : 'power_real';
+  const powerUnit = result.metadata?.units?.[current === 'power_imag' ? 'power_imag' : 'power_real'];
+  const powerLabel = [result.norm, powerUnit].filter(Boolean).join(', ');
   const trace: Data = {
     type: 'heatmap', ...crossMapGrid(result, current), hoverongaps: false, connectgaps: false,
     colorscale: current === 'magnitude' ? 'Viridis' : 'RdBu',
     ...(current === 'phase' ? { zmin: -Math.PI, zmax: Math.PI } : current === 'magnitude' ? {} : { zmid: 0 }),
-    colorbar: { title: { text: current === 'phase' ? 'rad' : result.norm } },
+    colorbar: { title: { text: current === 'phase' ? 'rad' : powerLabel } },
   };
   return <>
     <Typography variant="body2">

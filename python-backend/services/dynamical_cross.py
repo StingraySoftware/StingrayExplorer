@@ -85,6 +85,13 @@ def calculate(centres, counts, starts, stops, samples, dt, norm, warnings):
 def publish(service, request, inputs, data):
     unit = UNITS[request.norm]
     name = request.output_name
+    units = {
+        "time": "s",
+        "freq": "Hz",
+        "phase": "rad",
+        "power_real": unit,
+        "power_imag": unit,
+    }
     error = publish_record(
         service.state,
         name,
@@ -104,19 +111,13 @@ def publish(service, request, inputs, data):
             "common_mean": True,
             "phase_definition": "arg(conj(FFT1) * FFT2)",
         },
-        units={
-            "time": "s",
-            "freq": "Hz",
-            "phase": "rad",
-            "power_real": unit,
-            "power_imag": unit,
-        },
+        units=units,
     )
     if error:
         raise ValueError(error)
     return service.create_result(
         True,
-        data,
+        {**data, "metadata": {"units": units}},
         "Dynamical cross spectrum computed",
         warnings=data["warnings"],
         **stored_result_field(service.state, name),

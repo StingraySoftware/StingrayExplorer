@@ -47,6 +47,8 @@ def measured_map(intervals, dt, size):
         "time", "freq", "power_real", "power_imag", "phase", "norm", "n_segments",
         "n_freq", "dt", "segment_size", "warnings", "empty_segments",
     )}
+    data["metadata"] = {"units": stored["metadata"]["units"]}
+    assert result["data"]["metadata"] == data["metadata"]
     # Independently enumerate the complete, nonempty windows and compute
     # complex powers from the original photon histogram by NumPy FFT.
     offsets = np.concatenate([
