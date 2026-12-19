@@ -16,12 +16,53 @@ def _check_cancelled(check):
         raise InterruptedError("The data operation was cancelled")
 
 
+def _valid_checksums(hdu, cancellation_check, *, block_bytes=4 << 20):
+    """Check an untouched Explorer HDU in a single pass over its stored bytes."""
+    info = hdu.fileinfo()
+    header = hdu.header
+    # Retain native verification for header-only checks and versions without
+    # Astropy's incremental FITS sum or header encoder.
+    if (
+        info is None
+        or not info["datSpan"]
+        or "DATASUM" not in header
+        or not hasattr(hdu, "_compute_checksum")
+        or not hasattr(hdu, "_calculate_checksum")
+    ):
+        return hdu.verify_checksum() != 0 and hdu.verify_datasum() != 0
+    if block_bytes <= 0 or block_bytes % 4:
+        raise ValueError("A checksum block must contain whole 32-bit words")
+    # Astropy's verify_checksum and verify_datasum each read the entire
+    # table. Use the same functions on aligned blocks, including pad bytes,
+    # before accessing any decoded columns. Restore the lazy HDU cursor.
+    stream = info["file"]
+    position = stream.tell()
+    total = 0
+    remaining = info["datSpan"]
+    try:
+        stream.seek(info["datLoc"])
+        while remaining:
+            _check_cancelled(cancellation_check)
+            size = min(block_bytes, remaining)
+            data = stream.read(size)
+            if len(data) != size:
+                return False
+            total = hdu._compute_checksum(np.frombuffer(data, dtype=np.uint8), total)
+            remaining -= size
+    finally:
+        stream.seek(position)
+    _check_cancelled(cancellation_check)
+    return int(header["DATASUM"]) == total and (
+        "CHECKSUM" not in header or hdu._calculate_checksum(total) == header["CHECKSUM"]
+    )
+
+
 def _explorer_metadata(hdus, cancellation_check):
     # Only the exported scientific fields below may enter the EventList.
     # An export history records prior identities, never a new workspace ID.
     for hdu in hdus:
         _check_cancelled(cancellation_check)
-        if hdu.verify_checksum() == 0 or hdu.verify_datasum() == 0:
+        if not _valid_checksums(hdu, cancellation_check):
             raise EventTableError("Explorer FITS checksum verification failed.")
     saved = read_explorer_metadata(hdus)
     if saved is None:

@@ -1,6 +1,8 @@
 """Generic event FITS must round-trip real photon data and their exposure."""
 
 from hashlib import sha256
+import sys
+from threading import Event
 import warnings
 
 from astropy.io import fits
@@ -10,6 +12,7 @@ import pytest
 from stingray import EventList
 
 from services.data_service import DataService
+from services.generic_event_fits import _valid_checksums
 from services.io_utility_service import IOUtilityService
 from services.project_service import decode, encode
 from services.state_manager import StateManager
@@ -88,6 +91,56 @@ def test_rxte_generic_fits_restores_photons_gti_clock_and_history(
     tmp_path, grant_session
 ):
     grant_session.submit(_roundtrip, tmp_path).result()
+
+
+def _interrupt_checksums(root):
+    state = StateManager()
+    path = root / "m82.fits"
+    _, identity = _export(state, path)
+    digest = sha256(path.read_bytes()).digest()
+    with fits.open(path) as hdus:
+        hdu = hdus["EVENTS"]
+        event_bytes = hdu.fileinfo()["datSpan"]
+        assert event_bytes > 2880
+        cursor = hdu.fileinfo()["file"].tell()
+        assert _valid_checksums(hdu, None, block_bytes=2880)
+        assert hdu.fileinfo()["file"].tell() == cursor
+        assert hdu.verify_checksum() == hdu.verify_datasum() == 1
+    cancelled = Event()
+    processed = []
+    checksum_code = fits.BinTableHDU._compute_checksum.__code__
+
+    def observe(frame, event, result):
+        if event != "return" or frame.f_code is not checksum_code:
+            return
+        if frame.f_locals["self"].name == "EVENTS":
+            processed.append(frame.f_locals["data"].nbytes)
+            cancelled.set()
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        response = DataService(state).load_event_list_by_event_count(
+            str(path),
+            "read",
+            start_index=123,
+            count=478,
+            fmt="fits",
+            file_grant=grant(path, "read"),
+            _cancellation_check=cancelled.is_set,
+        )
+    finally:
+        sys.setprofile(previous)
+    assert cancelled.is_set()
+    assert not response["success"]
+    assert state.list_event_names() == ["m82"]
+    assert state.get_event_identity("m82") == identity
+    assert sha256(path.read_bytes()).digest() == digest
+    assert len(processed) == 1 and processed[0] <= event_bytes
+
+
+def test_partial_cancel_after_first_real_event_checksum(tmp_path, grant_session):
+    grant_session.submit(_interrupt_checksums, tmp_path).result()
 
 
 def _conflict(root, problem):
