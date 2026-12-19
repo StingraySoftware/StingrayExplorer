@@ -1003,8 +1003,11 @@ def _fits_measurement_masks(reader, rows, cancellation_check):
         if name != reader.detector_key and name in columns.names:
             fields[name.lower().replace(".", "_")] = name
 
+    # A missing coordinate cannot be represented by an ordinary EventList.
+    # Check only the selected rows, before any scaling or mission conversion.
+    required = {reader.time_column: "time", reader.detector_key: "detector ID"}
     masks = {}
-    for name in set(fields.values()):
+    for name in set(fields.values()).union(required.keys() & set(columns.names)):
         null = columns[name].null
         if null is None:
             continue
@@ -1016,6 +1019,10 @@ def _fits_measurement_masks(reader, rows, cancellation_check):
         for first, block in _validation_blocks(stored, cancellation_check):
             invalid = block == null
             if invalid.any():
+                if name in required:
+                    raise EventTableError(
+                        f"The selected FITS rows contain a missing {required[name]}."
+                    )
                 if missing is None:
                     missing = np.zeros(stored.shape, dtype=bool)
                 missing[first : first + len(block)] = invalid
@@ -3194,6 +3201,8 @@ class DataService(BaseService):
                 name, event_list, summary, message, cancellation_check
             )
 
+        except EventTableError as exc:
+            return self.create_result(False, None, str(exc), error="invalid_event_table")
         except Exception:
             return self.create_result(
                 success=False,
@@ -3460,6 +3469,8 @@ class DataService(BaseService):
                 name, event_list, summary, message, cancellation_check
             )
 
+        except EventTableError as exc:
+            return self.create_result(False, None, str(exc), error="invalid_event_table")
         except Exception:
             return self.create_result(
                 success=False,

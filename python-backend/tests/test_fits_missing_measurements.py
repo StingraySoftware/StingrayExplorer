@@ -4,6 +4,9 @@ from astropy.io import fits
 import numpy as np
 import pytest
 
+from services.data_service import DataService
+from services.state_manager import StateManager
+from services.utility_helpers import GrantedReadFile
 from tests import mission_rxte as m82
 from tests.test_event_time_ranges import _read, _read_rows
 
@@ -39,6 +42,69 @@ def _write_observation(
         null = 6 if missing != "ENERGY" else int(energy[raw.pi == 6][0])
         hdus[1].header[f"TNULL{index}"] = null
         hdus.writeto(path, checksum=True)
+
+
+def _missing_coordinate(path, raw, field):
+    with fits.open(m82.OBSERVATION) as hdus:
+        original = hdus[1]
+        if field == "TIME":
+            # The binary64 M82 times are exact integer multiples of 2^-24 s.
+            ticks = np.ldexp(raw.time, 24).astype(np.int64)
+            np.testing.assert_array_equal(np.ldexp(ticks.astype(float), -24), raw.time)
+            column = fits.Column(name="TIME", format="K", unit="s", array=ticks)
+            hdus[1] = fits.BinTableHDU.from_columns(
+                fits.ColDefs([column, *list(original.columns)[1:]]),
+                header=original.header,
+            )
+            hdus[1].header["TIMEPIXR"] = 0.5
+            hdus[1].header.append(
+                fits.Card.fromstring("TSCAL1  = 5.9604644775390625E-08")
+            )
+            hdus[1].header["TNULL1"] = int(ticks[50])
+        else:
+            assert original.columns.names[2] == field
+            hdus[1].header["TNULL3"] = int(raw.detector_id[50])
+        hdus.writeto(path, checksum=True)
+
+
+@pytest.mark.parametrize("mode", ["full", "index", "time"])
+@pytest.mark.parametrize("field", ["TIME", "PCUID"])
+def test_missing_m82_coordinate_is_not_a_photon(tmp_path, field, mode):
+    raw = m82.reference_events()
+    path = tmp_path / "m82-null.evt"
+    _missing_coordinate(path, raw, field)
+    state = StateManager()
+    service = DataService(state)
+    with path.open("rb") as stream:
+        source = GrantedReadFile(path, stream, path.stat().st_size)
+        if mode == "index":
+            result = service.load_event_list_by_event_count(
+                str(path), "selected", start_index=37, count=91, _file_source=source
+            )
+        elif mode == "time":
+            result = service.load_event_list_by_time_range(
+                str(path),
+                "selected",
+                start_time=raw.time[37],
+                end_time=raw.time[128],
+                _file_source=source,
+            )
+        else:
+            result = service.load_event_list(str(path), "selected", _file_source=source)
+    assert not result["success"]
+    assert result["error"] == "invalid_event_table"
+    assert ("time" if field == "TIME" else "detector") in result["message"].lower()
+    assert state.get_event_data("selected") is None
+
+
+def test_unselected_missing_m82_time_does_not_change_valid_rows(tmp_path):
+    raw = m82.reference_events()
+    path = tmp_path / "m82-null.evt"
+    _missing_coordinate(path, raw, "TIME")
+    result, events = _read(path, *raw.time[[123, 601]])
+    assert result["success"], result
+    np.testing.assert_array_equal(events.time, raw.time[123:601])
+    np.testing.assert_array_equal(events.pi, raw.pi[123:601])
 
 
 @pytest.mark.parametrize("field", ["Energy", "energy"])
