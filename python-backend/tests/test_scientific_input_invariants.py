@@ -9,29 +9,36 @@ import json
 
 import numpy as np
 import pytest
-from stingray import EventList
 
 from models.event_selection import EventSelection
 from services.project_service import decode, encode
 from services.timing_service import TimingService
 from services.varenergy_service import VarEnergyService
-from tests.test_spectrum_identity_routes import client_for, scientific_app
-from tests.test_varenergy_service import modulated_event_list
+from services.state_manager import StateManager
+from tests.mission_rxte import local_epoch_events, observed_window
+from tests.test_process_jobs import _client, worker_application
 
 
-ENERGY_OPTIONS = {"energy_min": 0.5, "energy_max": 10.0, "n_bands": 3}
-FOURIER_OPTIONS = {"freq_min": 0.125, "freq_max": 2.0}
+ENERGY_OPTIONS = {"energy_min": 0.5, "energy_max": 80.0, "n_bands": 3}
+FOURIER_OPTIONS = {"freq_min": 0.1, "freq_max": 1.0}
 ENERGY_CASES = [
     ("rms_spectrum", {"segment_size": 8.0, **FOURIER_OPTIONS}),
     ("lag_spectrum", {"segment_size": 8.0, **FOURIER_OPTIONS}),
-    ("excess_variance_spectrum", {}),
+    ("excess_variance_spectrum", {"normalization": "none"}),
     ("variable_energy_spectrum", {"segment_size": 8.0, **FOURIER_OPTIONS}),
     ("covariance_spectrum", FOURIER_OPTIONS),
     ("avg_covariance_spectrum", {"segment_size": 8.0, **FOURIER_OPTIONS}),
 ]
 
 
+@pytest.fixture
+def app():
+    yield from worker_application(StateManager())
+
+
 def _assert_energy_arrays_equal(first, second):
+    if "spectrum" in first:
+        assert any(value is not None for value in first["spectrum"])
     for key in ("energy", "spectrum", "spectrum_error"):
         if key in first:
             np.testing.assert_allclose(
@@ -58,21 +65,18 @@ def _assert_energy_arrays_equal(first, second):
 def test_energy_estimators_depend_only_on_observed_photons(
     state_manager, method, options, transformation
 ):
-    events = modulated_event_list(n_events=20_000)
-    times, energies = events.time.copy(), events.energy.copy()
+    raw = local_epoch_events()
+    stop = raw.time[np.searchsorted(raw.time, 64.0)]
+    events = observed_window(((stop - 64, stop),))
     if transformation == "permutation":
-        order = np.random.default_rng(42).permutation(times.size)
-        changed_times, changed_energies = times[order], energies[order]
+        changed = events.apply_mask(np.argsort(events.pi, kind="stable"))
+        assert np.any(np.diff(changed.time) < 0)
     else:
-        # Include GTI-stop photons explicitly: observing intervals are half-open.
-        changed_times = np.concatenate(([-3.0, -1.0], times, [64.0, 65.0, 100.0]))
-        changed_energies = np.concatenate(([1.0, 8.0], energies, [1.0, 5.0, 9.0]))
-    changed = EventList(
-        time=changed_times,
-        energy=changed_energies,
-        gti=[[0.0, 64.0]],
-        skip_checks=True,
-    )
+        # Include a measured photon exactly at the exclusive GTI stop.
+        changed = raw
+        assert changed.time[0] < stop - 64 < stop < changed.time[-1]
+        assert np.any(changed.time == stop) and not np.any(events.time == stop)
+    changed.gti = events.gti.copy()
     state_manager.add_event_data("original", events)
     state_manager.add_event_data("changed", changed)
     snapshots = {
@@ -96,28 +100,20 @@ def test_energy_estimators_depend_only_on_observed_photons(
 
 
 @pytest.mark.asyncio
-async def test_rms_route_is_invariant_under_joint_photon_permutation():
-    app = scientific_app()
-    events = modulated_event_list(n_events=20_000)
-    order = np.random.default_rng(42).permutation(len(events.time))
+async def test_rms_route_is_invariant_under_joint_photon_permutation(app):
+    events = observed_window()
+    order = np.argsort(events.pi, kind="stable")
+    assert np.any(np.diff(events.time[order]) < 0)
     state = app.state.state_manager
     state.add_event_data("ordered", events)
-    state.add_event_data(
-        "shuffled",
-        EventList(
-            time=events.time[order],
-            energy=events.energy[order],
-            gti=events.gti.copy(),
-            skip_checks=True,
-        ),
-    )
+    state.add_event_data("shuffled", events.apply_mask(order))
     payload = {
         "bin_time": 0.125,
         "segment_size": 8.0,
         **FOURIER_OPTIONS,
         **ENERGY_OPTIONS,
     }
-    async with client_for(app) as client:
+    async with await _client(app) as client:
         responses = [
             await client.post(
                 "/api/varenergy/rms-spectrum",
@@ -134,11 +130,9 @@ async def test_rms_route_is_invariant_under_joint_photon_permutation():
 
 
 def _bispectrum_events(gti):
-    # Vary bin counts to avoid a degenerate constant-count cumulant.
-    times = np.concatenate(
-        [np.repeat(0.125 + 0.25 * index, 1 + index % 5) for index in range(64)]
-    )
-    return EventList(time=times, gti=gti)
+    events = observed_window(((0, 16),))
+    events.gti = np.asarray(gti, dtype=np.longdouble)
+    return events
 
 
 @pytest.mark.parametrize("gap", [1e-9, 4.0])
@@ -174,14 +168,18 @@ def test_bispectrum_exactly_adjacent_gtis_are_continuous(state_manager):
 
 
 def test_bispectrum_uses_only_complete_half_open_observed_bins(state_manager):
-    baseline = _bispectrum_events([[4.0, 12.0]])
-    inside = baseline.time[(baseline.time >= 4.0) & (baseline.time < 12.0)]
-    state_manager.add_event_data("baseline", EventList(time=inside, gti=[[4.0, 12.0]]))
+    raw = local_epoch_events()
+    stop = raw.time[np.searchsorted(raw.time, 12.0)]
+    start = stop - 8
+    baseline = observed_window(((start, stop),))
+    inside = baseline.time
+    state_manager.add_event_data("baseline", baseline)
     # Some photons are outside the GTI and some are inside an incomplete tail.
     # None can influence the complete observed samples used by the estimator.
-    extra = np.array([-100.0, 3.99, 12.0, 12.1, 12.2, 50.0])
-    times = np.concatenate((inside, extra))[::-1]
-    changed = EventList(time=times, gti=[[4.0, 12.2]], skip_checks=True)
+    changed = raw.apply_mask(np.arange(len(raw.time))[::-1])
+    changed.gti = np.array([[start, stop + 0.2]])
+    assert np.any(changed.time == stop)
+    assert np.any((changed.time > stop) & (changed.time < stop + 0.2))
     state_manager.add_event_data("extra", changed)
     original_times, original_gtis = changed.time.copy(), changed.gti.copy()
     service = TimingService(state_manager)
@@ -192,7 +190,7 @@ def test_bispectrum_uses_only_complete_half_open_observed_bins(state_manager):
     for key in ("freq", "lags", "bispec_mag", "bispec_phase"):
         np.testing.assert_allclose(first["data"][key], second["data"][key], atol=1e-12)
     lightcurve = state_manager.get_analysis_result("binned").lc
-    expected_counts = np.histogram(inside, bins=np.arange(4.0, 12.5, 0.5))[0]
+    expected_counts = np.diff(np.searchsorted(inside, start + np.arange(17) / 2))
     np.testing.assert_array_equal(lightcurve.counts, expected_counts)
     # Independent third moments over the common support of each lag pair.
     # The uniform Stingray window retains |k + l| strictly below maxlag.
@@ -210,7 +208,7 @@ def test_bispectrum_uses_only_complete_half_open_observed_bins(state_manager):
     expected = np.fft.fftshift(np.fft.fft2(np.fft.ifftshift(windowed)))
     actual = second["data"]["bispec_mag"] * np.exp(1j * np.asarray(second["data"]["bispec_phase"]))
     np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
-    np.testing.assert_array_equal(lightcurve.gti, [[4.0, 12.0]])
+    np.testing.assert_array_equal(lightcurve.gti, [[start, stop]])
     assert lightcurve.n == 16
     np.testing.assert_array_equal(changed.time, original_times)
     np.testing.assert_array_equal(changed.gti, original_gtis)
@@ -232,29 +230,29 @@ def test_bispectrum_can_select_one_continuous_interval(state_manager):
 
 def test_bispectrum_warning_and_actual_binning_survive_scientific_codec(state_manager):
     events = _bispectrum_events([[0.0, 16.0]])
-    events.dt = 0.3
+    assert events.dt == 2**-20
+    actual = 1049 * events.dt
     state_manager.add_event_data("instrument", events)
     response = TimingService(state_manager).create_bispectrum(
-        "instrument", dt=0.5, maxlag=4, output_name="warned"
+        "instrument", dt=0.001, maxlag=4, output_name="warned"
     )
     assert response["success"], response
-    assert response["data"]["dt"] == pytest.approx(0.6)
-    assert response["data"]["requested_dt"] == 0.5
+    assert response["data"]["dt"] == actual
+    assert response["data"]["requested_dt"] == 0.001
     assert any("time resolution" in warning for warning in response["warnings"])
     assert response["data"]["warnings"] == response["warnings"]
     stored = state_manager.get_analysis_result("warned")
     reopened = decode(encode(stored))
     assert reopened.warnings == stored.warnings == response["warnings"]
     assert reopened.provenance == stored.provenance == response["data"]["provenance"]
-    assert reopened.provenance["parameters"]["dt"] == pytest.approx(0.6)
+    assert reopened.provenance["parameters"]["dt"] == actual
 
 
 @pytest.mark.asyncio
-async def test_bispectrum_route_refuses_gaps_without_publishing_result():
-    app = scientific_app()
+async def test_bispectrum_route_refuses_gaps_without_publishing_result(app):
     state = app.state.state_manager
     state.add_event_data("gapped", _bispectrum_events([[0.0, 4.0], [8.0, 16.0]]))
-    async with client_for(app) as client:
+    async with await _client(app) as client:
         response = await client.post(
             "/api/timing/bispectrum",
             json={
