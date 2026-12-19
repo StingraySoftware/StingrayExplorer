@@ -1181,3 +1181,40 @@ and the signed deviance residuals. Use the independent OU calculation
 above for Cyg X-2. Check exact equality of the earlier result's
 re-exported arrays, units, data types and metadata values. The order
 of ECSV metadata keys can change when a project reopens.
+
+Power Colors after a platform exchange
+--------------------------------------
+
+Use the RXTE PCA M82_ULX project written by
+``python scripts/project_platform_fixture.py write DIRECTORY`` on the source
+platform. Open its main project on the destination platform. Check that the
+saved and current Stingray versions agree with the reopening message when
+they differ. Leave the source archive unchanged.
+
+#. In **QuickLook Analysis → Power Colors**, select **a** (PI below 64,
+   1,828 photons). Keep the original intersection of both GTIs and the
+   barycentric TDB clock. Set 0.015625 s bins and 16 s segments. Use the
+   contiguous band edges 0.0625, 0.125, 0.25, 2 and 16 Hz.
+#. Store as ``M82 colours``. Expect six segments with 0.0625 Hz resolution
+   and no valid colour pairs. Check that the variance plot and warnings
+   remain visible. Choose **Export result** and export JSON to a new file.
+   Use **Save As** for a separate project.
+#. From ``python-backend``, run
+   ``python -m tests.check_rxte_power_colors PROJECT EXPORT`` on the new
+   project and JSON file. Check 20 columns, including dimensionless band
+   variances and errors, time in seconds, count rates, noise densities,
+   nullable ratios and hue, and the original source and result identities.
+
+Follow the event-list calculation in
+`Dynamical Power Spectra on real data <https://docs.stingray.science/en/stable/notebooks/DynamicalPowerspectrum/DynamicalPowerspectrum_tutorial_%5Breal_data%5D.html>`_
+with the M82 excerpt and fractional rms normalization. Compare each band
+against ``stingray.fourier.integrate_power_in_frequency_range`` with the
+segment's Poisson density and one periodogram. Independently histogram the
+photons in half-open bins. Expect 367, 269, 242, 277, 286 and 283 counts.
+Use a real FFT excluding DC and Nyquist, normalized by the squared common
+mean. The first and last ordinates of each band contribute half their
+width. Count shared edges once for the total rms uncertainty. Allow
+2e-13 relative and 2e-15 absolute error for FFT and summation order,
+including near-zero estimates after noise subtraction. Verify the time
+and frequency grids exactly. Five segments have positive summed variance.
+These data check the rejection rule. They cannot establish a detected hue.

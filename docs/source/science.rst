@@ -528,9 +528,11 @@ errors propagated in quadrature.
 
 * The calculation assumes ideal Poisson counting noise. It does not model
   detector dead time or background.
-* A ratio is reported only when both variances are positive and at least three
-  propagated standard errors above zero. Other segments keep their variance
-  estimates and report the ratio as null.
+* Both ratios and the hue require positive variances at least three
+  propagated standard errors above zero in **all four bands**. If any band
+  fails, the segment keeps its variance estimates and reports null ratios
+  and hue. Segments with fewer than two photons retain their time positions
+  with null variances and do not enter the common mean rate.
 * These are exploratory per-segment estimates, with approximate errors for
   sparsely sampled bands. Do not read them directly as source states.
 

@@ -4,6 +4,13 @@ import numpy as np
 import pytest
 
 from services.timing_service import TimingService
+from tests.mission_rxte import load_observation, reference_events
+
+
+@pytest.fixture
+def m82(state_manager):
+    load_observation(state_manager, "ev1")
+    return state_manager
 
 
 def test_identical_signals_match_finite_average_noise_bias_estimator(loaded_state):
@@ -79,8 +86,8 @@ def test_time_lags_freq_range_filters_all_arrays(loaded_state):
     assert sub["data"]["metadata"]["non_column_fields"] == ["freq_range"]
 
 
-def test_power_colors_serializes(loaded_state):
-    svc = TimingService(loaded_state)
+def test_power_colors_serializes(m82):
+    svc = TimingService(m82)
     result = svc.calculate_power_colors(
         "ev1",
         dt=0.0625,
@@ -95,7 +102,7 @@ def test_power_colors_serializes(loaded_state):
     assert result["success"], result
     json.dumps(result, allow_nan=False)
     data = result["data"]
-    assert len(data["time"]) == 8  # 64 s / 8 s segments
+    assert len(data["time"]) == 12  # 12 complete segments in the common GTI
     for band in data["power_colors"].values():
         assert len(band) == len(data["time"])
 
@@ -356,10 +363,14 @@ def test_timing_rejects_incompatible_second_detector_clock(loaded_state, method)
     assert "multiple of both event time resolutions" in result["message"]
 
 
-def test_power_colors_rejects_changed_event_time_resolution(loaded_state):
-    loaded_state.get_event_data("ev1").dt = 0.1
-    result = TimingService(loaded_state).calculate_power_colors(
-        "ev1", 0.0625, 8, {"A": (0.125, 0.5), "B": (0.5, 1), "C": (1, 2), "D": (2, 4)}
+def test_power_colors_rejects_changed_event_time_resolution(m82):
+    tick = m82.get_event_data("ev1").dt
+    assert tick == 2**-20
+    result = TimingService(m82).calculate_power_colors(
+        "ev1",
+        0.0625 + tick / 2,
+        8 + 64 * tick,
+        {"A": (0.125, 0.5), "B": (0.5, 1), "C": (1, 2), "D": (2, 4)},
     )
     assert not result["success"]
     assert "time resolutions" in result["message"]
@@ -376,21 +387,24 @@ def test_timing_reports_actual_floor_adjusted_segment_duration(loaded_state, met
     assert any("below 30" in warning for warning in result["warnings"])
 
 
-def test_power_colors_respects_disjoint_gtis_and_leaves_source_unchanged(loaded_state):
-    from stingray import EventList
-
-    original = loaded_state.get_event_data("ev1")
-    gtis = np.array([[0, 16], [48, 64]], dtype=float)
-    events = EventList(time=original.time.copy(), gti=gtis.copy(), skip_checks=True)
-    loaded_state.add_event_data("gapped", events)
-    result = TimingService(loaded_state).calculate_power_colors(
-        "gapped",
+def test_power_colors_respects_disjoint_gtis_and_leaves_source_unchanged(m82):
+    events = m82.get_event_data("ev1")
+    start = events.gti[0, 0]
+    gtis = start + np.array([[0, 16], [48, 64]])
+    assert gtis[-1, 1] < events.gti[0, 1]
+    events.gti = gtis.copy()
+    times = events.time.copy()
+    result = TimingService(m82).calculate_power_colors(
+        "ev1",
         0.0625,
         8,
         {"A": (0.125, 0.5), "B": (0.5, 1), "C": (1, 2), "D": (2, 4)},
     )
     assert result["success"], result
-    assert result["data"]["time"] == [4, 12, 52, 60]
+    np.testing.assert_array_equal(
+        result["data"]["time"], start + np.array([4, 12, 52, 60])
+    )
+    np.testing.assert_array_equal(events.time, times)
     assert len(result["data"]["pc1"]) == 4
     np.testing.assert_array_equal(events.gti, gtis)
 
@@ -398,19 +412,18 @@ def test_power_colors_respects_disjoint_gtis_and_leaves_source_unchanged(loaded_
 def test_power_colors_subtracts_each_segments_poisson_level_with_common_mean_normalization(
     state_manager,
 ):
-    from stingray import EventList
-
-    rng = np.random.default_rng(19)
+    source = reference_events()
     dt, duration = 0.125, 16.0
     samples = int(duration / dt)
-    counts = np.concatenate([rng.poisson(10, samples), rng.poisson(100, samples)])
-    centres = (np.arange(counts.size) + 0.5) * dt
-    state_manager.add_event_data(
-        "variable_rate_noise", EventList(time=np.repeat(centres, counts), gti=[[0, 32]])
-    )
+    start = source.gti[0, 0]
+    edges = start + np.arange(2 * samples + 1) * dt
+    assert edges[-1] < source.gti[0, 1]
+    counts = np.diff(np.searchsorted(source.time, edges))
+    source.gti = np.array([[start, edges[-1]]])
+    state_manager.add_event_data("m82", source)
     bands = {"A": (0.0625, 0.25), "B": (0.25, 0.5), "C": (0.5, 1), "D": (1, 3)}
     result = TimingService(state_manager).calculate_power_colors(
-        "variable_rate_noise", dt, duration, bands
+        "m82", dt, duration, bands
     )
     assert result["success"], result
     data = result["data"]
@@ -440,65 +453,42 @@ def test_power_colors_subtracts_each_segments_poisson_level_with_common_mean_nor
     assert data["poisson_power_by_segment"][0] != data["poisson_power_by_segment"][1]
 
 
-def test_power_colors_keeps_empty_segment_time_positions_with_null_estimates(
-    state_manager,
+@pytest.mark.parametrize("channel,photons", [(57, [2, 0]), (24, [6, 1, 2])])
+def test_power_colors_keeps_sparse_segments_aligned_and_out_of_common_mean(
+    state_manager, channel, photons
 ):
-    from stingray import EventList
-
-    rng = np.random.default_rng(7)
-    state_manager.add_event_data(
-        "empty_second", EventList(time=np.sort(rng.uniform(0, 16, 2000)), gti=[[0, 32]])
-    )
+    raw = reference_events()
+    events = raw.apply_mask(raw.pi == channel, inplace=False)
+    start = raw.gti[0, 0]
+    edges = start + np.arange(len(photons) + 1) * 16
+    assert edges[-1] < raw.gti[0, 1]
+    np.testing.assert_array_equal(np.diff(np.searchsorted(events.time, edges)), photons)
+    events.gti = np.array([[start, edges[-1]]])
+    state_manager.add_event_data("narrow", events)
     bands = {"A": (0.0625, 0.25), "B": (0.25, 0.5), "C": (0.5, 1), "D": (1, 3)}
     result = TimingService(state_manager).calculate_power_colors(
-        "empty_second", 0.125, 16, bands
+        "narrow", 0.125, 16, bands
     )
     assert result["success"], result
     data = result["data"]
-    assert data["time"] == [8, 24]
-    assert data["power_colors"]["D"][1] is None
-    assert data["band_variance_errors"]["D"][1] is None
-    assert data["pc1"][1] is None
+    np.testing.assert_array_equal(data["time"], edges[:-1] + 8)
+    for band in bands:
+        for field in ("power_colors", "band_variance_errors"):
+            assert [v is None for v in data[field][band]] == [n < 2 for n in photons]
     assert data["valid_segments"][1] is False
     assert any("no photons" in warning for warning in data["warnings"])
-    for name in (
-        "pc1",
-        "pc1_err",
-        "pc2",
-        "pc2_err",
-        "valid_segments",
-        "poisson_power_by_segment",
-    ):
-        assert len(data[name]) == len(data["time"])
+    for name in ("pc1", "pc1_err", "pc2", "pc2_err", "hue", "hue_err", "total_rms"):
+        assert len(data[name]) == len(photons)
+        assert data[name][1] is None
+    rates = np.asarray(photons) / 16
+    mean = rates[np.asarray(photons) >= 2].mean()
+    np.testing.assert_array_equal(data["segment_count_rates"], rates)
+    assert data["poisson_power"] == pytest.approx(2 / mean)
+    np.testing.assert_allclose(data["poisson_power_by_segment"], 2 * rates / mean**2)
 
 
-def test_power_colors_keeps_singleton_segments_aligned_and_out_of_common_mean(
-    state_manager,
-):
-    from stingray import EventList
-
-    rng = np.random.default_rng(18)
-    times = np.concatenate(
-        [np.sort(rng.uniform(0, 16, 1000)), [17.0], np.sort(rng.uniform(32, 48, 2000))]
-    )
-    state_manager.add_event_data("single_photon", EventList(time=times, gti=[[0, 48]]))
-    bands = {"A": (0.0625, 0.25), "B": (0.25, 0.5), "C": (0.5, 1), "D": (1, 3)}
-    result = TimingService(state_manager).calculate_power_colors(
-        "single_photon", 0.125, 16, bands
-    )
-    assert result["success"], result
-    data = result["data"]
-    assert data["time"] == [8, 24, 40]
-    assert data["power_colors"]["A"][1] is None
-    assert data["pc1"][1] is None
-    assert data["segment_count_rates"] == [62.5, 0.0625, 125]
-    assert data["poisson_power"] == pytest.approx(2 / 93.75)
-    assert data["poisson_power_by_segment"][0] == pytest.approx(2 * 62.5 / 93.75**2)
-    assert len(data["valid_segments"]) == 3
-
-
-def test_power_colour_hue_fields_align_and_warn_about_gapped_bands(loaded_state):
-    result = TimingService(loaded_state).calculate_power_colors(
+def test_power_colour_hue_fields_align_and_warn_about_gapped_bands(m82):
+    result = TimingService(m82).calculate_power_colors(
         "ev1",
         dt=0.0625,
         segment_size=8.0,
