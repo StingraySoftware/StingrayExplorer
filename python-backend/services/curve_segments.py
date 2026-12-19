@@ -146,7 +146,7 @@ class SegmentService(BaseService):
             if problem:
                 raise ValueError(problem)
             captured = self.state.copy_lightcurve_data_with_identity(
-                name, expected_result_id=identity
+                name, expected_result_id=identity, freeze_samples=True
             )
             if captured is None:
                 raise ValueError("The selected light curve no longer exists")
@@ -159,7 +159,7 @@ class SegmentService(BaseService):
             )
 
             def publish(data):
-                with self.state.guard_lightcurve_source(name, identity):
+                with self.state.guard_lightcurve_source(name, identity, snapshot=curve):
                     if (
                         self.state.session_id != session
                         or data["lightcurve_id"] != identity

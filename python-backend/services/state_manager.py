@@ -9,7 +9,7 @@ import gc
 import logging
 import sys
 import threading
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from itertools import chain
 from typing import Any, Callable, Dict, List, Optional
 from uuid import uuid4
@@ -779,6 +779,40 @@ class StateManager:
                 if hasattr(lightcurve, field):
                     setattr(detached, field, copy.deepcopy(getattr(lightcurve, field)))
             return detached, identity
+
+    def snapshot_lightcurve_group(self, identities, *, max_each=None, max_total=None):
+        """Check all identities and size limits before copying any sample arrays."""
+        with self._lock:
+            curves = {}
+            total = 0
+            for name, identity in identities.items():
+                curve = self._lightcurve_data.get(name)
+                if curve is None:
+                    raise ValueError(f"Original light curve '{name}' was deleted")
+                if self._lightcurve_identities[name] != identity:
+                    raise ValueError(
+                        "The selected light curve result is no longer available; refresh the object list"
+                    )
+                size = len(curve.time)
+                if max_each is not None and size > max_each:
+                    raise ValueError(f"Choose curves with at most {max_each:,} bins each")
+                total += size
+                if max_total is not None and total > max_total:
+                    raise ValueError(
+                        f"Choose observations with at most {max_total:,} bins in total"
+                    )
+                curves[name] = curve
+            return copy.deepcopy(curves)
+
+    @contextmanager
+    def guard_lightcurve_group(self, identities, snapshots):
+        """Keep every source locked until publication of the combined result."""
+        with ExitStack() as stack:
+            for name, identity in identities.items():
+                stack.enter_context(
+                    self.guard_lightcurve_source(name, identity, snapshot=snapshots[name])
+                )
+            yield
 
     def get_lightcurve_data(self, name: Optional[str] = None) -> Any:
         """

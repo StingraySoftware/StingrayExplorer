@@ -153,13 +153,13 @@ class DispersionService(BaseService):
             issue = output_name_error(self.state, request.output_name)
             if issue:
                 raise ValueError(issue)
-            captured = self.state.copy_lightcurve_data_with_identity(
-                request.name, expected_result_id=request.expected_result_id
-            )
-            if captured is None:
-                raise ValueError("The selected light curve no longer exists")
-            curve, identity = captured
-            grid = _grid(request, curve)
+            identity = request.expected_result_id
+            with self.state.guard_lightcurve_source(request.name, identity):
+                # Apply the existing grid and sample limits before allocating a snapshot.
+                grid = _grid(request, self.state.get_lightcurve_data(request.name))
+                curve = self.state.copy_lightcurve_data(
+                    request.name, expected_result_id=identity
+                )
             parent = _result_identity(curve, identity, session)
             payload = dict(
                 request=request.model_dump(),
@@ -168,7 +168,9 @@ class DispersionService(BaseService):
             )
 
             def publish(data):
-                with self.state.guard_lightcurve_source(request.name, identity):
+                with self.state.guard_lightcurve_source(
+                    request.name, identity, snapshot=curve
+                ):
                     if (
                         self.state.session_id != session
                         or data["lightcurve_id"] != identity

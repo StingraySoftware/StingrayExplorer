@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 from astropy.io import fits
-from stingray import EventList
+from stingray import EventList, Lightcurve
 
 from services.data_service import DataService
 from services.utility_helpers import GrantedReadFile
@@ -54,3 +54,28 @@ def load_observation(state, name="m82"):
     events = state.get_event_data(name)
     np.testing.assert_array_equal(events.gti, intervals)
     return events
+
+
+def partial_first_bin(dt=0.25, bins=32):
+    """Bin from half a bin before GTI start. Only count observed photons.
+
+    As in binned FITS input, the time grid spans the full bin boundaries,
+    while the exposure column records the actual overlap with the GTI.
+    """
+    events = reference_events()
+    start, stop = events.gti[0]
+    edges = start + (np.arange(bins + 1) - 0.5) * dt
+    assert edges[-1] < stop
+    observed = events.time[(events.time >= start) & (events.time < edges[-1])]
+    counts = np.histogram(observed, edges)[0]
+    curve = Lightcurve(
+        edges[:-1] + dt / 2,
+        counts,
+        dt=dt,
+        mjdref=events.mjdref,
+        gti=[[edges[0], edges[-1]]],
+        skip_checks=True,
+    )
+    curve.frac_exp = (edges[1:] - np.maximum(start, edges[:-1])) / dt
+    assert curve.frac_exp[0] == 0.5 and np.all(curve.frac_exp[1:] == 1)
+    return curve

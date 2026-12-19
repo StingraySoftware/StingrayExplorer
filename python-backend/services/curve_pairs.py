@@ -285,21 +285,12 @@ class CurvePairService(BaseService):
                 problem = output_name_error(self.state, name)
             if problem:
                 return self.create_result(False, message=problem)
-            curves = {}
-            for key, result_id in ids.items():
-                captured = self.state.copy_lightcurve_data_with_identity(
-                    key, expected_result_id=result_id
-                )
-                if captured is None:
-                    raise ValueError(f"Original light curve '{key}' was deleted")
-                if (
-                    request.operation == dynamical_cross.OPERATION
-                    and len(captured[0].time) > 4_000_000
-                ):
-                    raise ValueError(
-                        "Choose curves with at most four million bins each"
-                    )
-                curves[key] = captured[0]
+            curves = self.state.snapshot_lightcurve_group(
+                ids,
+                max_each=4_000_000
+                if request.operation == dynamical_cross.OPERATION
+                else None,
+            )
             payload = {
                 "session": session,
                 "request": request.model_dump(),
@@ -337,7 +328,7 @@ class CurvePairService(BaseService):
                         raise ValueError("Timing identity changed")
                 if [(i["name"], i["result_id"]) for i in inputs] != list(ids.items()):
                     raise ValueError("The submitted light curves changed")
-                with self.state._lock:
+                with self.state.guard_lightcurve_group(ids, curves):
                     if spectral:
                         self.state.publish_spectrum_job(name, stored, session, {}, ids)
                         response = self.create_result(

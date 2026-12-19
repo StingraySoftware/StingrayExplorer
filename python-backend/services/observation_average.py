@@ -222,20 +222,7 @@ class ObservationAverageService(BaseService):
                     strict=True,
                 )
             )
-            curves = {}
-            count = 0
-            for key, identity in ids.items():
-                captured = self.state.copy_lightcurve_data_with_identity(
-                    key, expected_result_id=identity
-                )
-                if captured is None:
-                    raise ValueError("An observation was deleted")
-                curves[key] = captured[0]
-                count += len(captured[0].time)
-                if count > 4_000_000:
-                    raise ValueError(
-                        "Choose observations with at most 4,000,000 bins in total"
-                    )
+            curves = self.state.snapshot_lightcurve_group(ids, max_total=4_000_000)
             payload = dict(request=request.model_dump(), session=session, curves=curves)
 
             def publish(result):
@@ -253,7 +240,8 @@ class ObservationAverageService(BaseService):
                     )
                 ):
                     raise ValueError("The submitted observations changed")
-                self.state.publish_spectrum_job(name, stored, session, {}, ids)
+                with self.state.guard_lightcurve_group(ids, curves):
+                    self.state.publish_spectrum_job(name, stored, session, {}, ids)
                 return dict(
                     kind="averaged_power_spectrum",
                     name=name or "",

@@ -9,18 +9,28 @@ from stingray import Lightcurve
 
 from services.curve_segments import SegmentRequest, SegmentService
 from services.state_manager import StateManager
-from tests.test_process_jobs import _client, _wait, app as app
+from tests.mission_rxte import partial_first_bin, reference_events
+from tests.test_process_jobs import _client, _wait, worker_application
+
+
+@pytest.fixture
+def app():
+    yield from worker_application(StateManager())
 
 
 def install(state, error_model="poisson"):
-    times = (np.arange(18) + 0.5) * 0.25
-    counts = [2, 3, 7, 15, 44, 99, 99, 99, 2, 2, 2, 2, 0, 0, 0, 0, 17, 33]
-    errors = None if error_model == "poisson" else np.linspace(0.1, 0.8, 18)
+    # This measured interval has one variable, one noise-dominated and
+    # one quiet segment, plus two incomplete tails and a three-bin gap.
+    full = reference_events().to_lc(dt=1 / 32)
+    times = full.time[1559:1577]
+    counts = full.counts[1559:1577]
+    errors = None if error_model == "poisson" else full.counts_err[1559:1577]
     curve = Lightcurve(
         times,
         counts,
-        dt=0.25,
-        gti=[[0, 1.25], [2, 4.5]],
+        dt=full.dt,
+        mjdref=full.mjdref,
+        gti=times[0] - full.dt / 2 + np.array([[0, 5], [8, 18]]) * full.dt,
         err=errors,
         err_dist=error_model,
         skip_checks=True,
@@ -29,7 +39,7 @@ def install(state, error_model="poisson"):
     return dict(
         name="segments",
         expected_result_id=state.get_lightcurve_identity("segments"),
-        segment_size=1,
+        segment_size=float(4 * full.dt),
     )
 
 
@@ -43,16 +53,22 @@ def test_segments_match_scalar_statistics(model):
     response = service.run(request)
     assert response["success"], response
     data = response["data"]
-    assert data["start"] == [0, 2, 3]
-    assert data["stop"] == [1, 3, 4]
-    assert data["time"] == [0.5, 2.5, 3.5]
+    start = curve.time[0] - curve.dt / 2
+    for field, offset in (("start", 0), ("stop", 4), ("time", 2)):
+        expected = start + (np.array([0, 8, 12]) + offset) * curve.dt
+        np.testing.assert_array_equal(data[field], expected.astype(float))
+    assert data["intrinsic_rms"][0] > 0
+    assert data["intrinsic_rms"][1] is None
+    assert data["mean_rate"][2] == 0
     assert data["excluded_bins"] == data["discarded_tail_bins"] == 3
     for row, i in enumerate([0, 8, 12]):
-        rates = [float(count) * 4 for count in curve.counts[i : i + 4]]
+        rates = [float(count) / curve.dt for count in curve.counts[i : i + 4]]
         noise = (
-            mean(rates) * 4
+            mean(rates) / curve.dt
             if model == "poisson"
-            else mean([(4 * float(err)) ** 2 for err in curve.counts_err[i : i + 4]])
+            else mean(
+                [(float(err) / curve.dt) ** 2 for err in curve.counts_err[i : i + 4]]
+            )
         )
         excess = variance(rates) - noise
         assert data["mean_rate"][row] == mean(rates)
@@ -84,9 +100,17 @@ def test_refuse_unusable_measurement(issue):
     if issue == "no_window":
         args["segment_size"] = 3
     if issue == "negative":
-        curve.counts[0] = -1
+        # A difference of two measured energy bands is not Poisson data.
+        events = reference_events()
+        lo, hi = [
+            events.filter_energy_range(band, use_pi=True).to_lc(dt=curve.dt)
+            for band in ([0, 64], [64, 256])
+        ]
+        curve.counts = (lo.counts - hi.counts)[1559:1577]
+        assert curve.counts[:4].min() < 0 or curve.counts[8:16].min() < 0
     if issue == "partial":
-        curve.frac_exp = np.full(18, 0.5)
+        state.add_lightcurve_data("segments", partial_first_bin(dt=curve.dt))
+        args["expected_result_id"] = state.get_lightcurve_identity("segments")
     if issue == "replaced":
         install(state)
     if issue == "unknown_error":
@@ -126,11 +150,21 @@ async def test_segment_worker_and_stale_guard(app):
 
 def test_segment_uncertainty_uses_observed_photons_before_rate_scaling():
     state = StateManager()
-    args = install(state)
-    curve = state.get_lightcurve_data("segments")
-    curve.input_frac_exp = np.ones(len(curve.time))
-    curve.input_frac_exp[0] = .5
-    response = SegmentService(state).run(SegmentRequest(**args))
+    raw = partial_first_bin(dt=1.0)
+    fractions = raw.frac_exp.copy()
+    observed = raw.counts.copy()
+    assert observed[0] > 0
+    # Reconstruct the rate-scaled input convention of binned FITS readers.
+    raw.counts = observed / fractions
+    raw.input_frac_exp = fractions
+    raw.frac_exp = None
+    state.add_lightcurve_data("scaled", raw)
+    request = SegmentRequest(
+        name="scaled",
+        expected_result_id=state.get_lightcurve_identity("scaled"),
+        segment_size=4.0,
+    )
+    response = SegmentService(state).run(request)
     assert response["success"], response
-    # Four bins cover one second. The first scaled count of two came from one photon.
-    assert response["data"]["mean_rate_error"][0] == pytest.approx(sqrt(4+3+7+15))
+    expected = sqrt(sum(observed[:4] / fractions[:4] ** 2)) / 4
+    assert response["data"]["mean_rate_error"][0] == pytest.approx(expected)
