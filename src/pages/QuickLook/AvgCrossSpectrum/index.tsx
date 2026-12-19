@@ -1,4 +1,6 @@
-import { rebinRestriction } from '@/utils/frequencyBinning';
+import { powerAxisTitle, rebinRestriction } from '@/utils/frequencyBinning';
+import { storeAsError, storeAsParam } from '@/components/analysis/StoredResult';
+import { nameError } from '@/utils/derivedName';
 import DynamicCross from './DynamicCross';
 import CrossProducts from '@/components/analysis/CrossProducts';
 import { useCurvePair } from '@/hooks/useCurvePair';
@@ -101,8 +103,10 @@ const AvgCrossSpectrumPage: React.FC = () => {
   const dtNum = parsePositiveNumber(dt);
   const segNum = parsePositiveNumber(segmentSize);
   const rebinNum = parsePositiveNumber(rebinFactor);
-  const canRunEvents = sources.canSubmit && pair.error === null && eventList1 !== '' && effectiveEventList2 !== '' && dtNum !== null && segNum !== null && !running && backendAvailable;
-  const canRun = curves.active ? curves.valid && !running && backendAvailable && segNum !== null : canRunEvents;
+  const outputError = storeAsError(outputName);
+  const rebinNameError = nameError(rebinOutputName);
+  const canRunEvents = sources.canSubmit && outputError === null && pair.error === null && eventList1 !== '' && effectiveEventList2 !== '' && dtNum !== null && segNum !== null && !running && backendAvailable;
+  const canRun = curves.active ? curves.valid && outputError === null && !running && backendAvailable && segNum !== null : canRunEvents;
   const rebinIssue = rebinRestriction(result, resultInputs);
   const rebinValid = logRebin ? rebinNum !== null : rebinNum !== null && rebinNum > 1;
 
@@ -114,7 +118,7 @@ const AvgCrossSpectrumPage: React.FC = () => {
     dt: dtNum,
     segment_size: segNum,
     norm,
-    output_name: outputName.trim() || undefined,
+    ...storeAsParam(outputName),
   };
   const creationInputs = curves.active
     ? { operation: 'averaged_cross_spectrum', ...curves.request, norm, output_name: createParams.output_name, segment_size: segNum }
@@ -124,8 +128,9 @@ const AvgCrossSpectrumPage: React.FC = () => {
     : creationInputs;
 
   const handleRun = (): void => {
+    if (!canRun) return;
     if (curves.active) {
-      if (canRun) void runWithProgress(spectrumJob.executeCurvePair(creationInputs), creationInputs);
+      void runWithProgress(spectrumJob.executeCurvePair(creationInputs), creationInputs);
       return;
     }
     if (!sources.canSubmit || !dtNum || !backendAvailable || !segNum) return;
@@ -134,13 +139,13 @@ const AvgCrossSpectrumPage: React.FC = () => {
   };
 
   const handleRebin = (): void => {
-    if (rebinIssue || !lastStoredName || !rebinNum || !storedResultAvailable || !rebinOutputName.trim()) return;
+    if (rebinIssue || !lastStoredName || rebinNum === null || !rebinValid || !storedResultAvailable || rebinNameError !== null || running) return;
     const params = {
       name: lastStoredName,
       expected_result_id: result?.result_id,
       rebin_factor: rebinNum,
       log: logRebin,
-      output_name: rebinOutputName.trim(),
+      output_name: rebinOutputName,
     };
     const originalInputs = resultInputs?.operation === 'rebin_spectrum'
       ? resultInputs.creation_inputs : resultInputs;
@@ -244,7 +249,8 @@ const AvgCrossSpectrumPage: React.FC = () => {
                   size="small"
                   value={outputName}
                   onChange={(e) => setOutputName(e.target.value)}
-                  helperText="Required to enable rebinning"
+                  error={outputError !== null}
+                  helperText={outputError ?? "Required to enable rebinning"}
                 />
                 {spectrumJob.controls}
                 <Button
@@ -291,11 +297,12 @@ const AvgCrossSpectrumPage: React.FC = () => {
                       size="small"
                       value={rebinOutputName}
                       onChange={(event) => setRebinOutputName(event.target.value)}
-                      helperText="Creates a separate stored spectrum available in General I/O."
+                      error={rebinOutputName !== '' && rebinNameError !== null}
+                      helperText={rebinOutputName !== '' && rebinNameError ? rebinNameError : "Creates a separate stored spectrum available in General I/O."}
                     />
                     <Button
                       variant="outlined"
-                      disabled={!!rebinIssue || !rebinValid || running || !storedResultAvailable || !rebinOutputName.trim()}
+                      disabled={!!rebinIssue || !rebinValid || running || !storedResultAvailable || rebinNameError !== null}
                       onClick={handleRebin}
                     >
                       Rebin
@@ -339,7 +346,7 @@ const AvgCrossSpectrumPage: React.FC = () => {
                 />
               </Box>
               {error && (
-                <Alert severity="error" sx={{ mb: 1 }}>
+                <Alert severity={error === BACKGROUND_CANCELLED_MESSAGE ? 'info' : 'error'} sx={{ mb: 1 }}>
                   {error}
                 </Alert>
               )}
@@ -374,7 +381,7 @@ const AvgCrossSpectrumPage: React.FC = () => {
                     <PlotlyChart workspaceKey={form.chart1}                       data={magnitudeTrace}
                       layout={{
                         xaxis: { title: { text: 'Frequency (Hz)' }, type: logX ? 'log' : 'linear' },
-                        yaxis: { title: { text: '|C(f)|' }, type: logY ? 'log' : 'linear' },
+                        yaxis: { title: { text: powerAxisTitle(result, '|C(f)|') }, type: logY ? 'log' : 'linear' },
                       }}
                       height={320}
                     />

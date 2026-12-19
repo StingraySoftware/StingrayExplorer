@@ -204,6 +204,32 @@ async def run():
         {k: v for k, v in dynamic_request.items() if k != "output_name"},
     ]
     app.add_api_route(dynamic, create_dynamical_power_spectrum, methods=["POST"])
+    if "--cross-workflows" in sys.argv[2:]:
+        from routes.spectrum_routes import create_averaged_cross_spectrum, create_cross_spectrum
+
+        cross_capture = json.loads((root / "src/test/rxteCrossSpectrum.json").read_bytes())
+        for key, route, handler in (
+            ("single", "cross-spectrum", create_cross_spectrum),
+            ("averaged", "averaged-cross-spectrum", create_averaged_cross_spectrum),
+        ):
+            request = dict(cross_capture[key]["request"], expected_dataset_ids=[identity, identity])
+            endpoint = prefix + route
+            app.add_api_route(endpoint, handler, methods=["POST"])
+            allowed[endpoint] = [
+                request,
+                {k: v for k, v in request.items() if k != "output_name"},
+                dict(request, output_name="m82_cross_pending", background=True),
+                dict(request, output_name="m82_cross_complete", background=True),
+            ]
+            lag_request = {k: v for k, v in request.items() if k not in ("norm", "output_name")}
+            if key == "single":
+                lag_request["spectrum_type"] = "single"
+            else:
+                allowed["/api/timing/coherence"].append(dict(lag_request, intrinsic_adjust_bias=False))
+                lag_request["spectrum_type"] = "averaged"
+            allowed["/api/timing/time-lags"].append(lag_request)
+        allowed[preview].append(dict(event_list_name="m82", expected_dataset_id=identity,
+                                     selection=dict(pi_range=[64, 256])))
     mission_io = "--mission-io" in sys.argv[2:]
     mission_prefix = "/api/utilities/mission-io/"
     if mission_io:

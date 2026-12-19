@@ -1,9 +1,9 @@
 import type { PowerSpectrumData } from '@/api/spectrumApi';
 
 /** Older project views may have no units. Never infer them from an edited form. */
-export function powerAxisTitle(spectrum: PowerSpectrumData): string {
+export function powerAxisTitle(spectrum: PowerSpectrumData, label = 'Power'): string {
   const unit = spectrum.metadata?.units?.power;
-  return typeof unit === 'string' && unit ? `Power (${unit})` : 'Power';
+  return typeof unit === 'string' && unit ? `${label} (${unit})` : label;
 }
 
 function isLogRebin(record: unknown): boolean {
