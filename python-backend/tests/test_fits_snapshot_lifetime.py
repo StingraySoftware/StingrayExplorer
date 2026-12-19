@@ -153,7 +153,9 @@ def test_mission_reader_fallback_requires_a_unique_events_header(tmp_path, exten
         assert check(str(path), unrelated.value) is None
         hdus[0].header["TELESCOP"] = hdus[1].header["TELESCOP"]
     assert check(str(path), missing.value) is None
-    with fits.open(path, mode="update") as hdus:
+    # Appending an HDU resizes this disposable file. Astropy can invalidate
+    # borrowed memory maps during that resize on Windows.
+    with fits.open(path, mode="update", memmap=False) as hdus:
         del hdus[0].header["TELESCOP"]
         hdus.append(hdus[1].copy())
     assert check(str(path), missing.value) is None
