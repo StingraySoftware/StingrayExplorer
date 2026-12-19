@@ -19,3 +19,62 @@ def toolkit_requests(result_id):
         "modulation-upper-limit": dict(**source, confidence=0.95),
         "subtract-white-noise": dict(**source, output_name="m82_aps_nsub"),
     }
+
+
+def single_request(dataset_id, name, norm="leahy"):
+    return dict(
+        event_list_name="m82",
+        expected_dataset_id=dataset_id,
+        dt=0.06250001,
+        norm=norm,
+        output_name=name,
+    )
+
+
+def allowed_power_requests(state, action):
+    """Restrict the private loopback service to measured cases and live identities."""
+    if action == "power-spectrum":
+        dataset = state.get_event_identity("m82")
+        requests = [single_request(dataset, name) for name in (
+            "m82_ps", "m82_norm", "m82_log", "m82_signed", "m82_again", "m82_restart",
+        )]
+        requests.append(single_request(dataset, "m82_ps", "frac"))
+        requests.append(single_request(dataset, "m82_again", "frac"))
+        requests.append(dict(single_request(dataset, "m82_band"), selection=dict(energy_range=[2, 10])))
+        curve_id = state.get_lightcurve_identity("m82_lc")
+        if curve_id:
+            requests.append(dict(lightcurve_name="m82_lc", expected_lightcurve_id=curve_id, norm="leahy"))
+        return requests
+
+    def parent(name):
+        product = state.get_spectrum_data(name)
+        if product is None:
+            return None
+        return dict(name=name, expected_result_id=product.result_identity["result_id"])
+
+    requests = []
+    averaged = parent("m82_aps")
+    if averaged:
+        payload = toolkit_requests(averaged["expected_result_id"]).get(action)
+        if payload:
+            requests.append(payload)
+    if action == "renormalize" and (source := parent("m82_norm")):
+        requests.append(dict(**source, norm="frac", output_name="m82_norm_frac"))
+    if action == "rebin":
+        for name, factor, log, dest in (
+            ("m82_log", .02, True, "m82_variable"),
+            ("m82_norm_frac", 4, False, "m82_four"),
+            ("m82_four", 2, False, "m82_eight"),
+        ):
+            if source := parent(name):
+                requests.append(dict(**source, rebin_factor=factor, log=log, output_name=dest))
+    if action == "subtract-white-noise" and (source := parent("m82_signed")):
+        requests.append(dict(**source, output_name="m82_signed_nsub"))
+    if action == "white-noise-level" and (source := parent("m82_ps")):
+        requests.append(source)
+    if action == "significant-powers":
+        for name in ("m82_ps", "m82_band"):
+            if source := parent(name):
+                for correct in (True, False):
+                    requests.append(dict(**source, threshold=0.01, trial_correction=correct))
+    return requests
