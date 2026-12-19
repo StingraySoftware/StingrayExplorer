@@ -222,7 +222,13 @@ accumulating rounding error from the mission epoch. Use that same origin
 for both the subject and reference bands when comparing with Stingray.
 
 The FAD result stores ``cs`` (the magnitude of the corrected cross spectrum) and
-``cs_real`` (its real part). The colour-diagram result stores each segment's
+``cs_real`` (its real part). Both use the same units as the individual and
+summed powers. Fractional power density is in inverse Hz, absolute power
+density in (counts/s)² per Hz and unnormalized power in counts².
+Leahy powers are dimensionless, including the Zhang model and its
+corrected and uncorrected spectra.
+
+The colour-diagram result stores each segment's
 start, stop and centre time, both colours, the intensity and their errors as
 columns, and its bands as metadata. Each stored result gets its own identity, and
 the page says when the stored copy has been removed or another result has

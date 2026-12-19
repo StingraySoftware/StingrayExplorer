@@ -73,7 +73,7 @@ from .spectrum_products import (
     dynamical_spectrum_table,
     spectrum_table,
 )
-from .stored_results import correlation_units, energy_amplitude_units, stored_identity
+from .stored_results import correlation_units, deadtime_units, energy_amplitude_units, stored_identity
 from .state_manager import _enforce_precopy_caps
 from .utility_helpers import (
     MAX_ARRAY_INPUT,
@@ -1658,6 +1658,11 @@ def _apply_known_units(
         # Older records may label only the independent axis. Fill missing
         # column units on the export table without editing the saved record.
         source = obj.get("provenance")
+        if isinstance(source, dict) and source.get("operation") in (
+            "deadtime_pds_correction", "deadtime_fad_correction"
+        ):
+            labels = deadtime_units(source["operation"], obj.get("norm"))
+            known_units.update({key: u.Unit(label) for key, label in labels.items()})
         if (
             isinstance(source, dict)
             and source.get("operation") in ("correlation_auto", "correlation_cross")

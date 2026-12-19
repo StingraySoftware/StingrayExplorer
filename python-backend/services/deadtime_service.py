@@ -32,7 +32,7 @@ from .scientific_compatibility import (
     correct_pds_deadtime,
     stored_gti,
 )
-from .stored_results import output_name_error, publish_record, stored_result_field
+from .stored_results import deadtime_units, output_name_error, publish_record, stored_result_field
 
 # Below this many averaged segments the FAD correction is unreliable
 # (Bachetti & Huppenkothen 2018 / stingray docstring recommendation).
@@ -380,7 +380,7 @@ class DeadtimeService(BaseService):
                         "model": "Zhang et al. (1995) non-paralyzable",
                         "fft_origin_s": fft_origin,
                     },
-                    units={"freq": "Hz"},
+                    units=deadtime_units("deadtime_pds_correction", result_data["norm"]),
                 )
             if stored_error:
                 return self.create_result(
@@ -685,7 +685,7 @@ class DeadtimeService(BaseService):
                         # its real part (the signed cospectrum).
                         "cs_columns": {"cs": "magnitude", "cs_real": "real part"},
                     },
-                    units={"freq": "Hz"},
+                    units=deadtime_units("deadtime_fad_correction", result_data["norm"]),
                 )
             if stored_error:
                 return self.create_result(

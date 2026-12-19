@@ -123,6 +123,21 @@ def energy_amplitude_units(norm: str) -> dict[str, str]:
     return {"energy": "keV", "spectrum": amplitude, "spectrum_error": amplitude}
 
 
+def deadtime_units(operation: str, norm: str) -> dict[str, str]:
+    """Use the same power units as the underlying periodogram."""
+    from astropy import units as u
+    from .spectrum_products import _unit
+
+    if operation == "deadtime_pds_correction" and norm == "leahy":
+        columns = ("power_model", "power_uncorrected", "power_corrected")
+    elif operation == "deadtime_fad_correction" and norm in ("abs", "frac", "none", "leahy"):
+        columns = ("pds1", "pds2", "ptot", "cs", "cs_real")
+    else:
+        # An unknown legacy convention cannot be inferred safely.
+        return {}
+    return {"freq": "Hz", **dict.fromkeys(columns, u.Unit(_unit(norm)).to_string())}
+
+
 def correlation_units(norm: str) -> dict[str, str]:
     """Unnormalized sums of count products or a dimensionless variance ratio."""
     if norm not in ("none", "variance"):
