@@ -180,3 +180,69 @@ def test_optional_hendrics_ecsv_readers(exports):
     from tests.check_rxte_hendrics import check
 
     check(*exports)
+
+
+def _channel_round_trip(tmp_path, kind):
+    from astropy import units as u
+    from astropy.table import Column
+    from astropy.utils.masked import Masked
+
+    from models.event_selection import EventSelection
+    from services.event_selection import EventSelectionError, apply_event_selection
+    from services.io_utility_service import IOUtilityService
+    from services.project_service import decode, encode
+
+    raw = reference_events()
+    original = raw.energy.copy()
+    missing = raw.pi >= 64
+    state = StateManager()
+    field = "pi" if kind == "pi" else "energy"
+    if kind == "quantity":
+        raw.energy = original * 1000 * u.eV
+    elif kind == "column":
+        raw.energy = Column(original * 1000, unit="eV")
+    elif kind == "masked_quantity":
+        raw.energy = Masked(original * 1000 * u.eV, mask=missing)
+    elif kind == "masked_column":
+        raw.energy = MaskedColumn(original * 1000, unit="eV", mask=missing)
+    else:
+        raw.pi = np.ma.array(raw.pi, mask=missing)
+    state.add_event_data("m82", raw)
+    path = tmp_path / "channels.ecsv"
+    result = IOUtilityService(state).export_object(
+        "event_list", "m82", "ecsv", str(path), grant(path, "write"),
+        expected_result_id=state.get_event_identity("m82"),
+    )
+    assert result["success"], result["message"]
+    table = Table.read(path, format="ascii.ecsv")
+    unit = "keV" if field == "pi" else "eV"
+    assert str(table["energy"].unit) == table.meta["energy_unit"] == unit
+    mask = np.ma.getmaskarray(getattr(raw, field))
+    np.testing.assert_array_equal(np.ma.getmaskarray(table[field]), mask)
+    loaded = DataService(state).load_event_list(str(path), "read", file_grant=grant(path, "read"))
+    assert loaded["success"], loaded["message"]
+    events = state.get_event_data("read")
+    for item in (events, decode(encode(events))):
+        assert item.energy_unit == "keV"
+        if unit == "eV":
+            assert item.energy_input_unit == "eV"
+        for key in ("time", "detector_id", "gti", "timesys", "timeref", "mjdref"):
+            np.testing.assert_array_equal(getattr(item, key), getattr(raw, key))
+        np.testing.assert_array_equal(np.ma.getmaskarray(getattr(item, field)), mask)
+        valid = ~mask
+        np.testing.assert_array_equal(item.energy[valid], original[valid])
+        np.testing.assert_array_equal(item.pi[valid], raw.pi[valid])
+        if mask.any():
+            selection = (EventSelection(pi_range=[0, 64]) if field == "pi" else
+                         EventSelection(energy_range=[2, 5]))
+            with pytest.raises(EventSelectionError, match="masked"):
+                apply_event_selection(item, selection)
+            assert any(issue["type"] == f"masked_{field}" for issue in loaded["data"]["validation_issues"])
+        else:
+            selected = apply_event_selection(item, EventSelection(energy_range=[2, 5]))
+            np.testing.assert_array_equal(selected.time, raw.time[(original >= 2) & (original < 5)])
+
+
+@pytest.mark.parametrize("kind", ["quantity", "column", "masked_quantity", "masked_column", "pi"])
+def test_rxte_exported_channels_load_with_units_and_masks(tmp_path, grant_session, kind):
+    grant_session.submit(_channel_round_trip, tmp_path, kind).result()

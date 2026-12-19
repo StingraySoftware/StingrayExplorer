@@ -320,6 +320,8 @@ def _apply_import_response(events, bounds, cancellation_check):
     from .io_utility_service import _ebounds_digest, _energy_midpoints
 
     channels, lower, upper, unit, messages = bounds
+    if np.ma.is_masked(getattr(events, "pi", None)):
+        raise ValueError("Missing PI channels cannot be calibrated")
     pi = np.asarray(getattr(events, "pi", None))
     if pi.ndim != 1 or pi.shape != events.time.shape or pi.dtype.kind not in "iuf":
         raise ValueError("A scalar PI channel is required for every event")
@@ -336,7 +338,7 @@ def _apply_import_response(events, bounds, cancellation_check):
         if np.any(positions == len(channels)) or np.any(sorted_channels[positions] != block):
             raise ValueError("No exact EBOUNDS match for one or more PI channels")
         energy[first : first + len(block)] = midpoints[positions]
-    if not np.array_equal(events.energy, energy):
+    if np.ma.is_masked(events.energy) or not np.array_equal(events.energy, energy):
         events.energy = energy
         messages.append("Used exact channel matches and independently normalized EBOUNDS midpoints in keV.")
     point_table = np.array_equal(lower, upper)

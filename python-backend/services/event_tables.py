@@ -47,8 +47,12 @@ def _axis(table, key, standard):
     ratio = _factor(column.unit or declared or standard, key)
     if declared and _factor(declared, key) != ratio:
         raise EventTableError("Conflicting ECSV column and metadata units.")
-    converted = _rescale(column, ratio)
+    # Channel masks are retained separately through Stingray's plain-array
+    # conversion. Avoid scaling any hidden payload as a measurement.
+    values = column.filled(0) if np.ma.is_masked(column) else column
+    converted = _rescale(values, ratio)
     if ratio != (1, 1):
+        table.meta.setdefault(key + "_input_unit", str(column.unit or declared))
         table[key] = converted
         warnings.warn(f"Converted ECSV {key} values to {standard}.", UserWarning)
     table.meta[key + "_unit"] = standard
@@ -84,9 +88,14 @@ class EventTableReader(EventList):
             raise EventTableError(
                 "This table contains split precision values. Use the original project for analysis."
             )
+        masks = {}
         for column in ts.itercols():
-            if np.any(np.ma.getmaskarray(column)):
-                raise EventTableError("ECSV event columns must be unmasked.")
+            if np.ma.is_masked(column):
+                if column.name not in ("energy", "pi"):
+                    raise EventTableError("Only ECSV energy and PI channels may be masked.")
+                if column.ndim != 1 or column.dtype.kind not in "iuf":
+                    raise EventTableError("Masked channels must be scalar numeric measurements.")
+                masks[column.name] = np.ma.getmaskarray(column).copy()
         scale = _axis(ts, "time", "s")
         if "energy" in ts.colnames:
             _axis(ts, "energy", "keV")
@@ -101,4 +110,7 @@ class EventTableReader(EventList):
                 raise EventTableError("ECSV event resolution must be a scalar.")
             meta[field] = values[()] if values.ndim == 0 else values
             meta[key] = "s"
-        return EventList.from_astropy_table(ts)
+        events = EventList.from_astropy_table(ts)
+        for field, mask in masks.items():
+            setattr(events, field, np.ma.array(getattr(events, field), mask=mask, copy=False))
+        return events

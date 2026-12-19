@@ -1681,10 +1681,12 @@ def _apply_known_units(
             table.meta.pop("gti", None)
             table.meta.pop("gti_time_unit", None)
             table.meta["gti_status"] = "missing"
-    if object_type == "event_list" and "energy" in {
-        name.lower() for name in table.colnames
-    }:
-        table.meta.setdefault("energy_unit", "keV")
+    if object_type == "event_list":
+        for name in table.colnames:
+            if name.lower() == "energy":
+                # The column can retain a physical unit from a saved project.
+                # Keep the exported numbers and both unit declarations together.
+                table.meta["energy_unit"] = str(table[name].unit)
     if object_type == "lightcurve":
         table.meta.setdefault("count_unit", "ct")
     rmf_provenance = getattr(obj, "rmf_conversion_provenance", None)

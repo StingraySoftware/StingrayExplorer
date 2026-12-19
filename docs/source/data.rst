@@ -150,6 +150,13 @@ energy histograms use measured values only. Check the validation tab for
 the number of missing measurements in the full list. Colour and variability
 calculations that require a masked channel will ask you to use valid rows.
 
+ECSV export keeps the energy column and its unit metadata together.
+On import, eV and MeV are converted to keV and the input unit is recorded.
+Missing energy and PI values retain their row positions and masks. Check
+the number of missing channels after import. A missing timestamp or
+detector ID still prevents ECSV import. Applying a response requires
+a measured PI for every photon.
+
 To export events, select at most 2 million rows. The export must also fit
 within 1,024 columns, 20 million cells and an estimated 512 MiB. For a larger
 FITS observation, load a smaller event or time range before exporting.
