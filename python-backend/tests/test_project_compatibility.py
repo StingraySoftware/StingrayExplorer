@@ -7,7 +7,8 @@ from copy import deepcopy
 
 import numpy as np
 import pytest
-from stingray import EventList
+from tests.mission_rxte import load_observation, reference_events
+from tests.mission_session import grant, grant_session as grant_session
 from services.project_compatibility import (
     compatibility,
     checked_version,
@@ -49,7 +50,7 @@ def test_unknown_or_untested_releases_are_rejected(version):
 
 def test_runtime_default_migration_never_rewrites_saved_data_or_identity():
     state = StateManager()
-    state.add_event_data("a", EventList(time=np.arange(0.01, 16, 0.02), gti=[[0, 16]]))
+    load_observation(state, "a")
     created = SpectrumService(state_manager=state).create_power_spectrum(
         "a", 0.125, output_name="power"
     )
@@ -57,50 +58,49 @@ def test_runtime_default_migration_never_rewrites_saved_data_or_identity():
     spectrum = state.get_spectrum_data("power")
     original = deepcopy(spectrum.result_identity)
     power = spectrum.power.copy()
-    # A missing runtime default simulates an older serialized object layout.
-    del vars(spectrum)["k"]
+    # Exercise the serialized missing-field case without altering the source.
+    from services.project_service import encode, decode
+
+    saved = encode(spectrum)
+    del saved["attributes"]["$dict"]["k"]
+    restored = decode(json.loads(json.dumps(saved)))
     report = migrate_defaults(
-        {"power": spectrum}, compatibility("2.2", "2.2.10"), CLASSES
+        {"power": restored}, compatibility(stingray.__version__), CLASSES
     )
-    assert spectrum.k == 1
-    assert spectrum.norm == original["parameters"]["norm"]
+    assert spectrum.k == restored.k == 1
+    assert restored.result_identity == original
+    np.testing.assert_array_equal(restored.power, power)
+    assert restored.norm == spectrum.norm == original["parameters"]["norm"]
     assert report["actions"]
     assert spectrum.result_identity == original
     np.testing.assert_array_equal(spectrum.power, power)
 
 
-def test_cross_version_reopen_retains_origin_through_resave(tmp_path, monkeypatch):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
-    state = StateManager()
-    state.add_event_data("a", EventList(time=[1.0, 2.0, 3.0], gti=[[0, 4]]))
-    path = tmp_path / "source.srproj"
-    assert ProjectService(state_manager=state).save(
-        str(path), make_grant(path, "write"), {}
-    )["success"]
-    edited = tmp_path / "older.srproj"
-    with zipfile.ZipFile(path) as source, zipfile.ZipFile(edited, "w") as target:
-        for name in source.namelist():
-            value = source.read(name)
-            if name == "manifest.json":
-                metadata = json.loads(value)
-                metadata["stingray_version"] = "2.2"
-                value = json.dumps(metadata).encode()
-            target.writestr(name, value)
-    restored = StateManager()
-    opened = ProjectService(state_manager=restored).reopen(
-        str(edited), make_grant(edited, "read")
+def test_installed_project_writer_and_reader(tmp_path):
+    """The multi-release matrix runs these same workers for each ordered pair."""
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    version = stingray.__version__
+    runner = Path(__file__).with_name("run_project_compatibility_matrix.py")
+    output = tmp_path / "exchange"
+    run = subprocess.run(
+        [
+            sys.executable,
+            str(runner.resolve()),
+            "--runtime",
+            f"{version}={Path(stingray.__file__).resolve().parents[1]}",
+            "--directory",
+            str(output),
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
     )
-    assert opened["success"], opened
-    assert bool(opened["warnings"]) == (stingray.__version__ not in {"2.2", "2.2.0"})
-    assert opened["data"]["compatibility"]["source_stingray_version"] == "2.2"
-    assert restored.get_event_identity("a") == state.get_event_identity("a")
-    resaved = tmp_path / "resaved.srproj"
-    assert ProjectService(state_manager=restored).save(
-        str(resaved), make_grant(resaved, "write"), {}
-    )["success"]
-    with zipfile.ZipFile(resaved) as archive:
-        history = json.loads(archive.read("manifest.json"))["compatibility_history"]
-    assert history[0]["source_stingray_version"] == "2.2"
+    assert run.returncode == 0, (run.stdout, run.stderr)
+    assert f"PASS write {version} {version}.srproj" in run.stdout
+    assert f"PASS read {version} {version}.srproj" in run.stdout
 
 
 def test_unsupported_runtime_fails_without_publishing(tmp_path, monkeypatch):
@@ -113,77 +113,55 @@ def test_unsupported_runtime_fails_without_publishing(tmp_path, monkeypatch):
     assert not path.exists()
 
 
-def test_unsupported_producer_rejected_before_decode_and_without_state_change(
-    tmp_path, monkeypatch
-):
-    from services import project_archive
-
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
-    original = tmp_path / "source.srproj"
-    assert ProjectService(state_manager=StateManager()).save(
-        str(original), make_grant(original, "write"), {}
-    )["success"]
-    path = tmp_path / "future.srproj"
-    with zipfile.ZipFile(original) as source, zipfile.ZipFile(path, "w") as target:
-        for name in source.namelist():
-            value = source.read(name)
-            if name == "manifest.json":
-                metadata = json.loads(value)
-                metadata["stingray_version"] = "9.0"
-                value = json.dumps(metadata).encode()
-            target.writestr(name, value)
-
-    def forbidden(*args, **kwargs):
-        raise AssertionError("Must reject unsupported producers before decoding")
-
-    monkeypatch.setattr(project_archive.ArrayReader, "__call__", forbidden)
-    state = StateManager()
-    state.add_analysis_result("keep", {"value": 42})
-    result = ProjectService(state_manager=state).reopen(
-        str(path), make_grant(path, "read")
-    )
-    assert not result["success"]
-    assert "Unsupported Stingray version" in result["error"]
-    assert state.get_analysis_result("keep") == {"value": 42}
-
-
-def test_legacy_json_cross_version_preserves_input_identity(tmp_path, monkeypatch):
-    from services.project_service import encode, SCHEMA, GROUPS
-
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+def _check_producer_rejection(tmp_path):
     source = StateManager()
-    source.add_event_data(
-        "input",
-        EventList(
-            time=[1.0, 2.0], gti=[[0, 3]], mjdref=np.longdouble("55000.123456789012345")
-        ),
-    )
-    path = tmp_path / "legacy.srproj"
-    path.write_text(
-        json.dumps(
-            {
-                "schema": SCHEMA,
-                "stingray_version": "2.2",
-                "state": encode({key: getattr(source, "_" + key) for key in GROUPS}),
-                "event_ids": source._event_identities,
-                "lightcurve_ids": {},
-                "renderer": encode({}),
-            }
-        )
-    )
-    target = StateManager()
-    result = ProjectService(state_manager=target).reopen(
-        str(path), make_grant(path, "read")
-    )
-    assert result["success"], result
-    assert (
-        result["data"]["compatibility"]["runtime_stingray_version"]
-        == stingray.__version__
-    )
-    assert target.get_event_identity("input") == source.get_event_identity("input")
-    assert (
-        target.get_event_data("input").mjdref == source.get_event_data("input").mjdref
-    )
+    load_observation(source)
+    original = tmp_path / "source.srproj"
+    assert ProjectService(source).save(
+        str(original), grant(original, "write"), {}
+    )["success"]
+
+    state = StateManager()
+    events = load_observation(state, "keep")
+    identity = state.get_event_identity("keep")
+    before = state.workspace_status()
+    # Corrupt the first serialized array reference in two copies. With
+    # a supported producer we must reach the reader's reference error.
+    # An unqualified local release must be rejected before that point.
+    for local in (False, True):
+        path = tmp_path / ("local.srproj" if local else "broken.srproj")
+        with zipfile.ZipFile(original) as src, zipfile.ZipFile(path, "x") as target:
+            for name in src.namelist():
+                value = src.read(name)
+                if name == "manifest.json":
+                    metadata = json.loads(value)
+                    if local:
+                        metadata["stingray_version"] += "+local"
+                    attrs = metadata["state"]["$dict"]["event_data"]["$dict"]["m82"][
+                        "attributes"
+                    ]["$dict"]
+                    reference = next(
+                        v for v in attrs.values()
+                        if isinstance(v, dict) and "$array_file" in v
+                    )
+                    del reference["scalar"]
+                    value = json.dumps(metadata).encode()
+                target.writestr(name, value)
+
+        result = ProjectService(state).reopen(str(path), grant(path, "read"))
+        assert not result["success"]
+        message = "Unsupported Stingray version" if local else "Invalid project array reference"
+        assert message in result["error"], result
+        assert state.workspace_status() == before
+        assert state.get_event_identity("keep") == identity
+        assert state.get_event_data("keep") is events
+        np.testing.assert_array_equal(events.time, reference_events().time)
+
+
+def test_unsupported_producer_rejected_before_decode_and_without_state_change(
+    tmp_path, grant_session
+):
+    grant_session.submit(_check_producer_rejection, tmp_path).result()
 
 
 def _declared_stingray_ranges():
