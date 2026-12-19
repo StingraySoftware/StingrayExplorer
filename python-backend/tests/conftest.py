@@ -54,6 +54,15 @@ def state_manager() -> StateManager:
 
 
 @pytest.fixture()
+def m82_window(state_manager: StateManager) -> StateManager:
+    """64 s of measured RXTE/PCA photons on a losslessly rebased TDB clock."""
+    from tests.mission_rxte import observed_window
+
+    state_manager.add_event_data("ev1", observed_window())
+    return state_manager
+
+
+@pytest.fixture()
 def loaded_state(state_manager: StateManager) -> StateManager:
     state_manager.add_event_data("ev1", make_event_list(1))
     state_manager.add_event_data("ev2", make_event_list(2))
