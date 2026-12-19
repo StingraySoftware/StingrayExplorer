@@ -1,6 +1,7 @@
 """Long analyses in spawned worker processes: progress, partials, cancel, memory cap."""
 
 import json
+import sys
 import time
 
 import httpx
@@ -38,23 +39,49 @@ def test_workers_use_the_spawn_start_method():
     assert process_jobs.CONTEXT.get_start_method() == "spawn"
 
 
+def _rxte_dynamical_payload(*, dt=1 / 16, segment_size=1):
+    state = StateManager()
+    events = observed_window()
+    state.add_event_data("m82", events)
+    return {
+        "events": events,
+        "event_list_name": "m82",
+        "dataset_id": state.get_event_identity("m82"),
+        "session_id": state.session_id,
+        "selection": None,
+        "params": dict(dt=dt, segment_size=segment_size, norm="frac", output_name="actual-process"),
+    }
+
+
 def test_progress_and_partials_arrive_before_the_result():
     events = []
+    payload = _rxte_dynamical_payload()
     outcome = run_process_job(
-        f"{TARGETS}:staged",
-        {"value": 2},
+        "services.analysis_jobs:dynamical_power_spectrum",
+        payload,
         on_progress=lambda fraction, message: events.append(("progress", fraction)),
-        on_partial=lambda partial: events.append(("partial", partial["step"])),
+        on_partial=lambda partial: events.append(("partial", partial)),
     )
     assert outcome.status == "completed", outcome
-    assert outcome.result == {"done": 4}
-    assert [event for event in events if event[0] == "partial"] == [
-        ("partial", 0),
-        ("partial", 1),
-        ("partial", 2),
-    ]
+    assert outcome.result["response"]["success"]
+    preview, = [value for kind, value in events if kind == "partial"]
+    assert preview["preview"] and preview["n_segments"] == 16
+    data = outcome.result["response"]["data"]
+    assert outcome.partials == [preview]
+    assert [kind for kind, _ in events] == ["progress", "progress", "partial", "progress", "progress"]
     fractions = [value for kind, value in events if kind == "progress"]
     assert fractions == sorted(fractions)
+    measured = payload["events"]
+    counts = np.histogram(measured.time, np.arange(1025, dtype=np.longdouble) / 16)[0].reshape(64, 16)
+    for rows, projection in ((16, preview), (64, data)):
+        selected = counts[:rows]
+        transforms = np.fft.rfft(selected, axis=1)[:, 1:-1]
+        # Fractional-rms density: 2 * dt / (N * mean_bin_count**2).
+        expected = 2 * (1 / 16) * abs(transforms)**2 / (16 * selected.mean()**2)
+        np.testing.assert_allclose(projection["dyn_ps"], expected.T, rtol=2e-13, atol=1e-13)
+        np.testing.assert_array_equal(projection["freq"], np.arange(1, 8))
+        np.testing.assert_array_equal(projection["time"], np.arange(rows) + 0.5)
+    assert outcome.result["stored"].result_identity["result_id"] == data["result_id"]
 
 
 def test_startup_cancellation_terminates_before_input_serialization():
@@ -62,8 +89,10 @@ def test_startup_cancellation_terminates_before_input_serialization():
 
     # A lock cannot cross the process boundary. A cancelled launch must
     # stop before touching the payload, even when the child imports slowly.
+    payload = _rxte_dynamical_payload()
+    payload["events"].unsupported_metadata = threading.Lock()
     outcome = run_process_job(
-        f"{TARGETS}:staged", {"lock": threading.Lock()}, should_cancel=lambda: True
+        "services.analysis_jobs:dynamical_power_spectrum", payload, should_cancel=lambda: True
     )
     assert outcome.status == "cancelled"
     assert outcome.worker_pid is not None
@@ -72,9 +101,12 @@ def test_startup_cancellation_terminates_before_input_serialization():
 
 
 def test_worker_errors_are_reported():
-    outcome = run_process_job(f"{TARGETS}:failing", {})
+    payload = _rxte_dynamical_payload()
+    del payload["session_id"]
+    outcome = run_process_job("services.analysis_jobs:dynamical_power_spectrum", payload)
     assert outcome.status == "failed"
-    assert outcome.error == "ValueError: bad input"
+    assert outcome.error == "KeyError: 'session_id'"
+    assert _gone(outcome.worker_pid)
 
 
 def test_cancellation_terminates_the_worker_and_its_children():
@@ -90,47 +122,51 @@ def test_cancellation_terminates_the_worker_and_its_children():
     assert _gone(seen["child_pid"])
 
 
-def test_memory_cap_kills_a_runaway_worker_cleanly(monkeypatch, tmp_path):
+def test_memory_cap_kills_a_dense_measured_workload_cleanly():
     sampled_peak = 0
-    resident_bytes = process_jobs._resident_bytes
 
-    def sample_resident_bytes(pid):
+    def observe_resident_bytes(frame, event, result):
         nonlocal sampled_peak
-        measured = resident_bytes(pid)
-        sampled_peak = max(sampled_peak, measured)
-        return measured
+        if event == "return" and frame.f_code is process_jobs._resident_bytes.__code__:
+            sampled_peak = max(sampled_peak, result)
 
-    monkeypatch.setattr(process_jobs, "_resident_bytes", sample_resident_bytes)
-    # Scientific import RSS varies across Python/Stingray versions and native
-    # libraries. Measure it instead of assuming the target starts below 400MiB.
-    baseline = run_process_job(
-        f"{TARGETS}:memory_baseline", {}, memory_cap_bytes=psutil.virtual_memory().total
-    )
-    assert baseline.status == "completed", baseline
-    startup_peak = max(sampled_peak, baseline.result["startup_peak_bytes"])
-    # Four 32MiB blocks are a bounded, deliberate allowance above startup;
-    # the target still has to allocate and hit the measured hard cap.
-    cap = startup_peak + 128 * 1024**2
+    # Establish the genuine worker's measured RSS on an ordinary spectrum
+    # before sizing a cap for the same observation at finer time resolution.
+    previous = sys.getprofile()
+    sys.setprofile(observe_resident_bytes)
+    try:
+        baseline = run_process_job(
+            "services.analysis_jobs:dynamical_power_spectrum", _rxte_dynamical_payload(),
+            memory_cap_bytes=768 * 1024**2,
+        )
+    finally:
+        sys.setprofile(previous)
+    assert baseline.status == "completed" and baseline.result["response"]["success"]
+    assert sampled_peak > 0
+    cap = sampled_peak + 128 * 1024**2
     started = time.monotonic()
-    receipt = tmp_path / "allocation-observed"
+
+    # On the original 64 seconds of actual RXTE photons, dt=1/131072 s
+    # creates 8,388,608 elapsed bins. The first 16 half-second segments
+    # still fit the preview allowance; the full matrix must hit the cap.
+    dense = _rxte_dynamical_payload(dt=1 / 131072, segment_size=0.5)
     outcome = run_process_job(
-        f"{TARGETS}:runaway",
-        {"receipt": receipt},
+        "services.analysis_jobs:dynamical_power_spectrum",
+        dense,
         memory_cap_bytes=cap,
-        on_partial=lambda _value: receipt.touch(exist_ok=False),
     )
     assert outcome.status == "memory_exceeded", outcome
     assert f"{cap / 1024**2:.0f} MB" in outcome.error
-    assert outcome.partials, "the worker started allocating before it was stopped"
-    assert outcome.partials == [{"worker_pid": outcome.worker_pid, "bytes": 32 * 1024**2}]
-    assert receipt.exists()
+    preview, = outcome.partials
+    assert preview["preview"] and preview["n_segments"] == 16
     assert _gone(outcome.worker_pid)
     assert time.monotonic() - started < 60
 
 
 def test_memory_cap_also_covers_worker_imports_before_target_execution():
     outcome = run_process_job(
-        f"{TARGETS}:memory_baseline", {}, memory_cap_bytes=2 * 1024**2
+        "services.analysis_jobs:dynamical_power_spectrum", _rxte_dynamical_payload(),
+        memory_cap_bytes=2 * 1024**2
     )
     assert outcome.status == "memory_exceeded", outcome
     assert not outcome.partials, "the import cap must apply before target execution"
