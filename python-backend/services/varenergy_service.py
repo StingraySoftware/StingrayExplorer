@@ -477,12 +477,18 @@ class VarEnergyService(BaseService):
         if n_bins < 3:
             return None  # already rejected by segment_size_error
         delta_nu = 1.0 / (n_bins * bin_time)
-        highest = ((n_bins - 1) // 2) * delta_nu
-        lowest = max(1, int(np.ceil(freq_min / delta_nu - 1e-9))) * delta_nu
-        if lowest <= highest and lowest < freq_max:
+        last = (n_bins - 1) // 2
+        highest = last * delta_nu
+        # Match fftfreq's index * spacing and Stingray's half-open mask.
+        # A tolerance on the quotient can accept a bin below the requested
+        # lower edge. Bracket by index without allocating an entire FFT axis.
+        candidate = max(1, int(freq_min / delta_nu))
+        if candidate * delta_nu < freq_min:
+            candidate += 1
+        if candidate <= last and freq_min <= candidate * delta_nu < freq_max:
             return None
         return (
-            f"no Fourier frequency bin falls inside {freq_min:g}-{freq_max:g} Hz: "
+            f"no Fourier frequency bin falls inside [{freq_min}, {freq_max}) Hz: "
             f"the frequency resolution is 1/segment_size = {delta_nu:g} Hz, so "
             f"the sampled frequencies are the multiples of {delta_nu:g} Hz from "
             f"{delta_nu:g} Hz to {highest:g} Hz. Widen the frequency range or "

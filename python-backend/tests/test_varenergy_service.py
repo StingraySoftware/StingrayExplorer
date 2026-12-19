@@ -801,13 +801,21 @@ def test_segment_size_that_already_fits_is_left_alone(modulated_state):
 # --------------------------------------------------------------------------
 
 
-def test_frequency_window_with_no_fourier_bin_is_rejected(modulated_state):
+@pytest.fixture
+def m82_state(state_manager):
+    from tests.mission_rxte import load_observation
+
+    load_observation(state_manager)
+    return state_manager
+
+
+def test_frequency_window_with_no_fourier_bin_is_rejected(m82_state):
     # segment_size 8 s -> the lowest sampled frequency is 1/8 = 0.125 Hz, so
     # 0.001-0.05 Hz selects nothing and every band used to come back null
     # behind a bare "Mean of empty slice." warning.
-    svc = VarEnergyService(modulated_state)
+    svc = VarEnergyService(m82_state)
     result = svc.rms_spectrum(
-        "ev_mod",
+        "m82",
         bin_time=0.05,
         segment_size=8.0,
         freq_min=0.001,
@@ -819,10 +827,10 @@ def test_frequency_window_with_no_fourier_bin_is_rejected(modulated_state):
     assert "0.125 Hz" in result["message"]
 
 
-def test_frequency_window_floor_applies_to_the_covariance_endpoints(modulated_state):
-    svc = VarEnergyService(modulated_state)
+def test_frequency_window_floor_applies_to_the_covariance_endpoints(m82_state):
+    svc = VarEnergyService(m82_state)
     result = svc.avg_covariance_spectrum(
-        "ev_mod",
+        "m82",
         bin_time=0.05,
         segment_size=8.0,
         freq_min=0.001,
@@ -833,10 +841,10 @@ def test_frequency_window_floor_applies_to_the_covariance_endpoints(modulated_st
     assert "1/segment_size" in result["message"]
 
 
-def test_frequency_window_wider_than_one_bin_is_accepted(modulated_state):
-    svc = VarEnergyService(modulated_state)
+def test_frequency_window_wider_than_one_bin_is_accepted(m82_state):
+    svc = VarEnergyService(m82_state)
     result = svc.rms_spectrum(
-        "ev_mod", bin_time=0.05, segment_size=8.0, freq_min=0.001, freq_max=0.5, **ESPEC
+        "m82", bin_time=0.05, segment_size=8.0, freq_min=0.001, freq_max=0.5, **ESPEC
     )
     assert result["success"], result
 

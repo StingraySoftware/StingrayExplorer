@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 from stingray.gti import time_intervals_from_gtis
-from stingray.varenergyspectrum import CovarianceSpectrum
+from stingray.varenergyspectrum import CovarianceSpectrum, RmsSpectrum
 
 from models.event_selection import NonSpectralEventSelection
 from services.state_manager import StateManager
@@ -64,3 +64,40 @@ def test_covariance_segment_coverage(cut):
     if cut == "unequal":
         assert any("skipped" in warning for warning in data["warnings"])
     np.testing.assert_array_equal(state.get_event_data("m82").gti, raw.gti)
+
+
+@pytest.mark.parametrize("edge", [1 / 8, 3 / 8])
+def test_energy_frequency_interval_respects_exact_edges(edge):
+    state = StateManager()
+    load_observation(state)
+    raw = reference_events()
+    start, stop = raw.gti[0]
+    events = raw.apply_mask((raw.time >= start) & (raw.time < stop))
+    events.gti = raw.gti
+    spectrum = VarEnergyService(state).rms_spectrum
+    freq = np.fft.fftfreq(128, 1 / 16)
+    upper = edge + 1 / 8
+    kwargs = dict(
+        event_list_name="m82", bin_time=1 / 16, segment_size=8,
+        energy_min=0.5, energy_max=80, n_bands=3, norm="frac",
+    )
+    beyond = float(np.nextafter(edge, np.inf))
+    assert not np.any((freq >= beyond) & (freq < upper))
+    rejected = spectrum(**kwargs, freq_min=beyond, freq_max=upper, output_name="empty")
+    assert not rejected["success"], rejected["message"]
+    assert "no Fourier frequency bin" in rejected["message"]
+    assert state.get_analysis_result("empty") is None
+
+    for lo, hi, included in (
+        (edge, upper, edge), (beyond, float(np.nextafter(upper, np.inf)), upper),
+    ):
+        np.testing.assert_array_equal(freq[(freq >= lo) & (freq < hi)], [included])
+        direct = RmsSpectrum(
+            events, energy_spec=(0.5, 80, 3, "lin"), freq_interval=[lo, hi],
+            bin_time=1 / 16, segment_size=8, norm="frac",
+        )
+        response = spectrum(**kwargs, freq_min=lo, freq_max=hi)
+        assert response["success"], response["message"]
+        for field in ("energy", "spectrum", "spectrum_error"):
+            np.testing.assert_allclose(response["data"][field], getattr(direct, field),
+                                       rtol=2e-13, atol=2e-13)
