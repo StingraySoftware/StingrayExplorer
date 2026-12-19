@@ -92,6 +92,31 @@ def selection(path, *, defect=None):
     return raw, curve, windows
 
 
+@pytest.mark.parametrize(
+    "table,field", [("GTI", "STOP"), ("STDGTI04", "START"), ("RATE", "TIME")]
+)
+def test_declared_missing_clock_values_do_not_define_exposure(tmp_path, table, field):
+    source = tmp_path / "source.lc"
+    selection(source, defect="unrelated" if table == "GTI" else None)
+    path = tmp_path / "missing.lc"
+    with fits.open(source) as hdus:
+        original = hdus[table]
+        index = original.columns.names.index(field)
+        times = original.data[field]
+        ticks = np.ldexp(times, 24).astype(np.int64)
+        np.testing.assert_array_equal(np.ldexp(ticks.astype(float), -24), times)
+        columns = list(original.columns)
+        columns[index] = fits.Column(name=field, format="K", unit="s", array=ticks)
+        hdus[table] = fits.BinTableHDU.from_columns(columns, header=original.header)
+        hdus[table].header.append(
+            fits.Card.fromstring(f"TSCAL{index + 1}  = 5.9604644775390625E-08")
+        )
+        hdus[table].header[f"TNULL{index + 1}"] = int(ticks[0])
+        hdus.writeto(path, checksum=True)
+    with path.open("rb") as stream, pytest.raises(LightcurveFileError, match=field):
+        read_lightcurve_fits(stream)
+
+
 @pytest.mark.parametrize("explicit", [False, True])
 def test_selected_time_table_takes_precedence_over_generic_gti(tmp_path, explicit):
     path = tmp_path / "m82.lc"

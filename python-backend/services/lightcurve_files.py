@@ -29,6 +29,7 @@ from stingray import Lightcurve
 from stingray.gti import create_gti_from_condition
 from stingray.io import lcurve_from_fits
 
+from .fits_nulls import check_gti_boundaries, missing_codes
 from .lightcurve_fits_metadata import legacy_curve_cards
 
 RATE_COLUMNS = ("RATE", "RATE1", "COUNTS")
@@ -484,6 +485,10 @@ def read_lightcurve_fits(
             )
         rate_hdu = hdul[candidate["index"]]
         padded = _preserve_row_width(rate_hdu)
+        missing_codes(
+            rate_hdu, "TIME", slice(None), None,
+            required=LightcurveFileError("The light curve has a missing TIME value."),
+        )
         n_bands = _bands(rate_hdu, column)
         if n_bands > 1 and band is None:
             raise LightcurveFileError(
@@ -503,7 +508,10 @@ def read_lightcurve_fits(
         reference = _time_table_reference(header)
         gti_extension = _gti_extension(hdul, rate_hdu, reference)
         if gti_extension:
-            padded = _preserve_row_width(hdul[gti_extension]) or padded
+            gti_hdu = hdul[gti_extension]
+            padded = _preserve_row_width(gti_hdu) or padded
+            if isinstance(gti_hdu, fits.BinTableHDU) and {"START", "STOP"} <= _column_names(gti_hdu):
+                check_gti_boundaries(gti_hdu, LightcurveFileError)
         bounds = _referenced_intervals(hdul[reference]) if reference else None
         timeunit = str(header.get("TIMEUNIT", "")).strip().lower() or None
         has_epoch = _header_number(header, "MJDREF") is not None
