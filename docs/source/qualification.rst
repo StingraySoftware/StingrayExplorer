@@ -1572,3 +1572,50 @@ width. Count shared edges once for the total rms uncertainty. Allow
 including near-zero estimates after noise subtraction. Verify the time
 and frequency grids exactly. Five segments have positive summed variance.
 These data check the rejection rule. They cannot establish a detected hue.
+
+Mission clocks in the desktop FFT workflows
+-------------------------------------------
+
+From ``python-backend``, use an empty private directory for this check.
+Keep both projects in it and retain the input filename.
+
+.. code-block:: console
+
+   python -m tests.check_mission_fft --prepare /path/to/fft-input.srproj
+
+Open the project in Explorer. It contains measured LAXPC counters from
+AstroSat Crab C07_014T01_9000005314 and RXTE PCA M82 GoodXenon selections.
+The Crab excerpt has no GTI table. The overlapping arrival window checks
+software behaviour only. The additional dead time below is a calculation
+parameter and does not establish a detector calibration.
+
+#. In **Dead Time Corrections**, try FAD with ``soft_pcu2`` and
+   ``hard_pcu2``, dt 0.001953125 s and 2 s segments. Expect a warning
+   identifying PCU 2 and no result. Choose ``laxpc_1`` then ``laxpc_2``,
+   dt 0.000199999995 s, segment 0.00479999988 s, fractional normalization
+   and Gaussian sigma 3 bins. Store as ``crab_fad``. Expect 34 segments
+   and a failed scatter diagnostic. Keep that warning.
+#. On the same page use ``laxpc_2`` with the same grid, dead time
+   0.000039999999 s, zero background and 12 terms. Store as
+   ``crab_model``. Expect 537 photons in 39 segments.
+#. Follow the
+   `Stingray cross-spectrum example <https://docs.stingray.science/en/stable/notebooks/Crossspectrum/Crossspectrum_tutorial.html>`_
+   using the two LAXPC lists in that order. On **Avg Cross Spectrum** use
+   the same 24-bin segments and Leahy normalization. Store as
+   ``crab_cross``. Use **Send to** for **Time lags** and **Coherence**
+   in turn. Keep all frequencies and default bias settings. Store as
+   ``crab_lags`` and ``crab_coh``. Expect seven missing lag uncertainties
+   and eleven undefined intrinsic coherence measurements.
+#. On **Variable Energy Spectrum** and **Avg Covariance Spectrum**, use
+   ``m82_96s`` with 0.0005 s bins, 2.4 s segments, 0.1 to 4 Hz, two
+   linear bands from 0.5 to 50.5 keV and a blank reference. Store as
+   ``m82_energy`` and ``m82_avgcov`` respectively. Use absolute covariance.
+   Expect 40 segments and counts of 1569 and 950.
+#. Save as a new project. Compare the saved arrays, errors, identities,
+   clock origins and source rows with direct Stingray and independent
+   histogram and FFT calculations. The tolerance is 2e-12 relative and
+   2e-14 absolute for floating-point summation and noise subtraction.
+
+.. code-block:: console
+
+   python -m tests.check_mission_fft --check /path/to/fft-combined.srproj
