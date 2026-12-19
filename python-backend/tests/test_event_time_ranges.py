@@ -9,6 +9,8 @@ import pytest
 from services.data_service import DataService
 from services.state_manager import StateManager
 from services.utility_helpers import GrantedReadFile
+from tests import mission_astrosat as crab
+from tests import mission_rxte as m82
 
 
 DATA = Path(__file__).resolve().parents[2] / "files/data"
@@ -24,31 +26,7 @@ def _read(path, start, stop):
     return response, state.get_event_data("selected")
 
 
-@pytest.mark.parametrize("suffix", ["", "_unsrt"])
-def test_calibrated_nustar_range_without_gtis(suffix):
-    path = DATA / f"monol_testA_calib{suffix}.evt"
-    rows = fits.getdata(path, "EVENTS")
-    time = rows["TIME"]
-    start, stop = np.sort(time)[[123, 601]]
-    mask = (time >= start) & (time < stop)
-    response, events = _read(path, start, stop)
-    assert response["success"], response
-    assert response["data"]["calibration"] == {"method": "file_energy"}
-    assert response["data"]["n_events"] == 478
-    np.testing.assert_array_equal(events.time, time[mask])
-    np.testing.assert_array_equal(events.energy, rows["ENERGY"][mask])
-    np.testing.assert_array_equal(events.pi, rows["PI"][mask])
-    np.testing.assert_array_equal(events.gti, [[start, stop]])
-    assert events.mission == "nustar" and events.instr == "FPMA"
-    assert any("no gti" in s.lower() for s in response["data"]["gti_warnings"])
-    info = response["data"]["lazy_loading_info"]
-    assert info["actual_range"] == [start, stop]
-    assert info["total_file_duration"] == time.max() - time.min()
-
-
-@pytest.mark.parametrize("mode", ["full", "index"])
-def test_calibrated_nustar_keeps_pi_with_energy(mode):
-    path = DATA / "monol_testA_calib.evt"
+def _read_rows(path, mode):
     state = StateManager()
     service = DataService(state)
     with path.open("rb") as stream:
@@ -60,19 +38,90 @@ def test_calibrated_nustar_keeps_pi_with_energy(mode):
         else:
             result = service.load_event_list(str(path), "selected", _file_source=source)
     assert result["success"], result
-    expected = fits.getdata(path, "EVENTS")
-    if mode == "index":
-        expected = expected[37:128]
-    events = state.get_event_data("selected")
-    np.testing.assert_array_equal(events.time, expected["TIME"])
-    np.testing.assert_array_equal(events.energy, expected["ENERGY"])
-    np.testing.assert_array_equal(events.pi, expected["PI"])
-    assert result["data"]["has_pi"] and result["data"]["has_energy"]
-    assert result["data"]["calibration"] == {"method": "file_energy"}
+    return result["data"], state.get_event_data("selected")
+
+
+@pytest.mark.parametrize("mode", ["full", "index", "time", "reversed"])
+def test_astrosat_file_energy_without_gtis(tmp_path, mode):
+    path = crab.OBSERVATION
+    raw = crab.crab_events()
+    order = np.arange(len(raw.time))
+    if mode == "reversed":
+        order = order[::-1]
+        path = tmp_path / "reversed.fits"
+        with fits.open(crab.OBSERVATION) as hdus:
+            hdus[1].data = hdus[1].data[order]
+            hdus.writeto(path, checksum=True)
+    if mode in {"time", "reversed"}:
+        start, stop = raw.time[[123, 601]]
+        rows = order[(raw.time[order] >= start) & (raw.time[order] < stop)]
+        response, events = _read(path, start, stop)
+        assert response["success"], response
+        data = response["data"]
+        assert data["n_events"] == 478
+        np.testing.assert_array_equal(events.gti, [[start, stop]])
+        assert any("no gti" in s.lower() for s in data["gti_warnings"])
+        info = data["lazy_loading_info"]
+        assert info["actual_range"] == [start, stop]
+        assert info["total_file_duration"] == np.ptp(raw.time)
+    else:
+        data, events = _read_rows(path, mode)
+        rows = order[37:128] if mode == "index" else order
+        assert events._gti is None
+    assert events.mission == "astrosat" and events.instr == "LAXPC3"
+    assert events.timesys.lower() == "utc" and events.mjdref == 55197
+    np.testing.assert_array_equal(events.time, raw.time[rows])
+    np.testing.assert_array_equal(events.energy, raw.energy[rows])
+    np.testing.assert_array_equal(events.detector_id, raw.detector_id[rows])
+    assert events.pi is None and not data["has_pi"]
+    assert data["calibration"] == {"method": "file_energy"}
+    assert events.energy_origin == "file_energy"
+
+
+def _write_m82_with_channels(path, raw):
+    # Store Stingray's actual PHA and PCA calibration alongside the raw words.
+    # Preserve the original XTE_SE extension, photon clock and both GTI tables.
+    with fits.open(m82.OBSERVATION) as hdus:
+        extra = fits.ColDefs([
+            fits.Column(name="PI", format="J", array=raw.pi),
+            fits.Column(name="ENERGY", format="D", unit="keV", array=raw.energy),
+        ])
+        hdus[1] = fits.BinTableHDU.from_columns(
+            hdus[1].columns + extra, header=hdus[1].header
+        )
+        hdus.writeto(path, checksum=True)
+
+
+@pytest.mark.parametrize("mode", ["full", "index", "time"])
+@pytest.mark.parametrize("stored", [True, False])
+def test_rxte_keeps_pi_with_energy(tmp_path, mode, stored):
+    raw = m82.reference_events()
+    path = m82.OBSERVATION
+    if stored:
+        path = tmp_path / "calibrated.fits"
+        _write_m82_with_channels(path, raw)
+    if mode == "time":
+        start, stop = raw.time[[123, 601]]
+        rows = (raw.time >= start) & (raw.time < stop)
+        response, events = _read(path, start, stop)
+        assert response["success"], response
+        data = response["data"]
+        np.testing.assert_array_equal(events.gti, [[start, stop]])
+    else:
+        rows = slice(37, 128) if mode == "index" else slice(None)
+        data, events = _read_rows(path, mode)
+        np.testing.assert_array_equal(events.gti, raw.gti)
+    for attr in ("time", "energy", "pi", "detector_id"):
+        np.testing.assert_array_equal(getattr(events, attr), getattr(raw, attr)[rows])
+    assert data["has_pi"] and data["has_energy"]
+    origin = "file_energy" if stored else "reader_derived"
+    assert data["calibration"] == {"method": origin}
+    assert events.energy_origin == origin
 
 
 def test_no_gti_outside_time_window_does_not_publish():
-    result, events = _read(DATA / "monol_testA_calib.evt", 5, 10)
+    times, _, _ = crab.checked_rows()
+    result, events = _read(crab.OBSERVATION, times[-1] + 1, times[-1] + 2)
     assert not result["success"] and events is None
     assert "No events found" in result["message"]
 

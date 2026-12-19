@@ -1429,8 +1429,9 @@ class DataService(BaseService):
             if not isinstance(file_stream, str):
                 _rewind(file_stream)
             with fits.open(file_stream, memmap=False) as hdulist:
+                fallback = None
                 for hdu_index, hdu in enumerate(hdulist):
-                    if hdu.name in ["PRIMARY", ""]:
+                    if hdu_index == 0:
                         continue
 
                     header = hdu.header
@@ -1457,17 +1458,24 @@ class DataService(BaseService):
                         )
                         return result
 
-                    # Check for Event List
-                    if extname == "EVENTS" or hduclas1 == "EVENTS":
+                    # Stingray falls back to HDU 1 for unrecognised event
+                    # names. Keep its columns and clock through subsequent
+                    # response or GTI extensions, allowing explicit matches
+                    # and type mismatches below to take precedence.
+                    explicit = extname == "EVENTS" or hduclas1 == "EVENTS"
+                    if (explicit or hdu_index == 1) and isinstance(hdu, fits.BinTableHDU):
+                        names = {name.upper(): name for name in hdu.columns.names}
+                        details = result["details"]
+                        details["energy_column"] = "ENERGY" in names
+                        if "ENERGY" in names and "PI" in names:
+                            pi = hdu.columns[names["PI"]]
+                            if not pi.dim and pi.format.dtype.kind in "iuf":
+                                details["calibrated_pi"] = pi.name
+                        if "TIME" in names:
+                            fallback = details
+                    if explicit:
                         result["file_type"] = "event_list"
                         result["is_event_list"] = True
-                        if isinstance(hdu, fits.BinTableHDU):
-                            names = {name.upper(): name for name in hdu.columns.names}
-                            result["details"]["energy_column"] = "ENERGY" in names
-                            if "ENERGY" in names and "PI" in names:
-                                pi = hdu.columns[names["PI"]]
-                                if not pi.dim and pi.format.dtype.kind in "iuf":
-                                    result["details"]["calibrated_pi"] = pi.name
                         return result
 
                     # Check for Spectrum
@@ -1480,6 +1488,8 @@ class DataService(BaseService):
                         )
                         return result
 
+            if fallback is not None:
+                result["details"] = fallback
             # If we get here, couldn't determine type - allow attempt
             result["file_type"] = "unknown"
             result["is_event_list"] = True  # Allow unknown files to attempt loading

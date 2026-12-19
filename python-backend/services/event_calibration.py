@@ -38,9 +38,10 @@ def channel_range(column, selection=None):
 
 def mark_import(events, details):
     if getattr(events, "energy", None) is not None:
-        events.energy_origin = (
-            "file_energy" if details.get("energy_column") else "reader_derived"
-        )
+        # Mission-specific HDUs can differ from the generic header match.
+        # Prefer the column identified by the actual reader when available.
+        column = getattr(events, "energy_column", details.get("energy_column"))
+        events.energy_origin = "file_energy" if column else "reader_derived"
 
 
 def calibration_status(events):
