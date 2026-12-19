@@ -8,6 +8,7 @@ import json
 import os
 import time
 import warnings
+import sys
 from pathlib import Path
 
 import httpx
@@ -202,6 +203,66 @@ def actual_lags(state):
     assert result["success"], result["message"]
     np.testing.assert_allclose(result["data"]["time_lags"], lags, rtol=2e-13, atol=2e-13)
     return result["data"]
+
+
+def actual_response():
+    from tests.test_mission_response import RESPONSE, checked_bounds
+
+    return RESPONSE, checked_bounds()
+
+
+def actual_nustar_state():
+    from services.data_service import DataService
+    from tests.mission_nustar import observation_path, reference_events as nustar_events
+
+    state = StateManager()
+    path = observation_path("A")
+    selected = DataService(state).load_event_list(
+        str(path), "fpma", file_grant=grant(path, "read"),
+    )
+    assert selected["success"], selected["message"]
+    original = state.get_event_data("fpma")
+    expected = nustar_events("A")
+    np.testing.assert_array_equal(original.pi, expected.pi)
+    np.testing.assert_array_equal(original.time, expected.time)
+    # The explicitly selected response is the historical FPMA DET3 v002
+    # EBOUNDS table, not a contemporaneous observation-specific response.
+    measured = original.apply_mask(original.detector_id == 3)
+    assert len(measured.time) == 7282
+    np.testing.assert_array_equal(measured.detector_id, np.full(7282, 3))
+    state.remove_event_data("fpma")
+    state.add_event_data("events", measured)
+    return state
+
+
+def measured_response_copy(
+    path, *, rows=slice(None), include_ebounds=True,
+    units=("keV", "keV"), mutate=None, channel_format="J", channel_bzero=None,
+):
+    """Re-encode actual NuSTAR response rows, optionally for a malformed-header test."""
+    response, _ = actual_response()
+    with fits.open(response) as source:
+        primary = source[0].copy()
+        ebounds = source["EBOUNDS"]
+        header = ebounds.header.copy()
+        selected = ebounds.data[rows]
+        channels = selected["CHANNEL"].copy()
+        lower = selected["E_MIN"].astype(np.float64)
+        upper = selected["E_MAX"].astype(np.float64)
+    if not include_ebounds:
+        fits.HDUList([primary]).writeto(path, checksum=True)
+        return
+    if mutate is not None:
+        channels, lower, upper = mutate(channels, lower, upper)
+    for key in ("TUNIT2", "TUNIT3"):
+        header.pop(key, None)
+    columns = [
+        fits.Column(name="CHANNEL", format=channel_format, bzero=channel_bzero, array=channels),
+        fits.Column(name="E_MIN", format="D", unit=units[0], array=lower),
+        fits.Column(name="E_MAX", format="D", unit=units[1], array=upper),
+    ]
+    table = fits.BinTableHDU.from_columns(columns, header=header, name="EBOUNDS")
+    fits.HDUList([primary, table]).writeto(path, checksum=True)
 
 
 def test_inspect_fits_reports_lazy_hdu_structure_and_exact_mjdref(
@@ -472,39 +533,66 @@ def test_rmf_path_swap_after_grant_open_cannot_redirect_public_reads(
         )
 
 
-def test_inspect_rmf_returns_validated_bounds(service, rmf_path):
-    result = service.inspect_rmf(str(rmf_path), make_grant(rmf_path, "read"))
+def test_inspect_rmf_returns_validated_bounds(grant_session):
+    grant_session.submit(_inspect_rmf_returns_validated_bounds).result(timeout=60)
+
+
+def _inspect_rmf_returns_validated_bounds():
+    io_state = StateManager()
+    service = IOUtilityService(io_state)
+    rmf_path, bounds = actual_response()
+    result = service.inspect_rmf(str(rmf_path), grant(rmf_path, "read"))
     assert result["success"], result
     data = result["data"]
-    assert data["channel_count"] == 3
-    assert (data["channel_min"], data["channel_max"]) == (0, 2)
+    channels, lower, upper = bounds
+    assert data["channel_count"] == len(channels) == 4096
+    assert (data["channel_min"], data["channel_max"]) == (channels.min(), channels.max())
     assert data["energy_unit"] == "keV"
     assert data["conversion_supported"] is True
-    assert data["preview_rows"][2]["energy_midpoint"] == pytest.approx(0.6)
+    assert data["preview_rows"][2]["energy_midpoint"] == (float(lower[2]) + float(upper[2])) / 2
 
 
-def test_convert_pasted_pi_matches_public_stingray_call(service, rmf_path):
-    values = [2, 0, 1, 2]
+def test_convert_pasted_pi_matches_public_stingray_call(grant_session):
+    from tests.mission_nustar import observation_path
+
+    observation_path()
+    grant_session.submit(_convert_pasted_pi_matches_public_stingray_call).result(timeout=60)
+
+
+def _convert_pasted_pi_matches_public_stingray_call():
+    io_state = actual_nustar_state()
+    service = IOUtilityService(io_state)
+    rmf_path, bounds = actual_response()
+    measured = io_state.get_event_data("events")
+    values = measured.pi[[2, 0, 1, 2]].tolist()
     result = service.convert_pi_values(
-        values, str(rmf_path), make_grant(rmf_path, "read")
+        values, str(rmf_path), grant(rmf_path, "read")
     )
     assert result["success"], result
     expected = pi_to_energy(np.asarray(values), str(rmf_path))
     actual = np.asarray([row["energy"] for row in result["data"]["rows"]])
-    np.testing.assert_allclose(actual, expected)
+    np.testing.assert_allclose(actual, expected, rtol=np.finfo(np.float32).eps / 2, atol=0)
+    channels, lower, upper = bounds
+    positions = np.searchsorted(channels, values)
+    np.testing.assert_array_equal(actual, (lower[positions].astype(float) + upper[positions]) / 2)
     assert result["data"]["energy_unit"] == "keV"
     assert result["data"]["provenance"]["calibrated"] is True
 
 
-def test_convert_pi_rejects_missing_channel_before_upstream_zero_mapping(
-    service, rmf_path
-):
+def test_convert_pi_rejects_missing_channel_before_upstream_zero_mapping(grant_session):
+    grant_session.submit(_convert_pi_rejects_missing_channel_before_upstream_zero_mapping).result(timeout=60)
+
+
+def _convert_pi_rejects_missing_channel_before_upstream_zero_mapping():
+    io_state = StateManager()
+    service = IOUtilityService(io_state)
+    rmf_path, bounds = actual_response()
     result = service.convert_pi_values(
-        [0, 99], str(rmf_path), make_grant(rmf_path, "read")
+        [int(bounds[0][0]), int(bounds[0].max()) + 1], str(rmf_path), grant(rmf_path, "read")
     )
     assert result["success"] is False
     assert "exact RMF EBOUNDS" in result["message"]
-    assert "99" in result["message"]
+    assert str(int(bounds[0].max()) + 1) in result["message"]
 
 
 def test_exports_preserve_known_units_except_explicitly_lossy_csv(tmp_path, grant_session):
@@ -686,32 +774,92 @@ def _variable_lightcurve_bin_widths_are_fits_columns_in_seconds(tmp_path):
         assert hdul["DATA"].columns["dt"].unit == "s"
 
 
-def test_empty_gti_is_written_and_verified_as_zero_row_extension(tmp_path, grant_session):
-    grant_session.submit(_empty_gti_is_written_and_verified_as_zero_row_extension, tmp_path).result(timeout=60)
+@pytest.mark.parametrize("fmt", ["fits", "ecsv"])
+def test_empty_gti_is_written_and_verified_as_zero_row_extension(tmp_path, fmt, grant_session):
+    grant_session.submit(_empty_gti_is_written_and_verified_as_zero_row_extension, tmp_path, fmt).result(timeout=60)
 
 
-def _empty_gti_is_written_and_verified_as_zero_row_extension(tmp_path):
+def _empty_gti_is_written_and_verified_as_zero_row_extension(tmp_path, fmt):
     io_state = actual_state()
     service = IOUtilityService(io_state)
     empty_gti_events = reference_events()
     empty_gti_events.gti = np.empty((0, 2), dtype=float)
     io_state.add_event_data("empty gti", empty_gti_events)
-    path = tmp_path / "empty-gti.fits"
+    path = tmp_path / f"empty-gti.{fmt}"
 
     result = service.export_object(
         "event_list",
         "empty gti",
-        "fits",
+        fmt,
         str(path),
         grant(path, "write"),
     )
 
     assert result["success"], result
-    with fits.open(path, checksum=True) as hdul:
-        assert "GTI" in hdul
-        assert len(hdul["GTI"].data) == 0
-        assert hdul["GTI"].header["TIMEUNIT"] == "s"
-        np.testing.assert_array_equal(hdul["EVENTS"].data["time"], empty_gti_events.time)
+    if fmt == "ecsv":
+        table = Table.read(path, format="ascii.ecsv")
+        assert table.meta["gti_status"] == "present"
+        assert table.meta["gti_time_unit"] == "s"
+        assert np.asarray(table.meta["gti"]).shape == (0, 2)
+        np.testing.assert_array_equal(table["time"], empty_gti_events.time)
+    else:
+        with fits.open(path, checksum=True) as hdul:
+            assert "GTI" in hdul
+            assert len(hdul["GTI"].data) == 0
+            assert hdul["GTI"].header["TIMEUNIT"] == "s"
+            np.testing.assert_array_equal(hdul["EVENTS"].data["time"], empty_gti_events.time)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Observe the POSIX staged-file boundary")
+@pytest.mark.parametrize("damage", ["status", "coordinates", "units", "undeclared"])
+def test_ecsv_gti_verifier_rejects_altered_private_stage(tmp_path, damage, grant_session):
+    grant_session.submit(_ecsv_gti_verifier_rejects_altered_stage, tmp_path, damage).result(timeout=60)
+
+
+def _ecsv_gti_verifier_rejects_altered_stage(tmp_path, damage):
+    from services.secure_publication import PosixSecurePublication
+
+    state = StateManager()
+    events = observed_window(((0, 16), (24, 40)))
+    measured_gti = events.gti.copy()
+    if damage == "undeclared":
+        events._gti = None
+    state.add_event_data("measurement", events)
+    seen = []
+
+    def observe(frame, event, result):
+        if event != "call" or frame.f_code is not PosixSecurePublication.open_reader.__wrapped__.__code__ or seen:
+            return
+        staged, = tmp_path.glob(".stingray-export-*/*")
+        table = Table.read(staged, format="ascii.ecsv")
+        if damage == "status":
+            table.meta["gti_status"] = "missing"
+        elif damage == "coordinates":
+            table.meta["gti"][1, 0] += 1 / 16
+        elif damage == "units":
+            table.meta["gti_time_unit"] = "d"
+        else:
+            table.meta["gti"] = measured_gti
+        # Modify the real private file in place, maintaining its inode,
+        # after the actual scientific writer and before verification.
+        with staged.open("w") as stream:
+            table.write(stream, format="ascii.ecsv")
+        seen.append(True)
+
+    path = tmp_path / "measurement.ecsv"
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        result = IOUtilityService(state).export_object(
+            "event_list", "measurement", "ecsv", str(path), grant(path, "write"),
+        )
+    finally:
+        sys.setprofile(previous)
+    assert seen
+    assert not result["success"], result
+    assert "ECSV verification" in result["message"]
+    assert not path.exists()
+    assert not list(tmp_path.iterdir())
 
 
 def test_complex_analysis_columns_are_rejected_before_any_file_is_created(tmp_path, grant_session):
@@ -1158,9 +1306,16 @@ def _explicitly_missing_event_gti_is_not_synthesized_during_export(tmp_path, exp
         ([], "at least 1"),
     ],
 )
-def test_convert_pi_rejects_invalid_arrays(service, rmf_path, values, error_text):
+def test_convert_pi_rejects_invalid_arrays(values, error_text, grant_session):
+    grant_session.submit(_convert_pi_rejects_invalid_arrays, values, error_text).result(timeout=60)
+
+
+def _convert_pi_rejects_invalid_arrays(values, error_text):
+    io_state = StateManager()
+    service = IOUtilityService(io_state)
+    rmf_path, bounds = actual_response()
     result = service.convert_pi_values(
-        values, str(rmf_path), make_grant(rmf_path, "read")
+        values, str(rmf_path), grant(rmf_path, "read")
     )
     assert result["success"] is False
     assert error_text in result["message"]
@@ -1200,33 +1355,41 @@ def test_convert_pi_bounds_generator_consumption_at_cap_plus_one(
 
 
 @pytest.mark.parametrize(
-    "builder,error_text",
+    "damage,error_text",
     [
-        (lambda path: write_rmf(path, include_ebounds=False), "exactly one EBOUNDS"),
-        (
-            lambda path: write_rmf(path, channels=(0, 0, 2)),
-            "duplicate value 0",
-        ),
-        (
-            lambda path: write_rmf(path, e_min=(0.3, 0.2, 0.4)),
-            "E_MIN < E_MAX",
-        ),
+        ("missing", "exactly one EBOUNDS"),
+        ("duplicate", "duplicate value 0"),
+        ("inverted", "E_MIN < E_MAX"),
     ],
 )
-def test_malformed_rmf_is_rejected(service, tmp_path, builder, error_text):
+def test_malformed_rmf_is_rejected(tmp_path, damage, error_text, grant_session):
+    grant_session.submit(_malformed_rmf_is_rejected, tmp_path, damage, error_text).result(timeout=60)
+
+
+def _malformed_rmf_is_rejected(tmp_path, damage, error_text):
+    service = IOUtilityService(StateManager())
     path = tmp_path / "bad.rmf"
-    builder(path)
-    result = service.inspect_rmf(str(path), make_grant(path, "read"))
+    def corrupt(channels, lower, upper):
+        if damage == "duplicate":
+            channels[1] = channels[0]
+        elif damage == "inverted":
+            lower[0] = upper[0]
+        return channels, lower, upper
+    measured_response_copy(path, rows=slice(0, 3), include_ebounds=damage != "missing", mutate=corrupt)
+    result = service.inspect_rmf(str(path), grant(path, "read"))
     assert result["success"] is False
     assert error_text in result["message"]
 
 
-def test_missing_rmf_units_are_inspectable_but_conversion_is_disabled(
-    service, tmp_path
-):
+def test_missing_rmf_units_are_inspectable_but_conversion_is_disabled(tmp_path, grant_session):
+    grant_session.submit(_missing_rmf_units_are_inspectable_but_conversion_is_disabled, tmp_path).result(timeout=60)
+
+
+def _missing_rmf_units_are_inspectable_but_conversion_is_disabled(tmp_path):
+    service = IOUtilityService(StateManager())
     path = tmp_path / "unitless.rmf"
-    write_rmf(path, units=(None, None))
-    token = make_grant(path, "read")
+    measured_response_copy(path, rows=slice(0, 3), units=(None, None))
+    token = grant(path, "read")
     inspected = service.inspect_rmf(str(path), token)
     assert inspected["success"]
     assert inspected["data"]["conversion_supported"] is False
@@ -1236,169 +1399,186 @@ def test_missing_rmf_units_are_inspectable_but_conversion_is_disabled(
     assert "units are missing" in converted["message"]
 
 
-def test_energy_equivalent_rmf_units_are_normalized_to_kev(service, tmp_path):
+def test_energy_equivalent_rmf_units_are_normalized_to_kev(tmp_path, grant_session):
+    grant_session.submit(_energy_equivalent_rmf_units_are_normalized_to_kev, tmp_path).result(timeout=60)
+
+
+def _energy_equivalent_rmf_units_are_normalized_to_kev(tmp_path):
+    service = IOUtilityService(StateManager())
+    rmf_path, bounds = actual_response()
     path = tmp_path / "electron-volts.rmf"
-    write_rmf(
-        path,
-        e_min=(100.0, 200.0, 400.0),
-        e_max=(200.0, 400.0, 800.0),
-        units=("eV", "eV"),
+    measured_response_copy(
+        path, rows=slice(0, 3), units=("eV", "eV"),
+        mutate=lambda channels, lo, hi: (channels, lo * 1000, hi * 1000),
     )
-    token = make_grant(path, "read")
+    token = grant(path, "read")
 
     inspected = service.inspect_rmf(str(path), token)
     assert inspected["success"], inspected
     assert inspected["data"]["energy_unit"] == "keV"
-    assert inspected["data"]["energy_min"] == pytest.approx(0.1)
+    _, lower, upper = bounds
+    midpoint = (lower.astype(np.float64) + upper.astype(np.float64)) / 2
+    assert inspected["data"]["energy_min"] == pytest.approx(lower[0])
     assert inspected["data"]["preview_rows"][0]["energy_midpoint"] == pytest.approx(
-        0.15
+        midpoint[0]
     )
 
     converted = service.convert_pi_values([0, 2], str(path), token)
     assert converted["success"], converted
     assert converted["data"]["energy_unit"] == "keV"
     assert [row["energy"] for row in converted["data"]["rows"]] == pytest.approx(
-        [0.15, 0.6]
+        midpoint[[0, 2]]
     )
 
 
-def test_mixed_energy_equivalent_bounds_are_independently_normalized(service, tmp_path):
+def test_mixed_energy_equivalent_bounds_are_independently_normalized(tmp_path, grant_session):
+    grant_session.submit(_mixed_energy_equivalent_bounds_are_independently_normalized, tmp_path).result(timeout=60)
+
+
+def _mixed_energy_equivalent_bounds_are_independently_normalized(tmp_path):
+    service = IOUtilityService(StateManager())
+    rmf_path, bounds = actual_response()
     path = tmp_path / "mixed-energy-units.rmf"
-    write_rmf(
-        path,
-        e_min=(100.0, 200.0, 400.0),
-        e_max=(0.2, 0.4, 0.8),
-        units=("eV", "keV"),
+    measured_response_copy(
+        path, rows=slice(0, 3), units=("eV", "keV"),
+        mutate=lambda channels, lo, hi: (channels, lo * 1000, hi),
     )
-    token = make_grant(path, "read")
+    token = grant(path, "read")
 
     result = service.convert_pi_values([0, 2], str(path), token)
 
     assert result["success"], result
     assert [row["energy"] for row in result["data"]["rows"]] == pytest.approx(
-        [0.15, 0.6]
+        ((bounds[1].astype(float) + bounds[2]) / 2)[[0, 2]]
     )
     assert any("independently normalized" in warning for warning in result["warnings"])
 
 
-def test_non_energy_rmf_units_are_rejected(service, tmp_path):
-    path = tmp_path / "time-bounds.rmf"
-    write_rmf(path, units=("s", "s"))
+def test_non_energy_rmf_units_are_rejected(tmp_path, grant_session):
+    grant_session.submit(_non_energy_rmf_units_are_rejected, tmp_path).result(timeout=60)
 
-    result = service.inspect_rmf(str(path), make_grant(path, "read"))
+
+def _non_energy_rmf_units_are_rejected(tmp_path):
+    service = IOUtilityService(StateManager())
+    path = tmp_path / "time-bounds.rmf"
+    measured_response_copy(path, rows=slice(0, 3), units=("s", "s"))
+
+    result = service.inspect_rmf(str(path), grant(path, "read"))
 
     assert result["success"] is False
     assert "not energy-equivalent" in result["message"]
 
 
-def test_non_energy_unit_is_rejected_even_if_other_bound_unit_is_missing(
-    service, tmp_path
-):
-    path = tmp_path / "partially-unitless-time-bounds.rmf"
-    write_rmf(path, units=("s", None))
+def test_non_energy_unit_is_rejected_even_if_other_bound_unit_is_missing(tmp_path, grant_session):
+    grant_session.submit(_non_energy_unit_is_rejected_even_if_other_bound_unit_is_missing, tmp_path).result(timeout=60)
 
-    result = service.inspect_rmf(str(path), make_grant(path, "read"))
+
+def _non_energy_unit_is_rejected_even_if_other_bound_unit_is_missing(tmp_path):
+    service = IOUtilityService(StateManager())
+    path = tmp_path / "partially-unitless-time-bounds.rmf"
+    measured_response_copy(path, rows=slice(0, 3), units=("s", None))
+
+    result = service.inspect_rmf(str(path), grant(path, "read"))
 
     assert result["success"] is False
     assert "not energy-equivalent" in result["message"]
 
 
 @pytest.mark.parametrize(
-    "e_min,e_max,label",
-    [
-        ((float("nan"),), (1.0,), "E_MIN"),
-        ((0.0,), (float("inf"),), "E_MAX"),
-    ],
+    "label", ["E_MIN", "E_MAX"],
 )
-def test_nonfinite_rmf_bounds_are_rejected(service, tmp_path, e_min, e_max, label):
-    path = tmp_path / f"nonfinite-{label}.rmf"
-    write_rmf(
-        path,
-        channels=(0,),
-        e_min=e_min,
-        e_max=e_max,
-        energy_format="D",
-    )
+def test_nonfinite_rmf_bounds_are_rejected(tmp_path, label, grant_session):
+    grant_session.submit(_nonfinite_rmf_bounds, tmp_path, label).result(timeout=60)
 
-    result = service.inspect_rmf(str(path), make_grant(path, "read"))
+
+def _nonfinite_rmf_bounds(tmp_path, label):
+    service = IOUtilityService(StateManager())
+    path = tmp_path / f"nonfinite-{label}.rmf"
+    def corrupt(channels, lower, upper):
+        if label == "E_MIN":
+            lower[0] = np.nan
+        else:
+            upper[0] = np.inf
+        return channels, lower, upper
+    measured_response_copy(path, rows=slice(0, 3), mutate=corrupt)
+
+    result = service.inspect_rmf(str(path), grant(path, "read"))
 
     assert result["success"] is False
     assert f"RMF {label}[0] must be finite" in result["message"]
 
 
-def test_negative_rmf_photon_energy_bounds_are_rejected(service, tmp_path):
+def test_negative_rmf_photon_energy_bounds_are_rejected(tmp_path, grant_session):
+    grant_session.submit(_negative_rmf_photon_energy_bounds_are_rejected, tmp_path).result(timeout=60)
+
+
+def _negative_rmf_photon_energy_bounds_are_rejected(tmp_path):
+    service = IOUtilityService(StateManager())
     path = tmp_path / "negative-energy.rmf"
-    write_rmf(
-        path,
-        channels=(0,),
-        e_min=(-2.0,),
-        e_max=(-1.0,),
-        energy_format="D",
+    measured_response_copy(
+        path, rows=slice(0, 1),
+        mutate=lambda channels, low, high: (channels, -high, -low),
     )
 
-    result = service.convert_pi_values([0], str(path), make_grant(path, "read"))
+    result = service.convert_pi_values([0], str(path), grant(path, "read"))
 
     assert result["success"] is False
     assert "non-negative photon energies" in result["message"]
 
 
-def test_rmf_and_pi_channels_enforce_exact_json_integer_boundaries(
-    service, rmf_path, tmp_path
-):
+def test_rmf_and_pi_channels_enforce_exact_json_integer_boundaries(tmp_path, grant_session):
+    grant_session.submit(_rmf_and_pi_channels_enforce_exact_json_integer_boundaries, tmp_path).result(timeout=60)
+
+
+def _rmf_and_pi_channels_enforce_exact_json_integer_boundaries(tmp_path):
+    service = IOUtilityService(StateManager())
+    rmf_path, bounds = actual_response()
     maximum_exact = 2**53 - 1
     safe_path = tmp_path / "maximum-exact-channel.rmf"
-    write_rmf(
-        safe_path,
-        channels=(maximum_exact,),
-        e_min=(1.0,),
-        e_max=(2.0,),
-        channel_format="K",
-        energy_format="D",
+    measured_response_copy(
+        safe_path, rows=slice(0, 1), channel_format="K",
+        mutate=lambda _, low, high: (np.asarray([maximum_exact], dtype=np.int64), low, high),
     )
     safe = service.convert_pi_values(
-        [maximum_exact], str(safe_path), make_grant(safe_path, "read")
+        [maximum_exact], str(safe_path), grant(safe_path, "read")
     )
     assert safe["success"], safe
     assert safe["data"]["rows"][0]["pi"] == maximum_exact
 
     too_large_path = tmp_path / "inexact-json-channel.rmf"
-    write_rmf(
-        too_large_path,
-        channels=(2**53,),
-        e_min=(1.0,),
-        e_max=(2.0,),
-        channel_format="K",
-        energy_format="D",
+    measured_response_copy(
+        too_large_path, rows=slice(0, 1), channel_format="K",
+        mutate=lambda _, low, high: (np.asarray([2**53], dtype=np.int64), low, high),
     )
     too_large_rmf = service.inspect_rmf(
-        str(too_large_path), make_grant(too_large_path, "read")
+        str(too_large_path), grant(too_large_path, "read")
     )
     assert too_large_rmf["success"] is False
     assert "exact JSON/JavaScript integer cap" in too_large_rmf["message"]
 
     with warnings.catch_warnings(record=True) as caught:
         too_large_pi = service.convert_pi_values(
-            [2**53], str(rmf_path), make_grant(rmf_path, "read")
+            [2**53], str(rmf_path), grant(rmf_path, "read")
         )
     assert too_large_pi["success"] is False
     assert "exact JSON/JavaScript integer cap" in too_large_pi["message"]
     assert caught == []
 
 
-def test_uint64_channel_cannot_alias_int64_max_without_warning(service, tmp_path):
+def test_uint64_channel_cannot_alias_int64_max_without_warning(tmp_path, grant_session):
+    grant_session.submit(_uint64_channel_cannot_alias_int64_max_without_warning, tmp_path).result(timeout=60)
+
+
+def _uint64_channel_cannot_alias_int64_max_without_warning(tmp_path):
+    service = IOUtilityService(StateManager())
     path = tmp_path / "uint64-channel.rmf"
-    write_rmf(
-        path,
-        channels=(2**63,),
-        e_min=(1.0,),
-        e_max=(2.0,),
-        channel_format="K",
-        channel_bzero=2**63,
-        energy_format="D",
+    measured_response_copy(
+        path, rows=slice(0, 1), channel_format="K", channel_bzero=2**63,
+        mutate=lambda _, low, high: (np.asarray([2**63], dtype=np.uint64), low, high),
     )
 
     with warnings.catch_warnings(record=True) as caught:
-        inspected = service.inspect_rmf(str(path), make_grant(path, "read"))
+        inspected = service.inspect_rmf(str(path), grant(path, "read"))
     assert inspected["success"] is False
     assert "exact JSON/JavaScript integer cap" in inspected["message"]
     assert caught == []
@@ -1407,7 +1587,7 @@ def test_uint64_channel_cannot_alias_int64_max_without_warning(service, tmp_path
     # report an exact match before an unsafe int64 cast.
     with warnings.catch_warnings(record=True) as caught:
         converted = service.convert_pi_values(
-            [2**63 - 1], str(path), make_grant(path, "read")
+            [2**63 - 1], str(path), grant(path, "read")
         )
     assert converted["success"] is False
     assert "exact JSON/JavaScript integer cap" in converted["message"]
@@ -1434,49 +1614,72 @@ def test_rmf_unique_pi_work_cap_precedes_public_stingray_call(
     assert "work cap is 5" in result["message"]
 
 
-def test_huge_finite_rmf_bounds_have_strict_json_safe_midpoints(service, tmp_path):
+def test_huge_finite_rmf_bounds_have_strict_json_safe_midpoints(tmp_path, grant_session):
+    grant_session.submit(_huge_finite_rmf_bounds_have_strict_json_safe_midpoints, tmp_path).result(timeout=60)
+
+
+def _huge_finite_rmf_bounds_have_strict_json_safe_midpoints(tmp_path):
+    service = IOUtilityService(StateManager())
+    rmf_path, bounds = actual_response()
     path = tmp_path / "huge-bounds.rmf"
-    write_rmf(
-        path,
-        channels=(0,),
-        e_min=(1.0e308,),
-        e_max=(1.5e308,),
-        units=("keV", "keV"),
-        energy_format="D",
+    # Intentionally extreme energy re-encoding for numeric safety, not a
+    # physically meaningful calibration. Keep the ratio of actual bounds.
+    row = int(np.flatnonzero(bounds[2] > 10)[0])
+    factor = 1.6e308 / float(bounds[2][row])
+    expected = float(bounds[1][row]) * factor / 2 + float(bounds[2][row]) * factor / 2
+    measured_response_copy(
+        path, rows=slice(row, row + 1),
+        mutate=lambda channels, low, high: (channels, low * factor, high * factor),
     )
-    token = make_grant(path, "read")
+    token = grant(path, "read")
 
     inspected = service.inspect_rmf(str(path), token)
     assert inspected["success"], inspected
     assert inspected["data"]["preview_rows"][0]["energy_midpoint"] == pytest.approx(
-        1.25e308
+        expected
     )
     json.dumps(inspected, allow_nan=False)
 
-    converted = service.convert_pi_values([0], str(path), token)
+    converted = service.convert_pi_values([int(bounds[0][row])], str(path), token)
     assert converted["success"], converted
-    assert converted["data"]["rows"][0]["energy"] == pytest.approx(1.25e308)
+    assert converted["data"]["rows"][0]["energy"] == pytest.approx(expected)
     assert any("overflow-safe" in warning for warning in converted["warnings"])
     json.dumps(converted, allow_nan=False)
 
 
-def test_rmf_with_invalid_checksum_is_rejected(service, tmp_path):
+def test_rmf_with_invalid_checksum_is_rejected(tmp_path, grant_session):
+    grant_session.submit(_rmf_with_invalid_checksum_is_rejected, tmp_path).result(timeout=60)
+
+
+def _rmf_with_invalid_checksum_is_rejected(tmp_path):
+    io_state = StateManager()
+    service = IOUtilityService(io_state)
+    rmf_path, bounds = actual_response()
     path = tmp_path / "corrupt.rmf"
-    write_rmf(path)
+    from shutil import copyfile
+    copyfile(rmf_path, path)
     with path.open("r+b") as stream:
         stream.seek(-1, os.SEEK_END)
         original = stream.read(1)
         stream.seek(-1, os.SEEK_END)
         stream.write(bytes([original[0] ^ 1]))
 
-    result = service.inspect_rmf(str(path), make_grant(path, "read"))
+    result = service.inspect_rmf(str(path), grant(path, "read"))
     assert result["success"] is False
     assert "checksum or DATASUM" in result["message"]
 
 
-def test_event_list_conversion_preview_and_save_are_immutable(
-    service, io_state, rmf_path
-):
+def test_event_list_conversion_preview_and_save_are_immutable(grant_session):
+    from tests.mission_nustar import observation_path
+
+    observation_path()
+    grant_session.submit(_event_list_conversion_preview_and_save_are_immutable).result(timeout=60)
+
+
+def _event_list_conversion_preview_and_save_are_immutable():
+    io_state = actual_nustar_state()
+    service = IOUtilityService(io_state)
+    rmf_path, bounds = actual_response()
     original = io_state.get_event_data("events")
     before = {
         "time": original.time.copy(),
@@ -1484,7 +1687,7 @@ def test_event_list_conversion_preview_and_save_are_immutable(
         "energy": original.energy.copy(),
         "gti": original.gti.copy(),
     }
-    token = make_grant(rmf_path, "read")
+    token = grant(rmf_path, "read")
 
     preview = service.convert_event_list("events", str(rmf_path), token)
     assert preview["success"], preview
@@ -1503,8 +1706,13 @@ def test_event_list_conversion_preview_and_save_are_immutable(
     np.testing.assert_array_equal(derived.pi, before["pi"])
     assert derived.pi.dtype == before["pi"].dtype
     np.testing.assert_allclose(
-        derived.energy, pi_to_energy(before["pi"], str(rmf_path))
+        derived.energy, pi_to_energy(before["pi"], str(rmf_path)),
+        rtol=np.finfo(np.float32).eps / 2, atol=0,
     )
+    channels, low, high = bounds
+    positions = np.searchsorted(channels, before["pi"])
+    np.testing.assert_array_equal(derived.energy, (low[positions].astype(float) + high[positions]) / 2)
+    np.testing.assert_array_equal(derived.detector_id, original.detector_id)
     assert derived.rmf_conversion_provenance["calibrated"] is True
     assert derived.rmf_conversion_provenance["parameters"]["rmf_path"] == str(
         rmf_path.resolve()
@@ -1523,13 +1731,21 @@ def test_event_list_conversion_preview_and_save_are_immutable(
 
 
 @pytest.mark.parametrize("export_format", ["json", "ecsv", "fits"])
-def test_rmf_conversion_provenance_survives_safe_exports(
-    service, io_state, rmf_path, tmp_path, export_format
-):
+def test_rmf_conversion_provenance_survives_safe_exports(tmp_path, export_format, grant_session):
+    from tests.mission_nustar import observation_path
+
+    observation_path()
+    grant_session.submit(_rmf_conversion_provenance_survives_safe_exports, tmp_path, export_format).result(timeout=60)
+
+
+def _rmf_conversion_provenance_survives_safe_exports(tmp_path, export_format):
+    io_state = actual_nustar_state()
+    service = IOUtilityService(io_state)
+    rmf_path, bounds = actual_response()
     converted = service.convert_event_list(
         "events",
         str(rmf_path),
-        make_grant(rmf_path, "read"),
+        grant(rmf_path, "read"),
         save_as="calibrated provenance",
     )
     assert converted["success"], converted
@@ -1540,7 +1756,7 @@ def test_rmf_conversion_provenance_survives_safe_exports(
         "calibrated provenance",
         export_format,
         str(path),
-        make_grant(path, "write"),
+        grant(path, "write"),
     )
 
     assert exported["success"], exported
@@ -1559,16 +1775,26 @@ def test_rmf_conversion_provenance_survives_safe_exports(
             provenance = json.loads(encoded)["rmf_conversion_provenance"]
     assert provenance["operation"] == "rmf_event_list_pi_to_energy"
     assert provenance["calibrated"] is True
+    derived = io_state.get_event_data("calibrated provenance")
+    assert provenance == derived.rmf_conversion_provenance
 
 
-def test_event_list_duplicate_derived_name_never_replaces_existing(
-    service, io_state, rmf_path
-):
+def test_event_list_duplicate_derived_name_never_replaces_existing(grant_session):
+    from tests.mission_nustar import observation_path
+
+    observation_path()
+    grant_session.submit(_event_list_duplicate_derived_name_never_replaces_existing).result(timeout=60)
+
+
+def _event_list_duplicate_derived_name_never_replaces_existing():
+    io_state = actual_nustar_state()
+    service = IOUtilityService(io_state)
+    rmf_path, bounds = actual_response()
     sentinel = io_state.get_event_data("events")
     result = service.convert_event_list(
         "events",
         str(rmf_path),
-        make_grant(rmf_path, "read"),
+        grant(rmf_path, "read"),
         save_as="events",
     )
     assert result["success"] is False
@@ -1576,11 +1802,21 @@ def test_event_list_duplicate_derived_name_never_replaces_existing(
     assert io_state.get_event_data("events") is sentinel
 
 
-def test_event_list_save_as_name_is_validated(service, io_state, rmf_path):
+def test_event_list_save_as_name_is_validated(grant_session):
+    from tests.mission_nustar import observation_path
+
+    observation_path()
+    grant_session.submit(_event_list_save_as_name_is_validated).result(timeout=60)
+
+
+def _event_list_save_as_name_is_validated():
+    io_state = actual_nustar_state()
+    service = IOUtilityService(io_state)
+    rmf_path, bounds = actual_response()
     result = service.convert_event_list(
         "events",
         str(rmf_path),
-        make_grant(rmf_path, "read"),
+        grant(rmf_path, "read"),
         save_as="../not-a-name",
     )
     assert result["success"] is False
@@ -1588,10 +1824,22 @@ def test_event_list_save_as_name_is_validated(service, io_state, rmf_path):
     assert io_state.list_event_names() == ["events"]
 
 
-def test_event_list_without_pi_is_rejected(service, io_state, rmf_path):
-    io_state.add_event_data("no-pi", EventList(time=[1.0, 2.0]))
+def test_event_list_without_pi_is_rejected(grant_session):
+    from tests.mission_nustar import observation_path
+
+    observation_path()
+    grant_session.submit(_event_list_without_pi_is_rejected).result(timeout=60)
+
+
+def _event_list_without_pi_is_rejected():
+    io_state = actual_nustar_state()
+    service = IOUtilityService(io_state)
+    rmf_path, bounds = actual_response()
+    measured = io_state.get_event_data("events").apply_mask(slice(0, 17))
+    measured.pi = None
+    io_state.add_event_data("no-pi", measured)
     result = service.convert_event_list(
-        "no-pi", str(rmf_path), make_grant(rmf_path, "read")
+        "no-pi", str(rmf_path), grant(rmf_path, "read")
     )
     assert result["success"] is False
     assert "no PI channel" in result["message"]
@@ -2595,9 +2843,17 @@ def _event_export_rejects_reuse_of_selected_name(tmp_path):
 
 
 @pytest.mark.parametrize("destination", [None, "calibrated"])
-def test_rmf_replacement_after_calibration_rejects_preview_and_save(
-    service, io_state, rmf_path, destination
-):
+def test_rmf_replacement_after_calibration_rejects_preview_and_save(destination, grant_session):
+    from tests.mission_nustar import observation_path
+
+    observation_path()
+    grant_session.submit(_rmf_replacement_after_calibration_rejects_preview_and_save, destination).result(timeout=60)
+
+
+def _rmf_replacement_after_calibration_rejects_preview_and_save(destination):
+    io_state = actual_nustar_state()
+    service = IOUtilityService(io_state)
+    rmf_path, bounds = actual_response()
     import sys
     from services.io_utility_service import _calibrate_pi
 
@@ -2605,13 +2861,13 @@ def test_rmf_replacement_after_calibration_rejects_preview_and_save(
 
     def replace_parent(frame, event, result):
         if event == "return" and frame.f_code is _calibrate_pi.__code__ and result is not None:
-            io_state.add_event_data("events", EventList(time=[1., 2.], pi=[0, 0]))
+            io_state.add_event_data("events", observed_window(((2, 4),)))
 
     previous = sys.getprofile()
     try:
         sys.setprofile(replace_parent)
         response = service.convert_event_list(
-            "events", str(rmf_path), make_grant(rmf_path, "read"), save_as=destination
+            "events", str(rmf_path), grant(rmf_path, "read"), save_as=destination
         )
     finally:
         sys.setprofile(previous)
@@ -2621,18 +2877,38 @@ def test_rmf_replacement_after_calibration_rejects_preview_and_save(
     assert io_state.list_event_names() == ["events"]
 
 
-def test_rmf_refuses_superseded_selection(service, io_state, rmf_path):
+def test_rmf_refuses_superseded_selection(grant_session):
+    from tests.mission_nustar import observation_path
+
+    observation_path()
+    grant_session.submit(_rmf_refuses_superseded_selection).result(timeout=60)
+
+
+def _rmf_refuses_superseded_selection():
+    io_state = actual_nustar_state()
+    service = IOUtilityService(io_state)
+    rmf_path, bounds = actual_response()
     parent = io_state.get_event_identity("events")
-    io_state.add_event_data("events", EventList(time=[1., 2.], pi=[0, 0]))
+    io_state.add_event_data("events", observed_window(((2, 4),)))
     result = service.convert_event_list(
-        "events", str(rmf_path), make_grant(rmf_path, "read"),
+        "events", str(rmf_path), grant(rmf_path, "read"),
         save_as="derived", expected_dataset_id=parent,
     )
     assert not result["success"] and "replaced" in result["message"]
     assert io_state.list_event_names() == ["events"]
 
 
-def test_active_calibration_after_multiple_conversions_and_filter(service, io_state, rmf_path):
+def test_active_calibration_after_multiple_conversions_and_filter(grant_session):
+    from tests.mission_nustar import observation_path
+
+    observation_path()
+    grant_session.submit(_active_calibration_after_multiple_conversions_and_filter).result(timeout=60)
+
+
+def _active_calibration_after_multiple_conversions_and_filter():
+    io_state = actual_nustar_state()
+    service = IOUtilityService(io_state)
+    rmf_path, bounds = actual_response()
     from models.event_selection import EventSelection
     from services.data_service import DataService
     from services.derived_events import DerivedEventService
@@ -2640,23 +2916,23 @@ def test_active_calibration_after_multiple_conversions_and_filter(service, io_st
     from services.spectrum_products import input_snapshot
 
     data = DataService(io_state)
-    token = make_grant(rmf_path, "read")
+    token = grant(rmf_path, "read")
     response = service.inspect_rmf(str(rmf_path), token)
     digest = response["data"]["ebounds_sha256"]
     assert len(digest) == 64
     status = {"method": "rmf", "ebounds_sha256": digest}
-    assert data.get_event_list_info("events")["data"]["calibration"] == {"method": "unverified"}
+    assert data.get_event_list_info("events")["data"]["calibration"] == {"method": "reader_derived"}
     saved = service.convert_event_list("events", str(rmf_path), token, save_as="precise")
     assert saved["success"], saved
     assert data.get_event_list_info("precise")["data"]["calibration"] == status
     rough = MissionIOService(io_state).convert_pi_to_energy(
-        event_list_name="precise", save_as="rough", mission_override="NICER",
+        event_list_name="precise", save_as="rough",
     )
     assert rough["success"], rough
     assert data.get_event_list_info("rough")["data"]["calibration"] == {"method": "rough_approximate"}
     restored = service.convert_event_list("rough", str(rmf_path), token, save_as="again")
     assert restored["success"], restored
-    filtered = DerivedEventService(io_state).derive_filtered("again", EventSelection(pi_range=[0, 2]), "filtered")
+    filtered = DerivedEventService(io_state).derive_filtered("again", EventSelection(pi_range=[64, 256]), "filtered")
     assert filtered["success"], filtered
     assert data.get_event_list_full_preview("filtered")["data"]["calibration"] == status
     assert data.list_event_lists()["data"][-1]["calibration"] == status
@@ -2665,16 +2941,31 @@ def test_active_calibration_after_multiple_conversions_and_filter(service, io_st
     assert str(rmf_path) not in json.dumps(record)
 
 
-def test_response_digest_normalizes_units_and_channel_order(service, tmp_path):
+def test_response_digest_normalizes_units_and_channel_order(tmp_path, grant_session):
+    grant_session.submit(_response_digest_normalizes_units_and_channel_order, tmp_path).result(timeout=60)
+
+
+def _response_digest_normalizes_units_and_channel_order(tmp_path):
+    service = IOUtilityService(StateManager())
+    _, bounds = actual_response()
+    # Choose real rows whose equivalent eV and keV encodings are exactly
+    # representable by the service's float64 normalization.
+    low, high = (values.astype(np.float64) for values in bounds[1:])
+    exact = np.flatnonzero((low * 1000 * 0.001 == low) & (high * 1000 * 0.001 == high))
+    rows = exact[:2]
+    assert len(rows) == 2
     results = []
-    for i, (channels, low, high, unit) in enumerate((
-        ((2, 1), (250, 125), (500, 250), "eV"),
-        ((1, 2), (.125, .25), (.25, .5), "keV"),
-        ((1, 2), (.125, .25), (.25, .75), "keV"),
-    )):
+    for i, unit in enumerate(("eV", "keV", "keV")):
         path = tmp_path / f"response-{i}.rmf"
-        write_rmf(path, channels=channels, e_min=low, e_max=high, units=(unit, unit))
-        response = service.inspect_rmf(str(path), make_grant(path, "read"))
+        def reencode(channels, lower, upper):
+            if i == 0:
+                return channels[::-1], lower[::-1] * 1000, upper[::-1] * 1000
+            if i == 2:
+                upper[1] = np.nextafter(upper[1], np.inf)
+            return channels, lower, upper
+        measured_response_copy(path, rows=rows, units=(unit, unit), mutate=reencode)
+        response = service.inspect_rmf(str(path), grant(path, "read"))
+        assert response["success"], response["message"]
         results.append(response["data"]["ebounds_sha256"])
     assert results[0] == results[1] and results[0] != results[2]
 
@@ -2735,7 +3026,13 @@ def test_export_preserves_active_curve_clock(tmp_path, fmt, grant_session):
 def _export_preserves_active_curve_clock(tmp_path, fmt):
     io_state = actual_state()
     service = IOUtilityService(io_state)
-    curve = service.state.get_lightcurve_data("curve")
+    selected = observed_window(((0, 16), (24, 40)))
+    source = io_state.get_lightcurve_data("curve")
+    curve = selected.to_lc(dt=0.5)
+    curve.gti = np.asfortranarray(selected.gti)
+    for field in ("timesys", "timeref", "ephem"):
+        setattr(curve, field, getattr(source, field))
+    io_state.add_lightcurve_data("curve", curve)
     assert curve.timesys.upper() == "TDB"
     assert curve.timeref.upper() == "SOLARSYSTEM"
     assert curve.ephem.upper() == "DE430"
@@ -2764,6 +3061,7 @@ def _export_preserves_active_curve_clock(tmp_path, fmt):
     assert "TT" in meta["header"]
     assert meta["mjdref"] == curve.mjdref
     assert curve.header["TIMESYS"] == "TT"
+    np.testing.assert_array_equal(meta["gti"], curve.gti)
 
 
 def test_export_does_not_invent_clock_when_missing(tmp_path, grant_session):
@@ -2842,21 +3140,36 @@ def _identified_event_file_retains_dataset_history(tmp_path, fmt):
         ]
 
 
-def test_ecsv_event_import_applies_pinned_response_and_keeps_all_columns(
-    service, io_state, tmp_path, rmf_path
-):
+def test_ecsv_event_import_applies_pinned_response_and_keeps_all_columns(tmp_path, grant_session):
+    from tests.mission_nustar import observation_path
+
+    observation_path()
+    grant_session.submit(_ecsv_event_import_applies_pinned_response_and_keeps_all_columns, tmp_path).result(timeout=60)
+
+
+def _ecsv_event_import_applies_pinned_response_and_keeps_all_columns(tmp_path):
+    io_state = actual_nustar_state()
+    service = IOUtilityService(io_state)
+    rmf_path, bounds = actual_response()
     from services.data_service import DataService
 
     events = io_state.get_event_data("events")
-    events.weight = np.array([3., 1., -2.])
+    original_energy = events.energy.copy()
+    # Actual NuSTAR has 153 GTIs, a shape that exposes Astropy's
+    # Fortran-ordered metadata serialization defect.
+    assert events.gti.shape == (153, 2)
+    events.gti = np.asfortranarray(events.gti)
+    events.weight = events.energy - np.median(events.energy)
+    assert events.weight.min() < 0 < events.weight.max()
     path = tmp_path / "input.ecsv"
     exported = service.export_object(
-        "event_list", "events", "ecsv", str(path), make_grant(path, "write")
+        "event_list", "events", "ecsv", str(path), grant(path, "write")
     )
     assert exported["success"], exported
+    np.testing.assert_array_equal(Table.read(path, format="ascii.ecsv").meta["gti"], events.gti)
     result = DataService(io_state).load_event_list(
-        str(path), "loaded", file_grant=make_grant(path, "read"),
-        rmf_file=str(rmf_path), rmf_grant=make_grant(rmf_path, "read"),
+        str(path), "loaded", file_grant=grant(path, "read"),
+        rmf_file=str(rmf_path), rmf_grant=grant(rmf_path, "read"),
         high_precision=True, additional_columns=["WEIGHT"]
     )
     assert result["success"], result
@@ -2864,11 +3177,13 @@ def test_ecsv_event_import_applies_pinned_response_and_keeps_all_columns(
     assert loaded.high_precision and loaded.time.dtype == np.longdouble
     np.testing.assert_array_equal(loaded.weight, events.weight)
     np.testing.assert_array_equal(loaded.pi, events.pi)
-    with fits.open(rmf_path) as hdus:
-        bounds = hdus["EBOUNDS"].data
-        expected = (bounds["E_MIN"] + bounds["E_MAX"]) / 2
-    np.testing.assert_allclose(loaded.energy, expected[:3])
-    np.testing.assert_array_equal(events.energy, [9., 9., 9.])
+    np.testing.assert_array_equal(loaded.time, events.time)
+    np.testing.assert_array_equal(loaded.gti, events.gti)
+    channels, lower, upper = bounds
+    positions = np.searchsorted(channels, events.pi)
+    expected = (lower[positions].astype(float) + upper[positions]) / 2
+    np.testing.assert_array_equal(loaded.energy, expected)
+    np.testing.assert_array_equal(events.energy, original_energy)
 
 
 @pytest.mark.parametrize("fmt", ["ecsv", "fits"])

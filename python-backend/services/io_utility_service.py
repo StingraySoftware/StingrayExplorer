@@ -1649,7 +1649,12 @@ def _normalize_gti_array(gti: Any, *, preserve_dtype: bool = False) -> np.ndarra
     if bad.size:
         row, column = (int(value) for value in bad[0])
         raise ValueError(f"Loaded object GTI[{row}, {column}] must be finite")
-    return np.array(array, copy=True)
+    # Astropy's ECSV ndarray representer transposes Fortran-ordered arrays
+    # before recording their shape. FITS readers commonly assemble GTIs from
+    # a pair of START/STOP columns, producing just that memory layout. Keep
+    # the scientific (n, 2) coordinates and dtype, independently of storage
+    # order, when writing portable metadata.
+    return np.array(array, copy=True, order="C")
 
 
 def _apply_known_units(
@@ -4597,6 +4602,29 @@ class IOUtilityService(BaseService):
                         ),
                     )
                     reopened_rows = len(reopened)
+                    if requested_format == "ecsv" and object_type in {"event_list", "lightcurve"}:
+                        expected_status = table.meta.get("gti_status")
+                        if reopened.meta.get("gti_status") != expected_status:
+                            raise ValueError("ECSV verification changed the GTI status")
+                        if expected_status == "present":
+                            if (
+                                "gti" not in reopened.meta
+                                or reopened.meta.get("gti_time_unit") != table.meta.get("gti_time_unit")
+                                or not np.array_equal(reopened.meta["gti"], table.meta["gti"])
+                            ):
+                                raise ValueError("ECSV verification changed the GTI coordinates or units")
+                        elif "gti" in reopened.meta:
+                            raise ValueError("ECSV verification added an undeclared GTI")
+                        try:
+                            _assert_hdf5_semantic_equal(
+                                table.meta.get(EXTENDED_PRECISION_META_KEY),
+                                reopened.meta.get(EXTENDED_PRECISION_META_KEY),
+                                "extended precision metadata",
+                            )
+                        except ValueError as exception:
+                            raise ValueError(
+                                "ECSV verification changed extended precision metadata"
+                            ) from exception
                     if semantic_projection:
                         spectrum_checks = _verify_spectrum_table(
                             table, reopened, requested_format
