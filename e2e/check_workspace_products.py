@@ -1,4 +1,4 @@
-"""Independently verify the optional source desktop acceptance products."""
+"""Independently verify measured RXTE and AstroSat desktop acceptance products."""
 
 import argparse
 from hashlib import sha256
@@ -2318,7 +2318,7 @@ def main(directory: Path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    group = parser.add_mutually_exclusive_group()
+    group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--rxte-project", type=Path, action="append",
                        help="Check only a manual first-run snapshot. Repeat for later saves.")
     group.add_argument("--crab-project", type=Path, help="Check only the two AstroSat time selections.")
@@ -2349,5 +2349,3 @@ if __name__ == "__main__":
         with ZipFile(args.crab_project) as archive:
             assert archive.testzip() is None
             print(check_crab_selections(args.directory, archive, json.loads(archive.read("manifest.json"))))
-    else:
-        main(args.directory)

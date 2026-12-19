@@ -113,8 +113,28 @@ its original checksum.
 The renderer check queries the real archive routes and exercises RXTE cycle
 propagation from the observation form, file-tree selection, collapse and
 expansion, one-file admission and fail-closed behavior
-when a native save grant is unavailable. Native save-dialog acceptance and the
-Electron renderer's Cancel Download action remain separate checks.
+when a native save grant is unavailable. The native Linux archive check uses
+the actual Electron save picker and Cancel Download action under a private
+Xvfb and D-Bus session. With the source application built and the preview port
+available, use `e2e/archive-linux-native.mjs` following the same setup as
+`e2e/workspace-linux-native.mjs`.
+
+```sh
+XDG_RUNTIME_DIR=<private-runtime> xvfb-run -a dbus-run-session -- \
+  node e2e/archive-linux-native.mjs --root <source> --tools-dir <playwright-tools> --output <new-evidence-dir>
+```
+
+It cancels a real GTK destination chooser, saves the measured ASCA sequence
+60000000 screened file `ad60000000g200170m.evt.gz`, and twice cancels a genuine
+NuSTAR Vela X-1 transfer using fresh native grants for the same destination. It
+verifies that both partial transfers leave the destination unavailable for load,
+that the completed 105,886-byte ASCA file keeps SHA256
+`569c65164cb992c1d736c0e03ebfffa92a388aed3c08d4d918726876bfe13bd6`, and that
+the actual workspace exits cleanly. The `--resume` and `--quit-only` options
+preserve a completed artifact when isolating cancellation or shutdown recovery.
+Remaining adverse-control tests exercise simulated issuer rejection, an extra
+terminal event after confirmed completion and terminal completion on a
+same-dialog retry. Genuine reproduction of those conditions remains pending.
 The renderer API check uses real test-session native grants and the actual
 download SSE route. It saves the distinct ASCA screened event
 `ad60000000g200270l.evt.gz` from sequence 60000000 (61,289 bytes, SHA256
@@ -691,8 +711,10 @@ recomputes the input spectrum, folded profile and phaseogram counts from
 the original FITS photons. The peak comparison checks source selection
 and frequency units. It does not estimate a search-wide false-alarm rate.
 
-The historical `check_workspace_products.py` run independently checked all
-three project archives produced by the previous harness. For
+The historical `check_workspace_products.legacy-reference.txt` run independently
+checked all three project archives produced by the previous harness. The active
+checker requires an explicit measured `--rxte-project`, `--crab-project`,
+`--correction-project` or `--segment-project` selection. For
 stored results it compares the ECSV columns, masks, units and provenance
 before and after reopening. For spectrum handoffs it reads the original FITS
 events with Astropy and checks saved powers against a NumPy FFT. For cross
