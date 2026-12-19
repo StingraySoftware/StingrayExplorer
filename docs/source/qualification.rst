@@ -1369,6 +1369,20 @@ above for Cyg X-2. Check exact equality of the earlier result's
 re-exported arrays, units, data types and metadata values. The order
 of ECSV metadata keys can change when a project reopens.
 
+Project paths and local history
+--------------------------------
+
+Use a measured M82 platform exchange from
+``scripts/project_platform_fixture.py``. Run
+``node scripts/check_project_paths.mjs DIRECTORY/Darwin.srproj`` with
+Node 24.19 or 26 on each host. The script checks the producer digest,
+creates twelve temporary copies with spaces and uppercase extensions,
+and tests the desktop's argument parser and path hints. Three separate
+Node processes use an isolated Web Storage file to check ordering,
+the ten-entry limit and clearing. All project digests must match
+afterward. The script removes its temporary directory. Verify installed
+file associations and native picker grants separately.
+
 Array exchange without a desktop runtime
 ----------------------------------------
 
