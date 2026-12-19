@@ -521,6 +521,8 @@ class VarEnergyService(BaseService):
         freq_min: float,
         freq_max: float,
         n_bands: int = 0,
+        *,
+        paired: bool = True,
     ) -> Tuple[float, List[str], Optional[str]]:
         """Validate bin_time, segment_size and the frequency window together.
 
@@ -546,7 +548,8 @@ class VarEnergyService(BaseService):
         )
         notes = [note] if note else []
         error = segment_grid_error(
-            event_list.gti, segment_size, bins=round(segment_size / bin_time), bands=n_bands
+            event_list.gti, segment_size, bins=round(segment_size / bin_time),
+            bands=n_bands, paired=paired,
         )
         if not error:
             error = self._freq_resolution_error(freq_min, freq_max, segment_size, bin_time)
@@ -665,7 +668,7 @@ class VarEnergyService(BaseService):
 
             requested_segment_size = float(segment_size)
             segment_size, notes, timing_error = self._validate_timing(
-                event_list, bin_time, segment_size, freq_min, freq_max, n_bands
+                event_list, bin_time, segment_size, freq_min, freq_max, n_bands, paired=False
             )
             for check in (
                 self._norm_error(norm),

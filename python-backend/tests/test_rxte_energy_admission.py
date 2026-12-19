@@ -3,7 +3,8 @@
 import pytest
 
 from services.color_service import ColorService
-from services.energy_grid import segment_grid_error, variance_grid_error
+from services.energy_grid import fft_segment_bytes, segment_counts, segment_grid_error, variance_grid_error
+from services.job_memory import JobMemoryBudget
 from services.state_manager import StateManager
 from services.varenergy_service import VarEnergyService
 from tests.mission_rxte import load_observation
@@ -74,3 +75,21 @@ def test_normal_colour_after_rejection():
         hard = np.count_nonzero((energy >= 6) & (energy < 80))
         assert data["color1"][i] == pytest.approx(hard / soft, rel=1e-13)
         assert data["intensity"][i] == (hard + soft) / 8
+
+
+def test_sub_tick_fft_boundary_storage_before_allocation():
+    state = StateManager()
+    events = load_observation(state)
+    tick = float(events.dt)
+    assert tick == 2**-20
+    # Even four bins per FFT require >100 million segment indices here.
+    # Inspect validation alone. Never start the oversized transforms.
+    _, _, error = VarEnergyService(state)._validate_timing(
+        events, tick / 4, tick, 1 / tick, 1.5 / tick, 5
+    )
+    segments = segment_counts(events.gti, tick).sum()
+    assert segments > 100_000_000
+    assert fft_segment_bytes(segments, paired=True) > fft_segment_bytes(segments, paired=False)
+    assert fft_segment_bytes(segments, paired=False) > 239 * segments
+    if JobMemoryBudget(1).worker_budget_bytes < 320 * segments:
+        assert error and "segment boundaries" in error

@@ -15,7 +15,7 @@ from stingray.utils import fix_segment_size_to_integer_samples
 
 from models.event_selection import EventSelection
 
-from .energy_grid import segment_counts
+from .energy_grid import fft_segment_bytes, segment_counts
 from .event_selection import selection_record
 from .analysis_helpers import (
     analysis_event_copy,
@@ -46,11 +46,8 @@ FAD_TOLERANCE = 0.05  # Stingray default, a fraction of the theoretical scatter.
 def _deadtime_grid_error(gti, duration, dt, *, sigma, budget: int) -> Optional[str]:
     """Estimate one FFT, live segment indexes and the model or FAD kernel.
 
-    Stingray keeps start/stop arrays, a dictionary of edge indices and
-    sorted unique times for each active generator. On RXTE one generator
-    peaked at 239 bytes per segment and a pair at 398. Allow for dictionary
-    growth and wider NumPy scalars. The FFT allowance includes the returned
-    frequency columns, copied powers, phase arrays and Python list storage.
+    Include returned frequency columns, copied powers, phase arrays and
+    Python list storage in addition to the segment index dictionaries.
     """
     paired = sigma is not None
     with np.errstate(over="ignore"):
@@ -58,7 +55,7 @@ def _deadtime_grid_error(gti, duration, dt, *, sigma, budget: int) -> Optional[s
         windows = np.sum(segment_counts(np.asarray(gti, dtype=np.longdouble), duration))
         estimates = [
             (bins * (384 if paired else 256), "time bins", "Increase dt or shorten the segment"),
-            (windows * (512 if paired else 320), "segment boundaries",
+            (fft_segment_bytes(windows, paired=paired), "segment boundaries",
              "Use longer segments or a shorter time selection"),
         ]
         if paired:
