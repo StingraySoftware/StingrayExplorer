@@ -108,6 +108,7 @@ def eligible_psd(spectrum):
     if rebin_history(spectrum):
         raise ValueError("Fit the original PSD before frequency rebinning")
 
+    psd_groups.require_unmasked_spectrum(spectrum)
     if np.ma.isMaskedArray(spectrum.freq) or np.ma.isMaskedArray(spectrum.power):
         raise ValueError("PSD fitting does not support masked frequency or power bins")
     frequency = np.asarray(spectrum.freq)

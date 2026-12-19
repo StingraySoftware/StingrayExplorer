@@ -8,8 +8,25 @@ CONVENTION = "Common mean at each group center for all constituent Fourier bins.
 LIMITATION = "This grouped Gamma model assumes a common mean within each group. Curvature or narrow peaks within a group violate that assumption. Check the original spectrum before interpreting the fit."
 
 
+def require_unmasked(*values):
+    """Check for withheld entries before NumPy can expose their backing data.
+
+    Astropy MaskedNDArray carries a mask without being a numpy.ma.MaskedArray.
+    """
+    if any(np.ma.is_masked(value) for value in values):
+        raise ValueError("PSD fitting cannot use masked data")
+
+
+def require_unmasked_spectrum(spectrum):
+    """The bin arrays and the metadata defining their shape are inseparable."""
+    require_unmasked(*(getattr(spectrum, name, None) for name in (
+        "freq", "power", "n", "dt", "m", "k", "df",
+    )))
+
+
 def geometry(frequency, temporal, counts, resolution):
     """Require contiguous equal-weight groups of original positive frequencies."""
+    require_unmasked(frequency, counts, temporal, resolution)
     frequency = np.asarray(frequency, dtype=float)
     if (
         not isinstance(resolution, Real)
@@ -61,6 +78,7 @@ def effective_averages(record):
     group = record.get("grouping")
     if group is None:
         return float(record["m"])
+    require_unmasked(group["bin_counts"])
     return np.asarray(group["bin_counts"], dtype=float) * record["m"]
 
 
@@ -109,6 +127,7 @@ def verify_source(state, spectrum, expected_original=None):
     for value in (spectrum, provenance, params):
         _reject_correction_flags(value)
     resolution = float(original.df)
+    require_unmasked_spectrum(spectrum)
     for values in (spectrum.freq, spectrum.power, spectrum.m, spectrum.k):
         if np.ma.isMaskedArray(values):
             raise ValueError("Grouped spectra cannot contain masked data")

@@ -1306,6 +1306,10 @@ class StateManager:
             return copy.deepcopy(result) if result is not None else None
 
     def _check_fit_bins(self, spectrum, fit):
+        from .psd_groups import require_unmasked_spectrum
+
+        # array_equal can compare the hidden backing values of masked bins.
+        require_unmasked_spectrum(spectrum)
         indices = fit["input_snapshot"]["frequency_indices"]
         selected = slice(int(indices[0]), int(indices[-1]) + 1)
         averaging = spectrum.m

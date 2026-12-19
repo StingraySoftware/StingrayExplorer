@@ -9,7 +9,7 @@ from uuid import uuid4
 import httpx
 import numpy as np
 import pytest
-from stingray import DynamicalPowerspectrum, Powerspectrum
+from stingray import AveragedPowerspectrum, DynamicalPowerspectrum, Powerspectrum
 
 from main import create_app
 from services import modeling_service
@@ -19,13 +19,13 @@ from services.modeling_service import ModelingService, compute_psd_fit, eligible
 from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
 from tests.backend_auth import TEST_BACKEND_AUTH_HEADERS, TEST_BACKEND_SESSION_SECRET
-from tests.conftest import make_event_list
+from tests.mission_rxte import load_observation, reference_events
 
 
 @pytest.fixture
 def state():
     state = StateManager()
-    state.add_event_data("ev", make_event_list(13, n_events=8000, length=64))
+    load_observation(state, "ev")
     response = SpectrumService(state).create_averaged_power_spectrum(
         "ev", dt=0.125, segment_size=8, norm="leahy", output_name="parent"
     )
@@ -70,8 +70,22 @@ def test_mean_mle_uses_requested_original_bins_and_preserves_parent(state):
     original = state.get_spectrum_data("parent")
     power = original.power.copy()
     identity = deepcopy(original.result_identity)
-    # An inherited scientific caution must survive the optimizer and projection.
-    original.result_identity["warnings"].append("Inherited scientific caution")
+    # Use the actual clock-resolution warning and the original GTIs.
+    assert any("resolution" in msg for msg in identity["warnings"])
+    events = reference_events()
+    direct = AveragedPowerspectrum.from_events(
+        events, dt=0.125, segment_size=8., norm="leahy", silent=True
+    )
+    assert original.m == direct.m == 12
+    for field in ("freq", "power", "power_err"):
+        np.testing.assert_array_equal(getattr(original, field), getattr(direct, field))
+    edges = events.gti[0, 0] + np.arange(12 * 64 + 1) / 8
+    counts = np.diff(np.searchsorted(events.time, edges)).reshape(12, 64)
+    phases = 2j * np.pi * np.outer(np.arange(64) / 8, original.freq)
+    amplitudes = counts @ np.exp(phases)
+    leahy = 2 * np.sum(abs(amplitudes)**2, axis=0) / counts.sum()
+    np.testing.assert_allclose(power, leahy, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(original.power_err, leahy / np.sqrt(12), rtol=0, atol=1e-12)
     response = ModelingService(state).fit(body(state))
     assert response["success"], response
     fit = response["data"]
@@ -84,7 +98,10 @@ def test_mean_mle_uses_requested_original_bins_and_preserves_parent(state):
     )
     assert fit["result_id"] != identity["result_id"]
     assert fit["parent"]["result_id"] == identity["result_id"]
-    assert "Inherited scientific caution" in fit["warnings"]
+    assert set(identity["warnings"]).issubset(fit["warnings"])
+    assert fit["parameters"][0]["standard_error"] == pytest.approx(
+        leahy[mask].mean() / np.sqrt(12 * mask.sum()), rel=2e-7
+    )
     assert fit["settings"]["requested"]["min_freq"] == 0.25
     assert fit["settings"]["effective"]["min_freq"] == float(original.freq[mask][0])
     np.testing.assert_array_equal(original.power, power)

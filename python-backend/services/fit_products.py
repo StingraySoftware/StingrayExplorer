@@ -125,6 +125,7 @@ def _vector(value, field, count=None, *, positive=False):
         # A hostile project may declare a list rather than an array. Enforce
         # the vector cap and scalar elements before NumPy allocates a copy.
         raise ValueError(f"Invalid saved PSD fit {field}")
+    psd_groups.require_unmasked(value)
     array = np.asarray(value)
     if (
         array.ndim != 1
@@ -304,6 +305,7 @@ def _validate_uncertainty(uncertainty, parameters, convergence):
         raise ValueError("Invalid saved PSD fit available uncertainty")
     matrices = []
     for key in ("covariance", "correlation"):
+        psd_groups.require_unmasked(uncertainty.get(key))
         array = np.asarray(uncertainty.get(key))
         if (
             array.shape != (len(free), len(free))

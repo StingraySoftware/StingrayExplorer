@@ -107,6 +107,7 @@ def _real_number(value: Any, label: str) -> float:
 
 
 def _frequency_array(frequency: Any) -> np.ndarray:
+    psd_groups.require_unmasked(frequency)
     raw = np.asarray(frequency)
     if np.iscomplexobj(raw) or not np.issubdtype(raw.dtype, np.number):
         raise ValueError("Fit frequencies must be real and numeric")
@@ -192,6 +193,7 @@ def evaluate_model(frequency, model: str, parameter_values: Mapping) -> np.ndarr
 
 
 def _likelihood_arrays(power, mean_model, averages):
+    psd_groups.require_unmasked(power, mean_model, averages)
     raw_power, raw_mean, raw_m = map(np.asarray, (power, mean_model, averages))
     if any(
         np.iscomplexobj(array)
@@ -664,6 +666,7 @@ def fit_psd(
     full normalized Gamma density, never that scaled optimization objective.
     """
     frequencies = _frequency_array(frequency)
+    psd_groups.require_unmasked(power)
     observed = np.asarray(power)
     if observed.shape != frequencies.shape:
         raise ValueError("Fit powers and frequencies must be aligned")

@@ -32,6 +32,7 @@ class CompareRequest(BaseModel):
 
 def likelihood_gain(power, left, right, m):
     """Cancel the common Gamma terms before summing the log density difference."""
+    psd_groups.require_unmasked(power, left, right, m)
     y, a, b = (np.asarray(v, dtype=float) for v in (power, left, right))
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
         d = (b - a) / a
