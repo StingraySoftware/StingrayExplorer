@@ -1,8 +1,10 @@
 """Crab detector rows from Stingray's processed AstroSat LAXPC excerpt.
 
 The observation log at https://web.iucaa.in/~astrosat/czti_dqr/merged.html
-confirms the ID, target and date. The installed 2.3.2 wheel RECORD pins the
-excerpt below. No FITS checksums or GTI table are present. The parent TSTOP
+confirms the ID, target and date. The test-only copy is byte-for-byte from
+stingray/tests/data/laxpc_file_read.fits in the 2.3.2 wheel, with its notice
+in fixtures/Stingray-LICENSE.rst. Early wheels omit this file.
+No FITS checksums or GTI table are present. The parent TSTOP
 does not describe this cutout. Use these rows for detector and column checks,
 never to establish absolute exposure, source rates or response calibration.
 """
@@ -18,6 +20,8 @@ from stingray import EventList
 OBSERVATION = Path(
     distribution("stingray").locate_file("stingray/tests/data/laxpc_file_read.fits")
 )
+if not OBSERVATION.exists():
+    OBSERVATION = Path(__file__).parent / "fixtures" / "laxpc_file_read.fits"
 SHA256 = "c8b71a5caf767852d31cadec887d6cc70d63344d6fcf598ba7fd7d77553d9fe4"
 
 
@@ -45,6 +49,15 @@ def checked_rows():
 def crab_events():
     time, energy, detectors = checked_rows()
     events = EventList.read(str(OBSERVATION), fmt="ogip")
+    if events.energy is None or events.detector_id is None:
+        # Early readers lack the LAXPC field mapping. Request the measured
+        # fields directly and compare them with Astropy before using them.
+        events = EventList.read(
+            str(OBSERVATION), fmt="ogip", additional_columns=["Energy", "LAXPC_No."]
+        )
+        if events.detector_id is None:
+            column = next(k for k in ("laxpc_no.", "laxpc_no_") if hasattr(events, k))
+            events.detector_id = vars(events).pop(column)
     np.testing.assert_array_equal(events.time, time)
     np.testing.assert_array_equal(events.energy, energy)
     np.testing.assert_array_equal(events.detector_id, detectors)

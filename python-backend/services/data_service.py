@@ -563,6 +563,8 @@ def _partial_fits_reader(source, **options):
             raise
         reader = FITSTimeseriesReader(source, force_hduname=extension, **options)
     try:
+        if reader.mission == "astrosat" and str(reader.instr).upper().startswith("LAXPC"):
+            _prepare_laxpc_columns(reader)
         # Stingray needs TSTART in seconds for the PI calibration epoch
         # before it can return any photons, even from a later index slice.
         if reader.data_kind == "events":
@@ -584,6 +586,24 @@ def _partial_fits_reader(source, **options):
                         del hdu.data
                 finally:
                     info["file"].close()
+
+
+def _prepare_laxpc_columns(reader):
+    """Supply measured field names missing from early mission databases."""
+    hdu = reader.data_hdu
+    columns = hdu.data.columns if "data" in vars(hdu) else hdu.columns
+    names = {name.upper(): name for name in columns.names}
+    detector = names.get("LAXPC_NO.")
+    if detector is not None and reader.detector_key not in columns.names:
+        reader.detector_key = detector
+        # The constructor already probed detector-specific GTIs without
+        # the column. Repeat the native probe before selecting a time range.
+        reader._read_gtis(reader.gti_file)
+    energy = names.get("ENERGY")
+    if energy and reader.energy_column not in columns.names and columns[energy].unit == "keV":
+        # Early readers test a lower-case name against case-sensitive
+        # FITS field names and do not convert the column's physical unit.
+        reader.energy_column = energy
 
 
 def _preview_event_hdu(hdus):
@@ -654,7 +674,7 @@ def _event_columns_to_read(file_type_info, requested=None):
     return columns or None
 
 
-def _read_scientific_events(source, fmt, options, *, prepare_epoch=False):
+def _read_scientific_events(source, fmt, options, *, prepare_reader=False):
     if fmt == "ascii.ecsv":
         # EventList forwards unknown keywords to StingrayObject.read, which
         # only accepts the source and format. ECSV already reads all columns.
@@ -664,7 +684,7 @@ def _read_scientific_events(source, fmt, options, *, prepare_epoch=False):
             events.time = np.asarray(events.time, dtype=np.longdouble)
         return events
     reader_options = {}
-    if not prepare_epoch:
+    if not prepare_reader:
         try:
             events = EventList.read(source, fmt=fmt, **options)
             if fmt == "ogip":
@@ -678,7 +698,7 @@ def _read_scientific_events(source, fmt, options, *, prepare_epoch=False):
             reader_options["force_hduname"] = extension
 
     # Use the same upstream reader and calibration sequence for files
-    # requiring an explicit HDU or a corrected calibration epoch.
+    # requiring an explicit HDU, mission columns or a corrected calibration epoch.
     columns = options.get("additional_columns")
     with _partial_fits_reader(
         source, output_class=EventList, additional_columns=columns, **reader_options
@@ -1516,7 +1536,7 @@ class DataService(BaseService):
                         "hduclas1": hduclas1,
                         "extension_name": hdu.name,
                         "extension_index": hdu_index,
-                        "prepare_epoch": header.get("TSTART") is None
+                        "prepare_reader": header.get("TSTART") is None
                         or header.get("TIMEUNIT", "s") not in ("s", "sec"),
                     }
 
@@ -1539,6 +1559,8 @@ class DataService(BaseService):
                     if (explicit or hdu_index == 1) and isinstance(hdu, fits.BinTableHDU):
                         names = {name.upper(): name for name in hdu.columns.names}
                         details = result["details"]
+                        if "LAXPC_NO." in names:
+                            details["prepare_reader"] = True
                         details["energy_column"] = "ENERGY" in names
                         if "ENERGY" in names and "PI" in names:
                             pi = hdu.columns[names["PI"]]
@@ -1809,7 +1831,7 @@ class DataService(BaseService):
                                 high_precision=high_precision,
                                 skip_checks=skip_checks,
                             ),
-                            prepare_epoch=fmt == "ogip" and file_type_info["details"].get("prepare_epoch", False),
+                            prepare_reader=fmt == "ogip" and file_type_info["details"].get("prepare_reader", False),
                         )
                         if fmt == "ogip":
                             _, aligned_gtis, timing_notes = read_event_timing(
