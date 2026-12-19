@@ -104,8 +104,13 @@ an estimated 512 MiB.
 
 In **Stored results**, open an auto- or cross-correlation by its result
 ID. The plot uses the saved arrays, even when the input names have since
-changed. Check the original source IDs and any PI or energy limits before
-using **Export selected result**. Lag is in seconds. Unnormalized
+changed. Check the original source IDs, PI or energy limits, detector
+selections, time cuts, additional GTIs and recorded interval before using
+**Export selected result**. For long lists the view shows the first
+12 detectors and three intervals per filter. Choose JSON for the complete
+lists. Older auto-correlations can include a partial trailing bin in the
+recorded interval even though the calculation uses complete bins only.
+Lag is in seconds. Unnormalized
 correlation is in counts squared (``ct2``), and variance-normalized
 correlation is dimensionless. A tied maximum has no unique time shift.
 For an older record that stored the first tied maximum, the preview

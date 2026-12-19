@@ -332,6 +332,7 @@ def _stored_sources(source, auto):
     ):
         raise ValueError("Invalid stored correlation sources.")
     bands = []
+    filters = []
     for selection in selections:
         if selection is not None and not isinstance(selection, dict):
             raise ValueError("Invalid stored channel selection.")
@@ -348,7 +349,17 @@ def _stored_sources(source, auto):
                 raise ValueError("Invalid stored channel limits.")
             band = {"unit": unit, "bounds": bounds}
         bands.append(band)
-    return {"source_names": names, "source_ids": ids, "source_bands": bands}
+        # Only expose validated request fields. Do not copy arbitrary
+        # metadata or reconstruct a selection from the current workspace.
+        criteria = EventSelection(**{
+            key: selection[key] for key in ("detector_ids", "time_intervals", "gti")
+            if selection and key in selection
+        })
+        filters.append(criteria.model_dump(mode="json", exclude_none=True))
+    return {
+        "source_names": names, "source_ids": ids, "source_bands": bands,
+        "source_filters": filters,
+    }
 
 
 class CorrelationService(BaseService):
@@ -374,6 +385,12 @@ class CorrelationService(BaseService):
             if not isinstance(source, dict):
                 raise ValueError("Missing stored correlation inputs.")
             sources = _stored_sources(source, auto)
+            parameters = record["provenance"].get("parameters", {})
+            interval = parameters.get("interval") if isinstance(parameters, dict) else None
+            if interval is not None:
+                # Older auto-correlations recorded the input exposure, including
+                # a possible partial final bin. Preserve that recorded interval.
+                interval = EventSelection(time_intervals=[interval]).time_intervals[0]
             n = record["n"]
             dt = record["dt"]
             warnings = record["warnings"]
@@ -409,6 +426,7 @@ class CorrelationService(BaseService):
             return self.create_result(True, {
                 **identity,
                 **sources,
+                "interval": interval,
                 "time_shift": shift,
                 **{key: record[key] for key in (
                     "n", "dt", "mode", "norm", "time_lags", "corr", "warnings",

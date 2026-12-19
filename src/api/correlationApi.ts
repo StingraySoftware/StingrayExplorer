@@ -39,6 +39,8 @@ export interface StoredCorrelationData extends CorrelationData {
   source_names: string[];
   source_ids: string[];
   source_bands: Array<{ unit: 'PI' | 'keV'; bounds: [number, number] } | null>;
+  source_filters?: Array<Pick<EventSelection, 'detector_ids' | 'time_intervals' | 'gti'>>;
+  interval?: [number, number] | null;
 }
 
 // API functions
