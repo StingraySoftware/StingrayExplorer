@@ -1,6 +1,6 @@
 """Colour-colour and hardness-intensity diagrams (ColorService).
 
-Expected values are counted directly from the synthetic photons with numpy
+Expected values are counted directly from RXTE PCA M82 photons with numpy
 (half-open bands, segments of exactly ``segment_size`` inside each GTI), not
 taken from another call to Stingray. The colour uncertainty is Stingray's
 documented definition, recomputed from those counts.
@@ -18,24 +18,13 @@ from models.event_selection import NonSpectralEventSelection
 from services.color_service import ColorService
 from services.scientific_compatibility import time_segmented_events
 from services.state_manager import StateManager
+from tests.mission_astrosat import OBSERVATION, crab_events
+from tests.mission_rxte import local_epoch_events, observed_window
 from tests.backend_auth import TEST_BACKEND_AUTH_HEADERS, TEST_BACKEND_SESSION_SECRET
 
-SOFT, HARD = (0.5, 2.0), (2.0, 4.0)
+SOFT, HARD = (0.5, 4.0), (4.0, 10.0)
 SOFT2, HARD2 = (4.0, 6.0), (6.0, 10.0)
 TOTAL = (0.5, 10.0)
-
-
-def _events(seed=5, n=6000, length=64.0, dt=None, gti=None):
-    rng = np.random.default_rng(seed)
-    times = np.sort(rng.uniform(0.0, length, n))
-    energy = rng.uniform(0.5, 10.0, n)
-    kwargs = {} if dt is None else {"dt": dt}
-    return EventList(
-        time=times,
-        energy=energy,
-        gti=gti if gti is not None else [[0.0, length]],
-        **kwargs,
-    )
 
 
 def _counts(events, start, stop, band, column="energy"):
@@ -67,7 +56,7 @@ def _run(state, name="obs", **options):
 @pytest.fixture
 def state():
     manager = StateManager()
-    manager.add_event_data("obs", _events())
+    manager.add_event_data("obs", observed_window())
     return manager
 
 
@@ -108,9 +97,9 @@ def test_event_lists_with_a_clock_resolution_are_cut_by_time():
     """Without the adapter Stingray cuts photons as if they were light-curve
     bins when dt is set (every 2.2 release) or close to the median photon
     separation (2.3 and later), giving segments that are not 8 s long."""
-    plain = _events(n=20000)
-    resolution = float(np.median(np.diff(plain.time)))
-    events = _events(n=20000, dt=resolution)
+    events = observed_window()
+    resolution = events.dt
+    assert resolution == 2**-20
     state = StateManager()
     state.add_event_data("obs", events)
     data = _run(state)["data"]
@@ -125,9 +114,36 @@ def test_event_lists_with_a_clock_resolution_are_cut_by_time():
     assert copy.time is events.time
 
 
+def test_actual_near_clock_spacing_uses_the_photon_branch():
+    from astropy.io import fits
+    from tests.test_event_time_ranges import _read
+
+    # Two adjacent Crab photons separated by one measured clock step.
+    # The excerpt has no GTI table. Check only segmentation of a row
+    # selection bounded by real timestamps, never exposure or a source rate.
+    raw = crab_events()
+    first, past = raw.time[[317, 319]]
+    # Early Stingray readers omit TIMEDEL. Use the actual Explorer
+    # time-range loader and check its clock directly against the event HDU.
+    result, pair = _read(OBSERVATION, first, past)
+    assert result["success"], result
+    assert pair.dt == fits.getval(OBSERVATION, "TIMEDEL", ext=1)
+    np.testing.assert_array_equal(pair.time, raw.time[317:319])
+    assert len(pair.time) == 2
+    assert np.isclose(np.diff(pair.time)[0], pair.dt, rtol=0.01)
+    measured = pair.dt
+    segmented = time_segmented_events(pair)
+    assert pair.dt == measured > 0 and segmented.dt == 0
+    starts, stops, counts = segmented.analyze_segments(lambda ev: len(ev.time), past - first)
+    np.testing.assert_array_equal(starts, [first])
+    np.testing.assert_array_equal(stops, [past])
+    np.testing.assert_array_equal(counts, [2])
+
+
 def test_whole_gtis_are_segments_without_a_segment_size():
     gti = [[0.0, 20.0], [30.0, 64.0]]
-    events = _events(gti=gti)
+    events = local_epoch_events()
+    events.gti = np.asarray(gti)
     state = StateManager()
     state.add_event_data("obs", events)
     data = _run(state, segment_size=None)["data"]
@@ -145,22 +161,17 @@ def test_whole_gtis_are_segments_without_a_segment_size():
 def test_segments_without_photons_keep_every_value_at_its_own_time():
     """Stingray drops a segment with at most one photon from the values but not
     from the returned edges; the service must not shift later values."""
-    rng = np.random.default_rng(3)
-    times = np.sort(
-        np.concatenate([rng.uniform(0.0, 8.0, 500), rng.uniform(16.0, 32.0, 900)])
-    )
-    events = EventList(
-        time=np.concatenate([times[times < 8.0], [10.0], times[times >= 16.0]]),
-        energy=rng.uniform(0.5, 10.0, times.size + 1),
-        gti=[[0.0, 32.0]],
-    )
+    events = observed_window(((0, 32),), pi=(7, 9))
+    np.testing.assert_array_equal(np.histogram(events.time, np.arange(5) * 8)[0], [12, 1, 10, 11])
     state = StateManager()
     state.add_event_data("obs", events)
-    data = _run(state)["data"]
+    data = _run(
+        state, color1_soft=(7, 8), color1_hard=(8, 9), intensity_band=(7, 9), use_pi=True
+    )["data"]
     assert data["start"] == [0.0, 16.0, 24.0]
     assert data["n_skipped_segments"] == 1
     for index, start in enumerate(data["start"]):
-        color, _ = _expected_color(events, start, start + 8.0, SOFT, HARD)
+        color, _ = _expected_color(events, start, start + 8.0, (7, 8), (8, 9), "pi")
         assert data["color1"][index] == pytest.approx(color, rel=1e-12)
     assert any("at most one photon" in text for text in data["warnings"])
     assert not any("one data point or less" in text for text in data["warnings"])
@@ -175,7 +186,10 @@ def test_no_segment_with_more_than_one_photon_explains_why(gti, segment_size):
     """Stingray's analyze_segments returns no results at all when every
     segment holds at most one photon; the service must say so instead of
     surfacing the failed unpacking inside get_color_evolution."""
-    events = EventList(time=[1.0, 20.0, 40.0], energy=[1.0, 3.0, 5.0], gti=gti)
+    raw = observed_window()
+    rows = np.searchsorted(raw.time, [1.0, 20.0, 40.0])
+    events = raw.apply_mask(np.isin(np.arange(len(raw.time)), rows))
+    events.gti = np.asarray(gti)
     state = StateManager()
     state.add_event_data("obs", events)
     result = _run(state, segment_size=segment_size, output_name="sparse")
@@ -186,7 +200,7 @@ def test_no_segment_with_more_than_one_photon_explains_why(gti, segment_size):
 
 
 def test_an_empty_band_gives_gaps_and_says_why(state):
-    data = _run(state, color1_hard=(20.0, 30.0))["data"]
+    data = _run(state, color1_hard=(130.0, 140.0))["data"]
     assert data["color1"] == [None] * 8
     assert data["color1_error"] == [None] * 8
     assert any("undefined in every segment" in text for text in data["warnings"])
@@ -194,24 +208,22 @@ def test_an_empty_band_gives_gaps_and_says_why(state):
 
 
 def test_pi_channels_select_photons_by_channel():
-    rng = np.random.default_rng(9)
-    times = np.sort(rng.uniform(0.0, 32.0, 4000))
-    events = EventList(
-        time=times, pi=rng.integers(0, 1000, times.size), gti=[[0.0, 32.0]]
-    )
+    events = observed_window(((0, 32),))
+    # Use only the measured channel column, without the reader's conversion.
+    events.energy = None
     state = StateManager()
     state.add_event_data("obs", events)
     data = _run(
         state,
-        color1_soft=(30, 200),
-        color1_hard=(200, 500),
-        intensity_band=(30, 1000),
+        color1_soft=(10, 64),
+        color1_hard=(64, 200),
+        intensity_band=(10, 200),
         use_pi=True,
     )["data"]
     assert data["band_unit"] == "PI"
     for index, start in enumerate(data["start"]):
         color, _ = _expected_color(
-            events, start, start + 8.0, (30, 200), (200, 500), column="pi"
+            events, start, start + 8.0, (10, 64), (64, 200), column="pi"
         )
         assert data["color1"][index] == pytest.approx(color, rel=1e-12)
     no_energy = _run(state)
@@ -229,17 +241,14 @@ def test_the_time_selection_is_applied_and_recorded(state):
 @pytest.mark.parametrize("transformation", ["permutation", "outside_gtis"])
 def test_values_depend_only_on_observed_photons(state, transformation):
     events = state.get_event_data("obs")
-    times, energy = events.time.copy(), events.energy.copy()
     if transformation == "permutation":
-        order = np.random.default_rng(1).permutation(times.size)
-        times, energy = times[order], energy[order]
+        changed_events = events.apply_mask(np.arange(len(events.time))[::-1])
+        assert np.all(np.diff(changed_events.time) <= 0)
     else:
-        times = np.concatenate(([-2.0], times, [64.0, 70.0]))
-        energy = np.concatenate(([1.0], energy, [1.0, 3.0]))
-    state.add_event_data(
-        "changed",
-        EventList(time=times, energy=energy, gti=[[0.0, 64.0]], skip_checks=True),
-    )
+        changed_events = local_epoch_events()
+        assert changed_events.time[0] < 0 and changed_events.time[-1] > 64
+    changed_events.gti = events.gti.copy()
+    state.add_event_data("changed", changed_events)
     original = _run(state)["data"]
     changed = _run(state, name="changed")["data"]
     for key in ("start", "color1", "color1_error", "intensity"):
@@ -268,7 +277,7 @@ def test_invalid_requests_fail_before_any_calculation(state):
 
 def test_overlapping_bands_and_dropped_gtis_are_reported():
     state = StateManager()
-    state.add_event_data("obs", _events(gti=[[0.0, 5.0], [10.0, 64.0]]))
+    state.add_event_data("obs", observed_window(((0, 5), (10, 64))))
     data = _run(state, color1_hard=(1.5, 4.0))["data"]
     assert data["exposure_total"] == 59.0
     assert data["exposure_used"] == 48.0
@@ -281,7 +290,7 @@ async def test_route_validates_bands_and_returns_the_diagram():
     app = create_app(session_secret=TEST_BACKEND_SESSION_SECRET)
     app.state.state_manager = StateManager()
     app.state.performance_monitor = None
-    app.state.state_manager.add_event_data("obs", _events())
+    app.state.state_manager.add_event_data("obs", observed_window())
     body = {
         "event_list_name": "obs",
         "color1_soft": [0.5, 2.0],
