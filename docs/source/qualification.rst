@@ -511,3 +511,43 @@ tolerances of 1e-12 for numerical roundoff. The check includes the
 renderer, source clock and GTIs, plus all six ECSV columns and units.
 This comparison exercises loaded events. Large-file performance and
 memory during file reading require separate measurements.
+
+RXTE colour and fractional rms
+------------------------------
+
+Use the bundled RXTE M82 observation and the GTI and TDB conventions
+described above. Follow **Try the bundled event list** in the data guide.
+Keep the names ``example``, ``demo`` and ``demo_power`` and export
+``demo_power.ecsv``. Use the same unfiltered event list for both steps below.
+
+#. In **Colour Diagrams** turn off **Colour 2**. Use keV, soft band
+   [1, 5), hard band [5, 80), intensity [1, 80) and 8 s segments.
+   Store as ``m82_color``. Check that the diagram and accessibility
+   value both identify Colour 1. Toggle Colour 2 on and off and confirm
+   that the preferred second colour returns only while enabled. Check
+   again after reopening the project. Expect 12 segments covering 96 s.
+   These settings follow the Stingray
+   `EventList colour and intensity methods <https://docs.stingray.science/en/stable/api.html#stingray.events.EventList.get_color_evolution>`_.
+   Set ``dt=0`` on the detached reference photons for time-based
+   segmentation. Keep the original frame time on the observation.
+#. Follow the fractional rms step in the
+   `spectral timing example <https://docs.stingray.science/en/stable/notebooks/Spectral%20Timing/Spectral%20Timing%20Exploration.html>`_,
+   adapting the grid to this short observation. In **RMS Energy Spectrum**
+   use 0.125 s bins, 8 s segments, [0.125, 3.5) Hz, two linear bands
+   from 1 to 80 keV and fractional normalization. Store as ``m82_rms``.
+   Expect energy centres at 20.75 and 60.25 keV.
+#. Save a fresh project containing all four results. Export the two
+   analyses as ``m82_color.ecsv`` and ``m82_rms.ecsv`` alongside the
+   power spectrum. From ``python-backend`` run
+   ``python -m tests.check_rxte_walkthrough PROJECT.srproj DIRECTORY``.
+   Repeat on a second project saved after export to confirm the same IDs.
+
+The checker requires exact agreement with direct Stingray arrays and errors,
+the renderer payloads and ECSV measurements. It checks the source IDs,
+units and count histogram. The independent hardness calculation uses
+Stingray's linear sum of relative Poisson errors, allowing 2 × 10⁻¹⁵
+relative rounding error. Fractional rms uses a direct Fourier sum over
+harmonics 1 through 27 with the same absolute noise residual and uncertainty
+formula as Stingray 2.3.2. The relative tolerance of 2 × 10⁻¹² allows for
+summation order and noise subtraction. The Leahy comparison uses 10⁻¹²
+absolute and relative tolerance for Fourier bins near zero.

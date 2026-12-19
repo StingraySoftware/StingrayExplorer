@@ -360,22 +360,18 @@ def test_energy_resolved_analysis_refuses_missing_channels(method):
 
 def _measured_channels():
     """Compare loaded events to an independent OGIP read on identical GTIs."""
+    from tests.check_rxte_walkthrough import good_photons
     from tests.mission_rxte import load_observation, reference_events
 
     state = StateManager()
     load_observation(state)
-    raw = reference_events()
-    start, stop = raw.gti[0]
-    inside = (raw.time >= start) & (raw.time < stop)
-    events = raw.apply_mask(inside, inplace=False)
-    events.gti = raw.gti
-    assert len(events.time) == 3415
-    return state, events
+    return state, good_photons(reference_events())
 
 
 @pytest.mark.parametrize("use_pi", [False, True])
 def test_measured_rxte_color_matches_stingray_and_counts(use_pi):
     from services.color_service import ColorService
+    from tests.check_rxte_walkthrough import check_color
 
     state, events = _measured_channels()
     soft, hard, total = [1, 5], [5, 80], [1, 80]
@@ -385,74 +381,16 @@ def test_measured_rxte_color_matches_stingray_and_counts(use_pi):
         "m82", soft, hard, total, segment_size=8.0, use_pi=use_pi
     )
     assert result["success"], result["message"]
-    data = result["data"]
-    assert data["band_unit"] == ("PI" if use_pi else "keV")
-    events.dt = 0  # Segment photon times, even on older Stingray releases.
-    starts, stops, ratio, error = events.get_color_evolution(
-        [soft, hard], segment_size=8.0, use_pi=use_pi
-    )
-    _, _, rate, rate_error = events.get_intensity_evolution(
-        total, segment_size=8.0, use_pi=use_pi
-    )
-    edges = events.gti[0, 0] + np.arange(13) * 8
-    for key, actual, expected in (
-        ("start", starts, edges[:-1]),
-        ("stop", stops, edges[1:]),
-        ("time", (starts + stops) / 2, edges[:-1] + 4),
-    ):
-        np.testing.assert_array_equal(data[key], actual)
-        np.testing.assert_array_equal(actual, expected)
-    channels = events.pi if use_pi else events.energy
-
-    def counts(band):
-        times = events.time[(channels >= band[0]) & (channels < band[1])]
-        return np.diff(np.searchsorted(times, edges))
-
-    low, high = counts(soft), counts(hard)
-    np.testing.assert_array_equal(low + high, counts(total))
-    assert np.all(low > 0) and np.all(high > 0)
-    for key, actual, expected in (
-        ("color1", ratio, high / low),
-        ("color1_error", error, high / low * (1 / np.sqrt(low) + 1 / np.sqrt(high))),
-        ("intensity", rate, (low + high) / 8),
-        ("intensity_error", rate_error, np.sqrt(low + high) / 8),
-    ):
-        np.testing.assert_array_equal(data[key], actual)
-        np.testing.assert_allclose(actual, expected, rtol=2e-15, atol=0)
+    check_color(result["data"], events, soft, hard, total, use_pi)
 
 
 def test_measured_rxte_rms_matches_stingray_and_fourier_sum():
     from services.varenergy_service import VarEnergyService
-    from stingray.varenergyspectrum import RmsSpectrum
+    from tests.check_rxte_walkthrough import check_rms
 
     state, events = _measured_channels()
     result = VarEnergyService(state).rms_spectrum(
         "m82", 0.125, 8, 0.125, 3.5, 1, 80, n_bands=2
     )
     assert result["success"], result["message"]
-    data = result["data"]
-    direct = RmsSpectrum(
-        events, energy_spec=[1, 40.5, 80], freq_interval=[0.125, 3.5],
-        bin_time=0.125, segment_size=8, norm="frac",
-    )
-    assert data["norm"] == "frac" and data["freq_range"] == [0.125, 3.5]
-    np.testing.assert_array_equal(data["energy"], [20.75, 60.25])
-    for key in ("energy", "spectrum", "spectrum_error"):
-        np.testing.assert_array_equal(data[key], getattr(direct, key))
-
-    # 12 complete 8-s segments, harmonics 1..27. Sum the DFT directly,
-    # including the same absolute residual and error convention as Stingray.
-    edges = events.gti[0, 0] + np.arange(12 * 64 + 1) / 8
-    kernel = np.exp(-2j * np.pi * np.outer(np.arange(64), np.arange(1, 28)) / 64)
-    for i, (lo, hi) in enumerate(((1, 40.5), (40.5, 80))):
-        times = events.time[(events.energy >= lo) & (events.energy < hi)]
-        counts = np.diff(np.searchsorted(times, edges)).reshape(12, 64)
-        rate = counts.sum() / 96
-        power = np.mean(np.abs(counts @ kernel) ** 2) * 2 / 8
-        noise = np.sqrt(2 * rate * 27 / 8)
-        rms = np.sqrt(abs(power - 2 * rate) * 27 / 8)
-        error = np.sqrt((rms**4 + noise**4 + 2 * rms * noise) / (4 * 12 * 27 * rms**2))
-        np.testing.assert_allclose(
-            [data["spectrum"][i], data["spectrum_error"][i]],
-            [rms / rate, error / rate], rtol=2e-12, atol=0,
-        )
+    check_rms(result["data"], events)
