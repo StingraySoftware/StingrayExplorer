@@ -396,7 +396,12 @@ Choose a fresh destination when you change the result or format.
 
 Power-colour exports include each segment's band variances and errors
 in separate A through D columns, with the frequency ranges in Hz in the
-metadata. A bispectrum export has one row per matrix cell. The two
+metadata. As with the energy spectra, apply ``fft_origin_s`` and any
+``fft_gti_guard`` to a working copy when comparing the periodograms.
+The exported times are the original segment centres in mission seconds,
+including any segments with too few photons to compute a variance.
+
+A bispectrum export has one row per matrix cell. The two
 frequency coordinates in Hz locate the real part, imaginary part,
 magnitude and phase (radians). The two lag coordinates in seconds locate
 the third-order cumulant. Use the numerical export for the full arrays.

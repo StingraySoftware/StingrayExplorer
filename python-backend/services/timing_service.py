@@ -35,6 +35,8 @@ from .analysis_helpers import (
     collect_warnings,
     common_gtis,
     continuous_event_lightcurve,
+    isolate_fft_gtis,
+    localize_fft_clock,
     overlap_error as _overlap_error,
     pair_binning_error,
     single_event_cross_spectrum,
@@ -257,7 +259,7 @@ class TimingService(BaseService):
             if captured is None:
                 return self.create_result(False, message="The original event list was deleted")
             source, dataset_id = captured
-            event_list = analysis_event_copy(source)
+            event_list = analysis_event_copy(source, filter_gtis=True)
             binning_error = pair_binning_error(event_list, event_list, dt)
             if binning_error:
                 raise ValueError(binning_error)
@@ -266,9 +268,12 @@ class TimingService(BaseService):
                 raise ValueError(
                     "Event times must be a nonempty finite one-dimensional array"
                 )
+            origin = localize_fft_clock(event_list.gti, segment_size, event_list)
+            original_intervals = event_list.gti
+            guard = isolate_fft_gtis(segment_size, scientific_warnings, event_list)
             segments = list(
                 generate_indices_of_segment_boundaries_unbinned(
-                    times, event_list.gti, segment_size
+                    event_list.time, event_list.gti, segment_size
                 )
             )
             segment_counts = np.asarray(
@@ -279,9 +284,18 @@ class TimingService(BaseService):
                 raise ValueError(
                     "No complete segment contains at least two photons inside the GTIs"
                 )
+            # Keep even the skipped columns on the original observation clock.
             segment_times = np.asarray(
-                [(float(start) + float(stop)) / 2 for start, stop, _, _ in segments]
+                [(start + stop) / 2 for start, stop, _, _ in segments],
+                dtype=np.longdouble,
             )
+            if guard:
+                from .energy_grid import segment_counts as windows_per_gti
+
+                counts = windows_per_gti(original_intervals, segment_size).astype(np.intp)
+                offsets = event_list.gti[:, 0] - original_intervals[:, 0]
+                segment_times -= np.repeat(offsets, counts)
+            segment_times = np.asarray(segment_times + np.longdouble(origin), float)
             with collect_warnings(scientific_warnings):
                 dps = DynamicalPowerspectrum(
                     event_list, segment_size=segment_size, norm="frac", sample_time=dt
@@ -405,6 +419,8 @@ class TimingService(BaseService):
                     parameters={
                         "dt": dt,
                         "segment_size": actual_segment_size,
+                        "fft_origin_s": origin,
+                        **guard,
                         "freq_ranges": bands,
                         "output_name": output_name,
                     },
