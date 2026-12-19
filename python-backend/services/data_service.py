@@ -560,6 +560,9 @@ def _mission_event_extension(source, error):
 @contextmanager
 def _partial_fits_reader(source, **options):
     """Keep the upstream reader inside the lifetime of its private snapshot."""
+    detector_requested = any(
+        name.upper() == "DET_ID" for name in options.get("additional_columns") or ()
+    )
     try:
         reader = FITSTimeseriesReader(source, **options)
     except KeyError as error:
@@ -575,6 +578,17 @@ def _partial_fits_reader(source, **options):
         if reader.data_kind == "events":
             hdu = reader.data_hdu
             columns = hdu.data.columns if "data" in vars(hdu) else hdu.columns
+            # NICER and NuSTAR cleaned events record the actual detector in
+            # DET_ID, although the installed Stingray mission mapping can
+            # omit that field. Use the normal native detector/GTI path.
+            if reader.mission in {"nicer", "nustar"} and reader.detector_key not in columns.names:
+                detector = next((name for name in columns.names if name.upper() == "DET_ID"), None)
+                if detector is not None:
+                    reader.detector_key = detector
+                    reader._read_gtis(reader.gti_file)
+                    # Preserve the previously available extra column when
+                    # explicitly requested by an existing caller.
+                    reader.preserve_detector_alias = detector_requested
             # Early Stingray readers look for the lower-case literal even
             # when the actual FITS field has a different spelling.
             if reader.energy_column not in columns.names:
@@ -985,6 +999,8 @@ def _read_fits_rows(reader, rows, cancellation_check):
     events = reader[rows]
     if events is not None:
         _detach_fits_columns(events, reader.additional_columns)
+        if getattr(reader, "preserve_detector_alias", False) and events.detector_id is not None:
+            events.det_id = events.detector_id.copy()
         _check_fits_energy_unit(events, reader, rows, cancellation_check)
         for attr, missing in masks.items():
             values = getattr(events, attr, None)
@@ -1751,6 +1767,14 @@ class DataService(BaseService):
                             or (hduclas1 == "EVENTS" and mission_labelled)
                         )
                         if "LAXPC_NO." in names:
+                            details["prepare_reader"] = True
+                        mission = next(
+                            (str(cards[key]).strip().lower()
+                             for cards in (header, hdulist[0].header)
+                             for key in ("MISSION", "TELESCOP") if cards.get(key)),
+                            "",
+                        )
+                        if mission in {"nicer", "nustar"} and "DET_ID" in names:
                             details["prepare_reader"] = True
                         details["nullable_columns"] = [
                             col.name for col in hdu.columns if col.null is not None
