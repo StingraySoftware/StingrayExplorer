@@ -612,6 +612,12 @@ def continuous_event_lightcurve(
         )
     if check_bins is not None:
         check_bins(n_bins)
+    if ratio - n_bins > tolerance:
+        _warnings.warn(
+            f"Excluded the incomplete final bin ({float(stop - start - n_bins * np.longdouble(actual_dt)):.12g} s) "
+            f"from the observed interval. Used {n_bins} complete bins.",
+            UserWarning,
+        )
     edges = np.arange(n_bins + 1, dtype=np.longdouble) * np.longdouble(actual_dt)
     times = np.asarray(working.time, dtype=np.longdouble)
     relative = times - start

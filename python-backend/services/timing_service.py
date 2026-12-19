@@ -8,6 +8,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from uuid import uuid4
 from typing import Any, Dict, Optional
+import warnings
 
 import numpy as np
 from stingray import DynamicalPowerspectrum
@@ -64,6 +65,20 @@ def _finite_list(arr) -> list:
 
 def check_bispectrum_allocation(bins: int, maxlag: int) -> None:
     """Budget the long lag-by-time matrices before constructing a bin grid."""
+    # At exactly n, the upstream Toeplitz construction starts at index -1
+    # and reuses the last sample. Larger values fail in indexing or matmul.
+    if abs(maxlag) >= bins:
+        raise ValueError(
+            f"Bispectrum has {bins} complete bins. Choose a maximum lag of "
+            f"{bins - 1} bins or less, a smaller dt or a longer continuous interval."
+        )
+    if 2 * abs(maxlag) >= bins:
+        warnings.warn(
+            "Some lag pairs have no overlapping triples and contribute zero "
+            f"to the bispectrum. Choose a maximum lag of {(bins - 1) // 2} bins "
+            "or less for measured triples at every lag pair.",
+            UserWarning,
+        )
     width = 2 * abs(maxlag) + 1
     # Toeplitz, repeated signal and their product, plus light curve binning,
     # square cumulant, window, complex FFT and real projections.

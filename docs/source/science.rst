@@ -51,7 +51,15 @@ Good time intervals
   intervals count as continuous; any positive gap is refused. Use GTI
   Functionality to choose a continuous interval before analyzing a gapped
   observation. Bispectrum bins start at the GTI boundary, exclude photons
-  outside that exposure, and discard an incomplete final bin.
+  outside that exposure, and discard an incomplete final bin. With
+  :math:`N` complete bins, choose an integer maximum lag :math:`L < N`.
+  For measured triples at every pair of lags, use :math:`2L < N`.
+  Otherwise some pairs have no overlapping samples and contribute zero
+  to the transform. Those zeros do not establish an absence of coupling.
+  Explorer uses Stingray's cumulant frequency labels from
+  :math:`-1/(2\Delta t)` to :math:`1/(2\Delta t)` inclusive.
+  Their spacing is :math:`1/(2L\Delta t)`, which differs from the
+  ordinary DFT spacing :math:`1/((2L+1)\Delta t)` of the same matrix.
   A positive cross-correlation shift means the first list lags the second.
   Stingray selects the first maximum. Explorer shows a shift only if the
   correlation is finite and one lag has a numerically distinct maximum.
