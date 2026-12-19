@@ -19,15 +19,17 @@ const { values } = parseArgs({ options: {
   'panel-resume': { type: 'string' },
   'commands-only': { type: 'boolean' }, 'panel-evidence': { type: 'string' },
   'panel-feedback-only': { type: 'boolean' },
+  'clipboard-only': { type: 'boolean' },
 } });
 assert.ok(process.platform === 'linux' && values.output && values['tools-dir']);
 assert.ok(!values['reopen-only'] || values['existing-evidence'], 'Reopen-only requires verified existing archive evidence');
 assert.ok(!values['panel-only'] || values['existing-evidence'], 'Project controls need verified existing archive evidence');
 assert.equal(Boolean(values['cross-project']), Boolean(values['cross-evidence']), 'Both measured cross project and evidence are required');
-assert.ok([values['reopen-only'], values['panel-only'], values['cross-project'], values['commands-only'], values['panel-feedback-only']].filter(Boolean).length <= 1, 'Run a single focused native qualification mode');
+assert.ok([values['reopen-only'], values['panel-only'], values['cross-project'], values['commands-only'], values['panel-feedback-only'], values['clipboard-only']].filter(Boolean).length <= 1, 'Run a single focused native qualification mode');
 assert.ok(!values['figure-panel'] || (values['cross-project'] && ['magnitude', 'phase'].includes(values['figure-panel'])));
 assert.ok(!values['panel-resume'] || values['panel-only']);
 assert.ok(!(values['commands-only'] || values['panel-feedback-only']) || (values['existing-evidence'] && values['panel-evidence']));
+assert.ok(!values['clipboard-only'] || values['existing-evidence']);
 const root = values.root ? resolve(values.root) : resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const output = resolve(values.output);
 await mkdir(output);
@@ -547,6 +549,60 @@ async function exercisePanelFeedback() {
   }
 }
 
+async function exerciseNativeClipboard() {
+  const baseline = JSON.parse(await readFile(resolve(values['existing-evidence']), 'utf8'));
+  const a = baseline.projects.a;
+  const b = baseline.projects.b;
+  assert.equal(await digest(a.path), a.sha256);
+  assert.equal(await digest(b.path), b.sha256);
+  await launch('clipboard');
+  await responseAfter('/api/projects/open', () => chooseNative(() => menu(['File', 'Open Project...']), b.path));
+  await checkRestoredPower(b);
+  const measured = b.result.freq.map((frequency, index) => `${frequency},${b.result.power[index]}`).join('\n');
+  const other = a.result.freq.map((frequency, index) => `${frequency},${a.result.power[index]}`).join('\n');
+  await page.getByRole('heading', { name: 'Power Spectrum', exact: true }).click();
+  await page.evaluate(text => window.electronAPI.copyToClipboard(text), measured);
+  await until(() => page.evaluate(() => window.electronAPI.readFromClipboard()), value => value === measured, 'trusted actual measured clipboard');
+  // The actual production preload receives malicious calls from a separate
+  // browser window and its child document. Main still owns the original
+  // trusted application window and its real IPC handlers.
+  const untrusted = join(output, 'untrusted.html');
+  await writeFile(untrusted, '<!doctype html><title>Untrusted independent observation</title><iframe src="untrusted-child.html"></iframe>', { flag: 'wx' });
+  await writeFile(join(output, 'untrusted-child.html'), '<!doctype html><title>Untrusted measured project frame</title>', { flag: 'wx' });
+  const preload = join(root, 'dist-electron/preload.cjs');
+  assert.ok((await stat(preload)).isFile());
+  const outcome = await app.evaluate(async ({ BrowserWindow }, { text, preload, url }) => {
+    let browser;
+    let phase = 'create untrusted native BrowserWindow';
+    try {
+      browser = new BrowserWindow({ show: false, webPreferences: {
+        preload, contextIsolation: true, sandbox: true, nodeIntegration: false, nodeIntegrationInSubFrames: true,
+      } });
+      phase = 'load untrusted document';
+      await browser.loadURL(url);
+      phase = 'check actual untrusted frame preload';
+      const frame = browser.webContents.mainFrame.frames[0];
+      if (!frame || !await frame.executeJavaScript('Boolean(window.electronAPI)')) throw Error('Actual untrusted child preload was not exposed');
+      phase = 'actual untrusted frame write';
+      await frame.executeJavaScript(`window.electronAPI.copyToClipboard(${JSON.stringify(text)})`);
+      phase = 'actual untrusted frame read';
+      try { await frame.executeJavaScript('window.electronAPI.readFromClipboard()'); return { phase, denied: false }; }
+      catch (error) { return { phase, denied: /trusted application frame/.test(String(error)) }; }
+    } catch (error) {
+      return { phase, failure: String(error) };
+    } finally { if (browser && !browser.isDestroyed()) browser.destroy(); }
+  }, { text: other, preload, url: pathToFileURL(untrusted).href });
+  assert.deepEqual(outcome, { phase: 'actual untrusted frame read', denied: true });
+  assert.equal(await page.evaluate(() => window.electronAPI.readFromClipboard()), measured);
+  await page.evaluate(() => window.electronAPI.copyToClipboard({ invalid: true }));
+  assert.equal(await page.evaluate(() => window.electronAPI.readFromClipboard()), measured);
+  record('actual main IPC preserves measured clipboard after untrusted frame and malformed writes; untrusted read refused');
+  await quit();
+  assert.equal(await digest(a.path), a.sha256);
+  assert.equal(await digest(b.path), b.sha256);
+  await checkpoint();
+}
+
 try {
   if (values['panel-only']) {
     await exercisePanel();
@@ -554,6 +610,8 @@ try {
     await exerciseNativeCommands();
   } else if (values['panel-feedback-only']) {
     await exercisePanelFeedback();
+  } else if (values['clipboard-only']) {
+    await exerciseNativeClipboard();
   } else if (values['cross-project']) {
     await exerciseCrossFigures();
   } else {

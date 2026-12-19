@@ -6,12 +6,6 @@
     "reason": "requires approved real handler exercise; native refusal already verified"
   },
   {
-    "classname": "src/api/ipcHandlers.test.ts",
-    "name": "remaining native IPC qualification > retains measured clipboard content after real untrusted-frame and malformed writes (trusted native clipboard roundtrip and real untrusted read refusal verified separately)",
-    "message": "",
-    "reason": "trusted native clipboard roundtrip and real untrusted read refusal verified separately"
-  },
-  {
     "classname": "src/api/projectCommands.test.ts",
     "name": "project command qualification gaps > keeps an unseen measured backend publication while the actual project chooser is pending (requires an in-flight scientific operation and fresh native selection)",
     "message": "",

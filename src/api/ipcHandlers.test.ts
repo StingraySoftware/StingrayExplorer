@@ -5,5 +5,4 @@ import { describe, it } from 'vitest';
 // Earlier exact assertions remain in e2e/native-ipc-handlers.legacy-reference.txt.
 describe('remaining native IPC qualification', () => {
   it.todo('dispatches permitted HTTPS and mailto links through the actual operating-system handler (requires approved real handler exercise; native refusal already verified)');
-  it.todo('retains measured clipboard content after real untrusted-frame and malformed writes (trusted native clipboard roundtrip and real untrusted read refusal verified separately)');
 });
