@@ -204,7 +204,9 @@ async def run():
         {k: v for k, v in dynamic_request.items() if k != "output_name"},
     ]
     app.add_api_route(dynamic, create_dynamical_power_spectrum, methods=["POST"])
-    if "--mission-io" in sys.argv[2:]:
+    mission_io = "--mission-io" in sys.argv[2:]
+    mission_prefix = "/api/utilities/mission-io/"
+    if mission_io:
         from routes.mission_io_routes import (
             convert_pi_to_energy, get_mission_info, identify_mission_source, list_mission_capabilities,
         )
@@ -215,7 +217,12 @@ async def run():
             setattr(incomplete, field, None)
         state.add_event_data("unknown-m82", incomplete)
         incomplete_id = state.get_event_identity("unknown-m82")
-        mission_prefix = "/api/utilities/mission-io/"
+        header_only = measured.apply_mask(slice(17, 34))
+        header_only.header = measured.header
+        for field in ("mission", "instr", "mode"):
+            setattr(header_only, field, None)
+        state.add_event_data("header-m82", header_only)
+        header_id = state.get_event_identity("header-m82")
         app.add_api_route(mission_prefix + "capabilities", list_mission_capabilities, methods=["GET"])
         app.add_api_route(mission_prefix + "info", get_mission_info, methods=["POST"])
         app.add_api_route(mission_prefix + "identify", identify_mission_source, methods=["POST"])
@@ -228,6 +235,7 @@ async def run():
         allowed[mission_prefix + "identify"] = [
             original, dict(original, mission_override="XMM"),
             dict(event_list_name="unknown-m82", expected_dataset_id=incomplete_id),
+            dict(event_list_name="header-m82", expected_dataset_id=header_id),
         ]
         actual_epoch = json.loads((root / "src/test/rxteMissionIO.json").read_bytes())["epoch"]
         allowed[mission_prefix + "convert-pi"] = [
@@ -334,7 +342,8 @@ async def run():
             if await request.json() not in accepted:
                 return Response(status_code=422)
         response = await call_next(request)
-        if hold and request.url.path == prefix + hold:
+        held_path = mission_prefix + "identify" if hold == "mission-identify" else prefix + (hold or "")
+        if hold and request.url.path == held_path:
             action, hold = hold, None
             print("held", action, response.status_code, file=sys.__stdout__, flush=True)
             await asyncio.wait_for(release.wait(), timeout=20)
@@ -375,6 +384,17 @@ async def run():
                     release.clear()
                     hold = action
                     print("armed", action, file=sys.__stdout__, flush=True)
+                elif action == "mission-identify" and mission_io:
+                    release.clear()
+                    hold = action
+                    print("armed", action, file=sys.__stdout__, flush=True)
+                elif action == "replace-mission-header" and mission_io:
+                    replacement = measured.apply_mask(slice(34, 51))
+                    state.add_event_data("header-m82", replacement)
+                    print(action, "done", file=sys.__stdout__, flush=True)
+                elif action == "clear-mission-workspace" and mission_io:
+                    state.clear_all()
+                    print(action, "done", file=sys.__stdout__, flush=True)
                 elif action == "reserve-worker-memory" and budget is not None and memory_release is None:
                     deadline = time.monotonic() + 10
                     memory_release = await asyncio.to_thread(

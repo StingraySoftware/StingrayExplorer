@@ -78,7 +78,7 @@ export function missionBackend({ diagnosticCurves = false, dynamicalJobs = false
       await lifecycle.start();
       return policy;
     },
-    async holdNext(action: 'white-noise-level' | 'significant-powers' | 'modulation-upper-limit') {
+    async holdNext(action: 'white-noise-level' | 'significant-powers' | 'modulation-upper-limit' | 'mission-identify') {
       const current = control;
       if (!current) throw new Error('Backend is unavailable');
       const armed = once(current.output, 'line');
@@ -93,6 +93,14 @@ export function missionBackend({ diagnosticCurves = false, dynamicalJobs = false
         },
         release() { if (current === control) current.send('release'); },
       };
+    },
+    async changeMissionWorkspace(action: 'replace-mission-header' | 'clear-mission-workspace') {
+      if (!missionIO || !control) throw new Error('Mission I/O service is unavailable');
+      const current = control;
+      const response = once(current.output, 'line');
+      current.send(action);
+      const [ack] = await response;
+      if (ack !== action + ' done') throw new Error('Unexpected mission workspace response');
     },
     async reserveWorkerMemory() {
       if (!dynamicalJobs || !control) throw new Error('Dynamical worker service is unavailable');

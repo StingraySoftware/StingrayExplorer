@@ -55,6 +55,8 @@ async function checkPlot(pi: number[], energy: number[]) {
 
 it('identifies measured RXTE photons, incomplete metadata, and the installed mission mapping', async () => {
   mount();
+  expect(screen.getByText('Mission-Specific I/O')).toBeVisible();
+  expect(screen.queryByText(/under construction/i)).toBeNull();
   expect(screen.getAllByRole('tab')).toHaveLength(4);
   expect(screen.getByRole('button', { name: 'Identify mission' })).toBeDisabled();
   await select('EventList to identify', /^m82 \(3,518 events\)/);
@@ -66,6 +68,23 @@ it('identifies measured RXTE photons, incomplete metadata, and the installed mis
   expect(screen.getByText(/MJDREFI=49353/)).toBeVisible();
   expect(screen.getByText(/mission_io.identify_source/)).toBeVisible();
   expect(screen.getAllByText('EventList attribute').length).toBeGreaterThan(0);
+
+  await select('EventList to identify', /^header-m82/);
+  const held = await backend.holdNext('mission-identify');
+  try {
+    await userEvent.click(screen.getByRole('button', { name: 'Identify mission' }));
+    await held.wait();
+    expect(screen.getByRole('button', { name: 'Identifying…' })).toBeDisabled();
+  } finally {
+    held.release();
+  }
+  expect(await screen.findByText('Identification result')).toBeVisible();
+  expect(screen.getAllByText('FITS header').length).toBeGreaterThan(0);
+  expect(screen.getByText(/Source: EventList.header.*(?:TELESCOP|MISSION)/i)).toBeVisible();
+  await backend.changeMissionWorkspace('replace-mission-header');
+  await userEvent.click(screen.getByRole('button', { name: 'Identify mission' }));
+  expect((await screen.findAllByText(/replaced/i)).length).toBeGreaterThan(0);
+  expect(screen.getByText('XTE_SE')).toBeVisible();
 
   await select('EventList to identify', /^unknown-m82/);
   await userEvent.click(screen.getByRole('button', { name: 'Identify mission' }));
@@ -99,9 +118,14 @@ it('identifies measured RXTE photons, incomplete metadata, and the installed mis
 it('converts real PCA channels, preserves the preview, and validates a detached save', async () => {
   mount();
   await tab('Approximate conversion');
+  const run = screen.getByRole('button', { name: 'Run approximate conversion' });
+  expect(run).toBeDisabled();
+  expect(screen.getByText(/mission override is required for pasted PI channels/i)).toBeVisible();
+  change('PI values', '4, 6.5, 5');
+  expect(screen.getByText(/must be a non-negative integer channel/)).toBeVisible();
+  expect(run).toBeDisabled();
   change('PI values', '4, 256, 5');
   change(/Mission override \(required\)/, 'XTE');
-  const run = screen.getByRole('button', { name: 'Run approximate conversion' });
   expect(run).toBeDisabled();
   expect(screen.getByText(/requires instrument override PCA/)).toBeVisible();
   expect(screen.getAllByText(/requires an observation epoch/).length).toBeGreaterThan(0);
@@ -119,9 +143,15 @@ it('converts real PCA channels, preserves the preview, and validates a detached 
   expect(screen.getAllByText(/one detector ID to broadcast or 3 IDs/).length).toBeGreaterThan(0);
   change(/Detector IDs/, String(capture.detector));
   change('PI values', capture.pi.slice(0, 3).join(', '));
+  change(/Observation epoch/, '55931');
+  expect(run).toBeEnabled();
+  change(/Observation epoch/, String(capture.epoch));
   expect(run).toBeEnabled();
   await userEvent.click(run);
   expect(await screen.findByText('3 channels converted')).toBeVisible();
+  expect(screen.getByText('APPROXIMATE rough PI-to-energy conversion')).toBeVisible();
+  expect(screen.getByText(/not a substitute for RMF calibration/i)).toBeVisible();
+  expect(screen.getByRole('table', { name: 'Approximate converted values' })).toBeVisible();
   await checkPlot(capture.pi.slice(0, 3), capture.energy.slice(0, 3));
 
   // The actual loaded EventList supplies both mission and detector data.
@@ -150,4 +180,20 @@ it('converts real PCA channels, preserves the preview, and validates a detached 
   const derived = entries.find(entry => entry.name === 'm82-rough');
   expect(derived?.n_events).toBe(capture.count);
   expect(derived?.dataset_id).not.toBe(source?.dataset_id);
+
+  // Invalid typed channels are rejected locally without treating them as
+  // Chandra observations or submitting a conversion to the service.
+  await userEvent.click(screen.getByRole('radio', { name: 'Pasted PI channels' }));
+  change(/Mission override \(required\)/, 'AXAF');
+  change('PI values', `0, ${capture.pi[0]}`);
+  expect(screen.getByText(/must be at least 1 for AXAF\/Chandra/)).toBeVisible();
+  expect(run).toBeDisabled();
+});
+
+it('disables identification once the actual workspace is empty', async () => {
+  await backend.changeMissionWorkspace('clear-mission-workspace');
+  mount();
+  await tab('Identify');
+  expect(await screen.findByText(/No event lists loaded/i)).toBeVisible();
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Identify mission' })).toBeDisabled());
 });
