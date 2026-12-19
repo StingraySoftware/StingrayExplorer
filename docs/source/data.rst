@@ -161,7 +161,8 @@ Browse HEASARC
    **Local File** to open the saved file. Downloads can be up to 20 GiB.
    The event reader limits both input and decoded data to 8 GiB, including
    for partial loads. Changing missions clears the previous observation
-   list. If the file listing fails, use **Retry** to request it again.
+   list. Close the file browser to cancel a pending file listing. If the
+   listing fails, use **Retry** to request it again.
 
 Light Curve
    Choose a binned light curve from a NICER, Swift-XRT, RXTE or generic

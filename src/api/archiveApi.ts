@@ -294,7 +294,7 @@ export const archiveApi = {
     };
     recursive?: boolean;
     max_depth?: number;
-  }): Promise<ApiResponse<ListFilesResponse>> {
+  }, signal?: AbortSignal): Promise<ApiResponse<ListFilesResponse>> {
     return apiClient.post('/api/archive/list-files', {
       mission: params.mission,
       obsid: params.obsid,
@@ -302,7 +302,7 @@ export const archiveApi = {
       obs_data: params.obs_data,
       recursive: params.recursive ?? true,
       max_depth: params.max_depth ?? 3,
-    });
+    }, signal);
   },
 
   /**

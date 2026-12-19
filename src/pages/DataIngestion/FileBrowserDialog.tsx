@@ -5,7 +5,7 @@
  * allowing users to select and download files to their local disk.
  */
 
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   Dialog,
   DialogTitle,
@@ -38,8 +38,7 @@ import {
   FileType,
 } from '@/api/archiveApi';
 import { useUIStore } from '@/store/uiStore';
-import { subscribeBackendEpoch } from '@/api/backendEpoch';
-import { onWorkspaceRestored } from '@/api/workspaceSession';
+import { useArchiveOperations } from './useArchiveOperations';
 import { archiveSizeWarning, downloadGuidance, exceedsEventLimit } from './sizeLimits';
 
 interface ObsData {
@@ -237,29 +236,12 @@ const FileBrowserDialog: React.FC<FileBrowserDialogProps> = ({
     message: '',
     percent: 0,
   });
-  const downloadAbortController = useRef<AbortController | null>(null);
-  const downloadOperationId = useRef(0);
-
-  useEffect(() => {
-    // The parent closes the dialog on restore or restart. Invalidate its
-    // grants synchronously, before React commits the new open state.
-    const invalidate = () => {
-      downloadOperationId.current += 1;
-      downloadAbortController.current?.abort();
-    };
-    const unsubscribe = subscribeBackendEpoch(invalidate);
-    const stopRestore = onWorkspaceRestored(invalidate);
-    return () => {
-      unsubscribe();
-      stopRestore();
-      invalidate();
-    };
-  }, []);
+  const {
+    operationId: operationIdRef, controller: operationControllerRef, invalidate, beginListing,
+  } = useArchiveOperations();
 
   const loadFiles = useCallback(async (): Promise<void> => {
-    const listing = ++downloadOperationId.current;
-    downloadAbortController.current?.abort();
-    downloadAbortController.current = null;
+    const { id: listing, signal } = beginListing();
     setLoading(true);
     setError(null);
     setFiles([]);
@@ -276,9 +258,9 @@ const FileBrowserDialog: React.FC<FileBrowserDialogProps> = ({
         obs_data: obsData,
         recursive: true,
         max_depth: 3,
-      });
+      }, signal);
 
-      if (listing !== downloadOperationId.current) return;
+      if (listing !== operationIdRef.current) return;
       if (response.success && response.data) {
         setFiles(response.data.files);
         setBaseUrl(response.data.base_url);
@@ -314,12 +296,15 @@ const FileBrowserDialog: React.FC<FileBrowserDialogProps> = ({
         setError(response.message || 'Failed to list files');
       }
     } catch (err) {
-      if (listing !== downloadOperationId.current) return;
+      if (listing !== operationIdRef.current) return;
       setError(err instanceof Error ? err.message : 'Failed to list files');
     } finally {
-      if (listing === downloadOperationId.current) setLoading(false);
+      if (listing === operationIdRef.current) {
+        operationControllerRef.current = null;
+        setLoading(false);
+      }
     }
-  }, [mission, obsid, obsTime, obsData]);
+  }, [mission, obsid, obsTime, obsData, beginListing, operationIdRef, operationControllerRef]);
 
   // Load files when dialog opens
   useEffect(() => {
@@ -327,15 +312,14 @@ const FileBrowserDialog: React.FC<FileBrowserDialogProps> = ({
       // eslint-disable-next-line react-hooks/set-state-in-effect -- loadFiles must reset the listing in the same step that invalidates and aborts the previous download, or a late progress update could survive the reset.
       void loadFiles();
     } else {
-      downloadOperationId.current += 1;
-      downloadAbortController.current?.abort();
+      invalidate();
     }
-  }, [open, loadFiles]);
+  }, [open, loadFiles, invalidate]);
 
   const handleToggleSelect = useCallback((entry: FileEntry): void => {
-    if (downloadAbortController.current) return;
+    if (operationControllerRef.current) return;
     // A native picker for the previous file may still be open.
-    downloadOperationId.current += 1;
+    operationIdRef.current += 1;
     setDownloadState((previous) => previous.status === 'downloading'
       ? previous
       : { status: 'idle', message: '', percent: 0 });
@@ -348,7 +332,7 @@ const FileBrowserDialog: React.FC<FileBrowserDialogProps> = ({
       }
       return next;
     });
-  }, []);
+  }, [operationIdRef, operationControllerRef]);
 
   const handleToggleExpand = useCallback((path: string): void => {
     setExpandedDirs((prev) => {
@@ -443,7 +427,7 @@ const FileBrowserDialog: React.FC<FileBrowserDialogProps> = ({
       });
       return;
     }
-    const selectionOperationId = ++downloadOperationId.current;
+    const selectionOperationId = ++operationIdRef.current;
     let destination: { path: string; grant: string } | null;
     try {
       destination = await window.electronAPI.saveGrantedFile({
@@ -455,7 +439,7 @@ const FileBrowserDialog: React.FC<FileBrowserDialogProps> = ({
         ],
       });
     } catch {
-      if (downloadOperationId.current !== selectionOperationId) {
+      if (operationIdRef.current !== selectionOperationId) {
         return;
       }
       addNotification({
@@ -469,7 +453,7 @@ const FileBrowserDialog: React.FC<FileBrowserDialogProps> = ({
     if (
       !destination ||
       !open ||
-      downloadOperationId.current !== selectionOperationId
+      operationIdRef.current !== selectionOperationId
     ) {
       return; // User cancelled
     }
@@ -481,9 +465,9 @@ const FileBrowserDialog: React.FC<FileBrowserDialogProps> = ({
     });
 
     const abortController = new AbortController();
-    const operationId = downloadOperationId.current + 1;
-    downloadOperationId.current = operationId;
-    downloadAbortController.current = abortController;
+    const operationId = operationIdRef.current + 1;
+    operationIdRef.current = operationId;
+    operationControllerRef.current = abortController;
 
     try {
       let receivedTerminalEvent = false;
@@ -493,7 +477,7 @@ const FileBrowserDialog: React.FC<FileBrowserDialogProps> = ({
         destination_grant: destination.grant,
         signal: abortController.signal,
       })) {
-        if (downloadOperationId.current !== operationId) {
+        if (operationIdRef.current !== operationId) {
           break;
         }
         if (event.type === 'progress') {
@@ -543,14 +527,14 @@ const FileBrowserDialog: React.FC<FileBrowserDialogProps> = ({
           throw new Error(event.error);
         }
       }
-      if (downloadOperationId.current !== operationId) {
+      if (operationIdRef.current !== operationId) {
         return;
       }
       if (!receivedTerminalEvent) {
         throw new Error('Download ended before completion was confirmed');
       }
     } catch (err) {
-      if (downloadOperationId.current !== operationId) {
+      if (operationIdRef.current !== operationId) {
         return;
       }
       const errorMsg =
@@ -571,21 +555,22 @@ const FileBrowserDialog: React.FC<FileBrowserDialogProps> = ({
         message: errorMsg,
       });
     } finally {
-      if (downloadAbortController.current === abortController) {
-        downloadAbortController.current = null;
+      if (operationControllerRef.current === abortController) {
+        operationControllerRef.current = null;
       }
     }
   };
 
   const handleCloseOrCancel = (): void => {
     if (downloadState.status === 'downloading') {
-      downloadAbortController.current?.abort();
+      operationControllerRef.current?.abort();
       setDownloadState((current) => ({
         ...current,
         message: 'Cancelling download...',
       }));
       return;
     }
+    invalidate();
     onClose();
   };
 
@@ -594,7 +579,7 @@ const FileBrowserDialog: React.FC<FileBrowserDialogProps> = ({
   return (
     <Dialog
       open={open}
-      onClose={isDownloading ? undefined : onClose}
+      onClose={isDownloading ? undefined : handleCloseOrCancel}
       maxWidth="md"
       fullWidth
       slotProps={{
