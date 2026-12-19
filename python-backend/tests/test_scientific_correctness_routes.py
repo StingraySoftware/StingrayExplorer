@@ -9,10 +9,10 @@ import json
 import httpx
 import numpy as np
 import pytest
-from stingray import EventList
 
 from main import create_app
 from services.state_manager import StateManager
+from tests.mission_rxte import observed_window
 from tests.backend_auth import (
     TEST_BACKEND_AUTH_HEADERS,
     TEST_BACKEND_SESSION_SECRET,
@@ -50,14 +50,12 @@ def strict_payload(response):
 async def test_pair_routes_reject_incompatible_physical_time(
     scientific_app, endpoint, extra, mismatch
 ):
-    rng = np.random.default_rng(20261029)
-    times = np.sort(rng.uniform(0.0, 64.0, 5_000))
-    first = EventList(time=times, gti=[[0.0, 64.0]], mjdref=55000, timesys="TDB")
-    second = EventList(
-        time=times.copy(), gti=[[0.0, 64.0]], mjdref=55000, timesys="TDB"
-    )
+    first = observed_window()
+    second = observed_window()
+    times = first.time.copy()
+    # Deliberately corrupt one physical reference of the same measured data.
     if mismatch == "mjdref":
-        second.mjdref = 55001
+        second.mjdref = first.mjdref + 1
     elif mismatch == "timesys":
         second.timesys = "TT"
     else:
@@ -95,11 +93,9 @@ async def test_pair_routes_reject_incompatible_physical_time(
 
 @pytest.mark.asyncio
 async def test_custom_gti_route_intersects_native_exposure(scientific_app):
-    events = EventList(
-        time=np.arange(0.125, 16.0, 0.25),
-        gti=[[0.0, 8.0], [12.0, 16.0]],
-        mjdref=55000,
-    )
+    events = observed_window(intervals=((0, 16),))
+    # Analysis selection excludes real observed arrivals in the middle gap.
+    events.gti = np.array([[0.0, 8.0], [12.0, 16.0]])
     state = scientific_app.state.state_manager
     state.add_event_data("screened", events)
     original_times = events.time.copy()
@@ -125,8 +121,14 @@ async def test_custom_gti_route_intersects_native_exposure(scientific_app):
     assert payload["success"] is True, payload
     selected = state.get_lightcurve_data("selected")
     np.testing.assert_array_equal(selected.gti, [[2.0, 8.0], [12.0, 14.0]])
+    expected_counts = []
+    for start, stop in ((2, 8), (12, 14)):
+        bins = np.arange(start, stop + 0.5, 0.5)
+        mask = (original_times >= start) & (original_times < stop)
+        expected_counts.extend(np.histogram(original_times[mask], bins=bins)[0])
     assert len(selected.time) == 16
-    assert np.sum(selected.counts) == 32
+    np.testing.assert_array_equal(selected.counts, expected_counts)
+    assert np.sum(selected.counts) == sum(expected_counts)
     assert selected.mjdref == events.mjdref
     np.testing.assert_array_equal(events.time, original_times)
     np.testing.assert_array_equal(events.gti, original_gti)
@@ -140,8 +142,7 @@ async def test_custom_gti_route_intersects_native_exposure(scientific_app):
 async def test_power_colour_route_rejects_unavailable_frequency_coverage(
     scientific_app, band_a, band_d
 ):
-    rng = np.random.default_rng(29)
-    events = EventList(time=np.sort(rng.uniform(0.0, 64.0, 5_000)), gti=[[0.0, 64.0]])
+    events = observed_window()
     state = scientific_app.state.state_manager
     state.add_event_data("observation", events)
     async with httpx.AsyncClient(

@@ -14,14 +14,17 @@ from services.analysis_helpers import (
     pair_binning_error,
 )
 from services.spectrum_service import SpectrumService
+from tests.mission_rxte import observed_window
+from tests import mission_nicer
 
 
 def events(**metadata):
-    return EventList(
-        time=np.linspace(0.1, 63.9, 1000),
-        gti=[[0.0, 64.0]],
-        **metadata,
-    )
+    observed = observed_window()
+    # Explicit reference overrides are negative-condition tests on genuine
+    # photons; they do not represent astrophysical reference alignment.
+    for key, value in metadata.items():
+        setattr(observed, key, value)
+    return observed
 
 
 @pytest.mark.parametrize(
@@ -80,10 +83,8 @@ def test_malformed_or_unsupported_reference_is_not_assumed_compatible(field, val
 
 
 def test_equivalent_metadata_spelling_is_accepted_without_mutation():
-    left = events(
-        mjdref=55000.0, timesys=" TT ", timeref="SOLARSYSTEM", ephem="JPL-DE430"
-    )
-    right = events(mjdref=55000.0, timesys="tt", timeref="solarsystem", ephem="de430")
+    left = events(timesys=" TDB ", timeref="SOLARSYSTEM", ephem="JPL-DE430")
+    right = events(timesys="tdb", timeref="solarsystem", ephem="de430")
     snapshots = [copy.deepcopy(vars(value)) for value in (left, right)]
     assert overlap_error(left, right, segment_size=64.0) is None
     for value, snapshot in zip((left, right), snapshots):
@@ -95,20 +96,29 @@ def test_equivalent_metadata_spelling_is_accepted_without_mutation():
                 assert vars(value)[key] == snapshot[key]
 
 
-def test_synthetic_defaults_and_both_unknown_metadata_remain_compatible():
+def test_missing_clock_metadata_on_both_measured_inputs_remains_compatible():
     left, right = events(), events()
+    assert overlap_error(left, right) is None
+    for field in ("timesys", "timeref", "ephem"):
+        setattr(left, field, None)
+        setattr(right, field, None)
+    left.mjdref = right.mjdref = 0
     assert overlap_error(left, right) is None
     left.mjdref = right.mjdref = None
     assert overlap_error(left, right) is None
 
 
 def test_unsorted_arrays_use_true_bounds_without_creating_lazy_gtis():
-    left = EventList(time=[9.0, 0.0, 10.0, 1.0], skip_checks=True)
-    right = EventList(time=[2.0, 3.0, 4.0], skip_checks=True)
+    left = observed_window(intervals=((0, 10),))
+    right = observed_window(intervals=((2, 5),))
+    # Reverse measured rows and their attached columns, retaining the clock.
+    left = left.apply_mask(np.arange(len(left.time))[::-1])
+    expected = left.time.copy()
+    left.gti = right.gti = None
     assert left._gti is None and right._gti is None
     assert overlap_error(left, right, segment_size=2.0) is None
     assert left._gti is None and right._gti is None
-    np.testing.assert_array_equal(left.time, [9.0, 0.0, 10.0, 1.0])
+    np.testing.assert_array_equal(left.time, expected)
 
 
 def test_disjoint_gtis_rejected_even_when_photon_spans_overlap():
@@ -151,10 +161,15 @@ def test_invalid_gtis_fail_preflight(gti):
     assert "GTI" in message
 
 
-@pytest.mark.parametrize("times", [[0.0, np.nan], [0.0, np.inf], [[0.0, 1.0]]])
-def test_invalid_time_arrays_fail_preflight(times):
+@pytest.mark.parametrize("damage", ["nan", "inf", "rank"])
+def test_invalid_time_arrays_fail_preflight(damage):
     left, right = events(), events()
-    left._time = np.asarray(times)
+    times = left.time.copy()
+    if damage == "rank":
+        times = times.reshape(1, -1)
+    else:
+        times[0] = np.nan if damage == "nan" else np.inf
+    left._time = times  # intentionally corrupt an actual measured array
     message = overlap_error(left, right)
     assert message is not None
     assert "time" in message.lower()
@@ -178,10 +193,9 @@ def test_cross_spectrum_rejects_different_days_before_publishing(state_manager, 
 
 
 def test_averaged_cross_uses_one_grid_for_noninteger_gti_start_offset(state_manager):
-    rng = np.random.default_rng(123)
-    photons = np.sort(rng.uniform(0.1, 63.9, 10000))
-    left = EventList(time=photons, gti=[[0.0, 64.0]])
-    right = EventList(time=photons, gti=[[0.1, 64.0]])
+    left = observed_window()
+    right = observed_window()
+    right.gti = np.array([[0.1, 64.0]])
     state_manager.add_event_data("left", left)
     state_manager.add_event_data("right", right)
     result = SpectrumService(state_manager).create_averaged_cross_spectrum(
@@ -196,16 +210,12 @@ def test_averaged_cross_uses_one_grid_for_noninteger_gti_start_offset(state_mana
 def test_averaged_cross_is_invariant_to_event_order_and_preserves_parents(
     state_manager,
 ):
-    rng = np.random.default_rng(123)
-    photons = np.sort(rng.uniform(0.0, 64.0, 10000))
-    order = rng.permutation(len(photons))
-    sorted_events = EventList(time=photons, gti=[[0.0, 64.0]], energy=photons + 1)
-    shuffled = EventList(
-        time=photons[order],
-        gti=[[0.0, 64.0]],
-        energy=(photons + 1)[order],
-        skip_checks=True,
-    )
+    sorted_events = observed_window()
+    order = np.random.default_rng(123).permutation(len(sorted_events.time))
+    # Permute the actual measured arrival/energy/PI records together.
+    shuffled = sorted_events.apply_mask(order)
+    assert np.any(np.diff(shuffled.time) < 0)
+    shuffled.gti = sorted_events.gti.copy()
     state_manager.add_event_data("sorted", sorted_events)
     state_manager.add_event_data("shuffled", shuffled)
     service = SpectrumService(state_manager)
@@ -218,8 +228,8 @@ def test_averaged_cross_is_invariant_to_event_order_and_preserves_parents(
     assert reference["success"] and permuted["success"], (reference, permuted)
     np.testing.assert_allclose(permuted["data"]["power"], reference["data"]["power"])
     np.testing.assert_allclose(permuted["data"]["power_phase"], 0.0, atol=1e-14)
-    np.testing.assert_array_equal(shuffled.time, photons[order])
-    np.testing.assert_array_equal(shuffled.energy, (photons + 1)[order])
+    for column in ("time", "pi", "energy"):
+        np.testing.assert_array_equal(getattr(shuffled, column), getattr(sorted_events, column)[order])
 
 
 @pytest.mark.parametrize("resolutions", [(0.1, 0.0), (0.0, 0.1), (0.1, 0.03)])
@@ -262,31 +272,32 @@ def test_touching_gtis_describe_continuous_exposure_but_positive_gaps_do_not():
 
 
 def test_analysis_copy_sorts_all_event_columns_stably_without_materializing_parent_gti():
+    time, pi, detectors, _ = mission_nicer.checked_observation()
+    i = np.flatnonzero(np.diff(time) == 0)[0]
+    selected = slice(i - 1, i + 3)
+    # Genuine coincident arrivals with different aligned detector and PI
+    # measurements; deliberately permute the measured rows without making photons.
+    order = np.array([3, 0, 1, 2])
+    parent = mission_nicer.reference_events()
     original = EventList(
-        time=[2.0, 0.0, 1.0, 1.0],
-        energy=[20.0, 0.0, 10.0, 11.0],
-        pi=[200, 0, 100, 101],
-        detector_id=[2, 0, 1, 3],
-        mjdref=55000,
-        timesys="tdb",
-        timeref="solarsystem",
-        ephem="de430",
-        dt=0.1,
-        skip_checks=True,
+        time=time[selected][order], energy=pi[selected][order] / 100,
+        pi=pi[selected][order], detector_id=detectors[selected][order],
+        mjdref=parent.mjdref, timesys=parent.timesys, timeref=parent.timeref,
+        ephem=parent.ephem, dt=parent.dt, skip_checks=True,
     )
     assert original._gti is None
     detached = analysis_event_copy(original)
-    np.testing.assert_array_equal(detached.time, [0.0, 1.0, 1.0, 2.0])
-    np.testing.assert_array_equal(detached.energy, [0.0, 10.0, 11.0, 20.0])
-    np.testing.assert_array_equal(detached.pi, [0, 100, 101, 200])
-    np.testing.assert_array_equal(detached.detector_id, [0, 1, 3, 2])
+    np.testing.assert_array_equal(detached.time, time[selected])
+    np.testing.assert_array_equal(detached.energy, pi[selected] / 100)
+    np.testing.assert_array_equal(detached.pi, pi[selected])
+    np.testing.assert_array_equal(detached.detector_id, detectors[selected])
     assert detached.dt == original.dt
     assert detached.mjdref == original.mjdref
     assert detached.timesys == original.timesys
     assert detached.timeref == original.timeref
     assert detached.ephem == original.ephem
     assert original._gti is None
-    np.testing.assert_array_equal(original.time, [2.0, 0.0, 1.0, 1.0])
+    np.testing.assert_array_equal(original.time, time[selected][order])
     detached.gti[0, 0] = -100
     assert original._gti is None
 
@@ -312,6 +323,6 @@ def test_pair_binning_accepts_a_requested_multiple_of_both_clocks():
 
 def test_epoch_comparison_does_not_round_away_input_precision():
     left, right = events(), events()
-    left.mjdref = np.longdouble(55000)
+    left.mjdref = np.longdouble(left.mjdref)
     right.mjdref = np.nextafter(left.mjdref, np.longdouble(np.inf))
     assert overlap_error(left, right) is not None

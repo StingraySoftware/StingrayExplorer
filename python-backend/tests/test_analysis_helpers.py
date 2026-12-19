@@ -10,7 +10,6 @@ Covers the two defects fixed in analysis_helpers.py:
   for an unsorted event list.
 """
 
-import os
 import subprocess
 import sys
 import threading
@@ -22,21 +21,9 @@ import pytest
 
 from services import analysis_helpers
 from services.analysis_helpers import collect_warnings, overlap_error
+from tests.mission_rxte import empty_pi_band, observed_window
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
-
-# Child processes select their warnings mode with -X only, so the mode is never
-# inherited from however this suite itself happens to have been launched.
-CHILD_ENV = {k: v for k, v in os.environ.items()
-             if k != "PYTHON_CONTEXT_AWARE_WARNINGS"}
-
-
-class FakeEvents:
-    """Minimal stand-in for an EventList: overlap_error only touches ``.time``."""
-
-    def __init__(self, time):
-        self.time = np.asarray(time, dtype=float)
-
 
 # --------------------------------------------------------------------------
 # collect_warnings thread safety
@@ -226,11 +213,10 @@ def test_context_aware_branch_isolates_overlapping_captures():
     """
     script = _CONTEXT_AWARE_CHILD.format(backend=str(BACKEND_ROOT))
     proc = subprocess.run(
-        [sys.executable, "-X", "context_aware_warnings=1", "-c", script],
+        [sys.executable, "-B", "-X", "context_aware_warnings=1", "-c", script],
         capture_output=True,
         text=True,
         timeout=120,
-        env=CHILD_ENV,
     )
     assert proc.returncode == 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
     assert "OK" in proc.stdout
@@ -275,7 +261,7 @@ print("OK")
 @pytest.mark.parametrize(
     "extra_args, expect_context_aware",
     [
-        pytest.param([], False, id="lock-fallback"),
+        pytest.param(["-X", "context_aware_warnings=0"], False, id="lock-fallback"),
         pytest.param(
             ["-X", "context_aware_warnings=1"], True, id="context-aware"
         ),
@@ -291,11 +277,10 @@ def test_capture_survives_the_log_stream_showwarning_hook(
         backend=str(BACKEND_ROOT), expect_context_aware=expect_context_aware
     )
     proc = subprocess.run(
-        [sys.executable, *extra_args, "-c", script],
+        [sys.executable, "-B", *extra_args, "-c", script],
         capture_output=True,
         text=True,
         timeout=120,
-        env=CHILD_ENV,
     )
     assert proc.returncode == 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
     assert "OK" in proc.stdout
@@ -326,54 +311,49 @@ def test_collect_warnings_deduplicates_and_releases_the_lock_on_error():
 # --------------------------------------------------------------------------
 
 
+def _without_gtis(intervals=((0, 64),), *, reverse=False):
+    measured = observed_window(intervals=intervals)
+    if reverse:
+        measured = measured.apply_mask(np.arange(len(measured.time))[::-1])
+    # Exercise conservative photon-span inference using real measurements only.
+    measured.gti = None
+    return measured
+
+
 def test_overlap_error_accepts_unsorted_lists_that_do_overlap():
-    """Two fully simultaneous observations must not be rejected when unsorted.
-
-    Permuting the times so that ``time[0] > time[-1]`` used to make
-    ``stop <= start``, producing a bogus "no overlapping time range" rejection.
-    """
-    sorted_times = np.linspace(0.0, 100.0, 501)
-    shuffled = sorted_times.copy()
-    rng = np.random.default_rng(7)
-    rng.shuffle(shuffled)
-    assert shuffled[0] > shuffled[-1], "fixture is not exercising the bug"
-
-    unsorted_events = FakeEvents(shuffled)
-    sorted_events = FakeEvents(sorted_times)
-
+    """Two fully simultaneous observations must not be rejected when unsorted."""
+    sorted_events = _without_gtis()
+    unsorted_events = _without_gtis(reverse=True)
+    assert unsorted_events.time[0] > unsorted_events.time[-1]
+    np.testing.assert_array_equal(unsorted_events.time[::-1], sorted_events.time)
     assert overlap_error(unsorted_events, sorted_events) is None
     assert overlap_error(sorted_events, unsorted_events) is None
     assert overlap_error(unsorted_events, unsorted_events) is None
+    assert sorted_events._gti is None and unsorted_events._gti is None
 
 
 def test_overlap_error_uses_true_span_for_the_segment_size_check():
-    """The segment check must measure the real overlap, not the stored endpoints."""
-    shuffled = np.array([50.0, 0.0, 100.0, 25.0, 49.0])
-    events = FakeEvents(shuffled)
-    other = FakeEvents(np.linspace(0.0, 100.0, 11))
-
-    # True overlap is 100s: a 60s segment fits, a 120s segment does not.
+    """The segment check must measure the real overlap, not stored endpoints."""
+    events = _without_gtis(reverse=True)
+    other = _without_gtis()
+    span = float(np.max(other.time) - np.min(other.time))
+    assert span > 60
     assert overlap_error(events, other, segment_size=60.0) is None
     message = overlap_error(events, other, segment_size=120.0)
     assert message is not None
-    assert "100.0s" in message
+    assert f"{span:.1f}s" in message
 
 
 def test_overlap_error_still_rejects_genuinely_disjoint_lists():
-    """The min/max fix must not weaken the real rejection, and must report the
-    true spans in the message."""
-    early = FakeEvents([5.0, 1.0, 9.0, 3.0])
-    late = FakeEvents([40.0, 20.0, 30.0])
-
+    """The min/max fix must not weaken real rejection or its span diagnostics."""
+    early = _without_gtis(intervals=((0, 8),), reverse=True)
+    late = _without_gtis(intervals=((24, 32),), reverse=True)
     message = overlap_error(early, late)
-    assert message is not None
-    assert "no overlapping time range" in message
-    assert "1.0-9.0s" in message
-    assert "20.0-40.0s" in message
+    assert message is not None and "no overlapping time range" in message
+    for measured in (early, late):
+        assert f"{measured.time.min():.1f}-{measured.time.max():.1f}s" in message
 
 
 def test_overlap_error_rejects_empty_lists():
-    assert (
-        overlap_error(FakeEvents([]), FakeEvents([1.0, 2.0]))
-        == "one of the event lists contains no events"
-    )
+    empty = empty_pi_band(((0, 8),))
+    assert overlap_error(empty, observed_window(intervals=((0, 8),))) == "one of the event lists contains no events"
