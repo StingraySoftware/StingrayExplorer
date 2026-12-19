@@ -1,8 +1,8 @@
 """Independent saved Pulsar products and complete tabular export acceptance.
 
-Verify measured RXTE arrays and identity through independent project and table
-readers. The legacy continuous-calibration input remains separate until an
-observation with a suitable clock is available.
+Verify measured RXTE and NuSTAR arrays and identity through independent
+project and table readers. NuSTAR calibration is a conditional ideal-Poisson
+model check, not an astrophysical significance claim.
 """
 
 from copy import deepcopy
@@ -16,7 +16,6 @@ import zipfile
 from astropy import units as u
 import numpy as np
 import pytest
-from stingray import EventList
 
 from services.io_utility_service import IOUtilityService
 from services.project_service import ProjectService
@@ -25,6 +24,8 @@ from services.state_manager import StateManager
 from tests.pulsar_export_reference import _assert_complete_export, _read_export
 from tests.mission_rxte import empty_pi_band, local_epoch_events
 from tests.mission_session import grant, grant_session as grant_session
+from tests.mission_nustar import EPOCH, FREQUENCY, magnetar_events
+from tests.test_search_calibration import independent_nustar_null, nustar_settings
 
 
 def _exact_tree(actual, expected):
@@ -45,37 +46,6 @@ def _exact_tree(actual, expected):
             _exact_tree(received, original)
     else:
         assert actual == expected
-
-
-def _legacy_continuous_events(*, offset="0", with_gaps=True):
-    """A declared 2-Hz pulse profile plus deterministic uniform background.
-
-    Relative event offsets are exact binary fractions. Large-epoch tests use
-    the native long-double dtype and representable ULPs rather than assuming
-    that every platform supplies an extended-precision C long double.
-    """
-    origin = np.longdouble(offset)
-    pulse_phase = np.array([9, 10, 11, 12, 13, 39, 40], dtype=np.longdouble) / 64
-    pulse = np.concatenate([(cycle + pulse_phase) / 2 for cycle in range(32)])
-    background = (np.arange(256, dtype=np.longdouble) + np.longdouble("0.5")) / 16
-    relative = np.sort(np.concatenate([pulse, background]))
-    intervals = np.array(
-        [[0, 6], [8, 16]] if with_gaps else [[0, 16]], dtype=np.longdouble
-    )
-    keep = np.zeros(len(relative), dtype=bool)
-    for start, stop in intervals:
-        keep |= (relative >= start) & (relative < stop)
-    event_list = EventList(
-        time=origin + relative[keep],
-        gti=origin + intervals,
-        mjdref=np.longdouble("59000.125"),
-        dt=0.0,
-    )
-    event_list.timesys = "tdb"
-    event_list.timeref = "solarsystem"
-    event_list.ephem = "de440"
-    event_list.mission = "synthetic coherent fixture"
-    return event_list
 
 
 def _observed_events(*, with_gaps=True, large_clock=False):
@@ -167,16 +137,11 @@ def _make_product_state(
     large_clock=False,
     frequency_count=65,
     event_resolution=None,
-    legacy_calibration=False,
 ):
     from services.pulsar_service import PulsarService
 
     state = StateManager()
-    source = (
-        _legacy_continuous_events()
-        if legacy_calibration
-        else _observed_events(with_gaps=with_gaps, large_clock=large_clock)
-    )
+    source = _observed_events(with_gaps=with_gaps, large_clock=large_clock)
     if event_resolution is not None:
         source.dt = event_resolution
         source.time = np.floor(source.time / event_resolution) * event_resolution
@@ -1034,24 +999,23 @@ def test_spin_solution_and_conditional_search_draws_survive_export(
 def _spin_solution_and_conditional_search_draws_survive_export(tmp_path, format_name):
     from services.pulsar_service import PulsarService
 
-    state, _ = _make_product_state("fold", legacy_calibration=True)
+    state = StateManager()
+    events = magnetar_events(initial_gtis=8)
+    assert len(events.time) == 212 and events.dt == 0
+    state.add_event_data("coherent", events)
+    settings = nustar_settings("z2_n", refine_peak=True)
+    settings.update(
+        frequency_min=FREQUENCY - 0.002,
+        frequency_max=FREQUENCY + 0.002,
+        frequency_count=41,
+        reference_time=EPOCH,
+    )
     response = PulsarService(state).search(
         {
             "event_list_name": "coherent",
             "expected_event_list_id": state.get_event_identity("coherent"),
             "output_name": "calibrated",
-            "frequency_min": 1.99,
-            "frequency_max": 2.01,
-            "frequency_count": 5,
-            "fdot": -1e-5,
-            "fddot": 2e-8,
-            "method": "z2_n",
-            "refine_peak": True,
-            "calibration": {
-                "null_model": "conditional_homogeneous_poisson",
-                "simulations": 99,
-                "seed": 186,
-            },
+            **settings,
         }
     )
     assert response["success"], response["message"]
@@ -1065,6 +1029,19 @@ def _spin_solution_and_conditional_search_draws_survive_export(tmp_path, format_
     assert record["refinement"]["status"] == "fitted"
     null = metadata["pulsar_product"]["inference"]["calibration"]
     assert len(null["maxima"]) == 99 and null["seed"] == 186
+    np.testing.assert_allclose(
+        null["maxima"], independent_nustar_null(events, settings), rtol=0, atol=2e-10
+    )
+    assert "excludes red noise, dead time" in record["inference"]["interpretation"]
+    assert any("TIMEREF places times at the observer" in warning for warning in record["warnings"])
+    if format_name == "ecsv":
+        project = tmp_path / "conditional.srproj"
+        result = ProjectService(state).save(str(project), grant(project, "write"), {})
+        assert result["success"], result["message"]
+        restored = StateManager()
+        result = ProjectService(restored).reopen(str(project), grant(project, "read"))
+        assert result["success"], result["message"]
+        _exact_tree(restored.get_analysis_result("calibrated"), record)
 
 
 @pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
