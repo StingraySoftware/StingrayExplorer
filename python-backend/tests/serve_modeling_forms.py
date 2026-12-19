@@ -14,7 +14,7 @@ import uvicorn
 
 from models.event_selection import EventSelection
 from routes.job_routes import cancel_job, get_job, get_job_result
-from routes.modeling_routes import fit_psd, get_psd_fit, list_psd_fits, list_psd_inputs
+from routes.modeling_routes import compare_psd_fits, fit_psd, get_psd_fit, list_psd_fits, list_psd_inputs
 from routes.posterior_routes import (
     get_psd_posterior, list_posterior_fit_inputs, list_psd_posteriors, sample_psd_posterior,
 )
@@ -128,12 +128,13 @@ async def run():
         app.add_api_route(prefix + path, operation, methods=["GET"])
     app.add_api_route(prefix + "fit", fit_psd, methods=["POST"])
     app.add_api_route(prefix + "sample", sample_psd_posterior, methods=["POST"])
+    app.add_api_route(prefix + "compare", compare_psd_fits, methods=["POST"])
     app.add_api_route("/api/jobs/{job_id}", get_job, methods=["GET"])
     app.add_api_route("/api/jobs/{job_id}/result", get_job_result, methods=["GET"])
     app.add_api_route("/api/jobs/{job_id}/cancel", cancel_job, methods=["POST"])
     release = asyncio.Event()
     hold = None
-    submissions = {"fit": [], "sample": []}
+    submissions = {"fit": [], "sample": [], "compare": []}
 
     @app.middleware("http")
     async def restrict(request: Request, call_next):
@@ -166,7 +167,7 @@ async def run():
                     if record and request.query_params.get("expected_result_id") == record["result_id"]:
                         return await call_next(request)
             return Response(status_code=403)
-        if request.method != "POST" or path not in (prefix + "fit", prefix + "sample"):
+        if request.method != "POST" or path not in (prefix + "fit", prefix + "sample", prefix + "compare"):
             return Response(status_code=403)
         if not 0 < int(request.headers.get("content-length", 0)) <= 4096:
             return Response(status_code=403)
