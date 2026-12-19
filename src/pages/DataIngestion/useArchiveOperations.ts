@@ -2,6 +2,23 @@ import { useCallback, useEffect, useRef } from 'react';
 import { subscribeBackendEpoch } from '@/api/backendEpoch';
 import { onWorkspaceRestored } from '@/api/workspaceSession';
 
+/** A disconnected stream can lose the receipt after the exclusive save. */
+export function archiveDownloadNotice(error: unknown, signal: AbortSignal, terminal: boolean) {
+  const message = error instanceof Error ? error.message : 'Download failed';
+  if (terminal) {
+    return message === 'Download cancelled'
+      ? { type: 'info', title: 'Download cancelled', message } as const
+      : { type: 'error', title: 'Download Failed', message } as const;
+  }
+  const cancelled = signal.aborted || (error instanceof DOMException && error.name === 'AbortError');
+  return {
+    type: 'warning',
+    title: cancelled ? 'Cancellation requested' : 'Download unconfirmed',
+    message: (cancelled ? 'Cancellation requested. The file may already have been saved.' : message) +
+      ' Check the destination before retrying. Existing files will not be overwritten.',
+  } as const;
+}
+
 /** A listing, native destination picker and download share one dialog lifetime. */
 export function useArchiveOperations() {
   const operationId = useRef(0);

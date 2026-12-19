@@ -164,6 +164,11 @@ Browse HEASARC
    list. Close the file browser to cancel a pending file listing. If the
    listing fails, use **Retry** to request it again.
 
+   **Cancel Download** requests cancellation. A completed file can remain
+   if the final save happened before the cancellation reached the backend.
+   If the app cannot confirm the outcome, check the destination before
+   retrying. A retry will never overwrite a file.
+
 Light Curve
    Choose a binned light curve from a NICER, Swift-XRT, RXTE or generic
    OGIP FITS file. The chooser reads table and band information from the

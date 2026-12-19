@@ -38,7 +38,7 @@ import {
   FileType,
 } from '@/api/archiveApi';
 import { useUIStore } from '@/store/uiStore';
-import { useArchiveOperations } from './useArchiveOperations';
+import { archiveDownloadNotice, useArchiveOperations } from './useArchiveOperations';
 import { archiveSizeWarning, downloadGuidance, exceedsEventLimit } from './sizeLimits';
 
 interface ObsData {
@@ -59,7 +59,7 @@ interface FileBrowserDialogProps {
 }
 
 interface DownloadState {
-  status: 'idle' | 'downloading' | 'complete' | 'error';
+  status: 'idle' | 'downloading' | 'complete' | 'error' | 'info' | 'warning';
   message: string;
   percent: number;
   error?: string;
@@ -469,8 +469,8 @@ const FileBrowserDialog: React.FC<FileBrowserDialogProps> = ({
     operationIdRef.current = operationId;
     operationControllerRef.current = abortController;
 
+    let receivedTerminalEvent = false;
     try {
-      let receivedTerminalEvent = false;
       for await (const event of archiveApi.downloadToDiskSSE({
         url: fileInfo.url,
         destination_path: destination.path,
@@ -537,23 +537,14 @@ const FileBrowserDialog: React.FC<FileBrowserDialogProps> = ({
       if (operationIdRef.current !== operationId) {
         return;
       }
-      const errorMsg =
-        abortController.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')
-          ? 'Download cancelled'
-          : err instanceof Error
-            ? err.message
-            : 'Download failed';
+      const notice = archiveDownloadNotice(err, abortController.signal, receivedTerminalEvent);
       setDownloadState({
-        status: 'error',
-        message: errorMsg,
+        status: notice.type,
+        message: notice.message,
         percent: 0,
-        error: errorMsg,
+        error: notice.type === 'error' ? notice.message : undefined,
       });
-      addNotification({
-        type: 'error',
-        title: 'Download Failed',
-        message: errorMsg,
-      });
+      addNotification(notice);
     } finally {
       if (operationControllerRef.current === abortController) {
         operationControllerRef.current = null;
@@ -690,8 +681,8 @@ const FileBrowserDialog: React.FC<FileBrowserDialogProps> = ({
             {/* Download progress/status */}
             {downloadState.status !== 'idle' && (
               <Box sx={{ mt: 2 }}>
-                {downloadState.status === 'error' ? (
-                  <Alert severity="error">{downloadState.message}</Alert>
+                {downloadState.status === 'error' || downloadState.status === 'info' || downloadState.status === 'warning' ? (
+                  <Alert severity={downloadState.status}>{downloadState.message}</Alert>
                 ) : downloadState.status === 'complete' ? (
                   <Alert severity="success">{downloadState.message}</Alert>
                 ) : (

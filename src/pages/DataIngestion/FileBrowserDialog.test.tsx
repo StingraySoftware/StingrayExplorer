@@ -185,10 +185,13 @@ describe('FileBrowserDialog secure archive download', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Cancel Download' }));
 
     expect(observedSignal?.aborted).toBe(true);
-    expect(await screen.findByText('Download cancelled')).toBeInTheDocument();
+    expect(await screen.findByText(/Cancellation requested.*Check the destination before retrying/)).toBeInTheDocument();
     expect(onDownloadComplete).not.toHaveBeenCalled();
     expect(addNotification).toHaveBeenCalledWith(
-      expect.objectContaining({ title: 'Download Failed', message: 'Download cancelled' })
+      expect.objectContaining({
+        type: 'warning', title: 'Cancellation requested',
+        message: expect.stringContaining('The file may already have been saved.'),
+      })
     );
     expect(rawSaveFile).not.toHaveBeenCalled();
     expect(rawShowItemInFolder).not.toHaveBeenCalled();

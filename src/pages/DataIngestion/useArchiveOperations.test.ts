@@ -2,7 +2,7 @@ import { renderHook } from '@testing-library/react';
 import { expect, it } from 'vitest';
 import { archiveApi } from '@/api/archiveApi';
 import { restoreWorkspaceSession, workspaceSession } from '@/api/workspaceSession';
-import { useArchiveOperations } from './useArchiveOperations';
+import { archiveDownloadNotice, useArchiveOperations } from './useArchiveOperations';
 
 // GX 349+2, PN_source_lightcurve_raw.lc, primary OBS_ID and DATE-OBS.
 // Only the observation identifiers are used. Both requests are cancelled
@@ -17,6 +17,10 @@ it('cancels the actual file-list request before dispatch when the dialog closes'
   expect(signal.aborted).toBe(true);
   expect(result.current.operationId.current).toBeGreaterThan(id);
   expect(await response).toMatchObject({ success: false, error: 'cancelled', data: null });
+  const notice = archiveDownloadNotice(signal.reason, signal, false);
+  expect(notice.type).toBe('warning');
+  expect(notice.title).toBe('Cancellation requested');
+  expect(notice.message).toMatch(/may already have been saved.*Check the destination/i);
   unmount();
 });
 
