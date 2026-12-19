@@ -4,10 +4,10 @@ import numpy as np
 import pytest
 from astropy import units as u
 from astropy.table import Table
-from stingray.simulator.simulator import Simulator
 
 from services.curve_transforms import CurveTransformRequest, CurveTransformService
 from services.state_manager import StateManager
+from tests.check_rxte_impulse import check_response
 from tests.mission_rxte import reference_events
 from tests.mission_session import grant, grant_session as grant_session
 
@@ -22,40 +22,6 @@ def prepare(**options):
         **{"delay_bins": 80, "width_bins": 40, "intensity": 0.1, **options},
     )
     return state, source, request
-
-
-def check_response(source, result, runs, delay=80, width=40, height=0.1):
-    dt = source.dt
-    simulator = Simulator(dt=dt, N=len(source.time), mean=source.meancounts, rms=0)
-    kernel = simulator.simple_ir(delay * dt, width * dt, height)
-    times, counts, errors, gtis = [], [], [], []
-    for region in runs:
-        driver = source.counts[region]
-        time = source.time[region]
-        first = len(kernel) - 1
-        direct = simulator.simulate(driver, kernel, "full")
-        valid = direct.counts[first:len(driver)]
-        indices = np.arange(first, len(driver))[:, None] - np.arange(delay, delay + width)
-        expected = driver[indices].sum(axis=1) * height
-        np.testing.assert_allclose(valid, expected, rtol=2e-13, atol=1e-12)
-        variance = driver if source.err_dist == "poisson" else source.counts_err[region] ** 2
-        times.extend(time[first:])
-        counts.extend(expected)
-        errors.extend(np.sqrt(variance[indices].sum(axis=1)) * height)
-        gtis.append([time[first] - dt / 2, time[-1] + dt / 2])
-    np.testing.assert_array_equal(result.time, times)
-    np.testing.assert_array_equal(result.gti, gtis)
-    np.testing.assert_allclose(result.counts, counts, rtol=2e-13, atol=1e-12)
-    np.testing.assert_allclose(result.counts_err, errors, rtol=2e-13, atol=1e-12)
-    assert result.dt == dt and result.err_dist == "gauss"
-    for field in ("mjdref", "mission", "instr", "timesys", "timeref", "ephem"):
-        assert getattr(result, field, None) == getattr(source, field, None)
-    identity = result.result_identity
-    assert identity["operation"] == "lightcurve_impulse"
-    assert identity["parameters"]["delay_bins"] == delay
-    assert identity["parameters"]["width_bins"] == width
-    assert identity["parameters"]["intensity"] == height
-    assert any("prediction" in message for message in identity["warnings"])
 
 
 def _round_trip(root):

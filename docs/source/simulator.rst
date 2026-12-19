@@ -29,6 +29,10 @@ or the supplied Gaussian measurement variance. The estimates assume
 independent driver measurements and fixed response weights. Overlapping
 predictions are correlated. The output is a model light curve with
 propagated Gaussian errors. Do not interpret it as new photon data.
+Stingray 2.3.2 can issue a general warning about Poisson assumptions
+when constructing a Gaussian light curve. Check the exported
+``err_dist`` and ``counts_err`` before further analysis. Use a method
+that accepts measured Gaussian errors and accounts for correlations.
 
 The calculation uses full convolution and keeps only indices from
 D + W − 1 through the last observed bin of each continuous run.
@@ -44,6 +48,11 @@ width. Choose ``echo`` and **Apply transformation**. Expect 673
 predictions and gain 4. Use **View echo** to inspect them or
 **Export echo** to save an ECSV table with the source identity,
 response parameters, count errors and retained good times.
+Save the project. From ``python-backend``, run
+``python -m tests.check_rxte_impulse PROJECT.srproj echo.ecsv``.
+The checker compares all predictions to Stingray and independent sums,
+allowing relative error 2 × 10⁻¹³ and absolute error 10⁻¹² counts
+for FFT roundoff. Times, units and exported values must match exactly.
 
 Generating an observation
 ----------------------------------------
