@@ -1619,3 +1619,16 @@ parameter and does not establish a detector calibration.
 .. code-block:: console
 
    python -m tests.check_mission_fft --check /path/to/fft-combined.srproj
+
+Reopen ``fft-combined.srproj`` in a fresh desktop profile. Confirm the
+original model, FAD and energy plots are read-only snapshots. Keep the
+same settings and recompute under ``crab_model_units``, ``crab_fad_units``
+and ``m82_energy_rechecked``. Expect the overlap explanation for the two
+unavailable lag errors. Save as ``fft-units.srproj``. Use **Export result**
+for the new FAD result and choose ECSV in General I/O. Export alongside
+the projects as ``crab_fad_units.ecsv``. Verify the original records,
+new identities, exact values and exported units.
+
+.. code-block:: console
+
+   python -m tests.check_mission_fft --reopened /path/to/fft-units.srproj

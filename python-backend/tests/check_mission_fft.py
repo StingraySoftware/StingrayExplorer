@@ -5,6 +5,8 @@ from hashlib import sha256
 from pathlib import Path
 from zipfile import ZipFile
 
+from astropy import units as u
+from astropy.table import Table
 import numpy as np
 from stingray import AveragedCrossspectrum, AveragedPowerspectrum
 from stingray.deadtime.fad import FAD
@@ -216,13 +218,59 @@ def check_energy(state, views, dataset):
         print(name, identity["result_id"], "2 bands")
 
 
+def check_reopened(path):
+    """Compare new results with the preserved native project and ECSV."""
+    ids, state, views = read(path)
+    old_ids, previous, _ = read(path.with_name("fft-combined.srproj"))
+    assert ids == old_ids
+    records = state["analysis_results"]
+    for name, old in previous["analysis_results"].items():
+        assert records[name] == old
+    for name, label, fields in (
+        ("crab_fad", "FAD Correction", ("freq", "pds1", "pds2", "ptot", "cs", "cs_real")),
+        ("crab_model", "Dead-time PDS Correction",
+         ("freq", "power_uncorrected", "power_model", "power_corrected")),
+        ("m82_energy", "Variable Energy Spectrum",
+         ("energy", "rms", "rms_error", "counts", "counts_error", "lag", "lag_error")),
+    ):
+        new_name = name + ("_rechecked" if name == "m82_energy" else "_units")
+        new, old = records[new_name], records[name]
+        identity = new["provenance"]["result_id"]
+        assert identity == views[label]["resultIdentity"]["resultId"]
+        assert identity != old["provenance"]["result_id"]
+        assert new["provenance"]["input_source"] == old["provenance"]["input_source"]
+        for field in fields:
+            np.testing.assert_array_equal(new[field], old[field])
+        if name == "m82_energy":
+            assert any("overlap the reference" in w for w in new["warnings"])
+            assert not any("coherence is zero" in w for w in new["warnings"])
+        else:
+            power_unit = u.one if name == "crab_model" else u.Hz**-1
+            for field in fields:
+                assert u.Unit(new["metadata"]["units"][field]) == (
+                    u.Hz if field == "freq" else power_unit
+                )
+        print(new_name, identity)
+    table = Table.read(path.with_name("crab_fad_units.ecsv"))
+    fad = records["crab_fad_units"]
+    assert table.colnames == ["freq", "pds1", "pds2", "ptot", "cs", "cs_real"]
+    for field in table.colnames:
+        assert table[field].unit == (u.Hz if field == "freq" else u.Hz**-1)
+        np.testing.assert_array_equal(table[field], fad[field])
+    assert table.meta["provenance"]["result_id"] == fad["provenance"]["result_id"]
+    print("All saved values and ECSV units match")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--prepare", type=Path)
     action.add_argument("--check", type=Path)
+    action.add_argument("--reopened", type=Path)
     args = parser.parse_args()
     if args.prepare:
         prepare(args.prepare.resolve())
+    elif args.reopened:
+        check_reopened(args.reopened.resolve())
     else:
         check(args.check.resolve())
