@@ -1,10 +1,12 @@
 """Disposable loopback ingestion routes, genuine files, grants and worker jobs."""
 
 import asyncio
+import bz2
 from collections import Counter
 from contextlib import redirect_stdout
 import gzip
 import json
+import lzma
 from pathlib import Path
 import shutil
 import socket
@@ -39,6 +41,12 @@ def files(root, large_source=None):
         "scalar": root / "nicer-measured.lc",
         "bands": root / "nicer-bands.lc",
         "export": root / "nicer-export.ecsv",
+        "nicer-bz2": root / "ni2300020114_0mpu7_cl.evt.bz2",
+        "nicer-xz": root / "ni2300020114_0mpu7_cl.evt.xz",
+        "nustar-det3": root / "nu30001023002A01_det3.evt",
+        "response-gz": root / "nuAdet3_20100101v002.rmf.gz",
+        "response-bz2": root / "nuAdet3_20100101v002.rmf.bz2",
+        "response-xz": root / "nuAdet3_20100101v002.rmf.xz",
     }
     mission_nicer.checked_observation()
     mission_rxte.checked_observation()
@@ -70,6 +78,41 @@ def files(root, large_source=None):
             assert header["NAXIS2"] == 111901188
         paths["large"] = large
     return paths
+
+
+def prepare_selection(key, paths):
+    """Retain real alternate transport encodings only when a test selects them."""
+    path = paths[key]
+    if path.exists():
+        return path
+    encoders = {"gz": gzip.open, "bz2": bz2.open, "xz": lzma.open}
+    if key in {"nicer-bz2", "nicer-xz"}:
+        with gzip.open(paths["nicer"], "rb") as source, encoders[key.split("-")[-1]](path, "xb") as target:
+            shutil.copyfileobj(source, target)
+    elif key == "nustar-det3":
+        from tests.mission_nustar import observation_path, reference_events
+
+        # Select the measured rows for the historical FPMA DET3 response.
+        # Preserve the native event timing and GTI records, and retain the
+        # explicit detector identity in the derived FITS event product.
+        reference_events()
+        with fits.open(observation_path()) as hdus:
+            events = hdus["EVENTS"]
+            events.data = events.data[events.data["DET_ID"] == 3]
+            assert len(events.data) == 7282
+            events.header["DETNAM"] = "DET3"
+            hdus.writeto(path, checksum=True)
+    elif key.startswith("response-"):
+        from tests.test_io_utility_service import measured_response_copy
+
+        # Re-encode the actual checked CALDB EBOUNDS rows, without recreating
+        # or inventing any detector response measurements.
+        plain = path.parent / "nuAdet3_20100101v002.rmf"
+        if not plain.exists():
+            measured_response_copy(plain)
+        with plain.open("rb") as source, encoders[key.split("-")[-1]](path, "xb") as target:
+            shutil.copyfileobj(source, target)
+    return path
 
 
 async def run():
@@ -106,6 +149,7 @@ async def run():
     requests = Counter()
     held = {}
     armed = []
+    response_bounds = None
     output = sys.stdout
 
     def message(value):
@@ -140,9 +184,11 @@ async def run():
         return response
 
     async def command(value):
+        nonlocal response_bounds
         action = value["action"]
         if action == "select":
-            return [{"path": str(paths[key]), "grant": grant(paths[key], "read")} for key in value["keys"]]
+            selected = [prepare_selection(key, paths) for key in value["keys"]]
+            return [{"path": str(path), "grant": grant(path, "read")} for path in selected]
         if action == "save":
             path = paths["export"]
             return {"path": str(path), "grant": grant(path, "write")}
@@ -200,6 +246,26 @@ async def run():
             np.testing.assert_array_equal(events.pi, channels[selected])
             np.testing.assert_array_equal(events.detector_id, detectors[selected])
             np.testing.assert_allclose(events.energy, channels[selected] / 100, rtol=2e-15, atol=0)
+            return len(events.time)
+        elif action == "verify-calibrated-response":
+            from tests.test_mission_response import checked_bounds
+
+            events = state.get_event_data(value["name"])
+            if response_bounds is None:
+                response_bounds = checked_bounds()
+            channels, lower, upper = response_bounds
+            with fits.open(paths["nustar-det3"]) as hdus:
+                original = hdus["EVENTS"].data
+                np.testing.assert_array_equal(events.time, original["TIME"])
+                np.testing.assert_array_equal(events.pi, original["PI"])
+                np.testing.assert_array_equal(events.detector_id, original["DET_ID"])
+                intervals = hdus["GTI"].data
+                np.testing.assert_array_equal(events.gti, np.column_stack((intervals["START"], intervals["STOP"])))
+                indices = np.searchsorted(channels, original["PI"])
+                expected = (lower[indices].astype(float) + upper[indices]) / 2
+                np.testing.assert_array_equal(events.energy, expected)
+            identity = events.rmf_conversion_provenance["parameters"]["response_identity"]
+            assert identity["mission"] == "NuSTAR" and identity["detector"] == "DET3"
             return len(events.time)
         else:
             raise ValueError(f"Unexpected ingestion control {action}")

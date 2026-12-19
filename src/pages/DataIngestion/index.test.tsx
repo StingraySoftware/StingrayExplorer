@@ -11,6 +11,12 @@ it('does not recognize pickle as an allowed event input format', () => {
   expect(detectFormatFromExtension(OBSERVATION + '.ecsv')).toBe('ascii.ecsv');
 });
 
+it('retains the OGIP reader for the genuine observation in each supported compressed encoding', () => {
+  for (const suffix of ['', '.gz', '.bz2', '.xz']) {
+    expect(detectFormatFromExtension(OBSERVATION + suffix)).toBe('ogip');
+  }
+});
+
 it('rejects non-HTTPS mission archive source URLs before submission', () => {
   const file = `${ARCHIVE}/${OBSERVATION}.gz`;
   expect(validateRemoteSourceUrl(`https://${file}`)).toBeNull();

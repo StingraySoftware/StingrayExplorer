@@ -112,15 +112,26 @@ export interface LastLoadedFilesData {
 const EVENT_FILE_FILTERS = [
   {
     name: 'FITS / OGIP Event Files',
-    extensions: ['fits', 'fit', 'fts', 'evt', 'gz', 'fits.gz', 'fit.gz', 'fts.gz', 'evt.gz'],
+    extensions: [
+      'fits', 'fit', 'fts', 'evt', 'gz', 'bz2', 'xz',
+      'fits.gz', 'fit.gz', 'fts.gz', 'evt.gz',
+      'fits.bz2', 'fit.bz2', 'fts.bz2', 'evt.bz2',
+      'fits.xz', 'fit.xz', 'fts.xz', 'evt.xz',
+    ],
   },
   { name: 'HDF5 Event Files', extensions: ['hdf5', 'h5'] },
   { name: 'ECSV Event Files', extensions: ['ecsv'] },
 ];
 
 const RMF_FILE_FILTERS = [
-  { name: 'Response Matrix Files', extensions: ['rmf', 'rsp'] },
-  { name: 'FITS Files', extensions: ['fits', 'fit'] },
+  {
+    name: 'Response Matrix Files',
+    extensions: ['rmf', 'rsp', 'gz', 'bz2', 'xz', 'rmf.gz', 'rsp.gz', 'rmf.bz2', 'rsp.bz2', 'rmf.xz', 'rsp.xz'],
+  },
+  {
+    name: 'FITS Files',
+    extensions: ['fits', 'fit', 'gz', 'bz2', 'xz', 'fits.gz', 'fit.gz', 'fits.bz2', 'fit.bz2', 'fits.xz', 'fit.xz'],
+  },
 ];
 
 const TIMING_PRECISION_HELP = 'Request extended timing precision where supported. The reader and platform determine the precision. On Apple silicon, long double has the same precision as float64.';

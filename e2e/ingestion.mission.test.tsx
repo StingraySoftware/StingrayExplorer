@@ -30,6 +30,9 @@ const metadataPath = '/api/data/metadata';
 const exportPath = '/api/utilities/io/exportable-objects';
 const nicerName = 'ni2300020114_0mpu7_cl.evt.gz';
 const rxteName = 'xte_gx_test.evt.gz';
+const nustarArchive = 'nu30001023002A01_cl.evt.gz';
+const nustarAvailable = existsSync(`python-backend/tests/fixtures/${nustarArchive}`) ||
+  existsSync(`/Volumes/data/StingrayExplorer/mission-observations/nustar/30001023002/${nustarArchive}`);
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -120,6 +123,9 @@ async function openBrowse() {
 }
 const notifications = () => useUIStore.getState().notifications;
 const count = async (path: string) => (await backend.counts())[path] ?? 0;
+const pickerFilters = (index: number) => (openOptions[index] as {
+  filters: { name: string; extensions: string[] }[];
+}).filters;
 async function settled() { await waitFor(() => expect(load()).toBeEnabled()); }
 async function finishJobs() {
   await waitFor(async () => expect((await jobApi.listJobs()).data?.every(job => ['completed', 'failed', 'cancelled'].includes(job.status))).toBe(true), { timeout: 20_000 });
@@ -520,3 +526,66 @@ it.skipIf(!largeAvailable)('shows observed size and partial-loading controls for
   expect(final.size).toBe(initial.size);
   expect(final.mtimeMs).toBe(initial.mtimeMs);
 });
+
+it.each(['bz2', 'xz'] as const)('opens a genuine NICER .evt.%s through the compressed event filters', async codec => {
+  const ticket = choose([`nicer-${codec}`]);
+  mount(<LiveJobs><DataIngestionPage /></LiveJobs>);
+  await waitFor(() => expect(useJobStore.getState().isConnected).toBe(true));
+  await openBrowse();
+  const [file] = await ticket.issued;
+  const filename = basename(file.path);
+  expect(filename).toBe(`ni2300020114_0mpu7_cl.evt.${codec}`);
+  expect(await screen.findByText(filename)).toBeVisible();
+  expect(pickerFilters(0)).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: 'FITS / OGIP Event Files', extensions: expect.arrayContaining([
+      'fits', 'fit', 'fts', 'evt', 'gz', 'bz2', 'xz',
+      ...['gz', 'bz2', 'xz'].flatMap(suffix => ['fits', 'fit', 'fts', 'evt'].map(base => `${base}.${suffix}`)),
+    ]) }),
+    expect.objectContaining({ name: 'HDF5 Event Files', extensions: ['hdf5', 'h5'] }),
+    expect.objectContaining({ name: 'ECSV Event Files', extensions: ['ecsv'] }),
+  ]));
+  await settled();
+  const name = `nicer-${codec}-loaded`;
+  const input = screen.getByLabelText('Event list name for ' + filename);
+  await userEvent.clear(input);
+  await userEvent.type(input, name);
+  await userEvent.click(load());
+  expect(await screen.findByText(name, {}, { timeout: 20_000 })).toBeVisible();
+  expect(screen.getByText('88,403 events')).toBeVisible();
+  expect(await backend.verifySlice(name, 0, 88403)).toBe(88403);
+}, 60_000);
+
+it.skipIf(!nustarAvailable).each(['gz', 'bz2', 'xz'] as const)(
+  'selects a genuine NuSTAR response .rmf.%s and calibrates the actual detector event list', async codec => {
+    const eventTicket = choose(['nustar-det3']);
+    const responseTicket = choose([`response-${codec}`]);
+    mount(<LiveJobs><DataIngestionPage /></LiveJobs>);
+    await waitFor(() => expect(useJobStore.getState().isConnected).toBe(true));
+    await openBrowse();
+    const [events] = await eventTicket.issued;
+    await settled();
+    const name = `nustar-det3-${codec}`;
+    const input = screen.getByLabelText('Event list name for ' + basename(events.path));
+    await userEvent.clear(input);
+    await userEvent.type(input, name);
+    await userEvent.click(screen.getByRole('button', { name: 'Advanced Options' }));
+    await userEvent.click(screen.getByRole('button', { name: /^Browse$/ }));
+    const [response] = await responseTicket.issued;
+    expect(basename(response.path)).toBe(`nuAdet3_20100101v002.rmf.${codec}`);
+    expect(pickerFilters(1)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'Response Matrix Files', extensions: expect.arrayContaining([
+        'rmf', 'rsp', 'gz', 'bz2', 'xz',
+        ...['gz', 'bz2', 'xz'].flatMap(suffix => ['rmf', 'rsp'].map(base => `${base}.${suffix}`)),
+      ]) }),
+      expect.objectContaining({ name: 'FITS Files', extensions: expect.arrayContaining([
+        'fits', 'fit', 'gz', 'bz2', 'xz',
+        ...['gz', 'bz2', 'xz'].flatMap(suffix => ['fits', 'fit'].map(base => `${base}.${suffix}`)),
+      ]) }),
+    ]));
+    await waitFor(() => expect(screen.getByPlaceholderText('Optional: Path to RMF file')).toHaveValue(response.path));
+    await userEvent.click(load());
+    expect(await screen.findByText(name, {}, { timeout: 25_000 })).toBeVisible();
+    expect(screen.getByText('7,282 events')).toBeVisible();
+    expect(await backend.verifyCalibratedResponse(name)).toBe(7282);
+  }, 60_000,
+);
