@@ -83,6 +83,8 @@ async def execute(directory):
     @app.middleware("http")
     async def restrict(request: Request, call_next):
         nonlocal hold_next, open_count
+        if request.headers.get("host") != f"127.0.0.1:{port}" or "origin" in request.headers:
+            return Response(status_code=403)
         route = request.url.path
         if request.method == "GET" and route == "/api/projects/status":
             return await call_next(request)
@@ -141,6 +143,7 @@ async def execute(directory):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
+        port = listener.getsockname()[1]
         task = asyncio.create_task(server.serve(sockets=[listener]))
         try:
             while not server.started:
@@ -148,7 +151,7 @@ async def execute(directory):
                     await task
                     raise RuntimeError("Private workspace service stopped at startup")
                 await asyncio.sleep(.01)
-            print(listener.getsockname()[1], file=sys.__stdout__, flush=True)
+            print(port, file=sys.__stdout__, flush=True)
             while line := await asyncio.to_thread(sys.stdin.readline):
                 response = await control(json.loads(line))
                 print(json.dumps(response, allow_nan=False), file=sys.__stdout__, flush=True)
