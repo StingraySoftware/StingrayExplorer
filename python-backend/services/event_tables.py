@@ -1,4 +1,4 @@
-"""Validate ECSV measurements before Stingray turns columns into plain arrays."""
+"""Validate tabular measurements before Stingray turns columns into plain arrays."""
 
 import warnings
 
@@ -21,7 +21,7 @@ def _factor(unit, kind):
         ratio = _seconds_per(unit)
     if ratio is None:
         raise EventTableError(
-            "Unsupported ECSV time or energy unit. Use seconds and keV."
+            "Unsupported event table time or energy unit. Use seconds and keV."
         )
     return ratio
 
@@ -29,7 +29,7 @@ def _factor(unit, kind):
 def _rescale(values, ratio):
     data = np.asarray(values)
     if data.dtype.kind not in "iuf" or np.any(np.ma.getmaskarray(values)):
-        raise EventTableError("ECSV measurements must be real and unmasked.")
+        raise EventTableError("Event table measurements must be real and unmasked.")
     if ratio == (1, 1):
         return data
     result = data.astype(np.longdouble if data.dtype.itemsize > 8 else float)
@@ -42,11 +42,11 @@ def _rescale(values, ratio):
 def _axis(table, key, standard):
     column = table[key]
     if column.ndim != 1:
-        raise EventTableError("Expected scalar ECSV photon times and energies.")
+        raise EventTableError("Expected scalar photon times and energies.")
     declared = table.meta.get(key + "_unit")
     ratio = _factor(column.unit or declared or standard, key)
     if declared and _factor(declared, key) != ratio:
-        raise EventTableError("Conflicting ECSV column and metadata units.")
+        raise EventTableError("Conflicting event column and metadata units.")
     # Channel masks are retained separately through Stingray's plain-array
     # conversion. Avoid scaling any hidden payload as a measurement.
     values = column.filled(0) if np.ma.is_masked(column) else column
@@ -54,20 +54,36 @@ def _axis(table, key, standard):
     if ratio != (1, 1):
         table.meta.setdefault(key + "_input_unit", str(column.unit or declared))
         table[key] = converted
-        warnings.warn(f"Converted ECSV {key} values to {standard}.", UserWarning)
+        warnings.warn(f"Converted event table {key} values to {standard}.", UserWarning)
     table.meta[key + "_unit"] = standard
     return ratio
 
 
 class EventTableReader(EventList):
-    """Use Stingray's ECSV, case and complex-column handling with a typed table hook."""
+    """Keep Stingray's table handling with a typed hook for physical columns."""
+
+    @classmethod
+    def read_hdf5_events(cls, handle, h5py_module):
+        from .io_utility_service import HDF5_GROUP_PATH, _read_hdf5_table
+
+        if HDF5_GROUP_PATH not in handle:
+            return cls.read(handle, fmt="hdf5")
+        # An Explorer export also contains a manifest. Never let a generic
+        # reader pick an arbitrary dataset or discard its mask declarations.
+        table, _ = _read_hdf5_table(
+            handle, h5py_module, object_type="event_list", object_name=None
+        )
+        for name in table.colnames:
+            if name != name.lower():
+                table.rename_column(name, name.lower())
+        return cls.from_astropy_table(table)
 
     @classmethod
     def from_astropy_table(cls, ts):
         meta = ts.meta
         if not len(ts) or "time" not in ts.colnames:
             raise EventTableError(
-                "Choose a nonempty ECSV event table with a time column."
+                "Choose a nonempty event table with a time column."
             )
         if {"counts", "countrate"}.intersection(ts.colnames) and (
             "err_dist" in meta or "count_unit" in meta
@@ -82,7 +98,7 @@ class EventTableReader(EventList):
             for key in (*ts.colnames, *meta)
         ):
             raise EventTableError(
-                "An ECSV field conflicts with a reserved event attribute."
+                "A table field conflicts with a reserved event attribute."
             )
         if meta.get("extended_precision"):
             raise EventTableError(
@@ -92,7 +108,7 @@ class EventTableReader(EventList):
         for column in ts.itercols():
             if np.ma.is_masked(column):
                 if column.name not in ("energy", "pi"):
-                    raise EventTableError("Only ECSV energy and PI channels may be masked.")
+                    raise EventTableError("Only energy and PI channels may be masked.")
                 if column.ndim != 1 or column.dtype.kind not in "iuf":
                     raise EventTableError("Masked channels must be scalar numeric measurements.")
                 masks[column.name] = np.ma.getmaskarray(column).copy()
@@ -105,9 +121,9 @@ class EventTableReader(EventList):
             ratio = _factor(meta[key], field) if meta.get(key) else scale
             values = _rescale(meta[field], ratio)
             if field == "gti" and (values.ndim != 2 or values.shape[1] != 2):
-                raise EventTableError("ECSV GTIs must be pairs of time bounds.")
+                raise EventTableError("GTIs must be pairs of time bounds.")
             if field == "dt" and values.ndim:
-                raise EventTableError("ECSV event resolution must be a scalar.")
+                raise EventTableError("Event resolution must be a scalar.")
             meta[field] = values[()] if values.ndim == 0 else values
             meta[key] = "s"
         events = EventList.from_astropy_table(ts)

@@ -15,7 +15,7 @@ import json
 import math
 import os
 from collections.abc import Iterable, Mapping, Sized
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from decimal import Decimal, InvalidOperation
 from itertools import islice
 from numbers import Integral, Real
@@ -3202,9 +3202,12 @@ def _read_hdf5_table(
     h5py_module: Any,
     *,
     object_type: str,
-    object_name: str,
+    object_name: str | None,
 ) -> tuple[Table, list[dict[str, Any]]]:
-    with h5py_module.File(stream, "r") as handle:
+    # Export verification owns its reader. Import already has a pinned file
+    # open and may assign a different local name to the original object.
+    reader = nullcontext(stream) if isinstance(stream, h5py_module.File) else h5py_module.File(stream, "r")
+    with reader as handle:
         if HDF5_GROUP_PATH not in handle:
             raise ValueError("HDF5 verification could not find the schema group")
         _require_hdf5_hard_link(handle, h5py_module, HDF5_GROUP_PATH, "schema group")
@@ -3223,7 +3226,7 @@ def _read_hdf5_table(
         stored_name = _text_hdf5_attribute(
             group.attrs.get("object_name"), "object name"
         )
-        if stored_type != object_type or stored_name != object_name:
+        if stored_type != object_type or (object_name is not None and stored_name != object_name):
             raise ValueError("HDF5 verification found unexpected object identity")
         row_count = group.attrs.get("row_count")
         if not isinstance(row_count, (int, np.integer)) or isinstance(

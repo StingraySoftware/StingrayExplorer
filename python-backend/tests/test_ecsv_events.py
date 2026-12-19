@@ -182,7 +182,7 @@ def test_optional_hendrics_ecsv_readers(exports):
     check(*exports)
 
 
-def _channel_round_trip(tmp_path, kind):
+def _channel_round_trip(tmp_path, kind, fmt):
     from astropy import units as u
     from astropy.table import Column
     from astropy.utils.masked import Masked
@@ -208,13 +208,13 @@ def _channel_round_trip(tmp_path, kind):
     else:
         raw.pi = np.ma.array(raw.pi, mask=missing)
     state.add_event_data("m82", raw)
-    path = tmp_path / "channels.ecsv"
+    path = tmp_path / ("channels." + fmt)
     result = IOUtilityService(state).export_object(
-        "event_list", "m82", "ecsv", str(path), grant(path, "write"),
+        "event_list", "m82", fmt, str(path), grant(path, "write"),
         expected_result_id=state.get_event_identity("m82"),
     )
     assert result["success"], result["message"]
-    table = Table.read(path, format="ascii.ecsv")
+    table = Table.read(path, format="ascii.ecsv" if fmt == "ecsv" else "hdf5")
     unit = "keV" if field == "pi" else "eV"
     assert str(table["energy"].unit) == table.meta["energy_unit"] == unit
     mask = np.ma.getmaskarray(getattr(raw, field))
@@ -244,5 +244,25 @@ def _channel_round_trip(tmp_path, kind):
 
 
 @pytest.mark.parametrize("kind", ["quantity", "column", "masked_quantity", "masked_column", "pi"])
-def test_rxte_exported_channels_load_with_units_and_masks(tmp_path, grant_session, kind):
-    grant_session.submit(_channel_round_trip, tmp_path, kind).result()
+@pytest.mark.parametrize("fmt", ["ecsv", "hdf5"])
+def test_rxte_exported_channels_load_with_units_and_masks(tmp_path, grant_session, kind, fmt):
+    if fmt == "hdf5":
+        pytest.importorskip("h5py")
+    grant_session.submit(_channel_round_trip, tmp_path, kind, fmt).result()
+
+
+def _read_stingray_hdf5(tmp_path):
+    original = reference_events()
+    path = tmp_path / "m82.hdf5"
+    original.write(str(path), fmt="hdf5")
+    state = StateManager()
+    result = DataService(state).load_event_list(str(path), "loaded", file_grant=grant(path, "read"))
+    assert result["success"], result["message"]
+    observed = state.get_event_data("loaded")
+    for field in ("time", "pi", "energy", "detector_id", "gti", "timesys", "timeref", "mjdref"):
+        np.testing.assert_array_equal(getattr(observed, field), getattr(original, field))
+
+
+def test_legacy_stingray_hdf5_rxte(tmp_path, grant_session):
+    pytest.importorskip("h5py")
+    grant_session.submit(_read_stingray_hdf5, tmp_path).result()

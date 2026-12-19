@@ -153,12 +153,17 @@ energy histograms use measured values only. Check the validation tab for
 the number of missing measurements in the full list. Colour and variability
 calculations that require a masked channel will ask you to use valid rows.
 
-ECSV export keeps the energy column and its unit metadata together.
+ECSV and HDF5 export keep the energy column and its unit metadata together.
 On import, eV and MeV are converted to keV and the input unit is recorded.
 Missing energy and PI values retain their row positions and masks. Check
 the number of missing channels after import. A missing timestamp or
-detector ID still prevents ECSV import. Applying a response requires
+detector ID still prevents import of these tables. Applying a response requires
 a measured PI for every photon.
+
+When opening an Explorer HDF5 export, the reader checks the event-list
+type, row count, column descriptions, units and mask information before
+loading the photons. Give the reopened list its own name. Ordinary
+Stingray HDF5 event lists remain supported.
 
 To export events, select at most 2 million rows. The export must also fit
 within 1,024 columns, 20 million cells and an estimated 512 MiB. For a larger

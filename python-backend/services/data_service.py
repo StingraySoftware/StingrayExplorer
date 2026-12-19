@@ -1670,7 +1670,7 @@ class DataService(BaseService):
                         if h5py is None:
                             raise RuntimeError("HDF5 support is unavailable")
                         with h5py.File(reader_source, "r") as hdf5_source:
-                            event_list = EventList.read(hdf5_source, fmt=fmt)
+                            event_list = EventTableReader.read_hdf5_events(hdf5_source, h5py)
                     else:
                         event_list = _read_scientific_events(
                             reader_source,
