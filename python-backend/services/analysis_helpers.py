@@ -690,6 +690,14 @@ def collect_warnings(sink: List[str]) -> Iterator[None]:
                 yield
 
 
+def _warning_key(message: str) -> str:
+    # EventList.to_lc can repeat the compatibility layer's clock warning.
+    # Keep the original text, detector resolution and chosen width distinct.
+    if message.startswith("The input event list has a time resolution of "):
+        return message.replace(". Using a multiple of that as dt (", ". Using a multiple as dt (")
+    return message
+
+
 @contextmanager
 def _capture_warnings(sink: List[str]) -> Iterator[None]:
     """The raw catch_warnings capture, without any locking."""
@@ -700,7 +708,11 @@ def _capture_warnings(sink: List[str]) -> Iterator[None]:
         finally:
             # A failed calculation still has useful advisories. Drain the
             # capture while unwinding without intercepting the original error.
-            for warning in caught:
-                message = str(warning.message)
-                if message not in sink:
-                    sink.append(message)
+            if caught:
+                seen = {_warning_key(note) for note in sink}
+                for warning in caught:
+                    message = str(warning.message)
+                    key = _warning_key(message)
+                    if key not in seen:
+                        seen.add(key)
+                        sink.append(message)
