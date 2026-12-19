@@ -28,7 +28,14 @@ Good time intervals
   A missing interval table does not establish exposure.
 * GTI selections on a light curve are intersected with its own exposure, and
   only complete bins on the original grid are kept. Gaps are excluded from the
-  stored product and from the mean rate.
+  stored product and from the mean rate. For an exactly representable
+  grid, even a one-step change in a GTI boundary can exclude a bin.
+  For other grids, the allowance for roundoff must be smaller than
+  0.1% of a bin. Short intervals without an eligible bin stay in the
+  selection record. Explorer skips these intervals when calling
+  Stingray's compiled mask, which can otherwise skip later samples if
+  it encounters multiple intervals between consecutive bin centres.
+  This also affects excess variance measured in energy bands.
 * A masked count is a missing measurement. Its underlying numerical
   value cannot establish a photon count. If a light curve contains
   masked counts, use **Trim** to select a complete interval before

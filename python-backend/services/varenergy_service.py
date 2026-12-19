@@ -19,7 +19,6 @@ module corrupts its light curves (see ``covariance_spectrum``).
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
-from stingray.gti import create_gti_mask
 from stingray.utils import excess_variance
 from stingray.varenergyspectrum import (
     CountSpectrum,
@@ -38,6 +37,7 @@ from .analysis_helpers import (
     segment_size_error,
 )
 from .scientific_compatibility import (
+    binned_gti_mask,
     compatible_lag_spectrum,
     mask_legacy_low_count_rms,
 )
@@ -127,7 +127,7 @@ def _excess_variance_in_gtis(lightcurve, normalization: str) -> Tuple[float, flo
     if gti is None or len(gti) == 0 or len(lightcurve.time) == 0:
         return excess_variance(lightcurve, normalization)
 
-    inside = create_gti_mask(lightcurve.time, gti, dt=lightcurve.dt)
+    inside = binned_gti_mask(lightcurve.time, gti, dt=lightcurve.dt)
     if inside.all():
         return excess_variance(lightcurve, normalization)
     if np.count_nonzero(inside) < 2:

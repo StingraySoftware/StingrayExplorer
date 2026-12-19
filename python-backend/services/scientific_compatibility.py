@@ -7,6 +7,7 @@ import warnings
 import numpy as np
 import stingray.utils as stingray_utils
 from stingray.fourier import poisson_level
+from stingray.gti import check_gtis, create_gti_mask
 from stingray.io import FITSTimeseriesReader
 
 
@@ -438,6 +439,22 @@ def compatible_event_dt(events, dt):
                 UserWarning,
             )
     return actual
+
+
+def binned_gti_mask(time, intervals, dt, *, epsilon=0.001):
+    """Apply Stingray's scalar-dt mask to sorted bin centres without skipping runs."""
+    intervals = np.asarray(intervals)
+    if len(intervals) > 1:
+        # The compiled mask advances at most one interval per sample.
+        # Exclude GTIs with no eligible centre from this call only. Keep
+        # the caller's full GTI table for exposure and provenance.
+        check_gtis(intervals)
+        first = np.searchsorted(time, intervals[:, 0] - epsilon * dt + dt / 2)
+        past = np.searchsorted(time, intervals[:, 1] + epsilon * dt - dt / 2, side="right")
+        intervals = intervals[first < past]
+    if not len(intervals):
+        return np.zeros(len(time), dtype=bool)
+    return create_gti_mask(time, intervals, dt=dt, epsilon=epsilon)
 
 
 def compatible_event_lightcurve(events, dt):

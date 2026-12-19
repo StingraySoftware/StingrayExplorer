@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 from astropy.io import fits
 from stingray import Lightcurve
-from stingray.gti import create_gti_mask, cross_two_gtis
+from stingray.gti import cross_two_gtis
 
 from .analysis_helpers import collect_warnings, event_gtis
 from models.event_selection import EventSelection
@@ -22,6 +22,7 @@ from .base_service import BaseService
 from .curve_corrections import rebin_corrections
 from .curve_exposure import require_curve_samples
 from .scientific_compatibility import (
+    binned_gti_mask,
     compatible_event_lightcurve,
     rebin_lightcurve_with_standard_errors,
 )
@@ -183,7 +184,14 @@ class LightcurveService(BaseService):
                 float(np.max(np.abs(effective_gtis))),
             )
             rounding_epsilon = 4 * np.finfo(lc.time.dtype).eps * rounding_scale / lc.dt
-            good_bins = create_gti_mask(
+            # No padding is needed when the origin and half steps are
+            # exact multiples of the coarsest timestamp spacing. Even
+            # one representable step can put a photon outside a GTI.
+            spacing = np.spacing(lc.time.dtype.type(rounding_scale))
+            exact_grid = native_gtis[0, 0] % spacing == 0 and (lc.dt / 2) % spacing == 0
+            if exact_grid or rounding_epsilon >= 0.001:
+                rounding_epsilon = 0.0
+            good_bins = binned_gti_mask(
                 lc.time, effective_gtis, dt=lc.dt, epsilon=rounding_epsilon
             )
             if not np.any(good_bins):
