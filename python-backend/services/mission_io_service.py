@@ -22,6 +22,7 @@ from typing import Any, BinaryIO, Optional
 
 import numpy as np
 from astropy.io import fits
+import stingray
 from stingray.io import get_key_from_mission_info
 from stingray.mission_support import (
     get_rough_conversion_function,
@@ -1631,7 +1632,7 @@ class MissionIOService(BaseService):
             if instrument.casefold() != "pca":
                 return self._failure(
                     f"RXTE instrument '{instrument}' is unsupported for rough conversion; "
-                    "Stingray 2.2.10 supports PCA only",
+                    f"Stingray {stingray.__version__} supports PCA only",
                     warnings=warnings,
                 )
             if parsed_epoch is None:
@@ -1948,7 +1949,7 @@ class MissionIOService(BaseService):
                 interpreter = mission_specific_event_interpretation(mission)
                 if interpreter is None:
                     return self._failure(
-                        f"Stingray 2.2.10 has no specialized event interpretation for mission "
+                        f"Stingray {stingray.__version__} has no specialized event interpretation for mission "
                         f"'{mission}'. Only XTE is currently supported.",
                         warnings=warnings,
                     )

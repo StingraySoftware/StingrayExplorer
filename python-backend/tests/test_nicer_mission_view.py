@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 from astropy.io import fits
+import stingray
 from stingray import AveragedPowerspectrum, EventList
 from stingray.mission_support import get_rough_conversion_function
 
@@ -12,7 +13,7 @@ from services.data_service import DataService
 from services.mission_io_service import MissionIOService
 from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
-from tests.mission_nicer import OBSERVATION, reference_events
+from tests.mission_nicer import OBSERVATION, checked_observation, reference_events
 from tests.mission_session import grant, grant_session as grant_session
 
 
@@ -48,6 +49,21 @@ def test_nicer_conversion_reference_uses_actual_channels_and_ignores_epoch():
 
 def test_nicer_tutorial_measured_lightcurve_and_fourier_comparison(grant_session):
     grant_session.submit(_nicer_guide_window).result(timeout=60)
+
+
+def test_nicer_actual_granted_interpretation_refuses_with_runtime_version(grant_session):
+    grant_session.submit(_native_interpretation).result(timeout=60)
+
+
+def _native_interpretation():
+    checked_observation()
+    result = MissionIOService(StateManager()).interpret_selected_fits(
+        file_path=str(OBSERVATION), file_grant=grant(OBSERVATION, "read"),
+    )
+    assert not result["success"]
+    assert f"Stingray {stingray.__version__} has no specialized event interpretation" in result["message"]
+    assert "'NICER'" in result["message"]
+    checked_observation()
 
 
 def _nicer_guide_window():
