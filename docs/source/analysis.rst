@@ -215,6 +215,12 @@ and the requested frequency range. A band can have counts and still
 lack a usable rms or lag uncertainty. Keep missing values distinct
 from zero.
 
+For energy-resolved rms, lag and covariance, check the stored
+``fft_origin_s`` parameter. A nonzero value is the offset in seconds
+subtracted from a working copy of the selected events and GTIs to avoid
+accumulating rounding error from the mission epoch. Use that same origin
+for both the subject and reference bands when comparing with Stingray.
+
 The FAD result stores ``cs`` (the magnitude of the corrected cross spectrum) and
 ``cs_real`` (its real part). The colour-diagram result stores each segment's
 start, stop and centre time, both colours, the intensity and their errors as
