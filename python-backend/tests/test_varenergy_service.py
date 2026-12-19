@@ -1,7 +1,4 @@
-"""Tests for the var-energy spectrum service and routes on measured RXTE photons.
-
-The legacy modulated_event_list helper still serves external test modules.
-"""
+"""Tests for the var-energy spectrum service and routes on measured RXTE photons."""
 
 import json
 
@@ -18,29 +15,6 @@ from tests.backend_auth import (
 
 ESPEC = dict(energy_min=0.5, energy_max=10.0, n_bands=5)
 FREQ = dict(freq_min=0.1, freq_max=1.0)
-
-
-def modulated_event_list(
-    seed: int = 17,
-    n_events: int = 120000,
-    length: float = 64.0,
-    mod_freq: float = 0.5,
-    amplitude: float = 0.6,
-) -> EventList:
-    """Event list with a shared sinusoidal rate modulation across all energies."""
-    rng = np.random.default_rng(seed)
-    kept = []
-    total = 0
-    while total < n_events:
-        candidates = rng.uniform(0.0, length, n_events)
-        accept = rng.uniform(0.0, 1.0, n_events) < (
-            1 + amplitude * np.sin(2 * np.pi * mod_freq * candidates)
-        ) / (1 + amplitude)
-        kept.append(candidates[accept])
-        total += int(accept.sum())
-    times = np.sort(np.concatenate(kept)[:n_events])
-    energy = rng.uniform(0.5, 10.0, n_events)
-    return EventList(time=times, energy=energy, gti=[[0.0, length]])
 
 
 def sparse_event_list() -> EventList:

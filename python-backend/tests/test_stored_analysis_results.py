@@ -1,4 +1,4 @@
-"""Var-energy, correlation and dead-time results stored under an output name.
+"""Named analysis results on measured RXTE and AstroSat observations.
 
 Each analysis returns the same response with or without ``output_name``; with
 one, a record is published to ``analysis_results`` that the registry
@@ -8,16 +8,21 @@ values and provenance, and that General I/O exports as verified tables.
 
 import json
 import math
+import time
+from functools import cache
 
 import numpy as np
 import pytest
 from astropy.io import fits
 from astropy.table import Table
-from stingray import EventList
 
 from services.color_service import ColorService
 from services.correlation_service import CorrelationService
 from services.deadtime_service import DeadtimeService
+from services.energy_transfer import EnergyTransferRequest, EnergyTransferService
+from services.job_manager import JobManager
+from services.psd_simulation import PsdSimulationRequest, PsdSimulationService
+from services.pulse_recovery import PulseRecoveryRequest, PulseRecoveryService
 from services.cospectral_significance import CospectralRequest, CospectralService
 from services.cross_products import CovarianceRequest, CrossProductService
 from services.curve_pairs import CurvePairRequest, CurvePairService
@@ -43,8 +48,10 @@ from services.state_manager import StateManager
 from services.stored_results import STORED_OPERATIONS, list_stored_records
 from services.timing_service import TimingService
 from services.varenergy_service import VarEnergyService
-from tests.test_io_utility_service import TEST_SECRET, make_grant
-from tests.test_varenergy_service import modulated_event_list
+from tests.mission_astrosat import detector_pair
+from tests.mission_rxte import observed_window
+from tests.mission_session import grant as make_grant, grant_session as grant_session
+from tests.test_process_jobs import _client, _wait, worker_application
 
 ESPEC = dict(energy_min=0.5, energy_max=10.0, n_bands=4)
 COLORS = dict(
@@ -60,30 +67,45 @@ FREQ = dict(freq_min=0.1, freq_max=1.0)
 VARENERGY = dict(bin_time=0.0625, **ESPEC)
 
 
-@pytest.fixture(autouse=True)
-def file_grant_secret(monkeypatch):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+def _observations():
+    # The two PI partitions share the exact same TDB window. FAD instead
+    # requires two distinct physical detectors in their common UTC window.
+    first, second = detector_pair()
+    dead = observed_window().apply_deadtime(0.0025)
+    return {
+        "mod": observed_window(pi=(0, 64)),
+        "mod2": observed_window(pi=(64, 256)),
+        "dead": dead,
+        "det_a": first.apply_deadtime(float(4 * first.dt)),
+        "det_b": second.apply_deadtime(float(4 * second.dt)),
+    }
 
 
 @pytest.fixture(scope="module")
 def inputs():
-    """Event lists shared (read-only) by every case."""
-    rng = np.random.default_rng(42)
-    dead = EventList(
-        time=np.sort(rng.uniform(0.0, 200.0, 60000)), gti=[[0.0, 200.0]]
-    ).apply_deadtime(0.0025)
-    detectors = {}
-    for name, seed in (("det_a", 11), ("det_b", 12)):
-        times = np.sort(np.random.default_rng(seed).uniform(0.0, 64.0, 20000))
-        detectors[name] = EventList(time=times, gti=[[0.0, 64.0]]).apply_deadtime(
-            0.0025
-        )
-    return {
-        "mod": modulated_event_list(n_events=40000),
-        "mod2": modulated_event_list(seed=23, n_events=40000),
-        "dead": dead,
-        **detectors,
-    }
+    return _observations()
+
+
+@pytest.fixture
+def app(inputs):
+    yield from worker_application(_state(inputs))
+
+
+def _fad_parameters(state):
+    dt = float(20 * state.get_event_data("det_a").dt)
+    return dict(dt=dt, segment_size=26 * dt, smoothing_length=3)
+
+
+def _timing_state():
+    state = StateManager()
+    state.add_event_data("ev1", observed_window(pi=(0, 64)))
+    state.add_event_data("ev2", observed_window(pi=(64, 256)))
+    return state
+
+
+@pytest.fixture
+def loaded_state():
+    return _timing_state()
 
 
 def _state(inputs):
@@ -96,6 +118,26 @@ def _state(inputs):
 
 def _product_request(state, operation):
     """Build real parent products only for cases using their saved identities."""
+    if operation == "psd_simulation":
+        if not state.has_spectrum_data("driver"):
+            result = SpectrumService(state).create_power_spectrum(
+                lightcurve_name="sampled", dt=0.125, norm="leahy", output_name="driver"
+            )
+            assert result["success"], result
+        identity = state.get_spectrum_data("driver").result_identity["result_id"]
+        return dict(name="driver", expected_result_id=identity, mode="measured", seed=1909, rms=0.4)
+    if operation == "pulse_recovery":
+        return dict(event_list_name="mod", expected_event_list_id=state.get_event_identity("mod"),
+                    frequency=1.25, step_hz=0.0025, half_steps=16, amplitude=0.12,
+                    peak_phase=0.125, trials=32, seed=1909)
+    if operation == "energy_transfer":
+        return dict(name="sampled", expected_result_id=state.get_lightcurve_identity("sampled"),
+                    energy_start=2.0, energy_step=2.0, channels=[
+                        dict(delay_bins=0, width_bins=1, intensity=1.0),
+                        dict(delay_bins=80, width_bins=40, intensity=0.1),
+                    ])
+    if operation == "deadtime_fad_correction":
+        return _fad_parameters(state)
     if operation == "pulsar_scan":
         return dict(event_list_name="mod", expected_event_list_id=state.get_event_identity("mod"),
                     mode="acceleration", frequency_min=1., frequency_max=2., frequency_count=5,
@@ -160,8 +202,49 @@ def _product_request(state, operation):
     return dict(name=name, expected_result_id=identity, reference_noise=0.0)
 
 
+WORKER_ONLY = {
+    "psd_simulation": (PsdSimulationService, PsdSimulationRequest),
+    "pulse_recovery": (PulseRecoveryService, PulseRecoveryRequest),
+}
+
+
+def _simulate(state, operation, **options):
+    """Use the actual one-shot worker even for service-level comparisons."""
+    service, model = WORKER_ONLY[operation]
+    request = model(**_product_request(state, operation), **options)
+    jobs = JobManager(state, None, max_workers=1)
+    try:
+        submitted = service(state).submit(request, jobs)
+        if not submitted["success"]:
+            return submitted
+        job = jobs.get_job(submitted["data"]["job_id"])
+        deadline = time.monotonic() + 240
+        while job.is_active and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert job.status.value == "completed", job.error
+        return jobs.get_analysis_output(job.id)["response"]
+    finally:
+        jobs.shutdown()
+
+
 # operation -> (call(state, **kw), columns that must be stored unchanged)
 CASES = {
+    "psd_simulation": (
+        lambda s, **kw: _simulate(s, "psd_simulation", **kw),
+        ("time", "counts", "frequency", "shape"),
+    ),
+    "pulse_recovery": (
+        lambda s, **kw: _simulate(s, "pulse_recovery", **kw),
+        ("frequency", "observed", "injected_mean", "injected_sd", "injected_peaks",
+         "control_mean", "control_sd", "control_peaks"),
+    ),
+    "energy_transfer": (
+        lambda s, **kw: EnergyTransferService(s).run(EnergyTransferRequest(
+            **_product_request(s, "energy_transfer"), **kw
+        )),
+        ("channel", "energy_lo", "energy_hi", "lag", "time_offset", "weight", "time_response",
+         "energy_response", "gain", "prediction", "prediction_err"),
+    ),
     "pulsar_scan": (
         lambda s, **kw: ScanService(s).run(ScanRequest(
             **_product_request(s, "pulsar_scan"), **kw
@@ -310,7 +393,7 @@ CASES = {
     ),
     "deadtime_fad_correction": (
         lambda s, **kw: DeadtimeService(s).calculate_fad_correction(
-            "det_a", "det_b", dt=1.0 / 512, segment_size=2.0, **kw
+            "det_a", "det_b", **_fad_parameters(s), **kw
         ),
         ("freq", "pds1", "pds2", "ptot", "cs", "cs_real"),
     ),
@@ -337,6 +420,16 @@ def test_every_stored_operation_has_a_case():
 
 @pytest.fixture(scope="module")
 def stored(inputs):
+    return _stored(inputs)
+
+
+@cache
+def _granted_records():
+    """One real catalogue shared only within the isolated grant worker."""
+    return _stored(_observations())
+
+
+def _stored(inputs):
     """One state holding every result, plus each plain and stored response."""
     state = _state(inputs)
     plain, named = {}, {}
@@ -430,9 +523,16 @@ def test_provenance_records_inputs_and_effective_settings(stored):
 
 def test_results_without_an_output_name_are_not_stored(inputs):
     state = _state(inputs)
-    for call, _ in CASES.values():
-        assert call(state)["success"]
     assert state.get_analysis_result() == []
+    # The comparison requires two named fits. Establish them before
+    # checking that every unnamed operation leaves the catalogue intact.
+    _product_request(state, "psd_comparison")
+    parents = {name: id(record) for name, record in state.get_analysis_result()}
+    assert set(parents) == {"noise", "peak"}
+    for operation, (call, _) in CASES.items():
+        response = call(state)
+        assert response["success"] and "stored_result" not in response, operation
+        assert {name: id(record) for name, record in state.get_analysis_result()} == parents
 
 
 @pytest.mark.parametrize("operation", sorted(CASES))
@@ -447,11 +547,12 @@ def test_invalid_or_taken_names_fail_before_anything_is_stored(inputs, operation
     assert "whitespace" in rejected["message"]
     assert [(name, id(value)) for name, value in state.get_analysis_result()] == before
 
-    state.add_analysis_result("taken", {"value": [1.0]})
+    taken = state.get_event_data("mod").to_astropy_table()
+    state.add_analysis_result("taken", taken)
     duplicate = call(state, output_name="taken")
     assert not duplicate["success"]
     assert "already exists" in duplicate["message"]
-    assert state.get_analysis_result("taken") == {"value": [1.0]}
+    assert state.get_analysis_result("taken") is taken
 
 
 def test_stored_results_are_listed_with_their_kind_and_formats(stored):
@@ -479,8 +580,12 @@ def test_stored_results_are_listed_with_their_kind_and_formats(stored):
         assert {"csv", "ecsv", "json", "fits"} <= set(entry["formats"])
 
 
-def test_save_and_reopen_restore_identical_values_and_provenance(stored, tmp_path):
-    state, _, _ = stored
+def test_save_and_reopen_restore_identical_values_and_provenance(grant_session, tmp_path):
+    grant_session.submit(_save_and_reopen, tmp_path).result()
+
+
+def _save_and_reopen(tmp_path):
+    state, _, _ = _granted_records()
     path = tmp_path / "stored.srproj"
     saved = ProjectService(state_manager=state).save(
         str(path), make_grant(path, "write"), {}, None
@@ -517,9 +622,13 @@ def _same(actual, expected):
 @pytest.mark.parametrize("operation", sorted(CASES))
 @pytest.mark.parametrize("export_format", ["json", "ecsv", "fits", "csv"])
 def test_stored_results_export_their_columns_and_provenance(
-    stored, operation, export_format, tmp_path
+    grant_session, operation, export_format, tmp_path
 ):
-    state, _, _ = stored
+    grant_session.submit(_export_stored, operation, export_format, tmp_path).result()
+
+
+def _export_stored(operation, export_format, tmp_path):
+    state, _, _ = _granted_records()
     name = f"stored {operation}"
     record = state.get_analysis_result(name)
     path = tmp_path / f"export.{export_format}"
@@ -568,6 +677,9 @@ def test_stored_results_export_their_columns_and_provenance(
 
 
 ROUTES = {
+    "psd_simulation": ("/api/simulator/psd", {}),
+    "pulse_recovery": ("/api/simulator/pulse-recovery", {}),
+    "energy_transfer": ("/api/lightcurve/energy-transfer", {}),
     "pulsar_scan": ("/api/pulsar/scan", {}),
     "pulsed_fraction": ("/api/pulsar/pulsed-fraction", {}),
     "phase_dispersion": ("/api/pulsar/phase-dispersion", {}),
@@ -634,8 +746,6 @@ ROUTES = {
         {
             "event_list_1_name": "det_a",
             "event_list_2_name": "det_b",
-            "dt": 1.0 / 512,
-            "segment_size": 2.0,
         },
     ),
     "color_evolution": (
@@ -676,7 +786,7 @@ def test_each_stored_record_gets_its_own_identity(inputs):
 
 def test_stored_records_are_listed_without_other_analysis_results(stored):
     state, _, named = stored
-    state.add_analysis_result("unrelated table", {"value": [1.0, 2.0]})
+    state.add_analysis_result("unrelated table", state.get_event_data("mod").to_astropy_table())
     try:
         listing = {entry["name"]: entry for entry in list_stored_records(state)}
     finally:
@@ -691,7 +801,7 @@ def test_a_stored_record_cannot_be_replaced_under_its_name(inputs):
     assert CASES["correlation_auto"][0](state, output_name="run1")["success"]
     before = state.get_analysis_result("run1")
     with pytest.raises(ValueError, match="cannot be replaced"):
-        state.add_analysis_result("run1", {"value": [1.0, 2.0]})
+        state.add_analysis_result("run1", state.get_event_data("mod").to_astropy_table())
     assert state.get_analysis_result("run1") is before
 
 
@@ -707,32 +817,25 @@ def test_a_timing_output_name_cannot_replace_a_stored_record(inputs):
     assert state.get_analysis_result("run1") is before
 
 
+async def _response(client, operation, path, body):
+    response = (await client.post(path, json=body)).json()
+    if operation not in WORKER_ONLY:
+        return response
+    assert response["success"], response
+    job_id = response["data"]["job_id"]
+    job = await _wait(client, job_id, timeout=240)
+    assert job["status"] == "completed", job
+    return (await client.get(f"/api/jobs/{job_id}/result")).json()
+
+
 @pytest.mark.asyncio
-async def test_every_route_accepts_an_optional_output_name(inputs):
-    import httpx
-
-    from main import create_app
-    from tests.backend_auth import (
-        TEST_BACKEND_AUTH_HEADERS,
-        TEST_BACKEND_SESSION_SECRET,
-    )
-    from utils.performance_monitor import PerformanceMonitor
-
+async def test_every_route_accepts_an_optional_output_name(app):
     assert set(ROUTES) == set(STORED_OPERATIONS)
-    app = create_app(session_secret=TEST_BACKEND_SESSION_SECRET)
-    app.state.state_manager = _state(inputs)
-    app.state.performance_monitor = PerformanceMonitor()
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
-        headers=TEST_BACKEND_AUTH_HEADERS,
-    ) as client:
+    async with await _client(app) as client:
         for operation, (path, body) in ROUTES.items():
             body = {**body, **_product_request(app.state.state_manager, operation)}
-            plain = (await client.post(path, json=body)).json()
-            named = (
-                await client.post(path, json={**body, "output_name": operation})
-            ).json()
+            plain = await _response(client, operation, path, body)
+            named = await _response(client, operation, path, {**body, "output_name": operation})
             assert plain["success"] and named["success"], (operation, named)
             assert named["data"] == plain["data"]
             record = app.state.state_manager.get_analysis_result(operation)
@@ -770,8 +873,12 @@ def _timing(state, kind, name=None, maxlag=5):
 @pytest.mark.parametrize(
     "kind", ["bispectrum", "time_lags", "coherence", "power_colors"]
 )
-def test_timing_names_are_exclusive_and_persist(loaded_state, kind, tmp_path):
-    state = loaded_state
+def test_timing_names_are_exclusive_and_persist(grant_session, kind, tmp_path):
+    grant_session.submit(_timing_names_are_exclusive_and_persist, kind, tmp_path).result()
+
+
+def _timing_names_are_exclusive_and_persist(kind, tmp_path):
+    state = _timing_state()
     plain = _timing(state, kind)
     assert plain["success"] and "stored_result" not in plain
     assert not state.get_analysis_result()
@@ -783,7 +890,7 @@ def test_timing_names_are_exclusive_and_persist(loaded_state, kind, tmp_path):
         assert not conflict["success"] and "already exists" in conflict["message"]
         assert state.get_analysis_result("first") is original
     with pytest.raises(ValueError, match="cannot be replaced"):
-        state.add_analysis_result("first", {"value": [1.0]})
+        state.add_analysis_result("first", state.get_event_data("ev1").to_astropy_table())
     assert not _timing(state, kind, "   ")["success"]
     identity = first["stored_result"]
     assert identity["kind"] == kind and identity["result_id"]
@@ -808,8 +915,12 @@ def test_timing_names_are_exclusive_and_persist(loaded_state, kind, tmp_path):
             assert first["data"][key] == value, key
 
 
-def test_stored_export_cannot_follow_a_reused_name(loaded_state, tmp_path):
-    state = loaded_state
+def test_stored_export_cannot_follow_a_reused_name(grant_session, tmp_path):
+    grant_session.submit(_stored_export_cannot_follow_a_reused_name, tmp_path).result()
+
+
+def _stored_export_cannot_follow_a_reused_name(tmp_path):
+    state = _timing_state()
     service = CorrelationService(state)
     original = service.auto_correlation("ev1", 0.0625, output_name="ac")[
         "stored_result"
@@ -847,8 +958,12 @@ def test_stored_export_cannot_follow_a_reused_name(loaded_state, tmp_path):
 
 @pytest.mark.parametrize("kind", ["bispectrum", "power_colors"])
 @pytest.mark.parametrize("fmt", ["json", "ecsv", "fits"])
-def test_timing_product_export_readback(loaded_state, kind, fmt, tmp_path):
-    state = loaded_state
+def test_timing_product_export_readback(grant_session, kind, fmt, tmp_path):
+    grant_session.submit(_timing_product_export_readback, kind, fmt, tmp_path).result()
+
+
+def _timing_product_export_readback(kind, fmt, tmp_path):
+    state = _timing_state()
     result = _timing(state, kind, "measurement")
     product = state.get_analysis_result("measurement")
     io = IOUtilityService(state)
@@ -965,117 +1080,96 @@ def test_deadtime_refuses_counter_change_during_calculation(inputs, operation, t
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operation,target", DEADTIME_COUNTERS)
-async def test_deadtime_refuses_replaced_counter(inputs, operation, target):
-    from services.job_manager import JobManager
-    from tests.test_process_jobs import _client
-    from tests.test_workspace_workflow import _empty_app
-
-    app = _empty_app()
-    state = app.state.state_manager = _state(inputs)
-    jobs = app.state.job_manager = JobManager(state, None, max_workers=1)
+async def test_deadtime_refuses_replaced_counter(app, inputs, operation, target):
+    state = app.state.state_manager
     path, body = ROUTES[operation]
-    request = dict(body, output_name="stale")
+    request = dict(body, **_product_request(state, operation), output_name="stale")
     if target == "dead":
         request["expected_dataset_id"] = state.get_event_identity(target)
     else:
         request["expected_dataset_ids"] = [state.get_event_identity(k) for k in ("det_a", "det_b")]
     state.add_event_data(target, inputs[target])
-    try:
-        async with await _client(app) as client:
-            for background in (False, True):
-                result = (await client.post(path, json=dict(request, background=background))).json()
-                assert not result["success"], "Reused counter name accepted"
-                assert "replaced" in result["message"].lower()
-                assert state.get_analysis_result("stale") is None
-    finally:
-        jobs.shutdown()
+    async with await _client(app) as client:
+        for background in (False, True):
+            result = (await client.post(path, json=dict(request, background=background))).json()
+            assert not result["success"], "Reused counter name accepted"
+            assert "replaced" in result["message"].lower()
+            assert state.get_analysis_result("stale") is None
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ROUTES)
-async def test_stored_event_worker_matches_direct(inputs, operation):
-    from services.job_manager import JobManager
-    from tests.test_process_jobs import _client, _wait
-    from tests.test_workspace_workflow import _empty_app
-
-    app = _empty_app()
-    state = app.state.state_manager = _state(inputs)
-    jobs = app.state.job_manager = JobManager(state, None, max_workers=1)
+async def test_stored_event_worker_matches_direct(app, operation):
+    state = app.state.state_manager
     path, body = ROUTES[operation]
-    try:
-        body = {**body, **_product_request(state, operation)}
-        async with await _client(app) as client:
-            direct = (await client.post(path, json={**body, "output_name": "direct"})).json()
-            assert direct["success"], direct["message"]
-            request = {**body, "output_name": "worker", "background": True}
-            if operation == "deadtime_pds_correction":
-                request["expected_dataset_id"] = state.get_event_identity("dead")
-            elif operation == "deadtime_fad_correction":
-                request["expected_dataset_ids"] = [state.get_event_identity(k) for k in ("det_a", "det_b")]
-            submitted = (await client.post(path, json=request)).json()
-            assert submitted["success"], submitted["message"]
-            assert "job_id" in submitted["data"], "Background request ran synchronously"
-            job_id = submitted["data"]["job_id"]
-            job = await _wait(client, job_id)
-            assert job["status"] == "completed", job
-            result = (await client.get(f"/api/jobs/{job_id}/result")).json()
-            assert result["success"]
-            assert result["data"] == direct["data"]
-            identity = result["stored_result"]
-            assert identity["backend_session_id"] == state.session_id
-            assert identity["result_id"] != direct["stored_result"]["result_id"]
-            assert identity["result_id"] == job["result"]["result_id"]
-            assert identity["kind"] == STORED_OPERATIONS[operation][0]
-            record = state.get_analysis_result("worker")
-            expected = state.get_analysis_result("direct")
-            assert record["metadata"] == expected["metadata"]
-            provenance = record["provenance"]
-            assert provenance["result_id"] == identity["result_id"]
-            assert provenance["operation"] == operation
-            assert provenance["input_source"] == expected["provenance"]["input_source"]
-            if operation == "deadtime_pds_correction":
-                assert provenance["input_source"]["dataset_id"] == request["expected_dataset_id"]
-            elif operation == "deadtime_fad_correction":
-                assert provenance["input_source"]["dataset_ids"] == request["expected_dataset_ids"]
-            for column in CASES[operation][1]:
-                np.testing.assert_array_equal(record[column], expected[column])
-            duplicate = (await client.post(path, json=request)).json()
-            assert not duplicate["success"]
-            assert state.get_analysis_result("worker") is record
-    finally:
-        jobs.shutdown()
+    body = {**body, **_product_request(state, operation)}
+    async with await _client(app) as client:
+        direct = await _response(client, operation, path, {**body, "output_name": "direct"})
+        assert direct["success"], direct["message"]
+        request = {**body, "output_name": "worker"}
+        if operation not in WORKER_ONLY:
+            request["background"] = True
+        if operation == "deadtime_pds_correction":
+            request["expected_dataset_id"] = state.get_event_identity("dead")
+        elif operation == "deadtime_fad_correction":
+            request["expected_dataset_ids"] = [state.get_event_identity(k) for k in ("det_a", "det_b")]
+        submitted = (await client.post(path, json=request)).json()
+        assert submitted["success"], submitted["message"]
+        assert "job_id" in submitted["data"], "Background request ran synchronously"
+        job_id = submitted["data"]["job_id"]
+        job = await _wait(client, job_id)
+        assert job["status"] == "completed", job
+        result = (await client.get(f"/api/jobs/{job_id}/result")).json()
+        assert result["success"]
+        assert result["data"] == direct["data"]
+        identity = result["stored_result"]
+        assert identity["backend_session_id"] == state.session_id
+        assert identity["result_id"] != direct["stored_result"]["result_id"]
+        assert identity["result_id"] == job["result"]["result_id"]
+        assert identity["kind"] == STORED_OPERATIONS[operation][0]
+        record = state.get_analysis_result("worker")
+        expected = state.get_analysis_result("direct")
+        assert record["metadata"] == expected["metadata"]
+        provenance = record["provenance"]
+        assert provenance["result_id"] == identity["result_id"]
+        assert provenance["operation"] == operation
+        assert provenance["input_source"] == expected["provenance"]["input_source"]
+        if operation == "deadtime_pds_correction":
+            assert provenance["input_source"]["dataset_id"] == request["expected_dataset_id"]
+        elif operation == "deadtime_fad_correction":
+            assert provenance["input_source"]["dataset_ids"] == request["expected_dataset_ids"]
+        for column in CASES[operation][1]:
+            np.testing.assert_array_equal(record[column], expected[column])
+        duplicate = (await client.post(path, json=request)).json()
+        assert not duplicate["success"]
+        assert state.get_analysis_result("worker") is record
 
 
 @pytest.mark.asyncio
-async def test_anonymous_selected_correlation_job_retains_no_catalogue_record(inputs):
-    from services.job_manager import JobManager
-    from tests.test_process_jobs import _client, _wait
-    from tests.test_workspace_workflow import _empty_app
-
-    app = _empty_app()
-    state = app.state.state_manager = _state(inputs)
-    jobs = app.state.job_manager = JobManager(state, None, max_workers=1)
+async def test_anonymous_selected_correlation_job_retains_no_catalogue_record(app):
+    state = app.state.state_manager
     path, body = ROUTES["correlation_auto"]
     selected = {**body, "selection": {"energy_range": [1.0, 5.0]}}
-    try:
-        async with await _client(app) as client:
-            direct = (await client.post(path, json=selected)).json()
-            assert direct["success"] and direct["data"]["selection"]
-            submitted = (
-                await client.post(path, json={**selected, "background": True})
-            ).json()
-            job_id = submitted["data"]["job_id"]
-            job = await _wait(client, job_id)
-            assert job["status"] == "completed", job
-            result = (await client.get(f"/api/jobs/{job_id}/result")).json()
-            assert result["data"] == direct["data"]
-            assert "stored_result" not in result
-            assert not state.list_analysis_result_names()
-    finally:
-        jobs.shutdown()
+    async with await _client(app) as client:
+        direct = (await client.post(path, json=selected)).json()
+        assert direct["success"] and direct["data"]["selection"]
+        submitted = (
+            await client.post(path, json={**selected, "background": True})
+        ).json()
+        job_id = submitted["data"]["job_id"]
+        job = await _wait(client, job_id)
+        assert job["status"] == "completed", job
+        result = (await client.get(f"/api/jobs/{job_id}/result")).json()
+        assert result["data"] == direct["data"]
+        assert "stored_result" not in result
+        assert not state.list_analysis_result_names()
 
 
-def test_single_fit_ecsv_preserves_complex_columns_and_identity(tmp_path):
+def test_single_fit_ecsv_preserves_complex_columns_and_identity(tmp_path, grant_session):
+    grant_session.submit(_single_fit_ecsv, tmp_path).result()
+
+
+def _single_fit_ecsv(tmp_path):
     from tests.test_cross_delay import check_delay_table, delay_for_export
 
     state, parent, response, identity = delay_for_export()
