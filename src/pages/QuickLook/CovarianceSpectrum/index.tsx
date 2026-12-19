@@ -25,6 +25,7 @@ import {
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import type { Data } from 'plotly.js';
 import PageTemplate from '@/components/common/PageTemplate';
+import CovarianceCoverage from '@/components/analysis/CovarianceCoverage';
 import PlotlyChart from '@/components/plots/PlotlyChart';
 import EventListSelector from '@/components/analysis/EventListSelector';
 import EventSelectionField from '@/components/analysis/EventSelectionField';
@@ -106,9 +107,8 @@ const CovarianceSpectrumPage: React.FC = () => {
   const refInverted = refMinNum !== null && refMaxNum !== null && refMaxNum <= refMinNum;
   const refValid = !refMinInvalid && !refMaxInvalid && !refPartial && !refInverted;
 
-  const currentInputs = {
+  const request = {
     ...storeAsParam(outputName),
-    operation: 'covariance_spectrum',
     event_list_name: eventList, ...identity,
     ...(selection ? { selection } : {}),
     bin_time: binTimeNum,
@@ -123,6 +123,7 @@ const CovarianceSpectrumPage: React.FC = () => {
     norm,
   };
 
+  const currentInputs = { operation: 'covariance_spectrum', ...request };
   const canRun = selectionError === null &&
     storeAsError(outputName) === null &&
     backendAvailable &&
@@ -155,34 +156,13 @@ const CovarianceSpectrumPage: React.FC = () => {
 
   const handleRun = (): void => {
     if (!canRun) return;
-    if (
-      binTimeNum === null ||
-      freqMinNum === null ||
-      freqMaxNum === null ||
-      energyMinNum === null ||
-      energyMaxNum === null ||
-      nBandsNum === null
-    ) {
-      return;
-    }
-    const parameters = {
-      ...storeAsParam(outputName),
-      event_list_name: eventList, ...identity,
-      ...(selection ? { selection } : {}),
-      bin_time: binTimeNum,
-      freq_min: freqMinNum,
-      freq_max: freqMaxNum,
-      energy_min: energyMinNum,
-      energy_max: energyMaxNum,
-      n_bands: nBandsNum,
-      log_bands: logBands,
-      ref_min: refMinNum,
-      ref_max: refMaxNum,
-      norm,
-    };
+    const { bin_time, freq_min, freq_max, energy_min, energy_max, n_bands } = request;
+    if (bin_time === null || freq_min === null || freq_max === null ||
+        energy_min === null || energy_max === null || n_bands === null) return;
+    const parameters = { ...request, bin_time, freq_min, freq_max, energy_min, energy_max, n_bands };
     void runWithProgress(
       analysisJob.execute(parameters, () => varenergyApi.covarianceSpectrum(parameters)),
-      { operation: 'covariance_spectrum', ...parameters }
+      currentInputs
     );
   };
 
@@ -336,9 +316,9 @@ const CovarianceSpectrumPage: React.FC = () => {
                 <Typography variant="caption" sx={{
                   color: "text.secondary"
                 }}>
-                  No segment-size control: the spectrum is computed over one segment spanning the
-                  longest good-time interval. Use Avg Covariance Spectrum to average over multiple
-                  segments.
+                  The longest good-time interval sets the segment length, rounded to whole time
+                  bins. Any interval that fits a segment can contribute. Use Avg Covariance
+                  Spectrum to choose a shorter duration.
                 </Typography>
                 <StoreAsField value={outputName} onChange={setOutputName} />
                 {analysisJob.controls}
@@ -374,19 +354,14 @@ const CovarianceSpectrumPage: React.FC = () => {
                       variant="outlined"
                       label={`${result.n_segments_hint} segment${
                         result.n_segments_hint === 1 ? '' : 's'
-                      } · ${result.segment_size} s (${
-                        result.n_gtis_used === undefined ||
-                        result.n_gtis_used === result.n_gtis_total
-                          ? 'full GTI'
-                          : 'longest GTI'
-                      })`}
+                      } · ${result.segment_size} s`}
                     />
                     <Chip
                       size="small"
                       variant="outlined"
                       label={`${result.freq_range[0]}–${result.freq_range[1]} Hz`}
                     />
-                    <Chip size="small" variant="outlined" label={`norm: ${result.norm}`} />
+                    <CovarianceCoverage result={result} />
                     {result.ref_band && (
                       <Chip
                         size="small"
@@ -450,12 +425,15 @@ const CovarianceSpectrumPage: React.FC = () => {
                     </Typography>
                   </Box>
                 ) : (
-                  <PlotlyChart workspaceKey={form.chart1}                     data={traces}
-                    layout={{
-                      xaxis: { title: { text: 'Energy (keV)' }, type: logEnergy ? 'log' : 'linear' },
-                      yaxis: { title: { text: yAxisLabel }, type: 'linear', zeroline: true },
-                    }}
-                  />
+                  <Box component="section" aria-label={result.norm === 'frac'
+                    ? 'Fractional covariance by energy' : 'Covariance by energy in counts per second'}>
+                    <PlotlyChart workspaceKey={form.chart1} data={traces}
+                      layout={{
+                        xaxis: { title: { text: 'Energy (keV)' }, type: logEnergy ? 'log' : 'linear' },
+                        yaxis: { title: { text: yAxisLabel }, type: 'linear', zeroline: true },
+                      }}
+                    />
+                  </Box>
                 )
               ) : (
                 <Box sx={{ py: 10, textAlign: 'center' }}>

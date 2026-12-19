@@ -55,10 +55,9 @@ export interface VariableEnergySpectrumData {
 }
 
 /**
- * Shared shape for both /covariance-spectrum (n_segments_hint always 1, one
- * segment spanning the longest GTI) and /avg-covariance-spectrum
- * (segment_size is user-chosen; n_segments_hint = whole segments fitting the
- * GTIs).
+ * Both covariance routes report the effective duration and the number
+ * of eligible segments across the selected GTIs. Individual energy bands
+ * can lack enough events for a measurement.
  */
 export interface CovarianceSpectrumData {
   energy: number[];
@@ -69,9 +68,7 @@ export interface CovarianceSpectrumData {
   norm: string;
   segment_size: number;
   n_segments_hint: number;
-  // GTI accounting: segments start at GTI boundaries, so GTIs shorter than
-  // segment_size contribute nothing; when n_gtis_used < n_gtis_total the
-  // backend also appends a warning naming the skipped exposure.
+  // Coverage is clipped to GTI boundaries. Older projects can lack these fields.
   n_gtis_total?: number;
   n_gtis_used?: number;
   exposure_total?: number;
@@ -268,9 +265,8 @@ export const varenergyApi = {
   },
 
   /**
-   * Unsegmented covariance spectrum: one segment spanning the longest GTI
-   * (n_segments_hint is always 1). No segment_size field — it is derived
-   * server-side.
+   * The server derives segment_size from the longest GTI and snaps it to
+   * whole bins. Multiple GTIs can accommodate that duration.
    */
   async covarianceSpectrum(params: {
     event_list_name: string;

@@ -11,6 +11,9 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
+    // Resolve the extensionless Plotly distribution import through Vite,
+    // just as the renderer does, so tests can mount the real chart.
+    server: { deps: { inline: ['react-plotly.js'] } },
     // Bound concurrent DOM environments so interactive tests retain their
     // existing timeouts on busy development machines and CI runners.
     maxWorkers: 4,

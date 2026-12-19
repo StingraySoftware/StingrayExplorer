@@ -1,0 +1,249 @@
+{
+  "observation_sha256": "34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d",
+  "stingray": "2.3.2",
+  "events": [
+    {
+      "name": "m82",
+      "calibration": {
+        "method": "reader_derived"
+      },
+      "dataset_id": "35fe03d7-b874-4890-9603-40a3d7028073",
+      "pulsar_clock_warnings": [],
+      "n_events": 3518,
+      "time_range": [
+        503797844.97045517,
+        503797946.6809172
+      ],
+      "has_energy": true,
+      "has_pi": true,
+      "has_detector_id": true,
+      "lineage": null,
+      "gti_warnings": [
+        "Applied the GTI table's own time offset or units before intersecting intervals on the event clock. Verify the resulting GTIs before analysis.",
+        "103 events (2.93%) fall outside GTI boundaries"
+      ],
+      "mission": "xte",
+      "gti_count": 1
+    }
+  ],
+  "default": {
+    "request": {
+      "event_list_name": "m82",
+      "expected_dataset_id": "35fe03d7-b874-4890-9603-40a3d7028073",
+      "bin_time": 0.1,
+      "freq_min": 0.1,
+      "freq_max": 1,
+      "energy_min": 0.5,
+      "energy_max": 10,
+      "n_bands": 5,
+      "log_bands": false,
+      "ref_min": null,
+      "ref_max": null,
+      "norm": "abs"
+    },
+    "data": {
+      "energy": [
+        1.45,
+        3.3499999999999996,
+        5.25,
+        7.1499999999999995,
+        9.05
+      ],
+      "spectrum": [
+        2.054443333906258,
+        1.9033299842275238,
+        0.7531012612609354,
+        0.7630691511837112,
+        0.39393473550363756
+      ],
+      "spectrum_error": [
+        0.30398134539608407,
+        0.38713021997336433,
+        0.3128833864911084,
+        0.2662015736589876,
+        0.23556610343438097
+      ],
+      "freq_range": [
+        0.1,
+        1.0
+      ],
+      "ref_band": null,
+      "norm": "abs",
+      "segment_size": 99.0,
+      "n_segments_hint": 1,
+      "n_gtis_total": 1,
+      "n_gtis_used": 1,
+      "exposure_total": 99.00435471534729,
+      "exposure_used": 99.0,
+      "warnings": [
+        "segment_size was adjusted from 99.0044s to 99s (990 x bin_time 0.1s) so that it spans a whole number of time bins; stingray's FFT length and its frequency grid disagree otherwise"
+      ],
+      "selection": null
+    }
+  },
+  "reference": {
+    "request": {
+      "event_list_name": "m82",
+      "expected_dataset_id": "35fe03d7-b874-4890-9603-40a3d7028073",
+      "bin_time": 0.1,
+      "freq_min": 0.1,
+      "freq_max": 1,
+      "energy_min": 0.5,
+      "energy_max": 10,
+      "n_bands": 5,
+      "log_bands": false,
+      "ref_min": 2,
+      "ref_max": 6,
+      "norm": "abs"
+    },
+    "data": {
+      "energy": [
+        1.45,
+        3.3499999999999996,
+        5.25,
+        7.1499999999999995,
+        9.05
+      ],
+      "spectrum": [
+        2.480786594131951,
+        2.2969157902629274,
+        0.7585490920162409,
+        0.3761697366661377,
+        0.23084003744350562
+      ],
+      "spectrum_error": [
+        0.10798125206919207,
+        0.17790326475377868,
+        0.17244717638557586,
+        0.2268788724949932,
+        0.1890473617445609
+      ],
+      "freq_range": [
+        0.1,
+        1.0
+      ],
+      "ref_band": [
+        2.0,
+        6.0
+      ],
+      "norm": "abs",
+      "segment_size": 99.0,
+      "n_segments_hint": 1,
+      "n_gtis_total": 1,
+      "n_gtis_used": 1,
+      "exposure_total": 99.00435471534729,
+      "exposure_used": 99.0,
+      "warnings": [
+        "segment_size was adjusted from 99.0044s to 99s (990 x bin_time 0.1s) so that it spans a whole number of time bins; stingray's FFT length and its frequency grid disagree otherwise"
+      ],
+      "selection": null
+    }
+  },
+  "undefined": {
+    "request": {
+      "event_list_name": "m82",
+      "expected_dataset_id": "35fe03d7-b874-4890-9603-40a3d7028073",
+      "bin_time": 0.0625,
+      "freq_min": 2,
+      "freq_max": 4,
+      "energy_min": 0.5,
+      "energy_max": 10,
+      "n_bands": 5,
+      "log_bands": false,
+      "ref_min": null,
+      "ref_max": null,
+      "norm": "abs"
+    },
+    "data": {
+      "energy": [
+        1.45,
+        3.3499999999999996,
+        5.25,
+        7.1499999999999995,
+        9.05
+      ],
+      "spectrum": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "spectrum_error": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "freq_range": [
+        2.0,
+        4.0
+      ],
+      "ref_band": null,
+      "norm": "abs",
+      "segment_size": 99.0,
+      "n_segments_hint": 1,
+      "n_gtis_total": 1,
+      "n_gtis_used": 1,
+      "exposure_total": 99.00435471534729,
+      "exposure_used": 99.0,
+      "warnings": [
+        "segment_size was adjusted from 99.0044s to 99s (1584 x bin_time 0.0625s) so that it spans a whole number of time bins; stingray's FFT length and its frequency grid disagree otherwise",
+        "undefined maths while computing this spectrum (numpy: invalid value encountered in sqrt). Only non-finite values or uncertainties are left blank.",
+        "the covariance spectrum could not be computed for any energy band (stingray returns NaN when the reference band shows no variability above the Poisson noise floor). Try a longer segment_size, a coarser bin_time, fewer energy bands, or a source with real variability."
+      ],
+      "selection": null
+    }
+  },
+  "average": {
+    "request": {
+      "event_list_name": "m82",
+      "expected_dataset_id": "35fe03d7-b874-4890-9603-40a3d7028073",
+      "bin_time": 0.0625,
+      "freq_min": 0.1,
+      "freq_max": 1,
+      "energy_min": 0.5,
+      "energy_max": 80,
+      "n_bands": 3,
+      "log_bands": false,
+      "ref_min": null,
+      "ref_max": null,
+      "norm": "abs",
+      "segment_size": 8
+    },
+    "data": {
+      "energy": [
+        13.75,
+        40.25,
+        66.75
+      ],
+      "spectrum": [
+        4.801619459115003,
+        0.3181646191370049,
+        0.09845731951796519
+      ],
+      "spectrum_error": [
+        0.8735716930821715,
+        0.6318996178215286,
+        0.4607451711660343
+      ],
+      "freq_range": [
+        0.1,
+        1.0
+      ],
+      "ref_band": null,
+      "norm": "abs",
+      "segment_size": 8.0,
+      "n_segments_hint": 12,
+      "n_gtis_total": 1,
+      "n_gtis_used": 1,
+      "exposure_total": 99.00435471534729,
+      "exposure_used": 96.0,
+      "warnings": [
+        "undefined maths while computing this spectrum (numpy: invalid value encountered in sqrt). Only non-finite values or uncertainties are left blank."
+      ],
+      "selection": null
+    }
+  }
+}

@@ -184,6 +184,17 @@ second (``ct / s``). Fractional amplitudes and errors are dimensionless.
 Export uses the recorded normalization to supply missing column units
 in older projects. A blank FITS unit for a fractional amplitude is expected.
 
+**Covariance Spectrum** uses the longest good-time interval (GTI) to
+choose a segment length in whole time bins. Multiple GTIs can fit that
+length. **Averaged Covariance Spectrum** lets you choose the length.
+Both pages show how much of the selected good time the eligible segments
+cover. For example, twelve 8-second segments cover 96 seconds of the
+99.00435471534729 seconds in the RXTE M82 example. An incomplete tail
+can remain even when every GTI contributes. Time outside GTI boundaries
+does not count toward coverage. Individual energy bands may have too
+few photons for a measurement. Older results without exposure records
+show that coverage is unavailable.
+
 **Variable Energy Spectrum** stores each measurement and its uncertainty
 in separate columns. The
 `Stingray count spectrum <https://docs.stingray.science/en/stable/_modules/stingray/varenergyspectrum.html#CountSpectrum>`_

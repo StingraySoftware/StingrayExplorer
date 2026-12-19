@@ -25,6 +25,7 @@ import {
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import type { Data } from 'plotly.js';
 import PageTemplate from '@/components/common/PageTemplate';
+import CovarianceCoverage from '@/components/analysis/CovarianceCoverage';
 import PlotlyChart from '@/components/plots/PlotlyChart';
 import EventListSelector from '@/components/analysis/EventListSelector';
 import EventSelectionField from '@/components/analysis/EventSelectionField';
@@ -387,7 +388,7 @@ const AvgCovarianceSpectrumPage: React.FC = () => {
                       label={`≈ ${result.n_segments_hint} segments`}
                       variant="outlined"
                     />
-                    <Chip size="small" label={`norm: ${result.norm}`} variant="outlined" />
+                    <CovarianceCoverage result={result} />
                     {result.ref_band && (
                       <Chip
                         size="small"
@@ -451,28 +452,31 @@ const AvgCovarianceSpectrumPage: React.FC = () => {
                     </Typography>
                   </Box>
                 ) : (
-                  <PlotlyChart workspaceKey={form.chart1}                     data={traces}
-                    layout={{
-                      xaxis: { title: { text: 'Energy (keV)' }, type: logEnergy ? 'log' : 'linear' },
-                      yaxis: {
-                        title: {
-                          text: result.norm === 'frac' ? 'Covariance (fractional)' : 'Covariance (absolute)',
+                  <Box component="section" aria-label={result.norm === 'frac'
+                    ? 'Fractional covariance by energy' : 'Covariance by energy in counts per second'}>
+                    <PlotlyChart workspaceKey={form.chart1} data={traces}
+                      layout={{
+                        xaxis: { title: { text: 'Energy (keV)' }, type: logEnergy ? 'log' : 'linear' },
+                        yaxis: {
+                          title: {
+                            text: result.norm === 'frac' ? 'Covariance (fractional)' : 'Covariance (absolute)',
+                          },
                         },
-                      },
-                      shapes: [
-                        {
-                          type: 'line',
-                          xref: 'paper',
-                          x0: 0,
-                          x1: 1,
-                          yref: 'y',
-                          y0: 0,
-                          y1: 0,
-                          line: { width: 1, dash: 'dash' },
-                        },
-                      ],
-                    }}
-                  />
+                        shapes: [
+                          {
+                            type: 'line',
+                            xref: 'paper',
+                            x0: 0,
+                            x1: 1,
+                            yref: 'y',
+                            y0: 0,
+                            y1: 0,
+                            line: { width: 1, dash: 'dash' },
+                          },
+                        ],
+                      }}
+                    />
+                  </Box>
                 )
               ) : (
                 <Box sx={{ py: 10, textAlign: 'center' }}>
