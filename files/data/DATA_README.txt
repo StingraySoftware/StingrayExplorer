@@ -11,7 +11,8 @@ testing and demonstration purposes with StingrayExplorer.
 
 The large NICER tutorial observation below is a separate download.
 It is not bundled with the application. For an offline example, start with
-monol_testA.evt and follow the data ingestion guide.
+xte_gx_test.evt.gz and follow the data ingestion guide. The simulated
+examples below do not qualify as mission observations.
 
 ni1200120106_0mpu7_cl_bary.evt.gz (2.4 GB compressed)
 ------------------------------------------------------------------------------
@@ -64,11 +65,13 @@ xte_test.evt.gz (11 KB compressed)
 
 xte_gx_test.evt.gz (34 KB compressed)
 ------------------------------------------------------------------------------
-  Source:       Test data based on RXTE format
-  Mission:      RXTE (Rossi X-ray Timing Explorer)
-  Description:  RXTE event list, likely from a GX source observation
-  Usage:        Testing RXTE data with slightly more events
-  Load with:    EventList.read("xte_gx_test.evt.gz", fmt="hea")
+  Source:       M82_ULX, processed excerpt from the Stingray sample data
+  Mission:      RXTE PCA, GoodXenon_2s
+  Observation:  2009-12-18T23:51:44. The file omits OBS_ID.
+  Clock:        TDB, solar system barycentre
+  Description:  3,518 event rows, 3,415 in the intersection of the two GTIs
+  SHA-256:      34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d
+  Load with:    EventList.read("xte_gx_test.evt.gz", fmt="ogip")
 
 ================================================================================
                              LIGHT CURVE FILES
@@ -78,14 +81,14 @@ lcurveA.fits (37 KB)
 ------------------------------------------------------------------------------
   Type:         Pre-computed light curve
   Format:       FITS (OGIP standard)
-  Description:  Sample light curve for testing light curve operations
+  Description:  Simulated light curve (Fake X-1)
   Load with:    Lightcurve.read("lcurveA.fits", fmt="ogip")
 
 lcurve_new.fits (54 KB)
 ------------------------------------------------------------------------------
   Type:         Pre-computed light curve
   Format:       FITS (OGIP standard)
-  Description:  Another sample light curve with different parameters
+  Description:  Simulated light curve (Fake X-1)
   Load with:    Lightcurve.read("lcurve_new.fits", fmt="ogip")
 
 LightCurve_bexvar.fits (416 KB)
@@ -100,17 +103,26 @@ LightCurve_bexvar.fits (416 KB)
                            LOADING DATA IN PYTHON
 ================================================================================
 
-Using Stingray directly:
+Using Stingray directly from the source checkout
 
-    from stingray import EventList, Lightcurve
+    from astropy.io import fits
+    from stingray import EventList
 
-    # Load event list
-    evt = EventList.read("files/data/monol_testA.evt", fmt="hea")
-    print(f"Events: {len(evt.time)}, Time range: {evt.time.min()}-{evt.time.max()}")
+    filename = "files/data/xte_gx_test.evt.gz"
+    evt = EventList.read(filename, fmt="ogip")
+    # This excerpt has one interval per GTI extension. Both explicitly
+    # use TIMEZERO=0. Apply the half-tick correction only to photon times.
+    with fits.open(filename) as hdus:
+        gtis = [h.data for h in hdus if h.name == "GTI"]
+        start = max(g["START"][0] for g in gtis)
+        stop = min(g["STOP"][0] for g in gtis)
+    evt.gti = [[start, stop]]
+    lc = evt.to_lc(dt=0.125)
+    print(len(evt.time), len(lc.time), int(lc.counts.sum()))
 
-    # Load light curve
-    lc = Lightcurve.read("files/data/lcurveA.fits", fmt="ogip")
-    print(f"Bins: {len(lc.time)}, Count rate: {lc.countrate.mean():.2f} cts/s")
+Expected output for this file is 3518 792 3415. Stingray 2.3.2 also
+shifts the GTI edges when reading the event list. The code above restores
+the recorded interval boundaries to match the desktop analysis.
 
 Using StingrayExplorer UI:
 
@@ -143,5 +155,5 @@ Format parameter for EventList.read():
   - "ascii.ecsv"    : ASCII Enhanced CSV
 
 ================================================================================
-Last updated: February 2025
+See the qualification guide for the numerical comparisons and export checks.
 ================================================================================

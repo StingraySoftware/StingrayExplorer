@@ -55,9 +55,10 @@ Sample data
 
 * ``monol_testA.evt`` and its calibrated variants are small simulated event
   lists;
-* ``lcurveA.fits`` is a binned light curve;
-* ``xte_test.evt.gz`` and ``xte_gx_test.evt.gz`` are small RXTE-format event
-  lists.
+* ``lcurveA.fits`` and ``lcurve_new.fits`` are simulated binned light curves.
+* ``xte_test.evt.gz`` is a small RXTE-format event list.
+* Start with ``xte_gx_test.evt.gz`` for the worked example in the data guide.
+  This RXTE PCA observation of M82 ULX includes 3,518 event rows.
 
 ``files/data/DATA_README.txt`` describes every file, including the 2.4 GB
 NICER observation of MAXI J1820+070 used in the Stingray tutorials, which is
