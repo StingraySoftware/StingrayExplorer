@@ -1674,3 +1674,24 @@ From ``python-backend``, give the command an empty directory.
 .. code-block:: console
 
    python -m tests.check_rxte_weights --check /path/to/weights.srproj --rebinned /path/to/weight-rebin.srproj
+
+Open a saved result during desktop startup
+-------------------------------------------
+
+Use the two RXTE projects from the previous check. Record their hashes
+and result IDs before starting. Use a fresh desktop profile.
+
+#. While the status reads **Starting…**, choose **File → Save**. Expect
+   an instruction to save again when ready. No save dialog should appear
+   later without another explicit save request.
+#. During startup choose **File → Open Project** twice. Expect a notice
+   about waiting for the backend. Once ready, expect a single native
+   picker. If startup finished before the commands, repeat on a cold
+   launch. Leave the startup check open until actually observed.
+#. Choose ``weight-rebin.srproj`` in the picker. Verify the read-only
+   198-bin view, the original rebinned ID and the weighted axis. Reselect
+   the original 396-bin curve and click **View**. Check its ID and
+   weighted axis. Attempt to open ``weights.srproj`` and cancel the
+   unsaved-work prompt. The selected curve and both file hashes must
+   still match. Check that the normal ready-state command can be used
+   again and that cancelling a native picker keeps the current workspace.

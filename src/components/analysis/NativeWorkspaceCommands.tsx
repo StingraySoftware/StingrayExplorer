@@ -40,7 +40,9 @@ export default function NativeWorkspaceCommands({
   const queryClient = useQueryClient();
   const operation = useProjectCommandState();
   const [recents, setRecents] = useState<string[] | null>(null);
-  const [pendingFiles, setPendingFiles] = useState<string[]>([]);
+  // An undefined path requests the ordinary native picker. A path is
+  // only a suggestion for that picker, never permission to read a file.
+  const [pendingFiles, setPendingFiles] = useState<(string | undefined)[]>([]);
   const notify = useUIStore((state) => state.addNotification);
   const logPanelOpen = useUIStore((state) => state.logPanelOpen);
   const rightToolbarCollapsed = useUIStore((state) => state.rightToolbarCollapsed);
@@ -109,7 +111,7 @@ export default function NativeWorkspaceCommands({
     });
   }, [notify]);
 
-  // A file association can arrive before the first backend handshake.
+  // File associations and menu commands can precede the backend handshake.
   const openingFile = useRef(false);
   useEffect(() => {
     if (!backend.isReady || operation || confirmation || recents || openingFile.current || !pendingFiles.length) return;
@@ -132,10 +134,28 @@ export default function NativeWorkspaceCommands({
         setPendingFiles((files) => files.includes(command.path) ? files : [...files, command.path]);
         break;
       case 'open-project':
+        if (!currentBackend.current.isReady) {
+          if (currentBackend.current.phase === 'starting') {
+            setPendingFiles((files) => files.includes(undefined) ? files : [...files, undefined]);
+            notify({ type: 'info', title: 'Open project',
+              message: 'The file picker will open when the backend is ready.' });
+          } else {
+            notify({ type: 'warning', title: 'Open project',
+              message: 'Start the backend before opening a project.' });
+          }
+          break;
+        }
         void openAnalysisProject(queryClient).then(notifyProjectResult);
         break;
       case 'save-project':
       case 'save-project-as':
+        // A later backend generation could have a different workspace.
+        // Never replay a save request across the readiness boundary.
+        if (!currentBackend.current.isReady) {
+          notify({ type: 'warning', title: 'Project not saved',
+            message: 'Wait for the backend to be ready and save again.' });
+          break;
+        }
         void saveAnalysisProject().then(notifyProjectResult);
         break;
       case 'export':
@@ -146,7 +166,7 @@ export default function NativeWorkspaceCommands({
       case 'preferences': onPreferencesOpenChange(true); break;
       case 'navigate': navigate(command.path); break;
     }
-  }, [navigate, notifyProjectResult, onPreferencesOpenChange, onToggleSidebar, queryClient]);
+  }, [navigate, notify, notifyProjectResult, onPreferencesOpenChange, onToggleSidebar, queryClient]);
 
   const handlers = useRef({ handleMenu, handleWorkspaceAction });
   useInsertionEffect(() => { handlers.current = { handleMenu, handleWorkspaceAction }; });
