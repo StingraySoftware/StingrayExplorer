@@ -7,12 +7,15 @@ Stingray sampling adapter, or use production ESS to decide every tolerance.
 
 from copy import deepcopy
 from decimal import Decimal, localcontext
+from functools import lru_cache
 import json
 
 import numpy as np
 import pytest
 from scipy.integrate import quad
 from scipy.stats import gamma, invgamma
+from scipy.optimize import brentq
+from stingray import AveragedPowerspectrum
 
 from services.psd_posterior_math import (
     chain_diagnostics,
@@ -25,16 +28,52 @@ from services.psd_posterior_math import (
     validate_priors,
 )
 from services.psd_fit_math import FitCancelled
+from tests.mission_rxte import reference_events
 
 
 LEVELS = np.array([0.025, 0.16, 0.5, 0.84, 0.975])
-POWER = np.array([1.0, 1.5, 3.0, 2.5, 2.0, 2.0])
 DIFFICULT_LOG_PRIORS = [
     (1e12, 1e12 + 1),
     (1.0, 1.0 + 16 * np.spacing(1.0)),
     (1e-200, 1e-200 * (1 + 1e-8)),
     (1e-300, 1e300),
 ]
+
+
+@lru_cache(maxsize=6)
+def _spectrum(averages):
+    """Leahy power on an integral number of complete RXTE segments."""
+    raw = reference_events()
+    segment = 12 if averages <= 8 else 96 / averages
+    dt = 1 / (2048 if averages == 16 else 512)
+    bins = round(segment / dt)
+    curve = raw.to_lc(dt=dt)[: averages * bins]
+    psd = AveragedPowerspectrum.from_lightcurve(
+        curve, segment_size=segment, norm="leahy", silent=True
+    )
+    assert psd.m == averages
+    edges = raw.gti[0, 0] + np.arange(averages * bins + 1) * dt
+    counts = np.diff(np.searchsorted(raw.time, edges))
+    np.testing.assert_array_equal(curve.counts, counts)
+    fft = np.fft.rfft(counts.reshape(averages, bins))
+    power = 2 * np.sum(abs(fft) ** 2, axis=0)[1:-1] / counts.sum()
+    np.testing.assert_array_equal(psd.freq, np.fft.rfftfreq(bins, dt)[1:-1])
+    np.testing.assert_allclose(psd.power, power, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(
+        psd.power_err, power / np.sqrt(averages), rtol=0, atol=1e-12
+    )
+    return np.asarray(psd.freq), np.asarray(psd.power, dtype=float)
+
+
+def _observed(averages, frequencies=(1, 2, 3, 4, 5, 6)):
+    freq, power = _spectrum(averages)
+    indices = np.searchsorted(freq, frequencies)
+    np.testing.assert_array_equal(freq[indices], frequencies)
+    return freq[indices], power[indices]
+
+
+def _continuum_band():
+    return _observed(8, (0.5, 1, 1.5, 2, 2.5, 3))
 
 
 def _parameter(value, lower=0.01, upper=20.0, fixed=False):
@@ -256,8 +295,7 @@ def test_fixed_parameters_do_not_acquire_an_accidental_prior():
 def constant_posterior(request):
     kind, averages = request.param
     result = sample_psd_posterior(
-        np.arange(1, len(POWER) + 1, dtype=float),
-        POWER,
+        *_observed(averages),
         averages,
         "constant",
         _constant_parameters(),
@@ -277,7 +315,9 @@ def test_constant_samples_follow_independently_normalized_posterior(constant_pos
     assert chain.shape == (3000, 16, 1)
     values = chain[:, :, 0]
     assert np.all((values > 0.8) & (values < 6))
-    distribution, lower_cdf, upper_cdf = _invgamma_reference(POWER, averages, kind)
+    distribution, lower_cdf, upper_cdf = _invgamma_reference(
+        _observed(averages)[1], averages, kind
+    )
     expected_quantiles = distribution.ppf(lower_cdf + LEVELS * (upper_cdf - lower_cdf))
     for probability, quantile in zip(LEVELS, expected_quantiles):
         indicators = values <= quantile
@@ -296,7 +336,9 @@ def test_saved_sample_densities_use_physical_prior_and_full_gamma(constant_poste
     chain = np.asarray(result["chain"])
     for step, walker in ((0, 0), (100, 3), (900, 7), (2999, 15)):
         noise = chain[step, walker, 0]
-        likelihood = gamma.logpdf(POWER, a=averages, scale=noise / averages).sum()
+        likelihood = gamma.logpdf(
+            _observed(averages)[1], a=averages, scale=noise / averages
+        ).sum()
         prior = (
             -np.log(6 - 0.8)
             if kind == "uniform"
@@ -330,8 +372,7 @@ def test_summaries_are_exact_functions_of_all_retained_physical_samples(
 
 @pytest.fixture(scope="module")
 def correlated_posterior():
-    frequency = np.array([0.5, 1, 2, 4, 8, 16])
-    power = 2 + 1 / frequency
+    frequency, power = _continuum_band()
     parameters = {
         "noise": _parameter(2.0, 0.1, 10),
         "continuum_amplitude": _parameter(1.0, 0, 20),
@@ -363,8 +404,7 @@ def _quadrature_continuum_moments(nodes):
     noise = 0.5 + (coordinates + 1) * (4 - 0.5) / 2
     amplitude = 0.1 + (coordinates + 1) * (3 - 0.1) / 2
     noise_grid, amplitude_grid = np.meshgrid(noise, amplitude, indexing="ij")
-    frequency = np.array([0.5, 1, 2, 4, 8, 16])
-    observed = 2 + 1 / frequency
+    frequency, observed = _continuum_band()
     model = noise_grid[:, :, None] + amplitude_grid[:, :, None] / frequency
     density = gamma.logpdf(observed, a=8, scale=model / 8).sum(axis=2)
     density -= np.log(amplitude_grid) + np.log(np.log(3 / 0.1))
@@ -408,9 +448,9 @@ def test_fixed_model_parameter_does_not_enter_chain_or_density_dimension(
     chain = np.asarray(result["chain"])
     for step, walker in ((0, 0), (250, 12), (3999, 23)):
         noise, amplitude = chain[step, walker]
-        frequency = np.array([0.5, 1, 2, 4, 8, 16])
+        frequency, power = _continuum_band()
         expected = gamma.logpdf(
-            2 + 1 / frequency, a=8, scale=(noise + amplitude / frequency) / 8
+            power, a=8, scale=(noise + amplitude / frequency) / 8
         ).sum()
         assert np.asarray(result["log_likelihood"])[step, walker] == pytest.approx(
             expected, abs=3e-11
@@ -421,24 +461,39 @@ def test_fixed_model_parameter_does_not_enter_chain_or_density_dimension(
 def test_predictive_band_contains_observation_scatter_not_only_model_uncertainty(
     averages,
 ):
-    frequency = np.arange(1, 257, dtype=float)
-    chain = np.full((100, 16, 1), 2.5)
-    result = posterior_predictive(
+    frequency, power = (x[:256] for x in _spectrum(averages))
+    sampled = sample_psd_posterior(
         frequency,
-        "constant",
-        _constant_parameters(2.5),
-        ["noise"],
-        chain,
+        power,
         averages,
-        draws=512,
+        "constant",
+        _constant_parameters(),
+        {"noise": _prior()},
+        walkers=8,
+        warmup_steps=40,
+        sample_steps=200,
         seed=4387,
+        predictive_draws=512,
     )
+    result = sampled["predictive"]
     levels = np.asarray(result["levels"])
     mean_band = np.asarray(result["mean_model_quantiles"])
     observed_band = np.asarray(result["observed_power_quantiles"])
     assert mean_band.shape == observed_band.shape == (len(levels), len(frequency))
-    np.testing.assert_allclose(mean_band, 2.5, rtol=0, atol=0)
-    expected = gamma.ppf(levels, a=averages, scale=2.5 / averages)
+    selected = sampled["chain"].ravel()[result["draw_indices"]]
+    np.testing.assert_array_equal(
+        mean_band,
+        np.broadcast_to(np.quantile(selected, levels)[:, None], mean_band.shape),
+    )
+    # Invert the equally weighted mixture of the conditional Gamma CDFs.
+    expected = [
+        brentq(
+            lambda p: gamma.cdf(p, averages, scale=selected / averages).mean() - level,
+            0,
+            selected.max() * gamma.ppf(0.99999, averages) / averages,
+        )
+        for level in levels
+    ]
     np.testing.assert_allclose(
         observed_band.mean(axis=1), expected, rtol=0.04, atol=0.015
     )
@@ -451,7 +506,7 @@ def test_predictive_model_bands_reproduce_declared_posterior_draw_indices(
 ):
     result, _, averages = constant_posterior
     predictive = posterior_predictive(
-        np.arange(1, 33, dtype=float),
+        _spectrum(averages)[0][:32],
         "constant",
         _constant_parameters(),
         ["noise"],
@@ -477,7 +532,7 @@ def test_truncated_posterior_predictive_cdf_matches_independent_gamma_mixture(
     result, kind, averages = constant_posterior
     # Averaging conditional CDFs across bins reduces observation-draw noise.
     predictive = posterior_predictive(
-        np.arange(1, 129, dtype=float),
+        _spectrum(averages)[0][:128],
         "constant",
         _constant_parameters(),
         ["noise"],
@@ -486,7 +541,9 @@ def test_truncated_posterior_predictive_cdf_matches_independent_gamma_mixture(
         draws=512,
         seed=191,
     )
-    distribution, low, high = _invgamma_reference(POWER, averages, kind)
+    distribution, low, high = _invgamma_reference(
+        _observed(averages)[1], averages, kind
+    )
     normalization = high - low
     for probability, row in zip(
         predictive["levels"], predictive["observed_power_quantiles"]
@@ -508,40 +565,69 @@ def test_truncated_posterior_predictive_cdf_matches_independent_gamma_mixture(
         assert np.mean(implied_cdf) == pytest.approx(probability, abs=0.055)
 
 
-def test_known_ar1_autocorrelation_and_effective_sample_scale():
-    # Independently generated, stationary trajectories with known tau=(1+r)/(1-r).
-    rng = np.random.default_rng(5183)
-    rho = 0.6
-    chain = np.empty((12000, 12, 1))
-    chain[0, :, 0] = rng.normal(size=12)
-    noise = rng.normal(scale=np.sqrt(1 - rho**2), size=(11999, 12))
-    for step in range(1, len(chain)):
-        chain[step, :, 0] = rho * chain[step - 1, :, 0] + noise[step - 1]
-    result = chain_diagnostics(chain, ["x"], np.full(12, 0.5))
-    row = result["per_parameter"][0]
-    assert row["autocorrelation_time"] == pytest.approx(4.0, rel=0.18)
-    assert row["effective_sample_size"] == pytest.approx(
-        chain.shape[0] * chain.shape[1] / 4, rel=0.2
-    )
+def test_measured_chain_autocorrelation_and_effective_sample_scale(
+    correlated_posterior,
+):
+    # Evaluate each walker's autocovariance directly in the time domain,
+    # then apply the five-autocorrelation-time window to their average.
+    chain = correlated_posterior["chain"][:, :, 0]
+    centered = chain - chain.mean(axis=0)
+    norm = np.sum(centered**2, axis=0)
+    tau = 1.0
+    for lag in range(1, len(chain)):
+        cov = np.sum(centered[lag:] * centered[:-lag], axis=0)
+        tau += 2 * np.mean(cov / norm)
+        if lag >= 5 * tau:
+            break
+    assert 1 < tau < len(chain) / 50
+    row = correlated_posterior["diagnostics"]["per_parameter"][0]
+    assert row["autocorrelation_time"] == pytest.approx(tau, rel=2e-12)
+    assert row["effective_sample_size"] == pytest.approx(chain.size / tau, rel=2e-12)
     assert row["mcse_mean"] == pytest.approx(
-        chain.std(ddof=1) / np.sqrt(row["effective_sample_size"]), rel=2e-12
+        chain.std(ddof=1) / np.sqrt(chain.size / tau), rel=2e-12
     )
 
 
-def test_walkers_with_different_frozen_positions_do_not_masquerade_as_mixing():
-    chain = np.broadcast_to(
-        np.arange(12, dtype=float)[None, :, None], (2000, 12, 1)
-    ).copy()
-    result = chain_diagnostics(chain, ["x"], np.zeros(12))
+def test_walkers_with_different_frozen_positions_do_not_masquerade_as_mixing(
+    correlated_posterior,
+):
+    # A run of rejected proposals leaves the physical positions unchanged.
+    # Take a shared interval of real stalled walkers and keep the original steps.
+    chain = correlated_posterior["chain"]
+    for start in range(len(chain) - 5):
+        block = chain[start : start + 6]
+        held = np.all(block[1:] == block[:-1], axis=(0, 2))
+        if held.sum() >= 2:
+            break
+    assert held.sum() >= 2
+    frozen = block[:, held]
+    assert np.ptp(frozen[0, :, 0]) > 0
+    acceptance = np.any(frozen[1:] != frozen[:-1], axis=2).mean(axis=0)
+    result = chain_diagnostics(
+        frozen, correlated_posterior["parameter_order"], acceptance
+    )
     assert result["reliable"] is False
     assert result["status"] == "insufficient"
-    assert result["per_parameter"][0]["autocorrelation_time"] is None
+    for row in result["per_parameter"]:
+        assert row["autocorrelation_time"] is None
+        assert row["stuck_walker_fraction"] == 1
     assert result["warnings"]
 
 
 def test_short_chains_retain_an_explicit_insufficient_sampling_qualification():
-    chain = np.random.default_rng(81).normal(size=(20, 12, 1))
-    result = chain_diagnostics(chain, ["x"], np.full(12, 0.5))
+    product = sample_psd_posterior(
+        *_observed(2),
+        2,
+        "constant",
+        _constant_parameters(),
+        {"noise": _prior()},
+        walkers=12,
+        warmup_steps=20,
+        sample_steps=20,
+        seed=81,
+        predictive_draws=16,
+    )
+    result = product["diagnostics"]
     assert result["reliable"] is False
     assert result["status"] == "insufficient"
     assert result["warnings"]
@@ -552,8 +638,7 @@ def test_explicit_prior_can_extend_beyond_the_old_optimizer_interval():
     parameters = {"noise": _parameter(2.0, lower=1.99, upper=2.01)}
     priors = {"noise": _prior("log_uniform", 0.8, 6.0)}
     result = sample_psd_posterior(
-        np.arange(1, 7, dtype=float),
-        POWER,
+        *_observed(1),
         1,
         "constant",
         parameters,
@@ -573,8 +658,7 @@ def test_explicit_prior_can_extend_beyond_the_old_optimizer_interval():
 
 @pytest.fixture(scope="module")
 def repeated_seed_runs():
-    frequency = np.arange(1, 7, dtype=float)
-    power = POWER.copy()
+    frequency, power = _observed(2)
     frequency.flags.writeable = False
     power.flags.writeable = False
     parameters = _constant_parameters()
@@ -630,8 +714,9 @@ def test_sampling_preserves_inputs_and_global_numpy_rng_state(repeated_seed_runs
     assert before[0] == after[0]
     np.testing.assert_array_equal(before[1], after[1])
     assert before[2:] == after[2:]
-    np.testing.assert_array_equal(repeated_seed_runs["power"], POWER)
-    np.testing.assert_array_equal(repeated_seed_runs["frequency"], np.arange(1, 7))
+    frequency, power = _observed(2)
+    np.testing.assert_array_equal(repeated_seed_runs["power"], power)
+    np.testing.assert_array_equal(repeated_seed_runs["frequency"], frequency)
     assert not repeated_seed_runs["power"].flags.writeable
     assert not repeated_seed_runs["frequency"].flags.writeable
     assert repeated_seed_runs["parameters"] == repeated_seed_runs["before_parameters"]
@@ -643,9 +728,10 @@ def test_power_units_preserve_posterior_distribution_and_density_jacobian(scale)
     arguments = dict(
         walkers=8, warmup_steps=40, sample_steps=200, seed=1956, predictive_draws=16
     )
+    frequency, power = _observed(2)
     original = sample_psd_posterior(
-        np.arange(1, 7),
-        POWER,
+        frequency,
+        power,
         2,
         "constant",
         _constant_parameters(),
@@ -653,8 +739,8 @@ def test_power_units_preserve_posterior_distribution_and_density_jacobian(scale)
         **arguments,
     )
     changed = sample_psd_posterior(
-        np.arange(1, 7),
-        POWER * scale,
+        frequency,
+        power * scale,
         2,
         "constant",
         {"noise": _parameter(2 * scale, 0.01 * scale, 20 * scale)},
@@ -674,12 +760,12 @@ def test_power_units_preserve_posterior_distribution_and_density_jacobian(scale)
     # Check the exact physical-density Jacobian at the SAME parameter values,
     # independently of whether the two floating-point trajectories diverged.
     reference_likelihood = gamma.logpdf(
-        POWER, a=2, scale=restored_values[:, :, None] / 2
+        power, a=2, scale=restored_values[:, :, None] / 2
     ).sum(axis=2)
     reference_prior = -np.log(restored_values) - np.log(np.log(6 / 0.8))
     np.testing.assert_allclose(
         np.asarray(changed["log_likelihood"]) - reference_likelihood,
-        -len(POWER) * np.log(scale),
+        -len(power) * np.log(scale),
         rtol=2e-12,
         atol=2e-10,
     )
@@ -691,7 +777,7 @@ def test_power_units_preserve_posterior_distribution_and_density_jacobian(scale)
     )
     np.testing.assert_allclose(
         np.asarray(changed["log_posterior"]) - reference_likelihood - reference_prior,
-        -(len(POWER) + 1) * np.log(scale),
+        -(len(power) + 1) * np.log(scale),
         rtol=2e-12,
         atol=2e-10,
     )
@@ -709,8 +795,7 @@ def test_cooperative_cancellation_after_sampling_starts_cannot_return_a_product(
 
     with pytest.raises(FitCancelled):
         sample_psd_posterior(
-            np.arange(1, 7),
-            POWER,
+            *_observed(2),
             2,
             "constant",
             _constant_parameters(),
@@ -731,8 +816,7 @@ def test_cooperative_cancellation_after_sampling_starts_cannot_return_a_product(
 def test_invalid_averaging_metadata_cannot_enter_posterior_sampling(averages):
     with pytest.raises((TypeError, ValueError)):
         sample_psd_posterior(
-            np.arange(1, 7),
-            POWER,
+            *_observed(2),
             averages,
             "constant",
             _constant_parameters(),
@@ -745,20 +829,21 @@ def test_invalid_averaging_metadata_cannot_enter_posterior_sampling(averages):
         )
 
 
-@pytest.mark.parametrize(
-    "frequency",
-    [
-        np.arange(1, 7) + 0.1j,
-        np.array([1, 2, 3, 4, np.nan, 6]),
-        np.array([1, 2, 3, 3, 5, 6]),
-        np.array([0, 1, 2, 3, 4, 5]),
-    ],
-)
-def test_invalid_frequency_geometry_is_not_silently_repaired(frequency):
+@pytest.mark.parametrize("damage", ["complex", "nan", "duplicate", "zero"])
+def test_invalid_frequency_geometry_is_not_silently_repaired(damage):
+    frequency, power = _observed(2)
+    if damage == "complex":
+        frequency = frequency.astype(complex) + 0.1j
+    elif damage == "nan":
+        frequency[4] = np.nan
+    elif damage == "duplicate":
+        frequency[3] = frequency[2]
+    else:
+        frequency[0] = 0
     with pytest.raises((TypeError, ValueError)):
         sample_psd_posterior(
             frequency,
-            POWER,
+            power,
             2,
             "constant",
             _constant_parameters(),
@@ -771,19 +856,20 @@ def test_invalid_frequency_geometry_is_not_silently_repaired(frequency):
         )
 
 
-@pytest.mark.parametrize(
-    "power",
-    [
-        POWER.astype(complex) + 0.1j,
-        np.zeros(6),
-        -POWER,
-        np.array([1, 2, np.inf, 3, 4, 5]),
-    ],
-)
-def test_invalid_powers_are_not_discarded_or_gaussianized(power):
+@pytest.mark.parametrize("damage", ["complex", "zero", "negative", "infinite"])
+def test_invalid_powers_are_not_discarded_or_gaussianized(damage):
+    frequency, power = _observed(2)
+    if damage == "complex":
+        power = power.astype(complex) + 0.1j
+    elif damage == "zero":
+        power.fill(0)
+    elif damage == "negative":
+        power *= -1
+    else:
+        power[2] = np.inf
     with pytest.raises((TypeError, ValueError)):
         sample_psd_posterior(
-            np.arange(1, 7),
+            frequency,
             power,
             2,
             "constant",
@@ -800,8 +886,7 @@ def test_invalid_powers_are_not_discarded_or_gaussianized(power):
 def test_fully_fixed_model_is_not_presented_as_an_mcmc_run():
     with pytest.raises(ValueError, match="free parameter"):
         sample_psd_posterior(
-            np.arange(1, 7),
-            POWER,
+            *_observed(2),
             2,
             "constant",
             {"noise": _parameter(2, fixed=True)},
@@ -844,7 +929,7 @@ def test_invalid_or_excessive_sampling_work_is_refused_before_allocation(argumen
 
 
 def test_six_parameter_lorentzian_run_keeps_physical_density_and_short_chain_warning():
-    frequency = np.linspace(0.25, 7.0, 32)
+    frequency, power = (x[2:84] for x in _spectrum(4))
     initial = {
         "noise": 2.0,
         "continuum_amplitude": 1.0,
@@ -867,8 +952,6 @@ def test_six_parameter_lorentzian_run_keeps_physical_density_and_short_chain_war
         "lorentzian_frequency": _prior("uniform", 2, 4),
         "lorentzian_fwhm": _prior("log_uniform", 0.05, 2),
     }
-    true_mean = 2 + 1 / frequency + 3 / (1 + 4 * ((frequency - 3) / 0.4) ** 2)
-    power = np.random.default_rng(101).gamma(shape=4, scale=true_mean / 4)
     result = sample_psd_posterior(
         frequency,
         power,
@@ -915,14 +998,26 @@ def test_six_parameter_lorentzian_run_keeps_physical_density_and_short_chain_war
 
 
 def test_predictive_tiles_preserve_every_frequency_and_its_physical_model():
-    frequency = np.arange(1, 4098, dtype=float) / 64
-    coordinate = np.linspace(0, 1, 800)
-    chain = np.column_stack([1 + coordinate, 3 + 7 * coordinate]).reshape(100, 8, 2)
+    frequency, power = (x[:4097] for x in _spectrum(16))
     parameters = {
-        "noise": _parameter(1.5),
-        "continuum_amplitude": _parameter(5.0),
+        "noise": _parameter(2.0),
+        "continuum_amplitude": _parameter(0.5),
         "continuum_index": _parameter(1.0, fixed=True),
     }
+    sampled = sample_psd_posterior(
+        frequency,
+        power,
+        16,
+        "power_law_constant",
+        parameters,
+        {"noise": _prior(), "continuum_amplitude": _prior("uniform", 0.01, 10)},
+        walkers=8,
+        warmup_steps=40,
+        sample_steps=100,
+        seed=1356,
+        predictive_draws=16,
+    )
+    chain = sampled["chain"]
     result = posterior_predictive(
         frequency,
         "power_law_constant",
