@@ -376,9 +376,11 @@ def test_significant_powers_keep_log_probability_after_underflow(state_manager):
         lightcurve_name="cyg", expected_lightcurve_id=state_manager.get_lightcurve_identity("cyg"),
         norm="frac", output_name="cyg_frac",
     ))
-    result = _success(service.significant_powers(
+    response = service.significant_powers(
         "cyg_frac", threshold=.01, expected_result_id=created["result_id"],
-    ))
+    )
+    result = _success(response)
+    assert sum("rounded to zero" in w and "ln p" in w for w in response["warnings"]) == 1
     direct = Powerspectrum(curve, norm="frac")
     leahy = direct.to_norm("leahy")
     np.testing.assert_array_equal(created["freq"], np.arange(1, 8) / 2048)

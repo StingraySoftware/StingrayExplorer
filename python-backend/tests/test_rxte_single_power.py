@@ -55,6 +55,7 @@ def test_m82_single_trial_and_corrected_peaks(filtered):
         )
         assert response["success"], response["message"]
         data = response["data"]
+        assert not any("rounded to zero" in w for w in response.get("warnings", []))
         trials = len(power) if correct else 1
         assert data["n_trials"] == trials
         # A two-degree-of-freedom Leahy power has exponential survival.

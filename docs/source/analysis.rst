@@ -734,6 +734,10 @@ rely on the white-noise distribution of Poisson powers.
   with the Gaussian equivalent in σ. With trial correction, on by default, the
   probabilities are corrected for every frequency bin. The powers and the
   matching detection level can be marked on the plot.
+  If a probability rounds to zero, use the displayed natural logarithm
+  (ln p) when available. Stingray approximates the logarithm and Gaussian
+  equivalent in the extreme tail. A finite log probability still depends
+  on the noise assumptions below.
 - **Modulation upper limit** (``modulation_upper_limit``) takes the highest
   power in a band, or in the whole spectrum, and gives the largest sinusoidal
   amplitude and pulsed fraction it allows at the chosen confidence. For an

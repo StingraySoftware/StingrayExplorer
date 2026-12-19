@@ -1614,6 +1614,12 @@ class SpectrumService(BaseService):
                             n_summed_spectra=int(leahy.m),
                         )
                     )
+            if np.any((np.asarray(p_values) == 0) & np.isfinite(log_p)):
+                warnings.append(
+                    "Some very small probabilities rounded to zero. Read ln p for "
+                    "these powers. The logarithm and equivalent Gaussian significance "
+                    "use extreme-tail approximations."
+                )
             # Every normalisation is a fixed multiple of Leahy; the ideal noise
             # levels (Leahy 2) give the factor.
             scale = self._poisson_noise(spectrum)[0] / 2
