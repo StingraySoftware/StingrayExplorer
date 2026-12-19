@@ -245,27 +245,9 @@ def test_white_noise_level_describes_white_noise_powers(service):
 
 
 def test_white_noise_level_needs_poisson_errors(service, state_manager):
-    from services.curve_transforms import CurveTransformRequest, CurveTransformService
+    from tests.rxte_power_cases import add_difference_curve
 
-    # Disjoint PI selections exercise the two-curve variance propagation.
-    # This control band is not an estimate of the astronomical background.
-    for name, band in (("soft", (0, 64)), ("hard", (64, 256))):
-        state_manager.add_lightcurve_data(
-            name, observed_window(pi=band).to_lc(dt=1 / 16)
-        )
-    transform = CurveTransformService(state_manager).run(
-        CurveTransformRequest(
-            name="soft",
-            expected_result_id=state_manager.get_lightcurve_identity("soft"),
-            second_name="hard",
-            second_result_id=state_manager.get_lightcurve_identity("hard"),
-            method="subtract_background",
-            background_scale=0.25,
-            output_name="lc",
-        )
-    )
-    assert transform["success"], transform["message"]
-    assert state_manager.get_lightcurve_data("lc").err_dist == "gauss"
+    add_difference_curve(state_manager)
     created = service.create_power_spectrum(lightcurve_name="lc", output_name="ps_lc")
     assert created["success"], created
     result = service.white_noise_level("ps_lc")

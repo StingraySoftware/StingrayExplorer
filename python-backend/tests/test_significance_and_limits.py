@@ -12,7 +12,8 @@ import stingray
 from packaging.version import Version
 from scipy import optimize
 from scipy import stats as scipy_stats
-from stingray import EventList, Lightcurve
+from scipy.special import ndtri_exp
+from stingray import EventList, Powerspectrum
 from stingray import stats as stingray_stats
 
 from services.scientific_compatibility import (
@@ -23,6 +24,8 @@ from services.scientific_compatibility import (
 from services.spectrum_service import SpectrumService
 from services.statistics_service import StatisticsService
 
+from tests.mission_cyg import TOTALS, add_count_curve
+from tests.rxte_power_cases import add_difference_curve
 from tests.test_spectrum_identity_routes import client_for, scientific_app
 
 RELEASE = Version(stingray.__version__)
@@ -367,12 +370,38 @@ def test_significant_powers_list_is_capped_but_counted(pulsed):
 
 
 def test_significant_powers_keep_log_probability_after_underflow(state_manager):
-    state_manager.add_event_data("strong", _pulsed_events(amplitude=0.6, rate=2000.0))
+    curve = add_count_curve(state_manager)
     service = SpectrumService(state_manager)
-    assert service.create_power_spectrum("strong", dt=1 / 64, output_name="strong_ps")[
-        "success"
-    ]
-    best = _success(service.significant_powers("strong_ps", threshold=0.01))["rows"][0]
+    created = _success(service.create_power_spectrum(
+        lightcurve_name="cyg", expected_lightcurve_id=state_manager.get_lightcurve_identity("cyg"),
+        norm="frac", output_name="cyg_frac",
+    ))
+    result = _success(service.significant_powers(
+        "cyg_frac", threshold=.01, expected_result_id=created["result_id"],
+    ))
+    direct = Powerspectrum(curve, norm="frac")
+    leahy = direct.to_norm("leahy")
+    np.testing.assert_array_equal(created["freq"], np.arange(1, 8) / 2048)
+    np.testing.assert_array_equal(created["power"], direct.power)
+    powers = 2 * abs(np.fft.rfft(TOTALS)[1:-1])**2 / sum(TOTALS)
+    np.testing.assert_allclose(leahy.power, powers, rtol=2e-13)
+    # This tests the conditional noise formula on real source variability.
+    # No white-noise interpretation or detection is inferred for Cyg X-2.
+    assert result["n_significant"] == result["n_trials"] == 7
+    level = -2 * np.log(-np.expm1(np.log1p(-.01) / 7))
+    assert result["detection_level_in_norm"] == pytest.approx(level * 2048 / sum(TOTALS), rel=2e-12)
+    logs = stingray_stats.pds_logprobability(leahy.power, ntrial=7)
+    for row, i in zip(result["rows"], np.argsort(-powers), strict=True):
+        assert row["index"] == i and row["power"] == direct.power[i]
+        assert row["log_p_value"] == logs[i]
+        assert row["sigma"] == stingray_stats.equivalent_gaussian_Nsigma_from_logp(logs[i])
+        # These tails are below 1e-100. The next term in the trials correction
+        # is negligible. Stingray uses asymptotic gamma and Gaussian tails.
+        exact_log = np.log(7) - powers[i] / 2
+        assert row["log_p_value"] == pytest.approx(exact_log, abs=4e-4)
+        assert row["sigma"] == pytest.approx(-ndtri_exp(exact_log), abs=5e-4)
+    assert sum(row["p_value"] == 0 for row in result["rows"]) == 3
+    best = result["rows"][0]
     assert best["p_value"] == 0.0
     assert best["log_p_value"] < -745
     assert best["sigma"] > 38
@@ -388,29 +417,13 @@ def test_significant_powers_validate_the_spectrum(pulsed, state_manager):
     assert "subtracted" in refused["message"]
 
 
-def _gaussian_spectrum(service, state_manager):
-    time = np.arange(0, 64, 0.0625) + 0.03125
-    counts = np.random.default_rng(3).poisson(20.0, time.size).astype(float)
-    lightcurve = Lightcurve(
-        time,
-        counts,
-        err=np.full(time.size, 4.0),
-        dt=0.0625,
-        err_dist="gauss",
-        skip_checks=True,
-    )
-    state_manager.add_lightcurve_data("lc", lightcurve)
-    assert service.create_power_spectrum(lightcurve_name="lc", output_name="ps_lc")[
-        "success"
-    ]
-    return "ps_lc"
-
-
-def test_significance_and_limits_need_poisson_counts(pulsed, state_manager):
-    name = _gaussian_spectrum(pulsed, state_manager)
+def test_significance_and_limits_need_poisson_counts(state_manager):
+    add_difference_curve(state_manager)
+    service = SpectrumService(state_manager)
+    stored = _success(service.create_power_spectrum(lightcurve_name="lc", output_name="ps_lc"))
     for result in (
-        pulsed.significant_powers(name, threshold=0.01),
-        pulsed.modulation_upper_limit(name),
+        service.significant_powers("ps_lc", expected_result_id=stored["result_id"]),
+        service.modulation_upper_limit("ps_lc", expected_result_id=stored["result_id"]),
     ):
         assert not result["success"]
         assert "Poisson" in result["message"]

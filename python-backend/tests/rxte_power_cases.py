@@ -1,6 +1,32 @@
 """Exact RXTE requests shared by the desktop and numerical checks."""
 
 
+def add_difference_curve(state_manager):
+    """Measured M82 light curve whose propagated errors are non-Poisson."""
+    from tests.mission_rxte import observed_window
+    from services.curve_transforms import CurveTransformRequest, CurveTransformService
+
+    # Disjoint PI selections exercise the two-curve variance propagation.
+    # This control band is not an estimate of the astronomical background.
+    for name, band in (("soft", (0, 64)), ("hard", (64, 256))):
+        state_manager.add_lightcurve_data(
+            name, observed_window(pi=band).to_lc(dt=1 / 16)
+        )
+    transform = CurveTransformService(state_manager).run(
+        CurveTransformRequest(
+            name="soft",
+            expected_result_id=state_manager.get_lightcurve_identity("soft"),
+            second_name="hard",
+            second_result_id=state_manager.get_lightcurve_identity("hard"),
+            method="subtract_background",
+            background_scale=0.25,
+            output_name="lc",
+        )
+    )
+    assert transform["success"], transform["message"]
+    assert state_manager.get_lightcurve_data("lc").err_dist == "gauss"
+    return state_manager.get_lightcurve_data("lc")
+
 def averaged_request(dataset_id):
     return dict(
         event_list_name="m82",

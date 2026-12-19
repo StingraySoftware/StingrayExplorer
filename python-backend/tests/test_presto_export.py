@@ -14,6 +14,7 @@ from models.event_selection import EventSelection
 from services.io_utility_service import IOUtilityService
 from services.lightcurve_service import LightcurveService
 from services.state_manager import StateManager
+from tests.mission_cyg import START, TOTALS, add_count_curve
 from tests.mission_rxte import OBSERVATION, load_observation, reference_events
 from tests.mission_session import grant, grant_session as grant_session
 
@@ -36,27 +37,6 @@ CYG = dict(
     energy_min=2.0,
     energy_max=60.0,
     diameter_arcsec=3600.0,
-)
-# First GTI, 16 complete 128 s integrations of std1_ao9_01_01.lc.
-# Recheck against the original via tests.check_rxte_red_noise.
-START = 359326073.37843037
-TOTALS = (
-    481236,
-    480728,
-    484785,
-    498051,
-    520735,
-    516984,
-    516033,
-    533784,
-    556085,
-    556376,
-    560902,
-    558610,
-    571675,
-    560767,
-    576632,
-    571276,
 )
 HIGH_COUNT = 16782483  # First 3985 live seconds, used only for the float32 refusal.
 
@@ -83,16 +63,7 @@ def curve(problem=None):
 
 def cyg():
     state = StateManager()
-    times = START + (np.arange(16) + 0.5) * 128
-    result = LightcurveService(state).create_lightcurve_from_arrays(
-        times.tolist(), list(TOTALS), 128, "test"
-    )
-    assert result["success"], result
-    lc = state.get_lightcurve_data("test")
-    lc.mission, lc.instr = "XTE", "PCA"
-    lc.timesys, lc.timeref = "TT", "LOCAL"
-    lc.mjdref = 49353.000696574076
-    lc.gti = np.array([[START, START + 2048]])
+    lc = add_count_curve(state, "test")
     return IOUtilityService(state), lc
 
 
