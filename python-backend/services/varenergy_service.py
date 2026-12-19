@@ -107,6 +107,10 @@ def _humanize_warnings(messages: List[str]) -> List[str]:
     return readable
 
 
+class _InsufficientVarianceBins(ValueError):
+    """The selected exposure cannot support a variance measurement."""
+
+
 def _excess_variance_in_gtis(lightcurve, normalization: str) -> Tuple[float, float]:
     """``stingray.utils.excess_variance`` over the in-GTI bins only.
 
@@ -128,16 +132,19 @@ def _excess_variance_in_gtis(lightcurve, normalization: str) -> Tuple[float, flo
     read as low outliers.
     """
     gti = getattr(lightcurve, "gti", None)
-    if gti is None or len(gti) == 0 or len(lightcurve.time) == 0:
+    # Even a continuous GTI can yield just one sample. Its population
+    # variance is zero by construction, so subtracting the noise would
+    # manufacture a negative excess variance from a single measurement.
+    if lightcurve.time is None or len(lightcurve.time) < 2:
+        raise _InsufficientVarianceBins
+    if gti is None or len(gti) == 0:
         return excess_variance(lightcurve, normalization)
 
     inside = binned_gti_mask(lightcurve.time, gti, dt=lightcurve.dt)
     if inside.all():
         return excess_variance(lightcurve, normalization)
     if np.count_nonzero(inside) < 2:
-        # A variance over fewer than two exposed bins is meaningless; NaN lets
-        # finite_list()/_add_nan_advice explain it like any other empty band.
-        return float("nan"), float("nan")
+        raise _InsufficientVarianceBins
     return excess_variance(lightcurve.apply_mask(inside, inplace=False), normalization)
 
 
@@ -947,6 +954,13 @@ class VarEnergyService(BaseService):
                 data,
                 f"Computed excess-variance spectrum in {n_bands} energy bands",
                 **stored_result_field(self.state, output_name),
+            )
+        except _InsufficientVarianceBins:
+            return self.create_result(
+                False, None,
+                "Excess variance needs at least two fully exposed bins. "
+                "Use a shorter time bin or select more good time.",
+                None,
             )
         except Exception as exc:
             return self.handle_error(

@@ -214,6 +214,14 @@ shorter selection. Excess variance bins the elapsed time including gaps
 before excluding unexposed bins. The estimate cannot guarantee that the
 calculation will fit if other processes use more memory.
 
+**Excess Variance Spectrum** requires at least two fully exposed bins
+after the GTI cuts. If fewer bins remain, choose a shorter time bin or
+more good time. With sufficient exposure, a negative noise-subtracted
+variance is a valid signed estimate. Select **none** to see it in
+counts squared. The fractional rms and its error are undefined for a
+negative estimate. When revisiting older projects, check the bin count
+before interpreting measurements from short intervals.
+
 **Variable Energy Spectrum** stores each measurement and its uncertainty
 in separate columns. The
 `Stingray count spectrum <https://docs.stingray.science/en/stable/_modules/stingray/varenergyspectrum.html#CountSpectrum>`_
