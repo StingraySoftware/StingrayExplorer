@@ -265,6 +265,22 @@ Start a separate workspace with the same unfiltered RXTE event list
    the same roundoff tolerances as above. In ECSV, multiply ``df`` by
    ``rebin_count`` to recover each displayed width in Hz.
 
+For the cross-spectrum extension, reopen this project in an empty
+backend. Confirm both power pages show the original IDs and disable
+further rebinning. In **Cross Spectrum** and **Avg Cross Spectrum**
+use **Two bands of one event list** with PI [0, 64) followed by
+[64, 256), 0.125 s bins and Leahy normalization. Use 8 s segments
+for the average. Store the originals as ``m82_single`` and ``m82_cross``.
+Rebin each with log fraction 0.2 into ``m82_single_log`` and
+``m82_cross_log``. Expect 25 and 11 frequencies, respectively.
+Check that each page allows the first rebin and explains why another
+would lose frequency weights. Export the averaged log result as ECSV
+and save a new project. Run the same command with the new project,
+the original power export and ``--cross-export m82_cross_log.ecsv``.
+The checker verifies complex powers, component errors, phases, units,
+weights and the previously saved power spectra. Small numbers of
+averages limit statistical interpretation of the reported errors.
+
 Two-band timing with the same observation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

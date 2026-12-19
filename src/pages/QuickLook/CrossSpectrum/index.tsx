@@ -1,3 +1,4 @@
+import { rebinRestriction } from '@/utils/frequencyBinning';
 import CrossProducts from '@/components/analysis/CrossProducts';
 import { useCurvePair } from '@/hooks/useCurvePair';
 import { useSpectrumJob } from '@/hooks/useTimingJob';
@@ -99,6 +100,7 @@ const CrossSpectrumPage: React.FC = () => {
   const rebinNum = parsePositiveNumber(rebinFactor);
   const canRunEvents = sources.canSubmit && pair.error === null && eventList1 !== '' && effectiveEventList2 !== '' && dtNum !== null && !running && backendAvailable;
   const canRun = curves.active ? curves.valid && !running && backendAvailable : canRunEvents;
+  const rebinIssue = rebinRestriction(result, resultInputs);
   const rebinValid = logRebin ? rebinNum !== null : rebinNum !== null && rebinNum > 1;
 
   const createParams = {
@@ -128,7 +130,7 @@ const CrossSpectrumPage: React.FC = () => {
   };
 
   const handleRebin = (): void => {
-    if (!lastStoredName || !rebinNum || !storedResultAvailable || !rebinOutputName.trim()) return;
+    if (rebinIssue || !lastStoredName || !rebinNum || !storedResultAvailable || !rebinOutputName.trim()) return;
     const params = {
       name: lastStoredName,
       expected_result_id: result?.result_id,
@@ -248,6 +250,7 @@ const CrossSpectrumPage: React.FC = () => {
                   <Divider sx={{ my: 2 }} />
                   <Stack spacing={2}>
                     <Typography variant="subtitle2">Rebin &apos;{lastStoredName}&apos;</Typography>
+                    {rebinIssue && <Alert severity="info">{rebinIssue}</Alert>}
                     <TextField
                       label={logRebin ? 'Log rebin fraction f' : 'Linear rebin factor (× df)'}
                       size="small"
@@ -280,7 +283,7 @@ const CrossSpectrumPage: React.FC = () => {
                     />
                     <Button
                       variant="outlined"
-                      disabled={!rebinValid || running || !storedResultAvailable || !rebinOutputName.trim()}
+                      disabled={!!rebinIssue || !rebinValid || running || !storedResultAvailable || !rebinOutputName.trim()}
                       onClick={handleRebin}
                     >
                       Rebin

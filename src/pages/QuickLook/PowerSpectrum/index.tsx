@@ -1,4 +1,4 @@
-import { frequencyLabel } from '@/utils/frequencyBinning';
+import { frequencyLabel, rebinRestriction } from '@/utils/frequencyBinning';
 import Multitaper from './Multitaper';
 import GtiPeriodogram from './GtiPeriodogram';
 import { useSpectrumJob } from '@/hooks/useTimingJob';
@@ -123,6 +123,7 @@ const PowerSpectrumPage: React.FC = () => {
     ? lightcurveName !== ''
     : selectionError === null && eventList !== '' && dtNum !== null;
   const canRun = sourceReady && !running && backendAvailable;
+  const rebinIssue = rebinRestriction(result, resultInputs);
   const rebinValid = logRebin ? rebinNum !== null : rebinNum !== null && rebinNum > 1;
 
   const createParams = fromLightcurve
@@ -164,7 +165,7 @@ const PowerSpectrumPage: React.FC = () => {
   };
 
   const handleRebin = (): void => {
-    if (!lastStoredName || !rebinNum || !storedResultAvailable || !rebinOutputName.trim()) return;
+    if (rebinIssue || !lastStoredName || !rebinNum || !storedResultAvailable || !rebinOutputName.trim()) return;
     const params = {
       name: lastStoredName,
       expected_result_id: result?.result_id,
@@ -346,6 +347,7 @@ const PowerSpectrumPage: React.FC = () => {
                   <Divider sx={{ my: 2 }} />
                   <Stack spacing={2}>
                     <Typography variant="subtitle2">Rebin '{lastStoredName}'</Typography>
+                    {rebinIssue && <Alert severity="info">{rebinIssue}</Alert>}
                     <TextField
                       label={logRebin ? 'Log rebin fraction f' : 'Linear rebin factor (× df)'}
                       size="small"
@@ -385,7 +387,7 @@ const PowerSpectrumPage: React.FC = () => {
                     />
                     <Button
                       variant="outlined"
-                      disabled={!rebinValid || running || !storedResultAvailable || !rebinOutputName.trim()}
+                      disabled={!!rebinIssue || !rebinValid || running || !storedResultAvailable || !rebinOutputName.trim()}
                       onClick={handleRebin}
                     >
                       Rebin
