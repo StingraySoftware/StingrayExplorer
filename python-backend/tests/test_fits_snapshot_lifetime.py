@@ -40,10 +40,8 @@ def _check_import_storage(kind, mode, extra, corrected_path=None):
     path = mission.OBSERVATION
     cancelled = threading.Event()
     if corrected_path is not None:
-        from tests.test_rxte_fits_clock import _selected_clock
-
         path = corrected_path
-        _selected_clock(path, int(raw.time[0]), 0, "us")
+        rxte.selected_clock(path, int(raw.time[0]), 0, "us")
     state = StateManager()
     service = DataService(state)
     inputs = dict(file_path=str(path), file_grant=grant(path, "read"), name="observed")
