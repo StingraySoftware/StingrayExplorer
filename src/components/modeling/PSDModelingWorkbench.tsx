@@ -21,6 +21,7 @@ import {
   PSD_FIT_ANALYSIS_LABEL, PSD_FIT_WORKSPACE_KEY, selectModelingSource,
   subscribeModelingJob, updateModelingJob,
 } from '@/api/modelingSession';
+import { validateFitResponse } from '@/api/modelingResponses';
 import { BACKGROUND_CANCELLED_MESSAGE, runBackgroundAnalysis } from '@/api/backgroundJobs';
 import { jobApi } from '@/api/jobApi';
 import { useAnalysisRunner, type AnalysisResultIdentity as ResultIdentity, type AnalysisResultStatus } from '@/hooks/useAnalysisRunner';
@@ -259,16 +260,7 @@ export default function PSDModelingWorkbench({
       if (!isBackendEpochCurrent(run.epoch) || !isModelingSourceCurrent(sourceAuthority)) {
         return { success: false, data: null, message: 'The source spectrum changed while fitting. The response was not attached to the current selection.', error: 'The source spectrum changed while fitting. The response was not attached to the current selection.' };
       }
-      if (response.success && response.data && (response.data.parent.name !== submitted.name || response.data.parent.result_id !== submitted.expected_result_id ||
-        (source.backend_session_id !== null && response.data.parent.backend_session_id !== source.backend_session_id) ||
-        (submitted.grouped_parent_id && response.data.settings.requested.grouped_parent_id !== submitted.grouped_parent_id))) {
-        return { success: false, data: null, message: 'The returned fit belongs to a different spectrum. The displayed fit was kept.', error: 'The returned fit belongs to a different spectrum. The displayed fit was kept.' };
-      }
-      if (response.success && response.data && !response.data.convergence.success) {
-        const message = `The optimizer did not converge: ${response.data.convergence.message}`;
-        return { success: false, data: null, message, error: message, warnings: [...new Set([...(response.warnings ?? []), ...(response.data.warnings ?? [])])] };
-      }
-      return response;
+      return validateFitResponse(response, submitted, source.backend_session_id);
     }, { operation: 'psd_fit', ...submitted });
   };
   const result = runner.result;

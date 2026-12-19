@@ -20,6 +20,7 @@ import {
   PSD_POSTERIOR_WORKSPACE_KEY, selectPosteriorSource, subscribePosteriorJob,
   updatePosteriorJob,
 } from '@/api/posteriorSession';
+import { validatePosteriorResponse } from '@/api/modelingResponses';
 import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
 import PSDPosteriorResults, { posteriorNumber, posteriorParameterLabel } from './PSDPosteriorResults';
 
@@ -154,16 +155,7 @@ export default function PSDMCMCWorkbench() {
         const message = 'The selected fit changed while sampling. The response was not attached to the current selection.';
         return { success: false, data: null, message, error: message };
       }
-      if (response.success && response.data && (
-        response.data.parent_fit.name !== source.name || response.data.parent_fit.result_id !== source.result_id ||
-        response.data.parent_fit.backend_session_id !== source.backend_session_id ||
-        response.data.source_spectrum.name !== sourceParent.name || response.data.source_spectrum.result_id !== sourceParent.result_id ||
-        response.data.source_spectrum.backend_session_id !== sourceParent.backend_session_id
-      )) {
-        const message = 'The returned posterior belongs to a different fit or spectrum. The previous result was kept.';
-        return { success: false, data: null, message, error: message };
-      }
-      return response;
+      return validatePosteriorResponse(response, source, sourceParent);
     }, { operation: 'psd_posterior', ...submitted });
   };
   const cancel = () => { if (mounted.current && isBackendEpochCurrent(epoch) && job) void jobApi.cancelJob(job.id); };
