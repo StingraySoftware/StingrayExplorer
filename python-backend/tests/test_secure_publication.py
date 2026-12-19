@@ -526,7 +526,11 @@ def test_dashboard_report_verified_export_and_project_roundtrip(tmp_path):
 
 
 @requires_posix_publication
-def test_curve_pair_export_and_reopen(tmp_path):
+def test_curve_pair_export_and_reopen(tmp_path, grant_session):
+    grant_session.submit(_curve_pair_export_and_reopen, tmp_path).result()
+
+
+def _curve_pair_export_and_reopen(tmp_path):
     import numpy as np
     from astropy.table import Table
 
@@ -1148,7 +1152,11 @@ def test_observation_average_export_and_reopen(tmp_path):
 
 
 @requires_posix_publication
-def test_normalized_cross_reopen_and_export(tmp_path):
+def test_normalized_cross_reopen_and_export(tmp_path, grant_session):
+    grant_session.submit(_normalized_cross_reopen_and_export, tmp_path).result()
+
+
+def _normalized_cross_reopen_and_export(tmp_path):
     import numpy as np
     from astropy.table import Table
 
@@ -1193,7 +1201,11 @@ def test_normalized_cross_reopen_and_export(tmp_path):
 
 
 @requires_posix_publication
-def test_cospectral_table_reopen(tmp_path):
+def test_cospectral_table_reopen(tmp_path, grant_session):
+    grant_session.submit(_cospectral_table_reopen, tmp_path).result()
+
+
+def _cospectral_table_reopen(tmp_path):
     import numpy as np
     from astropy.table import Table
 
@@ -1231,7 +1243,11 @@ def test_cospectral_table_reopen(tmp_path):
 
 
 @requires_posix_publication
-def test_complex_covariance_reopen(tmp_path):
+def test_complex_covariance_reopen(tmp_path, grant_session):
+    grant_session.submit(_complex_covariance_reopen, tmp_path).result()
+
+
+def _complex_covariance_reopen(tmp_path):
     import numpy as np
     from astropy.table import Table
 

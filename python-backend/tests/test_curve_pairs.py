@@ -2,23 +2,38 @@
 
 import numpy as np
 import pytest
-from stingray import Lightcurve
+from astropy.io import fits
 
 from services.curve_pairs import CurvePairRequest, CurvePairService
 from services.state_manager import StateManager
-from tests.test_process_jobs import _client, _wait, app as app
+from tests.mission_rxte import OBSERVATION, checked_observation, reference_events
+from tests.test_process_jobs import _client, _wait, worker_application
+
+
+@pytest.fixture
+def app():
+    yield from worker_application(StateManager())
 
 
 def install(state, gap=True):
-    rng = np.random.default_rng(744)
-    intervals = [[0, 8], [12, 20]] if gap else [[0, 16]]
-    # The second curve lacks the first second, so the common grid starts at 1.
-    t = np.arange(160) / 8 + 0.0625
-    a, b = rng.poisson([47, 43], (160, 2)).T
-    for name, sl, values in (("soft", slice(None), a), ("hard", slice(8, None), b)):
-        curve = Lightcurve(t[sl], values[sl], dt=0.125, gti=intervals, skip_checks=True)
-        state.add_lightcurve_data(name, curve)
+    """Two M82 PI bands. Start the second one second later."""
+    events = reference_events()
+    origin = events.gti[0, 0]
+    windows = [[0, 8], [12, 20]] if gap else [[0, 16]]
+    intervals = origin + np.array(windows, dtype=float)
+    edges = origin + np.arange(161) / 8
     names = ["soft", "hard"]
+    counts = []
+    for i, band in enumerate(([0, 32], [32, 256])):
+        photons = events.filter_energy_range(band, use_pi=True)
+        measured = np.diff(np.searchsorted(photons.time, edges))
+        counts.append(measured)
+        curve = photons.to_lc(dt=0.125)[:160][8 * i:]
+        np.testing.assert_array_equal(curve.counts, measured[8 * i:])
+        curve.gti = intervals.copy()
+        for field in ("timesys", "timeref", "ephem", "mission", "instr"):
+            setattr(curve, field, getattr(events, field))
+        state.add_lightcurve_data(names[i], curve)
     return (
         {
             "lightcurve_names": names,
@@ -26,8 +41,7 @@ def install(state, gap=True):
                 state.get_lightcurve_identity(name) for name in names
             ],
         },
-        a,
-        b,
+        *counts,
     )
 
 
@@ -60,7 +74,7 @@ def test_pair_matches_independent_common_grid(operation):
     )
     np.testing.assert_array_equal(result["freq"], freq)
     assert result["provenance"]["input_source"]["kind"] == "lightcurve_pair"
-    assert state.get_lightcurve_data("soft").time[0] == 0.0625
+    assert state.get_lightcurve_data("soft").time[0] == checked_observation()[0, 0] + 0.0625
     if operation.endswith("spectrum"):
         stored = state.get_spectrum_data("pair")
         np.testing.assert_allclose(stored.power, expected, rtol=1e-12, atol=1e-12)
@@ -98,15 +112,22 @@ def test_pair_refuses_unsafe_alignment(issue):
     args, _, _ = install(state, gap=issue == "gap")
     second = state.get_lightcurve_data("hard")
     if issue == "width":
-        second.dt = 0.25
+        state.add_lightcurve_data("hard", second.rebin(f=2))
     elif issue == "offset":
-        second.time = second.time + 0.0625
+        state.add_lightcurve_data("hard", second.shift(0.0625))
     elif issue == "clock":
-        second.mjdref = np.longdouble("0.00000000001")
+        state.add_lightcurve_data("hard", second.change_mjdref(second.mjdref - 1))
     elif issue == "partial":
-        second.frac_exp = np.full(len(second.time), 0.5)
+        # Cut the hard band's first bin in half. Count only photons from
+        # the surviving half and keep the original sampling grid.
+        events = reference_events().filter_energy_range([32, 256], use_pi=True)
+        centre = second.time[0]
+        second.counts[0] = np.sum((events.time >= centre) & (events.time < centre + second.dt / 2))
+        second.frac_exp = np.minimum(1, (second.time + second.dt / 2 - centre) / second.dt)
     elif issue == "replaced":
         state.add_lightcurve_data("hard", second)
+    if issue != "replaced":
+        args["expected_lightcurve_ids"][1] = state.get_lightcurve_identity("hard")
     response = CurvePairService(state).run(
         CurvePairRequest(**args, operation="cross_spectrum", output_name="unsafe")
     )
@@ -166,28 +187,27 @@ async def test_worker_refuses_changed_curve_at_publication(app, operation):
         assert not state.list_spectrum_names() and not state.list_analysis_result_names()
 
 
-def test_cross_instrument_epoch_alignment_and_delay_sign():
-    """A second-instrument delay of one bin must change sign on reversal."""
+def test_pca_anode_epoch_alignment_and_delay_sign():
+    """Two recorded arrivals one bin apart, with the second epoch rebased."""
     from services.curve_transforms import CurveTransformRequest, CurveTransformService
 
     state = StateManager()
-    samples = np.random.default_rng(358).poisson(75, 512)
-    for i, (mission, instrument) in enumerate((("NICER", "XTI"), ("NuSTAR", "FPMA"))):
-        start = i * 86400
-        curve = Lightcurve(
-            start + (np.arange(512) + 0.5) / 64,
-            np.roll(samples, i),
-            dt=1 / 64,
-            gti=[[start, start + 8]],
-            mjdref=58000 - i,
-            mission=mission,
-            instr=instrument,
-            skip_checks=True,
-        )
-        curve.timesys = "TDB"
-        curve.timeref = "SOLARSYSTEM"
-        curve.ephem = "DE440"
-        state.add_lightcurve_data(mission, curve)
+    events = reference_events()
+    with fits.open(OBSERVATION) as hdus:
+        anodes = hdus["XTE_SE"].data["ANODEID"].copy()
+    dt = 1 / 64
+    start = events.time[127] - 3.25 * dt
+    for i, anode in enumerate((11, 31)):
+        photons = events.apply_mask(anodes == anode)
+        photons.gti = np.array([[start, start + 8 * dt]])
+        curve = photons.to_lc(dt=dt)
+        assert curve.counts.sum() == 1 and curve.counts[3 + i] == 1
+        for field in ("timesys", "timeref", "ephem", "mission"):
+            setattr(curve, field, getattr(events, field))
+        curve.instr = f"{events.instr} ANODEID {anode}"
+        if i:
+            curve = curve.change_mjdref(events.mjdref - 1)
+        state.add_lightcurve_data(str(anode), curve)
     service = CurvePairService(state)
 
     def lag(first, second, name):
@@ -202,20 +222,20 @@ def test_cross_instrument_epoch_alignment_and_delay_sign():
             )
         )
 
-    mismatch = lag("NICER", "NuSTAR", "mismatch")
+    mismatch = lag("11", "31", "mismatch")
     assert not mismatch["success"] and "MJDREF" in str(mismatch)
     assert not state.get_analysis_result()
     aligned = CurveTransformService(state).run(
         CurveTransformRequest(
-            name="NuSTAR",
-            expected_result_id=state.get_lightcurve_identity("NuSTAR"),
+            name="31",
+            expected_result_id=state.get_lightcurve_identity("31"),
             method="epoch",
-            mjdref=58000,
+            mjdref=events.mjdref,
             output_name="aligned",
         )
     )
     assert aligned["success"], aligned
-    for first, second, sign in (("NICER", "aligned", -1), ("aligned", "NICER", 1)):
+    for first, second, sign in (("11", "aligned", -1), ("aligned", "11", 1)):
         response = lag(first, second, "lag_" + first)
         assert response["success"], response
         result = response["data"]
@@ -223,15 +243,15 @@ def test_cross_instrument_epoch_alignment_and_delay_sign():
         np.testing.assert_allclose(result["time_lags"], sign / 64, atol=1e-13)
         inputs = result["provenance"]["input_source"]["inputs"]
         assert [row["timing"]["instr"] for row in inputs] == (
-            ["XTI", "FPMA"] if sign < 0 else ["FPMA", "XTI"]
+            [f"PCA ANODEID {k}" for k in ((11, 31) if sign < 0 else (31, 11))]
         )
-    assert state.get_lightcurve_data("NuSTAR").mjdref == 57999
-    assert state.get_lightcurve_data("NuSTAR").time[0] == 86400 + 1 / 128
-    for field, value in (("ephem", "DE430"), ("timesys", "TT"), ("timeref", None)):
+    assert state.get_lightcurve_data("31").mjdref == events.mjdref - 1
+    assert state.get_lightcurve_data("31").time[0] == start + 86400 + dt / 2
+    for field, value in (("ephem", "DE440"), ("timesys", "TT"), ("timeref", None)):
         curve = state.get_lightcurve_data("aligned")
         original = getattr(curve, field)
         setattr(curve, field, value)
-        refused = lag("NICER", "aligned", "incompatible")
+        refused = lag("11", "aligned", "incompatible")
         assert not refused["success"] and field.upper() in str(refused)
         assert state.get_analysis_result("incompatible") is None
         setattr(curve, field, original)

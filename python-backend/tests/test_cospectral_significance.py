@@ -11,10 +11,16 @@ from services.cospectral_significance import (
     CospectralService,
     log_survival,
 )
+from models.event_selection import EventSelection
 from services.cross_products import check_channels
+from services.curve_pairs import CurvePairRequest, CurvePairService
+from services.lightcurve_service import LightcurveService
+from services.spectrum_service import SpectrumService
+from tests.mission_rxte import reference_events
 from services.state_manager import StateManager
 from tests.test_cross_products import source
-from tests.test_process_jobs import _client, _wait, app as app
+from tests.test_curve_pairs import app as app
+from tests.test_process_jobs import _client, _wait
 
 
 def numeric_tail(value, m):
@@ -29,9 +35,28 @@ def numeric_tail(value, m):
     )[0]
 
 
+def measured_bands():
+    events = reference_events()
+    edges = events.gti[0, 0] + np.arange(99 * 128 + 1) / 128
+    return [
+        np.diff(np.searchsorted(events.time[mask], edges))
+        for mask in (events.pi < 32, events.pi >= 32)
+    ]
+
+
 @pytest.mark.parametrize("m", [1, 2, 7, 51, 128])
 def test_probability_matches_gamma_integral(m):
-    values = np.array([-3, -0.5, 0, 0.1, 0.5, 3]) / np.sqrt(m)
+    # Half-second intervals with photons in both PI bands. Evaluate
+    # actual cospectral ordinates plus the exact symmetry point.
+    a, b = [c.reshape(-1, 64) for c in measured_bands()]
+    keep = a.any(axis=1) & b.any(axis=1)
+    x, y = [c[keep][:m] for c in (a, b)]
+    assert len(x) == m
+    first, second = [np.fft.rfft(c, axis=1)[:, 1:-1] for c in (x, y)]
+    counts = np.sqrt(x.sum(axis=1).mean() * y.sum(axis=1).mean())
+    powers = 2 * np.mean(first.conj() * second, axis=0).real / counts
+    assert min(powers) < 0 < max(powers)
+    values = np.r_[np.sort(powers)[[0, 6, 12, 18, 24, -1]], 0]
     np.testing.assert_allclose(
         np.exp(log_survival(values, m)),
         [numeric_tail(x, m) for x in values],
@@ -42,13 +67,18 @@ def test_probability_matches_gamma_integral(m):
 
 
 def test_survival_extremes_and_limits():
+    # Analytic tail threshold beyond linear probability underflow.
     np.testing.assert_allclose(log_survival([1000], 1), [-1000 - np.log(2)])
     assert log_survival([1000], 128)[0] < -100_000
+    a, b = measured_bands()
+    powers = 2 * (np.fft.rfft(a).conj() * np.fft.rfft(b)).real[1:-1] / np.sqrt(a.sum() * b.sum())
     with pytest.raises(ValueError, match="20 million"):
-        log_survival(np.ones(4000), 8192)
+        log_survival(powers, 8192)
+    state = StateManager()
+    args, _ = source(state)
     with pytest.raises(ValidationError):
         CospectralRequest(
-            name="source", expected_result_id="id", independent_noise=False
+            **args, independent_noise=False
         )
 
 
@@ -79,17 +109,45 @@ def test_uses_real_leahy_cospectrum_on_all_bins(averaged):
     assert not service.run(request)["success"]
 
 
-def test_disjoint_input_guard():
-    a, b = [
-        dict(dataset_id="shared", selection=dict(pi_range=[lo, lo + 10]))
-        for lo in (10, 20)
-    ]
-    check_channels(dict(inputs=[a, b]))
-    b["selection"]["pi_range"][0] -= 1
-    with pytest.raises(ValueError, match="shared photons"):
-        check_channels(dict(inputs=[a, b]))
-    with pytest.raises(ValueError, match="shared photons"):
-        check_channels(dict(inputs=[dict(lineage=dict(inputs=[i])) for i in (a, b)]))
+@pytest.mark.parametrize("via_curves", [False, True])
+def test_disjoint_input_guard(via_curves):
+    events = reference_events()
+    assert np.any(events.pi == 31)
+    state = StateManager()
+    state.add_event_data("m82", events)
+    for lower in (32, 31):
+        selections = [EventSelection(pi_range=band) for band in ([0, 32], [lower, 256])]
+        output = f"pair{lower}"
+        if via_curves:
+            names = [f"soft{lower}", f"hard{lower}"]
+            for name, selection in zip(names, selections, strict=True):
+                result = LightcurveService(state).create_lightcurve_from_event_list(
+                    "m82", 0.125, name, selection=selection,
+                )
+                assert result["success"], result["message"]
+            result = CurvePairService(state).run(CurvePairRequest(
+                operation="cross_spectrum", output_name=output,
+                lightcurve_names=names,
+                expected_lightcurve_ids=[state.get_lightcurve_identity(n) for n in names],
+            ))
+        else:
+            result = SpectrumService(state).create_cross_spectrum(
+                "m82", "m82", 0.125, output_name=output,
+                selection_1=selections[0], selection_2=selections[1],
+            )
+        assert result["success"], result["message"]
+        parent = state.get_spectrum_data(output).result_identity
+        if lower == 32:
+            check_channels(parent)
+        else:
+            with pytest.raises(ValueError, match="shared photons"):
+                check_channels(parent)
+            rejected = CospectralService(state).run(CospectralRequest(
+                name=output, expected_result_id=parent["result_id"],
+                independent_noise=True, output_name="unsafe",
+            ))
+            assert not rejected["success"] and "shared photons" in rejected["message"]
+            assert state.get_analysis_result("unsafe") is None
 
 
 def test_rebinned_and_stale_refused():

@@ -5,20 +5,18 @@ import pytest
 
 from services.curve_pairs import CurvePairRequest, CurvePairService
 from services.state_manager import StateManager
-from tests.test_curve_pairs import install
-from tests.test_process_jobs import _client, _wait, app as app
+from tests.mission_rxte import checked_observation, reference_events
+from tests.test_curve_pairs import app as app, install
+from tests.test_process_jobs import _client, _wait
 
 
 @pytest.mark.parametrize("norm", ["none", "leahy", "frac", "abs"])
 def test_dynamic_cells_and_mean(norm):
     state = StateManager()
     args, first, second = install(state)
-    for name, mission in (("soft", "NICER"), ("hard", "NuSTAR")):
-        curve = state.get_lightcurve_data(name)
-        curve.mission = mission
-        curve.timesys = "TDB"
-        curve.timeref = "SOLARSYSTEM"
-        curve.ephem = "DE440"
+    # A direct Stingray to_lc result may lack mission/instrument metadata.
+    # Retain the timing frame for both and verify the clock warning.
+    state.get_lightcurve_data("hard").mission = None
     params = dict(**args, segment_size=2, norm=norm)
     service = CurvePairService(state)
     response = service.run(
@@ -28,15 +26,16 @@ def test_dynamic_cells_and_mean(norm):
     )
     assert response["success"], response
     data = response["data"]
-    np.testing.assert_array_equal(data["time"], np.repeat([2, 4, 6, 13, 15, 17, 19], 7))
+    origin = checked_observation()[0, 0]
+    np.testing.assert_array_equal(data["time"], origin + np.repeat([2, 4, 6, 13, 15, 17, 19], 7))
     np.testing.assert_array_equal(data["freq"], np.tile(np.arange(1, 8) / 2, 7))
     assert data["dropped_tail_bins"] == 8
     assert data["empty_segments"] == 0
     assert any("clock calibration" in w for w in data["warnings"])
     provenance = state.get_analysis_result("dynamic")["provenance"]
     inputs = provenance["input_source"]["inputs"]
-    assert [row["timing"]["mission"] for row in inputs] == ["NICER", "NuSTAR"]
-    assert all(row["timing"]["ephem"] == "DE440" for row in inputs)
+    assert [row["timing"]["mission"] for row in inputs] == ["xte", None]
+    assert all(row["timing"]["ephem"] == "de430" for row in inputs)
     x, y = [a[np.r_[8:56, 96:160]].reshape(-1, 16) for a in (first, second)]
     counts = np.sqrt(x.sum(axis=1).mean() * y.sum(axis=1).mean())
     scale = {"none": 1, "leahy": 2 / counts, "frac": 4 / counts**2, "abs": 1}[norm]
@@ -67,20 +66,41 @@ def test_dynamic_cells_and_mean(norm):
 
 def test_empty_segment_does_not_shift_odd_grid():
     state = StateManager()
-    args, _, _ = install(state)
-    curve = state.get_lightcurve_data("soft")
-    curve.counts[8:23] = 0
-    curve.counts[23:38] = 2
+    events = reference_events()
+    dt = 1 / 128
+    start = events.gti[0, 0] + 39 * 15 * dt
+    names = ["soft", "hard"]
+    counts = []
+    for name, band in zip(names, ([0, 32], [32, 256]), strict=True):
+        photons = events.filter_energy_range(band, use_pi=True)
+        photons.gti = np.array([[start, start + 30 * dt]])
+        curve = photons.to_lc(dt=dt)
+        state.add_lightcurve_data(name, curve)
+        counts.append(np.diff(np.searchsorted(photons.time, start + np.arange(31) * dt)))
+        np.testing.assert_array_equal(curve.counts, counts[-1])
+    assert not counts[0][:15].any()
     request = CurvePairRequest(
-        **args, segment_size=15 / 8, operation="dynamical_cross_spectrum"
+        lightcurve_names=names,
+        expected_lightcurve_ids=[state.get_lightcurve_identity(name) for name in names],
+        segment_size=15 * dt, operation="dynamical_cross_spectrum",
     )
     result = CurvePairService(state).run(request)
     assert result["success"], result
     data = result["data"]
     assert data["empty_segments"] == 1
     assert data["n_freq"] == 7
-    assert data["time"][0] == 23 / 8 + 15 / 16
-    assert data["phase"][:7] == [None] * 7
+    assert data["time"] == [start + 22.5 * dt] * 7
+    # The soft arrivals at bins 0, 2 and 13 are equally spaced in phase
+    # at harmonic 5. Their complex sum vanishes exactly.
+    np.testing.assert_array_equal(np.flatnonzero(counts[0][15:]), [0, 2, 13])
+    assert data["phase"][4] is None
+    x, y = [np.fft.rfft(c[15:])[1:] for c in counts]
+    valid = np.arange(7) != 4
+    np.testing.assert_allclose(
+        np.exp(1j * np.asarray(data["phase"], dtype=float)[valid]),
+        np.exp(1j * np.angle(x.conj() * y)[valid]),
+        rtol=0, atol=1e-12,
+    )
     assert state.get_analysis_result() == []
 
 

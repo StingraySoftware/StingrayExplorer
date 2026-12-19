@@ -7,7 +7,8 @@ from services.cross_products import CrossNormalization, CrossProductService
 from services.curve_pairs import CurvePairRequest, CurvePairService
 from services.state_manager import StateManager
 from tests.test_curve_pairs import install
-from tests.test_process_jobs import _client, app as app
+from tests.test_curve_pairs import app as app
+from tests.test_process_jobs import _client
 
 
 def source(state, averaged=True, norm="leahy"):

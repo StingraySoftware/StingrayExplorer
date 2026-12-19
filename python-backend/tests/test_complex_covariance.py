@@ -6,7 +6,8 @@ import pytest
 from services.cross_products import CovarianceRequest, CrossProductService
 from services.state_manager import StateManager
 from tests.test_cross_products import source
-from tests.test_process_jobs import _client, app as app
+from tests.test_curve_pairs import app as app
+from tests.test_process_jobs import _client
 
 
 @pytest.mark.parametrize("averaged", [False, True])
