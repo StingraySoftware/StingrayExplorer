@@ -1,5 +1,7 @@
 """Independent distribution, guard and cancellation checks."""
 
+import json
+
 import numpy as np
 import pytest
 from pydantic import ValidationError
@@ -107,6 +109,42 @@ def test_uses_real_leahy_cospectrum_on_all_bins(averaged):
     np.testing.assert_array_equal(data["significant"], len(p) * p <= 0.05)
     assert data["n_trials"] == len(expected)
     assert not service.run(request)["success"]
+
+
+def test_rxte_event_frequency_axis_serializes_without_changing_parent():
+    from tests.mission_rxte import observed_window
+
+    state = StateManager()
+    transforms = []
+    counts = []
+    for name, band in (("soft", (0, 64)), ("hard", (64, 256))):
+        events = observed_window(pi=band)
+        state.add_event_data(name, events)
+        samples = np.histogram(events.time, np.arange(513) / 8)[0].reshape(8, 64)
+        counts.append(len(events.time))
+        transforms.append(np.fft.rfft(samples, axis=1)[:, 1:-1])
+    pair = SpectrumService(state).create_averaged_cross_spectrum(
+        "soft", "hard", 0.125, 8.0, output_name="pair"
+    )
+    assert pair["success"], pair
+    spectrum = state.get_spectrum_data("pair")
+    original = spectrum.freq.copy()
+    result = CospectralService(state).run(CospectralRequest(
+        name="pair", expected_result_id=spectrum.result_identity["result_id"],
+        independent_noise=True, output_name="trial",
+    ))
+    assert result["success"], result
+    data = json.loads(json.dumps(result["data"], allow_nan=False))
+    record = json.loads(json.dumps(state.get_analysis_result("trial"), allow_nan=False))
+    assert record["freq"] == data["freq"]
+    np.testing.assert_array_equal(data["freq"], np.arange(1, 32) / 8)
+    np.testing.assert_array_equal(spectrum.freq, original)
+    assert spectrum.freq.dtype.type is original.dtype.type
+    x, y = transforms
+    expected = 2 * np.sum(x.conj() * y, axis=0).real / np.sqrt(counts[0] * counts[1])
+    np.testing.assert_allclose(data["cospectrum"], expected, rtol=2e-12, atol=2e-14)
+    p = [numeric_tail(value, 8) for value in expected]
+    np.testing.assert_allclose(data["log10_p_local"], np.log10(p), rtol=2e-12, atol=2e-14)
 
 
 @pytest.mark.parametrize("via_curves", [False, True])

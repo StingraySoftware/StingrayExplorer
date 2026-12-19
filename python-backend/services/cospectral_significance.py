@@ -127,9 +127,12 @@ class CospectralService(BaseService):
                     "The complete positive Fourier grid below Nyquist is required"
                 )
             leahy = spectrum if spectrum.norm == "leahy" else convert(spectrum, "leahy")
+            # On arm64 NumPy can keep longdouble's scalar type in an array
+            # copy even with dtype=float because the formats are equivalent.
+            # Explicit casts detach both columns and give tolist JSON scalars.
             payload = dict(
-                freq=np.array(leahy.freq, dtype=float),
-                power=np.array(leahy.power.real, dtype=float),
+                freq=np.asarray(leahy.freq).astype(np.float64),
+                power=np.asarray(leahy.power.real).astype(np.float64),
                 m=int(spectrum.m),
                 alpha=request.alpha,
                 name=request.name,
