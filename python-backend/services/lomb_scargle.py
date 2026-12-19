@@ -232,7 +232,7 @@ class LombScargleService(BaseService):
             job = manager.submit_analysis_job(
                 target="services.lomb_scargle:periodogram",
                 payload=payload,
-                display_name="Lomb–Scargle periodogram",
+                display_name="Lomb-Scargle periodogram",
                 publish=publish,
             )
             return self.create_result(True, {"job_id": job.id}, "Periodogram started")

@@ -169,6 +169,7 @@ async def test_lightcurve_replaced_before_or_during_periodogram(app, change):
         job = await _wait(client, submitted["data"]["job_id"])
     if change == "unchanged":
         assert job["status"] == "completed", job
+        assert job["display_name"] == "Lomb-Scargle periodogram"
         assert state.get_analysis_result("result") is not None
         return
     assert job["status"] == "failed", job
