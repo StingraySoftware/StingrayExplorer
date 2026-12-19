@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from tests.file_grants import sign_grant
 from tests.mission_rxte import OBSERVATION, observed_window, reference_events
 from tests.mission_astrosat import OBSERVATION as CRAB_OBSERVATION, checked_rows
 from tests.mission_session import grant, grant_session as grant_session
+from tests import mission_nicer, mission_rxte_compressed
 
 import json
 import hashlib
@@ -21,17 +21,12 @@ from pydantic import ValidationError
 from routes.mission_io_routes import MissionIdentifyRequest, RoughPiConversionRequest
 from services.mission_io_service import MissionIOService
 from services.state_manager import StateManager
-from services.utility_helpers import FILE_GRANT_SECRET_ENV
 from stingray import EventList
 from stingray.mission_support import (
     get_rough_conversion_function,
     mission_specific_event_interpretation,
     read_mission_info,
 )
-
-
-def _grant(secret: str, path: Path, access: str = "read") -> str:
-    return sign_grant(secret, path, access)
 
 
 def _rxte_epoch_header():
@@ -41,48 +36,6 @@ def _rxte_epoch_header():
         header["TSTART"] + header["TIMEZERO"] + 0.5 * header["TIMEDEL"]
     ) / 86400
     return header, epoch
-
-
-def _write_identification_fits(
-    path: Path,
-    *,
-    mission: str = "NICER",
-    instrument: str = "XTI",
-    mode: str = "PHOTON",
-) -> None:
-    primary = fits.PrimaryHDU()
-    primary.header["TELESCOP"] = mission
-    primary.header["INSTRUME"] = instrument
-    primary.header["DATAMODE"] = mode
-    primary.header["MJDREFI"] = 56658
-    primary.header["MJDREFF"] = 0.000777592592592593
-    events = fits.BinTableHDU.from_columns(
-        [fits.Column(name="TIME", format="D", array=np.array([0.0, 1.0]))],
-        name="EVENTS",
-    )
-    fits.HDUList([primary, events]).writeto(path)
-
-
-def _write_xte_science_fits(path: Path) -> None:
-    primary = fits.PrimaryHDU()
-    primary.header["TELESCOP"] = "XTE"
-    primary.header["INSTRUME"] = "PCA"
-    primary.header["DATAMODE"] = "E_125US_64M_0_1S"
-    events = fits.BinTableHDU.from_columns(
-        [
-            fits.Column(
-                name="PHA",
-                format="B",
-                array=np.array([0, 1, 2], dtype=np.uint8),
-            )
-        ],
-        name="XTE_SE",
-    )
-    events.header["TELESCOP"] = "XTE"
-    events.header["INSTRUME"] = "PCA"
-    events.header["DATAMODE"] = "E_125US_64M_0_1S"
-    events.header["TEVTB2"] = "(M[1]{1},C[0~4,5~6,7]{2})"
-    fits.HDUList([primary, events]).writeto(path)
 
 
 @pytest.fixture()
@@ -997,229 +950,221 @@ def _identify_actual_grants():
     assert "grant" in no_grant["message"]
 
 
-def test_fits_identification_preserves_raw_mjdref_card_precision(
-    service, tmp_path, monkeypatch
-):
-    secret = "mission-io-test-file-grant-secret"
-    monkeypatch.setenv(FILE_GRANT_SECRET_ENV, secret)
-    selected = tmp_path / "exact-mjdref.fits"
-    primary = fits.PrimaryHDU()
-    primary.header["TELESCOP"] = "NICER"
-    primary.header["INSTRUME"] = "XTI"
-    primary.header.append(
-        fits.Card.fromstring("MJDREF  = 58000.123456789012345".ljust(80))
-    )
-    events = fits.BinTableHDU.from_columns(
-        [fits.Column(name="TIME", format="D", array=np.array([0.0, 1.0]))],
-        name="EVENTS",
-    )
-    fits.HDUList([primary, events]).writeto(selected)
+def _copy_with_header_edit(source, selected, edit):
+    # Deliberately change only metadata of a measured observation, in a new
+    # disposable file. Avoid mmap during Astropy HDU resizing/writing.
+    with fits.open(source, memmap=False) as hdus:
+        edit(hdus)
+        hdus.writeto(selected, checksum=True)
 
-    result = service.identify_source(
-        file_path=str(selected), file_grant=_grant(secret, selected)
+
+def _identify_file(path):
+    return MissionIOService(StateManager()).identify_source(
+        file_path=str(path), file_grant=grant(path, "read"),
     )
 
-    assert result["success"] is True
+
+def _interpret_file(path):
+    return MissionIOService(StateManager()).interpret_selected_fits(
+        file_path=str(path), file_grant=grant(path, "read"),
+    )
+
+
+def _single_mjdref_case(directory):
+    mission_nicer.checked_observation()
+    selected = directory / "exact-mjdref.fits"
+    with fits.open(mission_nicer.OBSERVATION, memmap=False) as original:
+        header = original["EVENTS"].header
+        exact = sum(Decimal(header.cards[key].image[10:].split("/", 1)[0].strip())
+                    for key in ("MJDREFI", "MJDREFF"))
+
+    def reencode(hdus):
+        for hdu in hdus:
+            if "MJDREFI" in hdu.header or "MJDREFF" in hdu.header:
+                for key in ("MJDREFI", "MJDREFF", "MJDREF"):
+                    hdu.header.pop(key, None)
+                hdu.header.append(fits.Card.fromstring(f"MJDREF  = {exact}".ljust(80)))
+
+    _copy_with_header_edit(mission_nicer.OBSERVATION, selected, reencode)
+    result = _identify_file(selected)
+    assert result["success"], result["message"]
     mjdref = result["data"]["timing_metadata"]["mjdref"]
-    assert mjdref["decimal"] == "58000.123456789012345"
-    assert mjdref["value"] == pytest.approx(58_000.12345678901)
+    assert Decimal(mjdref["decimal"]) == exact
+    assert mjdref["value"] == float(exact)
 
 
-def test_malformed_fits_returns_clean_identification_and_interpretation_failures(
-    service, tmp_path, monkeypatch
-):
-    secret = "mission-io-test-file-grant-secret"
-    monkeypatch.setenv(FILE_GRANT_SECRET_ENV, secret)
-    selected = tmp_path / "malformed.fits"
-    selected.write_bytes(b"this is not a FITS file")
-    grant = _grant(secret, selected)
-
-    identified = service.identify_source(file_path=str(selected), file_grant=grant)
-    interpreted = service.interpret_selected_fits(
-        file_path=str(selected), file_grant=grant
-    )
-
-    assert identified["success"] is False
-    assert interpreted["success"] is False
-    assert "Could not inspect" in identified["message"]
-    assert "Could not inspect" in interpreted["message"]
-    assert identified["error"] is None
-    assert interpreted["error"] is None
-    json.dumps(identified, allow_nan=False)
-    json.dumps(interpreted, allow_nan=False)
+def test_fits_identification_preserves_raw_mjdref_card_precision(tmp_path, grant_session):
+    grant_session.submit(_single_mjdref_case, tmp_path).result(timeout=60)
 
 
-def test_malformed_mjdreff_is_not_substituted_with_zero(service, tmp_path, monkeypatch):
-    secret = "mission-io-test-file-grant-secret"
-    monkeypatch.setenv(FILE_GRANT_SECRET_ENV, secret)
-    selected = tmp_path / "malformed-mjdreff.fits"
-    _write_identification_fits(selected)
-    with fits.open(selected, mode="update") as hdulist:
-        hdulist[0].header["MJDREFF"] = "not-a-number"
-        hdulist.flush()
+def _malformed_actual_fits(directory):
+    mission_nicer.checked_observation()
+    selected = directory / "malformed.fits"
+    # The original measured source remains intact. This is an intentionally
+    # corrupt file prefix with the FITS signature removed, not synthetic data.
+    with mission_nicer.OBSERVATION.open("rb") as source:
+        prefix = source.read(64)
+    selected.write_bytes(prefix[2:])
+    for result in (_identify_file(selected), _interpret_file(selected)):
+        assert not result["success"]
+        assert "Could not inspect" in result["message"]
+        assert result["error"] is None
+        json.dumps(result, allow_nan=False)
 
-    result = service.identify_source(
-        file_path=str(selected), file_grant=_grant(secret, selected)
-    )
 
-    assert result["success"] is True
+def test_malformed_fits_returns_clean_identification_and_interpretation_failures(tmp_path, grant_session):
+    grant_session.submit(_malformed_actual_fits, tmp_path).result(timeout=60)
+
+
+def _malformed_mjdreff_case(directory):
+    selected = directory / "malformed-mjdreff.fits"
+
+    def corrupt_fraction(hdus):
+        for hdu in hdus:
+            if "MJDREFF" in hdu.header:
+                hdu.header["MJDREFF"] = "not-a-number"
+            hdu.header.pop("MJDREF", None)
+
+    _copy_with_header_edit(mission_nicer.OBSERVATION, selected, corrupt_fraction)
+    result = _identify_file(selected)
+    assert result["success"]
     assert "mjdref" not in result["data"]["timing_metadata"]
-    assert any(
-        "MJDREFF" in warning and "not substituted with zero" in warning
-        for warning in result["warnings"]
-    )
+    assert any("MJDREFF" in warning and "not substituted with zero" in warning
+               for warning in result["warnings"])
 
 
-def test_mission_fits_hdu_count_is_capped_before_header_iteration(
-    service, tmp_path, monkeypatch
-):
-    secret = "mission-io-test-file-grant-secret"
-    monkeypatch.setenv(FILE_GRANT_SECRET_ENV, secret)
-    selected = tmp_path / "too-many-hdus.fits"
-    hdus = [fits.PrimaryHDU()]
-    hdus.extend(fits.ImageHDU() for _ in range(mission_module.MAX_FITS_HDUS))
-    fits.HDUList(hdus).writeto(selected)
-    grant = _grant(secret, selected)
-
-    identified = service.identify_source(file_path=str(selected), file_grant=grant)
-    interpreted = service.interpret_selected_fits(
-        file_path=str(selected), file_grant=grant
-    )
-
-    assert identified["success"] is False
-    assert interpreted["success"] is False
-    assert "513 HDUs" in identified["message"]
-    assert "cap is 512" in identified["message"]
-    assert "513 HDUs" in interpreted["message"]
-    assert "cap is 512" in interpreted["message"]
+def test_malformed_mjdreff_is_not_substituted_with_zero(tmp_path, grant_session):
+    grant_session.submit(_malformed_mjdreff_case, tmp_path).result(timeout=60)
 
 
-def test_mission_header_precedes_telescope_header(service, tmp_path, monkeypatch):
-    secret = "mission-io-test-file-grant-secret"
-    monkeypatch.setenv(FILE_GRANT_SECRET_ENV, secret)
-    selected = tmp_path / "precedence.fits"
-    _write_identification_fits(selected, mission="NICER", instrument="XTI")
-    with fits.open(selected, mode="update") as hdulist:
-        hdulist[0].header["MISSION"] = "XMM"
-        hdulist.flush()
+def _too_many_actual_hdus(directory):
+    selected = directory / "too-many-hdus.fits"
+    # Copy the genuine RXTE HDUs and repeat a measured GTI extension to exceed
+    # the real header-admission cap. No science result is calculated from this
+    # deliberately malformed multi-extension container.
+    with fits.open(OBSERVATION, memmap=False) as hdus:
+        interval = hdus["GTI"].copy()
+        for _ in range(mission_module.MAX_FITS_HDUS + 1 - len(hdus)):
+            hdus.append(interval.copy())
+        hdus.writeto(selected, checksum=True)
+    for result in (_identify_file(selected), _interpret_file(selected)):
+        assert not result["success"]
+        assert "513 HDUs" in result["message"]
+        assert "cap is 512" in result["message"]
 
-    result = service.identify_source(
-        file_path=str(selected), file_grant=_grant(secret, selected)
-    )
 
-    assert result["success"] is True
+def test_mission_fits_hdu_count_is_capped_before_header_iteration(tmp_path, grant_session):
+    grant_session.submit(_too_many_actual_hdus, tmp_path).result(timeout=60)
+
+
+def _conflicting_actual_mission(directory):
+    selected = directory / "precedence.fits"
+
+    def add_conflicting_mission(hdus):
+        hdus[0].header["MISSION"] = "XMM"
+
+    _copy_with_header_edit(mission_nicer.OBSERVATION, selected, add_conflicting_mission)
+    result = _identify_file(selected)
+    assert result["success"]
     assert result["data"]["mission"]["value"] == "XMM"
     assert result["data"]["mission"]["source"].endswith(".MISSION")
 
 
-def test_xte_interpretation_matches_public_api_and_does_not_change_file(
-    service, tmp_path, monkeypatch
-):
-    secret = "mission-io-test-file-grant-secret"
-    monkeypatch.setenv(FILE_GRANT_SECRET_ENV, secret)
-    selected = tmp_path / "xte-science.fits"
-    _write_xte_science_fits(selected)
-    grant = _grant(secret, selected)
+def test_mission_header_precedes_telescope_header(tmp_path, grant_session):
+    grant_session.submit(_conflicting_actual_mission, tmp_path).result(timeout=60)
 
-    with fits.open(selected) as hdulist:
-        direct_hdu = hdulist["XTE_SE"].copy()
+
+def _xte_actual_interpretation():
+    selected = mission_rxte_compressed.SMALL
+    original_digest = hashlib.sha256(selected.read_bytes()).hexdigest()
+    local, independent = mission_rxte_compressed.checked_channels()
+    with fits.open(selected, memmap=False) as hdus:
+        direct_hdu = hdus["XTE_SE"].copy()
     expected_hdu = mission_specific_event_interpretation("XTE")(direct_hdu)
-    expected = np.asarray(expected_hdu.data["PHA"]).copy()
-
-    result = service.interpret_selected_fits(file_path=str(selected), file_grant=grant)
-
-    assert result["success"] is True
-    actual = np.array([row["interpreted_pha"] for row in result["data"]["rows"]])
-    np.testing.assert_array_equal(actual, expected)
-    assert result["data"]["read_only"] is True
-    assert result["data"]["source_modified"] is False
-    assert result["data"]["changed_count"] == 3
+    expected = np.asarray(expected_hdu.data["PHA"])
+    np.testing.assert_array_equal(expected, independent)
+    result = _interpret_file(selected)
+    assert result["success"], result["message"]
+    data = result["data"]
+    assert data["event_count"] == len(local) == 7535
+    assert data["preview_count"] == len(data["rows"]) == 500
+    np.testing.assert_array_equal([row["original_pha"] for row in data["rows"]], local[:500])
+    np.testing.assert_array_equal([row["interpreted_pha"] for row in data["rows"]], independent[:500])
+    assert all(row["changed"] for row in data["rows"])
+    assert data["read_only"] and not data["source_modified"]
+    assert data["changed_count"] == np.count_nonzero(independent != local) == 7535
     assert "does not calibrate" in result["warnings"][-1]
-    with fits.open(selected) as unchanged:
-        np.testing.assert_array_equal(unchanged["XTE_SE"].data["PHA"], [0, 1, 2])
+    assert hashlib.sha256(selected.read_bytes()).hexdigest() == original_digest
     json.dumps(result, allow_nan=False)
 
 
-def test_xte_interpretation_rejects_missing_hdu_pha_and_oversized_table(
-    service, tmp_path, monkeypatch
-):
-    secret = "mission-io-test-file-grant-secret"
-    monkeypatch.setenv(FILE_GRANT_SECRET_ENV, secret)
+def test_xte_interpretation_matches_public_api_and_does_not_change_file(grant_session):
+    grant_session.submit(_xte_actual_interpretation).result(timeout=60)
 
-    missing_hdu = tmp_path / "xte-missing-hdu.fits"
-    _write_identification_fits(missing_hdu, mission="XTE", instrument="PCA")
-    no_hdu = service.interpret_selected_fits(
-        file_path=str(missing_hdu),
-        file_grant=_grant(secret, missing_hdu),
-    )
-    assert no_hdu["success"] is False
+
+def _xte_actual_failure_cases(directory):
+    small = mission_rxte_compressed.SMALL
+    missing_hdu = directory / "xte-missing-hdu.fits"
+
+    def rename_science_events(hdus):
+        hdus["XTE_SE"].name = "EVENTS"
+
+    _copy_with_header_edit(small, missing_hdu, rename_science_events)
+    no_hdu = _interpret_file(missing_hdu)
+    assert not no_hdu["success"]
     assert "no XTE_SE extension" in no_hdu["message"]
 
-    missing_pha = tmp_path / "xte-missing-pha.fits"
-    primary = fits.PrimaryHDU()
-    primary.header["TELESCOP"] = "XTE"
-    primary.header["INSTRUME"] = "PCA"
-    events = fits.BinTableHDU.from_columns(
-        [fits.Column(name="TIME", format="D", array=np.array([0.0, 1.0]))],
-        name="XTE_SE",
-    )
-    fits.HDUList([primary, events]).writeto(missing_pha)
-    no_pha = service.interpret_selected_fits(
-        file_path=str(missing_pha),
-        file_grant=_grant(secret, missing_pha),
-    )
-    assert no_pha["success"] is False
+    missing_pha = directory / "xte-missing-pha.fits"
+
+    def rename_pha(hdus):
+        hdus["XTE_SE"].columns.change_name("PHA", "MEASURED_PHA")
+
+    _copy_with_header_edit(small, missing_pha, rename_pha)
+    no_pha = _interpret_file(missing_pha)
+    assert not no_pha["success"]
     assert "no PHA column" in no_pha["message"]
 
-    oversized = tmp_path / "xte-oversized.fits"
-    _write_xte_science_fits(oversized)
-    monkeypatch.setattr(mission_module, "MAX_ARRAY_INPUT", 2)
-    too_many_rows = service.interpret_selected_fits(
-        file_path=str(oversized),
-        file_grant=_grant(secret, oversized),
-    )
-    assert too_many_rows["success"] is False
-    assert "contains 3 rows" in too_many_rows["message"]
-    assert "cap is 2" in too_many_rows["message"]
+    large = mission_rxte_compressed.LARGE
+    mission_rxte_compressed.checked_channels(large)
+    too_many_rows = _interpret_file(large)
+    assert not too_many_rows["success"]
+    assert "contains 400,189 rows" in too_many_rows["message"]
+    assert "cap is 100,000" in too_many_rows["message"]
 
 
-def test_specialized_interpretation_is_xte_only(service, tmp_path, monkeypatch):
-    secret = "mission-io-test-file-grant-secret"
-    monkeypatch.setenv(FILE_GRANT_SECRET_ENV, secret)
-    selected = tmp_path / "nicer.fits"
-    _write_identification_fits(selected)
+def test_xte_interpretation_rejects_missing_hdu_pha_and_oversized_table(tmp_path, grant_session):
+    grant_session.submit(_xte_actual_failure_cases, tmp_path).result(timeout=60)
 
-    result = service.interpret_selected_fits(
-        file_path=str(selected), file_grant=_grant(secret, selected)
-    )
 
-    assert result["success"] is False
+def _nicer_unsupported_interpretation():
+    result = _interpret_file(mission_nicer.OBSERVATION)
+    assert not result["success"]
     assert "Only XTE" in result["message"]
 
 
-@pytest.mark.parametrize("instrument", [None, "HEXTE"])
-def test_xte_specialized_interpretation_requires_pca(
-    service, tmp_path, monkeypatch, instrument
-):
-    secret = "mission-io-test-file-grant-secret"
-    monkeypatch.setenv(FILE_GRANT_SECRET_ENV, secret)
-    selected = tmp_path / f"xte-{instrument or 'missing'}.fits"
-    _write_xte_science_fits(selected)
-    with fits.open(selected, mode="update") as hdulist:
-        for hdu in hdulist:
+def test_specialized_interpretation_is_xte_only(grant_session):
+    grant_session.submit(_nicer_unsupported_interpretation).result(timeout=60)
+
+
+def _xte_other_instrument(directory, instrument):
+    selected = directory / f"xte-{instrument or 'missing'}.fits"
+
+    def alter_instrument(hdus):
+        for hdu in hdus:
             if instrument is None:
-                if "INSTRUME" in hdu.header:
-                    del hdu.header["INSTRUME"]
-            else:
+                hdu.header.pop("INSTRUME", None)
+            elif "INSTRUME" in hdu.header:
                 hdu.header["INSTRUME"] = instrument
-        hdulist.flush()
 
-    result = service.interpret_selected_fits(
-        file_path=str(selected), file_grant=_grant(secret, selected)
-    )
-
-    assert result["success"] is False
+    _copy_with_header_edit(mission_rxte_compressed.SMALL, selected, alter_instrument)
+    result = _interpret_file(selected)
+    assert not result["success"]
     assert "only PCA science-event FITS is supported" in result["message"]
+
+
+@pytest.mark.parametrize("instrument", [None, "HEXTE"])
+def test_xte_specialized_interpretation_requires_pca(tmp_path, grant_session, instrument):
+    grant_session.submit(_xte_other_instrument, tmp_path, instrument).result(timeout=60)
 
 
 def test_request_models_enforce_exact_sources_and_file_grants():
