@@ -11,6 +11,8 @@ from qualification_source import (  # noqa: E402
     MISSION_RENDERER_IDENTITY,
     SOURCE_GATES,
     _mission_renderer_command,
+    _renderer_pending_evidence,
+    _vitest_terminal_counts,
 )
 from qualify_release import GATE_OWNERS, PROFILE_GATES  # noqa: E402
 
@@ -38,3 +40,18 @@ def test_mission_renderer_command_targets_entire_actual_suite(tmp_path):
         f"--outputFile.junit={tmp_path / 'junit.xml'}",
     ]
     assert (ROOT / "e2e/mission.vitest.config.ts").is_file()
+
+
+def test_vitest_pending_summary_counts_actual_skip_and_todo_output():
+    # Actual focused run: measured CombinedFigure, explicitly unavailable
+    # native archive and project-panel fault controls.
+    assert _vitest_terminal_counts("      Tests  4 passed | 3 skipped | 1 todo (8)\n") == (4, 4, 8)
+    # Actual measured complex-cross mission renderer launcher check.
+    assert _vitest_terminal_counts("      Tests  1 passed (1)\n") == (1, 0, 1)
+
+
+def test_renderer_pending_registry_names_real_preserved_controls():
+    for record in _renderer_pending_evidence(ROOT):
+        source = (ROOT / record["classname"]).read_text(encoding="utf-8")
+        assert record["name"].split(" > ")[-1] in source
+        assert record["reason"] in source

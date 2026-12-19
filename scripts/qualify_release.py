@@ -56,7 +56,10 @@ def module_for(owner):
 def verify_semantics(gate_id, attempt, run, profile):
     owner = GATE_OWNERS[gate_id]
     verify_gate = getattr(module_for(owner), f"verify_{owner}")
-    result = verify_gate(gate_id, attempt, run)
+    if gate_id == "renderer-full" and profile == "ci-desktop":
+        result = verify_gate(gate_id, attempt, run, allow_portable_pending=True)
+    else:
+        result = verify_gate(gate_id, attempt, run)
     if gate_id == "compatibility":
         from scientific_compatibility import SUPPORTED_RELEASES
 

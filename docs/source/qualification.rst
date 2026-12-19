@@ -84,6 +84,12 @@ suite using the same scientific and desktop runtimes as its other source
 checks. A skipped observation-derived scenario leaves this gate incomplete.
 It requires the verified mission observations documented in the desktop
 acceptance README; the hosted desktop-only profile does not make this claim.
+A desktop-only hosted run also records individually enumerated native
+fault-control gates from ``scripts/renderer_pending_evidence.json``. The
+actual test receipt must contain exactly those pending identities. The
+limited hosted result carries the reasons and cannot qualify a release.
+The combined source and local release profiles reject pending renderer
+evidence even when all executed tests pass.
 A production renderer build belongs to source validation. Frozen
 workers and native workflow execution require their own gates.
 

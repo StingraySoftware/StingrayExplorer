@@ -395,12 +395,25 @@ def run_source(run, args, subset):
             )
         results[gate] = attempt
         try:
-            verify_source(gate, attempt, run)
+            verify_source(gate, attempt, run, allow_portable_pending=subset == "desktop")
         except (OSError, ValueError, ET.ParseError) as error:
             failures.append(f"{gate}: {error} ({attempt['attempt_dir']})")
     if failures:
         raise ValueError("Source validation failed\n" + "\n".join(failures))
     return results
+
+
+def _vitest_terminal_counts(log):
+    log = re.sub(r"\x1b\[[0-9;]*m", "", log)
+    matches = re.findall(
+        r"^\s*Tests\s+(\d+) passed(?:\s*\|\s*(\d+) skipped)?"
+        r"(?:\s*\|\s*(\d+) todo)?\s+\((\d+)\)\s*$",
+        log, re.M,
+    )
+    if len(matches) != 1:
+        raise ValueError("Missing or ambiguous Vitest terminal summary")
+    passed, skipped, todo, total = matches[0]
+    return int(passed), int(skipped or 0) + int(todo or 0), int(total)
 
 
 def _read_vitest(directory):
@@ -449,14 +462,28 @@ def _read_vitest(directory):
         if int(root.attrib[key]) != counts[key]:
             raise ValueError(f"Vitest aggregate JUnit {key} differs from suite records")
     log = (directory / "command.log").read_text(encoding="utf-8", errors="replace")
-    log = re.sub(r"\x1b\[[0-9;]*m", "", log)
-    terminal = re.findall(r"^\s*Tests\s+(\d+) passed\s+\((\d+)\)\s*$", log, re.M)
-    if terminal != [(str(counts["passed"]), str(counts["tests"]))]:
+    if _vitest_terminal_counts(log) != (counts["passed"], counts["skipped"], counts["tests"]):
         raise ValueError("Vitest terminal summary and completed JUnit cases differ")
     counts["skip_cases"] = sorted(
         skips, key=lambda skip: (skip["classname"], skip["name"])
     )
     return counts
+
+
+def _renderer_pending_evidence(root):
+    records = load_json(root / "scripts/renderer_pending_evidence.json")
+    fields = {"classname", "name", "message", "reason"}
+    if not isinstance(records, list) or any(
+        not isinstance(record, dict) or set(record) != fields
+        or any(not isinstance(value, str) for value in record.values())
+        or not all(record[key] for key in ("classname", "name", "reason"))
+        for record in records
+    ):
+        raise ValueError("Invalid pending renderer evidence registry")
+    identities = [(record["classname"], record["name"]) for record in records]
+    if len(identities) != len(set(identities)):
+        raise ValueError("Duplicate pending renderer evidence cases")
+    return sorted(records, key=lambda record: (record["classname"], record["name"]))
 
 
 def _read_pytest(directory):
@@ -525,7 +552,7 @@ def _verify_runtime(gate, attempt, directory, run):
     return identity
 
 
-def verify_source(gate_id, attempt, run):
+def verify_source(gate_id, attempt, run, *, allow_portable_pending=False):
     """Interpret sealed source-only checks without granting packaged claims."""
     if gate_id not in SOURCE_GATES["full"]:
         raise ValueError(f"Unknown source gate: {gate_id}")
@@ -591,7 +618,15 @@ def verify_source(gate_id, attempt, run):
                 runtime["executable"], desktop_attempt["command"][0], directory, run.root
             )
         else:
-            skip_cases = []
+            pending = _renderer_pending_evidence(run.root)
+            if pending and not allow_portable_pending:
+                raise ValueError(f"Required native renderer evidence is pending: {pending}")
+            skip_cases = [
+                {key: record[key] for key in ("classname", "name", "message")}
+                for record in pending
+            ]
+            summary["pending_evidence"] = pending
+            summary["release_qualified"] = False
             expected = _node_command(gate_id, command[0], directory, run.root)
         if command != list(map(os.fspath, expected)):
             raise ValueError(f"Unexpected {gate_id} test selection or options")

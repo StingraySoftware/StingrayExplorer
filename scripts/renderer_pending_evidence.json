@@ -1,0 +1,218 @@
+[
+  {
+    "classname": "src/api/ipcHandlers.test.ts",
+    "name": "remaining native IPC qualification > dispatches permitted HTTPS and mailto links through the actual operating-system handler (requires approved real handler exercise; native refusal already verified)",
+    "message": "",
+    "reason": "requires approved real handler exercise; native refusal already verified"
+  },
+  {
+    "classname": "src/api/ipcHandlers.test.ts",
+    "name": "remaining native IPC qualification > retains measured clipboard content after real untrusted-frame and malformed writes (trusted native clipboard roundtrip and real untrusted read refusal verified separately)",
+    "message": "",
+    "reason": "trusted native clipboard roundtrip and real untrusted read refusal verified separately"
+  },
+  {
+    "classname": "src/api/projectCommands.test.ts",
+    "name": "project command qualification gaps > keeps an unseen measured backend publication while the actual project chooser is pending (requires an in-flight scientific operation and fresh native selection)",
+    "message": "",
+    "reason": "requires an in-flight scientific operation and fresh native selection"
+  },
+  {
+    "classname": "src/api/projectCommands.test.ts",
+    "name": "project command qualification gaps > keeps new edits when the actual native project chooser is pending (requires an actual editable renderer transition during the modal native chooser)",
+    "message": "",
+    "reason": "requires an actual editable renderer transition during the modal native chooser"
+  },
+  {
+    "classname": "src/api/projectCommands.test.ts",
+    "name": "project command qualification gaps > preserves a real staging cleanup warning alongside a late save acknowledgement (requires a reproducible genuine publication cleanup failure)",
+    "message": "",
+    "reason": "requires a reproducible genuine publication cleanup failure"
+  },
+  {
+    "classname": "src/api/projectCommands.test.ts",
+    "name": "project command qualification gaps > rejects a genuine retained save response after an actual owned backend restart (requires native in-flight response and backend loss/recovery)",
+    "message": "",
+    "reason": "requires native in-flight response and backend loss/recovery"
+  },
+  {
+    "classname": "src/api/pythonManager.test.ts",
+    "name": "remaining native backend process qualification > aborts an in-flight actual authenticated probe so its old success cannot authorize a new process (requires genuine delayed response and replacement process; preflight abort verified)",
+    "message": "",
+    "reason": "requires genuine delayed response and replacement process; preflight abort verified"
+  },
+  {
+    "classname": "src/api/pythonManager.test.ts",
+    "name": "remaining native backend process qualification > cancels a living startup and discards late output from the old actual owned process (requires real startup/termination race)",
+    "message": "",
+    "reason": "requires real startup/termination race"
+  },
+  {
+    "classname": "src/api/pythonManager.test.ts",
+    "name": "remaining native backend process qualification > cancels queued native restart when a later actual stop supersedes it (requires reproducing overlapping owned-process transitions with live backend)",
+    "message": "",
+    "reason": "requires reproducing overlapping owned-process transitions with live backend"
+  },
+  {
+    "classname": "src/api/pythonManager.test.ts",
+    "name": "remaining native backend process qualification > coalesces overlapping starts without a console window on Windows (actual Linux start coalescence and process group verified; physical Windows native runtime required)",
+    "message": "",
+    "reason": "actual Linux start coalescence and process group verified; physical Windows native runtime required"
+  },
+  {
+    "classname": "src/api/pythonManager.test.ts",
+    "name": "remaining native backend process qualification > kills surviving genuine workers after the owned backend root exits first (requires active native worker group and actual root loss)",
+    "message": "",
+    "reason": "requires active native worker group and actual root loss"
+  },
+  {
+    "classname": "src/api/pythonManager.test.ts",
+    "name": "remaining native backend process qualification > propagates Electron parent lifetime into the actual backend watchdog (requires killing only an isolated native owning parent; frozen watcher and real backend independently verified)",
+    "message": "",
+    "reason": "requires killing only an isolated native owning parent; frozen watcher and real backend independently verified"
+  },
+  {
+    "classname": "src/api/pythonManager.test.ts",
+    "name": "remaining native backend process qualification > propagates actual package version into the final authentic backend OpenAPI response (requires final packaged native runtime)",
+    "message": "",
+    "reason": "requires final packaged native runtime"
+  },
+  {
+    "classname": "src/api/pythonManager.test.ts",
+    "name": "remaining native backend process qualification > refuses missing actual bundled backend rather than falling back to development or system Python (requires private derivative of final package)",
+    "message": "",
+    "reason": "requires private derivative of final package"
+  },
+  {
+    "classname": "src/api/pythonManager.test.ts",
+    "name": "remaining native backend process qualification > refuses the actual nonexecutable bundled backend (requires private permission mutation of final package derivative)",
+    "message": "",
+    "reason": "requires private permission mutation of final package derivative"
+  },
+  {
+    "classname": "src/api/pythonManager.test.ts",
+    "name": "remaining native backend process qualification > rejects an owned backend root exit between actual authenticated readiness and startup completion (requires reproducing the native readiness race)",
+    "message": "",
+    "reason": "requires reproducing the native readiness race"
+  },
+  {
+    "classname": "src/api/pythonManager.test.ts",
+    "name": "remaining native backend process qualification > rejects within bounded deadline when a genuine owned tree cannot terminate (requires safely reproducible real process-tree failure)",
+    "message": "",
+    "reason": "requires safely reproducible real process-tree failure"
+  },
+  {
+    "classname": "src/api/pythonManager.test.ts",
+    "name": "remaining native backend process qualification > retains and cleans a surviving worker group after unexpected root exit (requires live native owned workers after root termination)",
+    "message": "",
+    "reason": "requires live native owned workers after root termination"
+  },
+  {
+    "classname": "src/api/pythonManager.test.ts",
+    "name": "remaining native backend process qualification > retries an actual spawn failure without waiting for a nonexistent process tree (requires genuine native executable error followed by recovery)",
+    "message": "",
+    "reason": "requires genuine native executable error followed by recovery"
+  },
+  {
+    "classname": "src/api/pythonManager.test.ts",
+    "name": "remaining native backend process qualification > routes a real pre-readiness owned process exit to startup rejection rather than unexpected-ready exit handling (requires controlled actual native startup loss)",
+    "message": "",
+    "reason": "requires controlled actual native startup loss"
+  },
+  {
+    "classname": "src/api/pythonManager.test.ts",
+    "name": "remaining native backend process qualification > shares bounded shutdown and preserves a real replacement process from old timers (requires reproducible native stubborn child shutdown and restart)",
+    "message": "",
+    "reason": "requires reproducible native stubborn child shutdown and restart"
+  },
+  {
+    "classname": "src/api/pythonManager.test.ts",
+    "name": "remaining native backend process qualification > terminates on an actual duplicate backend port announcement (requires naturally reproducible duplicate production startup protocol)",
+    "message": "",
+    "reason": "requires naturally reproducible duplicate production startup protocol"
+  },
+  {
+    "classname": "src/api/pythonManager.test.ts",
+    "name": "remaining native backend process qualification > terminates on an actual malformed zero backend port announcement (requires naturally reproducible invalid production startup protocol; actual parser rejection verified)",
+    "message": "",
+    "reason": "requires naturally reproducible invalid production startup protocol; actual parser rejection verified"
+  },
+  {
+    "classname": "src/api/pythonManager.test.ts",
+    "name": "remaining native backend process qualification > uses only the genuine shipped onedir executable despite development settings (requires final private packaged artifact)",
+    "message": "",
+    "reason": "requires final private packaged artifact"
+  },
+  {
+    "classname": "src/components/analysis/NativeWorkspaceCommands.test.tsx",
+    "name": "remaining native workspace command qualification > fails closed on unavailable ready-backend status and permits clean startup recovery (requires actual native status interruption in the guard, then real startup recovery)",
+    "message": "",
+    "reason": "requires actual native status interruption in the guard, then real startup recovery"
+  },
+  {
+    "classname": "src/components/analysis/NativeWorkspaceCommands.test.tsx",
+    "name": "remaining native workspace command qualification > keeps a native action blocked on actual Save and continue backend rejection (real native cancellation and successful acknowledgement verified)",
+    "message": "",
+    "reason": "real native cancellation and successful acknowledgement verified"
+  },
+  {
+    "classname": "src/components/analysis/NativeWorkspaceCommands.test.tsx",
+    "name": "remaining native workspace command qualification > keeps dirty work when the real main process rejects or loses an explicit discard response (requires actual main/renderer acknowledgement failure)",
+    "message": "",
+    "reason": "requires actual main/renderer acknowledgement failure"
+  },
+  {
+    "classname": "src/components/analysis/NativeWorkspaceCommands.test.tsx",
+    "name": "remaining native workspace command qualification > keeps the native destructive-action guard connected when a native menu command changes routes (requires real pending native action)",
+    "message": "",
+    "reason": "requires real pending native action"
+  },
+  {
+    "classname": "src/components/analysis/NativeWorkspaceCommands.test.tsx",
+    "name": "remaining native workspace command qualification > opens native Import and Export, navigates, toggles the sidebar and opens Preferences (requires actual desktop menu and picker interaction)",
+    "message": "",
+    "reason": "requires actual desktop menu and picker interaction"
+  },
+  {
+    "classname": "src/components/analysis/NativeWorkspaceCommands.test.tsx",
+    "name": "remaining native workspace command qualification > protects unsaved changes arriving before an actual file association startup handshake (requires a fresh native launch and genuine edit before readiness)",
+    "message": "",
+    "reason": "requires a fresh native launch and genuine edit before readiness"
+  },
+  {
+    "classname": "src/components/analysis/NativeWorkspaceCommands.test.tsx",
+    "name": "remaining native workspace command qualification > requires a new native discard approval after a genuine edit while the destructive-action confirmation is visible (real local open confirmation and main gate individually verified)",
+    "message": "",
+    "reason": "real local open confirmation and main gate individually verified"
+  },
+  {
+    "classname": "src/components/analysis/NativeWorkspaceCommands.test.tsx",
+    "name": "remaining native workspace command qualification > uses Open Recent only as a chooser hint, accepts a different genuine project selected there, and clears the actual list (native recent chooser cancellation verified)",
+    "message": "",
+    "reason": "native recent chooser cancellation verified"
+  },
+  {
+    "classname": "src/components/analysis/ProjectPanel.test.tsx",
+    "name": "shows Project reopened in the Analysis projects panel when a real project preserves that route (requires fresh native approval of the panel-saved measured archive; historical exact assertions in e2e/project-panel.legacy-reference.txt)",
+    "message": "",
+    "reason": "requires fresh native approval of the panel-saved measured archive; historical exact assertions in e2e/project-panel.legacy-reference.txt"
+  },
+  {
+    "classname": "src/pages/DataIngestion/FileBrowserDialog.test.tsx",
+    "name": "FileBrowserDialog secure archive download > keeps a confirmed measured completion when an extra adverse terminal event follows it",
+    "message": "",
+    "reason": "Genuine extra terminal event after confirmed archive completion unavailable; original assertions retained in FileBrowserDialog.legacy-reference.txt"
+  },
+  {
+    "classname": "src/pages/DataIngestion/FileBrowserDialog.test.tsx",
+    "name": "FileBrowserDialog secure archive download > reports cancellation and invokes the completion callback on a successful same-dialog retry",
+    "message": "",
+    "reason": "Genuine completed retry in the same archive dialog after cancellation unavailable; original assertions retained in FileBrowserDialog.legacy-reference.txt"
+  },
+  {
+    "classname": "src/pages/DataIngestion/FileBrowserDialog.test.tsx",
+    "name": "FileBrowserDialog secure archive download > reports native grant issuance failure without starting a download",
+    "message": "",
+    "reason": "Genuine native save grant issuer rejection while the dialog remains open unavailable; original assertions retained in FileBrowserDialog.legacy-reference.txt"
+  }
+]
