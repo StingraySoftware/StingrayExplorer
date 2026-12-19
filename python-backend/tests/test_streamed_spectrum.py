@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from stingray import EventList
+from stingray import Lightcurve
 
 from services.spectrum_service import SpectrumService
 from tests.mission_rxte import OBSERVATION, load_observation, reference_events
@@ -12,40 +12,18 @@ from tests.mission_rxte import OBSERVATION, load_observation, reference_events
 def test_stream_matches_stored_spectrum_across_gaps_and_empty_segments(
     state_manager, norm
 ):
-    # The first and last GTIs have tails. Include duplicate photons, photons
-    # at boundaries, an empty complete segment and events outside good time.
-    times = np.array(
-        [
-            -1,
-            0,
-            0,
-            0.125,
-            0.375,
-            0.5,
-            0.75,
-            0.99,
-            1,
-            1.25,
-            1.5,
-            2,
-            2.25,
-            2.5,
-            2.5,
-            2.75,
-            3.5,
-            3.875,
-            3.99,
-            4,
-            4.125,
-            4.25,
-        ]
-    )
-    offset = 12345678.0
-    gtis = np.array([[0, 1.25], [2, 4.25]]) + offset
-    events = EventList(time=times + offset, gti=gtis)
-    state_manager.add_event_data("events", events)
+    events = load_observation(state_manager, "events")
+    # Start on a measured photon. The two selected intervals have populated
+    # tails and are separated by a gap containing unselected photons.
+    origin = events.time[150]
+    dt = 1 / 64
+    events.gti = origin + np.array([[0, 10], [16, 34]]) * dt
+    counts = np.diff(np.searchsorted(events.time, origin + np.arange(35) * dt))
+    assert counts[8:10].sum() and counts[10:16].sum() and counts[32:].sum()
+    windows = np.r_[counts[:8], counts[16:32]].reshape(6, 4)
+    np.testing.assert_array_equal(windows.sum(axis=1), [6, 5, 1, 6, 3, 0])
     service = SpectrumService(state_manager)
-    settings = dict(event_list_name="events", dt=0.125, segment_size=0.5, norm=norm)
+    settings = dict(event_list_name="events", dt=dt, segment_size=4 * dt, norm=norm)
     expected = service.create_averaged_power_spectrum(**settings, output_name="full")
     assert expected["success"], expected["message"]
     actual = service.create_averaged_power_spectrum(
@@ -100,12 +78,14 @@ def test_segment_counts_match_independent_fft_and_stingray(chunk_size, dt):
     from stingray import AveragedPowerspectrum
     from services.streamed_spectrum import segment_counts, streamed_event_power
 
-    rng = np.random.default_rng(108)
-    origin = 2048.0
+    events = reference_events()
+    origin = events.time[1600]
+    # The public event path rounds 0.1 s to the instrument clock. Exercise
+    # the specified non-binary grid independently below as well.
+    dt = round(dt / events.dt) * events.dt
     intervals = np.array([[0, 115], [141, 147], [151, 221]]) * dt + origin
-    # Include every exact nominal boundary and more than one photon per bin.
-    times = np.sort(np.r_[rng.uniform(-1, 222, 302), np.arange(223)] * dt + origin)
-    events = EventList(time=times, gti=intervals)
+    events.gti = intervals
+    times = events.time
     chunks = (times[i : i + chunk_size] for i in range(0, len(times), chunk_size))
     actual = np.asarray(list(segment_counts(chunks, intervals, dt, dt * 16)))
     # Directly slice the full reference light curve. GTI 2 is too short.
@@ -124,36 +104,105 @@ def test_segment_counts_match_independent_fft_and_stingray(chunk_size, dt):
     np.testing.assert_allclose(streamed.power, independent, rtol=1e-13, atol=1e-13)
 
 
-@pytest.mark.parametrize(
-    "chunks,gtis,segment,reason",
-    [
-        ([[0, 0.75], [0.5]], [[0, 1]], 1, "ascending"),
-        ([[0.25, np.nan]], [[0, 1]], 1, "finite"),
-        ([[0.25]], [[0, 1], [0.5, 2]], 1, "non-overlapping"),
-        ([[0.25]], [[0, 1]], 1.04, "integer"),
-        ([[0.25]], [[0, 1]], 2**20, "integer"),
-        ([[0.25]], [[0, 1]], 2, "No complete"),
-        ([[], [1.1]], [[0, 1]], 1, "No complete"),
-        ([[0.25]], None, 1, "explicit"),
-    ],
-)
-def test_invalid_stream_fails_clearly(chunks, gtis, segment, reason):
+@pytest.mark.parametrize("dt", [0.125, 0.1])
+def test_measured_photon_at_every_nominal_bin_boundary(dt):
     from services.streamed_spectrum import segment_counts
 
+    events = reference_events()
+    # Slide the analysis window, never the measured photons. Check every
+    # nominal boundary even on the decimal grid before clock adjustment.
+    times = events.time
+    anchor = times[1600]
+    for boundary in range(223):
+        origin = anchor - boundary * dt
+        gti = np.array([[origin, origin + 224 * dt]])
+        assert events.gti[0, 0] <= origin and gti[0, 1] <= events.gti[0, 1]
+        curve = Lightcurve.make_lightcurve(times, dt, gti=gti, mjdref=events.mjdref)
+        rows = list(segment_counts((times[:1600], times[1600:]), gti, dt, 16 * dt))
+        np.testing.assert_array_equal(np.concatenate(rows), curve.counts)
+
+
+def test_overlapping_rxte_reads_count_both_copies_at_chunk_boundary():
+    from services.streamed_spectrum import segment_counts
+
+    events = reference_events()
+    start = events.time[150]
+    gti = np.array([[start, start + 1]])
+    # Deliberately overlap two actual row selections by one row. The
+    # accumulator must keep every input row, including coincident times.
+    times = events.time
+    rows = (times[100:151], times[150:])
+    counts = next(segment_counts(rows, gti, 0.125, 1))
+    edges = start + np.arange(9) / 8
+    expected = sum(np.diff(np.searchsorted(part, edges)) for part in rows)
+    np.testing.assert_array_equal(counts, expected)
+    assert counts.sum() == np.count_nonzero((times >= start) & (times < start + 1)) + 1
+
+
+@pytest.mark.parametrize(
+    "case,segment,reason",
+    [
+        ("reversed", 1, "ascending"),
+        ("overlap", 1, "non-overlapping"),
+        ("fractional", 1.04, "integer"),
+        ("too_many", 2**20, "integer"),
+        ("too_short", 2, "No complete"),
+        ("outside", 1, "No complete"),
+        ("missing", 1, "explicit"),
+    ],
+)
+def test_invalid_stream_fails_clearly(case, segment, reason):
+    from services.streamed_spectrum import segment_counts
+
+    events = reference_events()
+    start = events.gti[0, 0]
+    gtis = start + np.array([[0, 1]])
+    chunks = [events.time]
+    if case == "reversed":
+        chunks = [events.time[1:], events.time[:1]]
+    elif case == "overlap":
+        gtis = start + np.array([[0, 1], [0.5, 2]])
+    elif case == "outside":
+        chunks = [events.time[:0], events.time[events.time >= start + 1]]
+    elif case == "missing":
+        gtis = None
     with pytest.raises(ValueError, match=reason):
         list(segment_counts(chunks, gtis, 0.125, segment))
+
+
+@pytest.mark.parametrize("representation", ["pandas", "masked"])
+def test_nonfinite_stream_fails_clearly(representation):
+    import pandas as pd
+    from services.streamed_spectrum import segment_counts
+
+    events = reference_events()
+    # A PI selection that retains the original row index leaves missing
+    # timestamps in rejected rows. Neither representation may silently
+    # contribute the excluded high-channel photons to the periodogram.
+    accepted = events.pi < 64
+    assert 0 < accepted.sum() < len(events.time)
+    if representation == "pandas":
+        times = pd.Series(events.time).where(accepted).to_numpy()
+        assert np.isnan(times).any()
+    else:
+        times = np.ma.masked_where(~accepted, events.time)
+    with pytest.raises(ValueError, match="finite|masked"):
+        list(segment_counts([times], events.gti, 0.125, 1))
 
 
 def test_iterator_yields_before_reading_the_rest_of_a_long_observation():
     from services.streamed_spectrum import segment_counts
 
-    def chunks():
-        yield np.array([0, 0.125, 0.5])
-        yield np.array([1.25])
-        raise AssertionError("Read past the first completed segment")
-
-    stream = segment_counts(chunks(), [[0, 1e9]], 0.125, 1)
-    np.testing.assert_array_equal(next(stream), [1, 1, 0, 0, 1, 0, 0, 0])
+    events = reference_events()
+    times = events.time
+    step = 1 / 1024
+    first = events.time[150]
+    stop = np.searchsorted(times, first + 1)
+    chunks = iter((times[:stop], times[stop : stop + 1], times[stop + 1 :]))
+    stream = segment_counts(chunks, [[first, events.gti[0, 1]]], step, 1)
+    expected = np.diff(np.searchsorted(times, first + np.arange(1025) * step))
+    np.testing.assert_array_equal(next(stream), expected)
+    np.testing.assert_array_equal(next(chunks), times[stop + 1 :])
 
 
 def test_stream_preserves_clock_adjustment_and_warnings(state_manager):
@@ -268,3 +317,109 @@ def test_rxte_native_gti_stream_matches_in_memory_and_fits(state_manager):
             saved.power_err, independent / np.sqrt(12), rtol=1e-13, atol=1e-13
         )
     np.testing.assert_array_equal(events.gti, raw.gti)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("mask_type", ["numpy", "astropy"])
+def test_masked_mission_times_cannot_publish_an_unfiltered_spectrum(
+    state_manager, stream, mask_type
+):
+    from astropy.utils.masked import Masked
+
+    raw = reference_events()
+    rejected = raw.pi >= 64
+    raw.time = (
+        np.ma.masked_where(rejected, raw.time)
+        if mask_type == "numpy"
+        else Masked(raw.time, mask=rejected)
+    )
+    assert np.ma.is_masked(raw.time)
+    state_manager.add_event_data("m82", raw)
+    result = SpectrumService(state_manager).create_averaged_power_spectrum(
+        "m82", 0.125, 8, "leahy", output_name="masked", stream_segments=stream
+    )
+    assert not result["success"] and "masked" in result["message"], result["message"]
+    assert state_manager.get_spectrum_data("masked") is None
+    np.testing.assert_array_equal(raw.time.mask, rejected)
+
+
+def test_rxte_explicit_channel_selection_remains_available(state_manager):
+    from models.event_selection import EventSelection
+    from stingray import AveragedPowerspectrum
+
+    events = load_observation(state_manager)
+    selected = reference_events().filter_energy_range([0, 64], use_pi=True)
+    reference = AveragedPowerspectrum.from_lightcurve(
+        selected.to_lc(0.125), segment_size=8, norm="leahy", silent=True
+    )
+    for stream in (False, True):
+        result = SpectrumService(state_manager).create_averaged_power_spectrum(
+            "m82",
+            0.125,
+            8,
+            "leahy",
+            selection=EventSelection(pi_range=(0, 64)),
+            stream_segments=stream,
+        )
+        assert result["success"], result["message"]
+        np.testing.assert_array_equal(result["data"]["power"], reference.power)
+        np.testing.assert_array_equal(result["data"]["freq"], reference.freq)
+    assert len(events.time) == 3518
+
+
+def test_stream_rejects_masked_exposure_edges():
+    from services.streamed_spectrum import segment_counts
+
+    events = reference_events()
+    # Restrict the analysis to the first 96 seconds. Masking the GTI stop
+    # instead of clipping the interval must not restore the excluded tail.
+    gtis = np.ma.masked_greater(events.gti, events.gti[0, 0] + 96)
+    assert np.ma.is_masked(gtis)
+    with pytest.raises(ValueError, match="masked"):
+        list(segment_counts([events.time], gtis, 0.125, 8))
+
+
+@pytest.mark.parametrize("column", ["pi", "energy", "detector_id"])
+def test_masked_selection_cannot_restore_excluded_channels(state_manager, column):
+    from models.event_selection import EventSelection
+    from services.event_selection import EventSelectionError
+
+    events = reference_events()
+    values = getattr(events, column)
+    setattr(events, column, np.ma.masked_where(events.pi >= 64, values))
+    assert np.ma.is_masked(getattr(events, column))
+    state_manager.add_event_data("m82", events)
+    selection = {
+        "pi": EventSelection(pi_range=(0, 256)),
+        "energy": EventSelection(energy_range=(0, float(max(events.energy)) + 1)),
+        "detector_id": EventSelection(detector_ids=[2]),
+    }[column]
+    with pytest.raises(EventSelectionError, match=f"{column} column contains masked"):
+        SpectrumService(state_manager).create_averaged_power_spectrum(
+            "m82",
+            0.125,
+            8,
+            "leahy",
+            output_name="masked",
+            selection=selection,
+            stream_segments=True,
+        )
+    assert state_manager.get_spectrum_data("masked") is None
+
+
+@pytest.mark.parametrize("column", ["pi", "energy"])
+def test_unselected_band_metadata_respects_valid_measurements(state_manager, column):
+    events = reference_events()
+    values = getattr(events, column)
+    rejected = events.pi >= 64
+    setattr(events, column, np.ma.masked_where(rejected, values))
+    state_manager.add_event_data("m82", events)
+    result = SpectrumService(state_manager).create_averaged_power_spectrum(
+        "m82", 0.125, 8, "leahy", output_name="full", stream_segments=True
+    )
+    assert result["success"], result["message"]
+    spectrum = state_manager.get_spectrum_data("full")
+    assert spectrum.nphots * spectrum.m == pytest.approx(3311)
+    source = spectrum.result_identity["inputs"][0]
+    assert source[column + "_range"] == [min(values[~rejected]), max(values[~rejected])]
+    assert source[column + "_masked_rows"] == int(rejected.sum())

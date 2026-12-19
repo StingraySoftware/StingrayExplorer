@@ -179,6 +179,8 @@ def event_gtis(events) -> np.ndarray:
     times = getattr(events, "time", None)
     if times is None:
         raise ValueError("one of the event lists contains no events")
+    if np.ma.is_masked(times):
+        raise ValueError("Event times contain masked rows. Select the valid photons explicitly.")
     times = np.asarray(times)
     if times.size == 0:
         raise ValueError("one of the event lists contains no events")
@@ -191,6 +193,8 @@ def event_gtis(events) -> np.ndarray:
     intervals = stored_gti(events, fall_back_to_public=True)
     if intervals is None:
         intervals = [[np.min(times), np.max(times)]]
+    if np.ma.is_masked(intervals):
+        raise ValueError("GTIs contain masked boundaries. Supply complete intervals.")
     try:
         raw = np.asarray(intervals)
         if raw.dtype.kind not in "fiu":

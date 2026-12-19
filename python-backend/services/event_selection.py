@@ -39,6 +39,10 @@ class EventSelectionError(ValueError):
 
 def _column(events, name):
     values = getattr(events, name, None)
+    if np.ma.is_masked(values):
+        raise EventSelectionError(
+            f"The {name} column contains masked rows. Select valid photons explicitly."
+        )
     return None if values is None else np.asarray(values)
 
 

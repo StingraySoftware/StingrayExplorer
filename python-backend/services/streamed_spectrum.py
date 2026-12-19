@@ -18,6 +18,8 @@ def _grid(gti, dt, segment_size):
             "Streaming requires an integer segment length of 3 to 1,048,576 bins. "
             "Adjust the segment size or turn off segment streaming."
         )
+    if np.ma.is_masked(gti):
+        raise ValueError("Streaming cannot use masked GTI boundaries")
     intervals = np.asarray(gti)
     if (
         intervals.ndim != 2
@@ -64,6 +66,8 @@ def segment_counts(chunks, gti, dt, segment_size):
     current = None
     counts = None
     for times in chunks:
+        if np.ma.is_masked(times):
+            raise ValueError("Streaming cannot use masked photon times")
         times = np.asarray(times)
         if not times.size:
             continue
