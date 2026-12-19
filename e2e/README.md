@@ -104,6 +104,25 @@ ideal Poisson diagnostics and that subtracting a user level of 1.9
 in Leahy units preserves the signed powers. These are numerical
 controls only.
 
+## Dynamical power on the M82 GTI
+
+For the direct display, use requested dt=0.06250001 s and segment
+size 8.01 s with Leahy normalization. Verify all 63 × 12 cells,
+the actual 8 s window, the clock adjustment and warnings. Refuse
+a duplicate name and retain the original spectrum. An empty name
+must retain the complete matrix under its generated name.
+
+For the background preview, use dt=1/32768 s, one-second windows
+and fractional normalization. The first 16 complete windows use
+607 photons. The 99-window result uses 3,415 photons with 16,383
+positive Fourier frequencies below Nyquist. The renderer shows
+512 frequency groups and 99 time groups, the full shape remains
+attached to the stored result. The focused real-worker test checks
+preview visibility, final data and cancellation before and after
+memory admission. Compare the full matrix and both projections
+with `python -m pytest tests/test_rxte_dynamical_view.py` from
+`python-backend`.
+
 ## Power Colors from the M82 PI selection
 
 Use the M82 event list with PI channels [0,64), a 1/64 s time bin,

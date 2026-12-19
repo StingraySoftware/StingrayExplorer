@@ -7,7 +7,7 @@ import { apiClient } from '@/api/client';
 import type { BackendStatus, BackendStatusSource } from '@/types/backendStatus';
 
 /** Track real loopback launches through the desktop lifecycle and status store. */
-export function missionBackend({ diagnosticCurves = false } = {}) {
+export function missionBackend({ diagnosticCurves = false, dynamicalJobs = false } = {}) {
   const listeners = new Set<(status: BackendStatus) => void>();
   const status = new BackendStatusStore(next => {
     for (const listener of listeners) listener(next);
@@ -33,6 +33,7 @@ export function missionBackend({ diagnosticCurves = false } = {}) {
         async start() {
           const args = ['-B', '-m', 'tests.serve_rxte_forms', String(port)];
           if (diagnosticCurves) args.push('--diagnostic-curves');
+          if (dynamicalJobs) args.push('--dynamical-jobs');
           const backend = spawn('python', args, {
             cwd: 'python-backend', stdio: ['pipe', 'pipe', 'inherit'],
           });
@@ -91,6 +92,15 @@ export function missionBackend({ diagnosticCurves = false } = {}) {
         },
         release() { if (current === control) current.send('release'); },
       };
+    },
+    async reserveWorkerMemory() {
+      if (!dynamicalJobs || !control) throw new Error('Dynamical worker service is unavailable');
+      const current = control;
+      const response = once(current.output, 'line');
+      current.send('reserve-worker-memory');
+      const [ack] = await response;
+      if (ack !== 'memory reserved') throw new Error('Could not reserve the worker budget');
+      return () => { if (control === current) current.send('release-worker-memory'); };
     },
     restart: () => lifecycle.restart(),
     async stop() {

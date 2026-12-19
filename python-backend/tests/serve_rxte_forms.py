@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import socket
 import sys
+import time
 
 from fastapi import FastAPI, Request, Response
 from stingray.varenergyspectrum import CovarianceSpectrum
@@ -63,14 +64,14 @@ from tests.rxte_timing_cases import timing_cases
 
 async def run():
     # Keep the packaged app and its private workspace entirely separate.
-    # Expose no file, job or management endpoints. Only the exact recorded
+    # Expose no file or management endpoints. Worker routes are opt-in. Only the exact recorded
     # requests for this session's observation ID are permitted. Named
     # results exist only in this process's disposable in-memory state.
     state = StateManager()
     load_observation(state)
     identity = state.get_event_identity("m82")
     add_inspection(state)
-    if sys.argv[2:] == ["--diagnostic-curves"]:
+    if "--diagnostic-curves" in sys.argv[2:]:
         from tests.mission_cyg import add_count_curve
         from tests.rxte_power_cases import add_difference_curve
 
@@ -203,6 +204,31 @@ async def run():
         {k: v for k, v in dynamic_request.items() if k != "output_name"},
     ]
     app.add_api_route(dynamic, create_dynamical_power_spectrum, methods=["POST"])
+    manager = None
+    budget = None
+    memory_release = None
+    if "--dynamical-jobs" in sys.argv[2:]:
+        from routes.job_routes import cancel_job, get_job, get_job_partials, get_job_result, list_jobs
+        from services.data_service import DataService
+        from services.job_manager import JobManager
+        from services.job_memory import JobMemoryBudget
+
+        budget = JobMemoryBudget(1, budget_bytes=1024**3)
+        manager = JobManager(state, DataService(state), max_workers=1, memory_budget=budget)
+        app.state.job_manager = manager
+        allowed[dynamic].extend([
+            dict(dynamic_request, output_name=name, background=True)
+            for name in ("dynamic_background", "dynamic_pending", "dynamic_running")
+        ])
+        allowed[dynamic].append(dict(dynamic_request, output_name="dynamic_refused",
+                                     segment_size=512, background=True))
+        allowed[dynamic].append(dict(dynamic_request, output_name="dynamic_preview",
+                                     dt=1/32768, segment_size=1, norm="frac", background=True))
+        app.add_api_route("/api/jobs/", list_jobs, methods=["GET"])
+        app.add_api_route("/api/jobs/{job_id}", get_job, methods=["GET"])
+        app.add_api_route("/api/jobs/{job_id}/result", get_job_result, methods=["GET"])
+        app.add_api_route("/api/jobs/{job_id}/partials", get_job_partials, methods=["GET"])
+        app.add_api_route("/api/jobs/{job_id}/cancel", cancel_job, methods=["POST"])
 
     # A test may hold one real response until the page changes. The control
     # channel is the parent process pipe, never a network management route.
@@ -250,6 +276,19 @@ async def run():
             }.get(request.url.path)
             if not expected or request.query_params.get("expected_dataset_id") != expected:
                 return Response(status_code=403)
+        if request.url.path == "/api/jobs/" and manager is not None and request.method == "GET":
+            return await call_next(request)
+        if request.url.path.startswith("/api/jobs/"):
+            parts = request.url.path.split("/")[3:]
+            if not manager or not parts or manager.get_job(parts[0]) is None:
+                return Response(status_code=403)
+            allowed_job_paths = (
+                request.method == "GET" and (len(parts) == 1 or parts[1:] in (["result"], ["partials"]))
+                or request.method == "POST" and parts[1:] == ["cancel"]
+            )
+            if not allowed_job_paths:
+                return Response(status_code=403)
+            return await call_next(request)
         if request.method == "POST":
             if (
                 (request.url.path not in allowed and request.url.path not in toolkit)
@@ -304,12 +343,30 @@ async def run():
                     release.clear()
                     hold = action
                     print("armed", action, file=sys.__stdout__, flush=True)
+                elif action == "reserve-worker-memory" and budget is not None and memory_release is None:
+                    deadline = time.monotonic() + 10
+                    memory_release = await asyncio.to_thread(
+                        budget.acquire_worker, "mission-test-reservation", budget.worker_budget_bytes,
+                        lambda: time.monotonic() >= deadline,
+                    )
+                    if memory_release is None:
+                        raise RuntimeError("Could not reserve memory for the admission test")
+                    print("memory reserved", file=sys.__stdout__, flush=True)
+                elif action == "release-worker-memory" and memory_release is not None:
+                    memory_release()
+                    memory_release = None
                 else:
                     raise ValueError("Unexpected response synchronization command")
         finally:
             release.set()
             server.should_exit = True
-            await running
+            try:
+                await running
+            finally:
+                if memory_release is not None:
+                    memory_release()
+                if manager is not None:
+                    await asyncio.to_thread(manager.shutdown)
 
 
 if __name__ == "__main__":
