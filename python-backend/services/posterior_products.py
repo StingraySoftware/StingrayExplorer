@@ -446,6 +446,12 @@ def _diagnostics(record, steps, walkers, free):
     )
     if np.any(fractions < 0) or np.any(fractions > 1):
         _fail("acceptance fractions")
+    # The sampler resets after warmup and retains every subsequent proposal.
+    accepted = fractions * steps
+    if not np.allclose(
+        accepted, np.rint(accepted), rtol=0, atol=8 * np.finfo(float).eps * steps
+    ):
+        _fail("acceptance fractions require whole retained proposals")
     if diagnostics["reliable"] and not 0.05 <= np.mean(fractions) <= 0.95:
         _fail("extreme acceptance declared reliable")
     rows = diagnostics.get("per_parameter")
@@ -522,15 +528,24 @@ def _iat_v1(values):
     return result if np.isfinite(result) and result > 0 else None
 
 
-def _adequate_chain_diagnostics(record, chain):
-    """An adequate label requires the stored chain, not invented counters."""
-    if not record["diagnostics"]["reliable"]:
-        return
+def _chain_diagnostics(record, chain):
+    """Check observable walker counts even for provisional chains."""
+    diagnostics = record["diagnostics"]
     steps = chain.shape[0]
-    for index, row in enumerate(record["diagnostics"]["per_parameter"]):
+    moved = chain[1:] != chain[:-1]
+    # The first proposal has no stored predecessor. Rounding a transformed
+    # draw can hide an accepted step, so observed changes are a lower bound.
+    changed = np.any(moved, axis=2).sum(axis=0)
+    accepted = np.rint(np.asarray(diagnostics["acceptance_fraction"]) * steps)
+    if np.any(accepted < changed):
+        _fail("acceptance fractions contradict changed retained samples")
+    for index, row in enumerate(diagnostics["per_parameter"]):
+        stuck = np.mean(~np.any(moved[:, :, index], axis=0))
+        if row["stuck_walker_fraction"] != stuck:
+            _fail("stuck walker fraction contradicts retained samples")
+        if not diagnostics["reliable"]:
+            continue
         values = chain[:, :, index]
-        if np.any(np.all(np.diff(values, axis=0) == 0, axis=0)):
-            _fail("stored chain has a stuck walker but claims adequate mixing")
         tau = _iat_v1(values)
         prefix = _iat_v1(values[: steps // 2]) if steps >= 8 else None
         if (
@@ -542,11 +557,6 @@ def _adequate_chain_diagnostics(record, chain):
             _fail("stored chain does not support adequate autocorrelation")
         if not np.isclose(row["autocorrelation_time"], tau, rtol=1e-8, atol=1e-10):
             _fail("autocorrelation disagrees with the stored chain")
-        changed = np.sum(np.any(np.diff(chain, axis=0) != 0, axis=2), axis=0) / steps
-        if np.any(
-            np.asarray(record["diagnostics"]["acceptance_fraction"]) + 1e-12 < changed
-        ):
-            _fail("acceptance fractions contradict changed retained samples")
 
 
 def _sampling(record, steps, walkers, dimensions, bins):
@@ -752,7 +762,7 @@ def validate_psd_posterior(record):
         _density_values(record, flat, free, priors)
         _summary_values(record, flat, free)
         _diagnostics(record, steps, walkers, free)
-        _adequate_chain_diagnostics(record, chain)
+        _chain_diagnostics(record, chain)
         _likelihood_values(record, flat, rows, free)
         _predictive_model_values(record, flat)
         with _VALIDATED_LOCK:

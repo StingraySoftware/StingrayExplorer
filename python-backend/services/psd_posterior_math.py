@@ -320,12 +320,12 @@ def chain_diagnostics(chain, parameter_names, acceptance_fraction, priors=None):
     ):
         raise ValueError("Diagnostics require a finite step/walker/parameter chain")
     values = np.asarray(values, dtype=float)
-    acceptance = np.asarray(acceptance_fraction, dtype=float)
-    if (
-        acceptance.shape != (values.shape[1],)
-        or not np.isfinite(acceptance).all()
-        or np.any((acceptance < 0) | (acceptance > 1))
-    ):
+    if np.shape(acceptance_fraction) != (values.shape[1],):
+        raise ValueError("Acceptance fractions must match the ensemble walkers")
+    acceptance = np.asarray(
+        [_number(value, "Walker acceptance fraction") for value in acceptance_fraction]
+    )
+    if np.any((acceptance < 0) | (acceptance > 1)):
         raise ValueError("Acceptance fractions must match the ensemble walkers")
     result = {
         "status": "adequate",

@@ -74,3 +74,39 @@ def test_withheld_bin_or_chain_element_cannot_enter_inference(observed, stage):
             field = "chain" if stage == "saved_chain" else "log_likelihood"
             saved[field] = omit(saved[field])
             validate_psd_posterior(saved)
+
+
+@pytest.mark.parametrize("conversion", [complex, bool, str])
+def test_walker_acceptance_requires_real_numbers(observed, conversion):
+    _, record = observed
+    fractions = np.asarray(record["diagnostics"]["acceptance_fraction"])
+    corrupted = fractions.astype(conversion)
+    if conversion is complex:
+        corrupted.imag = fractions
+    with pytest.raises(ValueError, match="(?i)acceptance"):
+        chain_diagnostics(record["chain"], record["parameter_order"], corrupted)
+
+
+@pytest.mark.parametrize("change", ["missing_changes", "half_proposal", "stuck_fraction"])
+def test_provisional_posterior_keeps_verifiable_walker_counts(observed, change):
+    _, record = observed
+    assert record["diagnostics"]["status"] == "insufficient"
+    assert validate_psd_posterior(record) is record
+    damaged = deepcopy(record)
+    chain = damaged["chain"]
+    steps, walkers, _ = chain.shape
+    changed = np.any(chain[1:] != chain[:-1], axis=2).sum(axis=0)
+    index = int(np.argmax(changed))
+    assert changed[index] > 1
+    diagnostics = damaged["diagnostics"]
+    fractions = diagnostics["acceptance_fraction"]
+    if change == "missing_changes":
+        fractions[index] = (changed[index] - 1) / steps
+    elif change == "half_proposal":
+        fractions[index] = (changed[index] + 0.5) / steps
+    else:
+        row = diagnostics["per_parameter"][0]
+        assert row["stuck_walker_fraction"] == 0
+        row["stuck_walker_fraction"] = 1 / walkers
+    with pytest.raises(ValueError, match="(?i)acceptance|stuck"):
+        validate_psd_posterior(damaged)
