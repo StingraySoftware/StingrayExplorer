@@ -9,9 +9,53 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { apiClient } from '@/api/client';
 import { savedAnalyses } from '@/api/projectResults';
 import AvgCovarianceSpectrumPage from '@/pages/QuickLook/AvgCovarianceSpectrum';
+import ExcessVarianceSpectrumPage from '@/pages/QuickLook/ExcessVarianceSpectrum';
+import variance from '@/test/rxteVariance.json';
 import threshold from '@/test/rxteAvgCovariance.json';
 import legacy from '@/test/rxteAvgCovariance22.json';
 
+it('submits excess variance and retains its previous units until recomputation', async () => {
+  const name = 'Excess Variance Spectrum';
+  await openM82(<ExcessVarianceSpectrumPage />);
+  async function submit(mode: 'default' | 'signed' | 'coarse') {
+    const { request, data } = variance[mode];
+    const previous = savedAnalyses()[name]?.resultIdentity?.resultId;
+    await compute();
+    await waitFor(() => {
+      const current = savedAnalyses()[name];
+      expect(current?.resultIdentity?.resultId).toBeTruthy();
+      expect(current.resultIdentity?.resultId).not.toBe(previous);
+      expect(current.resultInputs).toEqual({ operation: 'excess_variance_spectrum',
+        ...request, expected_dataset_id: expect.any(String) });
+      const result = current.result as typeof data;
+      expect(result.normalization).toBe(request.normalization);
+      expect(result.energy).toEqual(data.energy);
+      for (const axis of ['spectrum', 'spectrum_error'] as const) {
+        data[axis].forEach((value, i) => {
+          if (value === null) expect(result[axis][i]).toBeNull();
+          else expect(result[axis][i]).toBeCloseTo(value, 11);
+        });
+      }
+    });
+  }
+  await submit('default');
+  expect(screen.getByText(/No finite fractional rms values/)).toBeInTheDocument();
+  expect(document.querySelector('.js-plotly-plot')).toBeNull();
+  const select = async (option: string) => {
+    await userEvent.click(screen.getByLabelText('Normalization'));
+    await userEvent.click(screen.getByRole('option', { name: option }));
+  };
+  await select('none');
+  expect(screen.getByText(/No finite fractional rms values/)).toBeInTheDocument();
+  await submit('signed');
+  const stored = savedAnalyses()[name];
+  await select('fvar');
+  expect(screen.getByRole('region', { name: 'Excess variance by energy in counts squared' })).toBeVisible();
+  expect(savedAnalyses()[name]).toEqual(stored);
+  change('Time bin dt (s)', '1');
+  await submit('coarse');
+  expect(screen.getByRole('region', { name: 'Fractional rms by energy' })).toBeVisible();
+});
 let capture: typeof threshold | typeof legacy;
 
 const label = 'Averaged Covariance Spectrum';
@@ -48,16 +92,20 @@ const change = (field: string, value: string) => {
 };
 const compute = () => userEvent.click(screen.getByRole('button', { name: 'Compute' }));
 
-it('submits the real RXTE requests and keeps the original result across a failed rerun', async () => {
+async function openM82(page: React.ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   render(<QueryClientProvider client={client}>
-    <MemoryRouter><AvgCovarianceSpectrumPage /></MemoryRouter>
+    <MemoryRouter>{page}</MemoryRouter>
   </QueryClientProvider>);
   await waitFor(() => {
     expect(screen.getByLabelText('Event list')).not.toHaveAttribute('aria-disabled', 'true');
   });
   await userEvent.click(screen.getByLabelText('Event list'));
   await userEvent.click(await screen.findByText(/m82 \(3,518 events\)/));
+}
+
+it('submits the real RXTE requests and keeps the original result across a failed rerun', async () => {
+  await openM82(<AvgCovarianceSpectrumPage />);
   async function submit(name: 'default' | 'reference' | 'undefined' | 'single') {
     const { request, data } = capture[name];
     const previous = savedAnalyses()[label]?.resultIdentity?.resultId;

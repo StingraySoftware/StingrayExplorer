@@ -12,7 +12,7 @@ from stingray.varenergyspectrum import CovarianceSpectrum
 import uvicorn
 
 from routes.data_routes import list_event_lists
-from routes.varenergy_routes import avg_covariance_spectrum
+from routes.varenergy_routes import avg_covariance_spectrum, excess_variance
 from services.state_manager import StateManager
 from tests.mission_rxte import load_observation
 
@@ -25,17 +25,27 @@ async def run():
     load_observation(state)
     identity = state.get_event_identity("m82")
     root = Path(__file__).resolve().parents[2]
-    saved = json.loads((root / "src/test/rxteAvgCovariance.json").read_bytes())
-    allowed = [
-        dict(saved[key]["request"], expected_dataset_id=identity)
-        for key in ("default", "reference", "failed", "undefined", "single")
-    ]
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.state_manager = state
     app.state.performance_monitor = None
-    endpoint = "/api/varenergy/avg-covariance-spectrum"
     app.add_api_route("/api/data/", list_event_lists, methods=["GET"])
-    app.add_api_route(endpoint, avg_covariance_spectrum, methods=["POST"])
+    allowed = {}
+
+    def add_form(path, handler, filename):
+        saved = json.loads((root / "src/test" / filename).read_bytes())
+        allowed[path] = [
+            dict(item["request"], expected_dataset_id=identity)
+            for item in saved.values()
+            if isinstance(item, dict) and "request" in item
+        ]
+        app.add_api_route(path, handler, methods=["POST"])
+
+    add_form(
+        "/api/varenergy/avg-covariance-spectrum",
+        avg_covariance_spectrum,
+        "rxteAvgCovariance.json",
+    )
+    add_form("/api/varenergy/excess-variance", excess_variance, "rxteVariance.json")
 
     @app.middleware("http")
     async def restrict(request: Request, call_next):
@@ -46,11 +56,11 @@ async def run():
             return Response(status_code=403)
         if request.method == "POST":
             if (
-                request.url.path != endpoint
+                request.url.path not in allowed
                 or not 0 < int(request.headers.get("content-length", 0)) <= 4096
             ):
                 return Response(status_code=403)
-            if await request.json() not in allowed:
+            if await request.json() not in allowed[request.url.path]:
                 return Response(status_code=422)
         return await call_next(request)
 

@@ -55,8 +55,7 @@ const ExcessVarianceSpectrumPage: React.FC = () => {
   const { eventList, selector, identity } = useEventListInput(form);
   const { draft: selectionDraft, setDraft: setSelectionDraft, selection, error: selectionError } =
     useEventSelection(form.selection, { spectral: false });
-  // The backend report flags small bin_time as the most common cause of an
-  // all-NaN excess variance; 0.1 s is the recommended, pre-validated default.
+  // Keep the original default. Usable bin widths depend on the observation.
   const [binTime, setBinTime] = useWorkspaceState(form.binTime, '0.1');
   const [energyMin, setEnergyMin] = useWorkspaceState(form.energyMin, '0.5');
   const [energyMax, setEnergyMax] = useWorkspaceState(form.energyMax, '10');
@@ -197,7 +196,7 @@ const ExcessVarianceSpectrumPage: React.FC = () => {
                   helperText={
                     binTime !== '' && binTimeNum === null
                       ? 'Must be a positive number'
-                      : 'Small values can yield an all-NaN result; 0.1 s is a safe default'
+                      : 'Use at least two fully exposed bins. Short bins can leave too few counts.'
                   }
                 />
                 <Box sx={{ display: 'flex', gap: 1 }}>
@@ -320,12 +319,25 @@ const ExcessVarianceSpectrumPage: React.FC = () => {
                 </Alert>
               )}
               {result ? (
-                <PlotlyChart workspaceKey={form.chart1}                   data={traces}
-                  layout={{
-                    xaxis: { title: { text: 'Energy (keV)' } },
-                    yaxis: { title: { text: yAxisTitle } },
-                  }}
-                />
+                allNull ? (
+                  <Box role="status" sx={{ py: 4, textAlign: 'center' }}>
+                    <Typography>
+                      {result.normalization === 'fvar'
+                        ? 'No finite fractional rms values. Select none and recompute to inspect the signed excess variance in counts squared.'
+                        : 'No finite excess variance values. Check the selected energy range and good times.'}
+                    </Typography>
+                  </Box>
+                ) : (
+                  <Box component="section" aria-label={result.normalization === 'fvar'
+                    ? 'Fractional rms by energy' : 'Excess variance by energy in counts squared'}>
+                    <PlotlyChart workspaceKey={form.chart1} data={traces}
+                      layout={{
+                        xaxis: { title: { text: 'Energy (keV)' } },
+                        yaxis: { title: { text: yAxisTitle } },
+                      }}
+                    />
+                  </Box>
+                )
               ) : (
                 <Box sx={{ py: 10, textAlign: 'center' }}>
                   <Typography sx={{

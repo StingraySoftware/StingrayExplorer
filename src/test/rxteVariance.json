@@ -1,0 +1,153 @@
+{
+  "observation_sha256": "34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d",
+  "stingray": "2.3.2",
+  "events": [
+    {
+      "name": "m82",
+      "calibration": {
+        "method": "reader_derived"
+      },
+      "dataset_id": "0d8542b4-a3d7-4ec6-a475-0c0effde3307",
+      "pulsar_clock_warnings": [],
+      "n_events": 3518,
+      "time_range": [
+        503797844.97045517,
+        503797946.6809172
+      ],
+      "has_energy": true,
+      "has_pi": true,
+      "has_detector_id": true,
+      "lineage": null,
+      "gti_warnings": [
+        "Applied the GTI table's own time offset or units before intersecting intervals on the event clock. Verify the resulting GTIs before analysis.",
+        "103 events (2.93%) fall outside GTI boundaries"
+      ],
+      "mission": "xte",
+      "gti_count": 1
+    }
+  ],
+  "default": {
+    "request": {
+      "event_list_name": "m82",
+      "expected_dataset_id": "0d8542b4-a3d7-4ec6-a475-0c0effde3307",
+      "energy_min": 0.5,
+      "energy_max": 10,
+      "n_bands": 5,
+      "bin_time": 0.1,
+      "log_bands": false,
+      "normalization": "fvar"
+    },
+    "data": {
+      "energy": [
+        1.45,
+        3.3499999999999996,
+        5.25,
+        7.1499999999999995,
+        9.05
+      ],
+      "spectrum": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "spectrum_error": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "normalization": "fvar",
+      "warnings": [
+        "undefined maths while computing this spectrum (numpy: invalid value encountered in sqrt). Only non-finite values or uncertainties are left blank.",
+        "the excess variance spectrum could not be computed for any energy band (stingray returns NaN when a band's measured variance sits at or below its own Poisson noise level, so the excess variance comes out negative). Try a coarser bin_time or fewer energy bands to put more counts in each light-curve bin, or a source with real variability.",
+        "A negative excess variance has no real fractional rms. Choose none to inspect the signed variance in counts squared."
+      ],
+      "selection": null
+    }
+  },
+  "signed": {
+    "request": {
+      "event_list_name": "m82",
+      "expected_dataset_id": "0d8542b4-a3d7-4ec6-a475-0c0effde3307",
+      "energy_min": 0.5,
+      "energy_max": 10,
+      "n_bands": 5,
+      "bin_time": 0.1,
+      "log_bands": false,
+      "normalization": "none"
+    },
+    "data": {
+      "energy": [
+        1.45,
+        3.3499999999999996,
+        5.25,
+        7.1499999999999995,
+        9.05
+      ],
+      "spectrum": [
+        -0.75660978025528,
+        -0.887690925556105,
+        -0.9736271894831416,
+        -0.9687366352121825,
+        -0.9333140493939978
+      ],
+      "spectrum_error": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "normalization": "none",
+      "warnings": [
+        "undefined maths while computing this spectrum (numpy: invalid value encountered in sqrt). Only non-finite values or uncertainties are left blank.",
+        "The uncertainty is undefined in 5 of 5 bands with a reported excess variance. The signed estimate is retained even when a negative value makes fractional rms undefined."
+      ],
+      "selection": null
+    }
+  },
+  "coarse": {
+    "request": {
+      "event_list_name": "m82",
+      "expected_dataset_id": "0d8542b4-a3d7-4ec6-a475-0c0effde3307",
+      "energy_min": 0.5,
+      "energy_max": 10,
+      "n_bands": 5,
+      "bin_time": 1,
+      "log_bands": false,
+      "normalization": "fvar"
+    },
+    "data": {
+      "energy": [
+        1.45,
+        3.3499999999999996,
+        5.25,
+        7.1499999999999995,
+        9.05
+      ],
+      "spectrum": [
+        3.1205170370161457,
+        0.9508040466498101,
+        null,
+        null,
+        null
+      ],
+      "spectrum_error": [
+        0.19961948502100194,
+        0.10885424477942496,
+        null,
+        null,
+        null
+      ],
+      "normalization": "fvar",
+      "warnings": [
+        "undefined maths while computing this spectrum (numpy: invalid value encountered in sqrt). Only non-finite values or uncertainties are left blank.",
+        "A negative excess variance has no real fractional rms. Choose none to inspect the signed variance in counts squared."
+      ],
+      "selection": null
+    }
+  }
+}
