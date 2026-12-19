@@ -1,50 +1,90 @@
 """Numerical contracts independent of the Stingray power-colour wrapper."""
 
+import json
 import math
 
 import numpy as np
 import pytest
+from stingray.power_colors import hue_from_power_color, power_color
 
 from services.power_color_helpers import (
     integrate_power_colors,
     validate_power_color_inputs,
 )
+from tests.check_rxte_cyg import OBSERVATIONS
+from tests.check_rxte_red_noise import CATALOG, COMPLETE_COUNTS
+
+DF = 1 / 128
+EDGES = np.array([1, 4, 8, 16, 32]) * DF
+BANDS = dict(zip("ABCD", zip(EDGES[:-1], EDGES[1:]), strict=True))
 
 
-def test_integrates_noise_subtracted_variance_with_bandwidth_and_quadrature_errors():
-    frequency = np.arange(0.5, 8.0, 0.5)
-    power = np.full((frequency.size, 1), 12.0)
-    bands = {"A": (0.5, 1.0), "B": (1.0, 2.0), "C": (2.0, 4.0), "D": (4.0, 7.0)}
-    result = integrate_power_colors(frequency, power, 0.5, bands, poisson_power=2.0)
+@pytest.fixture(scope="module")
+def cyg():
+    """Measured average from 80 complete, fully exposed 128 s intervals."""
+    measured = json.loads(CATALOG.read_text(encoding="utf-8"))
+    source = measured["source"]
+    assert source["sha256"] == OBSERVATIONS["std1_ao9_01_01.lc"][0]
+    m = measured["m"]
+    assert m == 80 and measured["norm"] == "leahy"
+    freq = np.array(measured["freq_hz"])
+    np.testing.assert_array_equal(freq, np.arange(1, 64) * DF)
+    rate = COMPLETE_COUNTS / (m * 128)
+    power = np.array(measured["power"]) / rate
     np.testing.assert_allclose(
-        [result["power_colors"][key][0] for key in bands], [5, 10, 20, 30]
+        np.array(measured["power_err"]) / rate, power / np.sqrt(m)
     )
-    # A has two half-width bins, not their mean or a full-bin sum.
-    assert result["band_variance_errors"]["A"][0] == pytest.approx(np.sqrt(2 * 3**2))
+    return freq, power, 2 / rate, m
 
 
-def test_single_fourier_bin_is_clipped_on_both_sides():
-    frequency = np.array([1.0, 2.0, 3.0, 4.0])
-    bands = {"A": (0.8, 1.2), "B": (1.8, 2.2), "C": (2.8, 3.2), "D": (3.8, 4.2)}
-    result = integrate_power_colors(frequency, np.full((4, 1), 100.0), 1.0, bands, 2.0)
-    assert result["power_colors"]["A"][0] == pytest.approx(39.2)
-    assert result["band_variance_errors"]["A"][0] == pytest.approx(40.0)
+def test_integrates_noise_subtracted_variance_with_bandwidth_and_quadrature_errors(cyg):
+    frequency, power, noise, m = cyg
+    result = integrate_power_colors(frequency, power[:, None], DF, BANDS, noise, m=m)
+    for name, (lower, upper) in BANDS.items():
+        subset = power[(frequency >= lower) & (frequency <= upper)]
+        weights = np.full(subset.size, DF)
+        weights[[0, -1]] /= 2
+        expected = np.dot(weights, subset - noise)
+        assert result["power_colors"][name][0] == pytest.approx(expected)
+        error = np.linalg.norm(weights * subset) / math.sqrt(m)
+        assert result["band_variance_errors"][name][0] == pytest.approx(error)
 
 
-def test_heil_ratios_use_c_over_a_and_b_over_d_with_covariance_aware_error():
-    frequency = np.arange(0.5, 8.0, 0.01)
-    bands = {"A": (0.5, 1.0), "B": (1.0, 2.0), "C": (2.0, 4.0), "D": (4.0, 7.0)}
-    power = np.full((frequency.size, 1), 100.0)
-    result = integrate_power_colors(frequency, power, 0.01, bands, 2.0)
+def test_single_fourier_bin_is_clipped_on_both_sides(cyg):
+    frequency, power, noise, m = cyg
+    bands = {
+        label: ((i - 0.2) * DF, (i + 0.2) * DF) for i, label in enumerate("ABCD", 2)
+    }
+    result = integrate_power_colors(frequency, power[:, None], DF, bands, noise, m=m)
+    for i, name in enumerate(bands, 1):
+        assert result["power_colors"][name][0] == pytest.approx(
+            (power[i] - noise) * 0.4 * DF
+        )
+        assert result["band_variance_errors"][name][0] == pytest.approx(
+            power[i] * 0.4 * DF / math.sqrt(m)
+        )
+
+
+def test_heil_ratios_use_c_over_a_and_b_over_d_with_covariance_aware_error(cyg):
+    frequency, power, noise, m = cyg
+    result = integrate_power_colors(frequency, power[:, None], DF, BANDS, noise, m=m)
     assert result["valid_segments"] == [True]
-    assert result["pc1"][0] == pytest.approx(4.0)
-    assert result["pc2"][0] == pytest.approx(1 / 3)
+    inverse, _, ratio, _ = power_color(
+        frequency, power, freq_edges=EDGES, df=DF, m=m, poisson_power=noise
+    )
+    assert result["pc1"][0] == pytest.approx(1 / inverse, rel=2e-13)
+    assert result["pc2"][0] == pytest.approx(ratio, rel=2e-13)
+    angle = hue_from_power_color(1 / inverse, ratio)
+    assert result["hue"][0] == pytest.approx(math.degrees(angle) % 360, abs=1e-10)
     variance = result["power_colors"]
     errors = result["band_variance_errors"]
-    expected = 4.0 * np.hypot(
-        errors["C"][0] / variance["C"][0], errors["A"][0] / variance["A"][0]
-    )
-    assert result["pc1_err"][0] == pytest.approx(expected)
+    for key, top, bottom in (("pc1", "C", "A"), ("pc2", "B", "D")):
+        expected = variance[top][0] / variance[bottom][0]
+        assert result[key][0] == pytest.approx(expected)
+        error = expected * np.hypot(
+            errors[top][0] / variance[top][0], errors[bottom][0] / variance[bottom][0]
+        )
+        assert result[key + "_err"][0] == pytest.approx(error, rel=2e-13)
 
 
 def test_null_ratios_for_noise_or_undetected_variances_preserve_time_alignment():
@@ -118,13 +158,13 @@ def test_rejects_unresolved_truncated_or_invalid_requests(
         validate_power_color_inputs(dt, segment_size, bands)
 
 
-def test_ratio_error_accounts_for_shared_fourier_bins():
-    # A and C split the same Fourier ordinate: their measured powers are
-    # perfectly correlated, so equal weights give a ratio with zero error.
-    bands = {"A": (0.6, 0.8), "B": (0.8, 1.1), "C": (1.1, 1.3), "D": (1.3, 1.4)}
-    result = integrate_power_colors(
-        [1, 2, 3], np.full((3, 1), 100.0), 1.0, bands, 2.0, m=100
-    )
+def test_ratio_error_accounts_for_shared_fourier_bins(cyg):
+    # The helper can split one measured ordinate. All pieces then share
+    # precisely the same error, so their ratio has zero propagated error.
+    frequency, power, noise, m = cyg
+    bounds = np.arange(6, 11) * DF / 8
+    bands = dict(zip("ABCD", zip(bounds[:-1], bounds[1:]), strict=True))
+    result = integrate_power_colors(frequency, power[:, None], DF, bands, noise, m=m)
     assert result["pc1"][0] == pytest.approx(1.0)
     assert result["pc1_err"][0] == pytest.approx(0.0, abs=1e-14)
 
@@ -199,15 +239,12 @@ def _reference_hue_from_powers(frequency, power, df, bands, noise):
     )
 
 
-def test_hue_error_propagates_every_fourier_power_including_shared_bins():
-    rng = np.random.default_rng(7)
-    frequency = np.arange(0.1, 8.0, 0.1)
-    df = 0.1
-    # Each boundary splits one Fourier bin between neighbouring bands.
-    bands = {"A": (0.12, 1.03), "B": (1.03, 2.07), "C": (2.07, 4.01), "D": (4.01, 7.04)}
-    power = 50 + 40 * rng.random(frequency.size)
-    power[(frequency > 2) & (frequency < 4.1)] *= 4
-    noise, m = 2.0, 400
+def test_hue_error_propagates_every_fourier_power_including_shared_bins(cyg):
+    frequency, power, noise, m = cyg
+    df = DF
+    # Each boundary splits a measured ordinate between neighbouring bands.
+    edges = np.array([1.2, 4.3, 8.07, 16.1, 32.4]) * df
+    bands = dict(zip("ABCD", zip(edges[:-1], edges[1:]), strict=True))
     result = integrate_power_colors(frequency, power[:, None], df, bands, noise, m=m)
     assert result["valid_segments"] == [True]
     reference = _reference_hue_from_powers(frequency, power, df, bands, noise)
@@ -226,16 +263,17 @@ def test_hue_error_propagates_every_fourier_power_including_shared_bins():
     assert result["hue_err"][0] == pytest.approx(expected, rel=1e-5)
 
 
-def test_total_rms_sums_band_variances_with_quadrature_error():
-    frequency = np.arange(0.5, 8.0, 0.5)
-    power = np.full((frequency.size, 1), 12.0)
-    bands = {"A": (0.5, 1.0), "B": (1.0, 2.0), "C": (2.0, 4.0), "D": (4.0, 7.0)}
-    result = integrate_power_colors(frequency, power, 0.5, bands, poisson_power=2.0)
-    assert result["total_rms"][0] == pytest.approx(math.sqrt(65))
-    # Two half-width edge bins and twelve full bins in the union of the bands.
-    variance_error = math.sqrt(2 * (12 * 0.25) ** 2 + 12 * (12 * 0.5) ** 2)
+def test_total_rms_sums_band_variances_with_quadrature_error(cyg):
+    frequency, power, noise, m = cyg
+    result = integrate_power_colors(frequency, power[:, None], DF, BANDS, noise, m=m)
+    # Two half-width endpoints in the union. Shared internal bins count once.
+    weights = np.full(32, DF)
+    weights[[0, -1]] /= 2
+    rms = math.sqrt(np.dot(power[:32] - noise, weights))
+    assert result["total_rms"][0] == pytest.approx(rms, rel=2e-13)
+    variance_error = np.linalg.norm(power[:32] * weights) / math.sqrt(m)
     assert result["total_rms_err"][0] == pytest.approx(
-        variance_error / (2 * math.sqrt(65))
+        variance_error / (2 * rms), rel=2e-13
     )
 
 

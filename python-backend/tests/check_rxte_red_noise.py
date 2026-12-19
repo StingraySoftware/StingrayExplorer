@@ -21,6 +21,7 @@ from tests.check_rxte_cyg import OBSERVATIONS, reference
 from tests.mission_session import _start_session, grant
 
 CATALOG = Path(__file__).with_name("fixtures") / "cyg_std1_psd.json"
+COMPLETE_COUNTS = 41_740_489
 
 
 def _segments(curve, values):
@@ -96,6 +97,8 @@ def measure(path):
     np.testing.assert_array_equal(counts, counts.astype(np.int64))
     np.testing.assert_array_equal(counts, ref.counts)
     segments = _segments(ref, counts)
+    assert segments.shape == (80, 128)
+    assert segments.sum() == COMPLETE_COUNTS
     unnorm = (abs(np.fft.rfft(segments)) ** 2).mean(axis=0)[1:-1]
 
     # Keep the original file loader's measurement errors. Stingray 2.3.2
