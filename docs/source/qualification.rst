@@ -485,3 +485,29 @@ ones. On this observation it reports −0.268990 rad twice from index
 791. Explorer uses positive indices 8 and 16 directly. Their phases
 are −0.419123 and −2.705062 rad. See :doc:`science` for the conversion
 to Stingray's waveform convention.
+
+Streamed segment comparison
+----------------------------
+
+Use the RXTE M82 event list ``xte_gx_test`` with both original GTI
+tables and no additional selection. In **Avg Power Spectrum** choose
+0.125 s bins, 8 s segments and Leahy normalization. Store the ordinary
+result as ``m82_full``. Enable **Stream segments** and the cancellable
+job option. Use ``m82_stream`` for the new name. Cancel while running,
+verify that the previous spectrum retains its ID, then retry. Check
+that a running job shows no failure notice. After completion, export
+the streamed result to ECSV and save a separate project. Run this
+from ``python-backend``.
+
+.. code-block:: console
+
+   python -m tests.check_rxte_stream PROJECT.srproj m82_stream.ecsv
+
+Expect 3,311 photons in 12 complete segments, 31 frequencies at
+0.125 Hz spacing and distinct result IDs. Require exact agreement with
+Stingray's averaged power from the same binned photons. Compare powers
+and uncertainties with an explicit complex sum to absolute and relative
+tolerances of 1e-12 for numerical roundoff. The check includes the
+renderer, source clock and GTIs, plus all six ECSV columns and units.
+This comparison exercises loaded events. Large-file performance and
+memory during file reading require separate measurements.
