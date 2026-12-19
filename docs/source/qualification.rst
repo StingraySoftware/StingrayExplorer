@@ -239,6 +239,32 @@ agreement for counts, time, frequency, Stingray powers and errors. The
 independent double-precision transforms allow absolute and relative errors
 of 10⁻¹² for roundoff in the order of summation and near Fourier nulls.
 
+Logarithmic power spectrum bins
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Start a separate workspace with the same unfiltered RXTE event list
+``xte_gx_test`` to keep these object names distinct from the example above.
+
+#. In **Power Spectrum**, set the time bin to 2 s and use Leahy
+   normalization. Store as ``m82_power``. Expect 24 frequencies at
+   1/98 Hz spacing. Rebin logarithmically with fraction 0.15 as
+   ``m82_log``. Convert to fractional rms normalization and store
+   as ``m82_log_frac``. Both derived results should show 11 frequencies
+   with variable bin widths.
+#. In **Avg Power Spectrum**, choose the event list with 0.125 s bins,
+   8 s segments and Leahy normalization. Store as ``m82_avg``. Expect 31
+   frequencies at 0.125 Hz spacing from 12 complete segments. Rebin
+   logarithmically with fraction 0.2 as ``m82_avg_log``. Expect 11
+   variable bins and 12 segments. Export this result as ECSV.
+#. Save the project. From ``python-backend`` run
+   ``python -m tests.check_rxte_widths PROJECT.srproj m82_avg_log.ecsv``.
+   The checker compares all five spectra to Stingray and independently
+   sums the discrete Fourier transform of 3,377 photons in the first
+   98 s and 3,311 photons in the first 96 s. It checks geometric bin
+   membership, mean powers and errors propagated in quadrature, using
+   the same roundoff tolerances as above. In ECSV, multiply ``df`` by
+   ``rebin_count`` to recover each displayed width in Hz.
+
 Two-band timing with the same observation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

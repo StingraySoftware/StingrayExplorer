@@ -2,14 +2,15 @@
 
 from copy import deepcopy
 import json
+import sys
 from uuid import UUID
 
 import numpy as np
 import pytest
-from stingray import EventList
 
 from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
+from tests.mission_rxte import reference_events
 
 
 SPECTRUM_METHODS = [
@@ -18,6 +19,15 @@ SPECTRUM_METHODS = [
     "create_cross_spectrum",
     "create_averaged_cross_spectrum",
 ]
+
+
+@pytest.fixture
+def loaded_state():
+    source = reference_events()
+    state = StateManager()
+    for name, band in (("ev1", (0, 64)), ("ev2", (64, 256))):
+        state.add_event_data(name, source.filter_energy_range(band, use_pi=True))
+    return state
 
 
 def create_spectrum(service, method, output_name=None):
@@ -60,10 +70,6 @@ def test_spectrum_responses_have_unique_result_and_backend_identity(
 
 def test_source_snapshot_survives_mutation_deletion_and_name_reuse(loaded_state):
     original = loaded_state.get_event_data("ev1")
-    original.mjdref = np.longdouble("55000.12345678912345")
-    original.timesys = "TDB"
-    original.timeref = "SOLARSYSTEM"
-    original.ephem = "DE430"
     result = create_spectrum(
         SpectrumService(loaded_state), "create_power_spectrum", "original_psd"
     )
@@ -71,22 +77,25 @@ def test_source_snapshot_survives_mutation_deletion_and_name_reuse(loaded_state)
     snapshot = deepcopy(result["data"]["inputs"][0])
     assert snapshot["name"] == "ev1"
     assert snapshot["dataset_id"] == loaded_state.get_event_identity("ev1")
-    assert snapshot["n_events"] == 20_000
+    assert snapshot["n_events"] == len(original.time) == 1828
     assert np.longdouble(snapshot["timing"]["mjdref"]) == original.mjdref
-    assert snapshot["timing"]["timesys"] == "TDB"
+    assert snapshot["timing"]["timesys"].upper() == "TDB"
+    assert snapshot["timing"]["timeref"].upper() == "SOLARSYSTEM"
+    assert snapshot["timing"]["ephem"].upper() == "DE430"
     np.testing.assert_array_equal(
-        np.asarray(snapshot["gti"], dtype=np.longdouble), [[0, 64]]
+        np.asarray(snapshot["gti"], dtype=np.longdouble), original.gti
     )
     assert all(
         isinstance(value, str) for interval in snapshot["gti"] for value in interval
     )
     assert all(isinstance(value, str) for value in snapshot["time_range"])
 
-    original.gti = [[2.0, 4.0]]
-    original.timesys = "TT"
-    original.mjdref = 56000
+    original.gti = original.gti[:, :].copy()
+    original.gti[0, 1] = original.time[len(original.time) // 2]
+    original.change_mjdref(np.floor(original.mjdref), inplace=True)
+    original.timesys = None
     assert loaded_state.remove_event_data("ev1")
-    replacement = EventList(time=np.linspace(0.1, 63.9, 500), gti=[[0.0, 64.0]])
+    replacement = reference_events()
     loaded_state.add_event_data("ev1", replacement)
     assert loaded_state.get_event_identity("ev1") != snapshot["dataset_id"]
 
@@ -110,40 +119,39 @@ def test_response_metadata_cannot_mutate_stored_result_identity(loaded_state):
 
 
 def test_replacing_source_during_calculation_does_not_relabel_original_photons(
-    loaded_state, monkeypatch
+    loaded_state,
 ):
     from stingray import Powerspectrum
 
     source = loaded_state.get_event_data("ev1")
     original_dataset_id = loaded_state.get_event_identity("ev1")
     expected = Powerspectrum(source.to_lc(dt=0.125), norm="frac")
-    replacement = EventList(
-        time=np.linspace(0.25, 63.75, 500), gti=[[0.0, 64.0]], mjdref=56000
-    )
-    copy_source = loaded_state.copy_event_data_with_identity
+    replacement = reference_events().change_mjdref(np.floor(source.mjdref))
+    original_mjdref = source.mjdref
     replacements = []
+    # Observe the real snapshot return, without substituting a service method
+    # or changing its return value. The FFT still runs on the detached copy.
+    snapshot_code = StateManager.copy_event_data_with_identity.__code__
+    prior = sys.getprofile()
 
-    def copy_then_replace(name, selection=None):
-        # Deterministically interleave another source publication after the
-        # calculation has taken its atomic input snapshot, before its FFT.
-        # The service still performs the actual scientific calculation.
-        copied = copy_source(name, selection)
-        if name == "ev1" and not replacements:
-            loaded_state.add_event_data(name, replacement)
-            replacements.append(name)
-        return copied
+    def publish_after_snapshot(frame, event, value):
+        if event == "return" and frame.f_code is snapshot_code and not replacements:
+            assert value[1] == original_dataset_id
+            loaded_state.add_event_data("ev1", replacement)
+            replacements.append("ev1")
 
-    monkeypatch.setattr(
-        loaded_state, "copy_event_data_with_identity", copy_then_replace
-    )
-    result = create_spectrum(
-        SpectrumService(loaded_state), "create_power_spectrum", "in_flight"
-    )
+    try:
+        sys.setprofile(publish_after_snapshot)
+        result = create_spectrum(
+            SpectrumService(loaded_state), "create_power_spectrum", "in_flight"
+        )
+    finally:
+        sys.setprofile(prior)
     assert result["success"], result
     assert replacements == ["ev1"]
     assert loaded_state.get_event_identity("ev1") != original_dataset_id
     assert result["data"]["inputs"][0]["dataset_id"] == original_dataset_id
-    assert np.longdouble(result["data"]["inputs"][0]["timing"]["mjdref"]) == 0
+    assert np.longdouble(result["data"]["inputs"][0]["timing"]["mjdref"]) == original_mjdref
     np.testing.assert_allclose(result["data"]["power"], expected.power)
 
 
@@ -225,8 +233,8 @@ def test_source_identity_is_per_insertion_and_backend_session_is_per_state_manag
     other = StateManager()
     assert str(UUID(state.session_id)) == state.session_id
     assert state.session_id != other.session_id
-    first = EventList(time=[0.5, 1.5], gti=[[0.0, 2.0]])
-    second = EventList(time=[0.75, 1.75], gti=[[0.0, 2.0]])
+    first = reference_events()
+    second = first.filter_energy_range((64, 256), use_pi=True)
     state.add_event_data("source", first)
     initial = state.get_event_identity("source")
     assert str(UUID(initial)) == initial
@@ -282,6 +290,9 @@ def test_log_rebin_export_retains_aligned_bin_widths_and_averaging_counts(loaded
         )
         np.testing.assert_array_equal(table[column], expected)
     assert np.max(table["rebin_count"]) > 1
+    np.testing.assert_array_equal(
+        result["data"]["frequency_bin_width"], table["df"] * table["rebin_count"]
+    )
     assert str(table["df"].unit) == "Hz"
     assert table.meta["result_id"] == result["data"]["result_id"]
     assert (
