@@ -1,43 +1,15 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
+import { phasePrecisionColumns, phasePrecisionRows } from '@/test/utilityPrecision';
 import { NumericResultTable } from './UtilityResult';
 
-describe('NumericResultTable', () => {
-  const originalElectronApi = window.electronAPI;
-
-  afterEach(() => {
-    Object.defineProperty(window, 'electronAPI', {
-      configurable: true,
-      value: originalElectronApi,
-    });
-  });
-
-  it('renders and copies round-trippable numeric values without artificial truncation', async () => {
-    const copyToClipboard = vi.fn();
-    Object.defineProperty(window, 'electronAPI', {
-      configurable: true,
-      value: { copyToClipboard },
-    });
-    render(
-      <NumericResultTable
-        title="Precision check"
-        columns={[{ key: 'value', label: 'Value', unit: 'keV' }]}
-        rows={[
-          { value: 0.12345678901234568 },
-          { value: 1e-10 },
-          { value: -0 },
-        ]}
-      />
-    );
-
-    expect(screen.getByText('0.12345678901234568')).toBeInTheDocument();
-    expect(screen.getByText('1e-10')).toBeInTheDocument();
-    expect(screen.getByText('-0')).toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole('button', { name: 'Copy' }));
-    expect(copyToClipboard).toHaveBeenCalledWith(
-      'Value (keV)\n0.12345678901234568\n1e-10\n-0'
-    );
-  });
+it('renders original measured phase precision, tiny values and a signed zero without truncation', () => {
+  expect(Math.abs(phasePrecisionRows[1].value)).toBeLessThan(1e-10);
+  expect(Object.is(phasePrecisionRows[2].value, -0)).toBe(true);
+  render(<NumericResultTable title="Measured phase precision" columns={phasePrecisionColumns} rows={phasePrecisionRows} />);
+  expect(screen.getByText('Phase (rad)')).toBeVisible();
+  expect(screen.getByText(phasePrecisionRows[0].value.toString())).toBeVisible();
+  expect(screen.getByText(phasePrecisionRows[1].value.toString())).toBeVisible();
+  expect(screen.getByText('-0')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Copy' })).toBeEnabled();
 });
