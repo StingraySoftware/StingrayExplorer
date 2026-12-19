@@ -216,3 +216,53 @@ def test_missing_rxte_fields_do_not_become_measurements(tmp_path, mode, missing)
     assert loaded.energy_origin == (
         "reader_derived" if missing == "PHA" else "file_energy"
     )
+
+
+@pytest.mark.parametrize("mode", ["preview", "full", "index", "generic", "time"])
+@pytest.mark.parametrize(
+    "field,value", [("START", np.nan), ("START", -np.inf), ("STOP", np.inf)]
+)
+def test_nonfinite_m82_gti_boundary_is_not_exposure(tmp_path, mode, field, value):
+    raw = m82.reference_events()
+    path = tmp_path / "m82-undefined-gti.evt"
+    with fits.open(m82.OBSERVATION) as hdus:
+        gti = hdus[2]
+        np.testing.assert_array_equal(
+            gti.data[field], raw.gti[:, 0 if field == "START" else 1]
+        )
+        gti.data[field][0] = value
+        if mode == "generic":
+            del hdus[3]
+            hdus[1] = fits.BinTableHDU.from_columns(
+                [hdus[1].columns[0], hdus[1].columns[4]], header=hdus[1].header
+            )
+        hdus.writeto(path, checksum=True)
+    state = StateManager()
+    service = DataService(state)
+    with path.open("rb") as stream:
+        source = GrantedReadFile(path, stream, path.stat().st_size)
+        if mode == "preview":
+            result = service.get_file_metadata(str(path), _file_source=source)
+        elif mode == "index":
+            result = service.load_event_list_by_event_count(
+                str(path), "selected", start_index=37, count=91, _file_source=source
+            )
+        elif mode == "time":
+            result = service.load_event_list_by_time_range(
+                str(path),
+                "selected",
+                start_time=raw.time[37],
+                end_time=raw.time[128],
+                _file_source=source,
+            )
+        else:
+            result = service.load_event_list(
+                str(path),
+                "selected",
+                fmt="fits" if mode == "generic" else "ogip",
+                _file_source=source,
+            )
+    assert not result["success"], result["message"]
+    assert result["error"] == "invalid_event_table"
+    assert "GTI" in result["message"] and field in result["message"]
+    assert state.get_event_data("selected") is None

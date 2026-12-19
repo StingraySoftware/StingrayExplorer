@@ -547,3 +547,18 @@ def _missing_applied_background(directory, key):
     np.testing.assert_array_equal(curve.counts, corrected.counts)
     np.testing.assert_array_equal(curve.counts_err, corrected.counts_err)
     _refuse_repeat(state, "missing", "subtract_background")
+
+
+@pytest.mark.parametrize("field,value", [("START", np.nan), ("STOP", np.inf)])
+def test_nonfinite_lightcurve_gti_boundary_is_rejected(tmp_path, field, value):
+    original = tmp_path / "m82.lc"
+    measured_fits(original)
+    target = tmp_path / "missing-gti.lc"
+    with fits.open(original) as hdus:
+        hdus["GTI"].data[field][0] = value
+        hdus.writeto(target, checksum=True)
+    with (
+        target.open("rb") as stream,
+        pytest.raises(LightcurveFileError, match=f"non-finite {field} boundary"),
+    ):
+        read_lightcurve_fits(stream)

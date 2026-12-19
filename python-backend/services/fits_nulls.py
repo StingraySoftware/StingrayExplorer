@@ -39,3 +39,15 @@ def check_gti_boundaries(hdu, error_type, cancellation_check=None):
                 f"The FITS GTI table contains a missing {name} boundary."
             ),
         )
+        # FITS floating-point nulls use nonfinite values, not TNULL codes.
+        # Inspect physical values (including any column scale) before a
+        # reader interprets, intersects or attempts to preview the intervals.
+        values = np.asarray(hdu.data[name])
+        if values.dtype.kind not in "iuf":
+            raise error_type(f"The FITS GTI table contains a nonnumeric {name} boundary.")
+        if values.dtype.kind == "f":
+            for first in range(0, len(values), 65536):
+                if cancellation_check is not None and cancellation_check():
+                    raise InterruptedError("The data operation was cancelled")
+                if not np.isfinite(values[first : first + 65536]).all():
+                    raise error_type(f"The FITS GTI table contains a non-finite {name} boundary.")
