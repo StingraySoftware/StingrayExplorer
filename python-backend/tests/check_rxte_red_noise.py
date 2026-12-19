@@ -54,9 +54,37 @@ def _spectrum(state, name, curve, expected):
     return stored
 
 
+def _check_presto_inputs(path, ref):
+    """Independently verify the small derived count integrations in PRESTO tests."""
+    from tests.test_presto_export import CYG, HIGH_COUNT, START, TOTALS, cyg
+
+    _, curve = cyg()
+    with fits.open(path) as hdus:
+        header = hdus["RATE"].header
+        assert header["OBJECT"] == CYG["target"]
+        assert header["RA"] == CYG["ra_deg"] and header["DEC"] == CYG["dec_deg"]
+        assert header["EQUINOX"] == 2000
+        for key in ("mission", "instr", "timesys", "timeref"):
+            card = {"mission": "TELESCOP", "instr": "INSTRUME"}.get(key, key.upper())
+            assert getattr(curve, key) == header[card]
+    assert START == ref.gti[0, 0] and curve.mjdref == ref.mjdref
+    np.testing.assert_array_equal(curve.gti, [[START, START + 2048]])
+    np.testing.assert_array_equal(
+        curve.time, ref.time[:2048].reshape(16, 128).mean(axis=1)
+    )
+    np.testing.assert_array_equal(
+        ref.counts[:2048].reshape(16, 128).sum(axis=1), TOTALS
+    )
+    assert (
+        ref.counts[:3985].sum() == HIGH_COUNT
+        and np.float32(HIGH_COUNT).item() != HIGH_COUNT
+    )
+
+
 def measure(path):
     assert path.name == "std1_ao9_01_01.lc"
     ref = reference(path)
+    _check_presto_inputs(path, ref)
     with fits.open(path) as hdus:
         header = hdus["RATE"].header
         assert header["HDUCLAS2"] == "TOTAL"

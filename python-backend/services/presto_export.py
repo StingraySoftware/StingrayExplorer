@@ -1,6 +1,6 @@
 """Grant-bound PRESTO X-ray time series with one fixed, lossless count stream."""
 
-from decimal import Decimal
+from fractions import Fraction
 from hashlib import sha256
 import io
 import json
@@ -109,13 +109,26 @@ def _samples(lc):
     return encoded.tobytes()
 
 
+def _binary_value(value):
+    """Preserve the represented time, including extended-precision clocks."""
+    if isinstance(value, np.ndarray):
+        value = value.item()
+    if isinstance(value, (int, np.integer)):
+        return Fraction(int(value))
+    return Fraction(*value.as_integer_ratio())
+
+
 def _fields(lc, params):
     # PRESTO reads these fields positionally. Epoch denotes the first left
     # edge, not its bin centre. No clock or barycentric correction is made.
-    start = Decimal(str(lc.time[0])) - Decimal(str(lc.dt)) / 2
-    epoch = Decimal(str(lc.mjdref)) + start / 86400
+    start = _binary_value(lc.time[0]) - _binary_value(lc.dt) / 2
+    epoch = _binary_value(lc.mjdref) + start / 86400
     if not 0 < epoch < 1_000_000:
         raise ValueError("Invalid PRESTO start epoch")
+    # Shortest round-trip display strings can shift a mission epoch by
+    # nanoseconds. Round only once, at the observation file's precision.
+    days, ticks = divmod(round(epoch * 10**16), 10**16)
+    epoch_text = f"{days}.{ticks:016d}"
     ra = Angle(params.ra_deg, unit=u.deg).to_string(
         unit=u.hourangle, sep=":", precision=6, pad=True
     )
@@ -132,7 +145,7 @@ def _fields(lc, params):
         ("J2000 Right Ascension (hh:mm:ss)", ra),
         ("J2000 Declination (dd:mm:ss)", dec),
         ("Data observed by", "Unspecified"),
-        ("Epoch of observation (MJD)", f"{epoch:.16f}"),
+        ("Epoch of observation (MJD)", epoch_text),
         ("Barycentered? (1=yes, 0=no)", str(CLOCKS[_clock(lc)])),
         ("Number of bins in the time series", str(len(lc.time))),
         ("Width of each time series bin (sec)", str(lc.dt)),
