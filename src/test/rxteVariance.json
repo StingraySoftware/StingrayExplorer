@@ -62,7 +62,7 @@
       "normalization": "fvar",
       "warnings": [
         "undefined maths while computing this spectrum (numpy: invalid value encountered in sqrt). Only non-finite values or uncertainties are left blank.",
-        "the excess variance spectrum could not be computed for any energy band (stingray returns NaN when a band's measured variance sits at or below its own Poisson noise level, so the excess variance comes out negative). Try a coarser bin_time or fewer energy bands to put more counts in each light-curve bin, or a source with real variability.",
+        "the excess variance spectrum could not be computed for any energy band. Fractional rms is undefined for negative excess variance or a zero mean count rate. Check the photon counts and try a coarser bin_time or fewer energy bands.",
         "A negative excess variance has no real fractional rms. Choose none to inspect the signed variance in counts squared."
       ],
       "selection": null

@@ -193,7 +193,7 @@
       "exposure_used": 96.0,
       "warnings": [
         "undefined maths while computing this spectrum (numpy: invalid value encountered in sqrt). Only non-finite values or uncertainties are left blank.",
-        "the covariance spectrum could not be computed for any energy band (stingray returns NaN when the reference band shows no variability above the Poisson noise floor). Try a longer segment_size, a coarser bin_time, fewer energy bands, or a source with real variability."
+        "the covariance spectrum could not be computed for any energy band. Check that the subject and reference bands contain enough photons and that the reference power exceeds the Poisson noise level in the chosen frequency range. Try fewer energy bands, a wider reference band or a longer segment_size."
       ],
       "selection": null
     }
@@ -250,7 +250,7 @@
       "exposure_used": 64.0,
       "warnings": [
         "undefined maths while computing this spectrum (numpy: invalid value encountered in sqrt). Only non-finite values or uncertainties are left blank.",
-        "the covariance spectrum could not be computed for any energy band (stingray returns NaN when the reference band shows no variability above the Poisson noise floor). Try a longer segment_size, a coarser bin_time, fewer energy bands, or a source with real variability."
+        "the covariance spectrum could not be computed for any energy band. Check that the subject and reference bands contain enough photons and that the reference power exceeds the Poisson noise level in the chosen frequency range. Try fewer energy bands, a wider reference band or a longer segment_size."
       ],
       "selection": null
     }

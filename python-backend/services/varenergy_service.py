@@ -54,26 +54,38 @@ from .base_service import BaseService
 VALID_NORMS = ("frac", "abs")
 VALID_EXCESS_VARIANCE_NORMALIZATIONS = ("fvar", "none")
 
-# The all-NaN advisory has to be per spectrum kind: rms/lag/covariance are
-# computed against a reference band over segments of segment_size, but
-# ExcessVarianceSpectrum builds no reference band at all (its
-# _spectrum_function passes only_base=True) and neither the endpoint nor the
-# page exposes a segment_size, so the shared wording named three controls that
-# do not exist there.
+# A missing estimate does not identify a unique cause. Name only controls
+# available on the selected page, including its segment selection policy.
+_COVARIANCE_ADVICE = (
+    "the covariance spectrum could not be computed for any energy band. "
+    "Check that the subject and reference bands contain enough photons "
+    "and that the reference power exceeds the Poisson noise level in the "
+    "chosen frequency range. "
+)
 NAN_ADVICE = {
     "default": (
-        "the {kind} spectrum could not be computed for any energy band "
-        "(stingray returns NaN when the reference band shows no variability "
-        "above the Poisson noise floor). Try a longer segment_size, a coarser "
-        "bin_time, fewer energy bands, or a source with real variability."
+        "the {kind} spectrum could not be computed for any energy band. "
+        "Check the selected energy range and photon counts."
     ),
+    "rms": (
+        "the rms spectrum could not be computed for any energy band. "
+        "Each band needs at least 10 photons per complete segment on average. "
+        "Check the energy range, use fewer energy bands or increase segment_size."
+    ),
+    "lag": (
+        "the lag spectrum could not be computed for any energy band. "
+        "Check for photons in both the subject and reference bands during "
+        "the same complete segments and for nonzero cross power in the selected "
+        "frequency range. Try fewer energy bands or a longer segment_size."
+    ),
+    "covariance": _COVARIANCE_ADVICE + "Try fewer energy bands or a wider reference band.",
+    "averaged covariance": _COVARIANCE_ADVICE
+    + "Try fewer energy bands, a wider reference band or a longer segment_size.",
     "excess variance": (
         "the excess variance spectrum could not be computed for any energy "
-        "band (stingray returns NaN when a band's measured variance sits at "
-        "or below its own Poisson noise level, so the excess variance comes "
-        "out negative). Try a coarser bin_time or fewer energy bands to put "
-        "more counts in each light-curve bin, or a source with real "
-        "variability."
+        "band. Fractional rms is undefined for negative excess variance or "
+        "a zero mean count rate. Check the photon counts and try a coarser "
+        "bin_time or fewer energy bands."
     ),
 }
 
@@ -1312,7 +1324,8 @@ class VarEnergyService(BaseService):
                     segment_size=float(segment_size),
                     norm=norm,
                 )
-            self._add_nan_advice(spectrum.spectrum, warnings, "covariance")
+            kind = "covariance" if segment_derived_from_longest_gti else "averaged covariance"
+            self._add_nan_advice(spectrum.spectrum, warnings, kind)
 
             data = {
                 "energy": finite_list(spectrum.energy),
