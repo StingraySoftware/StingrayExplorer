@@ -1,4 +1,4 @@
-"""Independent count/GTI Fourier references for the Simulator's native PSD path.
+"""Measured RXTE count/GTI Fourier references for the Simulator's native PSD path.
 
 Expected segment membership is enumerated from integer bin geometry, not from
 Stingray's segment iterator. Fourier powers and all normalization factors are
@@ -6,10 +6,14 @@ calculated directly with NumPy so an upstream selection error cannot validate
 itself. These fixtures deliberately contain gaps and discarded observed tails.
 """
 
+from functools import lru_cache
+import sys
+
 import numpy as np
 import pytest
 from stingray import AveragedPowerspectrum, Lightcurve
 from stingray.gti import bin_intervals_from_gtis
+from tests.mission_rxte import observed_window, empty_pi_band
 
 
 DT = 0.125
@@ -19,7 +23,7 @@ NORMALIZATIONS = ("leahy", "frac", "abs", "none")
 CASES = (
     "contiguous",
     "gapped_with_partial_tail",
-    "unused_bins_have_large_counts",
+    "unused_bins_have_measured_counts",
     "short_gti_with_partial_tail",
     "individual_zero_bins",
     "touching_gtis_with_partial_tails",
@@ -27,24 +31,35 @@ CASES = (
 )
 
 
-def _geometry(case, *, dt=DT, segment_bins=SEGMENT_BINS):
-    random = np.random.default_rng(2026111607)
-    counts = random.poisson(8.0, 80).astype(np.int64)
+@lru_cache(maxsize=1)
+def _measured_window():
+    return observed_window(((0, 12),))
+
+
+def _geometry(case, *, dt=DT, segment_bins=SEGMENT_BINS, pi=None):
+    observation = _measured_window()
+    size = 80
     gtis = [(0, 80)]
-    if case in {"gapped_with_partial_tail", "unused_bins_have_large_counts"}:
+    if case in {"gapped_with_partial_tail", "unused_bins_have_measured_counts"}:
         gtis = [(0, 40), (48, 80)]
     elif case == "short_gti_with_partial_tail":
         gtis = [(0, 12), (16, 36)]
     elif case == "individual_zero_bins":
-        counts = random.poisson(0.8, 64).astype(np.int64)
+        size = 64
         gtis = [(0, 64)]
-        assert np.count_nonzero(counts == 0) > 0
+        pi = (0, 10)
     elif case == "touching_gtis_with_partial_tails":
         # Touching intervals preserve two separate segment origins. Their
         # union must not silently become one uninterrupted FFT schedule.
         gtis = [(0, 24), (24, 64)]
     elif case == "shifted_aligned_gti":
         gtis = [(1, 33)]
+    photons = observation.time
+    if pi is not None:
+        photons = photons[(observation.pi >= pi[0]) & (observation.pi < pi[1])]
+    counts = np.histogram(photons, bins=np.arange(size + 1) * dt)[0]
+    if case == "individual_zero_bins":
+        assert np.count_nonzero(counts == 0) > 0
     times = (np.arange(len(counts), dtype=np.float64) + 0.5) * dt
     observed = np.zeros(len(counts), dtype=bool)
     starts = []
@@ -54,12 +69,12 @@ def _geometry(case, *, dt=DT, segment_bins=SEGMENT_BINS):
     members = np.asarray(
         [np.arange(start, start + segment_bins, dtype=np.int64) for start in starts]
     )
-    if case == "unused_bins_have_large_counts":
+    if case == "unused_bins_have_measured_counts":
         # The observed tail [4, 5) and the observing gap [5, 6) are distinct,
         # but neither belongs to a complete Fourier segment.
         used = np.zeros(len(counts), dtype=bool)
         used[members] = True
-        counts[~used] = 1_000_000
+        assert np.sum(counts[~used]) > 0
     return times, counts, np.asarray(gtis, dtype=np.float64) * dt, observed, members
 
 
@@ -145,8 +160,7 @@ def test_actual_segment_indices_match_integer_gti_membership(case, compact_obser
 
 
 def test_empty_complete_segment_remains_in_the_declared_gti_schedule():
-    times, counts, gtis, observed, members = _geometry("contiguous")
-    counts[members[1]] = 0
+    times, counts, gtis, observed, members = _geometry("contiguous", pi=(32, 33))
     starts, stops = bin_intervals_from_gtis(gtis, SEGMENT_SECONDS, times, dt=DT)
     actual = np.asarray([np.arange(start, stop) for start, stop in zip(starts, stops)])
     np.testing.assert_array_equal(actual, members)
@@ -162,7 +176,7 @@ def test_decimal_or_odd_grid_psd_matches_full_positive_fft(
     dt, segment_bins, compact_observation, norm
 ):
     times, counts, gtis, observed, members = _geometry(
-        "unused_bins_have_large_counts", dt=dt, segment_bins=segment_bins
+        "unused_bins_have_measured_counts", dt=dt, segment_bins=segment_bins
     )
     selected = observed if compact_observation else np.ones(len(counts), dtype=bool)
     lightcurve = Lightcurve(
@@ -220,19 +234,15 @@ def test_decimal_or_odd_grid_segment_indices_match_exact_bin_geometry(
     assert np.all(counts[actual].sum(axis=1) > 0)
 
 
-def _observation_input(case, *, dt=DT, segment_bins=SEGMENT_BINS):
+def _observation_input(case, *, dt=DT, segment_bins=SEGMENT_BINS, pi=None):
     """A declared count observation isolating PSD calculation from generation."""
     time, counts, gti, observed, members = _geometry(
-        case, dt=dt, segment_bins=segment_bins
+        case, dt=dt, segment_bins=segment_bins, pi=pi
     )
-    if case == "unused_bins_have_large_counts":
-        used = np.zeros(len(counts), dtype=bool)
-        used[members] = True
-        counts[~used] = 10_000
     recipe = {
         "duration": len(counts) * dt,
         "dt": dt,
-        "mean_rate": 64.0,
+        "mean_rate": max(1.0, float(counts[observed].sum()) / (np.sum(observed) * dt)),
         "red_rms": 0.0,
         "red_timescale": 1.0,
         "qpo_rms": 0.0,
@@ -310,28 +320,26 @@ def test_generated_observation_psd_forwards_the_declared_normalization(norm):
 
 
 @pytest.mark.parametrize("all_counts_zero", [False, True])
-def test_complete_zero_segment_is_refused_before_upstream_can_drop_it(
-    all_counts_zero, monkeypatch
-):
+def test_complete_zero_segment_is_refused_before_upstream_can_drop_it(all_counts_zero):
     from services.simulator_math import PSDUnavailable, compute_observation_psd
 
-    observation, members = _observation_input("contiguous")
-    if all_counts_zero:
-        observation["counts"][:] = 0
-    else:
-        observation["counts"][members[1]] = 0
+    observation, members = _observation_input(
+        "contiguous", pi=(4, 5) if all_counts_zero else (32, 33)
+    )
     original = observation["counts"].copy()
     attempted = []
 
-    def forbidden_upstream_call(*args, **kwargs):
-        attempted.append(True)
-        raise AssertionError("An empty complete segment reached upstream PSD selection")
+    def observe(frame, event, result):
+        if event == "call" and frame.f_code is AveragedPowerspectrum.from_lightcurve.__code__:
+            attempted.append(True)
 
-    monkeypatch.setattr(
-        AveragedPowerspectrum, "from_lightcurve", forbidden_upstream_call
-    )
-    with pytest.raises(PSDUnavailable, match="zero total counts") as caught:
-        compute_observation_psd(observation)
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        with pytest.raises(PSDUnavailable, match="zero total counts") as caught:
+            compute_observation_psd(observation)
+    finally:
+        sys.setprofile(previous)
     assert not attempted
     assert caught.value.stage == "psd"
     diagnostics = caught.value.diagnostics
@@ -346,10 +354,15 @@ def test_complete_zero_segment_is_refused_before_upstream_can_drop_it(
 def test_zero_counts_in_unused_tails_do_not_invalidate_nonempty_complete_segments():
     from services.simulator_math import compute_observation_psd
 
-    observation, members = _observation_input("short_gti_with_partial_tail")
-    used = np.zeros(len(observation["counts"]), dtype=bool)
-    used[members] = True
-    observation["counts"][~used] = 0
+    observation, _ = _observation_input("contiguous", pi=(6, 7))
+    # The only measured photon in this channel is in [4, 6) s.
+    observation["gti"] = np.asarray([[0, 1.5], [4, 6.5]])
+    observation["recipe"]["requested"]["gti"] = observation["gti"].tolist()
+    observation["observed_mask"][:] = False
+    observation["observed_mask"][:12] = True
+    observation["observed_mask"][32:52] = True
+    members = np.arange(32, 48)[None, :]
+    assert observation["counts"].sum() == observation["counts"][members].sum() == 1
     original = observation["counts"].copy()
     snapshot = compute_observation_psd(observation)
     assert snapshot["m"] == 1
@@ -378,12 +391,10 @@ def test_no_complete_gti_segment_exposes_explicit_unavailable_diagnostics():
 
 
 def test_zero_photon_native_eventlist_remains_addressable_with_its_gtis():
-    from stingray import EventList
-
     from services.state_manager import StateManager
 
     gti = np.asarray([[0.0, 8.0]])
-    event_list = EventList(time=np.empty(0, dtype=np.float64), gti=gti, dt=0.0)
+    event_list = empty_pi_band(((0.0, 8.0),))
     state = StateManager()
     state.add_event_data("valid_zero_photon_observation", event_list)
     copied = state.copy_event_data("valid_zero_photon_observation")
@@ -394,4 +405,4 @@ def test_zero_photon_native_eventlist_remains_addressable_with_its_gtis():
     actual_times = np.empty(0) if copied.time is None else np.asarray(copied.time)
     assert actual_times.size == 0
     np.testing.assert_array_equal(copied.gti, gti)
-    assert copied.dt == 0.0
+    assert copied.dt == event_list.dt
