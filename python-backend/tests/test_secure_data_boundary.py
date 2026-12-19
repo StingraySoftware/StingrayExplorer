@@ -1621,11 +1621,12 @@ def _clock_cancel_second_block(tmp_path):
     assert state.list_event_names() == []
 
 
-def test_photon_units_exact_edges_preserve_coincident_photons(tmp_path, grant_session):
-    grant_session.submit(_units_coincident, tmp_path).result(timeout=60)
+@pytest.mark.parametrize("scan_all_times", [False, True])
+def test_photon_units_exact_edges_preserve_coincident_photons(tmp_path, scan_all_times, grant_session):
+    grant_session.submit(_units_coincident, tmp_path, scan_all_times).result(timeout=60)
 
 
-def _units_coincident(tmp_path):
+def _units_coincident(tmp_path, scan_all_times):
     path = tmp_path / "edges.evt"
     measured, offset = _write_photon_units(path, "s", "us")
     state = StateManager()
@@ -1634,13 +1635,42 @@ def _units_coincident(tmp_path):
     full = state.get_event_data("selected")
     _close_time(full.time, measured.time + offset)
     i = np.flatnonzero(np.diff(measured.time) == 0)[0]
-    lower, upper = float(full.time[i]), float(full.time[i+2])
-    result = service.load_event_list_by_time_range(str(path), "window", start_time=lower, end_time=upper, file_grant=_grant(path), time_origin="absolute")
-    assert result["success"], result
-    expected = (full.time >= lower) & (full.time < upper)
-    assert expected.sum() >= 2
-    np.testing.assert_array_equal(state.get_event_data("window").time, full.time[expected])
-    np.testing.assert_array_equal(state.get_event_data("window").pi, full.pi[expected])
+    with fits.open(path) as hdus:
+        physical_seconds = hdus["EVENTS"].data["TIME"].astype(np.longdouble) / 1_000_000 + offset
+    np.testing.assert_array_equal(full.time, physical_seconds)
+
+    def request_edges(photon):
+        # The public API accepts binary64. On x87 a native event coordinate
+        # can fall strictly between two representable request values.
+        before = float(photon)
+        if np.longdouble(before) > photon:
+            before = float(np.nextafter(before, -np.inf))
+        after = float(np.nextafter(before, np.inf))
+        assert np.longdouble(before) <= photon < np.longdouble(after)
+        return before, after
+
+    lower_before, lower_after = request_edges(physical_seconds[i])
+    upper_before, upper_after = request_edges(physical_seconds[i+2])
+    for lower, upper, count in (
+        (lower_before, upper_before, 2),
+        (lower_before, upper_after, 3),
+        (lower_after, upper_before, 0),
+        (lower_after, upper_after, 1),
+    ):
+        name = f"window-{count}"
+        expected = (physical_seconds >= lower) & (physical_seconds < upper)
+        assert expected.sum() == count
+        result = service.load_event_list_by_time_range(
+            str(path), name, start_time=lower, end_time=upper, file_grant=_grant(path),
+            time_origin="absolute", scan_all_times=scan_all_times,
+        )
+        if count:
+            assert result["success"], result
+            np.testing.assert_array_equal(state.get_event_data(name).time, physical_seconds[expected])
+            np.testing.assert_array_equal(state.get_event_data(name).pi, full.pi[expected])
+        else:
+            assert not result["success"] and result["error"] == "Empty time range"
+            assert not state.has_event_data(name)
 
 
 @pytest.mark.parametrize("unit", ["s", "us"])
