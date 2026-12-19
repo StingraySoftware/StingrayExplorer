@@ -8,7 +8,7 @@ import logging
 import threading
 import time
 from concurrent.futures import Future
-from contextlib import asynccontextmanager, chdir, contextmanager
+from contextlib import asynccontextmanager, chdir
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -42,13 +42,16 @@ from services.state_manager import StateManager
 from services.utility_helpers import GrantedReadFile, issue_file_grant
 from tests.backend_auth import TEST_BACKEND_SESSION_SECRET
 from tests.file_grants import rename_pinned
+from tests.mission_session import grant_session as grant_session
 
 
 SECRET = "secure-data-boundary-secret-at-least-32-bytes"
 
 
 @pytest.fixture(autouse=True)
-def file_grant_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+def file_grant_secret(request, monkeypatch: pytest.MonkeyPatch) -> None:
+    if "grant_session" in request.fixturenames:
+        return
     monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", SECRET)
 
 
@@ -191,201 +194,236 @@ def test_every_local_route_is_grant_shaped_and_legacy_save_is_absent() -> None:
     assert {"file_path", "file_grant"} <= set(SubmitLoadJobRequest.model_fields)
 
 
-def test_hdf5_load_uses_h5py_over_anonymous_spool_not_selected_path(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    selected = tmp_path / "events.hdf5"
-    _write_hdf5(selected, [1.0, 2.0])
-    seen: list[Any] = []
-    original_h5py_file = h5py.File
+def _write_measured_hdf5(path, start=0, count=2):
+    from tests.mission_rxte import observed_window
 
-    class TrackedH5pyFile(original_h5py_file):
-        def __init__(self, source, *args, **kwargs):
+    events = observed_window()
+    selected = events.apply_mask(slice(start, start + count))
+    assert len(selected.time) == count
+    selected.write(str(path), fmt="hdf5")
+    return selected
+
+
+def _write_nustar_det3_excerpt(path, start=0, count=32):
+    from tests.mission_nustar import observation_path, reference_events
+
+    original_path = observation_path("A")
+    measured = reference_events("A")
+    with fits.open(original_path, memmap=False) as hdus:
+        table = hdus["EVENTS"]
+        indices = np.flatnonzero(table.data["DET_ID"] == 3)[start:start + count]
+        assert len(indices) == count
+        pi = table.data["PI"][indices].copy()
+        np.testing.assert_array_equal(pi, measured.pi[indices])
+        table.data = table.data[indices].copy()
+        hdus.writeto(path, checksum=True)
+    return pi
+
+
+def test_hdf5_load_uses_h5py_over_anonymous_spool_not_selected_path(tmp_path, grant_session):
+    grant_session.submit(_anonymous_hdf5, tmp_path).result(timeout=60)
+
+
+def _anonymous_hdf5(tmp_path):
+    import sys
+
+    selected = tmp_path / "events.hdf5"
+    with chdir(tmp_path):
+        measured = _write_measured_hdf5(selected)
+    seen = []
+
+    def observe(frame, event, result):
+        if event == "call" and frame.f_code is h5py.File.__init__.__code__:
+            source = frame.f_locals["name"]
             seen.append(source)
             assert not isinstance(source, (str, bytes, Path))
-            super().__init__(source, *args, **kwargs)
 
-    monkeypatch.setattr(data_service_module.h5py, "File", TrackedH5pyFile)
-    result = DataService(StateManager()).load_event_list(
-        str(selected),
-        "events",
-        fmt="hdf5",
-        file_grant=_grant(selected),
-    )
-
-    assert result["success"] is True, result
+    state = StateManager()
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        result = DataService(state).load_event_list(str(selected), "events", fmt="hdf5", file_grant=_grant(selected))
+    finally:
+        sys.setprofile(previous)
+    assert result["success"], result
     assert seen
+    np.testing.assert_array_equal(state.get_event_data("events").time, measured.time)
+    np.testing.assert_array_equal(state.get_event_data("events").pi, measured.pi)
 
 
-def test_path_swap_after_grant_open_cannot_redirect_hdf5_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_path_swap_after_grant_open_cannot_redirect_hdf5_read(tmp_path, grant_session):
+    grant_session.submit(_hdf5_path_swap, tmp_path).result(timeout=60)
+
+
+def _hdf5_path_swap(tmp_path):
+    import sys
+
     selected = tmp_path / "selected.hdf5"
     original = tmp_path / "original.hdf5"
-    _write_hdf5(selected, [1.0, 2.0])
+    alternate = tmp_path / "alternate.hdf5"
+    with chdir(tmp_path):
+        measured = _write_measured_hdf5(selected)
+        different = _write_measured_hdf5(alternate, start=100)
+    assert not np.array_equal(measured.time, different.time)
     grant = _grant(selected)
-    original_spool = data_service_module._spooled_copy
     swapped = False
 
-    @contextmanager
-    def swap_then_spool(source, *, max_bytes, cancellation_check=None):
+    def observe(frame, event, result):
         nonlocal swapped
-        if not swapped:
+        if event == "call" and frame.f_code is data_service_module._spooled_copy.__wrapped__.__code__ and not swapped:
             swapped = True
             if rename_pinned(selected, original):
-                _write_hdf5(selected, [90.0, 91.0])
-        with original_spool(
-            source,
-            max_bytes=max_bytes,
-            cancellation_check=cancellation_check,
-        ) as stream:
-            yield stream
+                alternate.rename(selected)
 
-    monkeypatch.setattr(data_service_module, "_spooled_copy", swap_then_spool)
     state = StateManager()
-    result = DataService(state).load_event_list(
-        str(selected), "events", fmt="hdf5", file_grant=grant
-    )
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        result = DataService(state).load_event_list(str(selected), "events", fmt="hdf5", file_grant=grant)
+    finally:
+        sys.setprofile(previous)
+    assert swapped and result["success"], result
+    np.testing.assert_array_equal(state.get_event_data("events").time, measured.time)
+    np.testing.assert_array_equal(state.get_event_data("events").pi, measured.pi)
 
-    assert result["success"] is True, result
-    assert state.get_event_data("events").time.tolist() == [1.0, 2.0]
+
+def test_native_open_failure_does_not_expose_selected_path(tmp_path, grant_session):
+    grant_session.submit(_native_open_failure, tmp_path).result(timeout=60)
 
 
-def test_native_open_failure_does_not_expose_selected_path(tmp_path: Path) -> None:
+def _native_open_failure(tmp_path):
     selected = tmp_path / "private-selected-events.hdf5"
     moved = tmp_path / "moved.hdf5"
-    _write_hdf5(selected, [1.0, 2.0])
+    with chdir(tmp_path):
+        _write_measured_hdf5(selected)
     grant = _grant(selected)
     selected.rename(moved)
-
     with pytest.raises(PermissionError) as raised:
-        DataService(StateManager()).load_event_list(
-            str(selected), "events", fmt="hdf5", file_grant=grant
-        )
-
+        DataService(StateManager()).load_event_list(str(selected), "events", fmt="hdf5", file_grant=grant)
     assert str(selected) not in str(raised.value)
 
 
-def test_rmf_swap_after_grant_open_cannot_redirect_calibration(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_rmf_swap_after_grant_open_cannot_redirect_calibration(tmp_path, grant_session):
+    grant_session.submit(_rmf_path_swap, tmp_path).result(timeout=60)
+
+
+def _rmf_path_swap(tmp_path):
+    import shutil
+    import sys
+    from tests.test_mission_response import RESPONSE, checked_bounds
+    from tests.mission_rxte import OBSERVATION, checked_observation
+
     events = tmp_path / "events.evt"
     rmf = tmp_path / "selected.rmf"
     original_rmf = tmp_path / "original.rmf"
-    _write_event_fits(events)
-    _write_rmf(rmf, (1.0, 2.0))
-    event_grant = _grant(events)
-    rmf_grant = _grant(rmf)
-    original_spool = data_service_module._spooled_copy
+    pi = _write_nustar_det3_excerpt(events)
+    _, lower, upper = checked_bounds()
+    checked_observation()
+    shutil.copyfile(RESPONSE, rmf)
+    event_grant, rmf_grant = _grant(events), _grant(rmf)
     swapped = False
 
-    @contextmanager
-    def swap_rmf_then_spool(source, *, max_bytes, cancellation_check=None):
+    def observe(frame, event, result):
         nonlocal swapped
+        if event != "call" or frame.f_code is not data_service_module._spooled_copy.__wrapped__.__code__:
+            return
+        source = frame.f_locals["source"]
         if source.path == rmf.resolve() and not swapped:
             swapped = True
             if rename_pinned(rmf, original_rmf):
-                _write_rmf(rmf, (100.0, 200.0))
-        with original_spool(
-            source,
-            max_bytes=max_bytes,
-            cancellation_check=cancellation_check,
-        ) as stream:
-            yield stream
+                # Deliberately replace with actual unrelated observation bytes.
+                shutil.copyfile(OBSERVATION, rmf)
 
-    monkeypatch.setattr(data_service_module, "_spooled_copy", swap_rmf_then_spool)
     state = StateManager()
-    result = DataService(state).load_event_list(
-        str(events),
-        "events",
-        fmt="ogip",
-        rmf_file=str(rmf),
-        file_grant=event_grant,
-        rmf_grant=rmf_grant,
-    )
-
-    assert result["success"] is True, result
-    assert state.get_event_data("events").energy.tolist() == [1.0, 2.0]
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        result = DataService(state).load_event_list(str(events), "events", fmt="ogip", rmf_file=str(rmf), file_grant=event_grant, rmf_grant=rmf_grant)
+    finally:
+        sys.setprofile(previous)
+    assert swapped and result["success"], result
+    np.testing.assert_array_equal(state.get_event_data("events").pi, pi)
+    np.testing.assert_allclose(state.get_event_data("events").energy, ((lower.astype(float) + upper) / 2)[pi], rtol=2e-15, atol=1e-14)
 
 
-def test_batch_rejects_one_bad_grant_before_any_load(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    first = tmp_path / "first.hdf5"
-    second = tmp_path / "second.hdf5"
-    _write_hdf5(first, [1.0, 2.0])
-    _write_hdf5(second, [3.0, 4.0])
+def test_batch_rejects_one_bad_grant_before_any_load(tmp_path, grant_session):
+    grant_session.submit(_batch_bad_grant, tmp_path).result(timeout=60)
+
+
+def _batch_bad_grant(tmp_path):
+    import sys
+
+    first, second = tmp_path / "first.hdf5", tmp_path / "second.hdf5"
+    with chdir(tmp_path):
+        _write_measured_hdf5(first)
+        _write_measured_hdf5(second, start=50)
     service = DataService(StateManager())
-    monkeypatch.setattr(
-        service,
-        "load_event_list",
-        lambda *args, **kwargs: pytest.fail("load started before batch pinning"),
-    )
+    calls = []
 
-    with pytest.raises(PermissionError):
-        service.load_batch_event_lists(
-            [
-                {
-                    "file_path": str(first),
-                    "file_grant": _grant(first),
-                    "name": "first",
-                },
-                {
-                    "file_path": str(second),
-                    "file_grant": "forged",
-                    "name": "second",
-                },
-            ]
-        )
+    def observe(frame, event, result):
+        if event == "call" and frame.f_code is DataService.load_event_list.__code__:
+            calls.append(True)
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        with pytest.raises(PermissionError):
+            service.load_batch_event_lists([
+                {"file_path": str(first), "file_grant": _grant(first), "name": "first"},
+                {"file_path": str(second), "file_grant": _grant(first), "name": "second"},
+            ])
+    finally:
+        sys.setprofile(previous)
+    assert not calls
+    assert service.state.list_event_names() == []
 
 
-def test_shared_rmf_batch_is_serialized_to_avoid_seek_races(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_shared_rmf_batch_is_serialized_to_avoid_seek_races(tmp_path, grant_session):
+    grant_session.submit(_shared_rmf_batch, tmp_path).result(timeout=90)
+
+
+def _shared_rmf_batch(tmp_path):
+    import sys
+    from tests.test_mission_response import RESPONSE, checked_bounds
+
     files = []
+    measured = {}
+    _, lower, upper = checked_bounds()
     for index in range(3):
         path = tmp_path / f"events-{index}.evt"
-        path.write_bytes(b"placeholder")
-        files.append(
-            {
-                "file_path": str(path),
-                "file_grant": _grant(path),
-                "name": f"events-{index}",
-            }
-        )
-    rmf = tmp_path / "shared.rmf"
-    rmf.write_bytes(b"placeholder")
+        name = f"events-{index}"
+        measured[name] = _write_nustar_det3_excerpt(path, start=32*index)
+        files.append({"file_path": str(path), "file_grant": _grant(path), "name": name})
     lock = threading.Lock()
-    active = 0
-    maximum_active = 0
+    active = maximum_active = calls = 0
 
-    def fake_load(*args, **kwargs):
-        nonlocal active, maximum_active
-        with lock:
-            active += 1
-            maximum_active = max(maximum_active, active)
-        time.sleep(0.02)
-        with lock:
-            active -= 1
-        return {
-            "success": True,
-            "data": {"n_events": 1},
-            "message": "loaded",
-            "error": None,
-        }
+    def observe(frame, event, result):
+        nonlocal active, maximum_active, calls
+        if frame.f_code is DataService.load_event_list.__code__:
+            with lock:
+                if event == "call":
+                    active += 1
+                    calls += 1
+                    maximum_active = max(maximum_active, active)
+                elif event == "return":
+                    active -= 1
 
-    service = DataService(StateManager())
-    monkeypatch.setattr(service, "load_event_list", fake_load)
-    result = service.load_batch_event_lists(
-        files,
-        shared_rmf_file=str(rmf),
-        shared_rmf_grant=_grant(rmf),
-        max_workers=3,
-    )
-
-    assert result["success"] is True, result
+    state = StateManager()
+    old_thread, old_main = threading.getprofile(), sys.getprofile()
+    try:
+        threading.setprofile(observe)
+        sys.setprofile(observe)
+        result = DataService(state).load_batch_event_lists(files, shared_rmf_file=str(RESPONSE), shared_rmf_grant=_grant(RESPONSE), max_workers=3)
+    finally:
+        sys.setprofile(old_main)
+        threading.setprofile(old_thread)
+    assert result["success"], result
     assert result["data"]["summary"]["workers_used"] == 1
-    assert maximum_active == 1
+    assert maximum_active == 1 and calls == 3 and active == 0
+    for name, pi in measured.items():
+        actual = state.get_event_data(name)
+        np.testing.assert_array_equal(actual.pi, pi)
+        np.testing.assert_allclose(actual.energy, ((lower.astype(float) + upper) / 2)[pi], rtol=2e-15, atol=1e-14)
 
 
 class _CapturingExecutor:
