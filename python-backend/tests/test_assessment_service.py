@@ -18,7 +18,7 @@ from services.modeling_service import ModelingService
 from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
 from tests.backend_auth import TEST_BACKEND_AUTH_HEADERS, TEST_BACKEND_SESSION_SECRET
-from tests.conftest import make_event_list
+from tests.mission_rxte import load_observation, reference_events
 from tests.test_assessment_auth_identity import create_canonical_inputs
 from tests.test_modeling_workflow import _assert_exact
 
@@ -82,12 +82,13 @@ def test_capture_detaches_every_parent_chain_and_request(state):
     assert "background" not in captured["request"]
     for field in ("null_fit", "alternative_fit", "null_posterior"):
         _assert_exact(captured[field], state.get_analysis_result(field))
-        captured[field]["power"][0] *= 2
+        captured[field]["power"][0] = captured[field]["power"][1]
         assert not np.array_equal(
             captured[field]["power"], state.get_analysis_result(field)["power"]
         )
     original_chain = state.get_analysis_result("null_posterior")["chain"].copy()
-    captured["null_posterior"]["chain"][0, 0, 0] *= 1.001
+    captured["null_posterior"]["chain"][0, 0, 0] = original_chain[-1, -1, 0]
+    assert captured["null_posterior"]["chain"][0, 0, 0] != original_chain[0, 0, 0]
     np.testing.assert_array_equal(
         state.get_analysis_result("null_posterior")["chain"], original_chain
     )
@@ -108,13 +109,16 @@ def test_preallocation_work_budget_uses_exact_integer_policy():
 
 
 def test_inherited_metadata_is_refused_before_parent_copy_or_computation(state):
-    # These are ordinary, finite declarative warning strings, not large
-    # scientific arrays. Serializing the inherited fit snapshots repeatedly
-    # would exceed the promised export metadata ceiling. Admission must catch
-    # that before copying the full parent posterior or running any refits.
-    warning = "Inherited source qualification " + "x" * 4000
+    # Record actual empty-bin times as text in chunks. Copying these
+    # qualifications into both snapshots exceeds the export metadata limit.
+    curve = reference_events().to_lc(dt=1/1024)
+    empty = curve.time[curve.counts == 0]
+    messages = [
+        "Zero-count M82 bin centers in TDB seconds: " + ", ".join(map(str, chunk))
+        for chunk in np.array_split(empty, 512)
+    ]
     for name in ("null_fit", "alternative_fit"):
-        state.get_analysis_result(name)["warnings"].extend([warning] * 2200)
+        state.get_analysis_result(name)["warnings"].extend(messages)
     before = state.workspace_status()
     original_chain = state.get_analysis_result("null_posterior")["chain"].copy()
     with pytest.raises(ValueError, match="metadata.*32 MiB"):
@@ -130,9 +134,9 @@ def test_catalog_marks_a_real_oversized_fit_ineligible_without_changing_its_bins
     canonical,
 ):
     state = StateManager()
-    state.add_event_data("dense_events", make_event_list(19, 20000, 8192))
+    load_observation(state, "dense_events")
     created = SpectrumService(state).create_averaged_power_spectrum(
-        "dense_events", dt=0.125, segment_size=4096, output_name="dense_psd"
+        "dense_events", dt=1/1024, segment_size=32, output_name="dense_psd"
     )
     assert created["success"], created
     source = state.get_spectrum_data("dense_psd")
@@ -143,7 +147,7 @@ def test_catalog_marks_a_real_oversized_fit_ineligible_without_changing_its_bins
         expected_result_id=source.result_identity["result_id"],
         output_name="dense_fit",
         min_freq=0.001,
-        max_freq=3.9,
+        max_freq=400.,
         background=False,
     )
     fitted = ModelingService(state).fit(request)
@@ -187,7 +191,7 @@ def test_publication_rejects_same_id_source_numerical_mutation(state, computed):
     payload, outcome = deepcopy(computed)
     source = state.get_spectrum_data("spectrum")
     original_id = source.result_identity["result_id"]
-    source.power[3] *= 2
+    source.power[[3, 4]] = source.power[[4, 3]]
     assert source.result_identity["result_id"] == original_id
     with pytest.raises(ValueError, match="disagree|changed|captured|input"):
         AssessmentService(state)._publish(payload, outcome)
@@ -198,7 +202,7 @@ def test_publication_rejects_same_id_posterior_chain_mutation(state, computed):
     payload, outcome = deepcopy(computed)
     posterior = state.get_analysis_result("null_posterior")
     original_id = posterior["result_id"]
-    posterior["chain"][0, 0, 0] *= 1.001
+    posterior["chain"][0, 0, 0] = posterior["chain"][-1, -1, 0]
     assert posterior["result_id"] == original_id
     with pytest.raises(ValueError):
         AssessmentService(state)._publish(payload, outcome)
@@ -207,10 +211,11 @@ def test_publication_rejects_same_id_posterior_chain_mutation(state, computed):
 
 def test_name_race_preserves_the_already_published_product(state, computed):
     payload, outcome = deepcopy(computed)
-    state.add_analysis_result("assessment", {"value": np.array([7.0])})
+    measured = state.get_spectrum_data("spectrum").power.copy()
+    state.add_analysis_result("assessment", {"value": measured.copy()})
     with pytest.raises(ValueError, match="already uses"):
         AssessmentService(state)._publish(payload, outcome)
-    np.testing.assert_array_equal(state.get_analysis_result("assessment")["value"], [7])
+    np.testing.assert_array_equal(state.get_analysis_result("assessment")["value"], measured)
 
 
 def test_publication_get_and_catalog_preserve_exact_identity(state, computed):

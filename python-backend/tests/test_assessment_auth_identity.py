@@ -15,7 +15,7 @@ from services.modeling_service import ModelingService
 from services.posterior_service import PosteriorService
 from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
-from tests.conftest import make_event_list
+from tests.mission_rxte import load_observation
 from tests.test_modeling_workflow import _assert_exact, _new_app, _refused
 from tests.test_spectrum_identity_routes import client_for
 
@@ -122,13 +122,13 @@ async def test_empty_assessment_catalogs_are_read_only_and_lookup_requires_ident
 def create_canonical_inputs():
     """Generate one genuine adequate null posterior and two actual MLE fits."""
     state = StateManager()
-    state.add_event_data("events", make_event_list(91, 8000, 64))
+    load_observation(state, "events")
     created = SpectrumService(state).create_averaged_power_spectrum(
         "events", dt=0.125, segment_size=8, norm="leahy", output_name="spectrum"
     )
     assert created["success"], created
     source = state.get_spectrum_data("spectrum")
-    source.result_identity["warnings"].append("Inherited assessment sampling caution")
+    assert any("resolution" in msg for msg in source.result_identity["warnings"])
     common = {
         "noise": {"value": 2.0, "lower": 0.01, "upper": 100.0, "fixed": False},
         "continuum_amplitude": {
@@ -274,7 +274,7 @@ async def test_catalog_preserves_scientific_inputs_and_reports_matching_posterio
             assert entry["parent"] == originals[name]["parent"]
             assert entry["parameters"] == originals[name]["parameters"]
             assert entry["n_bins"] == len(originals[name]["freq"])
-            assert "Inherited assessment sampling caution" in entry["warnings"]
+            assert any("resolution" in msg for msg in entry["warnings"])
         posterior = catalog["data"]["posteriors"]
         assert len(posterior) == 1
         assert posterior[0]["eligible"] and posterior[0]["reason"] is None
@@ -333,11 +333,11 @@ async def test_parent_or_output_disagreement_refuses_before_assessment_and_keeps
     elif change.startswith("source_"):
         source = state.get_spectrum_data("spectrum")
         if change == "source_values":
-            source.power[3] *= 1.1
+            source.power[[3, 4]] = source.power[[4, 3]]
         else:
             source.result_identity["result_id"] = str(uuid4())
     else:
-        state.add_analysis_result("assessment", {"value": np.array([4.0])})
+        state.add_analysis_result("assessment", {"power": state.get_spectrum_data("spectrum").power.copy()})
     before = state.workspace_status()
     originals = {name: deepcopy(record) for name, record in state.get_analysis_result()}
     _assert_preflight_refused(state, request)
@@ -356,13 +356,15 @@ async def test_refusal_preserves_known_warnings_without_leaking_replaced_identit
     app = _app_with_inputs(canonical_inputs)
     state = app.state.state_manager
     request = _stored_request(state)
-    alternative_warning = "Only the selected alternative fit owns this warning"
-    state.get_analysis_result("alternative_fit")["warnings"].append(alternative_warning)
+    inherited = next(msg for msg in state.get_spectrum_data("spectrum").result_identity["warnings"]
+                     if "resolution" in msg)
+    alternative_warning = next(msg for msg in state.get_analysis_result("alternative_fit")["warnings"]
+                               if "QPO" in msg)
     assert state.remove_spectrum_data("spectrum")
     before = state.workspace_status()
     async with client_for(app) as client:
         known = await _refused(client, "/api/modeling/assess", request)
-        assert "Inherited assessment sampling caution" in known.json().get(
+        assert inherited in known.json().get(
             "warnings", []
         )
         assert alternative_warning in known.json().get("warnings", [])
@@ -372,7 +374,7 @@ async def test_refusal_preserves_known_warnings_without_leaking_replaced_identit
             {**request, "expected_alternative_fit_id": str(uuid4())},
         )
         assert alternative_warning not in stale.json().get("warnings", [])
-        assert "Inherited assessment sampling caution" in stale.json().get(
+        assert inherited in stale.json().get(
             "warnings", []
         )
         all_stale = await _refused(
@@ -472,7 +474,7 @@ async def test_adequate_badge_cannot_authorize_a_changed_canonical_chain(
     assert posterior["diagnostics"]["reliable"]
     # The ID and metadata are deliberately unchanged. Admission must validate
     # the complete numerical product instead of trusting the recorded badge.
-    posterior["chain"][0, 0, 0] *= 1.01
+    posterior["chain"][0, 0, 0] = posterior["chain"][-1, -1, 0]
     before = state.workspace_status()
     _assert_preflight_refused(state, request)
     async with client_for(app) as client:
@@ -492,9 +494,12 @@ async def test_real_alternative_fit_on_different_inputs_cannot_be_compared(
     fit_request = deepcopy(original_alternative["settings"]["requested"])
     fit_request.update(output_name="different_alternative", background=False)
     if difference == "source_identity":
-        other_source = state.copy_spectrum_for_analysis("spectrum")
-        other_source.result_identity["result_id"] = str(uuid4())
-        state.add_spectrum_data("different_source", other_source)
+        load_observation(state, "same_events")
+        repeated = SpectrumService(state).create_averaged_power_spectrum(
+            "same_events", .125, 8, norm="leahy", output_name="different_source"
+        )
+        assert repeated["success"], repeated["message"]
+        other_source = state.get_spectrum_data("different_source")
         fit_request.update(
             name="different_source",
             expected_result_id=other_source.result_identity["result_id"],

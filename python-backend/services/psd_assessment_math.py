@@ -16,6 +16,7 @@ import numpy as np
 from scipy.stats import beta
 
 from . import bounded_priors
+from .psd_groups import require_unmasked
 from .psd_fit_math import (
     FitCancelled,
     _configured_parameters,
@@ -186,6 +187,9 @@ def validate_assessment_inputs(null_fit, alternative_fit, posterior):
         != source
     ):
         raise ValueError("Both fits must refer to the exact same original spectrum")
+    # array_equal compares underlying values even when a bin is withheld.
+    for product in (null_fit, alternative_fit, posterior):
+        require_unmasked(product.get("freq"), product.get("power"), product.get("m"))
     raw_frequency = np.asarray(null_fit.get("freq"))
     if raw_frequency.ndim == 1 and raw_frequency.size > MAX_ASSESSMENT_BINS:
         raise ValueError(
@@ -595,6 +599,7 @@ def validate_refit_stationarity(
             name: _number(fitted_values[name], f"Fitted {name}") for name in names
         }
     else:
+        require_unmasked(fitted_values)
         vector = np.asarray(fitted_values)
         if vector.shape != (len(names),) or vector.dtype.kind not in "fiu":
             raise ValueError(
