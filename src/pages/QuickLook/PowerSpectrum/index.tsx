@@ -1,3 +1,4 @@
+import Multitaper from './Multitaper';
 import GtiPeriodogram from './GtiPeriodogram';
 import { useSpectrumJob } from '@/hooks/useTimingJob';
 import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
@@ -425,6 +426,7 @@ const PowerSpectrumPage: React.FC = () => {
             lg: 9
           }}>
           {fromLightcurve && <GtiPeriodogram name={lightcurveName} id={lightcurveId} norm={norm} />}
+          {fromLightcurve && <Multitaper name={lightcurveName} id={lightcurveId} norm={norm} />}
           <Card variant="outlined">
             <CardContent>
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mb: 1 }}>

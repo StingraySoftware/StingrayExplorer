@@ -376,9 +376,9 @@ target_stingray = "2.3.2"
 "stingray.modeling.scripts.fit_powerspectrum" = "planned:phase-6"
 
 # stingray.multitaper
-"stingray.multitaper.Multitaper" = "planned:phase-7"
-"stingray.multitaper.Multitaper.jackknifed_sdf_variance" = "planned:phase-7"
-"stingray.multitaper.Multitaper.psd_from_freq_response" = "planned:phase-7"
+"stingray.multitaper.Multitaper" = "panel:quicklook/power-spectrum"
+"stingray.multitaper.Multitaper.jackknifed_sdf_variance" = "not-exposed:internal step of the Stingray Multitaper calculation on Power Spectrum"
+"stingray.multitaper.Multitaper.psd_from_freq_response" = "not-exposed:internal step of the Stingray Multitaper calculation on Power Spectrum"
 "stingray.multitaper.Multitaper.rebin" = "planned:phase-7"
 
 # stingray.power_colors

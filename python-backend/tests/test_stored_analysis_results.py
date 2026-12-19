@@ -30,6 +30,7 @@ from services.phase_dispersion import DispersionRequest, DispersionService
 from services.cross_delay import DelayRequest, DelayService
 from services.curve_likelihood import CurveLikelihood, LikelihoodRequest
 from services.fit_comparison import CompareRequest, CompareService
+from services.multitaper import MultitaperRequest, MultitaperService
 from services.gti_periodogram import GtiPeriodogramRequest, GtiPeriodogramService
 from services.io_utility_service import IOUtilityService
 from services.lomb_scargle import LombScargleService
@@ -116,6 +117,12 @@ def _product_request(state, operation):
         return dict(fit_names=["noise", "peak"], expected_fit_ids=[
             state.get_analysis_result(name)["result_id"] for name in ("noise", "peak")
         ])
+    if operation == "multitaper":
+        from tests.mission_rxte import reference_events
+
+        if state.get_lightcurve_data("m82_tapers") is None:
+            state.add_lightcurve_data("m82_tapers", reference_events().to_lc(dt=0.125))
+        return dict(name="m82_tapers", expected_result_id=state.get_lightcurve_identity("m82_tapers"))
     if operation == "gti_periodogram":
         return dict(name="sampled", expected_result_id=state.get_lightcurve_identity("sampled"))
     if operation == "dynamical_cross_spectrum":
@@ -184,6 +191,12 @@ CASES = {
             **_product_request(s, "psd_comparison"), **kw
         )),
         ("fit_index", "n_free", "log_likelihood", "aic", "bic", "delta_log_likelihood", "delta_aic", "delta_bic"),
+    ),
+    "multitaper": (
+        lambda s, **kw: MultitaperService(s).run(MultitaperRequest(
+            **_product_request(s, "multitaper"), **kw
+        )),
+        ("freq", "power", "power_err", "log_power_variance"),
     ),
     "gti_periodogram": (
         lambda s, **kw: GtiPeriodogramService(s).run(GtiPeriodogramRequest(
@@ -539,6 +552,7 @@ ROUTES = {
     "cross_delay": ("/api/modeling/cross-delay", {}),
     "curve_likelihood": ("/api/modeling/lightcurve", {}),
     "psd_comparison": ("/api/modeling/compare", {}),
+    "multitaper": ("/api/spectrum/multitaper", {}),
     "gti_periodogram": ("/api/spectrum/gti-periodogram", {}),
     "dynamical_cross_spectrum": ("/api/spectrum/lightcurve-pair", {}),
     "lightcurve_segments": ("/api/lightcurve/segments", {}),

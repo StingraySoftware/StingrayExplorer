@@ -46,6 +46,7 @@ STORED_OPERATIONS: Dict[str, tuple] = {
     "cross_delay": ("cross_delay", "Cross-spectrum delay fit", "spectrum"),
     "curve_likelihood": ("curve_likelihood", "Light curve likelihood", "table"),
     "psd_comparison": ("psd_comparison", "PSD fit comparison", "table"),
+    "multitaper": ("multitaper", "Multitaper spectrum", "spectrum"),
     "gti_periodogram": ("gti_periodogram", "GTI-corrected periodogram", "spectrum"),
     "dynamical_diagnostic": ("dynamical_diagnostic", "Dynamical spectrum diagnostic", "spectrum"),
     "lomb_scargle": ("lomb_scargle", "Lomb–Scargle periodogram", "spectrum"),

@@ -270,3 +270,29 @@ the fit with a separate Cartesian optimizer to 10⁻⁷ in delay and magnitude
 to account for finite-difference precision. Expect only 11 finite lag
 uncertainties and no defined intrinsic coherence. Twelve segments give
 poor Gaussian statistics. Retain the low-count and low-segment warnings.
+
+Multitaper comparison
+---------------------
+
+Follow the `Stingray multitaper example <https://docs.stingray.science/en/stable/notebooks/Multitaper/multitaper_example.html>`_
+using the full-band RXTE curve above. Send ``m82_lc`` to **Power spectrum**
+and select **abs**. In **Multitaper spectrum**, keep NW at 4 and turn on
+**Use adaptive weights**. Store as ``m82_adaptive``. Expect seven tapers
+and a smoothing half-width of 4/99 Hz. Use **Export result** to write
+ECSV, then save a new project. From ``python-backend``, run
+``python -m tests.check_rxte_multitaper PROJECT.srproj m82_adaptive.ecsv``.
+The checker compares the input photons, bin centres, GTIs, counts, errors,
+all 395 spectral rows, taper concentrations, units and provenance. It
+also evaluates direct sine and cosine sums with iterative weights and
+leave-one-out estimates. The separate short-grid regression in
+``tests/test_multitaper.py`` constructs the tapers independently from
+the concentration matrix.
+
+In a fresh profile reopen the project. Verify that the original ID,
+the two plots and the settings survive without starting another job.
+Reusing the same output name must be refused. Turn adaptive weighting
+off, store as ``m82_fixed``, save both products to a new project and
+export the fixed-weight ECSV. Recheck the adaptive export against this
+second project and run
+``python -m tests.check_rxte_multitaper BOTH.srproj m82_fixed.ecsv --fixed``.
+The products must have distinct IDs and the same input curve ID.

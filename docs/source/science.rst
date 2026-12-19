@@ -151,6 +151,39 @@ gives ``continuous_response``. Both are dimensionless. They describe the
 response to an ideal sampled tone without finite integration attenuation.
 They neither adjust the measured powers nor remove the effects of gaps.
 
+Multitaper spectra
+------------------
+
+On **Power Spectrum**, choose a stored light curve and a normalization.
+Expand **Multitaper spectrum**. Use one continuous interval of 16 to
+65,536 evenly spaced, fully exposed Poisson bins. Trim the curve before
+analysis if it includes gaps. No gap filling or exposure rescaling occurs.
+
+The panel follows the
+`Stingray multitaper example <https://docs.stingray.science/en/stable/notebooks/Multitaper/multitaper_example.html>`_.
+For a reproducible mission example load ``xte_gx_test.evt.gz`` as OGIP,
+bin at 0.125 s, select absolute normalization, use NW 4 and enable
+adaptive weights. The 792 bins give 395 frequencies and seven tapers
+with Stingray 2.3.2. The example uses the measured RXTE observation in
+place of the notebook's generated time series.
+
+NW is the time-bandwidth product. The smoothing half-width is NW
+divided by the duration in seconds. Larger values reduce scatter but
+can merge close peaks. Stingray removes the mean, uses periodic discrete
+prolate spheroidal sequences with concentration above 90 percent and
+combines their powers with fixed or adaptive weights. Version 2.3.2
+omits the first and last real FFT bins even for odd input lengths.
+Its one-sided combination includes a factor of two before standard
+power normalization. Avoid subtracting the usual Leahy level of two
+or applying ordinary periodogram significance calculations.
+
+Specify a name to retain the result for projects and General I/O.
+The exported ``power_err`` is Stingray's single-spectrum error field,
+equal to power in 2.3.2. The separate ``log_power_variance`` column is
+the dimensionless leave-one-taper-out variance of natural log power.
+The lower plot displays this variance. It is not a symmetric error bar
+in power units.
+
 Lomb–Scargle conventions
 -------------------------
 
