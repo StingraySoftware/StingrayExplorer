@@ -63,7 +63,9 @@ it('preserves the RXTE bispectrum and both binning warnings after a gap refusal'
   await userEvent.click(screen.getByLabelText('Event list'));
   await userEvent.click(await screen.findByRole('option', { name: /gapped/ }));
   await compute();
-  expect(await screen.findByText(/multiple disjoint intervals would treat gaps as exposure/)).toBeVisible();
+  const refusal = await screen.findByText(/multiple disjoint intervals would treat gaps as exposure/);
+  expect(refusal).toBeVisible();
+  expect(refusal).not.toHaveTextContent(/Exception:|Context:|Data:/);
   expect(screen.getByText(/latest request failed/)).toBeVisible();
   expect(savedAnalyses().Bispectrum).toEqual(previous);
   await checkMap();
@@ -140,7 +142,9 @@ it('submits RXTE time lags after correcting a range without Fourier bins', async
   change('f min (Hz)', '1.001');
   change('f max (Hz)', '1.01');
   await compute();
-  expect(await screen.findByText(/No sampled frequencies.*0.125 Hz/)).toBeVisible();
+  const refusal = await screen.findByText(/No sampled frequencies.*0.125 Hz/);
+  expect(refusal).toBeVisible();
+  expect(refusal).not.toHaveTextContent(/Exception:|Context:|Data:/);
   change('f min (Hz)', '');
   change('f max (Hz)', '');
   await checkNamedTiming('lags');

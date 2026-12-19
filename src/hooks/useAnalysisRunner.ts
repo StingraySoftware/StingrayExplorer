@@ -123,7 +123,12 @@ export function useAnalysisRunner<T>(label: string) {
           type: 'success', title: label, message: response.message || 'Done',
         });
       } else {
-        const message = response.error || response.message || 'Operation failed';
+        // ErrorHandler returns a user message alongside a diagnostic string
+        // containing exception type, request context and dataset names.
+        // Other endpoints may put the actionable detail only in error.
+        const message = response.error?.startsWith('Exception:') && response.message
+          ? response.message
+          : response.error || response.message || 'Operation failed';
         const accepted = failAnalysisRequest(request, message, response.warnings ?? []);
         if (accepted && mounted.current) addNotification({ type: 'error', title: label, message });
       }
