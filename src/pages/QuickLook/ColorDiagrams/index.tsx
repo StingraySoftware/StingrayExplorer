@@ -59,8 +59,8 @@ interface BandFieldsProps {
 }
 
 const BandFields: React.FC<BandFieldsProps> = ({ label, unit, value, onChange }) => (
-  <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
-    <Typography variant="body2" sx={{ width: 72, flexShrink: 0 }}>
+  <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 1 }}>
+    <Typography variant="body2" sx={{ gridColumn: '1 / -1' }}>
       {label}
     </Typography>
     <TextField
@@ -171,6 +171,11 @@ const ColorDiagramsPage: React.FC = () => {
   const hidUsesColor2 = result?.hid_color === 'color2' && hasColor2;
   const hidX = result ? (hidUsesColor2 ? result.color2 : result.color1) : null;
   const hidXErr = result ? (hidUsesColor2 ? result.color2_error : result.color1_error) : null;
+  const hasPair = result?.color1.some((value, i) =>
+    Number.isFinite(value) && Number.isFinite(result.color2?.[i]));
+  const hasHardness = hidX?.some((value, i) =>
+    Number.isFinite(value) && Number.isFinite(result?.intensity[i]));
+  const hasColour = result?.color1.some(Number.isFinite) || result?.color2?.some(Number.isFinite);
   const halfWidths = result ? result.start.map((start, index) => (result.stop[index] - start) / 2) : [];
   // Plotly otherwise treats the array of marker times as one CSS colour
   // for both error axes and falls back to black on a dark background.
@@ -185,7 +190,7 @@ const ColorDiagramsPage: React.FC = () => {
       }
     : undefined;
 
-  const ccdTraces: Data[] = result && hasColor2
+  const ccdTraces: Data[] = result && hasColor2 && hasPair
     ? [{
         x: result.color1,
         y: result.color2,
@@ -197,7 +202,7 @@ const ColorDiagramsPage: React.FC = () => {
         name: 'Segments',
       } as Data]
     : [];
-  const hidTraces: Data[] = result && hidX && hidXErr
+  const hidTraces: Data[] = result && hidX && hidXErr && hasHardness
     ? [{
         x: hidX,
         y: result.intensity,
@@ -406,16 +411,19 @@ const ColorDiagramsPage: React.FC = () => {
                     <UtilityWarnings warnings={result.warnings} />
                     <Typography variant="body2">
                       {result.exposure_used} s of {result.exposure_total} s of exposure in
-                      {' '}{result.n_segments} segments. Colour errors: {result.color_error_method}.
-                      Intensity errors: {result.intensity_error_method}. Segments with no photons in
-                      a colour&apos;s band have no colour and are left out of the diagrams.
+                      {' '}{result.n_segments} {result.n_segments === 1 ? 'segment' : 'segments'}. Colour errors: {result.color_error_method}.
+                      Intensity errors: {result.intensity_error_method}. A segment needs photons
+                      in both bands of a colour to appear in plots using that colour.
                     </Typography>
-                    <Grid container spacing={2}>
-                      <Grid size={{ xs: 12, lg: 6 }}>
+                    <Box sx={{
+                      display: 'grid', gap: 2,
+                      gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 400px), 1fr))',
+                    }}>
+                      <Box sx={{ minWidth: 0 }}>
                         <Typography variant="subtitle2" gutterBottom>
                           Colour-colour diagram
                         </Typography>
-                        {hasColor2 ? (
+                        {hasColor2 && hasPair ? (
                           <PlotlyChart
                             workspaceKey={form.chart1}
                             data={ccdTraces}
@@ -426,43 +434,55 @@ const ColorDiagramsPage: React.FC = () => {
                             }}
                             height={380}
                           />
+                        ) : hasColor2 ? (
+                          <Alert severity="info">
+                            No segment has both colours. Try longer segments or adjust the energy bands.
+                          </Alert>
                         ) : (
                           <Alert severity="info">
                             This result has no colour 2. Add colour 2 bands to draw the
                             colour-colour diagram.
                           </Alert>
                         )}
-                      </Grid>
-                      <Grid size={{ xs: 12, lg: 6 }}>
+                      </Box>
+                      <Box sx={{ minWidth: 0 }}>
                         <Typography variant="subtitle2" gutterBottom>
                           Hardness-intensity diagram
                         </Typography>
-                        <PlotlyChart
-                          workspaceKey={form.chart2}
-                          data={hidTraces}
-                          layout={{
-                            showlegend: false,
-                            xaxis: { title: { text: hidUsesColor2 ? color2Label : color1Label } },
-                            yaxis: { title: { text: intensityLabel } },
-                          }}
-                          height={380}
-                        />
-                      </Grid>
-                    </Grid>
+                        {hasHardness ? (
+                          <PlotlyChart
+                            workspaceKey={form.chart2}
+                            data={hidTraces}
+                            layout={{
+                              showlegend: false,
+                              xaxis: { title: { text: hidUsesColor2 ? color2Label : color1Label } },
+                              yaxis: { title: { text: intensityLabel } },
+                            }}
+                            height={380}
+                          />
+                        ) : (
+                          <Alert severity="info">No segment has both hardness and intensity. Check the selected hardness bands.</Alert>
+                        )}
+                      </Box>
+                    </Box>
                     <Box>
                       <Typography variant="subtitle2" gutterBottom>
                         Colours against time
                       </Typography>
-                      <PlotlyChart
-                        workspaceKey={form.chart3}
-                        data={colorTimeTraces}
-                        layout={{
-                          showlegend: true,
-                          xaxis: { title: { text: 'Time (s)' } },
-                          yaxis: { title: { text: 'Colour' } },
-                        }}
-                        height={300}
-                      />
+                      {hasColour ? (
+                        <PlotlyChart
+                          workspaceKey={form.chart3}
+                          data={colorTimeTraces}
+                          layout={{
+                            showlegend: true,
+                            xaxis: { title: { text: 'Time (s)' } },
+                            yaxis: { title: { text: 'Colour' } },
+                          }}
+                          height={300}
+                        />
+                      ) : (
+                        <Alert severity="info">No finite colours are available for this selection.</Alert>
+                      )}
                     </Box>
                     <Box>
                       <Typography variant="subtitle2" gutterBottom>

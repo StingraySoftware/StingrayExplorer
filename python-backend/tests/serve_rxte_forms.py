@@ -61,6 +61,11 @@ async def run():
     for payload in allowed[colours]:
         payload.setdefault("color2_soft", None)
         payload.setdefault("color2_hard", None)
+    default = next(p for p in allowed[colours] if p["segment_size"] == 16)
+    allowed[colours].extend([
+        dict(default, segment_size=0.01),
+        dict(default, color1_soft=[0.5, 1.1], color2_soft=[0.5, 1.1]),
+    ])
     add_form("/api/varenergy/excess-variance", excess_variance, "rxteVariance.json")
     add_form("/api/varenergy/rms-spectrum", rms_spectrum, "rxteRms.json")
     add_form("/api/varenergy/lag-spectrum", lag_spectrum, "rxteLag.json")

@@ -22,6 +22,36 @@ import variance from '@/test/rxteVariance.json';
 import threshold from '@/test/rxteAvgCovariance.json';
 import legacy from '@/test/rxteAvgCovariance22.json';
 
+it('explains missing colour pairs without hiding other RXTE measurements', async () => {
+  await openM82(<ColorDiagramsPage />);
+  const result = () => savedAnalyses()['Colour Diagrams']?.result as typeof colour.default.data;
+  change('Segment size (s)', '0.01');
+  await compute();
+  await waitFor(() => expect(result()?.n_segments).toBe(466), { timeout: 8000 });
+  const { color1, color2 } = result();
+  expect(color1.filter(Number.isFinite)).toHaveLength(7);
+  expect(color2.filter(Number.isFinite)).toHaveLength(11);
+  expect(color1.some((v, i) => v !== null && color2[i] !== null)).toBe(false);
+  expect(screen.getByText(/No segment has both colours/)).toBeVisible();
+  const pointCounts = () => Array.from(document.querySelectorAll('.js-plotly-plot'),
+    plot => plot.querySelectorAll('.scatterlayer .point').length);
+  await waitFor(() => expect(pointCounts()).toEqual([11, 18, 466]), { timeout: 4000 });
+  change('Segment size (s)', '16');
+  const low = screen.getAllByLabelText('From (keV)');
+  const high = screen.getAllByLabelText('To (keV)');
+  fireEvent.change(low[2], { target: { value: '0.5' } });
+  for (const index of [0, 2]) fireEvent.change(high[index], { target: { value: '1.1' } });
+  await compute();
+  await waitFor(() => expect(result().n_segments).toBe(6), { timeout: 4000 });
+  expect(result().color1.every(v => v === null)).toBe(true);
+  expect(result().color2.every(v => v === null)).toBe(true);
+  expect(result().intensity).toEqual(colour.default.data.intensity);
+  expect(screen.getByText(/No segment has both colours/)).toBeVisible();
+  expect(screen.getByText(/No segment has both hardness and intensity/)).toBeVisible();
+  expect(screen.getByText(/No finite colours/)).toBeVisible();
+  await waitFor(() => expect(pointCounts()).toEqual([6]));
+});
+
 it('submits the measured colour bands, preserves gaps and stores one whole GTI', async () => {
   const name = 'Colour Diagrams';
   await openM82(<ColorDiagramsPage />);
