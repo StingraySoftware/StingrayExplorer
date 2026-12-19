@@ -200,6 +200,37 @@ ideal Poisson diagnostics and that subtracting a user level of 1.9
 in Leahy units preserves the signed powers. These are numerical
 controls only.
 
+## General I/O mission renderer
+
+Run the real renderer and constrained disposable Python backend against
+measured RXTE M82 data, the original NICER 2300020114 archive, and the
+verified NuSTAR mission response.
+
+```sh
+node node_modules/vitest/vitest.mjs run --config e2e/mission.vitest.config.ts e2e/general-io.mission.test.tsx
+```
+
+The backend admits known inputs and temporary destinations only. The private
+test process issues actual native read/write grants; the renderer drives
+their asynchronous picker continuation, including cancellation and late
+completion. Native desktop qualification examines the OS picker separately.
+The renderer exercises exact FITS timing metadata including gzip input,
+response units and PI midpoints, actual CSV/ECSV/HDF5 output, no-overwrite
+refusal, immutable product identities, backend restarts, exact JSON table
+exchange and the standalone Python reader receipt. The optional NuSTAR FPMA
+calibration case requires the original FPMA cleaned product of observation
+30001023002. It uses the explicitly selected historical DET3 v002 response.
+See `python-backend/tests/mission_nustar.py` for the expected observation
+path and digest.
+
+The optional HDF5 absence check runs only in an actual Python installation
+without `h5py` available, and must be run separately from the HDF5-supported
+cases.
+
+```sh
+node node_modules/vitest/vitest.mjs run --config e2e/mission.vitest.config.ts e2e/general-io.mission.test.tsx -t 'reports optional HDF5 as unavailable'
+```
+
 ## Dynamical power on the M82 GTI
 
 For the direct display, use requested dt=0.06250001 s and segment

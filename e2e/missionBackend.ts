@@ -7,7 +7,7 @@ import { apiClient } from '@/api/client';
 import type { BackendStatus, BackendStatusSource } from '@/types/backendStatus';
 
 /** Track real loopback launches through the desktop lifecycle and status store. */
-export function missionBackend({ diagnosticCurves = false, dynamicalJobs = false, missionIO = false, crossWorkflows = false, simulatorWorkflows = false, simulatorRaces = false } = {}) {
+export function missionBackend({ diagnosticCurves = false, dynamicalJobs = false, missionIO = false, crossWorkflows = false, simulatorWorkflows = false, simulatorRaces = false, generalIO = false } = {}) {
   const listeners = new Set<(status: BackendStatus) => void>();
   const status = new BackendStatusStore(next => {
     for (const listener of listeners) listener(next);
@@ -31,7 +31,7 @@ export function missionBackend({ diagnosticCurves = false, dynamicalJobs = false
       let ready = false;
       return {
         async start() {
-          const args = ['-B', '-m', 'tests.serve_rxte_forms', String(port)];
+          const args = ['-B', '-m', generalIO ? 'tests.serve_io_forms' : 'tests.serve_rxte_forms', String(port)];
           if (diagnosticCurves) args.push('--diagnostic-curves');
           if (dynamicalJobs) args.push('--dynamical-jobs');
           if (missionIO) args.push('--mission-io');
@@ -96,6 +96,23 @@ export function missionBackend({ diagnosticCurves = false, dynamicalJobs = false
         },
         release() { if (current === control) current.send('release'); },
       };
+    },
+    async ioCommand<T>(command: {
+      action: 'grant' | 'reference' | 'requests' | 'corrupt-file' | 'recover-file' |
+        'empty' | 'seed' | 'replace' | 'hold' | 'wait' | 'release';
+      access?: 'read' | 'write';
+      name?: string;
+      route?: string;
+      kind?: 'spectrum' | 'lightcurve' | 'analysis_result';
+    }): Promise<T> {
+      if (!generalIO || !control) throw new Error('General I/O service is unavailable');
+      const current = control;
+      const response = once(current.output, 'line');
+      current.send(JSON.stringify(command));
+      const [line] = await response;
+      const data = JSON.parse(String(line)) as { result: T; error?: string };
+      if (data.error !== undefined) throw new Error(data.error);
+      return data.result;
     },
     async changeMissionWorkspace(action: 'replace-mission-header' | 'clear-mission-workspace') {
       if (!missionIO || !control) throw new Error('Mission I/O service is unavailable');
