@@ -982,3 +982,29 @@ of averages and omits a model-independent constant. Its
 twice the normalized gain. The optimum is unchanged. Check the saved
 views, axes, units, parameters and uncertainties to absolute and
 relative tolerances of 1e-12 for roundoff on this small grid.
+
+
+Toolbar quit and unsaved RXTE work
+-----------------------------------
+
+Reopen ``linear-results.srproj`` in a fresh source desktop. Note the
+main Electron process ID and wait for **Backend Ready**. Confirm that
+**MLE Fitting** restores the same fit ID and nine groups. Start the
+observer from ``python-backend`` with the actual PID and a destination
+that does not exist.
+
+.. code-block:: console
+
+   python -m tests.check_rxte_quit PID linear-results.srproj linear-quit.srproj
+
+After the ready message change **Store fit as** to
+``m82_constant_followup`` without running another fit. Click **Quit
+application** on the right toolbar and cancel. Check the draft, result
+ID and noise estimate. Repeat with **Close Window** and cancel. Use
+the toolbar again, choose **Save project and continue**, and save to
+the new destination within three minutes. The observer checks that
+Electron and its children exit within 30 seconds of publication, the
+original file is byte-identical, and the draft, photons, parent,
+fit and provenance survive. Verify exit code zero in the launcher.
+On macOS, closing the last clean window should keep the application
+and its backend running until explicitly quit.

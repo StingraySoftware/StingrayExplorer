@@ -233,7 +233,7 @@ const RightToolbar: React.FC<RightToolbarProps> = ({ visible = true }) => {
 
   const handleQuitApp = (): void => {
     if (window.electronAPI) {
-      window.electronAPI.closeWindow();
+      window.electronAPI.quitApplication();
     }
   };
 

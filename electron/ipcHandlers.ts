@@ -184,6 +184,13 @@ export function setupIpcHandlers(
     }
   });
 
+  // Use before-quit for the workspace decision and backend shutdown.
+  // macOS keeps the backend alive after an ordinary window close.
+  ipcMain.on('app:quit', (event) => {
+    if (!fromTrustedSender(event)) return;
+    app.quit();
+  });
+
   ipcMain.on('window:close', (event) => {
     if (!fromTrustedSender(event)) return;
     const window = BrowserWindow.fromWebContents(event.sender);

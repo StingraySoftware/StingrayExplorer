@@ -60,6 +60,8 @@ export interface ElectronAPI {
 
   closeWindow: () => void;
 
+  quitApplication: () => void;
+
   toggleFullscreen: () => void;
 
   openDevTools: () => void;

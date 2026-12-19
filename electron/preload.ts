@@ -150,6 +150,9 @@ const electronAPI = {
    */
   closeWindow: (): void => ipcRenderer.send('window:close'),
 
+  /** Request a protected application quit on every platform. */
+  quitApplication: (): void => ipcRenderer.send('app:quit'),
+
   /**
    * Toggle fullscreen mode
    */
