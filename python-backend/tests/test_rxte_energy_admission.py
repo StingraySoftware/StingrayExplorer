@@ -1,13 +1,20 @@
 """Refuse impossible grids on the actual M82 GTI before calling Stingray."""
 
+import numpy as np
 import pytest
 
 from services.color_service import ColorService
-from services.energy_grid import fft_segment_bytes, segment_counts, segment_grid_error, variance_grid_error
+from services.energy_grid import (
+    color_grid_error,
+    fft_segment_bytes,
+    segment_counts,
+    segment_grid_error,
+    variance_grid_error,
+)
 from services.job_memory import JobMemoryBudget
 from services.state_manager import StateManager
 from services.varenergy_service import VarEnergyService
-from tests.mission_rxte import load_observation
+from tests.mission_rxte import load_observation, observed_window
 
 
 @pytest.mark.parametrize("duration,low,high", [(8, 0.125, 1), (1e-8, 1e8, 2e8)])
@@ -52,8 +59,6 @@ def test_variance_and_colour_refuse_oversized_grids():
 
 
 def test_normal_colour_after_rejection():
-    import numpy as np
-
     state = StateManager()
     events = load_observation(state)
     svc = ColorService(state)
@@ -75,6 +80,40 @@ def test_normal_colour_after_rejection():
         hard = np.count_nonzero((energy >= 6) & (energy < 80))
         assert data["color1"][i] == pytest.approx(hard / soft, rel=1e-13)
         assert data["intensity"][i] == (hard + soft) / 8
+
+
+@pytest.mark.parametrize("duration", [None, 1 / 8])
+def test_colour_admission_counts_retained_result_columns(duration):
+    edges = np.arange(513, dtype=np.longdouble) / 8
+    windows = list(zip(edges[:-1], edges[1:], strict=True))
+    events = observed_window(windows if duration is None else ((0, 64),))
+    left = np.searchsorted(events.time, edges[:-1])
+    right = np.searchsorted(events.time, edges[1:])
+    assert len(events.time) == 2198
+    assert np.count_nonzero(right - left > 1) == 481
+
+    def admission(has_color2, budget):
+        return color_grid_error(
+            events.gti, duration, photon_count=len(events.time),
+            has_color2=has_color2, budget=budget,
+        )
+
+    assert "retained colour segments" in admission(True, 400 * 1024)
+    assert "retained colour segments" in admission(True, 550 * 1024)
+    assert admission(False, 550 * 1024) is None
+    assert admission(True, 700 * 1024) is None
+
+
+def test_colour_admission_allows_sparse_measured_windows():
+    events = observed_window()
+    duration = 1 / 1024
+    segments = segment_counts(events.gti, duration).sum()
+    assert segments == 65536
+    assert segments > 50 * (len(events.time) // 2)
+    assert color_grid_error(
+        events.gti, duration, photon_count=len(events.time),
+        has_color2=True, budget=8 * 1024**2,
+    ) is None
 
 
 def test_sub_tick_fft_boundary_storage_before_allocation():

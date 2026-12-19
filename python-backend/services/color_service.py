@@ -39,7 +39,7 @@ from models.event_selection import NonSpectralEventSelection
 
 from .analysis_helpers import analysis_event_copy, collect_warnings, finite_list, localize_fft_clock
 from .base_service import BaseService
-from .energy_grid import GTI_EPSILON, segment_counts, segment_grid_error
+from .energy_grid import GTI_EPSILON, color_grid_error, segment_counts
 from .event_selection import selection_record
 from .scientific_compatibility import time_segmented_events
 from .stored_results import output_name_error, publish_record, stored_result_field
@@ -288,10 +288,12 @@ class ColorService(BaseService):
                     None,
                 )
 
-            if segment_size is not None:
-                error = segment_grid_error(gti, segment_size)
-                if error:
-                    return self.create_result(False, None, error, None)
+            error = color_grid_error(
+                gti, segment_size, photon_count=len(event_list.time),
+                has_color2=has_color2,
+            )
+            if error:
+                return self.create_result(False, None, error, None)
 
             warnings: List[str] = []
             for label, soft, hard in (
