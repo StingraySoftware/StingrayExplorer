@@ -1,3 +1,4 @@
+import { ingestionFields } from '@/api/workbenchFields';
 import { onWorkspaceRestored, useWorkspaceState } from '@/api/workspaceSession';
 import React, { useState, useEffect, useEffectEvent, useCallback, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router';
@@ -236,17 +237,17 @@ const DataIngestionPage: React.FC = () => {
   const [selectedFiles, setSelectedFiles] = useState<GrantedFileSelection[]>([]);
   const selectedFilesRef = useRef<GrantedFileSelection[]>([]);
   const [fileNames, setFileNames] = useState<Record<string, string>>({});
-  const [fileFormat, setFileFormat] = useWorkspaceState<EventInputFormat>('DataIngestion/index.tsx:fileFormat:1', 'ogip');
+  const [fileFormat, setFileFormat] = useWorkspaceState<EventInputFormat>(ingestionFields.fileFormat, 'ogip');
   const automaticFormat = useRef(true);
   const [isLoading, setIsLoading] = useState<boolean>(false);
 
   // Batch file settings mode
-  const [useSameSettings, setUseSameSettings] = useWorkspaceState<boolean>('DataIngestion/index.tsx:useSameSettings:2', true);
+  const [useSameSettings, setUseSameSettings] = useWorkspaceState<boolean>(ingestionFields.useSameSettings, true);
   const [perFileConfigs, setPerFileConfigs] = useWorkspaceState<Record<string, PerFileUiConfig>>('DataIngestion:perFileConfigs', {});
   const [perFileRmfSelections, setPerFileRmfSelections] = useState<
     Record<string, GrantedFileSelection | undefined>
   >({});
-  const [expandedFileSettings, setExpandedFileSettings] = useWorkspaceState<Record<string, boolean>>('DataIngestion/index.tsx:expandedFileSettings:3', {});
+  const [expandedFileSettings, setExpandedFileSettings] = useWorkspaceState<Record<string, boolean>>(ingestionFields.expandedFileSettings, {});
 
   // Batch size info
   const [batchSizeInfo, setBatchSizeInfo] = useState<BatchSizeResult | null>(null);
@@ -262,23 +263,23 @@ const DataIngestionPage: React.FC = () => {
   // Note: batchResult removed - job queue handles results in sidebar
 
   // Advanced options state
-  const [showAdvancedOptions, setShowAdvancedOptions] = useWorkspaceState<boolean>('DataIngestion/index.tsx:showAdvancedOptions:4', false);
+  const [showAdvancedOptions, setShowAdvancedOptions] = useWorkspaceState<boolean>(ingestionFields.showAdvancedOptions, false);
   const [rmfSelection, setRmfSelection] = useState<GrantedFileSelection | null>(null);
-  const [additionalColumns, setAdditionalColumns] = useWorkspaceState<string>('DataIngestion/index.tsx:additionalColumns:5', '');
+  const [additionalColumns, setAdditionalColumns] = useWorkspaceState<string>(ingestionFields.additionalColumns, '');
   const [fileSizeInfo, setFileSizeInfo] = useState<FileSizeInfo | null>(null);
   const [isCheckingFileSize, setIsCheckingFileSize] = useState<boolean>(false);
 
   // Notes/Comments for the data
-  const [eventNotes, setEventNotes] = useWorkspaceState<string>('DataIngestion/index.tsx:eventNotes:8', '');
+  const [eventNotes, setEventNotes] = useWorkspaceState<string>(ingestionFields.eventNotes, '');
 
 
   // Advanced loading options
-  const [highPrecision, setHighPrecision] = useWorkspaceState<boolean>('DataIngestion/index.tsx:highPrecision:9', false);
-  const [skipChecks, setSkipChecks] = useWorkspaceState<boolean>('DataIngestion/index.tsx:skipChecks:10', false);
+  const [highPrecision, setHighPrecision] = useWorkspaceState<boolean>(ingestionFields.highPrecision, false);
+  const [skipChecks, setSkipChecks] = useWorkspaceState<boolean>(ingestionFields.skipChecks, false);
 
   // True lazy loading options
   const [useTrueLazyLoading, setUseTrueLazyLoading] = useWorkspaceState<boolean>('DataIngestion:useTrueLazyLoading', false);
-  const [trueLazyMode, setTrueLazyMode] = useWorkspaceState<'time_range' | 'event_count'>('DataIngestion/index.tsx:trueLazyMode:11', 'time_range');
+  const [trueLazyMode, setTrueLazyMode] = useWorkspaceState<'time_range' | 'event_count'>(ingestionFields.trueLazyMode, 'time_range');
   const [timeRangeStart, setTimeRangeStart] = usePartialInput(partialKeys.start, 0);
   const [timeRangeEnd, setTimeRangeEnd] = usePartialInput(partialKeys.end, 100);
   const [timeOrigin, setTimeOrigin] = useWorkspaceState<TimeOrigin>('DataIngestion:timeOrigin', 'auto');
@@ -294,12 +295,12 @@ const DataIngestionPage: React.FC = () => {
   }, []);
 
   // Tab state for data input method
-  const [dataInputTab, setDataInputTab] = useWorkspaceState<number>('DataIngestion/index.tsx:dataInputTab:16', 0);
+  const [dataInputTab, setDataInputTab] = useWorkspaceState<number>(ingestionFields.dataInputTab, 0);
 
   // Form state - URL Loading
   const [urlInput, setUrlInput] = useState<string>('');
-  const [urlEventListName, setUrlEventListName] = useWorkspaceState<string>('DataIngestion/index.tsx:urlEventListName:17', '');
-  const [urlFormat, setUrlFormat] = useWorkspaceState<EventInputFormat>('DataIngestion/index.tsx:urlFormat:18', 'ogip');
+  const [urlEventListName, setUrlEventListName] = useWorkspaceState<string>(ingestionFields.urlEventListName, '');
+  const [urlFormat, setUrlFormat] = useWorkspaceState<EventInputFormat>(ingestionFields.urlFormat, 'ogip');
   const [isLoadingUrl, setIsLoadingUrl] = useState<boolean>(false);
   // Note: urlDownloadProgress removed - job queue handles progress in sidebar
 
@@ -327,12 +328,12 @@ const DataIngestionPage: React.FC = () => {
   const [fullPreviewOpen, setFullPreviewOpen] = useState<boolean>(false);
   const [fullPreviewLoading, setFullPreviewLoading] = useState<boolean>(false);
   const [fullPreviewData, setFullPreviewData] = useState<EventListFullPreview | null>(null);
-  const [previewTabValue, setPreviewTabValue] = useWorkspaceState<number>('DataIngestion/index.tsx:previewTabValue:20', 0);
+  const [previewTabValue, setPreviewTabValue] = useWorkspaceState<number>(ingestionFields.previewTabValue, 0);
 
   // Save format dialog state
   const [saveFormatDialogOpen, setSaveFormatDialogOpen] = useState<boolean>(false);
-  const [saveEventListName, setSaveEventListName] = useWorkspaceState<string>('DataIngestion/index.tsx:saveEventListName:21', '');
-  const [selectedSaveFormat, setSelectedSaveFormat] = useWorkspaceState<LegacySaveFormat>('DataIngestion/index.tsx:selectedSaveFormat:22', 'hdf5');
+  const [saveEventListName, setSaveEventListName] = useWorkspaceState<string>(ingestionFields.saveEventListName, '');
+  const [selectedSaveFormat, setSelectedSaveFormat] = useWorkspaceState<LegacySaveFormat>(ingestionFields.selectedSaveFormat, 'hdf5');
   const [availableSaveFormats, setAvailableSaveFormats] = useState<LegacySaveFormat[]>([]);
   const [hdf5UnavailableReason, setHdf5UnavailableReason] = useState<string | null>(null);
   const [saveFormatsLoadingName, setSaveFormatsLoadingName] = useState<string | null>(null);

@@ -1,3 +1,4 @@
+import { limitsFields } from '@/api/workbenchFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import { Box, Stack, ToggleButton, ToggleButtonGroup } from '@mui/material';
 import {
@@ -9,7 +10,7 @@ import {
 type LimitTool = 'confidence' | 'upper' | 'convert';
 
 export function LimitsWorkbench() {
-  const [tool, setTool] = useWorkspaceState<LimitTool>('Utilities/StatisticalFunctions/LimitsWorkbench.tsx:tool:1', 'confidence');
+  const [tool, setTool] = useWorkspaceState<LimitTool>(limitsFields.tool, 'confidence');
 
   return (
     <Stack spacing={2}>

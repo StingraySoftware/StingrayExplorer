@@ -1,3 +1,4 @@
+import { gtiSetsFields } from '@/api/workbenchFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, { useMemo } from 'react';
 import {
@@ -53,13 +54,13 @@ const SetOperationsPanel: React.FC<SetOperationsPanelProps> = ({
   timeReference,
   onTimeReferenceChange,
 }) => {
-  const [rightRows, setRightRows] = useWorkspaceState('Utilities/GTI/SetOperationsPanel.tsx:rightRows:1', '');
-  const [operation, setOperation] = useWorkspaceState<GtiSetOperation>('Utilities/GTI/SetOperationsPanel.tsx:operation:2', 'intersection');
+  const [rightRows, setRightRows] = useWorkspaceState(gtiSetsFields.rightRows, '');
+  const [operation, setOperation] = useWorkspaceState<GtiSetOperation>(gtiSetsFields.operation, 'intersection');
   const leftParsed = useMemo(() => parseStrictGtis(leftRows, 'Left GTIs'), [leftRows]);
   const rightParsed = useMemo(() => parseStrictGtis(rightRows, 'Right GTIs'), [rightRows]);
   const setRunner = useAnalysisRunner<GtiSetOperationData>('GTI set operation');
-  const [observationStart, setObservationStart] = useWorkspaceState('Utilities/GTI/SetOperationsPanel.tsx:observationStart:3', '');
-  const [observationStop, setObservationStop] = useWorkspaceState('Utilities/GTI/SetOperationsPanel.tsx:observationStop:4', '');
+  const [observationStart, setObservationStart] = useWorkspaceState(gtiSetsFields.observationStart, '');
+  const [observationStop, setObservationStop] = useWorkspaceState(gtiSetsFields.observationStop, '');
   const startNumber = finiteNumber(observationStart);
   const stopNumber = finiteNumber(observationStop);
   const badRangeError =

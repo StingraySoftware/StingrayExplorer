@@ -1,3 +1,4 @@
+import { ioFields } from '@/api/workbenchFields';
 import StoredResults from './StoredResults';
 import { observation, PrestoForm, type PrestoDraft } from './PrestoForm';
 import { TableImport, selectExportDigest } from './TableImport';
@@ -409,13 +410,13 @@ const RmfPanel: React.FC<RmfPanelProps> = ({
   const lookup = parseNumber(lookupText);
   const lookupValid = !lookupText.trim() || (lookup !== null && lookup >= 0 &&
     (lookupKind === 'energy_kev' || (lookupKind === 'channel' && Number.isSafeInteger(lookup))));
-  const [piText, setPiText] = useWorkspaceState('Utilities/IO/index.tsx:piText:1', '');
+  const [piText, setPiText] = useWorkspaceState(ioFields.piText, '');
   const [sourceId, setSourceId] = useWorkspaceState('Utilities/IO:rmf:sourceId', '');
-  const [sourceEventList, setSourceEventList] = useWorkspaceState('Utilities/IO/index.tsx:sourceEventList:2', '');
+  const [sourceEventList, setSourceEventList] = useWorkspaceState(ioFields.sourceEventList, '');
   const source = useEventLists().data?.find(item =>
     item.name === sourceEventList && (!sourceId || item.dataset_id === sourceId)
   );
-  const [saveAs, setSaveAs] = useWorkspaceState('Utilities/IO/index.tsx:saveAs:3', '');
+  const [saveAs, setSaveAs] = useWorkspaceState(ioFields.saveAs, '');
   const [piResultSignature, setPiResultSignature] = useState<string | null>(null);
   const [piRequestSignature, setPiRequestSignature] = useState<string | null>(null);
   const [eventResultSignature, setEventResultSignature] = useState<string | null>(null);
@@ -680,7 +681,7 @@ const RmfPanel: React.FC<RmfPanelProps> = ({
               <UtilityWarnings warnings={piResult.warnings} />
               {plot && plot.pi.length > 0 ? (
                 <Paper variant="outlined" sx={{ p: 1 }}>
-                  <PlotlyChart workspaceKey='Utilities/IO/index.tsx:chart:1'                     height={330}
+                  <PlotlyChart workspaceKey={ioFields.piChart}                     height={330}
                     data={[
                       {
                         x: plot.pi,
@@ -821,7 +822,7 @@ const RmfPanel: React.FC<RmfPanelProps> = ({
                 />
                 {eventResult.plot.arrays[0].length > 0 ? (
                   <Paper variant="outlined" sx={{ p: 1 }}>
-                    <PlotlyChart workspaceKey='Utilities/IO/index.tsx:chart:2'                       height={330}
+                    <PlotlyChart workspaceKey={ioFields.eventChart}                       height={330}
                       data={[
                         {
                           x: eventResult.plot.arrays[0],

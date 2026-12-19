@@ -1,3 +1,4 @@
+import { gtiMaskFields } from '@/api/workbenchFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, { useCallback, useMemo, useState } from 'react';
 import { Alert, Button, Card, CardContent, Grid, Paper, Stack, TextField, Typography } from '@mui/material';
@@ -34,7 +35,7 @@ interface MaskSavePanelProps {
 const MaskSavePanel: React.FC<MaskSavePanelProps> = ({ inspectedRows, rows, onRowsChange }) => {
   const queryClient = useQueryClient();
   const { data: eventLists } = useEventLists();
-  const [eventListName, setEventListName] = useWorkspaceState('Utilities/GTI/MaskSavePanel.tsx:eventListName:1', '');
+  const [eventListName, setEventListName] = useWorkspaceState(gtiMaskFields.eventListName, '');
   const [datasetId, setDatasetId] = useWorkspaceState('Utilities/GTI/MaskSavePanel:datasetId', '');
   const [destinationName, setDestinationName] = useWorkspaceState('Utilities/GTI/MaskSavePanel:destinationName', '');
   const [previewedSignature, setPreviewedSignature] = useState<string | null>(null);
@@ -294,7 +295,7 @@ const MaskSavePanel: React.FC<MaskSavePanelProps> = ({ inspectedRows, rows, onRo
                 <Typography variant="subtitle2" sx={{ px: 1, pt: 0.5 }}>
                   Bounded event-mask plot preview
                 </Typography>
-                <PlotlyChart workspaceKey='Utilities/GTI/MaskSavePanel.tsx:chart:1'                   height={300}
+                <PlotlyChart workspaceKey={gtiMaskFields.chart}                   height={300}
                   data={[
                     {
                       type: 'scattergl',

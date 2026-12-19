@@ -1,3 +1,4 @@
+import { gaussianFields } from '@/api/workbenchFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import { type FormEvent } from 'react';
 import {
@@ -23,9 +24,9 @@ import { finiteNumber } from './validation';
 type InputMode = 'probability' | 'log_probability';
 
 export function GaussianPanel() {
-  const [inputMode, setInputMode] = useWorkspaceState<InputMode>('Utilities/StatisticalFunctions/GaussianPanel.tsx:inputMode:1', 'probability');
-  const [rawValue, setRawValue] = useWorkspaceState('Utilities/StatisticalFunctions/GaussianPanel.tsx:rawValue:2', '0.0027');
-  const [sidedness, setSidedness] = useWorkspaceState<StatisticalSidedness>('Utilities/StatisticalFunctions/GaussianPanel.tsx:sidedness:3', 'one-sided');
+  const [inputMode, setInputMode] = useWorkspaceState<InputMode>(gaussianFields.inputMode, 'probability');
+  const [rawValue, setRawValue] = useWorkspaceState(gaussianFields.rawValue, '0.0027');
+  const [sidedness, setSidedness] = useWorkspaceState<StatisticalSidedness>(gaussianFields.sidedness, 'one-sided');
   const runner = useAnalysisRunner<GaussianResult>('Gaussian Significance');
 
   const parsed = finiteNumber(

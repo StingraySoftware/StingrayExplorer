@@ -1,3 +1,4 @@
+import { gtiPlotFields } from '@/api/workbenchFields';
 import React, { useId } from 'react';
 import AddIcon from '@mui/icons-material/Add';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutlined';
@@ -329,7 +330,7 @@ export const IntervalResult: React.FC<{
               {payload.plot.source_points.toLocaleString()} source intervals. The table above remains exact.
             </Typography>
           ) : null}
-          <PlotlyChart workspaceKey='Utilities/GTI/GtiCommon.tsx:chart:1'             data={intervalTrace(payload, title)}
+          <PlotlyChart workspaceKey={gtiPlotFields.chart}             data={intervalTrace(payload, title)}
             height={320}
             layout={{
               xaxis: { title: { text: 'Mission/relative time (s)' } },

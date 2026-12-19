@@ -1,3 +1,4 @@
+import { gtiFields } from '@/api/workbenchFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, { useCallback, useState } from 'react';
 import { Box, Paper, Tab, Tabs } from '@mui/material';
@@ -21,15 +22,15 @@ const TAB_LABELS = [
 ] as const;
 
 const GTIPage: React.FC = () => {
-  const [tab, setTab] = useWorkspaceState('Utilities/GTI/index.tsx:tab:1', 0);
+  const [tab, setTab] = useWorkspaceState(gtiFields.tab, 0);
   const [inspectedRows, setInspectedRows] = useState<InspectedGtiRows | null>(null);
-  const [setRows, setSetRows] = useWorkspaceState('Utilities/GTI/index.tsx:setRows:2', '');
+  const [setRows, setSetRows] = useWorkspaceState(gtiFields.setRows, '');
   const [setTimeReference, setSetTimeReference] =
-    useWorkspaceState<GtiTimeReference>('Utilities/GTI/index.tsx:setTimeReference:3', 'absolute_mission_time');
-  const [maskRows, setMaskRows] = useWorkspaceState('Utilities/GTI/index.tsx:maskRows:4', '');
-  const [segmentRows, setSegmentRows] = useWorkspaceState('Utilities/GTI/index.tsx:segmentRows:5', '');
+    useWorkspaceState<GtiTimeReference>(gtiFields.setTimeReference, 'absolute_mission_time');
+  const [maskRows, setMaskRows] = useWorkspaceState(gtiFields.maskRows, '');
+  const [segmentRows, setSegmentRows] = useWorkspaceState(gtiFields.segmentRows, '');
   const [segmentTimeReference, setSegmentTimeReference] =
-    useWorkspaceState<GtiTimeReference>('Utilities/GTI/index.tsx:segmentTimeReference:6', 'absolute_mission_time');
+    useWorkspaceState<GtiTimeReference>(gtiFields.segmentTimeReference, 'absolute_mission_time');
 
   const useValidatedRows = useCallback(
     (rows: string, reference: GtiTimeReference): void => {

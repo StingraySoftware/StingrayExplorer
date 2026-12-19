@@ -1,3 +1,4 @@
+import { confidenceFields, modulationFields, upperLimitFields } from '@/api/workbenchFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import { type FormEvent, type ReactNode } from 'react';
 import {
@@ -26,7 +27,6 @@ import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
 import { ResultFrame, SubmitButton } from './WorkbenchComponents';
 import { type ParsedField, count, finiteNumber, probability } from './validation';
 
-const KEY = 'Utilities/StatisticalFunctions/LimitPanels.tsx';
 
 function nonNegative(raw: string, label: string): ParsedField {
   const parsed = finiteNumber(raw, label);
@@ -81,10 +81,10 @@ function PowerConventionSelect({
 }
 
 export function ConfidenceLimitsPanel() {
-  const [rawPower, setRawPower] = useWorkspaceState(`${KEY}:confidence:power:1`, '150');
-  const [rawN, setRawN] = useWorkspaceState(`${KEY}:confidence:n:1`, '1');
-  const [rawConfidence, setRawConfidence] = useWorkspaceState(`${KEY}:confidence:c:1`, '0.95');
-  const [averaged, setAveraged] = useWorkspaceState(`${KEY}:confidence:averaged:1`, false);
+  const [rawPower, setRawPower] = useWorkspaceState(confidenceFields.power, '150');
+  const [rawN, setRawN] = useWorkspaceState(confidenceFields.n, '1');
+  const [rawConfidence, setRawConfidence] = useWorkspaceState(confidenceFields.c, '0.95');
+  const [averaged, setAveraged] = useWorkspaceState(confidenceFields.averaged, false);
   const runner = useAnalysisRunner<ConfidenceLimitsResult>('Power Confidence Limits');
 
   const power = nonNegative(rawPower, 'Signal power');
@@ -177,13 +177,13 @@ export function ConfidenceLimitsPanel() {
 }
 
 export function UpperLimitsPanel() {
-  const [rawPower, setRawPower] = useWorkspaceState(`${KEY}:upper:power:1`, '40');
-  const [rawN, setRawN] = useWorkspaceState(`${KEY}:upper:n:1`, '1');
-  const [rawConfidence, setRawConfidence] = useWorkspaceState(`${KEY}:upper:c:1`, '0.95');
-  const [averaged, setAveraged] = useWorkspaceState(`${KEY}:upper:averaged:1`, false);
-  const [rawCounts, setRawCounts] = useWorkspaceState(`${KEY}:upper:counts:1`, '');
-  const [fftCorr, setFftCorr] = useWorkspaceState(`${KEY}:upper:fftCorr:1`, false);
-  const [rawNyquist, setRawNyquist] = useWorkspaceState(`${KEY}:upper:nyquist:1`, '0');
+  const [rawPower, setRawPower] = useWorkspaceState(upperLimitFields.power, '40');
+  const [rawN, setRawN] = useWorkspaceState(upperLimitFields.n, '1');
+  const [rawConfidence, setRawConfidence] = useWorkspaceState(upperLimitFields.c, '0.95');
+  const [averaged, setAveraged] = useWorkspaceState(upperLimitFields.averaged, false);
+  const [rawCounts, setRawCounts] = useWorkspaceState(upperLimitFields.counts, '');
+  const [fftCorr, setFftCorr] = useWorkspaceState(upperLimitFields.fftCorr, false);
+  const [rawNyquist, setRawNyquist] = useWorkspaceState(upperLimitFields.nyquist, '0');
   const runner = useAnalysisRunner<UpperLimitsResult>('Signal Upper Limits');
 
   const power = nonNegative(rawPower, 'Measured power');
@@ -338,9 +338,9 @@ const QUANTITY_LABELS: Record<ModulationQuantity, string> = {
 };
 
 export function ModulationConversionPanel() {
-  const [quantity, setQuantity] = useWorkspaceState<ModulationQuantity>(`${KEY}:convert:quantity:1`, 'amplitude');
-  const [rawValue, setRawValue] = useWorkspaceState(`${KEY}:convert:value:1`, '0.1');
-  const [rawCounts, setRawCounts] = useWorkspaceState(`${KEY}:convert:counts:1`, '');
+  const [quantity, setQuantity] = useWorkspaceState<ModulationQuantity>(modulationFields.quantity, 'amplitude');
+  const [rawValue, setRawValue] = useWorkspaceState(modulationFields.value, '0.1');
+  const [rawCounts, setRawCounts] = useWorkspaceState(modulationFields.counts, '');
   const runner = useAnalysisRunner<ModulationConversionResult>('Modulation Conversion');
 
   const parsedValue = nonNegative(rawValue, 'Value');

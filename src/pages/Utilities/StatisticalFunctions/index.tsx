@@ -1,3 +1,4 @@
+import { statisticsFields } from '@/api/workbenchFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import {} from 'react';
 import { Alert, Card, Tab, Tabs } from '@mui/material';
@@ -18,7 +19,7 @@ const TAB_LABELS = [
 ];
 
 export default function StatisticalFunctionsPage() {
-  const [tab, setTab] = useWorkspaceState('Utilities/StatisticalFunctions/index.tsx:tab:1', 0);
+  const [tab, setTab] = useWorkspaceState(statisticsFields.tab, 0);
 
   return (
     <PageTemplate

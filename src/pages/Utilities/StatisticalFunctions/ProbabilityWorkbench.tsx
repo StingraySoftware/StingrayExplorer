@@ -1,3 +1,4 @@
+import { probabilityFields } from '@/api/workbenchFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import {} from 'react';
 import { Box, Stack, ToggleButton, ToggleButtonGroup } from '@mui/material';
@@ -7,7 +8,7 @@ import { TrialCorrectionPanel } from './TrialCorrectionPanel';
 type ProbabilityTool = 'gaussian' | 'trials';
 
 export function ProbabilityWorkbench() {
-  const [tool, setTool] = useWorkspaceState<ProbabilityTool>('Utilities/StatisticalFunctions/ProbabilityWorkbench.tsx:tool:1', 'gaussian');
+  const [tool, setTool] = useWorkspaceState<ProbabilityTool>(probabilityFields.tool, 'gaussian');
 
   return (
     <Stack spacing={2}>

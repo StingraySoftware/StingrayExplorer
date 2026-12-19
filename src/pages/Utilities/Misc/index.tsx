@@ -1,3 +1,4 @@
+import { baselineFields, energyRangesFields, errorsFields, miscFields, rebinFields, samplingFields, windowFields } from '@/api/workbenchFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React from 'react';
 import {
@@ -250,14 +251,14 @@ function ResultCard<T extends UtilityData>({
 }
 
 function RebinWorkbench({ capabilities }: { capabilities?: MiscCapabilities }): React.ReactElement {
-  const [mode, setMode] = useWorkspaceState<RebinMode>('Utilities/Misc/index.tsx:mode:1', 'linear');
-  const [xText, setXText] = useWorkspaceState('Utilities/Misc/index.tsx:xText:2', '');
-  const [yText, setYText] = useWorkspaceState('Utilities/Misc/index.tsx:yText:3', '');
+  const [mode, setMode] = useWorkspaceState<RebinMode>(rebinFields.mode, 'linear');
+  const [xText, setXText] = useWorkspaceState(rebinFields.xText, '');
+  const [yText, setYText] = useWorkspaceState(rebinFields.yText, '');
   const [errorText, setErrorText] = React.useState('');
-  const [resolution, setResolution] = useWorkspaceState('Utilities/Misc/index.tsx:resolution:4', '2');
-  const [factor, setFactor] = useWorkspaceState('Utilities/Misc/index.tsx:factor:5', '0.1');
-  const [oldResolution, setOldResolution] = useWorkspaceState('Utilities/Misc/index.tsx:oldResolution:6', '');
-  const [method, setMethod] = useWorkspaceState<'sum' | 'mean'>('Utilities/Misc/index.tsx:method:7', 'sum');
+  const [resolution, setResolution] = useWorkspaceState(rebinFields.resolution, '2');
+  const [factor, setFactor] = useWorkspaceState(rebinFields.factor, '0.1');
+  const [oldResolution, setOldResolution] = useWorkspaceState(rebinFields.oldResolution, '');
+  const [method, setMethod] = useWorkspaceState<'sum' | 'mean'>(rebinFields.method, 'sum');
   const linearRunner = useAnalysisRunner<RebinData>('Linear rebinning');
   const logarithmicRunner = useAnalysisRunner<RebinData>('Logarithmic rebinning');
   const activeRunner = mode === 'linear' ? linearRunner : logarithmicRunner;
@@ -521,7 +522,7 @@ function RebinWorkbench({ capabilities }: { capabilities?: MiscCapabilities }): 
                   x and every dx use the same input unit. Mean preserves y units; sum reports the
                   summed y quantity. {result.error_semantics ?? 'No uncertainties were supplied.'}
                 </Alert>
-                <PlotlyChart workspaceKey='Utilities/Misc/index.tsx:chart:1'                   data={traces}
+                <PlotlyChart workspaceKey={rebinFields.chart}                   data={traces}
                   layout={{
                     showlegend: true,
                     xaxis: { title: { text: 'x (input units)' } },
@@ -562,12 +563,12 @@ function RebinWorkbench({ capabilities }: { capabilities?: MiscCapabilities }): 
 }
 
 function BaselineWorkbench({ capabilities }: { capabilities?: MiscCapabilities }): React.ReactElement {
-  const [xText, setXText] = useWorkspaceState('Utilities/Misc/index.tsx:xText:8', '');
-  const [yText, setYText] = useWorkspaceState('Utilities/Misc/index.tsx:yText:9', '');
-  const [lambda, setLambda] = useWorkspaceState('Utilities/Misc/index.tsx:lambda:10', '100000000000');
-  const [asymmetry, setAsymmetry] = useWorkspaceState('Utilities/Misc/index.tsx:asymmetry:11', '0.001');
-  const [iterations, setIterations] = useWorkspaceState('Utilities/Misc/index.tsx:iterations:12', '10');
-  const [offsetCorrection, setOffsetCorrection] = useWorkspaceState('Utilities/Misc/index.tsx:offsetCorrection:13', false);
+  const [xText, setXText] = useWorkspaceState(baselineFields.xText, '');
+  const [yText, setYText] = useWorkspaceState(baselineFields.yText, '');
+  const [lambda, setLambda] = useWorkspaceState(baselineFields.lambda, '100000000000');
+  const [asymmetry, setAsymmetry] = useWorkspaceState(baselineFields.asymmetry, '0.001');
+  const [iterations, setIterations] = useWorkspaceState(baselineFields.iterations, '10');
+  const [offsetCorrection, setOffsetCorrection] = useWorkspaceState(baselineFields.offsetCorrection, false);
   const runner = useAnalysisRunner<BaselineData>('Baseline estimation');
   const maxValues = capabilities?.limits.max_array_values;
   const x = React.useMemo(
@@ -640,7 +641,7 @@ function BaselineWorkbench({ capabilities }: { capabilities?: MiscCapabilities }
             return (
               <>
                 <Alert severity="info">x keeps the supplied x unit. Original, baseline and corrected values all share the supplied y unit; corrected = original − baseline.</Alert>
-                <PlotlyChart workspaceKey='Utilities/Misc/index.tsx:chart:2' data={[
+                <PlotlyChart workspaceKey={baselineFields.chart} data={[
                   { x: values.x ?? [], y: values.original ?? [], type: 'scattergl', mode: 'lines', name: 'Original' } as Data,
                   { x: values.x ?? [], y: values.baseline ?? [], type: 'scattergl', mode: 'lines', name: 'Baseline' } as Data,
                   { x: values.x ?? [], y: values.corrected ?? [], type: 'scattergl', mode: 'lines', name: 'Corrected' } as Data,
@@ -658,8 +659,8 @@ function BaselineWorkbench({ capabilities }: { capabilities?: MiscCapabilities }
 }
 
 function WindowWorkbench({ capabilities }: { capabilities?: MiscCapabilities }): React.ReactElement {
-  const [sampleCount, setSampleCount] = useWorkspaceState('Utilities/Misc/index.tsx:sampleCount:14', '64');
-  const [windowType, setWindowType] = useWorkspaceState('Utilities/Misc/index.tsx:windowType:15', '');
+  const [sampleCount, setSampleCount] = useWorkspaceState(windowFields.sampleCount, '64');
+  const [windowType, setWindowType] = useWorkspaceState(windowFields.windowType, '');
   const runner = useAnalysisRunner<WindowData>('Window generation');
   React.useEffect(() => {
     if (!windowType && capabilities?.window_types.length) setWindowType(capabilities.window_types[0]);
@@ -714,7 +715,7 @@ function WindowWorkbench({ capabilities }: { capabilities?: MiscCapabilities }):
             return (
               <>
                 <Alert severity="info">Sample index and coefficients are dimensionless. ENBW is reported in FFT-bin units; coherent gain is the coefficient mean.</Alert>
-                <PlotlyChart workspaceKey='Utilities/Misc/index.tsx:chart:3' data={[{ x: previewValues(result.plot_preview, 'sample_index'), y: previewValues(result.plot_preview, 'window'), type: 'scattergl', mode: 'lines', name: result.window_type } as Data]} layout={{ xaxis: { title: { text: 'Sample index' } }, yaxis: { title: { text: 'Window coefficient' } } }} />
+                <PlotlyChart workspaceKey={windowFields.chart} data={[{ x: previewValues(result.plot_preview, 'sample_index'), y: previewValues(result.plot_preview, 'window'), type: 'scattergl', mode: 'lines', name: result.window_type } as Data]} layout={{ xaxis: { title: { text: 'Sample index' } }, yaxis: { title: { text: 'Window coefficient' } } }} />
                 <Grid container spacing={2}>
                   <Grid
                     size={{
@@ -737,13 +738,13 @@ function WindowWorkbench({ capabilities }: { capabilities?: MiscCapabilities }):
 }
 
 function SamplingWorkbench({ capabilities }: { capabilities?: MiscCapabilities }): React.ReactElement {
-  const [mode, setMode] = useWorkspaceState<SamplingMode>('Utilities/Misc/index.tsx:mode:16', 'optimal');
-  const [fftLength, setFftLength] = useWorkspaceState('Utilities/Misc/index.tsx:fftLength:17', '512');
-  const [proposedBinTime, setProposedBinTime] = useWorkspaceState('Utilities/Misc/index.tsx:proposedBinTime:18', '2.1');
-  const [powerValue, setPowerValue] = useWorkspaceState('Utilities/Misc/index.tsx:powerValue:19', '6');
-  const [segmentSize, setSegmentSize] = useWorkspaceState('Utilities/Misc/index.tsx:segmentSize:20', '10.1');
-  const [dt, setDt] = useWorkspaceState('Utilities/Misc/index.tsx:dt:21', '1');
-  const [tolerance, setTolerance] = useWorkspaceState('Utilities/Misc/index.tsx:tolerance:22', '0.01');
+  const [mode, setMode] = useWorkspaceState<SamplingMode>(samplingFields.mode, 'optimal');
+  const [fftLength, setFftLength] = useWorkspaceState(samplingFields.fftLength, '512');
+  const [proposedBinTime, setProposedBinTime] = useWorkspaceState(samplingFields.proposedBinTime, '2.1');
+  const [powerValue, setPowerValue] = useWorkspaceState(samplingFields.powerValue, '6');
+  const [segmentSize, setSegmentSize] = useWorkspaceState(samplingFields.segmentSize, '10.1');
+  const [dt, setDt] = useWorkspaceState(samplingFields.dt, '1');
+  const [tolerance, setTolerance] = useWorkspaceState(samplingFields.tolerance, '0.01');
   type SamplingResult = OptimalBinTimeData | NearestPowerOfTwoData | SegmentSizeData;
   const optimalRunner = useAnalysisRunner<SamplingResult>('Optimal FFT bin time');
   const powerRunner = useAnalysisRunner<SamplingResult>('Nearest power of two');
@@ -838,10 +839,10 @@ function SamplingWorkbench({ capabilities }: { capabilities?: MiscCapabilities }
 }
 
 function ErrorWorkbench({ capabilities }: { capabilities?: MiscCapabilities }): React.ReactElement {
-  const [mode, setMode] = useWorkspaceState<ErrorMode>('Utilities/Misc/index.tsx:mode:23', 'poisson');
-  const [countsText, setCountsText] = useWorkspaceState('Utilities/Misc/index.tsx:countsText:24', '');
-  const [matrixText, setMatrixText] = useWorkspaceState('Utilities/Misc/index.tsx:matrixText:25', '');
-  const [meanText, setMeanText] = useWorkspaceState('Utilities/Misc/index.tsx:meanText:26', '');
+  const [mode, setMode] = useWorkspaceState<ErrorMode>(errorsFields.mode, 'poisson');
+  const [countsText, setCountsText] = useWorkspaceState(errorsFields.countsText, '');
+  const [matrixText, setMatrixText] = useWorkspaceState(errorsFields.matrixText, '');
+  const [meanText, setMeanText] = useWorkspaceState(errorsFields.meanText, '');
   type ErrorResult = PoissonErrorData | StandardErrorData;
   const poissonRunner = useAnalysisRunner<ErrorResult>('Poisson errors');
   const standardRunner = useAnalysisRunner<ErrorResult>('Standard error');
@@ -917,7 +918,7 @@ function ErrorWorkbench({ capabilities }: { capabilities?: MiscCapabilities }): 
             const rows = value.counts.map((count, index) => ({ index, count, error: value.symmetric_error[index] }));
             return <>
               <Alert severity="info">{value.assumptions} Count and error units are counts; the confidence convention is {value.confidence_sigma}σ.</Alert>
-              <PlotlyChart workspaceKey='Utilities/Misc/index.tsx:chart:4' data={[{ x: previewValues(value.plot_preview, 'counts'), y: previewValues(value.plot_preview, 'symmetric_error'), type: 'scattergl', mode: 'markers', name: '1σ error' } as Data]} layout={{ xaxis: { title: { text: 'Observed counts' } }, yaxis: { title: { text: 'Symmetric 1σ error (counts)' } } }} />
+              <PlotlyChart workspaceKey={errorsFields.poissonChart} data={[{ x: previewValues(value.plot_preview, 'counts'), y: previewValues(value.plot_preview, 'symmetric_error'), type: 'scattergl', mode: 'markers', name: '1σ error' } as Data]} layout={{ xaxis: { title: { text: 'Observed counts' } }, yaxis: { title: { text: 'Symmetric 1σ error (counts)' } } }} />
               <NumericResultTable title="Exact Poisson errors" columns={[{ key: 'index', label: 'Index' }, { key: 'count', label: 'Count' }, { key: 'error', label: 'Symmetric 1σ error' }]} rows={rows} />
             </>;
           })() : (() => {
@@ -925,7 +926,7 @@ function ErrorWorkbench({ capabilities }: { capabilities?: MiscCapabilities }): 
             const rows = value.mean.map((mean, index) => ({ column: index, mean, sampleMean: value.calculated_sample_mean[index], standardError: value.standard_error[index] }));
             return <>
               <Alert severity="info">{value.assumptions} Mean and standard error retain each input column's units. Samples: {value.sample_count}; mean source: {value.mean_source}.</Alert>
-              <PlotlyChart workspaceKey='Utilities/Misc/index.tsx:chart:5' data={[{ x: previewValues(value.plot_preview, 'column_index'), y: previewValues(value.plot_preview, 'mean'), error_y: { type: 'data', array: previewValues(value.plot_preview, 'standard_error'), visible: true }, type: 'scattergl', mode: 'markers', name: 'Mean ± SEM' } as Data]} layout={{ xaxis: { title: { text: 'Column index' } }, yaxis: { title: { text: 'Mean ± standard error (column units)' } } }} />
+              <PlotlyChart workspaceKey={errorsFields.meanChart} data={[{ x: previewValues(value.plot_preview, 'column_index'), y: previewValues(value.plot_preview, 'mean'), error_y: { type: 'data', array: previewValues(value.plot_preview, 'standard_error'), visible: true }, type: 'scattergl', mode: 'markers', name: 'Mean ± SEM' } as Data]} layout={{ xaxis: { title: { text: 'Column index' } }, yaxis: { title: { text: 'Mean ± standard error (column units)' } } }} />
               <NumericResultTable title="Exact standard errors" columns={[{ key: 'column', label: 'Column' }, { key: 'mean', label: 'Reference mean' }, { key: 'sampleMean', label: 'Sample mean' }, { key: 'standardError', label: 'Standard error' }]} rows={rows} />
             </>;
           })()}
@@ -936,13 +937,13 @@ function ErrorWorkbench({ capabilities }: { capabilities?: MiscCapabilities }): 
 }
 
 function EnergyRangesWorkbench({ capabilities }: { capabilities?: MiscCapabilities }): React.ReactElement {
-  const [source, setSource] = useWorkspaceState<'pasted' | 'event'>('Utilities/Misc/index.tsx:source:27', 'pasted');
-  const [energiesText, setEnergiesText] = useWorkspaceState('Utilities/Misc/index.tsx:energiesText:28', '');
-  const [eventList, setEventList] = useWorkspaceState('Utilities/Misc/index.tsx:eventList:29', '');
-  const [rangeCount, setRangeCount] = useWorkspaceState('Utilities/Misc/index.tsx:rangeCount:30', '4');
-  const [minimum, setMinimum] = useWorkspaceState('Utilities/Misc/index.tsx:minimum:31', '');
-  const [maximum, setMaximum] = useWorkspaceState('Utilities/Misc/index.tsx:maximum:32', '');
-  const [unit, setUnit] = useWorkspaceState('Utilities/Misc/index.tsx:unit:33', 'keV');
+  const [source, setSource] = useWorkspaceState<'pasted' | 'event'>(energyRangesFields.source, 'pasted');
+  const [energiesText, setEnergiesText] = useWorkspaceState(energyRangesFields.energiesText, '');
+  const [eventList, setEventList] = useWorkspaceState(energyRangesFields.eventList, '');
+  const [rangeCount, setRangeCount] = useWorkspaceState(energyRangesFields.rangeCount, '4');
+  const [minimum, setMinimum] = useWorkspaceState(energyRangesFields.minimum, '');
+  const [maximum, setMaximum] = useWorkspaceState(energyRangesFields.maximum, '');
+  const [unit, setUnit] = useWorkspaceState(energyRangesFields.unit, 'keV');
   const runner = useAnalysisRunner<EnergyRangesData>('Equal-count energy ranges');
   const maxValues = capabilities?.limits.max_array_values;
   const energies = React.useMemo(() => parseNumericArray(energiesText, 'Energies', maxValues), [energiesText, maxValues]);
@@ -1041,7 +1042,7 @@ function EnergyRangesWorkbench({ capabilities }: { capabilities?: MiscCapabiliti
             const rows = result.counts.map((count, index) => ({ bin: index + 1, lower: result.bin_edges[index], upper: result.bin_edges[index + 1], count }));
             return <>
               <Alert severity="info">Edges use {result.energy_unit}; counts are dimensionless event counts. {result.selected_count.toLocaleString()} selected and {result.excluded_count.toLocaleString()} excluded by the requested limits.</Alert>
-              <PlotlyChart workspaceKey='Utilities/Misc/index.tsx:chart:6' data={[{ x: previewValues(result.plot_preview, 'rank'), y: previewValues(result.plot_preview, 'energy'), type: 'scattergl', mode: 'markers', name: 'Sorted energy' } as Data]} layout={{ xaxis: { title: { text: 'Selected-event rank' } }, yaxis: { title: { text: `Energy (${result.energy_unit})` } } }} />
+              <PlotlyChart workspaceKey={energyRangesFields.chart} data={[{ x: previewValues(result.plot_preview, 'rank'), y: previewValues(result.plot_preview, 'energy'), type: 'scattergl', mode: 'markers', name: 'Sorted energy' } as Data]} layout={{ xaxis: { title: { text: 'Selected-event rank' } }, yaxis: { title: { text: `Energy (${result.energy_unit})` } } }} />
               <NumericResultTable title="Exact energy ranges" columns={[{ key: 'bin', label: 'Range' }, { key: 'lower', label: 'Lower edge', unit: result.energy_unit }, { key: 'upper', label: 'Upper edge', unit: result.energy_unit }, { key: 'count', label: 'Event count' }]} rows={rows} />
             </>;
           }}
@@ -1052,7 +1053,7 @@ function EnergyRangesWorkbench({ capabilities }: { capabilities?: MiscCapabiliti
 }
 
 const MiscPage: React.FC = () => {
-  const [tab, setTab] = useWorkspaceState<MainTab>('Utilities/Misc/index.tsx:tab:34', 'rebin');
+  const [tab, setTab] = useWorkspaceState<MainTab>(miscFields.tab, 'rebin');
   const [visitedTabs, setVisitedTabs] = React.useState<Set<MainTab>>(
     () => new Set<MainTab>(['rebin'])
   );

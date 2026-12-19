@@ -1,3 +1,4 @@
+import { archiveSearchFields } from '@/api/workbenchFields';
 import { onWorkspaceRestored, useWorkspaceState } from '@/api/workspaceSession';
 /**
  * HEASARC Browser Panel
@@ -83,20 +84,20 @@ const HeasarcBrowserPanel: React.FC<HeasarcBrowserPanelProps> = ({ onDataLoaded 
   const [catalogAttempt, setCatalogAttempt] = useState(0);
 
   // Search form state
-  const [searchMode, setSearchMode] = useWorkspaceState<SearchMode>('DataIngestion/HeasarcBrowserPanel.tsx:searchMode:1', 'name');
-  const [selectedMission, setSelectedMission] = useWorkspaceState<string>('DataIngestion/HeasarcBrowserPanel.tsx:selectedMission:2', 'NICER');
-  const [sourceName, setSourceName] = useWorkspaceState<string>('DataIngestion/HeasarcBrowserPanel.tsx:sourceName:3', '');
-  const [ra, setRa] = useWorkspaceState<string>('DataIngestion/HeasarcBrowserPanel.tsx:ra:4', '');
-  const [dec, setDec] = useWorkspaceState<string>('DataIngestion/HeasarcBrowserPanel.tsx:dec:5', '');
-  const [searchRadius, setSearchRadius] = useWorkspaceState<number>('DataIngestion/HeasarcBrowserPanel.tsx:searchRadius:6', 0.5);
-  const [obsidInput, setObsidInput] = useWorkspaceState<string>('DataIngestion/HeasarcBrowserPanel.tsx:obsidInput:7', '');
+  const [searchMode, setSearchMode] = useWorkspaceState<SearchMode>(archiveSearchFields.searchMode, 'name');
+  const [selectedMission, setSelectedMission] = useWorkspaceState<string>(archiveSearchFields.selectedMission, 'NICER');
+  const [sourceName, setSourceName] = useWorkspaceState<string>(archiveSearchFields.sourceName, '');
+  const [ra, setRa] = useWorkspaceState<string>(archiveSearchFields.ra, '');
+  const [dec, setDec] = useWorkspaceState<string>(archiveSearchFields.dec, '');
+  const [searchRadius, setSearchRadius] = useWorkspaceState<number>(archiveSearchFields.searchRadius, 0.5);
+  const [obsidInput, setObsidInput] = useWorkspaceState<string>(archiveSearchFields.obsidInput, '');
   const [maxResults, setMaxResults] = useState<number>(100);
 
   // Filter state
-  const [showFilters, setShowFilters] = useWorkspaceState<boolean>('DataIngestion/HeasarcBrowserPanel.tsx:showFilters:8', false);
-  const [minExposure, setMinExposure] = useWorkspaceState<string>('DataIngestion/HeasarcBrowserPanel.tsx:minExposure:9', '');
-  const [startDate, setStartDate] = useWorkspaceState<string>('DataIngestion/HeasarcBrowserPanel.tsx:startDate:10', '');
-  const [endDate, setEndDate] = useWorkspaceState<string>('DataIngestion/HeasarcBrowserPanel.tsx:endDate:11', '');
+  const [showFilters, setShowFilters] = useWorkspaceState<boolean>(archiveSearchFields.showFilters, false);
+  const [minExposure, setMinExposure] = useWorkspaceState<string>(archiveSearchFields.minExposure, '');
+  const [startDate, setStartDate] = useWorkspaceState<string>(archiveSearchFields.startDate, '');
+  const [endDate, setEndDate] = useWorkspaceState<string>(archiveSearchFields.endDate, '');
 
   // Search results state
   const searchRequest = useRef(0);
@@ -114,7 +115,7 @@ const HeasarcBrowserPanel: React.FC<HeasarcBrowserPanelProps> = ({ onDataLoaded 
   });
 
   // Sort state for Date/Time column
-  const [dateSortOrder, setDateSortOrder] = useWorkspaceState<SortOrder>('DataIngestion/HeasarcBrowserPanel.tsx:dateSortOrder:14', 'none');
+  const [dateSortOrder, setDateSortOrder] = useWorkspaceState<SortOrder>(archiveSearchFields.dateSortOrder, 'none');
 
   // Mission-specific display flags
   const isNicer = selectedMission === 'NICER';

@@ -1,3 +1,4 @@
+import { roughConversionFields } from '@/api/workbenchFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -98,15 +99,15 @@ function dependencyLabel(name: string, dependency: ConversionDependency): string
 const RoughConversionPanel: React.FC = () => {
   const queryClient = useQueryClient();
   const eventLists = useEventLists();
-  const [sourceType, setSourceType] = useWorkspaceState<'pasted' | 'event_list'>('Utilities/MissionIO/RoughConversionPanel.tsx:sourceType:1', 'pasted');
-  const [piText, setPiText] = useWorkspaceState('Utilities/MissionIO/RoughConversionPanel.tsx:piText:2', '');
+  const [sourceType, setSourceType] = useWorkspaceState<'pasted' | 'event_list'>(roughConversionFields.sourceType, 'pasted');
+  const [piText, setPiText] = useWorkspaceState(roughConversionFields.piText, '');
   const [datasetId, setDatasetId] = useWorkspaceState('Utilities/MissionIO/RoughConversionPanel:datasetId', '');
-  const [eventListName, setEventListName] = useWorkspaceState('Utilities/MissionIO/RoughConversionPanel.tsx:eventListName:3', '');
-  const [overrides, setOverrides] = useWorkspaceState<OverrideValues>('Utilities/MissionIO/RoughConversionPanel.tsx:overrides:4', EMPTY_OVERRIDES);
-  const [epochMjd, setEpochMjd] = useWorkspaceState('Utilities/MissionIO/RoughConversionPanel.tsx:epochMjd:5', '');
-  const [detectorText, setDetectorText] = useWorkspaceState('Utilities/MissionIO/RoughConversionPanel.tsx:detectorText:6', '');
-  const [saveDerived, setSaveDerived] = useWorkspaceState('Utilities/MissionIO/RoughConversionPanel.tsx:saveDerived:7', false);
-  const [saveAs, setSaveAs] = useWorkspaceState('Utilities/MissionIO/RoughConversionPanel.tsx:saveAs:8', '');
+  const [eventListName, setEventListName] = useWorkspaceState(roughConversionFields.eventListName, '');
+  const [overrides, setOverrides] = useWorkspaceState<OverrideValues>(roughConversionFields.overrides, EMPTY_OVERRIDES);
+  const [epochMjd, setEpochMjd] = useWorkspaceState(roughConversionFields.epochMjd, '');
+  const [detectorText, setDetectorText] = useWorkspaceState(roughConversionFields.detectorText, '');
+  const [saveDerived, setSaveDerived] = useWorkspaceState(roughConversionFields.saveDerived, false);
+  const [saveAs, setSaveAs] = useWorkspaceState(roughConversionFields.saveAs, '');
   const {
     result: runnerResult,
     running,
@@ -472,7 +473,7 @@ const RoughConversionPanel: React.FC = () => {
               <Chip color="success" label={`Saved as ${result.saved_event_list}`} />
             ) : null}
           </Stack>
-          <PlotlyChart workspaceKey='Utilities/MissionIO/RoughConversionPanel.tsx:chart:1'             data={plotData}
+          <PlotlyChart workspaceKey={roughConversionFields.chart}             data={plotData}
             layout={{
               title: { text: 'Approximate PI channel to energy relation' },
               xaxis: { title: { text: 'PI channel' } },

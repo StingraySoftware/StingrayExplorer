@@ -1,3 +1,4 @@
+import { ingestionFields } from '@/api/workbenchFields';
 import { useCallback, useSyncExternalStore } from 'react';
 import type { TimeOrigin } from '@/types/job';
 import { readWorkspaceField, setWorkspaceFields, subscribeWorkspaceFields } from '@/api/workspaceSession';
@@ -20,10 +21,10 @@ export function partialInput(value: string): PartialInput {
 }
 
 export const partialKeys = {
-  start: 'DataIngestion/index.tsx:timeRangeStart:12',
-  end: 'DataIngestion/index.tsx:timeRangeEnd:13',
-  index: 'DataIngestion/index.tsx:eventCountStart:14',
-  count: 'DataIngestion/index.tsx:eventCount:15',
+  start: ingestionFields.timeRangeStart,
+  end: ingestionFields.timeRangeEnd,
+  index: ingestionFields.eventCountStart,
+  count: ingestionFields.eventCount,
 } as const;
 
 // Read at response time so edits during a scan and saved drafts both take priority.

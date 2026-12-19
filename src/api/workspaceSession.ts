@@ -1,12 +1,13 @@
+import { archiveSearchFields, ioFields } from './workbenchFields';
 import { useUIStore } from '@/store/uiStore';
 import { createContext, useContext, Dispatch, SetStateAction, useCallback, useState, useSyncExternalStore } from 'react';
 import { captureBackendEpoch } from './backendEpoch';
 import { markWorkspaceChanged } from './workspaceChanges';
 
 export const ioViewKeys = {
-  tab: 'Utilities/IO/index.tsx:tab:6',
-  object: 'Utilities/IO/index.tsx:objectKey:4',
-  format: 'Utilities/IO/index.tsx:format:5',
+  tab: ioFields.tab,
+  object: ioFields.objectKey,
+  format: ioFields.format,
 } as const;
 
 export interface WorkspaceSession {
@@ -101,8 +102,8 @@ export function restoreWorkspaceSession(value?: WorkspaceSession): void {
   restoreVersion += 1;
   // Older projects saved an in-flight HEASARC flag and result count without
   // the request or rows. Restore the query, never a permanently busy button.
-  delete fields['DataIngestion/HeasarcBrowserPanel.tsx:isSearching:12'];
-  delete fields['DataIngestion/HeasarcBrowserPanel.tsx:searchMessage:13'];
+  delete fields[archiveSearchFields.isSearching];
+  delete fields[archiveSearchFields.searchMessage];
   epoch = captureBackendEpoch().version;
   if (value?.preferences) useUIStore.setState(value.preferences);
   if (value?.path) path = value.path;

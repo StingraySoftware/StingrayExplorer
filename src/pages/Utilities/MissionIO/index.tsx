@@ -1,3 +1,4 @@
+import { missionFields } from '@/api/workbenchFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React from 'react';
 import { Box, Tab, Tabs } from '@mui/material';
@@ -23,7 +24,7 @@ const TabPanel: React.FC<{
   ) : null;
 
 const MissionIOPage: React.FC = () => {
-  const [activeTab, setActiveTab] = useWorkspaceState('Utilities/MissionIO/index.tsx:activeTab:1', 0);
+  const [activeTab, setActiveTab] = useWorkspaceState(missionFields.activeTab, 0);
 
   return (
     <PageTemplate

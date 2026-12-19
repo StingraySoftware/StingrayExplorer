@@ -1,3 +1,4 @@
+import { gtiInspectionFields } from '@/api/workbenchFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React, { useCallback } from 'react';
 import { Alert, Grid, Stack } from '@mui/material';
@@ -20,7 +21,7 @@ interface InspectionPanelProps {
 }
 
 const InspectionPanel: React.FC<InspectionPanelProps> = ({ onInspectedRowsChange }) => {
-  const [eventListName, setEventListName] = useWorkspaceState('Utilities/GTI/InspectionPanel.tsx:eventListName:1', '');
+  const [eventListName, setEventListName] = useWorkspaceState(gtiInspectionFields.eventListName, '');
   const [datasetId, setDatasetId] = useWorkspaceState('Utilities/GTI/InspectionPanel:datasetId', '');
   const runner = useAnalysisRunner<GtiInspectionData>('Inspect GTIs');
   const onEventListChange = useCallback((name: string) => {

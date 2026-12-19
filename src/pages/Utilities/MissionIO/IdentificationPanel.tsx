@@ -1,3 +1,4 @@
+import { missionIdentificationFields } from '@/api/workbenchFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React from 'react';
 import {
@@ -42,11 +43,11 @@ import {
 const EMPTY_OVERRIDES: OverrideValues = { mission: '', instrument: '', mode: '' };
 
 const IdentificationPanel: React.FC = () => {
-  const [sourceType, setSourceType] = useWorkspaceState<'event_list' | 'fits'>('Utilities/MissionIO/IdentificationPanel.tsx:sourceType:1', 'event_list');
+  const [sourceType, setSourceType] = useWorkspaceState<'event_list' | 'fits'>(missionIdentificationFields.sourceType, 'event_list');
   const [datasetId, setDatasetId] = useWorkspaceState('Utilities/MissionIO/IdentificationPanel:datasetId', '');
-  const [eventListName, setEventListName] = useWorkspaceState('Utilities/MissionIO/IdentificationPanel.tsx:eventListName:2', '');
+  const [eventListName, setEventListName] = useWorkspaceState(missionIdentificationFields.eventListName, '');
   const [fitsFile, setFitsFile] = React.useState<GrantedFileSelection | null>(null);
-  const [overrides, setOverrides] = useWorkspaceState<OverrideValues>('Utilities/MissionIO/IdentificationPanel.tsx:overrides:3', EMPTY_OVERRIDES);
+  const [overrides, setOverrides] = useWorkspaceState<OverrideValues>(missionIdentificationFields.overrides, EMPTY_OVERRIDES);
   const {
     result: runnerResult,
     running,

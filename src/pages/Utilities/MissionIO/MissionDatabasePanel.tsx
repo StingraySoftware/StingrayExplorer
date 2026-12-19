@@ -1,3 +1,4 @@
+import { missionDatabaseFields } from '@/api/workbenchFields';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import React from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -66,9 +67,9 @@ const MissionDatabasePanel: React.FC = () => {
     queryFn: loadCapabilities,
     staleTime: 60_000,
   });
-  const [mission, setMission] = useWorkspaceState('Utilities/MissionIO/MissionDatabasePanel.tsx:mission:1', '');
-  const [instrument, setInstrument] = useWorkspaceState('Utilities/MissionIO/MissionDatabasePanel.tsx:instrument:2', '');
-  const [mode, setMode] = useWorkspaceState('Utilities/MissionIO/MissionDatabasePanel.tsx:mode:3', '');
+  const [mission, setMission] = useWorkspaceState(missionDatabaseFields.mission, '');
+  const [instrument, setInstrument] = useWorkspaceState(missionDatabaseFields.instrument, '');
+  const [mode, setMode] = useWorkspaceState(missionDatabaseFields.mode, '');
   const { result, running, error, warnings, run } = useAnalysisRunner<MissionInfoData>(
     'Mission mapping lookup'
   );
