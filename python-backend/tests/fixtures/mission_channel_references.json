@@ -1,0 +1,679 @@
+{
+  "XMM": {
+    "archive_relpath": "xmm/0123700401-heasarc/P0123700401PNS003PIEVLI0000.FTZ",
+    "url": "https://heasarc.gsfc.nasa.gov/FTP/xmm/data/rev0/0123700401/PPS/P0123700401PNS003PIEVLI0000.FTZ",
+    "guide": "https://xmm-tools.cosmos.esa.int/external/xmm_user_support/documentation/sas_usg/USG/workcommandline.html",
+    "calibration_reference": "https://xmm-tools.cosmos.esa.int/external/sas/current/doc/epevents/node4.html",
+    "compressed_size_bytes": 24567103,
+    "decompressed_size_bytes": 52292160,
+    "sha256": "463fb58d7bf4b8ee413d07322ceb95b50eab08cd2af22b63484420a07d337664",
+    "header": {
+      "TELESCOP": "XMM",
+      "INSTRUME": "EPN",
+      "OBS_ID": "0123700401",
+      "OBJECT": "Lockman Hole",
+      "DATE-OBS": "2000-05-02T18:39:32",
+      "TIMESYS": "TT",
+      "TIMEREF": "LOCAL",
+      "TSTART": 73680034.2586137,
+      "TSTOP": 73696494.1845635,
+      "NAXIS2": 379838
+    },
+    "hdu_integrity": [
+      {
+        "name": "PRIMARY",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "EVENTS",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "OFFSETS",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "BADPIX01",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "EXPOSU01",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "DLIMAP01",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "HKAUX01",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "BADPIX02",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "EXPOSU02",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "DLIMAP02",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "HKAUX02",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "BADPIX03",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "EXPOSU03",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "DLIMAP03",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "HKAUX03",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "BADPIX04",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "EXPOSU04",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "DLIMAP04",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "HKAUX04",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "BADPIX05",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "EXPOSU05",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "DLIMAP05",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "HKAUX05",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "BADPIX06",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "EXPOSU06",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "DLIMAP06",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "HKAUX06",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "BADPIX07",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "EXPOSU07",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "DLIMAP07",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "HKAUX07",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "BADPIX08",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "EXPOSU08",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "DLIMAP08",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "HKAUX08",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "BADPIX09",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "EXPOSU09",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "DLIMAP09",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "HKAUX09",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "BADPIX10",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "EXPOSU10",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "DLIMAP10",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "HKAUX10",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "BADPIX11",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "EXPOSU11",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "DLIMAP11",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "HKAUX11",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "BADPIX12",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "EXPOSU12",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "DLIMAP12",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "HKAUX12",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "STDGTI01",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "STDGTI02",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "STDGTI03",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "STDGTI04",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "STDGTI05",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "STDGTI06",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "STDGTI07",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "STDGTI08",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "STDGTI09",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "STDGTI10",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "STDGTI11",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "STDGTI12",
+        "checksum": 2,
+        "datasum": 2
+      },
+      {
+        "name": "CALINDEX",
+        "checksum": 2,
+        "datasum": 2
+      }
+    ],
+    "pi_unit": "eV",
+    "row_range": [
+      0,
+      32
+    ],
+    "pi": [
+      22295,
+      26769,
+      9331,
+      8470,
+      1359,
+      4424,
+      404,
+      261,
+      319,
+      686,
+      151,
+      324,
+      5415,
+      791,
+      565,
+      278,
+      272,
+      199,
+      495,
+      2833,
+      687,
+      16164,
+      3184,
+      1674,
+      290,
+      2147,
+      2879,
+      15688,
+      268,
+      630,
+      1807,
+      182
+    ]
+  },
+  "IXPE": {
+    "archive_relpath": "ixpe/03250801-heasarc/ixpe03250801_det1_evt2_v02.fits.gz",
+    "url": "https://heasarc.gsfc.nasa.gov/FTP/ixpe/data/obs/03/03250801/event_l2/ixpe03250801_det1_evt2_v02.fits.gz",
+    "guide": "https://heasarc.gsfc.nasa.gov/docs/ixpe/analysis/contributed/ixpe_protractor.html",
+    "calibration_reference": "https://heasarc.gsfc.nasa.gov/docs/ixpe/analysis/ixpe_quickstart.pdf",
+    "compressed_size_bytes": 6885383,
+    "decompressed_size_bytes": 8844480,
+    "sha256": "535800adf02e842dc49bf2825e77665faf3afab8a8c4d1902cbf3def9ce3e254",
+    "header": {
+      "TELESCOP": "IXPE",
+      "INSTRUME": "GPD",
+      "OBS_ID": "03250801",
+      "OBJECT": "1ES 1959+650",
+      "DATE-OBS": "2024-12-18T16:17:33.184",
+      "TIMESYS": "TT",
+      "TIMEREF": "LOCAL",
+      "TSTART": 251309784.0,
+      "TSTOP": 251457841.0,
+      "NAXIS2": 183469
+    },
+    "hdu_integrity": [
+      {
+        "name": "PRIMARY",
+        "checksum": 1,
+        "datasum": 1
+      },
+      {
+        "name": "EVENTS",
+        "checksum": 1,
+        "datasum": 1
+      },
+      {
+        "name": "GTI",
+        "checksum": 1,
+        "datasum": 1
+      }
+    ],
+    "pi_unit": "chan",
+    "row_range": [
+      0,
+      32
+    ],
+    "pi": [
+      29,
+      69,
+      57,
+      49,
+      33,
+      21,
+      79,
+      50,
+      59,
+      18,
+      59,
+      39,
+      51,
+      162,
+      51,
+      59,
+      45,
+      56,
+      42,
+      126,
+      38,
+      47,
+      49,
+      43,
+      36,
+      77,
+      53,
+      46,
+      62,
+      28,
+      89,
+      149
+    ]
+  },
+  "AXAF": {
+    "archive_relpath": "chandra/635-cda/acisf00635N005_evt2.fits.gz",
+    "url": "https://cxc.cfa.harvard.edu/cdaftp/byobsid/5/635/primary/acisf00635N005_evt2.fits.gz",
+    "guide": "https://cxc.cfa.harvard.edu/ciao/guides/quick_start.html",
+    "calibration_reference": "https://cxc.harvard.edu/ciao/dictionary/pi.html",
+    "compressed_size_bytes": 17782403,
+    "decompressed_size_bytes": 28987200,
+    "sha256": "5d15229e80e45fb17a17833e14840d50d3a024660d077d9a916c9a4b655db657",
+    "header": {
+      "TELESCOP": "CHANDRA",
+      "INSTRUME": "ACIS",
+      "OBS_ID": "635",
+      "OBJECT": "RHO OPH CLOUD CORE",
+      "DATE-OBS": "2000-04-13T18:33:23",
+      "TIMESYS": "TT",
+      "TIMEREF": "LOCAL",
+      "TSTART": 72038003.853746,
+      "TSTOP": 72141281.832533,
+      "NAXIS2": 451300
+    },
+    "hdu_integrity": [
+      {
+        "name": "PRIMARY",
+        "checksum": 1,
+        "datasum": "blank"
+      },
+      {
+        "name": "EVENTS",
+        "checksum": 1,
+        "datasum": 1
+      },
+      {
+        "name": "GTI",
+        "checksum": 1,
+        "datasum": 1
+      },
+      {
+        "name": "GTI",
+        "checksum": 1,
+        "datasum": 1
+      },
+      {
+        "name": "GTI",
+        "checksum": 1,
+        "datasum": 1
+      },
+      {
+        "name": "GTI",
+        "checksum": 1,
+        "datasum": 1
+      },
+      {
+        "name": "GTI",
+        "checksum": 1,
+        "datasum": 1
+      }
+    ],
+    "pi_unit": "chan",
+    "row_range": [
+      0,
+      32
+    ],
+    "pi": [
+      668,
+      946,
+      896,
+      749,
+      294,
+      388,
+      658,
+      781,
+      997,
+      683,
+      343,
+      387,
+      109,
+      104,
+      672,
+      90,
+      888,
+      476,
+      60,
+      50,
+      216,
+      114,
+      137,
+      665,
+      371,
+      820,
+      71,
+      379,
+      971,
+      797,
+      905,
+      947
+    ],
+    "energy_ev": [
+      9739.3505859375,
+      13799.08984375,
+      13075.20703125,
+      10927.35546875,
+      4280.38525390625,
+      5650.24267578125,
+      9599.1484375,
+      11400.21484375,
+      14544.103515625,
+      9969.513671875,
+      5004.17333984375,
+      5645.228515625,
+      1588.2548828125,
+      1505.594970703125,
+      9797.6796875,
+      1310.255126953125,
+      12959.251953125,
+      6942.1328125,
+      875.4521484375,
+      725.0885009765625,
+      3151.106201171875,
+      1658.097412109375,
+      1990.282958984375,
+      9694.9287109375,
+      5410.16650390625,
+      11960.828125,
+      1029.1705322265625,
+      5528.07763671875,
+      14163.744140625,
+      11631.7939453125,
+      13206.9375,
+      13816.3916015625
+    ]
+  },
+  "SWIFT": {
+    "archive_relpath": "swift/00375246000-heasarc/sw00375246000xpcw3po_cl.evt.gz",
+    "url": "https://heasarc.gsfc.nasa.gov/FTP/swift/data/obs/2009_11/00375246000/xrt/event/sw00375246000xpcw3po_cl.evt.gz",
+    "guide": "https://www.swift.ac.uk/analysis/xrt/pileup.php",
+    "calibration_reference": "https://www.swift.ac.uk/analysis/xrt/files.php",
+    "compressed_size_bytes": 91668,
+    "decompressed_size_bytes": 236160,
+    "sha256": "9a5a9b4adf5f8d54d18d1681d624fabb7f722a7d7c5fc625e2c0b0773c9446f0",
+    "header": {
+      "TELESCOP": "SWIFT",
+      "INSTRUME": "XRT",
+      "OBS_ID": "00375246000",
+      "OBJECT": "GRB091109",
+      "DATE-OBS": "2009-11-09T05:00:41",
+      "TIMESYS": "TT",
+      "TIMEREF": "LOCAL",
+      "TSTART": 279435643.8397834,
+      "TSTOP": 279469683.2611718,
+      "NAXIS2": 4162
+    },
+    "hdu_integrity": [
+      {
+        "name": "PRIMARY",
+        "checksum": 1,
+        "datasum": 1
+      },
+      {
+        "name": "EVENTS",
+        "checksum": 1,
+        "datasum": 1
+      },
+      {
+        "name": "GTI",
+        "checksum": 1,
+        "datasum": 1
+      },
+      {
+        "name": "BADPIX",
+        "checksum": 1,
+        "datasum": 1
+      },
+      {
+        "name": "BIASDIFF",
+        "checksum": 1,
+        "datasum": 1
+      }
+    ],
+    "pi_unit": "chan",
+    "row_range": [
+      0,
+      32
+    ],
+    "pi": [
+      78,
+      115,
+      124,
+      144,
+      101,
+      554,
+      321,
+      94,
+      114,
+      112,
+      62,
+      48,
+      55,
+      315,
+      174,
+      76,
+      228,
+      456,
+      123,
+      39,
+      166,
+      127,
+      40,
+      39,
+      97,
+      218,
+      48,
+      176,
+      163,
+      643,
+      105,
+      830
+    ]
+  }
+}
