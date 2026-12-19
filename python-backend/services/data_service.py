@@ -302,14 +302,14 @@ def _validation_blocks(values, cancellation_check):
 
 def _channel_quality(values, column, validations, cancellation_check):
     """Count channel problems in measured rows only, preserving cancellation."""
-    missing = negative = nan = 0
+    missing = negative = nonfinite = 0
     for _, block in _validation_blocks(values, cancellation_check):
         data = np.asarray(block)
         if np.ma.is_masked(block):
             data = data[~np.ma.getmaskarray(block)]
             missing += len(block) - len(data)
-        if column == "energy":
-            nan += int(np.count_nonzero(np.isnan(data)))
+        if data.dtype.kind not in "iu":
+            nonfinite += int(np.count_nonzero(~np.isfinite(data)))
         negative += int(np.count_nonzero(data < 0))
     if missing:
         validations.append({
@@ -321,7 +321,7 @@ def _channel_quality(values, column, validations, cancellation_check):
             "count": missing,
             "total": len(values),
         })
-    return nan, negative, len(values) - missing
+    return nonfinite, negative, len(values) - missing
 
 
 def _apply_import_response(events, bounds, cancellation_check):
@@ -1284,7 +1284,7 @@ class DataService(BaseService):
         Validate data quality beyond GTI checks.
 
         Performs comprehensive validation including:
-        - NaN values in time/energy arrays
+        - Non-finite or masked values in time and channel arrays
         - Time ordering (monotonically increasing)
         - Negative energy/PI values
 
@@ -1296,26 +1296,35 @@ class DataService(BaseService):
         """
         validations: List[Dict[str, Any]] = []
 
-        # Check 1: NaN in time array
+        # Check 1: Unavailable photon times
         if event_list.time is not None and len(event_list.time) > 0:
-            nan_count = disorder_count = 0
+            nonfinite_count = disorder_count = 0
+            previous = None
             for first, block in _validation_blocks(event_list.time, cancellation_check):
-                nan_count += int(np.sum(np.isnan(block)))
-                # Count the pair across each block boundary exactly once.
-                if first:
-                    disorder_count += int(block[0] < event_list.time[first - 1])
-                disorder_count += int(np.sum(block[1:] < block[:-1]))
+                data = np.asarray(block)
+                unavailable = ~np.isfinite(data)
+                if np.ma.is_masked(block):
+                    unavailable |= np.ma.getmaskarray(block)
+                nonfinite_count += int(np.count_nonzero(unavailable))
+                # Count measured neighboring pairs, including each block
+                # boundary once. A masked payload is not a photon time.
+                if first and previous is not None and not unavailable[0]:
+                    disorder_count += int(data[0] < previous)
+                disorder_count += int(np.count_nonzero(
+                    (data[1:] < data[:-1]) & ~unavailable[1:] & ~unavailable[:-1]
+                ))
+                previous = None if unavailable[-1] else data[-1]
             validations.append(
                 {
                     "type": "nan_time",
-                    "name": "Time Array NaN Check",
-                    "description": "Check for NaN (Not a Number) values in time array",
-                    "status": "fail" if nan_count > 0 else "pass",
-                    "severity": "error" if nan_count > 0 else "pass",
-                    "message": f"Found {nan_count} NaN values"
-                    if nan_count > 0
-                    else "No NaN values found",
-                    "count": nan_count,
+                    "name": "Non-finite Time Check",
+                    "description": "Check for NaN, infinite or masked values in time array",
+                    "status": "fail" if nonfinite_count > 0 else "pass",
+                    "severity": "error" if nonfinite_count > 0 else "pass",
+                    "message": f"Found {nonfinite_count} non-finite or masked time values"
+                    if nonfinite_count > 0
+                    else "All time values are finite",
+                    "count": nonfinite_count,
                     "total": len(event_list.time),
                 }
             )
@@ -1339,8 +1348,8 @@ class DataService(BaseService):
             validations.append(
                 {
                     "type": "nan_time",
-                    "name": "Time Array NaN Check",
-                    "description": "Check for NaN values in time array",
+                    "name": "Non-finite Time Check",
+                    "description": "Check for NaN, infinite or masked values in time array",
                     "status": "skip",
                     "severity": "skip",
                     "message": "No time data available",
@@ -1361,24 +1370,24 @@ class DataService(BaseService):
                 }
             )
 
-        # Check 3: NaN in energy array
+        # Check 3: Non-finite energy values
         energy_count = 0
         if event_list.energy is not None and len(event_list.energy) > 0:
-            nan_energy, neg_energy, energy_count = _channel_quality(
+            nonfinite_energy, neg_energy, energy_count = _channel_quality(
                 event_list.energy, "energy", validations, cancellation_check
             )
         if energy_count:
             validations.append(
                 {
                     "type": "nan_energy",
-                    "name": "Energy Array NaN Check",
-                    "description": "Check for NaN values in energy array",
-                    "status": "fail" if nan_energy > 0 else "pass",
-                    "severity": "error" if nan_energy > 0 else "pass",
-                    "message": f"Found {nan_energy} NaN values"
-                    if nan_energy > 0
-                    else "No NaN values found",
-                    "count": nan_energy,
+                    "name": "Non-finite Energy Check",
+                    "description": "Check for NaN and infinite values in energy array",
+                    "status": "fail" if nonfinite_energy > 0 else "pass",
+                    "severity": "error" if nonfinite_energy > 0 else "pass",
+                    "message": f"Found {nonfinite_energy} non-finite values"
+                    if nonfinite_energy > 0
+                    else "All measured energy values are finite",
+                    "count": nonfinite_energy,
                     "total": energy_count,
                 }
             )
@@ -1402,8 +1411,8 @@ class DataService(BaseService):
             validations.append(
                 {
                     "type": "nan_energy",
-                    "name": "Energy Array NaN Check",
-                    "description": "Check for NaN values in energy array",
+                    "name": "Non-finite Energy Check",
+                    "description": "Check for NaN and infinite values in energy array",
                     "status": "skip",
                     "severity": "skip",
                     "message": "No energy data available",
@@ -1427,9 +1436,22 @@ class DataService(BaseService):
         # Check 5: Negative PI values
         pi_count = 0
         if event_list.pi is not None and len(event_list.pi) > 0:
-            _, neg_pi, pi_count = _channel_quality(
+            nonfinite_pi, neg_pi, pi_count = _channel_quality(
                 event_list.pi, "pi", validations, cancellation_check
             )
+            if nonfinite_pi:
+                validations.append(
+                    {
+                        "type": "nonfinite_pi",
+                        "name": "Non-finite PI Check",
+                        "description": "Check for NaN and infinite PI channel values",
+                        "status": "fail",
+                        "severity": "error",
+                        "message": f"Found {nonfinite_pi} non-finite PI values",
+                        "count": nonfinite_pi,
+                        "total": pi_count,
+                    }
+                )
         if pi_count:
             validations.append(
                 {
