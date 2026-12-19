@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from tests.file_grants import sign_grant
-from tests.mission_rxte import observed_window, reference_events
+from tests.mission_rxte import OBSERVATION, observed_window, reference_events
 
 import json
 import hashlib
@@ -678,17 +678,15 @@ def test_xte_requested_detector_ids_are_saved_and_reproducibly_provenanced(
 
 
 def test_loaded_xte_epoch_honors_header_timeunit_days(service, state_manager):
-    source = EventList(
-        time=np.array([0.0, 1.0]),
-        pi=np.array([10, 11]),
-        mission="XTE",
-        instr="PCA",
-        detector_id=np.array([0, 1]),
-    )
-    header = fits.Header()
-    header["MJDREFI"] = 50_081
-    header["MJDREFF"] = 0.0
-    header["TSTART"] = 1.0
+    source = reference_events()
+    # Re-encode the actual observation start, stop and resolution in days.
+    with fits.open(OBSERVATION) as hdus:
+        header = hdus["XTE_SE"].header.copy()
+    epoch = float(source.mjdref) + (
+        header["TSTART"] + header["TIMEZERO"] + 0.5 * header["TIMEDEL"]
+    ) / 86400
+    for key in ("TSTART", "TSTOP", "TIMEZERO", "TIMEDEL"):
+        header[key] /= 86400
     header["TIMEUNIT"] = "d"
     source.header = header
     state_manager.add_event_data("xte-days", source)
@@ -697,14 +695,13 @@ def test_loaded_xte_epoch_honors_header_timeunit_days(service, state_manager):
 
     assert result["success"] is True
     assert result["data"]["dependencies"]["epoch_mjd"]["value"] == pytest.approx(
-        50_082.0
+        epoch, abs=1e-10
     )
-    expected = get_rough_conversion_function("XTE", "PCA", 50_082.0)(
+    expected = get_rough_conversion_function("XTE", "PCA", epoch)(
         source.pi, detector_id=source.detector_id
     )
-    np.testing.assert_allclose(
-        [row["energy_kev"] for row in result["data"]["rows"]], expected
-    )
+    rows = result["data"]["rows"]
+    np.testing.assert_allclose([row["energy_kev"] for row in rows], expected[:len(rows)], rtol=2e-13)
 
 
 def test_loaded_xte_epoch_and_timing_support_split_precision_cards(
@@ -809,6 +806,27 @@ def test_loaded_xte_epoch_prefers_explicit_event_start_over_first_event(
     )
     rows = result["data"]["rows"]
     np.testing.assert_array_equal([row["energy_kev"] for row in rows], expected[:len(rows)])
+
+
+def test_loaded_xte_in_memory_seconds_do_not_inherit_missing_header_start_unit(
+    service, state_manager,
+):
+    source = reference_events()
+    header = fits.Header()
+    header["TIMEUNIT"] = "d"
+    # A generic FITS import leaves the original units in descriptive metadata
+    # while normalizing the EventList's actual times to seconds.
+    source.header = header
+    source.t_start = float(source.gti[0, 0])
+    state_manager.add_event_data("normalized", source)
+    result = service.convert_pi_to_energy(event_list_name="normalized", save_as="converted")
+    assert result["success"], result["message"]
+    epoch = float(source.mjdref) + source.t_start / 86400
+    assert result["data"]["dependencies"]["epoch_mjd"]["value"] == epoch
+    expected = get_rough_conversion_function("XTE", "PCA", epoch)(
+        source.pi, detector_id=source.detector_id
+    )
+    np.testing.assert_array_equal(state_manager.get_event_data("converted").energy, expected)
 
 
 @pytest.mark.parametrize(

@@ -1469,18 +1469,10 @@ class MissionIOService(BaseService):
                 tstart = float(np.min(times))
                 tstart_source = "minimum EventList.time"
             if tstart is not None:
-                time_unit_value, time_unit_source = cls._find_header_value(
-                    header_sources, ["TIMEUNIT"]
-                )
-                time_unit = (_clean_text(time_unit_value) or "s").casefold()
-                seconds_per_unit = TIME_UNIT_SECONDS.get(time_unit)
-                if seconds_per_unit is None:
-                    return None, None
-                offset_days = tstart * seconds_per_unit / 86400.0
-                if time_unit_source is not None:
-                    tstart_source = (
-                        f"{tstart_source} ({time_unit_source}={time_unit_value})"
-                    )
+                # The stored EventList coordinates have already been
+                # normalized to seconds; header TIMEUNIT describes FITS
+                # values only.
+                offset_days = tstart / 86400.0
         if mjdref is not None and offset_days is not None:
             epoch = mjdref + offset_days
             if math.isfinite(epoch):
