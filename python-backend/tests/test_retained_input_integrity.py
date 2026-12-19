@@ -3,6 +3,7 @@
 import hashlib
 import os
 import shutil
+import stat
 import sys
 
 import pytest
@@ -68,9 +69,10 @@ def test_repeat_read_preserves_cancellation(tmp_path):
         assert 0 < stream.tell() < path.stat().st_size
 
 
-@pytest.mark.parametrize("mutation", ["bytes", "mtime"])
+@pytest.mark.parametrize("mutation", ["bytes", "mtime", "mode"])
 def test_normal_pin_rejects_actual_observation_mutation(tmp_path, mutation):
     path = _observed_copy(tmp_path)
+    original_mode = stat.S_IMODE(path.stat().st_mode)
     # Mutate only this disposable, checksum-verified mission file after the
     # real spool has read every byte and before the original identity gate.
     # Observe the actual generator return; do not replace any I/O function.
@@ -89,6 +91,9 @@ def test_normal_pin_rejects_actual_observation_mutation(tmp_path, mutation):
                     original = stream.read(1)
                     stream.seek(0)
                     stream.write(bytes([original[0] ^ 1]))
+            if mutation == "mode":
+                path.chmod(original_mode & ~0o222)
+                return
             # Ensure non-SMB timestamp checks also reject on filesystems
             # with coarser timestamp resolution than the copied bytes.
             metadata = path.stat()
@@ -104,6 +109,8 @@ def test_normal_pin_rejects_actual_observation_mutation(tmp_path, mutation):
                     pytest.fail("A changed input was accepted")
         finally:
             sys.setprofile(previous)
+            if mutation == "mode":
+                path.chmod(original_mode)
     assert changed
 
 

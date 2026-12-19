@@ -299,6 +299,8 @@ def _checked_pinned_read(
     if source.stream.tell() != source.size_bytes:
         raise OSError("Selected input changed while it was being retained")
     after = os.fstat(source.stream.fileno())
+    if _pinned_security_identity(before) != _pinned_security_identity(after):
+        raise OSError("Selected input changed while it was being retained")
     before_identity = _pinned_read_identity(before)
     after_identity = _pinned_read_identity(after)
     if after_identity != before_identity:
@@ -309,7 +311,6 @@ def _checked_pinned_read(
         if (
             retained_digest is None
             or after.st_ctime_ns >= before.st_ctime_ns
-            or _pinned_security_identity(before) != _pinned_security_identity(after)
             or not _macos_smb_source(source, after)
         ):
             raise OSError("Selected input changed while it was being retained")
