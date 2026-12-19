@@ -1,29 +1,37 @@
 """Independent FFT reference for grouped windows, ridges and fractional rms."""
 
+from hashlib import sha256
+
 import numpy as np
 import pytest
-from stingray import EventList
+from stingray import DynamicalPowerspectrum
+from tests.mission_rxte import observed_window, reference_events
 from services.dynamical_diagnostics import DiagnosticRequest, DiagnosticService
 from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
 from tests.test_process_jobs import _client, _wait, app as app
 
 
+ORIGIN = 25.25
+CENTERS = ORIGIN + np.array([1, 3, 5, 11, 13, 15, 17])
+
+
 def install(state, norm="leahy"):
-    n = 32
-    bins = np.arange(n)
-    peaks = np.array([4, 5, 6, 8, 4, 5, 6])
-    blocks = np.rint(
-        50 + np.arange(7)[:, None] + 20 * np.sin(2 * np.pi * peaks[:, None] * bins / n)
-    ).astype(int)
-    starts = np.array([0, 2, 4, 10, 12, 14, 16])
-    times = (starts[:, None] + (bins + 0.5) / 16).ravel()
-    events = EventList(time=np.repeat(times, blocks.ravel()), gti=[[0, 6], [10, 18]])
+    # These windows have distinct maxima in [1,5] Hz. They are a numerical
+    # test of ridge tracking and carry no claim of astrophysical significance.
+    events = observed_window(((ORIGIN, ORIGIN + 6), (ORIGIN + 10, ORIGIN + 18)))
+    edges = CENTERS[:, None] - 1 + np.arange(33) / 16
+    blocks = np.diff(np.searchsorted(events.time, edges), axis=1)
+    np.testing.assert_array_equal(blocks.sum(axis=1), [71, 64, 59, 67, 64, 80, 62])
     state.add_event_data("events", events)
     result = SpectrumService(state).create_dynamical_power_spectrum(
         "events", 1 / 16, 2, norm=norm, output_name="dynamic"
     )
     assert result["success"], result
+    direct = DynamicalPowerspectrum(events.to_lc(dt=1 / 16), segment_size=2, norm=norm)
+    stored = state.get_spectrum_data("dynamic")
+    for field in ("dyn_ps", "time", "freq", "df"):
+        np.testing.assert_array_equal(getattr(stored, field), getattr(direct, field))
     args = {
         "spectrum_name": "dynamic",
         "expected_result_id": result["data"]["result_id"],
@@ -45,7 +53,7 @@ def test_rebin_resets_at_gaps_and_keeps_parent():
     result = service.run(request)
     assert result["success"], result
     data = result["data"]
-    np.testing.assert_array_equal(data["time"], np.repeat([2, 12, 16], 5))
+    np.testing.assert_array_equal(data["time"], ORIGIN + np.repeat([2, 12, 16], 5))
     np.testing.assert_array_equal(data["freq"], np.tile([1, 2.5, 4, 5.5, 7], 3))
     expected = [
         powers[i : i + 2, j : j + 3].mean() for i in [0, 3, 5] for j in range(0, 15, 3)
@@ -85,9 +93,10 @@ def test_ridge_shift_add_and_parent_identity():
     service = DiagnosticService(state)
     options = dict(**args, freq_min=1, freq_max=5)
     ridge = service.run(DiagnosticRequest(**options, method="ridge"))
-    positions = [3, 4, 5, 7, 3, 4, 5]
+    positions = np.argmax(powers[:, 1:10], axis=1) + 1
+    np.testing.assert_array_equal(positions, [9, 9, 3, 6, 3, 7, 8])
     assert ridge["data"]["freq"] == [(i + 1) / 2 for i in positions]
-    assert ridge["data"]["time"] == [1, 3, 5, 11, 13, 15, 17]
+    np.testing.assert_array_equal(ridge["data"]["time"], CENTERS)
     request = DiagnosticRequest(**options, method="shift_add", half_width=3)
     shifted = service.run(request)
     assert shifted["data"]["frequency_offset"] == list(np.arange(-3, 4) / 2)
@@ -155,7 +164,7 @@ async def test_worker_publication(app, replace):
         else:
             assert job["status"] == "completed", job
             response = (await client.get(f"/api/jobs/{job['id']}/result")).json()
-            assert response["data"]["freq"] == [2, 2.5, 3, 4, 2, 2.5, 3]
+            assert response["data"]["freq"] == [5, 5, 2, 3.5, 2, 4, 4.5]
             assert (
                 state.get_analysis_result("derived")["provenance"]["input_source"][
                     "result_id"
@@ -167,26 +176,73 @@ async def test_worker_publication(app, replace):
 def test_rebin_resolves_mission_epoch_roundoff_without_bridging_gap():
     from services.dynamical_diagnostics import calculate
 
-    times = 580000000.0 + np.array([0, 0.1, 0.2, 0.4, 0.5])
+    from astropy.io import fits
+    from tests.mission_astrosat import OBSERVATION, crab_events
+
+    # Five measured windows of the Crab excerpt at the original UTC epoch.
+    # The third window must not be joined to the fourth across the gap.
+    events = crab_events()
+    dt = 2000 * fits.getval(OBSERVATION, "TIMEDEL", ext=1)
+    starts = np.array([0, 1, 2, 4, 5]) * 5 * dt
+    edges = starts[:, None] + np.arange(6) * dt
+    counts = np.diff(np.searchsorted(events.time - events.time[0], edges), axis=1)
+    assert np.all(counts.sum(axis=1))
+    powers = (
+        2 * abs(np.fft.rfft(counts, axis=1)[:, 1:]) ** 2 / counts.sum(axis=1).mean()
+    )
+    times = events.time[0] + (starts + 2.5 * dt)
     payload = dict(
         request=dict(
+            spectrum_name="LAXPC Crab",
+            expected_result_id=sha256(powers.tobytes()).hexdigest(),
             method="rebin",
             time_factor=2,
             frequency_factor=2,
-            spectrum_name="dynamic",
-            expected_result_id="checked",
         ),
-        df=10.0,
-        norm="frac",
+        df=1 / (5 * dt),
+        norm="leahy",
         warnings=[],
-        freq=np.array([10.0, 20.0]),
+        freq=np.fft.rfftfreq(5, dt)[1:],
         time=times,
-        power=np.array([[1, 2, 100, 4, 5], [6, 7, 100, 9, 10]]),
+        power=powers.T,
     )
     result = calculate(payload)
-    assert result["power"] == [4.0, 7.0]
-    assert result["df"] == 20.0
-    assert result["window_duration"] == 0.2
-    payload["time"] = 1e16 + times
+    np.testing.assert_allclose(
+        result["power"], [powers[:2].mean(), powers[3:].mean()], rtol=1e-14
+    )
+    np.testing.assert_array_equal(result["time"], [times[:2].mean(), times[3:].mean()])
+    assert result["df"] == 2 / (5 * dt)
+    assert result["window_duration"] == pytest.approx(10 * dt)
+
+
+def test_native_rxte_windows_cannot_be_resolved_as_float_julian_seconds():
+    from services.dynamical_diagnostics import calculate
+
+    events = reference_events()
+    # Absolute Julian seconds lose the precision needed for five-tick
+    # windows. Use two occupied groups and their measured Fourier powers.
+    dt = events.dt
+    start = events.gti[0, 0]
+    ticks = np.floor((events.time - start) / dt).astype(int)
+    starts = np.unique(ticks[ticks >= 0] // 5)[:2] * 5
+    counts = np.diff(np.searchsorted(ticks, starts[:, None] + np.arange(6)), axis=1)
+    assert np.all(counts.sum(axis=1))
+    epoch = float(events.mjdref + 2400000.5) * 86400
+    time = epoch + np.asarray(start + (starts + 2.5) * dt, dtype=float)
+    assert np.spacing(time[0]) > 5 * dt
+    powers = abs(np.fft.rfft(counts, axis=1)[:, 1:]) ** 2
+    payload = dict(
+        request=dict(
+            method="rebin",
+            spectrum_name="m82",
+            expected_result_id=sha256(powers.tobytes()).hexdigest(),
+        ),
+        df=1 / (5 * dt),
+        norm="none",
+        warnings=[],
+        freq=np.fft.rfftfreq(5, dt)[1:],
+        time=time,
+        power=powers.T,
+    )
     with pytest.raises(ValueError, match="precision"):
         calculate(payload)

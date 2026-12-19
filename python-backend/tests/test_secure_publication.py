@@ -627,7 +627,11 @@ def _curve_pair_export_and_reopen(tmp_path):
 
 
 @requires_posix_publication
-def test_dynamical_diagnostics_reopen_and_export(tmp_path):
+def test_dynamical_diagnostics_reopen_and_export(tmp_path, grant_session):
+    grant_session.submit(_dynamical_diagnostics_reopen_and_export, tmp_path).result()
+
+
+def _dynamical_diagnostics_reopen_and_export(tmp_path):
     import numpy as np
     from astropy.table import Table
 
