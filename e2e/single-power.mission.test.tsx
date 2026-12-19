@@ -182,7 +182,16 @@ it('draws RXTE markers at measured powers, transfers the exact peak and preserve
   const frequency = data.freq[43];
   expect(frequency).toBeCloseTo(44 / 99, 14);
   expect(data.power[43]).toBeCloseTo(13.355382598701274, 11);
-  await userEvent.click(button(`Search around ${frequency} Hz`));
+  const search = button(`Search around ${frequency} Hz`);
+  // The action belongs under its measurements, within the four-column width.
+  expect(search.closest('td')).toHaveAttribute('colspan', '4');
+  const table = screen.getByRole('table', { name: 'Significant powers' });
+  expect(within(table).getAllByRole('columnheader')).toHaveLength(4);
+  expect(within(table).getAllByRole('button')).toHaveLength(7);
+  const cells = within(table).getAllByRole('cell');
+  expect(cells.slice(0, 4).map(cell => cell.textContent)).toEqual(['0.444444', '13.4', '1.26e-3', '3.02']);
+  expect(cells[4]).toContainElement(search);
+  await userEvent.click(search);
   expect(readWorkspaceField(PULSAR_DRAFT_KEYS.search)).toMatchObject({
     selectedSource: JSON.stringify(['m82', observation.dataset_id]), frequency: String(frequency),
     frequencyMin: String(frequency - 1 / 198), frequencyMax: String(frequency + 1 / 198), frequencyCount: '101',

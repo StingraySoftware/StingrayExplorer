@@ -192,27 +192,38 @@ const SpectrumSignificance: React.FC<SpectrumSignificanceProps> = ({
           )}
           {found.rows.length > 0 && (
             <Box sx={{ maxHeight: 240, overflow: 'auto' }}>
-              <Table size="small" stickyHeader>
+              <Table size="small" stickyHeader aria-label="Significant powers" sx={{
+                '& .MuiTableCell-root': {
+                  px: 0.5, fontSize: '0.8125rem', fontVariantNumeric: 'tabular-nums',
+                  overflowWrap: 'anywhere',
+                },
+
+              }}>
                 <TableHead>
                   <TableRow>
                     <TableCell>f (Hz)</TableCell>
                     <TableCell>Power</TableCell>
                     <TableCell>p</TableCell>
                     <TableCell>σ</TableCell>
-                    {peakSource && <TableCell>Period Search</TableCell>}
                   </TableRow>
                 </TableHead>
-                <TableBody>
-                  {found.rows.map((row) => (
-                    <TableRow key={row.index}>
+                {found.rows.map((row) => (
+                  <TableBody key={row.index}>
+                    <TableRow>
                       <TableCell>{shortNumber(row.frequency)}</TableCell>
                       <TableCell>{row.power === null ? '—' : row.power.toPrecision(3)}</TableCell>
                       <TableCell>{formatProbability(row)}</TableCell>
                       <TableCell>{row.sigma === null ? '—' : row.sigma.toPrecision(3)}</TableCell>
-                      {peakSource && <TableCell><PeakSearch disabled={busy} spectrum={peakSource} frequency={row.frequency} /></TableCell>}
                     </TableRow>
-                  ))}
-                </TableBody>
+                    {peakSource && (
+                      <TableRow>
+                        <TableCell colSpan={4} sx={{ py: 0.5 }}>
+                          <PeakSearch disabled={busy} spectrum={peakSource} frequency={row.frequency} />
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  </TableBody>
+                ))}
               </Table>
             </Box>
           )}
