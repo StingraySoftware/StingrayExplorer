@@ -941,7 +941,29 @@ def _read_fits_rows(reader, rows):
     events = reader[rows]
     if events is not None:
         _detach_fits_columns(events, reader.additional_columns)
+        _mask_fits_extra_columns(events, reader, rows)
     return events
+
+
+def _mask_fits_extra_columns(events, reader, rows):
+    """Keep integer nulls in user-selected fields on the same row selection."""
+    for name in reader.additional_columns or ():
+        if name == reader.detector_key or name not in reader.data_hdu.columns.names:
+            continue
+        attr = name.lower().replace(".", "_")
+        values = vars(events).get(attr)
+        column = reader.data_hdu.columns[name]
+        if column.null is None or not isinstance(values, np.ndarray):
+            continue
+        # TNULLn describes the stored integer, before TSCALn and TZEROn.
+        # View the record buffer without FITS_rec's physical conversions,
+        # selecting rows before allocating a mask even for a sparse read.
+        stored = np.asarray(reader.data_hdu.data)[name][rows]
+        if stored.dtype.kind not in "iu" or stored.shape != values.shape:
+            continue
+        missing = stored == column.null
+        if missing.any():
+            setattr(events, attr, np.ma.array(values, mask=missing, copy=False))
 
 
 def _detach_fits_columns(events, additional_columns=None):
@@ -1565,6 +1587,9 @@ class DataService(BaseService):
                         details = result["details"]
                         if "LAXPC_NO." in names:
                             details["prepare_reader"] = True
+                        details["nullable_columns"] = [
+                            col.name for col in hdu.columns if col.null is not None
+                        ]
                         details["energy_column"] = "ENERGY" in names
                         if "ENERGY" in names and "PI" in names:
                             pi = hdu.columns[names["PI"]]
@@ -1835,7 +1860,13 @@ class DataService(BaseService):
                                 high_precision=high_precision,
                                 skip_checks=skip_checks,
                             ),
-                            prepare_reader=fmt == "ogip" and file_type_info["details"].get("prepare_reader", False),
+                            prepare_reader=fmt == "ogip" and (
+                                file_type_info["details"].get("prepare_reader", False)
+                                or any(
+                                    column in file_type_info["details"].get("nullable_columns", ())
+                                    for column in additional_columns or ()
+                                )
+                            ),
                         )
                         if fmt == "ogip":
                             _, aligned_gtis, timing_notes = read_event_timing(

@@ -54,6 +54,75 @@ async def test_selected_masked_weights_cannot_be_published(app, background):
     np.testing.assert_array_equal(events.weight.mask, original.mask)
 
 
+@pytest.mark.parametrize("mode", ["full", "index", "time"])
+def test_missing_fits_weights_remain_masked(tmp_path, mode):
+    from astropy.io import fits
+
+    from services.data_service import DataService
+    from services.utility_helpers import GrantedReadFile
+    from tests.mission_rxte import OBSERVATION, reference_events
+
+    raw = reference_events()
+    # Store measured PI contrast, with the upper band explicitly excluded
+    # by the FITS integer null convention. Use a scaled column so TNULL
+    # differs from its value in the decoded physical units.
+    path = tmp_path / "weights.evt"
+    excluded = raw.pi >= 64
+    contrast = raw.pi.astype(np.int32) - 32
+    with fits.open(OBSERVATION) as hdus:
+        weight = fits.Column(name="WEIGHT", format="J", null=-32768,
+                             array=np.where(excluded, -32768, contrast))
+        hdu = hdus[1]
+        hdus[1] = fits.BinTableHDU.from_columns(
+            hdu.columns + fits.ColDefs([weight]), header=hdu.header,
+        )
+        hdus[1].header[f"TSCAL{len(hdus[1].columns)}"] = 0.25
+        hdus.writeto(path, checksum=True)
+
+    state = StateManager()
+    service = DataService(state)
+    with path.open("rb") as stream:
+        source = GrantedReadFile(path, stream, path.stat().st_size)
+        options = dict(additional_columns=["WEIGHT"], _file_source=source)
+        if mode == "index":
+            rows = slice(123, 601)
+            response = service.load_event_list_by_event_count(
+                str(path), "input", start_index=123, count=478, **options
+            )
+        elif mode == "time":
+            start, end = raw.time[[123, 601]]
+            rows = (raw.time >= start) & (raw.time < end)
+            response = service.load_event_list_by_time_range(
+                str(path), "input", start_time=start, end_time=end, **options
+            )
+        else:
+            rows = slice(None)
+            response = service.load_event_list(str(path), "input", **options)
+    assert response["success"], response["message"]
+    events = state.get_event_data("input")
+    np.testing.assert_array_equal(events.time, raw.time[rows])
+    np.testing.assert_array_equal(events.pi, raw.pi[rows])
+    args = dict(
+        event_list_name="input", expected_dataset_id=state.get_event_identity("input"),
+        weight_column="WEIGHT", dt=0.25, output_name="weighted",
+    )
+    failed = WeightedService(state).run(WeightedRequest(**args))
+    assert not failed["success"] and "masked" in failed["message"]
+    assert not state.get_lightcurve_identity("weighted")
+    np.testing.assert_array_equal(np.ma.getmaskarray(events.weight), excluded[rows])
+    valid = ~excluded[rows]
+    np.testing.assert_array_equal(events.weight[valid], contrast[rows][valid] / 4)
+    selected = WeightedService(state).run(
+        WeightedRequest(**args, selection={"pi_range": [0, 64]})
+    )
+    assert selected["success"], selected["message"]
+    curve = state.get_lightcurve_data("weighted")
+    keep = valid & (events.time >= curve.gti[0, 0]) & (events.time < curve.gti[-1, 1])
+    expected_weights = contrast[rows][keep] / 4
+    assert curve.counts.sum() == expected_weights.sum()
+    assert np.sum(curve.counts_err**2) == pytest.approx(np.sum(expected_weights**2), rel=2e-14)
+
+
 def install(state):
     events = observed_window()
     # Signed, fixed PI contrast in quarter-channel units. Keep the arrivals
