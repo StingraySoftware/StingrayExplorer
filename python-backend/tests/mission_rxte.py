@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 from astropy.io import fits
 from stingray import EventList, Lightcurve
+from stingray.io import FITSTimeseriesReader
 
 
 OBSERVATION = Path(__file__).resolve().parents[2] / "files/data/xte_gx_test.evt.gz"
@@ -36,7 +37,27 @@ def checked_observation():
 
 def reference_events():
     intervals = checked_observation()
-    events = EventList.read(str(OBSERVATION), fmt="ogip")
+    try:
+        events = EventList.read(str(OBSERVATION), fmt="ogip")
+    except KeyError as error:
+        if error.args != ("Keyword 'TELESCOP' not found.",):
+            raise
+        # Early Stingray probes only the empty primary header by default.
+        events = FITSTimeseriesReader(
+            str(OBSERVATION), output_class=EventList, force_hduname="XTE_SE"
+        )[:]
+    with fits.open(OBSERVATION) as hdus:
+        table = hdus["XTE_SE"]
+        width = table.header["TIMEDEL"]
+        assert width == 2**-20 and table.header["TIMEPIXR"] == 0
+        measured = table.data["TIME"]
+        if events.timezero == 0 and not events.dt:
+            # Before TIMEPIXR support the returned values are left edges.
+            np.testing.assert_array_equal(events.time, measured)
+            events.time = events.time + width / 2
+            events.timezero, events.dt = width / 2, width
+        np.testing.assert_array_equal(events.time, measured + width / 2)
+        assert events.dt == width
     events.gti = intervals
     return events
 

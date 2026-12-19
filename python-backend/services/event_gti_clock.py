@@ -57,9 +57,10 @@ class EventClock:
     header_scale: tuple[int, int]
     offset: np.longdouble
     split_zero: bool
+    missing_centering: bool
 
     @classmethod
-    def from_hdu(cls, hdu, column="TIME"):
+    def from_hdu(cls, hdu, column="TIME", *, reader_zero=None):
         header = hdu.header
         unit = header.get("TIMEUNIT", "s")
         header_scale = _seconds_per(unit)
@@ -73,11 +74,22 @@ class EventClock:
             zero += (np.longdouble(0.5) - np.longdouble(header["TIMEPIXR"])) * np.longdouble(
                 header.get("TIMEDEL", 0)
             )
-        return cls(column, column_scale, header_scale, zero * header_scale[0] / header_scale[1], split_zero)
+        # Older Stingray readers return the leading edge for TIMEPIXR=0.
+        # Compare actual offsets so newer readers never shift a photon twice.
+        missing_centering = (
+            reader_zero is not None and "TIMEPIXR" in header and reader_zero != zero
+        )
+        return cls(
+            column, column_scale, header_scale,
+            zero * header_scale[0] / header_scale[1], split_zero, missing_centering,
+        )
 
     @property
     def changed(self):
-        return self.split_zero or self.header_scale != (1, 1) or self.column_scale != (1, 1)
+        return (
+            self.split_zero or self.missing_centering
+            or self.header_scale != (1, 1) or self.column_scale != (1, 1)
+        )
 
     def seconds(self, raw):
         # Convert the FITS column before adding the offset. Subtracting a
@@ -110,6 +122,8 @@ class EventClock:
             events.t_start = self.observation_bound(hdu, "TSTART")
             events.t_stop = self.observation_bound(hdu, "TSTOP")
         if not self.changed:
+            if not events.dt and "TIMEDEL" in hdu.header:
+                events.dt = self.keyword_seconds(hdu.header, "TIMEDEL")
             return
         times = events.time
         if not (times.flags.owndata and times.flags.writeable and times.dtype == np.longdouble):
@@ -226,7 +240,7 @@ def read_event_timing(source, metadata, *, full_events=None, cancellation_check=
     with fits.open(source, memmap=True) as hdus:
         events = hdus[metadata.hduname]
         event_unit = events.header.get("TIMEUNIT", "s")
-        clock = EventClock.from_hdu(events, metadata.time_column)
+        clock = EventClock.from_hdu(events, metadata.time_column, reader_zero=metadata.timezero)
         if clock is None:
             return None, None, [UNVERIFIED_NOTE]
 

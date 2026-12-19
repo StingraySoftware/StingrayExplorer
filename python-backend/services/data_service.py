@@ -535,19 +535,21 @@ def _partial_event_source(source: GrantedReadFile, fmt, cancellation_check):
         yield path
 
 
-def _event_extension_has_mission(source, error):
+def _mission_event_extension(source, error):
     """Recognize the primary-only mission lookup in earlier Stingray readers."""
     if not isinstance(source, str) or error.args != ("Keyword 'TELESCOP' not found.",):
-        return False
+        return None
     with fits.open(source, memmap=True) as hdus:
         if "TELESCOP" in hdus[0].header or "MISSION" in hdus[0].header:
-            return False
-        events = [hdu for hdu in hdus if hdu.name == "EVENTS"]
-        return (
-            len(events) == 1
-            and isinstance(events[0], fits.BinTableHDU)
-            and ("TELESCOP" in events[0].header or "MISSION" in events[0].header)
-        )
+            return None
+        events = [hdu for hdu in hdus if hdu.name in {"EVENTS", "XTE_SE"}]
+        if len(events) != 1 or not isinstance(events[0], fits.BinTableHDU):
+            return None
+        hdu = events[0]
+        mission = hdu.header.get("MISSION") or hdu.header.get("TELESCOP")
+        if not mission or (hdu.name == "XTE_SE" and str(mission).lower() != "xte"):
+            return None
+        return hdu.name
 
 
 @contextmanager
@@ -556,9 +558,10 @@ def _partial_fits_reader(source, **options):
     try:
         reader = FITSTimeseriesReader(source, **options)
     except KeyError as error:
-        if "force_hduname" in options or not _event_extension_has_mission(source, error):
+        extension = _mission_event_extension(source, error)
+        if "force_hduname" in options or extension is None:
             raise
-        reader = FITSTimeseriesReader(source, force_hduname="EVENTS", **options)
+        reader = FITSTimeseriesReader(source, force_hduname=extension, **options)
     try:
         # Stingray needs TSTART in seconds for the PI calibration epoch
         # before it can return any photons, even from a later index slice.
@@ -668,10 +671,11 @@ def _read_scientific_events(source, fmt, options, *, prepare_epoch=False):
                 _detach_fits_columns(events, options.get("additional_columns"))
             return events
         except KeyError as error:
-            if fmt != "ogip" or not _event_extension_has_mission(source, error):
+            extension = _mission_event_extension(source, error) if fmt == "ogip" else None
+            if extension is None:
                 raise
             # Early EventList.read ignores force_hduname.
-            reader_options["force_hduname"] = "EVENTS"
+            reader_options["force_hduname"] = extension
 
     # Use the same upstream reader and calibration sequence for files
     # requiring an explicit HDU or a corrected calibration epoch.
@@ -781,7 +785,7 @@ def _fits_time_chunks(
     if reader.data_kind != "times":
         raise ValueError("A time-only FITS reader is required")
     hdu = reader.data_hdu
-    clock = EventClock.from_hdu(hdu, reader.time_column)
+    clock = EventClock.from_hdu(hdu, reader.time_column, reader_zero=reader.timezero)
     row_bytes = max(1, int(hdu.header["NAXIS1"]))
     batch = min(chunk_size, max(1, window_bytes // row_bytes))
     mapped_bytes = 0

@@ -1700,45 +1700,6 @@ def test_snapshot_reader_closes_before_file_removal_even_if_reader_is_retained(
     assert not Path(snapshot).exists()
 
 
-def test_mission_reader_fallback_requires_a_unique_events_header(tmp_path):
-    path = tmp_path / "events.evt"
-    _write_slice_observation(path)
-    with pytest.raises(KeyError) as missing:
-        fits.Header()["TELESCOP"]
-    check = data_service_module._event_extension_has_mission
-    assert check(str(path), missing.value)
-    assert not check(str(path), KeyError("TIME"))
-    with fits.open(path, mode="update") as hdus:
-        hdus[0].header["TELESCOP"] = "NICER"
-    assert not check(str(path), missing.value)
-    with fits.open(path, mode="update") as hdus:
-        del hdus[0].header["TELESCOP"]
-        hdus.append(hdus[1].copy())
-    assert not check(str(path), missing.value)
-
-
-def test_event_mission_in_extension_preserves_additional_columns(tmp_path):
-    path = tmp_path / "events.evt"
-    times = _write_slice_observation(path)
-    channels = np.arange(len(times)) % 127
-    with fits.open(path, mode="update") as hdus:
-        hdus[1] = fits.BinTableHDU.from_columns(
-            hdus[1].columns
-            + fits.ColDefs([fits.Column(name="PHA", format="J", array=channels)]),
-            header=hdus[1].header,
-        )
-    state = StateManager()
-    result = _load_observation_slice(
-        DataService(state), path, "full", additional_columns=["PHA"]
-    )
-    assert result["success"], result
-    events = state.get_event_data("selected")
-    np.testing.assert_array_equal(events.pha, channels)
-    np.testing.assert_array_equal(events.time, times)
-    assert events.mission == "nicer"
-    assert events.mjdref == 58000
-
-
 @pytest.mark.parametrize("mode", ["full", "index", "time", "absolute"])
 def test_event_timezero_keeps_photons_and_gtis_on_one_clock(tmp_path, mode):
     path = tmp_path / "offset.evt"

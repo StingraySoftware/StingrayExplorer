@@ -108,6 +108,11 @@ def _check_import_storage(kind, mode, extra, corrected_path=None):
     if mode == "full":
         assert response["data"]["n_events"] == len(raw.time)
     stored = state.get_event_data("observed")
+    if kind == "rxte":
+        assert stored.mission == raw.mission == "xte"
+        assert stored.mjdref == raw.mjdref
+        assert stored.dt == raw.dt == 2**-20
+        assert stored.timezero == raw.timezero == 2**-21
     for key in ("time", "energy", "pi", "detector_id"):
         actual = getattr(stored, key)
         reference = getattr(raw, key)
@@ -128,6 +133,50 @@ def _check_import_storage(kind, mode, extra, corrected_path=None):
             retained.append(key)
     assert not retained, retained
     assert open_at_cleanup == [False], open_at_cleanup
+
+
+@pytest.mark.parametrize("extension", ["XTE_SE", "EVENTS"])
+def test_mission_reader_fallback_requires_a_unique_events_header(tmp_path, extension):
+    from astropy.io import fits
+
+    rxte.checked_observation()
+    path = tmp_path / "m82.evt"
+    with fits.open(rxte.OBSERVATION) as hdus:
+        hdus[1].name = extension
+        hdus.writeto(path, checksum=True)
+    with fits.open(path) as hdus, pytest.raises(KeyError) as missing:
+        hdus[0].header["TELESCOP"]
+    check = data._mission_event_extension
+    assert check(str(path), missing.value) == extension
+    with fits.open(path, mode="update") as hdus:
+        with pytest.raises(KeyError) as unrelated:
+            hdus[0].header["TIME"]
+        assert check(str(path), unrelated.value) is None
+        hdus[0].header["TELESCOP"] = hdus[1].header["TELESCOP"]
+    assert check(str(path), missing.value) is None
+    with fits.open(path, mode="update") as hdus:
+        del hdus[0].header["TELESCOP"]
+        hdus.append(hdus[1].copy())
+    assert check(str(path), missing.value) is None
+
+
+def test_event_mission_in_extension_preserves_additional_columns(grant_session):
+    grant_session.submit(_check_import_storage, "rxte", "full", "PHA").result()
+
+
+def test_rxte_scan_and_import_share_the_centered_clock():
+    from services.utility_helpers import GrantedReadFile
+
+    raw = rxte.reference_events()
+    path = rxte.OBSERVATION
+    with path.open("rb") as stream:
+        pinned = GrantedReadFile(path, stream, path.stat().st_size)
+        with data._partial_event_source(pinned, "ogip", None) as snapshot:
+            with data._partial_fits_reader(snapshot, data_kind="times") as reader:
+                np.testing.assert_array_equal(data._fits_event_gtis(reader), raw.gti)
+                chunks = data._fits_time_chunks(reader, len(raw.time), None, chunk_size=71)
+                np.testing.assert_array_equal(np.concatenate(list(chunks)), raw.time)
+    assert not Path(snapshot).exists()
 
 
 @pytest.mark.parametrize("mode", ["full", "index", "time"])
