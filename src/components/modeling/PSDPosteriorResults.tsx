@@ -99,6 +99,7 @@ export default function PSDPosteriorResults({ result, inputs, currentInputs, ide
     <Typography sx={{ overflowWrap: 'anywhere' }}>Parent fit ID: {result.parent_fit.result_id}</Typography>
     <Typography>Source spectrum: {result.source_spectrum.name}</Typography>
     <Typography sx={{ overflowWrap: 'anywhere' }}>Source spectrum ID: {result.source_spectrum.result_id}</Typography>
+    {result.grouping ? <Alert severity="warning">Grouped-bin posterior with {result.m} temporal averages. The predictive Gamma shape for each bin uses its original Fourier count. Check the original spectrum when the modeled mean varies substantially within a group.</Alert> : null}
     <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap' }}>
       <Chip variant="outlined" color={reliable ? 'success' : 'warning'} sx={{ borderColor: reliable ? 'success.main' : 'warning.main' }} label={reliable ? 'Adequate sampling diagnostics' : 'Qualified sampling result'} />
       <Chip label={`${result.display.original_draws.toLocaleString()} retained draws`} />

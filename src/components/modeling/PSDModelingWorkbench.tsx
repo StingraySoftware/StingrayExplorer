@@ -296,7 +296,7 @@ export default function PSDModelingWorkbench({
           {!runner.backendAvailable ? <Alert severity="info">Wait for the backend before selecting an input or fitting. Recorded fits remain visible.</Alert> : null}
           {sources.length === 0 && !catalog.isPending && runner.backendAvailable ? <Alert severity="info">Store an original single or averaged power spectrum in QuickLook before fitting.</Alert> : null}
           {source?.grouped_parent_id ? <>
-            <Alert severity="warning">Each group contains {source.group_range?.join('–')} original Fourier bins. The Gamma model assumes a common mean within each group. Narrow features and curved continua can violate this assumption. Use original bins for MCMC and QPO assessment.</Alert>
+            <Alert severity="warning">Each group contains {source.group_range?.join('–')} original Fourier bins. The Gamma model assumes a common mean within each group. Narrow features and curved continua can violate this assumption. Posterior sampling supports the same grouped likelihood; calibrated QPO assessment requires original bins.</Alert>
             <FormControlLabel control={<Checkbox checked={grouped} onChange={(event) => setAcceptedGroup(event.target.checked ? groupKey : '')} />} label="Use grouped Gamma likelihood" />
             <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>{source.averages} temporal averages · Original spectrum ID {source.grouped_parent_id}</Typography>
           </> : null}

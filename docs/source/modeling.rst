@@ -63,7 +63,8 @@ the smallest groups excessive influence.
 The record keeps *m* as the temporal averaging count. In the exported table
 ``fourier_bins`` gives *k* and the column ``m`` gives the effective shape
 for each row. Descriptive comparison requires identical group membership.
-Use original Fourier bins for posterior sampling and calibrated assessment.
+Posterior sampling supports the same verified group geometry. Calibrated
+QPO assessment requires original Fourier bins.
 
 Model conventions
 -----------------

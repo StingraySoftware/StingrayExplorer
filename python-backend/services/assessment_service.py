@@ -73,6 +73,8 @@ class AssessmentService(BaseService):
         fit = self.state.copy_psd_fit(name, expected_result_id)
         if fit is None:
             raise ValueError("The selected PSD fit is no longer available")
+        if "grouping" in fit:
+            raise ValueError("Assessment requires original, ungrouped Fourier bins")
         PosteriorService(self.state)._validate_fit_source(fit)
         return fit
 
@@ -95,6 +97,8 @@ class AssessmentService(BaseService):
         posterior = self.state.copy_psd_posterior(name, expected_result_id)
         if posterior is None:
             raise ValueError("The selected full PSD posterior is no longer available")
+        if "grouping" in posterior:
+            raise ValueError("Assessment requires original, ungrouped Fourier bins")
         if posterior["model"] != "power_law_constant":
             raise ValueError(
                 "Choose a posterior from a power-law plus constant continuum"
@@ -143,6 +147,12 @@ class AssessmentService(BaseService):
             return fit_response
         fits = fit_response["data"]
         for entry in fits:
+            if entry.get("group_range") is not None:
+                entry.update(
+                    eligible=False,
+                    reason="Assessment requires original, ungrouped Fourier bins",
+                )
+                continue
             if entry["model"] not in {
                 "power_law_constant",
                 "power_law_lorentzian_constant",

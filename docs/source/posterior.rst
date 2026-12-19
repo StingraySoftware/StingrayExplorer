@@ -3,7 +3,10 @@ Bayesian PSD inference
 
 The **Modeling → MCMC Fitting** page samples the parameters of a stored PSD
 fit. It uses the same preset or component combination, frequency bins, normalization and
-scalar temporal averaging factor as :doc:`modeling`. Fixed parameters keep
+temporal averaging factor as :doc:`modeling`. For a verified grouped fit,
+the Gamma shape is the temporal averaging factor multiplied by each
+group's original Fourier count. Both the grouped spectrum and its original
+parent must remain available when sampling. Fixed parameters keep
 their recorded values. At least one parameter must be free.
 
 Select the stored fit, declare a prior for every free parameter, choose the
@@ -53,8 +56,15 @@ normalized Gamma likelihood multiplied by the declared priors:
 .. math::
 
    p(\theta\mid P) \propto
-   \prod_i \operatorname{Gamma}\left(P_i;m,S_i(\theta)/m\right)
+   \prod_i \operatorname{Gamma}\left(P_i;m_i,S_i(\theta)/m_i\right)
    \prod_j \pi_j(\theta_j).
+
+For original bins each :math:`m_i=m`. A grouped fit uses :math:`m_i=m k_i`,
+where :math:`k_i` is its verified number of original powers. The stored
+posterior records temporal *m*, group counts, first original Fourier bin and
+original Fourier resolution. The common mean at each group center is assumed
+throughout that group, including for posterior predictive draws. Calibrated
+QPO assessment continues to require original Fourier bins.
 
 The sampler uses inverse-prior-CDF coordinates on the unit cube. In these
 coordinates the inverse transformation's Jacobian cancels the normalized
@@ -103,7 +113,7 @@ Two different bands are shown:
 * **Mean-model bands** describe uncertainty in the underlying mean PSD
   ``S(frequency)`` across retained parameter draws.
 * **Observed-power bands** additionally draw Gamma-distributed powers with
-  the parent's averaging factor. They describe the larger scatter of a new
+  the parent's effective averaging factor for each bin. They describe the larger scatter of a new
   periodogram under the declared model.
 
 Predictions use a separate recorded random stream and bounded frequency

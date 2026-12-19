@@ -19,6 +19,7 @@ import stingray
 
 from . import bounded_priors
 from . import psd_components as builder
+from . import psd_groups
 from .fit_products import (
     MAX_FIT_BINS,
     MODEL_PARAMETERS,
@@ -209,9 +210,12 @@ def _parameter_rows(record):
         "none",
     }:
         _fail("model or normalization")
+    convention = {**PARAMETER_CONVENTION, **builder.conventions(model)}
+    if "grouping" in record:
+        convention["frequency_evaluation"] = psd_groups.CONVENTION
     if record.get("reference_frequency") != 1.0 or record.get(
         "parameter_convention"
-    ) != {**PARAMETER_CONVENTION, **builder.conventions(model)}:
+    ) != convention:
         _fail("model conventions")
     rows = record.get("parameters")
     if not isinstance(rows, list) or [
@@ -348,26 +352,41 @@ def _likelihood_values(record, flat, rows, free):
     """Check every saved density in bounded sample/frequency tiles, never refit."""
     power = np.asarray(record["power"], dtype=float)
     frequency = np.asarray(record["freq"], dtype=float)
-    shape = float(record["m"])
+    shape = psd_groups.effective_averages(record)
     inverse = 1 / shape
-    normalizer = (
-        (
+    if np.ndim(shape) == 0:
+        normalizer = (
+            (
+                0.5 * np.log(shape)
+                - 0.5 * np.log(2 * np.pi)
+                - inverse / 12
+                + inverse**3 / 360
+                - inverse**5 / 1260
+                + inverse**7 / 1680
+                - inverse**9 / 1188
+            )
+            if shape >= 1e4
+            else shape * np.log(shape) - gammaln(shape) - shape
+        )
+    else:
+        normalizer = np.where(
+            shape >= 1e4,
             0.5 * np.log(shape)
             - 0.5 * np.log(2 * np.pi)
             - inverse / 12
             + inverse**3 / 360
             - inverse**5 / 1260
             + inverse**7 / 1680
-            - inverse**9 / 1188
+            - inverse**9 / 1188,
+            shape * np.log(shape) - gammaln(shape) - shape,
         )
-        if shape >= 1e4
-        else shape * np.log(shape) - gammaln(shape) - shape
-    )
     actual = np.asarray(record["log_likelihood"]).reshape(-1)
     for start in range(0, len(flat), 128):
         likelihood = np.zeros(min(128, len(flat) - start))
         for offset in range(0, len(frequency), 512):
             observed = power[None, offset : offset + 512]
+            tile_shape = shape if np.ndim(shape) == 0 else shape[offset : offset + 512]
+            tile_normalizer = normalizer if np.ndim(shape) == 0 else normalizer[offset : offset + 512]
             with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
                 mean = _model_block(
                     record, flat[start : start + 128], frequency[offset : offset + 512]
@@ -381,7 +400,7 @@ def _likelihood_values(record, flat, rows, free):
                     polynomial = ((-1.0) ** (degree + 1) / degree) + delta * polynomial
                 deviation[near] = delta**2 * polynomial
                 likelihood += np.sum(
-                    normalizer - np.log(observed) + shape * deviation, axis=1
+                    tile_normalizer - np.log(observed) + tile_shape * deviation, axis=1
                 )
         if not np.isfinite(likelihood).all() or not np.allclose(
             actual[start : start + 128], likelihood, rtol=1e-10, atol=1e-7
@@ -706,6 +725,14 @@ def validate_psd_posterior(record):
     _array(record.get("power"), "power", shape=frequency.shape, positive=True)
     if not _integer(record.get("m"), 1):
         _fail("averaging factor")
+    if "grouping" in record:
+        grouping = _mapping(record["grouping"], "grouping")
+        if (
+            not isinstance(grouping.get("bin_counts"), list)
+            or grouping != psd_groups.geometry(frequency, record["m"], grouping["bin_counts"],
+                                               grouping.get("fourier_resolution"))
+        ):
+            _fail("grouping geometry")
     chain = _array(record.get("chain"), "physical chain", ndim=3)
     steps, walkers, dimensions = chain.shape
     if (
@@ -726,6 +753,8 @@ def validate_psd_posterior(record):
         not isinstance(value, str) for value in record["warnings"]
     ):
         _fail("warnings")
+    if ("grouping" in record) != (psd_groups.LIMITATION in record["warnings"]):
+        _fail("grouping scientific limitation")
     settings = record.get("settings")
     if not isinstance(settings, dict) or any(
         not isinstance(settings.get(key), dict) for key in ("requested", "effective")
@@ -742,6 +771,28 @@ def validate_psd_posterior(record):
         != fit["backend_session_id"]
     ):
         _fail("fit snapshot identity")
+    fit_settings = _mapping(snapshot["fit_identity"].get("settings", {}), "fit snapshot settings")
+    requested_fit = _mapping(fit_settings.get("requested", {}), "fit snapshot request")
+    effective = settings["effective"]
+    if ("grouping" in record) != ("grouped_parent_id" in requested_fit):
+        _fail("grouping disagrees with the fit snapshot")
+    if "grouping" in record:
+        fitted = snapshot["fit_identity"]
+        fit_provenance = _mapping(fitted.get("provenance"), "grouped fit provenance")
+        source_lineage = _mapping(fit_provenance.get("parent_provenance"), "grouped source provenance")
+        original = _identity(source_lineage.get("parent_result"), "original unrebinned spectrum")
+        fit_effective = _mapping(fit_settings.get("effective"), "grouped fit effective settings")
+        if (
+            fitted.get("parent") != spectrum
+            or source_lineage.get("operation") != "rebin_spectrum"
+            or original["result_id"] != requested_fit["grouped_parent_id"]
+            or original["result_id"] == spectrum["result_id"]
+            or fit_effective.get("fourier_resolution") != grouping["fourier_resolution"]
+            or effective.get("averaging") != "temporal m times fourier_bins"
+            or effective.get("fourier_resolution") != grouping["fourier_resolution"]
+            or effective.get("group_range") != [min(grouping["bin_counts"]), max(grouping["bin_counts"])]
+        ):
+            _fail("grouped effective settings")
     provenance = record.get("provenance")
     if (
         not isinstance(provenance, dict)
@@ -777,6 +828,8 @@ def build_psd_posterior_record(
 ):
     validate_psd_fit(parent_fit)
     _preflight(math_result)
+    if math_result.get("grouping") != parent_fit.get("grouping"):
+        _fail("sampled Fourier grouping disagrees with the parent fit")
     record = deepcopy(math_result)
     for key in ("chain", *_DENSITIES):
         record[key] = np.array(record[key], copy=True)
@@ -820,6 +873,13 @@ def build_psd_posterior_record(
             "sampling": deepcopy(record["sampling"]),
         },
     }
+    if "grouping" in record:
+        grouping = record["grouping"]
+        record["settings"]["effective"].update(
+            averaging="temporal m times fourier_bins",
+            fourier_resolution=grouping["fourier_resolution"],
+            group_range=[min(grouping["bin_counts"]), max(grouping["bin_counts"])],
+        )
     record["input_snapshot"] = {
         "fit_identity": fit_identity(parent_fit),
         "source_identity": deepcopy(spectrum),
@@ -888,6 +948,8 @@ def validate_posterior_fit_input(record, parent_fit):
             _fail("available parent numerical inputs")
     if record["input_snapshot"]["fit_identity"] != fit_identity(parent_fit):
         _fail("available parent snapshot")
+    if record.get("grouping") != parent_fit.get("grouping"):
+        _fail("available parent grouping geometry")
     return record
 
 
@@ -908,11 +970,17 @@ def psd_posterior_projection(record):
     sample_indices = _indices(steps * walkers, DISPLAY_SAMPLES)
     trace_steps = _indices(steps, DISPLAY_TRACE_STEPS)
     trace_walkers = _indices(walkers, DISPLAY_TRACE_WALKERS)
-    omitted = {"chain", *_DENSITIES, "input_snapshot", "freq", "power", "predictive"}
+    omitted = {"chain", *_DENSITIES, "input_snapshot", "freq", "power", "predictive", "grouping"}
     view = deepcopy({key: value for key, value in record.items() if key not in omitted})
     view.update(schema=POSTERIOR_VIEW_SCHEMA, product_schema=POSTERIOR_SCHEMA)
     view["freq"] = np.asarray(record["freq"])[frequency_indices]
     view["power"] = np.asarray(record["power"])[frequency_indices]
+    if "grouping" in record:
+        grouping = record["grouping"]
+        view["grouping"] = {
+            **grouping,
+            "bin_counts": [grouping["bin_counts"][i] for i in frequency_indices],
+        }
     view["predictive"] = {
         key: deepcopy(value)
         for key, value in record["predictive"].items()
@@ -954,6 +1022,52 @@ def psd_posterior_projection(record):
         "trace_walker_indices": trace_walkers,
     }
     return validate_psd_posterior_view(_plain(view))
+
+
+def _validate_display_groups(view, frequency, indices):
+    grouped = "grouping" in view
+    settings = _mapping(view.get("settings"), "display settings")
+    effective = _mapping(settings.get("effective"), "display effective settings")
+    if grouped != (effective.get("averaging") == "temporal m times fourier_bins"):
+        _fail("display grouping settings")
+    if not grouped:
+        return
+    grouping = _mapping(view["grouping"], "display grouping")
+    resolution = grouping.get("fourier_resolution")
+    if (
+        not _number(resolution) or resolution <= 0
+        or not _integer(grouping.get("first_fourier_bin"), 1)
+        or effective.get("fourier_resolution") != resolution
+    ):
+        _fail("display Fourier resolution")
+    psd_groups.require_unmasked(grouping.get("bin_counts"))
+    counts = _array(grouping.get("bin_counts"), "display group counts", shape=frequency.shape,
+                    positive=True, integers=True)
+    if np.any(counts > (2**53 - 1) // int(view["m"])):
+        _fail("display group averaging")
+    centers = frequency / resolution
+    starts = centers - (counts.astype(float) - 1) / 2
+    first = np.rint(starts)
+    gap = first[1:] - first[:-1] - counts[:-1]
+    skipped = np.diff(indices) - 1
+    if (
+        not np.isfinite(centers).all()
+        or first[0] != grouping["first_fourier_bin"]
+        or not np.allclose(starts, first, atol=1e-6, rtol=0)
+        or np.any(centers > 2**52)
+        or np.any(gap < skipped)
+        or np.any((skipped == 0) & (gap != 0))
+    ):
+        _fail("display group membership")
+    group_range = effective.get("group_range")
+    if (
+        not isinstance(group_range, list) or len(group_range) != 2
+        or not all(_integer(v, 1) for v in group_range)
+        or min(counts) < group_range[0] or max(counts) > group_range[1]
+        or len(indices) == view["display"]["original_bins"]
+        and group_range != [int(min(counts)), int(max(counts))]
+    ):
+        _fail("display group range")
 
 
 def validate_psd_posterior_view(view, canonical=None):
@@ -1031,6 +1145,7 @@ def validate_psd_posterior_view(view, canonical=None):
     )
     if np.any(np.diff(frequency) <= 0):
         _fail("display frequency ordering")
+    _validate_display_groups(view, frequency, indices["frequency_indices"])
     _array(view.get("power"), "display powers", shape=frequency.shape, positive=True)
     samples = _array(
         view.get("posterior_samples"),
@@ -1127,6 +1242,8 @@ def validate_psd_posterior_view(view, canonical=None):
         not isinstance(value, str) for value in view["warnings"]
     ):
         _fail("display warnings")
+    if ("grouping" in view) != (psd_groups.LIMITATION in view["warnings"]):
+        _fail("display grouping scientific limitation")
     settings = view.get("settings")
     if not isinstance(settings, dict) or any(
         not isinstance(settings.get(key), dict) for key in ("requested", "effective")

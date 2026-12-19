@@ -15,6 +15,8 @@ export interface PosteriorFitSource {
   model: PSDModelPreset;
   norm: string;
   n_bins: number;
+  group_range?: [number, number];
+  fourier_resolution?: number;
   parameters: FittedParameter[];
   eligible: boolean;
   reason: string | null;
@@ -75,6 +77,7 @@ export interface PSDPosteriorView {
   model: PSDModelPreset;
   norm: string;
   m: number;
+  grouping?: { bin_counts: number[]; first_fourier_bin: number; fourier_resolution: number };
   reference_frequency: number;
   parameters: FittedParameter[];
   priors: Record<string, PosteriorPrior>;

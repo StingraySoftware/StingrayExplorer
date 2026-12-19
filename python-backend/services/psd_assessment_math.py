@@ -170,6 +170,8 @@ def validate_assessment_inputs(null_fit, alternative_fit, posterior):
         raise ValueError(
             "Assessment requires two stored fits and a full continuum posterior"
         )
+    if any("grouping" in product for product in (null_fit, alternative_fit, posterior)):
+        raise ValueError("Assessment requires original, ungrouped Fourier bins")
     if (
         null_fit.get("model") != NULL_MODEL
         or alternative_fit.get("model") != ALTERNATIVE_MODEL

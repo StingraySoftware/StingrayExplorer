@@ -7,6 +7,7 @@ import numpy as np
 from models.posterior import PsdSampleRequest
 from services.base_service import BaseService
 from services.modeling_service import eligible_psd
+from services import psd_groups
 
 MAX_TOTAL_DRAWS = 250_000
 MAX_RETAINED_DRAWS = 200_000
@@ -76,6 +77,7 @@ def compute_psd_posterior(payload, emit=None):
             fit["model"],
             fit["parameters"],
             request["priors"],
+            grouping=fit.get("grouping"),
             walkers=request["walkers"],
             warmup_steps=request["warmup_steps"],
             sample_steps=request["sample_steps"],
@@ -120,7 +122,13 @@ class PosteriorService(BaseService):
         )
         if spectrum is None:
             raise ValueError("The fit's original power spectrum is no longer available")
-        identity, frequencies, powers, averages = eligible_psd(spectrum)
+        if "grouping" in fit:
+            original = fit["settings"]["requested"]["grouped_parent_id"]
+            identity, frequencies, powers, averages, counts, resolution, _ = (
+                psd_groups.verify_source(self.state, spectrum, original)
+            )
+        else:
+            identity, frequencies, powers, averages = eligible_psd(spectrum)
         if identity["backend_session_id"] != parent["backend_session_id"]:
             raise ValueError("The fit's original power spectrum identity changed")
         indices = np.asarray(fit["input_snapshot"]["frequency_indices"])
@@ -133,6 +141,10 @@ class PosteriorService(BaseService):
             or spectrum.norm != fit["norm"]
         ):
             raise ValueError("The saved fit inputs disagree with its original spectrum")
+        if "grouping" in fit and fit["grouping"] != psd_groups.geometry(
+            frequencies[indices], averages, counts[indices], resolution
+        ):
+            raise ValueError("The saved fit's Fourier group membership changed")
 
     def list_fits(self):
         entries = []
@@ -174,6 +186,10 @@ class PosteriorService(BaseService):
                         uncertainty_status=fit["uncertainty"]["status"],
                     )
                     self._validate_fit_source(fit)
+                    if "grouping" in fit:
+                        counts = fit["grouping"]["bin_counts"]
+                        entry["group_range"] = [min(counts), max(counts)]
+                        entry["fourier_resolution"] = fit["grouping"]["fourier_resolution"]
                     if not any(not row["fixed"] for row in fit["parameters"]):
                         raise ValueError(
                             "All parameters are fixed; choose a fit with a free parameter"

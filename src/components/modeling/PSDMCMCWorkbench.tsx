@@ -189,6 +189,7 @@ export default function PSDMCMCWorkbench() {
         {sources.filter((fit) => !fit.eligible).map((fit) => <Alert key={sourceValue(fit)} severity="info">{fit.name}: {fit.reason ?? 'This fit cannot be sampled.'}</Alert>)}
         {source ? <><Typography variant="body2">{source.n_bins.toLocaleString()} fitted bins · {source.norm} normalization · {free.length} free parameters</Typography>
           <Typography variant="caption" sx={{ overflowWrap: 'anywhere' }}>Fit ID: {source.result_id}</Typography>
+          {source.group_range ? <Alert severity="warning">Grouped Gamma sampling uses the temporal averaging count multiplied by the number of original Fourier bins in each group ({source.group_range.join('–')}). Review the common-mean approximation before sampling.</Alert> : null}
           {source.warnings.map((warning) => <Alert key={warning} severity="warning">Parent fit: {warning}</Alert>)}</> : null}
         <TextField label="Store posterior as" size="small" value={outputName} error={!outputValid} onChange={(event) => setOutputName(event.target.value)} helperText="Choose a new name; stored posterior products are not overwritten." />
         <Alert severity="info">Priors are explicit scientific choices. Fit bounds are optimization constraints until you deliberately use them as priors. Review every prior before sampling.</Alert>

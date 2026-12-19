@@ -507,6 +507,26 @@ def _initial_cloud(rows, priors, walkers, frequency, power, generator):
     return result
 
 
+def _predictive_shapes(averages, n_bins):
+    psd_groups.require_unmasked(averages)
+    if isinstance(averages, (tuple, list)) and any(
+        isinstance(value, (bool, np.bool_)) for value in averages
+    ):
+        raise ValueError("Averaging factors must be real and aligned with frequency bins")
+    raw = np.asarray(averages)
+    if raw.ndim == 0:
+        shape = _number(averages, "Averaging factor")
+        if shape <= 0:
+            raise ValueError("Averaging factor must be positive")
+        return shape
+    if raw.shape != (n_bins,) or raw.dtype.kind not in "fiu":
+        raise ValueError("Averaging factors must be real and aligned with frequency bins")
+    shapes = np.asarray(raw, dtype=float)
+    if not np.isfinite(shapes).all() or np.any(shapes <= 0):
+        raise ValueError("Averaging factors must be positive and finite")
+    return shapes
+
+
 def posterior_predictive(
     frequency,
     model,
@@ -542,14 +562,12 @@ def posterior_predictive(
         raise ValueError("Predictive parameter order must match free parameters")
     draws = _integer(draws, "Predictive draws", 1, MAX_PREDICTIVE_DRAWS)
     seed = _integer(seed, "Predictive seed", 0, 2**32 - 1)
-    shape = _number(averages, "Averaging factor")
-    if shape <= 0:
-        raise ValueError("Averaging factor must be positive")
     initial = {row["name"]: row["value"] for row in rows}
     evaluate_model(frequency, model, initial)
     frequencies = np.asarray(frequency, dtype=float)
     if not 1 <= len(frequencies) <= MAX_FREQUENCY_BINS:
         raise ValueError("Predictive frequency count exceeds its supported limit")
+    shape = _predictive_shapes(averages, len(frequencies))
     generator = np.random.default_rng(seed)
     flattened = values.reshape(-1, len(names))
     indices = generator.integers(0, len(flattened), size=draws, dtype=np.int64)
@@ -569,7 +587,8 @@ def posterior_predictive(
             )
         # Gamma(shape=m, scale=mean/m), written as a unit-mean draw times
         # mean to avoid scale underflow for high m and small power units.
-        observed = means * generator.gamma(shape, 1.0 / shape, size=means.shape)
+        tile_shape = shape if np.ndim(shape) == 0 else shape[start:stop]
+        observed = means * generator.gamma(tile_shape, 1.0 / tile_shape, size=means.shape)
         if not np.isfinite(observed).all() or np.any(observed <= 0):
             raise ValueError(
                 "Posterior predictive powers are not representable in float64"
@@ -602,6 +621,7 @@ def sample_psd_posterior(
     sample_steps=2000,
     seed=0,
     predictive_draws=256,
+    grouping=None,
     should_cancel: Callable[[], bool] | None = None,
     emit=None,
 ):
@@ -621,6 +641,14 @@ def sample_psd_posterior(
     shape = _number(averages, "Averaging factor")
     if shape <= 0:
         raise ValueError("Averaging factor must be positive")
+    if grouping is not None:
+        if not isinstance(grouping, Mapping):
+            raise ValueError("Grouped posterior geometry must be a mapping")
+        expected = psd_groups.geometry(frequencies, shape, grouping.get("bin_counts"),
+                                      grouping.get("fourier_resolution"))
+        if dict(grouping) != expected:
+            raise ValueError("Invalid grouped posterior Fourier geometry")
+        shape = psd_groups.effective_averages({"m": shape, "grouping": expected})
     gamma_log_likelihood(observed, initial_mean, shape)
     observed = np.asarray(observed, dtype=float)
     limits = sampling_limits(
@@ -753,17 +781,25 @@ def sample_psd_posterior(
             if width in names
             else initial[width]
         )
-        if len(frequencies) > 1 and minimum_width < float(
-            np.median(np.diff(frequencies))
-        ):
+        resolution = (
+            max(expected["bin_counts"]) * expected["fourier_resolution"]
+            if grouping is not None
+            else float(np.median(np.diff(frequencies))) if len(frequencies) > 1 else 0
+        )
+        if minimum_width < resolution:
             messages.append(
-                "Posterior Lorentzian widths extend below the original frequency resolution; the bin-center model does not resolve their physical widths."
+                "Posterior Lorentzian widths extend below the "
+                + ("widest Fourier group" if grouping is not None else "original frequency resolution")
+                + "; the bin-center model does not resolve their physical widths."
             )
             break
     messages.append(
         "Posterior summaries and predictive bands are conditional on the declared priors and bin-center Gamma model; they are not calibrated QPO significance or finite-window confidence coverage."
     )
+    if grouping is not None:
+        messages.append("Grouped Gamma posterior uses temporal averaging times the original Fourier count in each bin; model variation within a group is not integrated.")
     return {
+        **({"grouping": expected} if grouping is not None else {}),
         "model": model,
         "reference_frequency": 1.0,
         "parameter_order": names,
