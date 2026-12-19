@@ -147,6 +147,11 @@ def _energy(tmp_path, method):
     assert "NO" in path.read_text()
     meta = auxiliary(path)
     assert meta["metadata"]["provenance"] == obj["provenance"]
+    if method in {"rms_spectrum", "covariance_spectrum", "avg_covariance_spectrum"}:
+        expected = "" if method == "rms_spectrum" else "ct / s"
+        assert meta["column_units"] == {
+            "energy": "keV", "spectrum": expected, "spectrum_error": expected,
+        }
     if "counts" in obj:
         from tests.mission_rxte import reference_events
 

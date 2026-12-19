@@ -41,7 +41,12 @@ from .scientific_compatibility import (
     compatible_lag_spectrum,
     mask_legacy_low_count_rms,
 )
-from .stored_results import output_name_error, publish_record, stored_result_field
+from .stored_results import (
+    energy_amplitude_units,
+    output_name_error,
+    publish_record,
+    stored_result_field,
+)
 from .base_service import BaseService
 
 VALID_NORMS = ("frac", "abs")
@@ -659,7 +664,7 @@ class VarEnergyService(BaseService):
                     "log_bands": bool(log_bands),
                     "norm": norm,
                 },
-                {"energy": "keV"},
+                energy_amplitude_units(norm),
                 ("freq_range",),
             )
             if stored_error:
@@ -1300,7 +1305,7 @@ class VarEnergyService(BaseService):
                     "ref_band": ref_band,
                     "norm": norm,
                 },
-                {"energy": "keV"},
+                energy_amplitude_units(norm),
                 ("freq_range", "ref_band"),
             )
             if stored_error:

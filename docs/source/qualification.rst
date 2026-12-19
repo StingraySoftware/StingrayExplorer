@@ -779,6 +779,36 @@ must recover the original numbers. Allow 10⁻⁷ relative error for
 single-precision FITS values. This checks the response and spectra
 on disk. Loading the bundle in XSPEC remains a separate release check.
 
+RMS and covariance amplitude units
+----------------------------------
+
+With the same unfiltered M82 observation named ``m82``, use three
+**linear** bands from 0.5 to 80 keV. Keep 0.0625 s bins and 0.1–1 Hz
+with the reference band blank. On **Avg Covariance Spectrum** store
+the 8 s absolute result as ``m82_avg``. On **Covariance Spectrum**
+store the single-segment absolute result as ``m82_cov``. On **RMS
+Energy Spectrum**, use 8 s segments and store absolute and fractional
+results as ``m82_rms`` and ``m82_fractional``. Check that editing the
+normalization marks the earlier result as changed until you compute.
+
+Save a new project. Run ``python -m tests.test_rxte_energy_units PROJECT``
+from ``python-backend``. For an older input project with a matching
+absolute averaged covariance named ``legacy_avg``, export that earlier
+result to JSON and add ``--legacy ORIGINAL JSON`` to the check.
+Compare the digest to the receipt. The earlier saved record must stay
+unchanged. Its exported measurement and uncertainty should both carry
+``ct / s``. Fractional rms and its error are dimensionless.
+
+The checker matches the original event clock, good times and identity,
+then compares the axes and both columns with
+`Stingray RMS and covariance <https://docs.stingray.science/en/stable/_modules/stingray/varenergyspectrum.html>`_.
+Use absolute and relative tolerances of 2 × 10⁻¹³. Independent NumPy
+FFTs use 12 segments of 8 s with seven frequencies each or one segment
+of 99 s with 89 frequencies. Allow 2 × 10⁻¹² relative and 2 × 10⁻¹⁴
+absolute for summation and noise subtraction. The upstream cross-spectrum
+calculation can warn about a square root in the unused phase error.
+All three covariance amplitudes and their own errors are finite here.
+
 Energy-resolved excess variance comparison
 -------------------------------------------
 

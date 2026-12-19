@@ -178,6 +178,12 @@ is refused before anything is calculated. Another analysis cannot store under
 the name of such a result either; it reports an error and the stored result is
 kept.
 
+**RMS Energy Spectrum**, **Covariance Spectrum** and **Averaged Covariance
+Spectrum** report absolute amplitudes and their errors in counts per
+second (``ct / s``). Fractional amplitudes and errors are dimensionless.
+Export uses the recorded normalization to supply missing column units
+in older projects. A blank FITS unit for a fractional amplitude is expected.
+
 **Variable Energy Spectrum** stores each measurement and its uncertainty
 in separate columns. The
 `Stingray count spectrum <https://docs.stingray.science/en/stable/_modules/stingray/varenergyspectrum.html#CountSpectrum>`_

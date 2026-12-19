@@ -115,6 +115,14 @@ TIMING_KINDS = {
 }
 
 
+def energy_amplitude_units(norm: str) -> dict[str, str]:
+    """RMS and covariance are amplitudes, including their uncertainties."""
+    if norm not in ("abs", "frac"):
+        raise ValueError("Unknown energy spectrum normalization")
+    amplitude = "ct / s" if norm == "abs" else ""
+    return {"energy": "keV", "spectrum": amplitude, "spectrum_error": amplitude}
+
+
 def correlation_units(norm: str) -> dict[str, str]:
     """Unnormalized sums of count products or a dimensionless variance ratio."""
     if norm not in ("none", "variance"):

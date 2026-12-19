@@ -128,7 +128,9 @@ def _exchange(tmp_path, name):
     assert path.read_bytes() == original
 
 
-@pytest.mark.parametrize("method", ["variable_energy_spectrum", "rms_spectrum"])
+@pytest.mark.parametrize("method", [
+    "variable_energy_spectrum", "rms_spectrum", "avg_covariance_spectrum",
+])
 def test_xspec_energy_quality_and_provenance(tmp_path, method, grant_session):
     grant_session.submit(_energy, tmp_path, method).result()
 
@@ -164,6 +166,11 @@ def _energy(tmp_path, method):
     with ZipFile(path) as bundle:
         source = json.loads(bundle.read("source.json"))
         assert source["metadata"]["provenance"] == obj["provenance"]
+        if method in {"rms_spectrum", "avg_covariance_spectrum"}:
+            expected = "" if method == "rms_spectrum" else "ct / s"
+            assert source["column_units"] == {
+                "energy": "keV", "spectrum": expected, "spectrum_error": expected,
+            }
         if "counts" in obj:
             assert source["column_units"]["counts"] == "ct"
             assert source["column_units"]["counts_error"] == "ct"
