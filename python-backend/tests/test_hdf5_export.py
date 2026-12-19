@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from tests.extended_precision import rebuild_metadata
+from tests.extended_precision import rebuild_column, rebuild_metadata
 from tests.file_grants import sign_grant
+from tests.mission_rxte import observed_window, reference_events
 
 import io
 import os
@@ -200,17 +201,13 @@ def test_hdf5_capability_and_request_contract(
 
 
 @pytest.mark.parametrize(
-    ("object_class", "relative_path", "object_type", "required_metadata"),
+    ("object_type", "required_metadata"),
     [
         (
-            EventList,
-            "monol_testA.evt",
             "event_list",
             {"header", "mjdref", "mission", "instr", "t_start", "t_stop"},
         ),
         (
-            Lightcurve,
-            "lcurveA.fits",
             "lightcurve",
             {
                 "header",
@@ -225,24 +222,26 @@ def test_hdf5_capability_and_request_contract(
     ],
 )
 def test_repository_representative_scientific_file_round_trip(
-    object_class: Any,
-    relative_path: str,
     object_type: str,
     required_metadata: set[str],
 ) -> None:
     h5py_module = installed_h5py()
-    source_path = Path(__file__).parents[2] / "files" / "data" / relative_path
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        # This tests export fidelity, using an independently validated fixture.
-        # Old Stingray Lightcurve readers pass native extended floats to a
-        # Numba sorting kernel that cannot accept them on Linux. Validate the
-        # ordering in NumPy without downcasting the source timing precision.
-        options = {"skip_checks": True} if object_class is Lightcurve else {}
-        source = object_class.read(str(source_path), fmt="hea", **options)
+    if object_type == "event_list":
+        source = reference_events()
+        expected = {"time": source.time, "pi": source.pi, "energy": source.energy}
+    else:
+        events = observed_window()
+        source = events.to_lc(dt=0.5)
+        # Preserve the original observation header; early Stingray versions
+        # omit it from the detached/rebased EventList.
+        source.header = reference_events().header
+        edges = np.arange(129) / 2
+        counts = np.histogram(events.time, edges)[0]
+        expected = {"time": edges[:-1] + 0.25, "counts": counts}
+        assert counts.sum() == len(events.time) == 2198
     assert np.all(np.isfinite(source.time))
     assert np.all(np.diff(source.time) >= 0)
-    if object_class is Lightcurve:
+    if object_type == "lightcurve":
         assert source.time.shape == source.counts.shape
     # Linux extended-precision times are written as exact float64 parts.
     table = io_module._export_table_for_object(
@@ -272,6 +271,10 @@ def test_repository_representative_scientific_file_round_trip(
     assert required_metadata <= set(reopened.meta)
     assert reopened_manifest == manifest
     assert io_module._verify_hdf5_table(table, reopened) == HDF5_VERIFICATION_CHECKS
+    for name, values in expected.items():
+        np.testing.assert_array_equal(rebuild_column(reopened, name), values)
+    np.testing.assert_array_equal(rebuild_metadata(reopened.meta, "gti"), source.gti)
+    assert rebuild_metadata(reopened.meta, "mjdref") == source.mjdref
 
 
 def test_hdf5_event_list_round_trip_preserves_all_fields_and_provenance(
@@ -433,12 +436,17 @@ def test_hdf5_lightcurve_preserves_per_bin_widths(
 ) -> None:
     installed_h5py()
     state = StateManager()
+    events = observed_window(((0, 6),))
+    edges = np.array([0, 1, 3, 6])
+    counts = np.histogram(events.time, edges)[0]
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         curve = Lightcurve(
-            time=np.asarray([0.5, 2.0, 4.5]),
-            counts=np.asarray([1.0, 2.0, 3.0]),
-            dt=np.asarray([1.0, 2.0, 3.0]),
+            time=(edges[:-1] + edges[1:]) / 2,
+            counts=counts,
+            dt=np.diff(edges).astype(float),
+            gti=events.gti,
+            mjdref=events.mjdref,
         )
     state.add_lightcurve_data("variable bins", curve)
     service = IOUtilityService(state)
@@ -456,6 +464,9 @@ def test_hdf5_lightcurve_preserves_per_bin_widths(
     table = read_export(path, "lightcurve", "variable bins")
     np.testing.assert_allclose(table["dt"], [1.0, 2.0, 3.0])
     assert table["dt"].unit == u.s
+    np.testing.assert_array_equal(rebuild_column(table, "counts"), counts)
+    np.testing.assert_array_equal(rebuild_column(table, "time"), curve.time)
+    assert counts.sum() == len(events.time)
 
 
 def test_hdf5_analysis_round_trip_preserves_masks_nan_units_order_and_fill(
@@ -757,12 +768,9 @@ def test_longdouble_timing_is_preserved_exactly_on_every_platform(
 ) -> None:
     installed_h5py()
     state = StateManager()
-    events = EventList(time=[1.0, 2.0], pi=[1, 2])
-    events.mjdref = np.longdouble("55197.00076601852")
-    events._gti = np.asarray(
-        [[np.longdouble("0.123456789012345"), np.longdouble("2.5")]],
-        dtype=np.longdouble,
-    )
+    events = reference_events()
+    events.mjdref = np.longdouble(events.mjdref)
+    events._gti = np.asarray(events.gti, dtype=np.longdouble)
     state.add_event_data("high precision timing", events)
     service = IOUtilityService(state)
     path = tmp_path / "high-precision.hdf5"
@@ -785,6 +793,7 @@ def test_longdouble_timing_is_preserved_exactly_on_every_platform(
     assert table.meta["gti"].dtype.itemsize == 8
     assert rebuild_metadata(table.meta, "mjdref") == events.mjdref
     np.testing.assert_array_equal(rebuild_metadata(table.meta, "gti"), events._gti)
+    np.testing.assert_array_equal(rebuild_column(table, "time"), events.time)
     wide = np.dtype(np.longdouble).itemsize > 8
     assert ("extended_precision" in table.meta) == wide
 
