@@ -280,8 +280,11 @@ The flux column holds counts per bin. For exposure-corrected Poisson
 counts C and live fraction f, the standard error is ``sqrt(C / f)``.
 With full exposure this reduces to ``sqrt(C)``. Gaussian errors
 come from the input. Correct rejected or partially exposed bins and
-exclude bins outside good times before conversion. Use the original table
-for data requiring extended-precision residuals.
+exclude bins outside good times before conversion. Time coordinates,
+bin widths and good-time boundaries must be in seconds. Exposure
+fractions must be dimensionless. The adapter rejects overlapping bins,
+Boolean measurements and integers outside the exact float64 range.
+Keep the original table for data requiring extended-precision residuals.
 
 ``et.from_timeseries(series)`` recovers the source after validating its
 digest and comparing time, counts, errors and units. To import changes

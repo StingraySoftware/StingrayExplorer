@@ -311,6 +311,20 @@ def _curve_samples(table):
         raise ValueError("Choose a nonempty light curve")
     if units.get("time") != "s" or units.get("counts") != "ct":
         raise ValueError("Expected time in seconds and counts per bin")
+    for field in ("time_unit", "dt_unit", "gti_time_unit"):
+        if meta.get(field) is not None and (
+            not isinstance(meta[field], str) or u.Unit(meta[field]) != u.s
+        ):
+            raise ValueError(f"{field} must describe seconds")
+    if "dt" in columns and units.get("dt") is not None and u.Unit(units["dt"]) != u.s:
+        raise ValueError("Bin widths must be in seconds")
+    for field in ("frac_exp", "input_frac_exp"):
+        if (
+            field in columns
+            and units.get(field) is not None
+            and u.Unit(units[field]) != u.dimensionless_unscaled
+        ):
+            raise ValueError("Exposure fractions must be dimensionless")
     scale = str(meta.get("timesys", "")).strip().lower()
     ref = meta.get("mjdref")
     if (
@@ -323,27 +337,44 @@ def _curve_samples(table):
         flag is not True for flag in columns["exposure_accepted"]
     ):
         raise ValueError("Correct exposure to remove rejected bins first")
-    if "frac_exp" in columns and any(value != 1 for value in columns["frac_exp"]):
-        raise ValueError("Correct exposure before converting partially exposed bins")
 
-    def vector(key):
-        array = np.asarray(columns[key])
-        if (
-            array.dtype.kind not in "iuf"
-            or array.ndim != 1
-            or not np.isfinite(array).all()
+    def checked_number(value, key):
+        # Check each JSON scalar before NumPy promotes a mixed column.
+        # Both booleans and large integers can otherwise become floats.
+        if type(value) not in (int, float) or (
+            type(value) is float and not math.isfinite(value)
         ):
             raise ValueError(f"Expected finite scalar values in {key}")
-        if array.dtype.kind in "iu" and any(abs(int(value)) > 2**53 for value in array):
+        if type(value) is int and abs(value) > 2**53:
             raise ValueError(
                 "Integer values exceed the exact range of the plotting adapter"
             )
-        return array.astype(float)
+        return value
+
+    def vector(key):
+        if key not in columns:
+            raise ValueError(f"Missing column {key}")
+        return np.asarray(
+            [checked_number(item, key) for item in columns[key]], dtype=float
+        )
+
+    checked_number(ref, "mjdref")
+    if "frac_exp" in columns and np.any(vector("frac_exp") != 1):
+        raise ValueError("Correct exposure before converting partially exposed bins")
+    fractions = (
+        vector("input_frac_exp")
+        if "input_frac_exp" in columns
+        else np.ones(table["row_count"])
+    )
+    if np.any((fractions <= 0) | (fractions > 1)):
+        raise ValueError("Invalid fractional exposure")
 
     t = vector("time")
     dt = vector("dt") if "dt" in columns else meta.get("dt")
     if not isinstance(dt, np.ndarray) and type(dt) not in (int, float):
         raise ValueError("Missing bin widths")
+    if not isinstance(dt, np.ndarray):
+        dt = float(checked_number(dt, "dt"))
     if np.any(np.asarray(dt) <= 0) or np.any(np.diff(t) <= 0):
         raise ValueError("Expected positive widths and increasing times")
     precision = meta.get("extended_precision", {})
@@ -351,8 +382,23 @@ def _curve_samples(table):
         raise ValueError(
             "Use the original precision columns in pandas for extended-precision curves"
         )
+    widths = np.broadcast_to(dt, t.shape)
+    tolerance = np.minimum(4 * np.spacing(np.maximum(1.0, abs(t))), widths * 1e-5)
+    # Compare separations to avoid subtracting half bins from large dates.
+    if np.any(
+        np.diff(t) + np.maximum(tolerance[:-1], tolerance[1:])
+        < widths[:-1] / 2 + widths[1:] / 2
+    ):
+        raise ValueError("Time bins overlap")
     if meta.get("gti") is not None:
-        gti = np.asarray(meta["gti"], dtype=float)
+        if not isinstance(meta["gti"], list) or any(
+            not isinstance(pair, list) or len(pair) != 2 for pair in meta["gti"]
+        ):
+            raise ValueError("Invalid good-time intervals")
+        gti = np.asarray(
+            [[checked_number(edge, "gti") for edge in pair] for pair in meta["gti"]],
+            dtype=float,
+        )
         if (
             gti.ndim != 2
             or gti.shape[1] != 2
@@ -362,19 +408,13 @@ def _curve_samples(table):
             or np.any(gti[1:, 0] < gti[:-1, 1])
         ):
             raise ValueError("Invalid good-time intervals")
-        tolerance = np.minimum(
-            4 * np.spacing(np.maximum(1.0, abs(t))), np.asarray(dt) * 1e-5
-        )
         index = np.searchsorted(gti[:, 0], t - dt / 2 + tolerance, side="right") - 1
         if np.any(index < 0) or np.any(t + dt / 2 > gti[index, 1] + tolerance):
             raise ValueError("Exclude bins outside good times before conversion")
     counts = vector("counts")
     if str(meta.get("err_dist", "")).lower() == "poisson":
-        fractions = (
-            vector("input_frac_exp") if "input_frac_exp" in columns else np.ones(len(t))
-        )
-        if np.any(counts < 0) or np.any((fractions <= 0) | (fractions > 1)):
-            raise ValueError("Invalid Poisson counts or fractional exposure")
+        if np.any(counts < 0):
+            raise ValueError("Invalid Poisson counts")
         with np.errstate(over="raise", invalid="raise"):
             errors = np.sqrt(counts / fractions)
     elif (

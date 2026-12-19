@@ -164,90 +164,223 @@ def test_optional_xarray_in_memory_round_trip():
 
 
 def curve_table(tmp_path, model="poisson"):
-    from stingray import Lightcurve
+    """Read the measured partial first M82 bin, then export via a native grant."""
+    from astropy.io import fits
+    from services.lightcurve_service import LightcurveService
+    from tests.mission_rxte import partial_first_bin, reference_events
     from tests.test_verified_table import export
 
-    counts = np.array([4.0, 9.0, 0.0, 12.0])
-    opts = {} if model == "poisson" else {"err": [0.1, 0.3, 0.4, 0.7]}
-    dt = 2.0**-24
-    curve = Lightcurve(
-        (np.arange(4) + 0.5) * dt,
-        counts,
-        dt=dt,
-        mjdref=58849.125,
-        gti=[[0, 4 * dt]],
-        err_dist=model,
-        **opts,
+    events = reference_events()
+    curve = partial_first_bin(bins=16)
+    cols = [
+        fits.Column(name="TIME", format="D", unit="s", array=curve.time),
+        fits.Column(name="COUNTS", format="D", unit="count", array=curve.counts),
+        fits.Column(name="FRACEXP", format="D", array=curve.frac_exp),
+    ]
+    if model == "gauss":
+        # Measured counts with the upper Gehrels approximation as supplied sigma.
+        cols.append(
+            fits.Column(
+                name="ERROR",
+                format="D",
+                unit="count",
+                array=1 + np.sqrt(curve.counts + 0.75),
+            )
+        )
+    hdu = fits.BinTableHDU.from_columns(cols, name="RATE")
+    hdu.header.update(
+        TIMESYS=events.timesys,
+        TIMEREF=events.timeref,
+        TIMEUNIT="s",
+        TIMEPIXR=0.5,
+        TIMEDEL=curve.dt,
+        MJDREF=float(events.mjdref),
+        PLEPHEM=events.ephem,
+        TELESCOP=events.mission,
+        INSTRUME=events.instr,
     )
-    curve.timesys = "TDB"
-    curve.timeref = "SOLARSYSTEM"
-    curve.ephem = "DE430"
-    curve.input_frac_exp = np.array([1.0, 0.25, 1.0, 0.75])
+    gti = fits.BinTableHDU.from_columns(
+        [
+            fits.Column(name=key, unit="s", format="D", array=curve.gti[:, i])
+            for i, key in enumerate(("START", "STOP"))
+        ],
+        name="GTI",
+    )
+    source = tmp_path / "m82.lc"
+    fits.HDUList([fits.PrimaryHDU(), hdu, gti]).writeto(source, checksum=True)
     state = StateManager()
-    state.add_lightcurve_data("flux", curve)
+    loaded = LightcurveService(state).load_lightcurve_file(
+        str(source),
+        make_grant(source, "read"),
+        "flux",
+        hdu=1,
+        rate_column="COUNTS",
+        fracexp_limit=0.5,
+    )
+    assert loaded["success"], loaded
+    assert state.get_lightcurve_data("flux").err_dist == model
     path = tmp_path / "flux.json"
-    result = export(IOUtilityService(state), "flux", path, None, "lightcurve")
+    result = export(
+        IOUtilityService(state), "flux", path, loaded["data"]["result_id"], "lightcurve"
+    )
     assert result["success"], result
     return et.read(path, result["data"]["sha256"])
 
 
-@pytest.mark.parametrize("model", ["poisson", "gauss"])
-def test_absolute_time_and_errors_round_trip_without_guessing_utc(tmp_path, model):
-    from astropy.time import Time
+@pytest.fixture(scope="module")
+def timed_table(tmp_path_factory, grant_session):
+    return grant_session.submit(curve_table, tmp_path_factory.mktemp("timed")).result()
 
-    table = curve_table(tmp_path, model)
+
+@pytest.mark.parametrize("model", ["poisson", "gauss"])
+def test_absolute_time_and_errors_round_trip_without_guessing_utc(
+    tmp_path, model, grant_session
+):
+    from astropy.time import Time
+    from tests.mission_rxte import partial_first_bin
+
+    table = grant_session.submit(curve_table, tmp_path, model).result()
     series = et.to_timeseries(table)
     assert series.time.scale == "tdb"
-    reference = Time(2458849.5, 0.125, format="jd", scale="tdb")
-    seconds = (series.time - reference).sec
-    np.testing.assert_allclose(
-        seconds, (np.arange(4) + 0.5) / 2**24, atol=1e-11, rtol=0
+    original = partial_first_bin(bins=16)
+    # Calculate separately in two-part days, without rounding to one MJD.
+    times = original.time.astype(float)
+    whole, sub = np.divmod(times, 86400)
+    reference = Time(
+        float(original.mjdref) + whole, sub / 86400, format="mjd", scale="tdb"
     )
-    assert len(set(series.time.mjd)) < 4  # single-float dates lose resolution
-    np.testing.assert_array_equal(series["flux"].value, [4.0, 9.0, 0.0, 12.0])
-    expected = [2.0, 6.0, 0.0, 4.0] if model == "poisson" else [0.1, 0.3, 0.4, 0.7]
-    np.testing.assert_allclose(series["flux_err"].value, expected)
+    np.testing.assert_allclose((series.time - reference).sec, 0, atol=1e-11, rtol=0)
+    np.testing.assert_array_equal(
+        series["flux"].value, original.counts / original.frac_exp
+    )
+    sigma = (
+        np.sqrt(original.counts)
+        if model == "poisson"
+        else 1 + np.sqrt(original.counts + 0.75)
+    )
+    np.testing.assert_allclose(
+        series["flux_err"].value, sigma / original.frac_exp, rtol=1e-14
+    )
     assert et.from_timeseries(series) == table
     with pytest.raises(ValueError, match="Time coordinates"):
         et.from_timeseries(series[:2])
-    series["flux"][0] *= 2
+    series["flux"][np.argmax(original.counts)] *= 2
     with pytest.raises(ValueError, match="flux changed"):
         et.from_timeseries(series)
 
 
-def test_refuse_ambiguous_clocks_or_bad_exposure(tmp_path):
-    table = curve_table(tmp_path)
+def test_refuse_ambiguous_clocks_or_bad_exposure(timed_table):
+    from copy import deepcopy
+
+    table = deepcopy(timed_table)
     for extra in [{"timesys": "RELATIVE"}, {"timesys": None}, {"mjdref": 0}]:
         with pytest.raises(ValueError, match="MJDREF"):
             et.to_timeseries({**table, "metadata": {**table["metadata"], **extra}})
-    short = {**table["metadata"], "gti": [[0, 2**-23]]}
+    short = deepcopy(table)
+    short["metadata"]["gti"][0][1] = table["columns"]["time"][-1]
     with pytest.raises(ValueError, match="outside good times"):
-        et.to_timeseries({**table, "metadata": short})
-    table["columns"]["exposure_accepted"] = [True, False, True, True]
-    table["column_units"]["exposure_accepted"] = None
+        et.to_timeseries(short)
+    table["columns"]["exposure_accepted"][1] = False
     with pytest.raises(ValueError, match="rejected bins"):
         et.to_timeseries(table)
 
 
-def test_optional_lightkurve_clock_and_identity(tmp_path):
+@pytest.mark.parametrize(
+    "damage",
+    ["width_unit", "gti_unit", "fraction_unit", "overlap", "mixed_integer", "boolean"],
+)
+def test_timed_adapter_refuses_inconsistent_measurements(timed_table, damage):
+    from copy import deepcopy
+
+    table = deepcopy(timed_table)
+    meta = table["metadata"]
+    cols = table["columns"]
+    if damage == "width_unit":
+        meta["dt_unit"] = "ms"
+    elif damage == "gti_unit":
+        meta["gti_time_unit"] = "d"
+    elif damage == "fraction_unit":
+        table["column_units"]["input_frac_exp"] = "s"
+    elif damage == "overlap":
+        cols["time"][1] -= meta["dt"] / 2
+    elif damage == "mixed_integer":
+        cols["counts"][0] = document()["columns"]["arrival_ns"][0][0]
+    elif damage == "boolean":
+        cols["counts"][0] = True
+    with pytest.raises(ValueError):
+        et.to_timeseries(table)
+
+
+def test_optional_lightkurve_clock_and_identity(timed_table):
     pytest.importorskip("lightkurve")
-    table = curve_table(tmp_path)
-    curve = et.to_lightkurve(table)
+    curve = et.to_lightkurve(timed_table)
     assert curve.time.scale == "tdb"
-    assert et.from_lightkurve(curve) == table
+    assert et.from_lightkurve(curve) == timed_table
 
 
-def test_utc_si_offsets_span_a_positive_leap_second(tmp_path):
-    table = curve_table(tmp_path)
-    table["metadata"].update(
-        mjdref=57753, timesys="UTC", timeref="LOCAL", dt=1, gti=[[86398.5, 86402.5]]
+def _timing_projection(tmp_path, mission):
+    from stingray import Lightcurve
+    from tests.mission_astrosat import crab_events
+    from tests.mission_rxte import reference_events
+    from tests.test_verified_table import export
+
+    if mission == "rxte":
+        events = reference_events()
+        first = events.time[np.searchsorted(events.time, events.gti[0, 0])]
+        # Only a floating point serialization check around a measured photon.
+        # This grid is finer than the PCA time resolution.
+        dt = np.spacing(float(first))
+        centers = float(first) + np.arange(-1, 3) * dt
+        relative = events.time - first
+        counts = np.histogram(relative, bins=(np.arange(5) - 1.5) * dt)[0]
+        gti = events.gti.astype(float)
+    else:
+        events = crab_events()
+        # The excerpt has no GTI. Exercise its UTC offsets only.
+        dt = 1 / 8
+        edges = float(events.time[0]) + np.arange(5) * dt
+        centers = edges[:-1] + dt / 2
+        counts = np.diff(np.searchsorted(events.time, edges))
+        gti = None
+    curve = Lightcurve(
+        centers, counts, dt=dt, gti=gti, mjdref=float(events.mjdref), skip_checks=True
     )
-    table["columns"]["time"] = [86399.0, 86400.0, 86401.0, 86402.0]
+    curve.timesys = events.timesys
+    curve.timeref = events.timeref
+    curve.ephem = events.ephem
+    state = StateManager()
+    state.add_lightcurve_data("timings", curve)
+    path = tmp_path / "clock.json"
+    result = export(IOUtilityService(state), "timings", path, None, "lightcurve")
+    assert result["success"], result
+    return et.read(path, result["data"]["sha256"])
+
+
+def test_adjacent_m82_clock_values_remain_distinct(tmp_path, grant_session):
+    table = grant_session.submit(_timing_projection, tmp_path, "rxte").result()
     series = et.to_timeseries(table)
-    assert series.time.isot.tolist() == [
-        "2016-12-31T23:59:59.000",
-        "2016-12-31T23:59:60.000",
-        "2017-01-01T00:00:00.000",
-        "2017-01-01T00:00:01.000",
+    dt = table["metadata"]["dt"]
+    assert dt == 2**-24
+    assert len(set(series.time.mjd)) < 4
+    np.testing.assert_allclose(
+        (series.time - series.time[0]).sec, np.arange(4) * dt, atol=1e-11, rtol=0
+    )
+    assert et.from_timeseries(series) == table
+
+
+def test_utc_si_offsets_span_positive_leap_seconds(tmp_path, grant_session):
+    from datetime import datetime, timedelta
+
+    table = grant_session.submit(_timing_projection, tmp_path, "astrosat").result()
+    assert table["metadata"]["mjdref"] == 55197
+    assert table["metadata"].get("gti") is None
+    series = et.to_timeseries(table)
+    assert series.time.scale == "utc"
+    # Elapsed SI seconds from 2010 to the 2022 excerpt include three leap
+    # seconds (2012, 2015, 2016). datetime counts civil days of 86400 s.
+    expected = [
+        datetime(2010, 1, 1) + timedelta(seconds=t - 3)
+        for t in table["columns"]["time"]
     ]
+    assert series.time.to_datetime().tolist() == expected
     assert et.from_timeseries(series) == table
