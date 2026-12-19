@@ -190,14 +190,18 @@ def _longest_gti(event_list) -> Optional[float]:
     return float(times[-1] - times[0])
 
 
-def _n_segments_hint(event_list, segment_size: float) -> int:
-    """How many whole segments fit in the GTIs (stingray's own m may differ)."""
-    gti = getattr(event_list, "gti", None)
-    if gti is None or len(gti) == 0:
-        span = _longest_gti(event_list) or 0.0
-        return int(span // segment_size)
-    spans = np.asarray(gti, dtype=float)
-    return int(np.sum(np.floor((spans[:, 1] - spans[:, 0]) / segment_size)))
+def _segment_counts(spans: np.ndarray, segment_size: float) -> np.ndarray:
+    """Count Stingray's eligible start times without allocating the time grid.
+
+    time_intervals_from_gtis uses arange with an exclusive upper bound.
+    Preserve the order of its arithmetic at large mission elapsed times.
+    Individual energy bands can subsequently reject sparse segments.
+    """
+    start, stop = spans.T
+    step = np.longdouble(segment_size)
+    limit = stop - step + _GTI_EPSILON
+    eligible = (stop - start + _GTI_EPSILON >= step) & (limit > start)
+    return np.where(eligible, np.ceil((limit - start) / step), 0)
 
 
 def _gti_usage(event_list, segment_size: float) -> Dict[str, Any]:
@@ -212,41 +216,50 @@ def _gti_usage(event_list, segment_size: float) -> Dict[str, Any]:
     gti = getattr(event_list, "gti", None)
     if gti is None or len(gti) == 0 or segment_size <= 0:
         return {
+            "n_segments_hint": 0,
             "n_gtis_total": 0,
             "n_gtis_used": 0,
             "exposure_total": 0.0,
             "exposure_used": 0.0,
         }
-    spans = np.asarray(gti, dtype=float)
+    spans = np.asarray(gti, dtype=np.longdouble)
     durations = spans[:, 1] - spans[:, 0]
-    kept = durations + _GTI_EPSILON >= segment_size
-    segments = np.floor((durations[kept] + _GTI_EPSILON) / segment_size)
+    segments = _segment_counts(spans, segment_size)
+    # A GTI can end just short of the last nominal segment boundary. Its
+    # missing time must not be counted as exposure or borrowed from another GTI.
+    exposure = np.minimum(durations, segments * segment_size)
     return {
+        "n_segments_hint": int(np.sum(segments)),
         "n_gtis_total": int(durations.size),
-        "n_gtis_used": int(np.count_nonzero(kept)),
+        "n_gtis_used": int(np.count_nonzero(segments)),
         "exposure_total": float(np.sum(durations)),
-        "exposure_used": float(np.sum(segments) * segment_size),
+        "exposure_used": float(np.sum(exposure)),
     }
 
 
 def _gti_usage_warning(
     usage: Dict[str, Any], segment_size: float, derived_from_longest_gti: bool
 ) -> Optional[str]:
-    """Say out loud which whole good-time intervals a ``segment_size`` drops.
-
-    Only whole dropped GTIs are reported; the sub-segment remainder at the end
-    of a kept GTI is normal segmenting and would be noise in the UI (the exact
-    numbers are in ``exposure_used``/``exposure_total`` either way).
-    """
+    """Report skipped intervals and endpoint tolerance separately from ordinary tails."""
     total = usage["exposure_total"]
     used = usage["exposure_used"]
     dropped_gtis = usage["n_gtis_total"] - usage["n_gtis_used"]
-    if total <= 0 or dropped_gtis <= 0:
+    if total <= 0:
         return None
+    nominal = usage["n_segments_hint"] * segment_size
+    note = None
+    if nominal - used > 8 * np.finfo(float).eps * nominal:
+        note = (
+            "Stingray's GTI endpoint tolerance includes a segment extending "
+            "past a GTI boundary. Only time inside the GTIs counts toward "
+            f"exposure ({nominal - used:.6g} s excluded)."
+        )
+    if dropped_gtis <= 0:
+        return note
     fraction = used / total
     if derived_from_longest_gti:
         lead = (
-            f"this single segment is the longest good-time interval "
+            "the longest good-time interval sets the segment length "
             f"({segment_size:g}s), so the {dropped_gtis} shorter "
             f"{'GTI was' if dropped_gtis == 1 else 'GTIs were'} skipped "
             "entirely"
@@ -260,7 +273,7 @@ def _gti_usage_warning(
     return (
         f"{lead}: {used:g}s of the {total:g}s of exposure "
         f"({fraction:.0%}) contributed to this spectrum, not the whole "
-        "observation"
+        "observation" + (f". {note}" if note else "")
     )
 
 
@@ -641,7 +654,7 @@ class VarEnergyService(BaseService):
                 "spectrum_error": finite_list(spectrum.spectrum_error),
                 "freq_range": [float(freq_min), float(freq_max)],
                 "norm": norm,
-                "n_segments_hint": _n_segments_hint(event_list, float(segment_size)),
+                "n_segments_hint": usage["n_segments_hint"],
                 "warnings": _humanize_warnings(warnings),
                 "selection": selection_record(event_list),
             }
@@ -752,7 +765,7 @@ class VarEnergyService(BaseService):
                 "spectrum_error": finite_list(spectrum.spectrum_error),
                 "freq_range": [float(freq_min), float(freq_max)],
                 "ref_band": ref_band,
-                "n_segments_hint": _n_segments_hint(event_list, float(segment_size)),
+                "n_segments_hint": usage["n_segments_hint"],
                 "warnings": _humanize_warnings(warnings),
                 "selection": selection_record(event_list),
             }
@@ -1018,7 +1031,7 @@ class VarEnergyService(BaseService):
                 "freq_range": freq_interval,
                 "ref_band": ref_band,
                 "norm": "frac",
-                "n_segments_hint": _n_segments_hint(event_list, float(segment_size)),
+                "n_segments_hint": usage["n_segments_hint"],
                 "warnings": _humanize_warnings(warnings),
                 "selection": selection_record(event_list),
             }
@@ -1094,7 +1107,7 @@ class VarEnergyService(BaseService):
         output_name: Optional[str] = None,
         expected_dataset_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Covariance spectrum over the whole observation (a single segment).
+        """Covariance spectrum with segment length derived from the longest GTI.
 
         Deliberately NOT built on the legacy ``stingray.covariancespectrum``
         module: its ``Covariancespectrum``/``AveragedCovariancespectrum`` pass
@@ -1104,8 +1117,9 @@ class VarEnergyService(BaseService):
         ``AveragedCovariancespectrum`` additionally always computes
         ``nbins = int(segment_size / segment_size) = 1``, so it only ever looks
         at the first segment. Both are unusable, so this endpoint uses
-        ``varenergyspectrum.CovarianceSpectrum`` with a single segment
-        spanning the longest good-time interval.
+        ``varenergyspectrum.CovarianceSpectrum`` with a segment length
+        derived from the longest good-time interval. Equally long GTIs
+        can each contribute a segment.
 
         "Whole observation" means the longest *single* GTI, not the summed
         exposure: ``gti.time_intervals_from_gtis`` starts every segment at a GTI
@@ -1275,9 +1289,6 @@ class VarEnergyService(BaseService):
                 "ref_band": ref_band,
                 "norm": norm,
                 "segment_size": float(segment_size),
-                "n_segments_hint": _n_segments_hint(event_list, float(segment_size)),
-                # Honesty about how much of the observation this segmenting
-                # actually used; the UI chip reads "(full GTI)" otherwise.
                 **usage,
                 "warnings": _humanize_warnings(warnings),
                 "selection": selection_record(event_list),
