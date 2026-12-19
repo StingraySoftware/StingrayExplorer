@@ -9,6 +9,93 @@ import time
 import psutil
 
 
+def test_measured_analysis_exits_on_backend_loss(tmp_path):
+    report = tmp_path / "natively-computed-preview.json"
+    launcher = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            """
+from pathlib import Path
+from multiprocessing.process import BaseProcess
+import json
+import sys
+import threading
+
+from services.process_jobs import run_process_job
+from services.state_manager import StateManager
+from tests.mission_rxte import observed_window
+
+state = StateManager()
+events = observed_window()
+state.add_event_data("m82", events)
+payload = dict(
+    events=events, event_list_name="m82",
+    dataset_id=state.get_event_identity("m82"), session_id=state.session_id,
+    selection=None,
+    params=dict(dt=1/32768, segment_size=1, norm="frac", output_name="parent-loss"),
+)
+pids = []
+
+def observe(frame, event, result):
+    if event == "return" and frame.f_code is BaseProcess.start.__code__:
+        process = frame.f_locals["self"]
+        if process.name == "stingray-analysis":
+            pids.append(process.pid)
+
+def started(data):
+    assert data["preview"] and data["n_segments"] == 16
+    report = Path(sys.argv[1])
+    pending = report.with_suffix(".tmp")
+    pending.write_text(json.dumps({
+        "worker_pid": pids[0], "n_segments": data["n_segments"],
+        "first_time": data["time"][0],
+    }))
+    pending.replace(report)
+    # Keep the actual delivery callback open until the test kills this
+    # disposable backend. The worker continues the real scientific request.
+    threading.Event().wait(120)
+
+sys.setprofile(observe)
+run_process_job("services.analysis_jobs:dynamical_power_spectrum", payload,
+                on_partial=started, memory_cap_bytes=768*1024**2)
+""",
+            str(report),
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+    )
+    backend = psutil.Process(launcher.pid)
+    owned = []
+    try:
+        deadline = time.monotonic() + 120
+        while not report.exists():
+            assert launcher.poll() is None, "launcher exited before measured preview"
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        measured = json.loads(report.read_text())
+        assert measured["n_segments"] == 16 and measured["first_time"] == 0.5
+        worker = psutil.Process(measured["worker_pid"])
+        assert worker.parent() == backend
+        assert worker.is_running() and worker.status() != psutil.STATUS_ZOMBIE
+        owned = backend.children(recursive=True)
+        assert worker in owned
+        launcher.kill()
+        launcher.wait(timeout=10)
+        _, alive = psutil.wait_procs([worker], timeout=10)
+        assert not alive, "the running scientific worker survived backend loss"
+    finally:
+        if launcher.poll() is None:
+            owned = backend.children(recursive=True)
+            launcher.kill()
+            launcher.wait(timeout=10)
+        for process in reversed(owned):
+            try:
+                process.kill()
+            except psutil.NoSuchProcess:
+                pass
+        psutil.wait_procs(owned, timeout=5)
+
+
 def test_analysis_exits_with_its_children_on_backend_loss(tmp_path):
     report = tmp_path / "started.json"
     launcher = subprocess.Popen(
