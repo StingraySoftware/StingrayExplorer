@@ -111,7 +111,9 @@ def test_time_intervals_and_extra_gti_restrict_events_and_exposure():
         EventSelection(time_intervals=[[1.0, 6.0]], gti=[[0.0, 3.0], [4.0, 9.0]]),
     )
     np.testing.assert_array_equal(selected.time, [1.5, 2.5, 4.5, 5.5])
-    np.testing.assert_array_equal(np.asarray(selected.gti, dtype=float), [[1, 3], [4, 6]])
+    np.testing.assert_array_equal(
+        np.asarray(selected.gti, dtype=float), [[1, 3], [4, 6]]
+    )
 
 
 def test_selection_record_describes_exactly_what_was_applied():
@@ -213,9 +215,7 @@ def test_disjoint_bands_partition_the_union(edges):
     )
     counts = [
         len(
-            apply_event_selection(
-                events, EventSelection(energy_range=[low, high])
-            ).time
+            apply_event_selection(events, EventSelection(energy_range=[low, high])).time
         )
         for low, high in zip(edges[:-1], edges[1:])
     ]
@@ -232,3 +232,68 @@ def test_band_light_curves_sum_to_the_union_light_curve():
     hard_lc = np.histogram(hard.time, edges)[0]
     both_lc = np.histogram(both.time, edges)[0]
     np.testing.assert_array_equal(soft_lc + hard_lc, both_lc)
+
+
+@pytest.mark.parametrize("kind", ["quantity", "column"])
+@pytest.mark.parametrize("unit", ["keV", "eV"])
+def test_project_energy_axis_matches_stingray_after_reopen(kind, unit):
+    from astropy import units as u
+    from astropy.table import Column
+    from services.data_service import DataService
+    from services.spectrum_service import SpectrumService
+    from stingray import AveragedPowerspectrum
+    from tests.mission_rxte import reference_events
+
+    events = reference_events()
+    original = events.energy.copy()
+    # Use the same mission energies expressed in two compatible physical units.
+    measured = (original * u.keV).to(unit)
+    events.energy = measured if kind == "quantity" else Column(measured, name="ENERGY")
+    state = StateManager()
+    state.add_event_data("m82", decode(encode(events)))
+    data = DataService(state)
+    energy_range = [3.0, 10.0]
+    selection = EventSelection(energy_range=energy_range)
+    selected = reference_events().filter_energy_range(energy_range)
+    direct = AveragedPowerspectrum.from_lightcurve(
+        selected.to_lc(0.125), segment_size=8, norm="leahy", silent=True
+    )
+    times = events.time[(original >= 3) & (original < 10)]
+    np.testing.assert_array_equal(selected.time, times)
+    preview = data.preview_event_selection("m82", selection)
+    assert preview["success"], preview["message"]
+    assert preview["data"]["n_events"] == len(times)
+    np.testing.assert_allclose(
+        preview["data"]["energy_coverage"],
+        [selected.energy.min(), selected.energy.max()],
+        rtol=1e-14,
+    )
+    info = data.get_event_list_info("m82")
+    assert info["success"], info["message"]
+    np.testing.assert_allclose(
+        info["data"]["energy_range"], [original.min(), original.max()], rtol=1e-14
+    )
+    photons, _ = state.copy_event_data_with_identity("m82", selection)
+    np.testing.assert_array_equal(photons.time, times)
+    np.testing.assert_allclose(photons.energy, selected.energy, rtol=1e-14)
+    result = SpectrumService(state).create_averaged_power_spectrum(
+        "m82", 0.125, 8, "leahy", selection=selection, output_name="band"
+    )
+    assert result["success"], result["message"]
+    product = state.get_spectrum_data("band")
+    source = product.result_identity["inputs"][0]
+    assert source["energy_input_unit"] == unit
+    assert source["energy_range_unit"] == "keV"
+    assert source["selection"]["energy_range_kev"] == energy_range
+    np.testing.assert_allclose(
+        source["energy_range"],
+        [selected.energy.min(), selected.energy.max()],
+        rtol=1e-14,
+    )
+    np.testing.assert_array_equal(product.power, direct.power)
+    all_photons, _ = state.copy_event_data_with_identity("m82")
+    np.testing.assert_array_equal(all_photons.energy, original)
+    assert state.get_event_data("m82").energy.unit == measured.unit
+    np.testing.assert_array_equal(
+        np.asarray(state.get_event_data("m82").energy), measured.value
+    )

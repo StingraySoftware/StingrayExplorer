@@ -188,6 +188,11 @@ selection can combine:
 Ranges are half-open, ``[lo, hi)``, the same convention as Stingray's
 ``get_energy_mask``, so adjacent bands never share a photon.
 
+The analysis copy converts attached energy units such as eV to keV
+before previewing or selecting photons. Numeric energy arrays without
+an attached unit retain Stingray's keV convention. This conversion
+leaves the stored measurements and the calibration record unchanged.
+
 The selection field offers band presets for NuSTAR, NICER, RXTE, XMM-Newton,
 Chandra and Swift, a set of common bands, and bands you save yourself. A live
 preview shows how many events the selection keeps before you run anything.

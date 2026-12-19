@@ -96,6 +96,9 @@ def input_snapshot(name, events, dataset_id):
         "timing": timing,
         "instrument_time_resolution": _plain(getattr(events, "dt", None)),
     }
+    if getattr(events, "energy_input_unit", None) is not None:
+        snapshot["energy_input_unit"] = events.energy_input_unit
+        snapshot["energy_range_unit"] = "keV"
     for column in ("energy", "pi"):
         values = getattr(events, column, None)
         if values is not None:

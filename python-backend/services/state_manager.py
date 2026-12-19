@@ -562,9 +562,9 @@ class StateManager:
                     setattr(detached, field, copy.deepcopy(getattr(event_list, field)))
             dataset_id = self._event_identities[name]
         # Select photons outside the lock; the detached copy is private.
-        from .event_selection import apply_event_selection
+        from .event_selection import analysis_energy_kev, apply_event_selection
 
-        return apply_event_selection(detached, selection), dataset_id
+        return apply_event_selection(analysis_energy_kev(detached), selection), dataset_id
 
     def event_data_for_analysis(self, name: str, selection: Any = None) -> Any:
         """The stored EventList, or a selected private copy for a selection.

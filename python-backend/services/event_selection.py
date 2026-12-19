@@ -7,8 +7,9 @@ filters) are not available or not suitable everywhere, so detector and time
 selections use explicit masks with the same half-open convention.
 """
 
-from copy import deepcopy
+from copy import copy, deepcopy
 
+from astropy import units as u
 import numpy as np
 from stingray.gti import cross_two_gtis
 
@@ -28,6 +29,7 @@ _PRESERVED_FIELDS = (
     "gti_selection",
     "event_lineage",
     "energy_origin",
+    "energy_input_unit",
     "rmf_conversion_provenance",
     "mission_io_provenance_json",
 )
@@ -35,6 +37,32 @@ _PRESERVED_FIELDS = (
 
 class EventSelectionError(ValueError):
     """A selection that cannot be applied to this EventList."""
+
+
+def analysis_energy_kev(events):
+    """Provide numeric keV to Stingray without changing the source column."""
+    energy = getattr(events, "energy", None)
+    unit = getattr(energy, "unit", None)
+    if unit is None:
+        return events
+    try:
+        factor = unit.to(u.keV)
+    except u.UnitConversionError as error:
+        raise EventSelectionError(
+            "The event energy column must have units convertible to keV."
+        ) from error
+    values = np.asarray(energy)
+    if factor != 1:
+        # Dividing by 1000 avoids rounding the reciprocal 0.001 before
+        # the eV conversion. One ULP matters at a half-open band edge.
+        divisor = u.keV.to(unit)
+        values = values / divisor if float(divisor).is_integer() and divisor > 1 else values * factor
+    if np.ma.is_masked(energy):
+        values = np.ma.array(values, mask=np.ma.getmask(energy), copy=False)
+    detached = copy(events)
+    detached.energy = values
+    detached.energy_input_unit = unit.to_string()
+    return detached
 
 
 def _column(events, name):
@@ -65,6 +93,7 @@ def selection_mask(events, selection):
         return mask, gti
 
     if selection.energy_range is not None:
+        events = analysis_energy_kev(events)
         if _column(events, "energy") is None:
             hint = (
                 " Use a PI range instead."
@@ -117,6 +146,7 @@ def apply_event_selection(events, selection):
     if selection is None or selection.is_empty():
         return events
 
+    events = analysis_energy_kev(events)
     mask, gti = selection_mask(events, selection)
     selected = events.apply_mask(mask, inplace=False)
     selected.gti = np.asarray(gti)
