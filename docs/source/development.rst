@@ -152,11 +152,20 @@ Run the reproducible source-backend benchmark in a new output directory:
 
    pixi run -e dev python -X context_aware_warnings=1 scripts/benchmark_observation.py --output /tmp/stingray-observation-run
 
-The default fixture has two million photons over 4,096 seconds. The benchmark
-checks import and event preview, an actual background dynamical calculation,
-worker cancellation, exact project round trips and independently read
-full-resolution FITS export. Its report separates scientific-service timings
-from packaged renderer measurements.
+The default is the bundled RXTE PCA M82 GoodXenon observation. Its
+3,518 photons exercise import and preview, background analysis,
+cancellation, project reopen and full-resolution FITS export. Read
+``benchmark.json`` in the new directory for the input checksum, clock,
+GTI intersection, version, timings, memory samples and comparison.
+
+The default Leahy dynamical spectrum uses 4 s segments at 1/8192 s per
+bin. It compares all 16,383 frequencies and 24 time columns with direct
+Stingray and an independent NumPy transform. The display has fewer rows.
+The exported matrix and both axes must match the full result exactly.
+Use this small input to validate data integrity and measure the cost of
+a dense analysis. Large-file qualification still needs a measured
+multi-GB observation. Historical generator options ``--events`` and
+``--duration`` do not qualify for these checks.
 
 The source sampler includes the benchmark process and its descendants,
 including independent verification overhead. The native harness samples the

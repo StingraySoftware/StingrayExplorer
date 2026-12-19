@@ -1,10 +1,9 @@
-"""Reproducible, generated-observation performance evidence for the real services.
+"""Measure backend and real worker performance with the bundled RXTE observation.
 
-This source-backend benchmark complements the packaged Electron acceptance run.
-It calls production services and real spawned workers; it does not measure UI
-rendering or claim a clean-machine installation test. No input data, credentials
-or environment files are read. A new, benchmark-only file-grant key is assigned
-inside this disposable process and is never printed or saved.
+This source benchmark does not measure renderer performance or installation.
+The process assigns a fresh disposable grant key and never prints or saves it.
+Explicit historical event-count or duration overrides select the old generator
+for compatibility. Those runs cannot qualify a mission observation.
 """
 
 from __future__ import annotations
@@ -146,11 +145,24 @@ def array_receipt(array):
     import numpy as np
 
     values = np.asarray(array)
+    # The project writer clears unused x87 storage. Compare the full payload
+    # without including uninitialised ABI padding or allocating a second matrix.
+    x87 = values.dtype.kind in "fc" and np.finfo(values.dtype).nmant == 63
+    digest = hashlib.sha256()
+    block = max(1, (1 << 20) // values.itemsize)
+    raw = values.view(f"V{values.itemsize}")
+    for start in range(0, values.size, block):
+        chunk = raw.flat[start : start + block]
+        if x87:
+            width = values.itemsize // (2 if values.dtype.kind == "c" else 1)
+            padding = slice(10, None) if values.dtype.str[0] == "<" else slice(0, width - 10)
+            chunk.view(np.uint8).reshape(-1, width)[:, padding] = 0
+        digest.update(chunk)
     return {
         "shape": list(values.shape),
         "dtype": str(values.dtype),
         "bytes": values.nbytes,
-        "sha256": hashlib.sha256(values.tobytes()).hexdigest(),
+        "sha256": digest.hexdigest(),
     }
 
 
@@ -194,6 +206,37 @@ def create_observation(path, count, duration, resolution, seed):
         )
     fits.HDUList([primary, events, intervals]).writeto(path, checksum=True)
     return {"time": array_receipt(times), "pi": array_receipt(channels)}
+
+
+def check_m82_spectrum(scientific, events, dt, duration):
+    """Match the worker to direct Stingray and independently binned photon FFTs."""
+    import numpy as np
+    from stingray import DynamicalPowerspectrum
+
+    curve = events.to_lc(dt)
+    np.testing.assert_equal(curve.dt, dt)
+    direct = DynamicalPowerspectrum(curve, segment_size=duration, norm="leahy")
+    for field in ("time", "freq", "dyn_ps"):
+        np.testing.assert_array_equal(getattr(scientific, field), getattr(direct, field))
+    start, stop = events.gti[0]
+    n = round(duration / dt)
+    frames = int((stop - start) // duration)
+    edges = start + np.arange(frames * n + 1) * dt
+    counts = np.diff(np.searchsorted(events.time, edges)).reshape(frames, n)
+    np.testing.assert_array_equal(scientific.time, edges[n // 2 :: n])
+    np.testing.assert_array_equal(scientific.freq, np.fft.rfftfreq(n, dt)[1:-1])
+    power = 2 * abs(np.fft.rfft(counts, axis=1)[:, 1:-1]) ** 2 / counts.sum(axis=1).mean()
+    # Independent real and complex FFT implementations round near zero differently.
+    np.testing.assert_allclose(scientific.dyn_ps.T, power, atol=1e-13, rtol=1e-13)
+    return {
+        "normalization": "leahy",
+        "frequency_unit": "Hz",
+        "time_unit": "s",
+        "complete_segments": frames,
+        "used_photons": int(counts.sum()),
+        "direct_stingray_exact": True,
+        "max_absolute_fft_difference": float(abs(scientific.dyn_ps.T - power).max()),
+    }
 
 
 def require_success(response):
@@ -245,6 +288,7 @@ def still_alive(identities):
 
 def benchmark(arguments):
     import astropy
+    from astropy.io import fits
     from astropy.table import Table
     import numpy as np
     import psutil
@@ -261,14 +305,40 @@ def benchmark(arguments):
 
     output = arguments.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
-    observation = output / "large-observation.evt"
+    measured = arguments.events is None and arguments.duration is None
     project = output / "large-observation.srproj"
     exported = output / "full-dynamical-spectrum.fits"
-    seed = 20261112
-    fixture = create_observation(
-        observation, arguments.events, arguments.duration, arguments.dt, seed
-    )
-    # Only this disposable process receives this new synthetic capability key.
+    if measured:
+        from tests.mission_rxte import OBSERVATION, SHA256, reference_events
+
+        observation = OBSERVATION
+        reference_events_m82 = reference_events()
+        arguments.events = len(reference_events_m82.time)
+        arguments.duration = float(np.diff(reference_events_m82.gti[0])[0])
+        fixture = {
+            "time": array_receipt(np.asarray(reference_events_m82.time, dtype=np.float64)),
+            "pi": array_receipt(np.asarray(reference_events_m82.pi, dtype=np.int32)),
+        }
+        provenance = {
+            "format": "OGIP RXTE PCA GoodXenon_2s FITS",
+            "source": observation.name,
+            "object": "M82_ULX",
+            "obs_id": None,
+            "date_obs": "2009-12-18T23:51:44",
+            "sha256": SHA256,
+            "clock": "TDB SOLARSYSTEM, photons centered by 2^-21 s, GTI intersection unshifted",
+            "mjdref": str(reference_events_m82.mjdref),
+            "gti_seconds": np.asarray(reference_events_m82.gti, dtype=float).tolist(),
+        }
+    else:
+        observation = output / "large-observation.evt"
+        seed = 20261112
+        fixture = create_observation(
+            observation, arguments.events, arguments.duration, arguments.dt, seed
+        )
+        provenance = {"format": "OGIP NICER FITS", "seed": seed, "synthetic": True}
+
+    # Only this disposable process receives the new capability key.
     grant_key = secrets.token_hex(32)
     os.environ["STINGRAY_FILE_GRANT_SECRET"] = grant_key
 
@@ -313,9 +383,12 @@ def benchmark(arguments):
         assert (
             array_receipt(np.asarray(loaded_event.pi, dtype=np.int32)) == fixture["pi"]
         )
+        if measured:
+            for field in ("time", "pi", "energy", "detector_id", "gti", "mjdref"):
+                np.testing.assert_array_equal(getattr(loaded_event, field), getattr(reference_events_m82, field))
         loaded_receipts = {
             name: array_receipt(getattr(loaded_event, name))
-            for name in ("time", "pi", "energy", "gti")
+            for name in ("time", "pi", "energy", "detector_id", "gti")
             if getattr(loaded_event, name, None) is not None
         }
         loaded_id = state.get_event_identity("large")
@@ -370,6 +443,11 @@ def benchmark(arguments):
             resource_marks["completed_analysis"] = jobs.memory_status()
 
         scientific = state.get_spectrum_data("large-dynamical")
+        if measured:
+            with phase("direct_stingray_and_fft"):
+                provenance["comparison"] = check_m82_spectrum(
+                    scientific, reference_events_m82, arguments.dt, arguments.segment_size
+                )
         scientific_receipts = {
             name: array_receipt(getattr(scientific, name))
             for name in ("freq", "time", "dyn_ps")
@@ -480,7 +558,15 @@ def benchmark(arguments):
             )
             assert export_response["data"]["verified"]
         with phase("independent_fits_readback"):
-            table = Table.read(exported)
+            with fits.open(exported) as hdus:
+                for hdu in hdus:
+                    assert hdu.verify_checksum() == hdu.verify_datasum() == 1
+                metadata = json.loads(hdus["METADATA"].data["JSON"][0])
+                assert metadata["result_id"] == display["result_id"]
+                assert metadata["norm"] == "leahy"
+                assert metadata["units"]["power"] == ""
+            table = Table.read(exported, hdu="DATA")
+            assert str(table["freq"].unit) == "Hz" and str(table["time"].unit) == "s"
             expected = np.asarray(reopened_scientific.dyn_ps)
             np.testing.assert_array_equal(
                 np.asarray(table["power"]).reshape(expected.shape), expected
@@ -548,12 +634,11 @@ def benchmark(arguments):
                 "stingray": stingray.__version__,
             },
             "fixture": {
-                "seed": seed,
+                **provenance,
                 "events": arguments.events,
                 "duration_seconds": arguments.duration,
                 "requested_dt_seconds": arguments.dt,
                 "segment_size_seconds": arguments.segment_size,
-                "format": "OGIP NICER FITS",
                 "bytes": observation.stat().st_size,
                 "source_arrays": fixture,
             },
@@ -597,7 +682,8 @@ def benchmark(arguments):
             "job_resource_marks": resource_marks,
         }
         report_path = output / "benchmark.json"
-        report_path.write_text(json.dumps(report, indent=2) + "\n")
+        with report_path.open("x", encoding="utf-8") as handle:
+            handle.write(json.dumps(report, indent=2) + "\n")
         print(
             json.dumps(
                 {
@@ -623,11 +709,22 @@ if __name__ == "__main__":
     parser.add_argument(
         "--output", type=Path, required=True, help="New output directory"
     )
-    parser.add_argument("--events", type=int, default=2_000_000)
-    parser.add_argument("--duration", type=float, default=4096)
-    parser.add_argument("--dt", type=float, default=1 / 512)
+    parser.add_argument("--events", type=int, help="Legacy generator only")
+    parser.add_argument("--duration", type=float, help="Legacy generator only")
+    parser.add_argument("--dt", type=float)
     parser.add_argument("--segment-size", type=float, default=4)
     args = parser.parse_args()
-    if args.events <= 0 or args.duration <= 0 or args.dt <= 0 or args.segment_size <= 0:
-        parser.error("Event counts, duration, dt and segment size must be positive")
+    if not __debug__:
+        parser.error("Verification requires Python assertions")
+    if args.events is None and args.duration is None:
+        args.dt = 1 / 8192 if args.dt is None else args.dt
+        # Exact binary bin boundaries permit an independent searchsorted oracle.
+        if args.dt not in [2.0 ** -i for i in range(3, 16)] or args.segment_size not in (2, 4, 8, 16, 32):
+            parser.error("For M82 use dt = 2^-3 to 2^-15 s and a 2, 4, 8, 16 or 32 s segment")
+    else:
+        args.events = 2_000_000 if args.events is None else args.events
+        args.duration = 4096 if args.duration is None else args.duration
+        args.dt = 1 / 512 if args.dt is None else args.dt
+        if args.events <= 0 or args.duration <= 0 or args.dt <= 0 or args.segment_size <= 0:
+            parser.error("Event counts, duration, dt and segment size must be positive")
     benchmark(args)
