@@ -2,13 +2,15 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Alert, Stack } from '@mui/material';
 import { useBackendContext } from '@/context/BackendContext';
 import { captureBackendEpoch } from '@/api/backendEpoch';
+import { onWorkspaceRestored, workspaceRestoreVersion } from '@/api/workspaceSession';
 
-/** Workbenches with native grants and cross-panel handoffs start fresh per backend.
+/** Workbenches with native grants and cross-panel handoffs start fresh per backend and project.
  * QuickLook retains read-only result snapshots through its analysis runner.
  */
 const BackendWorkspaceBoundary: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { generation, isReady } = useBackendContext();
   const managed = generation !== null;
+  const project = React.useSyncExternalStore(onWorkspaceRestored, workspaceRestoreVersion);
   const epoch = captureBackendEpoch().version;
   const connectedBefore = useRef(false);
   const previousGeneration = useRef(generation);
@@ -41,7 +43,7 @@ const BackendWorkspaceBoundary: React.FC<{ children: React.ReactNode }> = ({ chi
           The backend changed. This workbench was reset; select the inputs and files again.
         </Alert>
       ) : null}
-      <React.Fragment key={managed ? `${generation}:${epoch}` : 'unmanaged'}>{children}</React.Fragment>
+      <React.Fragment key={`${project}:${managed ? `${generation}:${epoch}` : 'unmanaged'}`}>{children}</React.Fragment>
     </Stack>
   );
 };

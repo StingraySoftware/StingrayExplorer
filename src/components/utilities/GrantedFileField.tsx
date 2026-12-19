@@ -1,4 +1,5 @@
 import React from 'react';
+import { workspaceRestoreVersion } from '@/api/workspaceSession';
 import { Alert, Button, Stack, TextField } from '@mui/material';
 import FolderOpenIcon from '@mui/icons-material/FolderOpen';
 import { captureBackendEpoch, isBackendEpochCurrent } from '@/api/backendEpoch';
@@ -40,8 +41,9 @@ const GrantedFileField: React.FC<GrantedFileFieldProps> = ({
   const choose = async (): Promise<void> => {
     const request = ++requestSequence.current;
     const epoch = captureBackendEpoch();
+    const project = workspaceRestoreVersion();
     const stillCurrent = (): boolean => mounted.current &&
-      requestSequence.current === request &&
+      requestSequence.current === request && workspaceRestoreVersion() === project &&
       currentSelection.current.selectionKey === selectionKey &&
       !currentSelection.current.disabled && isBackendEpochCurrent(epoch);
     if (!stillCurrent()) return;

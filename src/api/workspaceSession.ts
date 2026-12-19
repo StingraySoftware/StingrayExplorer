@@ -18,6 +18,9 @@ export interface WorkspaceSession {
 let fields: Record<string, unknown> = {};
 let epoch = captureBackendEpoch().version;
 let path = '/';
+// Transient identity only. Two opens of the same archive have distinct native selections.
+let restoreVersion = 0;
+export function workspaceRestoreVersion(): number { return restoreVersion; }
 const restoreListeners = new Set<(path?: string) => void>();
 export function recordWorkspacePath(value: string): void { path = value; }
 export function onWorkspaceRestored(listener: (path?: string) => void): () => void { restoreListeners.add(listener); return () => { restoreListeners.delete(listener); }; }
@@ -95,6 +98,7 @@ function writeWorkspaceFields(values: Record<string, unknown>, trackEdit: boolea
 export function restoreWorkspaceSession(value?: WorkspaceSession): void {
   if (value && (value.version !== 1 || !value.fields || typeof value.fields !== 'object' || Array.isArray(value.fields))) throw new Error('Unsupported workspace session');
   fields = structuredClone(value?.fields ?? {});
+  restoreVersion += 1;
   // Older projects saved an in-flight HEASARC flag and result count without
   // the request or rows. Restore the query, never a permanently busy button.
   delete fields['DataIngestion/HeasarcBrowserPanel.tsx:isSearching:12'];

@@ -362,6 +362,14 @@ const DataIngestionPage: React.FC = () => {
   useEffect(() => {
     mounted.current = true;
     const invalidateTransfers = () => {
+      // Retire outstanding callbacks synchronously, before React remounts the
+      // workbench. A late picker or size response must not edit the new draft.
+      nativeDialogRequest.current += 1;
+      selectionRevision.current += 1;
+      sizeRequest.current += 1;
+      rmfDialogRequest.current += 1;
+      perFileRmfRequests.current.clear();
+      loadRequest.current += 1;
       cancelMetadata();
       setFileMetadata(null);
       detailsRequest.current += 1;

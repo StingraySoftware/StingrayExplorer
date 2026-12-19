@@ -1,0 +1,31 @@
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { expect, it } from 'vitest';
+import { restoreWorkspaceSession, setWorkspaceFields, workspaceSession } from '@/api/workspaceSession';
+import { getWorkspaceChanges } from '@/api/workspaceChanges';
+import IdentificationPanel from '@/pages/Utilities/MissionIO/IdentificationPanel';
+import metadata from '@/test/missionFileMetadata.json';
+import BackendWorkspaceBoundary from './BackendWorkspaceBoundary';
+
+it('retires the native picker when reopening the same route and keeps the saved RXTE fields', () => {
+  setWorkspaceFields({ 'Utilities/MissionIO/IdentificationPanel.tsx:sourceType:1': 'fits' });
+  const view = render(<BackendWorkspaceBoundary><IdentificationPanel /></BackendWorkspaceBoundary>);
+  const picker = () => screen.getByLabelText('Mission FITS file');
+  const mission = () => screen.getByLabelText('Mission override (if missing)');
+  const original = picker();
+  fireEvent.change(mission(), { target: { value: metadata.rxte.mission } });
+  const saved = workspaceSession();
+  fireEvent.change(mission(), { target: { value: metadata.crab.mission } });
+  expect(mission()).toHaveValue(metadata.crab.mission);
+  expect(picker()).toBe(original);
+  const revision = getWorkspaceChanges().revision;
+  act(() => restoreWorkspaceSession(saved));
+  expect(mission()).toHaveValue(metadata.rxte.mission);
+  expect(original).not.toBeInTheDocument();
+  expect(picker()).toHaveValue('');
+  expect(screen.getByRole('button', { name: 'Identify mission' })).toBeDisabled();
+  expect(getWorkspaceChanges().revision).toBe(revision);
+  const fresh = picker();
+  act(() => restoreWorkspaceSession(saved));
+  expect(fresh).not.toBeInTheDocument();
+  view.unmount();
+});
