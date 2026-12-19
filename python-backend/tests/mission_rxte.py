@@ -62,6 +62,41 @@ def reference_events():
     return events
 
 
+def selected_clock(path, offset, gti_offset, unit="s", *, split=False, mixed=False):
+    """Re-encode the same centered arrivals. Exclude one of 16 six-second spans."""
+    raw = reference_events()
+    origin = raw.gti[0, 0]
+    intervals = origin + np.array([[0, 36], [42, 96]])
+    assert intervals[-1, 1] < raw.gti[0, 1]
+    raw.gti = intervals
+    with fits.open(OBSERVATION) as hdus:
+        table = hdus[1]
+        # Centering was already applied by the original OGIP read.
+        table.header.update(TIMEZERO=offset, TIMEPIXR=0.5)
+        table.columns["TIME"].unit = unit
+        table.data["TIME"] = (raw.time - offset) * (1_000_000 if unit == "us" else 1)
+        # One table records the selection inside the original common GTI.
+        selection = fits.BinTableHDU.from_columns(
+            hdus[2].columns, header=hdus[2].header, nrows=len(intervals)
+        )
+        header = selection.header
+        if gti_offset is None:
+            del header["TIMEZERO"]
+            gti_offset = offset
+        elif split:
+            del header["TIMEZERO"]
+            header.update(TIMEZERI=int(gti_offset), TIMEZERF=gti_offset - int(gti_offset))
+        elif mixed:
+            header.update(TIMEUNIT="ms", TIMEZERO=gti_offset * 1000)
+            selection.columns["START"].unit = "ms"
+        else:
+            header["TIMEZERO"] = gti_offset
+        selection.data["START"] = (intervals[:, 0] - gti_offset) * (1000 if mixed else 1)
+        selection.data["STOP"] = intervals[:, 1] - gti_offset
+        fits.HDUList([hdus[0], table, selection]).writeto(path, checksum=True)
+    return raw
+
+
 def load_observation(state, name="m82"):
     from services.data_service import DataService
     from services.utility_helpers import GrantedReadFile

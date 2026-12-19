@@ -1,9 +1,8 @@
-"""Measure FITS reads from a generated observation in a pinned file.
+"""Measure pinned partial FITS reads and a file-backed Leahy spectrum.
 
-Supply an existing scratch directory with room for two uncompressed files.
-Only the generated file is opened. Native grant issuance and desktop rendering
-are tested separately. The segment scan is a backend experiment, not a new
-desktop input mode. The scratch measurement counts logical snapshot bytes.
+Default to the bundled RXTE PCA M82 observation. Clock and ordering options
+re-encode the same photons. Supply an existing scratch directory. The
+segment scan is a backend experiment, separate from desktop input modes.
 """
 
 from __future__ import annotations
@@ -29,6 +28,7 @@ from services.data_service import (
     _event_row_count,
     _fits_event_gtis,
     _fits_time_chunks,
+    _open_granted_source,
     _partial_event_source,
     _partial_fits_reader,
 )
@@ -211,7 +211,132 @@ def _scan(source, segments, offset):
     return {"used_segments": int(spectrum.m), "frequencies": len(expected)}
 
 
-def _measure(operation, source, segments, root, offset):
+def _rxte_rows(source, events):
+    state = StateManager()
+    start, count = 1022, 103
+    result = DataService(state).load_event_list_by_event_count(
+        str(source.path), "rows", start_index=start, count=count, _file_source=source
+    )
+    _check_rows(result, state.get_event_data("rows"), events, slice(start, start + count), events.gti)
+    return {"selected_rows": count, "start_index": start}
+
+
+def _check_rows(result, selected, events, rows, intervals):
+    if not result["success"]:
+        raise RuntimeError(result["message"])
+    info = result["data"]["lazy_loading_info"]
+    np.testing.assert_equal(info["total_file_events"], len(events.time))
+    np.testing.assert_equal(info["total_file_duration"], np.diff(events.gti, axis=1).sum())
+    for key in ("time", "pi", "energy", "detector_id"):
+        np.testing.assert_array_equal(getattr(selected, key), getattr(events, key)[rows])
+    np.testing.assert_array_equal(selected.gti, intervals)
+    np.testing.assert_equal(selected.mjdref, events.mjdref)
+    return info
+
+
+def _rxte_window(source, events, *, scan=False):
+    state = StateManager()
+    origin = events.gti[0, 0]
+    start, stop = origin + np.array([30, 48] if not scan else [30, 30.125])
+    result = DataService(state).load_event_list_by_time_range(
+        str(source.path), "window", start_time=float(start), end_time=float(stop),
+        scan_all_times=scan, _file_source=source,
+    )
+    rows = np.flatnonzero((events.time >= start) & (events.time < stop))
+    if scan:
+        # The complete records in the sparse scan input are in reverse order.
+        rows = rows[::-1]
+    intervals = np.clip(events.gti, start, stop)
+    intervals = intervals[intervals[:, 1] > intervals[:, 0]]
+    info = _check_rows(result, state.get_event_data("window"), events, rows, intervals)
+    np.testing.assert_array_equal(info["actual_range"], [start, stop])
+    if scan:
+        np.testing.assert_equal(info["scanned_all_times"], True)
+    return {"selected_rows": len(rows), "gtis": len(intervals), "scan_all_times": scan}
+
+
+def _rxte_scan(source, events):
+    dt, length = 0.125, 8 if len(events.gti) == 1 else 6
+    with _partial_event_source(source, "ogip", None) as snapshot:
+        snapshot_bytes = Path(snapshot).stat().st_size
+        with _partial_fits_reader(snapshot, data_kind="times") as reader:
+            rows = _event_row_count(reader)
+            np.testing.assert_equal(rows, len(events.time))
+            gtis = _fits_event_gtis(reader)
+            np.testing.assert_array_equal(gtis, events.gti)
+            chunks = _fits_time_chunks(reader, rows, None, chunk_size=71, window_bytes=4096)
+            spectrum = AveragedPowerspectrum.from_lc_iterable(
+                segment_counts(chunks, gtis, dt, length), dt, segment_size=length,
+                norm="leahy", silent=True,
+            )
+    if Path(snapshot).exists():
+        raise RuntimeError("The scan retained its private snapshot")
+    reference = AveragedPowerspectrum.from_lightcurve(
+        events.to_lc(dt), segment_size=length, norm="leahy", silent=True
+    )
+    for field in ("m", "df", "nphots", "freq", "power", "power_err", "unnorm_power", "unnorm_power_err"):
+        np.testing.assert_array_equal(getattr(spectrum, field), getattr(reference, field))
+    n = round(length / dt)
+    frames = []
+    for start, stop in events.gti:
+        bins = int((stop - start) // length) * n
+        edges = start + np.arange(bins + 1) * dt
+        frames.append(np.diff(np.searchsorted(events.time, edges)).reshape(-1, n))
+    counts = np.concatenate(frames)
+    np.testing.assert_equal(spectrum.m, len(counts))
+    np.testing.assert_array_equal(spectrum.freq, np.fft.rfftfreq(n, dt)[1:-1])
+    power = 2 * np.sum(abs(np.fft.rfft(counts)[:, 1:-1]) ** 2, axis=0) / counts.sum()
+    error = power / np.sqrt(len(counts))
+    np.testing.assert_allclose(spectrum.power, power, rtol=1e-13, atol=1e-13)
+    np.testing.assert_allclose(spectrum.power_err, error, rtol=1e-13, atol=1e-13)
+    return {
+        "used_segments": len(counts), "frequencies": len(power), "used_photons": int(counts.sum()),
+        "dt_seconds": dt, "segment_seconds": length, "normalization": "leahy",
+        "max_power_difference": float(abs(spectrum.power - power).max()),
+        "max_error_difference": float(abs(spectrum.power_err - error).max()),
+        "decoded_snapshot_bytes": snapshot_bytes,
+    }
+
+
+def _benchmark_rxte(args, root):
+    import stingray
+    from tests.mission_rxte import OBSERVATION, SHA256, reference_events, selected_clock
+    from tests.mission_session import _start_session, grant
+
+    _start_session()
+    observation = OBSERVATION
+    if args.microsecond_photons or args.independent_gti_clock:
+        observation = root / "selected.evt"
+        events = selected_clock(
+            observation, 503797844.25, 503797800.0,
+            "us" if args.microsecond_photons else "s", mixed=True,
+        )
+    else:
+        events = reference_events()
+    if args.sparse_time_scan:
+        with fits.open(observation) as hdus:
+            hdus["XTE_SE"].data = hdus["XTE_SE"].data[::-1].copy()
+            observation = root / "reversed.evt"
+            hdus.writeto(observation, checksum=True)
+    with _open_granted_source(str(observation), grant(observation, "read"), None) as source:
+        print(json.dumps({
+            "observation": "RXTE PCA M82_ULX GoodXenon_2s 2009-12-18T23:51:44",
+            "original_sha256": SHA256, "stingray": stingray.__version__,
+            "rows": len(events.time), "input_bytes": source.size_bytes,
+            "time_unit": "us" if args.microsecond_photons else "s",
+            "gtis_tdb_seconds": np.asarray(events.gti, dtype=float).tolist(),
+            "reversed": args.sparse_time_scan,
+        }), flush=True)
+        if args.sparse_time_scan:
+            _measure(_rxte_window, root, source, events, scan=True)
+        else:
+            for operation in (_rxte_rows, _rxte_window, _rxte_scan):
+                _measure(operation, root, source, events)
+    if list(root.glob("stingray-input-*")):
+        raise RuntimeError("The partial import retained a private snapshot")
+
+
+def _measure(operation, root, *args, **kwargs):
     proc = psutil.Process()
     initial = proc.memory_info().rss
     peak = initial
@@ -238,7 +363,7 @@ def _measure(operation, source, segments, root, offset):
     sampler.start()
     start = time.perf_counter()
     try:
-        details = operation(source, segments, offset)
+        details = operation(*args, **kwargs)
     finally:
         elapsed = time.perf_counter() - start
         done.set()
@@ -274,16 +399,20 @@ def main():
         help="Use microsecond photon times, millisecond keywords and independent absolute GTIs.",
     )
     parser.add_argument(
-        "--segments", type=int, default=9, help="5500 for a 2.16 GB table"
+        "--segments", type=int, help="Select the historical generator (excluded from mission checks)"
     )
     args = parser.parse_args()
-    if not 3 <= args.segments <= 20000:
+    if not __debug__:
+        parser.error("Verification requires Python assertions")
+    if args.segments is not None and not 3 <= args.segments <= 20000:
         parser.error("Use 3 to 20000 segments")
     with tempfile.TemporaryDirectory(dir=args.scratch.resolve()) as directory:
         root = Path(directory)
         previous = tempfile.tempdir
         try:
             tempfile.tempdir = directory
+            if args.segments is None:
+                return _benchmark_rxte(args, root)
             with (root / "generated.evt").open("x+b") as stream:
                 independent = args.independent_gti_clock or args.microsecond_photons
                 source = _write_observation(
@@ -301,7 +430,7 @@ def main():
                     operations = (_sparse_time_scan,)
                 offset = EVENT_OFFSET if independent else 0
                 for operation in operations:
-                    _measure(operation, source, args.segments, root, offset)
+                    _measure(operation, root, source, args.segments, offset)
         finally:
             tempfile.tempdir = previous
 

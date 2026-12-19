@@ -180,34 +180,38 @@ limitations. The full-resolution JSON reference is serialized from the same
 matrix after memory sampling; it is a payload-size comparison, not a measured
 historical version of the whole app.
 
-For a larger FITS scan, choose an existing scratch directory with room for
-the generated observation and one equally large snapshot. The default uses
-nine segments. The following run needs about 4.33 GB of free space.
+For partial FITS reads, supply an existing scratch directory. The script
+pins the same M82 input with a fresh grant. It verifies 103 rows from
+index 1022, the 30–48 s window from the start of good time and a
+file-backed Leahy spectrum. The scan passes 71-row chunks through a
+4096-byte mapping window. All 12 complete 8 s segments at 0.125 s
+resolution must match in-memory Stingray. A separate photon histogram
+and FFT check the powers and uncertainties.
 
 .. code-block:: bash
 
-   pixi run -e dev python scripts/benchmark_fits_slices.py --scratch /path/to/scratch --segments 5500
+   pixi run -e dev python scripts/benchmark_fits_slices.py --scratch /path/to/scratch
+   pixi run -e dev python scripts/benchmark_fits_slices.py --scratch /path/to/scratch --microsecond-photons
+   pixi run -e dev python scripts/benchmark_fits_slices.py --scratch /path/to/scratch --sparse-time-scan
 
-The script generates 180,224,000 events in chunks, pins the file it created
-and checks a 131,072-row selection against the expected times and channels.
-It then scans the file with the backend time reader and segment accumulator.
-A gap removes one segment. The script checks the remaining 5,499 segments
-against an independent FFT of the known counts, including Leahy powers and
-uncertainties. The scan is a backend experiment. The desktop's **Stream
-segments** control still needs an event list in memory.
+``--independent-gti-clock`` selects good time from 0 to 36 and 42 to 96 s
+and re-encodes the same arrivals and intervals with independent offsets.
+``--microsecond-photons`` also uses microsecond arrival residuals.
+The raw Stingray reader can warn about reversed GTI bounds because the
+start column uses milliseconds and the stop column uses seconds.
+The benchmark requires both restored intervals and compares all 15
+complete 6 s segments with the original photons under that selection.
+``--sparse-time-scan`` reverses whole records and checks the two photons
+in the half-open interval from 30 to 30.125 s in file order. It can be
+combined with either clock option.
 
-Add ``--sparse-time-scan`` to measure the complete photon time search
-separately. The generator moves one photon per 4,096 rows into the first
-half of an otherwise empty time bin. At 5,500 segments the scan must
-recover 44,000 photons, their original PI channels and the exact exposure
-window. Combine it with ``--microsecond-photons`` to exercise mixed units
-and an independent GTI clock.
-
-The JSON lines report wall time in seconds, process RSS and logical snapshot
-size in bytes. Sampling every 100 ms can miss short peaks or a whole
-snapshot on small inputs. The input file size is reported separately. Both
-files are temporary. Only generated data is used. Report storage, system
-load and cache conditions alongside timings.
+The JSON lines report wall time including reference checks, process RSS
+and logical snapshot bytes. Sampling every 100 ms can miss a whole
+snapshot on small inputs. The spectrum record also states the exact
+decoded file size. Record storage, system load and cache conditions.
+The historical ``--segments`` generator is excluded from mission evidence.
+The desktop's **Stream segments** control still needs an event list
+in memory.
 
 Workspace workflow acceptance
 -----------------------------

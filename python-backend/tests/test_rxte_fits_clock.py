@@ -2,7 +2,6 @@
 
 from pathlib import Path
 
-from astropy.io import fits
 import numpy as np
 import pytest
 from stingray import AveragedPowerspectrum
@@ -12,47 +11,12 @@ from services.data_service import DataService
 from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
 from services.streamed_spectrum import segment_counts
-from tests.mission_rxte import OBSERVATION, reference_events
+from tests.mission_rxte import selected_clock
 from tests.mission_session import grant, grant_session as grant_session
 
 
-def _selected_clock(path, offset, gti_offset, unit="s", *, split=False, mixed=False):
-    """Re-encode the same centered arrivals. Exclude one of 16 six-second spans."""
-    raw = reference_events()
-    origin = raw.gti[0, 0]
-    intervals = origin + np.array([[0, 36], [42, 96]])
-    assert intervals[-1, 1] < raw.gti[0, 1]
-    raw.gti = intervals
-    with fits.open(OBSERVATION) as hdus:
-        table = hdus[1]
-        # Centering was already applied by the original OGIP read.
-        table.header.update(TIMEZERO=offset, TIMEPIXR=0.5)
-        table.columns["TIME"].unit = unit
-        table.data["TIME"] = (raw.time - offset) * (1_000_000 if unit == "us" else 1)
-        # One table records the selection inside the original common GTI.
-        selection = fits.BinTableHDU.from_columns(
-            hdus[2].columns, header=hdus[2].header, nrows=len(intervals)
-        )
-        header = selection.header
-        if gti_offset is None:
-            del header["TIMEZERO"]
-            gti_offset = offset
-        elif split:
-            del header["TIMEZERO"]
-            header.update(TIMEZERI=int(gti_offset), TIMEZERF=gti_offset - int(gti_offset))
-        elif mixed:
-            header.update(TIMEUNIT="ms", TIMEZERO=gti_offset * 1000)
-            selection.columns["START"].unit = "ms"
-        else:
-            header["TIMEZERO"] = gti_offset
-        selection.data["START"] = (intervals[:, 0] - gti_offset) * (1000 if mixed else 1)
-        selection.data["STOP"] = intervals[:, 1] - gti_offset
-        fits.HDUList([hdus[0], table, selection]).writeto(path, checksum=True)
-    return raw
-
-
 def _scan(path, offset, gti_offset, unit):
-    raw = _selected_clock(path, offset, gti_offset, unit)
+    raw = selected_clock(path, offset, gti_offset, unit)
     state = StateManager()
     result = DataService(state).load_event_list(str(path), "selected", file_grant=grant(path, "read"))
     assert result["success"], result
@@ -114,7 +78,7 @@ def _check_import(path, mode, clock):
     gti_offset = {
         "explicit_zero": 0.0, "split": 503797800.125, "milliseconds": 503797800.0, "inherited": None,
     }[clock]
-    raw = _selected_clock(
+    raw = selected_clock(
         path, offset, gti_offset, split=clock == "split", mixed=clock == "milliseconds"
     )
     state = StateManager()
