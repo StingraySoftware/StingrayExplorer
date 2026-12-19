@@ -1075,3 +1075,40 @@ trial rows, including fitted parameters, tail counts and exact binomial
 intervals. With only 32 trials and a parameter near a bound, the
 two likelihood and fourteen outlier exceedances are a conditional
 workflow check. They cannot establish a QPO detection.
+
+Two time-domain fits and recovery of the earlier result
+-------------------------------------------------------
+
+Use the Cyg X-2 Standard 2 directory and the bundled M82 observation
+described above. Keep the projects and exports together in a fresh
+directory. From ``python-backend``, prepare the light curves with
+``python -m tests.check_rxte_rates DIRECTORY rates-input.srproj --prepare``.
+Open this project in a fresh desktop profile.
+
+#. In **MLE Fitting** expand **Fit a light curve in the time domain**.
+   Select ``m82_lc`` and **Constant Poisson rate**. Store as ``m82_rate``.
+   Record the ID. Use **Export result** to write ``m82_rate.ecsv``.
+#. Select ``cyg_std2``. Check that the M82 result shows a changed-input
+   warning. Use **Gaussian process (OU)** with rms 100 counts/s and
+   correlation time 64 s, store as ``cyg_ou`` and export ``cyg_ou.ecsv``.
+   The previous export path must clear. Save as ``rates-results.srproj``.
+#. Reopen in another profile. Verify the restored OU selection, settings,
+   read-only result and ID. From **Utilities → I/O Functionality** choose
+   ``m82_rate``. Check its original ID, choose ECSV and write
+   ``m82_recovered.ecsv``. Quit and save to ``rates-recovered.srproj``.
+
+.. code-block:: console
+
+   python -m tests.check_rxte_rates DIRECTORY rates-results.srproj
+   python -m tests.check_rxte_rates DIRECTORY rates-recovered.srproj --recovered
+
+For M82, compare all 792 complete 0.125 s bins with the direct Stingray
+light curve and an independent histogram. Use
+`PoissonLogLikelihood <https://docs.stingray.science/en/stable/api.html#stingray.modeling.PoissonLogLikelihood>`_
+with a constant mean in **counts per bin**. The 3415 photons in 99 s
+give 34.49494949 ± 0.59028284 counts/s (large-count approximation) and
+log likelihood −1711.28048520. Allow 1e-12 absolute error for summation
+and the signed deviance residuals. Use the independent OU calculation
+above for Cyg X-2. Check exact equality of the earlier result's
+re-exported arrays, units, data types and metadata values. The order
+of ECSV metadata keys can change when a project reopens.
