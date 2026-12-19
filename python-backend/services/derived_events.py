@@ -7,20 +7,66 @@ modified. Every operation used here exists in all supported Stingray releases.
 """
 
 from contextlib import ExitStack
-from copy import deepcopy
+from copy import copy, deepcopy
 from typing import Any, Dict, List, Optional
 
 import numpy as np
 import stingray
+from astropy.utils.masked import Masked
 
 from models.event_selection import EventSelection
 
 from .base_service import BaseService
 from .event_selection import _PRESERVED_FIELDS, apply_event_selection
+from .scientific_compatibility import stored_gti
 from .spectrum_products import _public_lineage
 from .utility_helpers import validate_derived_name
 
 GTI_STRATEGIES = ("infer", "intersection", "union", "append", "none")
+
+
+def _join_photons(first, second, strategy):
+    """Keep row masks in Stingray's exact order, including tied arrival times."""
+    for source in (first, second):
+        if np.ma.is_masked(source.time) or np.ma.is_masked(stored_gti(source)):
+            raise ValueError("Joining requires event times and GTIs without masked rows.")
+
+    # NumPy concatenate inside EventList.join drops active masks. Carry
+    # each affected mask as a parallel column through the same permutation.
+    # Use detached wrappers and never replace a user-supplied column.
+    sources = copy(first), copy(second)
+    masks = {}
+    for field in set(first.array_attrs()) | set(second.array_attrs()):
+        columns = [getattr(source, field, None) for source in sources]
+        if all(column is not None and not np.ma.is_masked(column) for column in columns):
+            continue
+        key = f"join_mask_{len(masks)}"
+        while any(hasattr(source, key) for source in sources):
+            key += "_"
+        for source, column in zip(sources, columns, strict=True):
+            mask = (
+                np.ones(len(source.time), dtype=bool)
+                if column is None
+                else np.ma.getmaskarray(column)
+            )
+            setattr(source, key, mask)
+        masks[field] = key
+
+    joined = sources[0].join(sources[1], strategy=strategy)
+    for field, key in masks.items():
+        mask = getattr(joined, key)
+        delattr(joined, key)
+        values = getattr(joined, field, None)
+        if values is None or not np.any(mask):
+            continue
+        if np.shape(values) != np.shape(mask):
+            raise ValueError("Cannot align missing measurements with the joined photons.")
+        if getattr(values, "unit", None) is not None:
+            values = Masked(values, mask=mask, copy=False)
+        else:
+            values = np.ma.array(values, mask=mask, copy=False)
+        setattr(joined, field, values)
+    return joined
 
 
 def parent_record(name, events, dataset_id):
@@ -138,7 +184,7 @@ class DerivedEventService(BaseService):
             ]
             joined = captured[0][1]
             for _, events, _ in captured[1:]:
-                joined = joined.join(events, strategy=gti_strategy)
+                joined = _join_photons(joined, events, gti_strategy)
             joined.energy_origin = "joined"
             return self._publish(
                 output_name,
