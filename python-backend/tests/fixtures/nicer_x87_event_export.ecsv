@@ -1,0 +1,252 @@
+# %ECSV 1.0
+# ---
+# datatype:
+# - {name: det_id, datatype: uint8}
+# - {name: energy, unit: keV, datatype: float64}
+# - {name: pi, datatype: int16}
+# - {name: signed_offset, datatype: float64}
+# - {name: signed_offset_residual1, datatype: float64, description: Exact float64 residual 1 of 'signed_offset'; see metadata.extended_precision}
+# - {name: time, unit: s, datatype: float64}
+# - {name: time_residual1, unit: s, datatype: float64, description: Exact float64 residual 1 of 'time'; see metadata.extended_precision}
+# meta: !!omap
+# - {detector_key: NONE}
+# - {dt: 4.0e-08}
+# - {gtistring: GTI}
+# - {hduname: EVENTS}
+# - {header: 'XTENSION= ''BINTABLE''           / binary table extension                         BITPIX  =                    8 / 8-bit
+#     bytes                                    NAXIS   =                    2 / 2-dimensional binary table                     NAXIS1  =                   39
+#     / width of table in bytes                        NAXIS2  =                88403 / Number of events                               PCOUNT  =                    0
+#     / size of special data area:                     GCOUNT  =                    1 / one data group (required keyword)              TFIELDS
+#     =                   14 / number of fields in each row                   EXTNAME = ''EVENTS  ''                                                            HDUCLASS=
+#     ''OGIP    ''           / Format conforms to OGIP standards              HDUCLAS1= ''EVENTS  ''           / Event extension                                DATAMODE=
+#     ''PHOTON  ''           / Datamode                                       DATE    = ''2019-12-14T15:26:03'' / file creation date (YYYY-MM-DDThh:mm:ss
+#     UT)   EXPOSURE=                 4910 / [s] Exposure time                              ONTIME  =                 4910 / [s] Sum of
+#     stop-start times                    TIMEPIXR=  0.0000000000000E+00 / Bin time beginning=0 middle=0.5 end=1          TIMEDEL =              40.0E-9
+#     / Data time resolution (40 ns)                   TIMEZERO=                  -1. / Time Zero                                      TTYPE1  =
+#     ''TIME    ''           / Time of events                                 TFORM1  = ''1D      ''           / data format of field                           TUNIT1  =
+#     ''s       ''           / physical unit of field                         TDISP1  = ''F20.9   ''           / display format of field                        TTYPE2  =
+#     ''RAWX    ''           / Event X position RAW coordinates               TFORM2  = ''1B      ''           / data format of field                           TUNIT2  =
+#     ''pixel   ''           / physical unit of field                         TCTYP2  = ''RAWX    ''           / WCS axis type                                  TLMIN2  =                    0
+#     / minimum legal value in the column              TLMAX2  =                    7 / maximum legal value in the column              TCRPX2  =                    0
+#     / reference pixel                                TCRVL2  =                  0.0 / reference value                                TCDLT2  =                  1.0
+#     / pixel step value                               TTYPE3  = ''RAWY    ''           / Event Y position RAW coordinates               TFORM3  =
+#     ''1B      ''           / data format of field                           TUNIT3  = ''pixel   ''           / physical unit of field                         TCTYP3  =
+#     ''RAWY    ''           / WCS axis type                                  TLMIN3  =                    0 / minimum legal value in
+#     the column              TLMAX3  =                    6 / maximum legal value in the column              TCRPX3  =                    0
+#     / reference pixel                                TCRVL3  =                  0.0 / reference value                                TCDLT3  =                  1.0
+#     / pixel step value                               TTYPE4  = ''PHA     ''           / Slow Pulse Height Analyzer                     TFORM4  =
+#     ''1I      ''           / data format of field                           TUNIT4  = ''chan    ''           / physical unit of field                         TLMIN4  =                    0
+#     / minimum legal value in the column              TLMAX4  =                 4095 / maximum legal value in the column              TNULL4  =               -32768
+#     / null value                                     TTYPE5  = ''PHA_FAST''           / Fast Pulse Height Analyzer                     TFORM5  =
+#     ''1I      ''           / data format of field                           TUNIT5  = ''chan    ''           / physical unit of field                         TLMIN5  =                    0
+#     / minimum legal value in the column              TLMAX5  =                 4095 / maximum legal value in the column              TNULL5  =               -32768
+#     / null value                                     TTYPE6  = ''DET_ID  ''           / Detector ID number - 10*MPU+FPM                TFORM6  =
+#     ''1B      ''           / format of field                                TDISP6  = ''I2.2    ''           / display format of field                        TTYPE7  =
+#     ''DEADTIME''           / Event dead time                                TFORM7  = ''1B      ''           / data format of field                           TUNIT7  =
+#     ''s       ''           / physical unit of field                         TZERO7  =             310.1E-9 / [s] data zero                                  TSCAL7  =             620.2E-9
+#     / [s] data scaling (25.8MHz/16)                  TLMIN7  =             310.1E-9 / [s] minimum legal deadtime                     TLMAX7  =           79075.5E-9
+#     / [s] maximum legal deadtime                     COMMENT   DEADTIME is approximate MPU deadtime on a per-event basis. Each MPU   COMMENT   is
+#     independent of the others.  MPU dead-time is quantized in steps    COMMENT   of 620.2 ns.  True dead time may be anywhere within
+#     this step, but    COMMENT   this FITS file records the center of the range. The dead-time value isCOMMENT   truncated at 79075.5
+#     ns; the true dead-time may be larger.            TDISP7  = ''F11.9   ''           / display format of field                        TTYPE8  =
+#     ''EVENT_FLAGS''        / MPU Event Flags                                TFORM8  = ''8X      ''           / data format of field                           COMMENT   EVENT_FLAGS
+#     is a bit pattern with MPU-derived information flags       COMMENT   (EVENT_FLAGS == bxx1xxxxx) First X-ray event in an MPU photon
+#     packet  COMMENT   (EVENT_FLAGS == bxxx1xxxx) Slow channel triggered                     COMMENT   (EVENT_FLAGS == bxxxx1xxx) Fast
+#     channel triggered                     COMMENT   (EVENT_FLAGS == bxxxxx1xx) Externally triggered pulse height sample   COMMENT   (EVENT_FLAGS
+#     == bxxxxxx1x) Hardware-detected overshoot                COMMENT   (EVENT_FLAGS == bxxxxxxx1) Hardware-detected undershoot               TTYPE9  =
+#     ''TICK    ''           / MPU tick count of event                        TFORM9  = ''1K      ''           / data format of field                           COMMENT   $Id:
+#     4b324dae198c907e696418e47b9f3010ef3c9986 $                       TELESCOP= ''NICER   ''           / Telescope (mission) name                       INSTRUME=
+#     ''XTI     ''           / Instrument name                                TARG_ID =                 1146 / NICER target catalog ID
+#     number                 OBSERVER= ''GENDREAU, KEITH C.'' / Observer or Principal Investigator             TITLE   = ''''                   /
+#     Science program title                          OBS_ID  = ''2300020114''         / Observation ID                                 ORIGIN  =
+#     ''NASA/GSFC''          / origin of fits file                            CREATOR = ''nicertimecal1 1.5''  / Program that created
+#     this FITS file            TLM2FITS= ''NICER2FITSv1.25_FSWv20170404a'' / Telemetry converter version number  PROCVER = ''l0-master_20190918''
+#     / Processing script version number               SOFTVER = ''Hea_17May2019_V6.26_NICER_2019-04-25_V006'' / HEASoft software versionCALDBVER=
+#     ''xti20190516''        / CALDB index versions used                      SEQPNUM =                    3 / Number of times the dataset
+#     processed          CHECKSUM= ''5HNSA9LP7ELPA9LP''   / HDU checksum updated 2019-12-14T15:27:55       DATASUM = ''1486987910''         /
+#     data unit checksum updated 2019-12-14T15:27:55 OBJECT  = ''kap01_Cet''          / Object/target name                             EQUINOX
+#     =               2000.0 / [yr] Equinox of celestial coord system         RADECSYS= ''FK5     ''           / celestial coord system                         RA_NOM  =              49.8399
+#     / [deg] R.A. of nominal aspect point [J2000]     DEC_NOM =             3.369774 / [deg] Dec. of nominal aspect point [J2000]     RA_OBJ  =             49.84039
+#     / [deg] R.A. of target [J2000]                   DEC_OBJ =             3.370167 / [deg] Dec. of target [J2000]                   TIMESYS
+#     = ''TT      ''           / Reference time system                          MJDREFI =                56658 /  [d] MJD reference day
+#     (2014-01-01T00:00:00)   MJDREFF = 0.000777592592592593 / [d] MJD reference (fraction of day)            TIMEREF = ''LOCAL   ''           /
+#     Reference time location                        TASSIGN = ''SATELLITE''          / Time assigned by clock                         TIMEUNIT=
+#     ''s       ''           / unit for time keywords                         TIERRELA=               1.0E-8 / [s/s] relative errors expressed
+#     as rate        TIERABSO=                  1.0 / [s] timing  precision  in seconds              TSTART  =            187465111 /
+#     [s] time start                                 TSTOP   =            187477980 / [s] time stop                                  DATE-OBS=
+#     ''2019-12-10T17:35:52'' / Start date of observations                    DATE-END= ''2019-12-10T21:13:22'' / End date of observations                      CLOCKAPP=                    T
+#     / Clock correction has been applied              DEADAPP =                    F / Has DEADC been applied to data?                LEAPINIT=                    2
+#     / [s] Leap seconds between MJDREF and TSTART     MPUTICKR=            25803540. / [Hz] Nominal MPU tick rate (custom)            MPUTICKM=
+#     ''PREVIOUS''           / Use previous PPS to adjust MPU tick rate       MPUTIMEM= ''PREVIOUS''           / Extraplate MPU time from
+#     previous PPS          MPU_ID  =                    0 /  Selected MPU number                           TTYPE10 = ''MPU_A_TEMP''         /
+#     Analog board temperature                       TFORM10 = ''I       ''           / format of field                                TUNIT10
+#     = ''Celsius ''           / physical unit of field                         TZERO10 = -273.42105           / zero point of field (~0
+#     Kelvin; MIT cal)       TSCAL10 = 0.10600843           / data scaling (0 - ~400 Kelvin / 0 - 4095; MIT cTNULL10 = -1                   /
+#     null value                                     TDISP10 = ''F6.3    ''           / display format of field                        TTYPE11
+#     = ''MPU_UNDER_COUNT''    / Count of events under lower threshold          TFORM11 = ''J       ''           / format of field                                TNULL11
+#     = -1                   / null value                                     HISTORY                                                                         HISTORY
+#     START PARAMETER list for nicerpi_interp_1.2 at 2019-12-14T15:26:53      HISTORY                                                                         HISTORY
+#     P1 infile = ./2300020114/xti/event_cl/ni2300020114_0mpu0_ufa.evt_filt   HISTORY P2 outfile = ./2300020114/xti/event_cl/ni2300020114_0mpu0_ufa.evt_fastcaHISTORY
+#     P2 l.interp                                                             HISTORY P3 hkfile = ./2300020114/xti/hk/ni2300020114_0mpu0.hk                   HISTORY
+#     P4 columns = MPU_A_TEMP,MPU_UNDER_COUNT                                 HISTORY P5 existpolicy = OVERWRITE                                              HISTORY
+#     P6 timeoffset = -0.5                                                    HISTORY P7 clobber = YES                                                        HISTORY
+#     P8 chatter = 0                                                          HISTORY P9 history = YES                                                        HISTORY
+#     P10 mode = ql                                                           HISTORY END PARAMETER list for nicerpi_interp_1.2                               HISTORY                                                                         TTYPE12
+#     = ''PI_FAST ''           / Pulse Invariant (Fast channel)                 TFORM12 = ''1I      ''           / format of field                                TUNIT12
+#     = ''chan    ''           / physical unit of field                         TLMIN12 =                  -10 / Minimum legal value                            TLMAX12
+#     =                 1800 / Maximum legal value                            TNULL12 =               -32768 / data null value                                GAINAPP
+#     =                    T / Gain correction has been applied               LONGSTRN= ''OGIP 1.0''           / The HEASARC Long String
+#     Convention may be used.COMMENT   This FITS file may contain long string keyword values that are        COMMENT   continued over
+#     multiple keywords.  The HEASARC convention uses the &  COMMENT   character at the end of each substring which is then continued        COMMENT   on
+#     the next keyword which has the name CONTINUE.                      GAINMETH= ''FT_OFF+MPU(PULSE_GRID)+MPUPIN(MPU_A_TEMP(POLY),MPU_UNDER_COUNT(DARK&''CONTINUE  ''_MV),MV_TREND)+ECORR(UNDER_GAIN)''
+#     / MPU pulse grid lookup + FPM lineaGCALFILE= ''nixtiflightpi20170601v003.fits[1]'' / Gain calibration file name      HISTORY                                                                         HISTORY
+#     START PARAMETER list for nicerpi1_1.21 at 2019-12-14T15:26:53           HISTORY                                                                         HISTORY
+#     P1 infile = ./2300020114/xti/event_cl/ni2300020114_0mpu0_ufa.evt_fastcalHISTORY P1 .interp                                                              HISTORY
+#     P2 calfile = /home/dtsops/caldb/prod/data/nicer/xti/bcf/gainfast/nixtiflHISTORY P2 ightpifast20170601v001.fits[1]                                       HISTORY
+#     P3 outfile = ./2300020114/xti/event_cl/ni2300020114_0mpu0_ufa.evt_fastcaHISTORY P3 l                                                                    HISTORY
+#     P4 column = PI_FAST                                                     HISTORY P5 energycolumn = NONE                                                  HISTORY
+#     P6 initialize = YES                                                     HISTORY P7 pigain = 0.010                                                       HISTORY
+#     P8 pioffset = 0.000                                                     HISTORY P9 auxcolumns = MPU_A_TEMP,MPU_UNDER_COUNT                              HISTORY
+#     P10 randomize = YES                                                     HISTORY P11 randomseed = 0                                                      HISTORY
+#     P12 clobber = YES                                                       HISTORY P13 chatter = 3                                                         HISTORY
+#     P14 history = YES                                                       HISTORY P15 mode = ql                                                           HISTORY
+#     END PARAMETER list for nicerpi1_1.21                                    HISTORY                                                                         HISTORY                                                                         HISTORY
+#     START PARAMETER list for nicerpi_interp_1.2 at 2019-12-14T15:26:54      HISTORY                                                                         HISTORY
+#     P1 infile = ./2300020114/xti/event_cl/ni2300020114_0mpu0_ufa.evt_fastcalHISTORY P2 outfile = ./2300020114/xti/event_cl/ni2300020114_0mpu0_ufa.evt_slowcaHISTORY
+#     P2 l.interp                                                             HISTORY P3 hkfile = ./2300020114/xti/hk/ni2300020114_0mpu0.hk                   HISTORY
+#     P4 columns = MPU_A_TEMP,MPU_UNDER_COUNT,TIME                            HISTORY P5 existpolicy = KEEP                                                   HISTORY
+#     P6 timeoffset = -0.5                                                    HISTORY P7 clobber = YES                                                        HISTORY
+#     P8 chatter = 0                                                          HISTORY P9 history = YES                                                        HISTORY
+#     P10 mode = ql                                                           HISTORY END PARAMETER list for nicerpi_interp_1.2                               HISTORY                                                                         TTYPE13
+#     = ''PI      ''           / Pulse Invariant                                TFORM13 = ''1I      ''           / format of field                                TUNIT13
+#     = ''chan    ''           / physical unit of field                         TLMIN13 =                    0                                                  TLMAX13
+#     =                 1500                                                  TNULL13 =               -32768 / data null value                                HISTORY                                                                         HISTORY
+#     START PARAMETER list for nicerpi1_1.21 at 2019-12-14T15:26:54           HISTORY                                                                         HISTORY
+#     P1 infile = ./2300020114/xti/event_cl/ni2300020114_0mpu0_ufa.evt_slowcalHISTORY P1 .interp                                                              HISTORY
+#     P2 calfile = /home/dtsops/caldb/prod/data/nicer/xti/bcf/gain/nixtiflightHISTORY P2 pi20170601v003.fits[1]                                               HISTORY
+#     P3 outfile = ./2300020114/xti/event_cl/ni2300020114_0mpu0_ufa.evt_slowcaHISTORY P3 l                                                                    HISTORY
+#     P4 column = PI                                                          HISTORY P5 energycolumn = NONE                                                  HISTORY
+#     P6 initialize = YES                                                     HISTORY P7 pigain = 0.010                                                       HISTORY
+#     P8 pioffset = 0.000                                                     HISTORY P9 auxcolumns = MPU_A_TEMP,MPU_UNDER_COUNT,TIME                         HISTORY
+#     P10 randomize = YES                                                     HISTORY P11 randomseed = 0                                                      HISTORY
+#     P12 clobber = YES                                                       HISTORY P13 chatter = 3                                                         HISTORY
+#     P14 history = YES                                                       HISTORY P15 mode = ql                                                           HISTORY
+#     END PARAMETER list for nicerpi1_1.21                                    HISTORY                                                                         TIMEMETH=
+#     ''MPU(CONST)+TIMEZERO(-1)'' / Constant MPU bias + Broadreach            TCALFILE= ''nixtitimebias20150901v003.fits[1]'' / TIME calibration
+#     file name      HISTORY                                                                         HISTORY START PARAMETER list for
+#     nicertimecal1_1.5 at 2019-12-14T15:26:55       HISTORY                                                                         HISTORY
+#     P1 infile = ./2300020114/xti/event_cl/ni2300020114_0mpu0_ufa.evt_slowcalHISTORY P2 calfile = /home/dtsops/caldb/prod/data/nicer/xti/bcf/timebias/nixtitiHISTORY
+#     P2 mebias20150901v003.fits[1]                                           HISTORY P3 outfile = ./2300020114/xti/event_cl/ni2300020114_0mpu0_ufa.evt_timecaHISTORY
+#     P3 l                                                                    HISTORY P4 auxcolumns = NONE                                                    HISTORY
+#     P5 clobber = YES                                                        HISTORY P6 chatter = 3                                                          HISTORY
+#     P7 history = YES                                                        HISTORY P8 mode = ql                                                            HISTORY
+#     END PARAMETER list for nicertimecal1_1.5                                HISTORY                                                                         TTYPE14
+#     = ''PI_RATIO''           / Slow/Fast PI ratio                             TFORM14 = ''1E      ''           / format of field                                HISTORY
+#     CFITSIO used the following filtering expression to create this table:   HISTORY ./2300020114/xti/event_cl/ni2300020114_0mpu0_ufa.evt[EVENTS][(gtifilter(HISTORY
+#     "./2300020114/xti/event_cl/ni2300020114_0mpu7_ufa.evt_unsort-evgti.gti",HISTORY TIME))]                                                                 HISTORY                                                                         HISTORY
+#     START PARAMETER list for ftmerge_2.3 at 2019-12-14T15:27:16             HISTORY                                                                         HISTORY
+#     P1 (infile = @./2300020114/xti/event_cl/ni2300020114_0mpu7_ufa.evt_unsorHISTORY P1 t-events.lis)                                                        HISTORY                                                                         HISTORY
+#     START FILE listing: ni2300020114_0mpu7_ufa.evt_unsort-events.lis        HISTORY                                                                         HISTORY
+#     F1 ./2300020114/xti/event_cl/ni2300020114_0mpu0_ufa.evt[EVENTS][(gtifiltHISTORY F1 er("./2300020114/xti/event_cl/ni2300020114_0mpu7_ufa.evt_unsort-evgtiHISTORY
+#     F1 i",TIME))]                                                           HISTORY F2 ./2300020114/xti/event_cl/ni2300020114_0mpu1_ufa.evt[EVENTS][(gtifiltHISTORY
+#     F2 er("./2300020114/xti/event_cl/ni2300020114_0mpu7_ufa.evt_unsort-evgtiHISTORY F2 i",TIME))]                                                           HISTORY
+#     F3 ./2300020114/xti/event_cl/ni2300020114_0mpu2_ufa.evt[EVENTS][(gtifiltHISTORY F3 er("./2300020114/xti/event_cl/ni2300020114_0mpu7_ufa.evt_unsort-evgtiHISTORY
+#     F3 i",TIME))]                                                           HISTORY F4 ./2300020114/xti/event_cl/ni2300020114_0mpu3_ufa.evt[EVENTS][(gtifiltHISTORY
+#     F4 er("./2300020114/xti/event_cl/ni2300020114_0mpu7_ufa.evt_unsort-evgtiHISTORY F4 i",TIME))]                                                           HISTORY
+#     F5 ./2300020114/xti/event_cl/ni2300020114_0mpu4_ufa.evt[EVENTS][(gtifiltHISTORY F5 er("./2300020114/xti/event_cl/ni2300020114_0mpu7_ufa.evt_unsort-evgtiHISTORY
+#     F5 i",TIME))]                                                           HISTORY F6 ./2300020114/xti/event_cl/ni2300020114_0mpu5_ufa.evt[EVENTS][(gtifiltHISTORY
+#     F6 er("./2300020114/xti/event_cl/ni2300020114_0mpu7_ufa.evt_unsort-evgtiHISTORY F6 i",TIME))]                                                           HISTORY
+#     F7 ./2300020114/xti/event_cl/ni2300020114_0mpu6_ufa.evt[EVENTS][(gtifiltHISTORY F7 er("./2300020114/xti/event_cl/ni2300020114_0mpu7_ufa.evt_unsort-evgtiHISTORY
+#     F7 i",TIME))]                                                           HISTORY END FILE listing: ni2300020114_0mpu7_ufa.evt_unsort-events.lis          HISTORY                                                                         HISTORY
+#     P2 outfile = ./2300020114/xti/event_cl/ni2300020114_0mpu7_ufa.evt_unsortHISTORY P3 columns = *                                                          HISTORY
+#     P4 insertrow = 0                                                        HISTORY P5 lastkey =                                                            HISTORY
+#     P6 copyall = YES                                                        HISTORY P7 skipbadfiles = NO                                                    HISTORY
+#     P8 clobber = YES                                                        HISTORY P9 chatter = 1                                                          HISTORY
+#     P10 history = YES                                                       HISTORY P11 mode = ql                                                           HISTORY
+#     END PARAMETER list for ftmerge_2.3                                      HISTORY                                                                         TELAPSE
+#     =                 4910 / [s] total elapsed time                         HISTORY CFITSIO used the following filtering expression
+#     to create this table:   HISTORY ./2300020114/xti/event_cl/ni2300020114_0mpu7_ufa.evt[EVENTS][(((PI >= 20HISTORY )&&(PI <= 1500)&&(EVENT_FLAGS
+#     == bx1x000)&&((DEFNULL(PI_RATIO,1)<1.10000HISTORY 0+120.000000/PI+0.000000e+00*PI**4)))&&gtifilter("./2300020114/xti/eventHISTORY
+#     _cl/ni2300020114_0mpu7_cl.evt-totgti.gti",TIME))]                       HISTORY                                                                         HISTORY
+#     START PARAMETER list for ftmerge_2.3 at 2019-12-14T15:27:53             HISTORY                                                                         HISTORY
+#     P1 (infile = @./2300020114/xti/event_cl/ni2300020114_0mpu7_cl.evt-eventsHISTORY P1 .lis)                                                                HISTORY                                                                         HISTORY
+#     START FILE listing: ni2300020114_0mpu7_cl.evt-events.lis                HISTORY                                                                         HISTORY
+#     F1 ./2300020114/xti/event_cl/ni2300020114_0mpu7_ufa.evt[EVENTS][(((PI >=HISTORY F1  20)&&(PI <= 1500)&&(EVENT_FLAGS == bx1x000)&&((DEFNULL(PI_RATIO,1)<1HISTORY
+#     F1 0000+120.000000/PI+0.000000e+00*PI**4)))&&gtifilter("./2300020114/xtiHISTORY F1 ent_cl/ni2300020114_0mpu7_cl.evt-totgti.gti",TIME))]                 HISTORY
+#     END FILE listing: ni2300020114_0mpu7_cl.evt-events.lis                  HISTORY                                                                         HISTORY
+#     P2 outfile = ./2300020114/xti/event_cl/ni2300020114_0mpu7_cl.evt        HISTORY P3 columns = *                                                          HISTORY
+#     P4 insertrow = 0                                                        HISTORY P5 lastkey =                                                            HISTORY
+#     P6 copyall = YES                                                        HISTORY P7 skipbadfiles = NO                                                    HISTORY
+#     P8 clobber = YES                                                        HISTORY P9 chatter = 1                                                          HISTORY
+#     P10 history = YES                                                       HISTORY P11 mode = ql                                                           HISTORY
+#     END PARAMETER list for ftmerge_2.3                                      HISTORY                                                                         FILIN001=
+#     ''ni2300020114_0mpu7_ufa.evt''                                          END                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             '}
+# - {high_precision: false}
+# - {instr: XTI}
+# - {mission: nicer}
+# - {mjdref: 56658.0}
+# - {notes: ''}
+# - {nphot: 88403}
+# - {obsid: '2300020114'}
+# - {pi_column: PI}
+# - {t_start: 187465110.00000003}
+# - {t_stop: 187477979.00000003}
+# - {time_column: TIME}
+# - {timeref: local}
+# - {timesys: tt}
+# - {timezero: -0.99999998}
+# - gti: !numpy.ndarray
+#     buffer: !!binary |
+#       UHpWZXN2dFlwa0UvTlY1Yy9GaW1RUT09
+#     dtype: float64
+#     order: C
+#     shape: !!python/tuple [1, 2]
+# - {time_unit: s}
+# - {dt_unit: s}
+# - {gti_time_unit: s}
+# - {gti_status: present}
+# - {energy_unit: keV}
+# - extended_precision:
+#     columns:
+#       signed_offset:
+#         parts: [signed_offset, signed_offset_residual1]
+#         source_dtype: float128
+#         source_mantissa_bits: 64
+#       time:
+#         parts: [time, time_residual1]
+#         source_dtype: float128
+#         source_mantissa_bits: 64
+#     metadata:
+#     - path: [t_start]
+#       residuals: [-9.807990863919258e-09]
+#       source_dtype: float128
+#       source_mantissa_bits: 64
+#     - path: [t_stop]
+#       residuals: [-9.807990863919258e-09]
+#       source_dtype: float128
+#       source_mantissa_bits: 64
+#     - path: [timezero]
+#       residuals: [1.0516761073109393e-17]
+#       source_dtype: float128
+#       source_mantissa_bits: 64
+#     - path: [gti]
+#       residuals:
+#       - !numpy.ndarray
+#         buffer: !!binary |
+#           QUFBQUFBRDRUajRBQUFBQUFQaE9QZz09
+#         dtype: float64
+#         order: C
+#         shape: !!python/tuple [1, 2]
+#       source_dtype: float128
+#       source_mantissa_bits: 64
+#     reconstruction: value = part[0] + part[1] + ..., added in order at the source precision; part[0] alone is the source value correctly
+#       rounded to float64
+#     schema: stingray-explorer.extended-precision.v1
+# - event_export_history:
+#   - {backend_session_id: 50a75f66-cab9-4296-9a5c-98bc515b7e8e, name: measured, result_id: be34d6a0-3ff6-47ad-b220-7562f9714746}
+# schema: astropy-2.0
+det_id energy pi signed_offset signed_offset_residual1 time time_residual1
+50 0.72 72 -0.0 0.0 187465177.2474335 4.612957127392292e-09
+7 1.01 101 -0.004083594153909122 -3.9810548520952116e-19 187465177.59453902 4.612957127392292e-09
+64 2.65 265 "" "" 187465177.67452753 4.612957127392292e-09
+57 0.8200000000000001 82 -0.005102732952903298 -3.8794108984246956e-19 187465177.6811658 4.612957127392292e-09

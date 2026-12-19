@@ -24,7 +24,8 @@ Local File
    a rate. Explorer exports keep the original dataset ID as history and
    receive a new ID on import. The reader checks available FITS checksums
    and compares exposure with the saved metadata. Use the original project
-   for split precision values or metadata records larger than 1 MiB.
+   for generic FITS split precision values or metadata records larger than
+   1 MiB.
 
    Shared options apply to the entire batch. When the selection mixes
    recognized FITS event files, HDF5 and ECSV, the reader detects each
@@ -324,6 +325,12 @@ When opening an Explorer HDF5 export, the reader checks the event-list
 type, row count, column descriptions, units and mask information before
 loading the photons. Give the reopened list its own name. Ordinary
 Stingray HDF5 event lists remain supported.
+Their recorded clock metadata determines the available precision.
+Explorer ECSV and HDF5 event exports that contain extended-precision
+residuals are reassembled exactly when every part can be represented
+on the local numerical platform. If the platform cannot hold the full
+value, the reader refuses the import and requires an exactly compatible
+numerical platform and the original project.
 
 To export events, select at most 2 million rows. The export must also fit
 within 1,024 columns, 20 million cells and an estimated 512 MiB. For a larger

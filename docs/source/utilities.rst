@@ -393,10 +393,12 @@ To load an ECSV event table, choose **Data Ingestion → Local File**.
 The app reads all columns, converts time to seconds and energy to keV,
 and honours separate units for good times and time resolution. Missing
 units use the original seconds and keV conventions. If time is labelled,
-an unlabelled resolution or GTI inherits the time unit. Masked columns,
-conflicting units, binned light curves and extended-precision residuals
-are refused on this input path. Use the original project for split
-precision data. A fresh dataset ID is assigned on import. Identified
+an unlabelled resolution or GTI inherits the time unit. Masked photon times
+or detector IDs, conflicting units and binned light curves are refused on
+this input path. Explorer's split precision records are validated and
+reassembled when the local platform can represent all original values
+exactly. Otherwise use the original project on a compatible numerical
+platform. A fresh dataset ID is assigned on import. Identified
 exports retain prior IDs under ``event_export_history``. Treat that history
 as source metadata. Use a separate trusted JSON digest for integrity
 checks on read-only tables.

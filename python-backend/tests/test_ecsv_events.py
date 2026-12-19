@@ -314,6 +314,8 @@ def test_masked_weight_column_round_trip(tmp_path, grant_session, fmt):
 
 
 def _read_stingray_hdf5(tmp_path):
+    from stingray import EventList
+
     original = reference_events()
     path = tmp_path / "m82.hdf5"
     original.write(str(path), fmt="hdf5")
@@ -321,8 +323,17 @@ def _read_stingray_hdf5(tmp_path):
     result = DataService(state).load_event_list(str(path), "loaded", file_grant=grant(path, "read"))
     assert result["success"], result["message"]
     observed = state.get_event_data("loaded")
-    for field in ("time", "pi", "energy", "detector_id", "gti", "timesys", "timeref", "mjdref"):
+    for field in ("time", "pi", "energy", "detector_id", "gti", "timesys", "timeref"):
         np.testing.assert_array_equal(getattr(observed, field), getattr(original, field))
+    # Stingray's ordinary external writer can round a native x87 scalar epoch
+    # to float64 before storing it, without supplying any residual. Verify the
+    # actual bytes' recorded numerical representation and the public reader.
+    table = Table.read(path, format="hdf5")
+    recorded = np.asarray(table.meta["mjdref"])
+    assert recorded.dtype.kind == "f"
+    np.testing.assert_array_equal(recorded, np.asarray(original.mjdref).astype(recorded.dtype))
+    np.testing.assert_array_equal(observed.mjdref, recorded)
+    np.testing.assert_array_equal(observed.mjdref, EventList.read(str(path), fmt="hdf5").mjdref)
 
 
 def test_legacy_stingray_hdf5_rxte(tmp_path, grant_session):

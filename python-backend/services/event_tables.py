@@ -6,6 +6,7 @@ import numpy as np
 from stingray import EventList
 
 from .event_gti_clock import EventTableError, _seconds_per
+from .event_precision import restore_event_precision
 
 
 def _factor(unit, kind):
@@ -101,10 +102,7 @@ class EventTableReader(EventList):
             raise EventTableError(
                 "A table field conflicts with a reserved event attribute."
             )
-        if meta.get("extended_precision"):
-            raise EventTableError(
-                "This table contains split precision values. Use the original project for analysis."
-            )
+        restore_event_precision(ts)
         masks = {}
         # Allow scalar auxiliary measurements (for example event weights),
         # while keeping timing, detector identity and metadata mandatory

@@ -51,3 +51,27 @@ is a separate measurement.
 
 The NASA/HEASARC data policy and source acknowledgement above also apply
 to the companion orbit product.
+
+## Captured x87 event export
+
+`nicer_x87_event_export.ecsv` is a genuine Explorer ECSV export produced
+on Linux x86-64, Python 3.12.16, Stingray 2.3.2 and a native x87
+64-bit-mantissa long double. The SHA-256 is
+`cf06b0c20ee84165e490213bf7cacaddee916145b45b9d2cd9dca511a6762401`.
+
+The export uses observed photon rows 0 through 3 in original GTI index 0,
+PI channels 72, 101, 265 and 82, the TT LOCAL clock and bin-centred
+arrivals. The original epoch 56658.00077759259259 is exactly rebased to
+integer MJD 56658; the selected original interval becomes
+187465177.18399999988 to 187465262.18399999988 s on that clock.
+An auxiliary dimensionless signed offset is derived from each arrival's
+difference from the first arrival divided by this interval's exposure;
+its negative sign preserves a negative zero at the reference arrival.
+The third auxiliary measurement is explicitly masked as a missing-value
+test control. The original photon coordinates and PI channels retain
+their measured values, along with Stingray's reader-derived energy values.
+
+The generated export contains real residual columns and metadata from
+the native x87 calculation. The application preserves these exactly
+on a compatible numerical platform and refuses a lossy import on
+float64-only platforms. See `tests/test_event_precision_import.py`.
