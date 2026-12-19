@@ -222,15 +222,21 @@ export async function checkIngestion({ page, selectDialog, responseAfter, fixtur
   await converted.getByText('2 GTI warnings', { exact: true }).waitFor();
 
   const noGtiPath = join(output, 'no_gti.evt');
-  await copyFile(new URL('../files/data/monol_testA_calib.evt', import.meta.url), noGtiPath);
+  const crabSha256 = createHash('sha256').update(await readFile(noGtiPath)).digest('hex');
+  assert.equal(crabSha256, 'c8b71a5caf767852d31cadec887d6cc70d63344d6fcf598ba7fd7d77553d9fe4');
   await selectDialog('open', noGtiPath);
   await responseAfter('/api/data/check-size', () => button('Browse Files').click());
   await field('Partial loading').check();
   const metadata = await responseAfter('/api/data/metadata', () => button('Get File Metadata').click());
   assert.equal(metadata.data.gti_count, 0);
-  assert.deepEqual(metadata.data.time_range, [80000000, 80001025]);
-  await poll(() => field('Start Time (s)').inputValue(), value => Number(value) === 80000000, 'absolute start');
-  await poll(() => field('End Time (s)').inputValue(), value => Number(value) === 80000100, 'absolute end');
+  assert.equal(metadata.data.mission, 'ASTROSAT');
+  assert.equal(metadata.data.total_gti_time, null);
+  const start = 399101682.29276115;
+  assert.deepEqual(metadata.data.time_range, [start, 399108943.0170641]);
+  await poll(() => field('Start Time (s)').inputValue(), value => Number(value) === start, 'absolute start');
+  await poll(() => field('End Time (s)').inputValue(), value => Number(value) === start + 100, 'absolute end');
+  // The original header spans the parent observation. Stop at row 91 (exclusive).
+  await field('End Time (s)').fill('399101682.45432115');
   await button('Load Event List').click();
   const [noGtiCount] = await waitForNames('no_gti');
   assert.equal(noGtiCount, 91);
@@ -241,13 +247,16 @@ export async function checkIngestion({ page, selectDialog, responseAfter, fixtur
   await responseAfter('/api/data/check-size', () => button('Browse Files').click());
   await field('Partial loading').check();
   const estimated = await responseAfter('/api/data/metadata', () => button('Get File Metadata').click());
-  assert.deepEqual(estimated.data.time_range, [10, 12]);
+  assert.deepEqual(estimated.data.time_range, [start, 399101682.9618612]);
+  assert.equal(estimated.data.time_range_from_rows, true);
   await page.getByText(/Only the first and last photon times were sampled/).waitFor();
-  assert.equal(Number(await field('Start Time (s)').inputValue()), 10);
-  assert.ok(Number(await field('End Time (s)').inputValue()) > 12);
+  assert.equal(Number(await field('Start Time (s)').inputValue()), start);
+  assert.equal(Number(await field('End Time (s)').inputValue()), 399101682.96186125);
   await button('Load Event List').click();
   const [endpointCount] = await waitForNames('endpoints');
-  assert.equal(endpointCount, 3);
+  assert.equal(endpointCount, 1000);
+  await page.getByRole('listitem').filter({ has: page.getByText('endpoints', { exact: true }) })
+    .getByText('2 GTI warnings', { exact: true }).waitFor();
 
   await browse('by_index');
   await field('Partial loading').check();
@@ -269,7 +278,7 @@ export async function checkIngestion({ page, selectDialog, responseAfter, fixtur
   assert.equal(receipt.data.provenance.input_source.result_id, receipt.data.result_id);
   return {
     whole, inRange, count, manualId: manual.data.result_id, bandId: multi.data.result_id,
-    eventId: receipt.data.result_id, offsetCount, independentCount, unitCount, noGtiCount, endpointCount,
+    eventId: receipt.data.result_id, offsetCount, independentCount, unitCount, crabSha256, noGtiCount, endpointCount,
   };
 }
 

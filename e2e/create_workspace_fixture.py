@@ -1,5 +1,6 @@
-"""Create a deterministic, synthetic NICER-format event file for desktop acceptance."""
+"""Prepare measured Crab rows or legacy workspace inputs for desktop checks."""
 
+from hashlib import sha256
 from pathlib import Path
 import argparse
 
@@ -68,14 +69,27 @@ def create_fixture(
     fits.HDUList([primary, events, gtis]).writeto(destination, checksum=True)
 
 
+def create_crab_inputs(directory: Path) -> None:
+    """Keep the original Crab excerpt and a reversed copy without header bounds."""
+    source = (Path(__file__).resolve().parents[1] / "python-backend" / "tests"
+              / "fixtures" / "laxpc_file_read.fits")
+    data = source.read_bytes()
+    if sha256(data).hexdigest() != "c8b71a5caf767852d31cadec887d6cc70d63344d6fcf598ba7fd7d77553d9fe4":
+        raise ValueError("Unexpected AstroSat LAXPC input")
+    with (directory / "no_gti.evt").open("xb") as stream:
+        stream.write(data)
+    with fits.open(directory / "no_gti.evt") as hdus:
+        hdus[1].data = hdus[1].data[::-1].copy()
+        for hdu in hdus[:2]:
+            for key in ("TSTART", "TSTOP"):
+                for suffix in ("", "I", "F"):
+                    del hdu.header[key + suffix]
+        hdus.writeto(directory / "endpoints.evt", checksum=True)
+
+
 def create_rate_fixtures(directory: Path) -> None:
     """Distinct OGIP inputs for grant-backed inspections and manual epochs."""
-    endpoints = fits.BinTableHDU.from_columns([
-        fits.Column(name="TIME", format="D", unit="s", array=[12, 11, 10]),
-        fits.Column(name="PI", format="J", array=[10, 20, 30]),
-    ], name="EVENTS")
-    endpoints.header.update(TELESCOP="NICER", INSTRUME="XTI", MJDREFI=58000, MJDREFF=0.0)
-    endpoints.writeto(directory / "endpoints.evt", checksum=True)
+    create_crab_inputs(directory)
     create_fixture(directory / "by_offset.evt")
     with fits.open(directory / "by_offset.evt", mode="update", checksum=True) as hdus:
         for hdu in hdus[1:]:
@@ -186,9 +200,12 @@ if __name__ == "__main__":
     parser.add_argument("--responses", action="store_true")
     parser.add_argument("--weighted", action="store_true")
     parser.add_argument("--rates", action="store_true")
+    parser.add_argument("--crab", action="store_true", help="Only the two real AstroSat inputs")
     parser.add_argument("--corrections", action="store_true")
     arguments = parser.parse_args()
-    if arguments.responses:
+    if arguments.crab:
+        create_crab_inputs(arguments.destination)
+    elif arguments.responses:
         create_response_fixtures(arguments.destination)
     elif arguments.corrections:
         create_correction_fixtures(arguments.destination)

@@ -124,6 +124,34 @@ def test_rxte_keeps_pi_with_energy(tmp_path, mode, stored):
     assert events.energy_origin == origin
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_no_gti_window_retains_rxte_pi_and_energy(tmp_path, reverse):
+    """Keep the original PI plus energy checks when the GTI extensions are absent."""
+    raw = m82.reference_events()
+    calibrated = tmp_path / "calibrated.fits"
+    _write_m82_with_channels(calibrated, raw)
+    path = tmp_path / "no-gti.evt"
+    with fits.open(calibrated) as hdus:
+        if reverse:
+            hdus[1].data = hdus[1].data[::-1].copy()
+        hdus[:2].writeto(path, checksum=True)
+    metadata = _preview(path)
+    assert metadata["gti_count"] == 0 and metadata["total_gti_time"] is None
+    start = metadata["time_range"][0]
+    stop = start + 100
+    result, events = _read(path, start, stop)
+    assert result["success"], result
+    assert any("assumes continuous exposure" in s for s in result["data"]["gti_warnings"])
+    rows = np.flatnonzero((raw.time >= start) & (raw.time < stop))
+    assert 0 < len(rows) < len(raw.time)
+    if reverse:
+        rows = rows[::-1]
+    for key in ("time", "pi", "energy", "detector_id"):
+        np.testing.assert_array_equal(getattr(events, key), getattr(raw, key)[rows])
+    np.testing.assert_array_equal(events.gti, [[start, stop]])
+    assert events.energy_origin == "file_energy"
+
+
 def test_no_gti_outside_time_window_does_not_publish():
     times, _, _ = crab.checked_rows()
     result, events = _read(crab.OBSERVATION, times[-1] + 1, times[-1] + 2)

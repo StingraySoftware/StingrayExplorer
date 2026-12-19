@@ -28,6 +28,30 @@ relative and absolute error for rounding. The exported arrays must match
 the stored values exactly. This check also covers the RXTE step of
 `--bundled-example` separately from the legacy harness.
 
+## Native AstroSat time selections
+
+Prepare the two files in a fresh directory with
+`python e2e/create_workspace_fixture.py DIRECTORY --crab`. The first is
+the unchanged [Crab excerpt](../python-backend/tests/mission_astrosat.py)
+from AstroSat LAXPC, observation C07_014T01_9000005314. The second keeps
+all photon columns together in reverse row order and omits the header
+start and stop keywords. Both lack GTI tables. Use them only for row and
+clock checks, since neither establishes continuous exposure.
+
+1. In Data Ingestion, browse to `no_gti.evt`. Expand Advanced Options,
+   enable Partial loading and click Get File Metadata. Check the header
+   span of 7,260.72 s and the suggested 100 s interval. Keep the start
+   of 399101682.29276115 s. Change the end to 399101682.45432115 s,
+   the time of zero-based row 91. Load 91 events and check the warning.
+2. Select `endpoints.evt`, enable partial loading again and get metadata.
+   Expect an endpoint span of 0.67 s. Keep the suggested range ending at
+   399101682.96186125 s. Load all 1,000 events and check both warnings.
+3. Keep the default event names. Save the project under a new name and run
+   `python e2e/check_workspace_products.py DIRECTORY --crab-project PROJECT.srproj`.
+   The checker compares the input digest, reversed FITS checksums, UTC clock
+   at MJD 55197, detector IDs, energies in keV, times, warnings and selected
+   bounds exactly. It includes the two photons with identical timestamps.
+
 ## Legacy workspace harness
 
 The generated observations and substituted dialogs below do not qualify

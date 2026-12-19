@@ -1605,6 +1605,46 @@ def check_gti_mask(directory, archive, manifest, summary):
     assert lineage["parents"][0]["$dict"]["dataset_id"] == summary["source"]
 
 
+def check_crab_selections(directory, archive, manifest):
+    """Compare native time cuts with individual photons, never infer exposure."""
+    original = directory / "no_gti.evt"
+    digest = sha256(original.read_bytes()).hexdigest()
+    assert digest == "c8b71a5caf767852d31cadec887d6cc70d63344d6fcf598ba7fd7d77553d9fe4"
+    with fits.open(original) as hdus, fits.open(directory / "endpoints.evt") as reversed_hdus:
+        assert hdus[0].header["OBS_ID"] == "C07_014T01_9000005314"
+        assert hdus[0].header["TIMESYS"] == "UTC"
+        assert hdus[1].columns["Energy"].unit == "keV"
+        for hdu in reversed_hdus:
+            assert hdu.verify_checksum() == hdu.verify_datasum() == 1
+            assert "TSTART" not in hdu.header and "TSTOP" not in hdu.header
+        rows = hdus[1].data
+        for column in rows.names:
+            np.testing.assert_array_equal(reversed_hdus[1].data[column], rows[column][::-1])
+        times = rows["TIME"]
+        assert len(times) == 1000 and times[987] == times[988]
+        start = times.min()
+        stop = times[91]
+        cut = rows[(times >= start) & (times < stop)]
+        assert len(cut) == 91
+        assert manifest["event_ids"]["no_gti"] != manifest["event_ids"]["endpoints"]
+        for name, photons, end in (
+            ("no_gti", cut, stop),
+            ("endpoints", rows[::-1], np.nextafter(times.max(), np.inf)),
+        ):
+            stored = manifest["state"]["$dict"]["event_data"]["$dict"][name]["attributes"]["$dict"]
+            warnings = stored["_import_gti_warnings"]
+            assert "assumes continuous exposure" in warnings
+            assert ("Missing TSTART" in warnings) == (name == "endpoints")
+            assert stored["mission"] == "astrosat" and stored["instr"] == "LAXPC3"
+            assert stored["timesys"] == "utc" and _array(archive, stored["mjdref"]) == 55197
+            assert _array(archive, stored["dt"]) == hdus[1].header["TIMEDEL"]
+            assert stored["pi"] is None and stored["energy_origin"] == "file_energy"
+            for key, column in (("_time", "TIME"), ("energy", "Energy"), ("detector_id", "LAXPC_No.")):
+                np.testing.assert_array_equal(_array(archive, stored[key]), photons[column])
+            np.testing.assert_array_equal(_array(archive, stored["_gti"]), [[start, end]])
+    return {"crabSha256": digest, "noGtiCount": len(cut), "endpointCount": len(times)}
+
+
 def check_ingestion(directory, archive, manifest, summary):
     state = manifest["state"]["$dict"]
     events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
@@ -1654,7 +1694,9 @@ def check_ingestion(directory, archive, manifest, summary):
         np.testing.assert_array_equal(_array(archive, stored["pi"]), photons["PI"][mask])
         np.testing.assert_array_equal(_array(archive, stored["_gti"]), [[12361.25, 12377.25]])
         assert manifest["event_ids"]["by_units"] != manifest["event_ids"]["by_independent"]
-    if "noGtiCount" in summary:
+    if "crabSha256" in summary:
+        expected.update(check_crab_selections(directory, archive, manifest))
+    elif "noGtiCount" in summary:
         with fits.open(directory / "no_gti.evt") as hdus:
             assert "GTI" not in hdus and "STDGTI" not in hdus
             start = hdus["EVENTS"].header["TSTART"]
@@ -1667,7 +1709,7 @@ def check_ingestion(directory, archive, manifest, summary):
                 column = name.lstrip("_").upper()
                 np.testing.assert_array_equal(_array(archive, stored[name]), photons[column][mask])
             np.testing.assert_array_equal(_array(archive, stored["_gti"]), [[start, start + 100]])
-    if "endpointCount" in summary:
+    if "endpointCount" in summary and "crabSha256" not in summary:
         photons = fits.getdata(directory / "endpoints.evt", extname="EVENTS")
         expected["endpointCount"] = len(photons)
         stored = state["event_data"]["$dict"]["endpoints"]["attributes"]["$dict"]
@@ -2104,10 +2146,16 @@ def main(directory: Path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--rxte-project", type=Path, action="append",
-                        help="Check only a manual first-run snapshot. Repeat for later saves.")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--rxte-project", type=Path, action="append",
+                       help="Check only a manual first-run snapshot. Repeat for later saves.")
+    group.add_argument("--crab-project", type=Path, help="Check only the two AstroSat time selections.")
     args = parser.parse_args()
     if args.rxte_project:
         check_rxte_snapshots(args.directory, args.rxte_project)
+    elif args.crab_project:
+        with ZipFile(args.crab_project) as archive:
+            assert archive.testzip() is None
+            print(check_crab_selections(args.directory, archive, json.loads(archive.read("manifest.json"))))
     else:
         main(args.directory)
