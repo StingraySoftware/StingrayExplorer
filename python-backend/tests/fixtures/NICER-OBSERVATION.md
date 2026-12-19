@@ -18,3 +18,36 @@ NASA-led observational data without a restrictive notice are available under
 contain no restrictive notice. This work uses data provided by the High Energy
 Astrophysics Science Archive Research Center (HEASARC), NASA Goddard Space Flight
 Center. See [HEASARC's usage policy](https://heasarc.gsfc.nasa.gov/docs/heasarc/data_policy.html).
+
+## Associated orbit product
+
+The original, unmodified `ni2300020114.orb.gz` (40,712 bytes) accompanies
+the same NICER observation and contains the GEONS orbit solution.
+Its SHA-256 is `b1d0f7c944d9df62372b1eb3c3cbea7375ab4200c6744eaacfc349e5bcb6e94d`.
+The primary and ORBIT HDU FITS CHECKSUM and DATASUM values both verify.
+The ORBIT HDU contains 637 QUALITY=0 rows and 10 s native sampling apart
+from two coverage gaps. Its declared epoch is TT MJD
+56658 + 0.000777592592592593, with TIMEZERO 0. Position columns are
+geocentric J2000 ECI metres in FK5 axes. The event file has CLOCKAPP=True
+and this archive orbit file has CLOCKAPP=False.
+
+The spacecraft-correction regression tests select 324 measured arrivals
+in 187470933 ≤ TIME < 187470953 s on the clock-corrected, bin-centred
+event axis, and four surrounding genuine orbit rows. They use Astropy
+to align FK5 J2000 axes to ICRS/GCRS and rotate the matching FITS source
+coordinates accordingly. The selected event epoch is rebased by an exact
+binary day fraction. Comparison with independent Astropy Earth positions,
+velocities and linear orbit interpolation qualifies the application's
+declared geometric and first-order clock model. On M1 Max (Stingray
+2.3.2), the rebased TT MJD is 58827.80302368634, the ICRS direction is
+(49.84038331518915°, 3.370169594396667°), and the observed agreement is
+6.94 × 10⁻¹² s maximum absolute (2 ns test tolerance), including both GTI
+boundaries. Full HEASoft barycorr ephemeris and mission-clock qualification
+is a separate measurement.
+
+- [Original HEASARC orbit product](https://heasarc.gsfc.nasa.gov/FTP/nicer/data/obs/2019_12/2300020114/auxil/ni2300020114.orb.gz)
+- [NICER time conventions](https://heasarc.gsfc.nasa.gov/docs/nicer/analysis_threads/time/index.html)
+- [NICER orbit use for barycentric correction](https://heasarc.gsfc.nasa.gov/docs/nicer/data_analysis/nicer_analysis_guide.html)
+
+The NASA/HEASARC data policy and source acknowledgement above also apply
+to the companion orbit product.

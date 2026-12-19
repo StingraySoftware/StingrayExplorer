@@ -41,12 +41,6 @@ from services.timing_service import TimingService
 TEST_SECRET = "io-utility-test-file-grant-secret"
 
 
-@pytest.fixture(autouse=True)
-def file_grant_secret(request, monkeypatch):
-    if "grant_session" not in request.fixturenames:
-        monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
-
-
 def make_grant(
     path: Path,
     access: str,
@@ -136,45 +130,6 @@ def measured_fits_hdus():
 def write_event_fits(path: Path) -> None:
     primary, events = measured_fits_hdus()
     fits.HDUList([primary, events]).writeto(path, checksum=True)
-
-
-@pytest.fixture()
-def rmf_path(tmp_path: Path) -> Path:
-    path = tmp_path / "calibration.rmf"
-    write_rmf(path)
-    return path
-
-
-@pytest.fixture()
-def io_state() -> StateManager:
-    state = StateManager()
-    event_list = EventList(
-        time=np.array([1.0, 2.0, 3.0]),
-        pi=np.array([0, 1, 2]),
-        energy=np.array([9.0, 9.0, 9.0]),
-        gti=np.array([[0.5, 3.5]]),
-        mjdref=58_000.125,
-    )
-    state.add_event_data("events", event_list)
-    state.add_lightcurve_data(
-        "curve",
-        Lightcurve(
-            time=np.array([1.0, 2.0, 3.0]),
-            counts=np.array([5.0, 7.0, 6.0]),
-            dt=1.0,
-            mjdref=58_000.125,
-        ),
-    )
-    state.add_analysis_result(
-        "result",
-        {"frequency": [1.0, 2.0], "power": [3.0, 4.0], "norm": "leahy"},
-    )
-    return state
-
-
-@pytest.fixture()
-def service(io_state: StateManager) -> IOUtilityService:
-    return IOUtilityService(io_state)
 
 
 def actual_state():
@@ -3558,72 +3513,173 @@ def _transient_scan_export_preserves_original_window_times_and_gaps(tmp_path, fm
     assert meta["windows"] == response["data"]["windows"]
 
 
-@pytest.mark.parametrize("case", ["valid", "epoch", "gap", "extrapolate", "frame", "order", "speed", "grant", "clock"])
-def test_spacecraft_position_correction_uses_only_declared_granted_coverage(io_state, tmp_path, case):
+NICER_ORBIT = Path(__file__).parent / "fixtures" / "ni2300020114.orb.gz"
+NICER_ORBIT_SHA256 = "b1d0f7c944d9df62372b1eb3c3cbea7375ab4200c6744eaacfc349e5bcb6e94d"
+
+
+def measured_spacecraft_inputs():
     from hashlib import sha256
-    from astropy.coordinates import get_body_barycentric_posvel, SkyCoord
+    from astropy.coordinates import CartesianRepresentation, FK5, ICRS, SkyCoord
+    from tests.mission_nicer import reference_events as nicer_events
+
+    assert sha256(NICER_ORBIT.read_bytes()).hexdigest() == NICER_ORBIT_SHA256
+    source = nicer_events()
+    begin = source.gti[np.argmax(np.diff(source.gti, axis=1)), 0] + 50
+    finish = begin + 20
+    assert (begin, finish) == (187470933.0, 187470953.0)
+    events = source.apply_mask((source.time >= begin) & (source.time < finish))
+    assert len(events.time) == 324
+    events.gti = np.array([[begin, finish]], dtype=np.longdouble)
+    offset = np.floor(begin * 4096 / 86400) / 4096
+    rebased = events.change_mjdref(events.mjdref + offset)
+    for field in ("time", "gti"):
+        np.testing.assert_array_equal(getattr(rebased, field) + offset * 86400, getattr(events, field))
+
+    with fits.open(NICER_ORBIT) as hdus:
+        assert all(hdu.verify_checksum() == hdu.verify_datasum() == 1 for hdu in hdus)
+        orbit = hdus["ORBIT"]
+        header = orbit.header
+        assert header["OBS_ID"] == "2300020114" and header["NICERORB"] == "GEONS"
+        assert header["TELESCOP"] == "NICER" and header["INSTRUME"] == "XTI"
+        assert header["RADECSYS"] == "FK5" and header["EQUINOX"] == 2000.0
+        assert header["TIMESYS"] == "TT" and header["TIMEREF"] == "LOCAL"
+        assert header["MJDREFI"] + header["MJDREFF"] == events.mjdref
+        assert header["TIMEZERO"] == 0 and not header["CLOCKAPP"]
+        assert all(orbit.columns[key].unit == "m" for key in ("X", "Y", "Z"))
+        assert all("J2000 ECI" in header.comments[f"TTYPE{i}"] for i in (2, 3, 4))
+        whole_time = orbit.data["TIME"]
+        left = np.searchsorted(whole_time, begin) - 1
+        right = np.searchsorted(whole_time, finish) + 1
+        selected = orbit.data[left:right]
+        assert len(selected) == 4 and np.all(selected["QUALITY"] == 0)
+        np.testing.assert_array_equal(np.diff(selected["TIME"]), [10, 10, 10])
+        orbit_times = selected["TIME"].copy() - offset * 86400
+        # The delivered vectors are geocentric FK5 J2000 inertial vectors.
+        # Apply the static FK5→ICRS axis alignment (GCRS axes are aligned to
+        # ICRS), with no translation or observation-dependent aberration.
+        fk5 = FK5(CartesianRepresentation(
+            selected["X"] * u.m, selected["Y"] * u.m, selected["Z"] * u.m,
+        ), equinox="J2000")
+        xyz = fk5.transform_to(ICRS()).cartesian.xyz.to_value(u.km).T
+        direction = SkyCoord(
+            header["RA_OBJ"] * u.deg, header["DEC_OBJ"] * u.deg,
+            frame="fk5", equinox="J2000",
+        ).icrs
+    np.testing.assert_allclose(np.linalg.norm(xyz, axis=1), np.linalg.norm(fk5.cartesian.xyz.to_value(u.km), axis=0), rtol=2e-15)
+    assert np.all((np.linalg.norm(xyz, axis=1) > 6300) & (np.linalg.norm(xyz, axis=1) < 7300))
+    return rebased, orbit_times, xyz, direction
+
+
+def measured_orbit_csv(path, events, times, xyz, *, case="valid", extra=False):
+    from decimal import Decimal
+
+    epoch = Decimal(str(events.mjdref))
+    if case == "epoch":
+        epoch += 1
+    header = "MJDREF_TT,TIME_S,GCRS_X_KM,GCRS_Y_KM,GCRS_Z_KM"
+    if case == "frame":
+        header = header.replace("GCRS", "ITRS")
+    stamps = [Decimal(str(value)) for value in times]
+    if case == "speed":
+        # Preserve the measured positions but deliberately corrupt one
+        # timestamp so the measured displacement implies a superluminal speed.
+        stamps[1] = stamps[0] + Decimal("0.000001")
+    if extra:
+        # Keep the actual positions and change one serialized sampling time
+        # by a sub-binary64 amount. The exact declared cadence now exceeds 10 s.
+        stamps[1] += Decimal("0.000000000000001")
+    rows = list(zip(stamps, xyz, strict=True))
+    if case == "order":
+        rows[1], rows[2] = rows[2], rows[1]
+    if case == "extrapolate":
+        rows.pop()
+    lines = [header]
+    for stamp, vector in rows:
+        lines.append(",".join([str(epoch), str(stamp), *(str(value) for value in vector)]))
+    path.write_text("\n".join(lines))
+
+
+@pytest.mark.parametrize("case", ["valid", "epoch", "gap", "extrapolate", "frame", "order", "speed", "grant", "clock"])
+def test_spacecraft_position_correction_uses_only_declared_granted_coverage(tmp_path, case, grant_session):
+    grant_session.submit(_spacecraft_position_correction, tmp_path, case).result(timeout=60)
+
+
+def _spacecraft_position_correction(tmp_path, case):
+    from hashlib import sha256
+    from astropy.coordinates import get_body_barycentric_posvel
     from astropy.constants import c
     from astropy.time import Time, TimeDelta
     from services.pulsar_delays import DelayRequest, DelayService
 
-    events = io_state.get_event_data("events")
-    events.timesys, events.timeref = "tt", "local" if case != "clock" else "geocenter"
+    events, samples, xyz, target = measured_spacecraft_inputs()
+    if case == "clock":
+        events.timeref = "geocenter"
+    io_state = StateManager()
+    io_state.add_event_data("events", events)
     path = tmp_path / "spacecraft.csv"
-    header = "MJDREF_TT,TIME_S,GCRS_X_KM,GCRS_Y_KM,GCRS_Z_KM"
-    if case == "frame":
-        header = header.replace("GCRS", "ITRS")
-    times = [0, 2, 4]
-    if case == "order":
-        times = [0, 4, 2]
-    if case == "extrapolate":
-        times = [0, 2, 3]
-    rows = [header]
-    for t in times:
-        y = 7*t if case != "speed" else 400000*t
-        rows.append(f"{58001 if case == 'epoch' else 58000.125},{t},7000,{y},20")
-    path.write_text("\n".join(rows))
-    file = {"path": str(path), "grant": make_grant(path, "read")}
+    measured_orbit_csv(path, events, samples, xyz, case=case)
+    token = grant(path, "read")
     if case == "grant":
-        file["grant"] = "invalid"
-    request = DelayRequest(event_list_name="events", expected_dataset_id=io_state.get_event_identity("events"),
-                           method="spacecraft", output_name="ssb", orbit=file, max_gap_s=1 if case == "gap" else 2,
-                           ra_deg=24., dec_deg=-45.)
+        token = grant(NICER_ORBIT, "read")
+    file = {"path": str(path), "grant": token}
+    request = DelayRequest(
+        event_list_name="events", expected_dataset_id=io_state.get_event_identity("events"),
+        method="spacecraft", output_name="ssb", orbit=file, max_gap_s=9 if case == "gap" else 10,
+        ra_deg=target.ra.deg, dec_deg=target.dec.deg,
+    )
     assert str(path) not in str(request.model_dump())
     response = DelayService(io_state).run(request)
     if case != "valid":
-        assert not response["success"]
+        assert not response["success"], response
         assert not io_state.has_event_data("ssb")
         return
-    assert response["success"],response
+    assert response["success"], response
     corrected = io_state.get_event_data("ssb")
-    assert str(path) not in str(response) and file["grant"] not in str(corrected.event_lineage)
-    assert response["data"]["orbit_summary"]["sha256"] == sha256(path.read_bytes()).hexdigest()
+    assert str(path) not in str(response) and token not in str(corrected.event_lineage)
+    summary = response["data"]["orbit_summary"]
+    assert summary["sha256"] == sha256(path.read_bytes()).hexdigest()
+    assert summary["samples"] == len(samples) and summary["frame"] == "GCRS"
+    assert corrected.timesys.lower() == "tdb" and corrected.timeref.lower() == "solarsystem"
+    np.testing.assert_array_equal(corrected.pi, events.pi)
+    np.testing.assert_array_equal(corrected.energy, events.energy)
     raw = np.r_[events.time, events.gti.ravel()]
-    tt = Time(58000.125,format="mjd",scale="tt") + TimeDelta(raw,format="sec")
-    earth, velocity = get_body_barycentric_posvel("earth",tt,ephemeris="builtin")
-    sat = np.array([raw*0 + 7000, raw*7, raw*0 + 20])*u.km
-    direction = SkyCoord(24*u.deg,-45*u.deg).cartesian.xyz
-    propagation = direction @ (earth.xyz+sat)/c
-    clock = (sat*velocity.xyz).sum(axis=0)/c**2
-    expected = (tt.tdb+propagation+clock-Time(58000.125,format="mjd",scale="tdb")).sec
-    np.testing.assert_allclose(np.r_[corrected.time, corrected.gti.ravel()],expected,rtol=0,atol=2e-9)
+    day = int(events.mjdref)
+    epoch = Time(day, events.mjdref - day, format="mjd", scale="tt")
+    tt = epoch + TimeDelta(raw, format="sec")
+    earth, velocity = get_body_barycentric_posvel("earth", tt, ephemeris="builtin")
+    sat = np.array([np.interp(raw.astype(float), samples.astype(float), vector) for vector in xyz.T]) * u.km
+    direction = target.cartesian.xyz
+    propagation = direction @ (earth.xyz + sat) / c
+    clock = (sat * velocity.xyz).sum(axis=0) / c**2
+    expected = (tt.tdb + propagation + clock - Time(day, events.mjdref-day, format="mjd", scale="tdb")).sec
+    # Compare the declared model on a rebased clock. The NICER cleaned
+    # photon timestamps have CLOCKAPP=True. The archival orbit is a standard
+    # GEONS product; this comparison does not claim full HEASoft barycorr
+    # accuracy or independently calibrate the observatory clock.
+    np.testing.assert_allclose(np.r_[corrected.time, corrected.gti.ravel()], expected, rtol=0, atol=2e-9)
 
 
-@pytest.mark.parametrize("extra", ["", "000000000000001"])
-def test_spacecraft_max_gap_respects_decimal_sample_cadence(io_state, tmp_path, extra):
+@pytest.mark.parametrize("extra", [False, True])
+def test_spacecraft_max_gap_respects_decimal_sample_cadence(tmp_path, extra, grant_session):
+    grant_session.submit(_spacecraft_max_gap_respects_decimal_sample_cadence, tmp_path, extra).result(timeout=60)
+
+
+def _spacecraft_max_gap_respects_decimal_sample_cadence(tmp_path, extra):
     from services.pulsar_delays import DelayRequest, DelayService
 
-    events = io_state.get_event_data("events")
-    events.timesys, events.timeref = "tt", "local"
+    events, samples, xyz, target = measured_spacecraft_inputs()
+    io_state = StateManager()
+    io_state.add_event_data("events", events)
     path = tmp_path / "decimal.csv"
-    rows = ["MJDREF_TT,TIME_S,GCRS_X_KM,GCRS_Y_KM,GCRS_Z_KM"]
-    for i in range(41):
-        stamp = f"{i//10}.{i%10}" + (extra if i == 7 else "")
-        rows.append(f"58000.125,{stamp},7000,{i},20")
-    path.write_text("\n".join(rows))
-    file = {"path": str(path), "grant": make_grant(path, "read")}
-    request = DelayRequest(event_list_name="events", expected_dataset_id=io_state.get_event_identity("events"),
-                           method="spacecraft", output_name="ssb", orbit=file, max_gap_s=.1,
-                           ra_deg=24., dec_deg=-45.)
+    measured_orbit_csv(path, events, samples, xyz, extra=extra)
+    file = {"path": str(path), "grant": grant(path, "read")}
+    request = DelayRequest(
+        event_list_name="events", expected_dataset_id=io_state.get_event_identity("events"),
+        method="spacecraft", output_name="ssb", orbit=file, max_gap_s=10,
+        ra_deg=target.ra.deg, dec_deg=target.dec.deg,
+    )
     response = DelayService(io_state).run(request)
     assert response["success"] is (not extra), response
+    if extra:
+        assert "maximum gap" in response["message"]
+        assert not io_state.has_event_data("ssb")
