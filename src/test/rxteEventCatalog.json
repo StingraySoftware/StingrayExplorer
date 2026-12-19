@@ -1,0 +1,324 @@
+{
+  "observation_sha256": "34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d",
+  "empty": [],
+  "original": [
+    {
+      "name": "m82",
+      "calibration": {
+        "method": "reader_derived"
+      },
+      "dataset_id": "f9f954f6-f2ad-4800-97c5-07a8c0773abb",
+      "pulsar_clock_warnings": [],
+      "n_events": 3518,
+      "time_range": [
+        503797844.97045517,
+        503797946.6809172
+      ],
+      "has_energy": true,
+      "has_pi": true,
+      "has_detector_id": true,
+      "lineage": null,
+      "gti_warnings": [
+        "Applied the GTI table's own time offset or units before intersecting intervals on the event clock. Verify the resulting GTIs before analysis.",
+        "103 events (2.93%) fall outside GTI boundaries"
+      ],
+      "mission": "xte",
+      "gti_count": 1
+    },
+    {
+      "name": "soft",
+      "calibration": {
+        "method": "reader_derived"
+      },
+      "dataset_id": "a6fd6ce5-9691-40ca-9ced-1d5269132903",
+      "pulsar_clock_warnings": [],
+      "n_events": 1828,
+      "time_range": [
+        503797844.97045517,
+        503797946.63460857
+      ],
+      "has_energy": true,
+      "has_pi": true,
+      "has_detector_id": true,
+      "lineage": {
+        "operation": "filter",
+        "parents": [
+          {
+            "name": "m82",
+            "dataset_id": "f9f954f6-f2ad-4800-97c5-07a8c0773abb",
+            "n_events": 3518
+          }
+        ],
+        "parameters": {
+          "selection": {
+            "energy_range_kev": null,
+            "pi_range": [
+              0,
+              64
+            ],
+            "detector_ids": null,
+            "time_intervals": null,
+            "gti": null,
+            "parent_n_events": 3518,
+            "n_events": 1828,
+            "effective_gti": [
+              [
+                "503797844.7161176",
+                "503797943.72047234"
+              ]
+            ]
+          }
+        },
+        "stingray_version": "2.3.2"
+      },
+      "mission": "xte",
+      "gti_count": 1
+    },
+    {
+      "name": "hard",
+      "calibration": {
+        "method": "reader_derived"
+      },
+      "dataset_id": "382959ac-73f5-446e-b754-1978369c18cd",
+      "pulsar_clock_warnings": [],
+      "n_events": 1690,
+      "time_range": [
+        503797846.9062954,
+        503797946.6809172
+      ],
+      "has_energy": true,
+      "has_pi": true,
+      "has_detector_id": true,
+      "lineage": {
+        "operation": "filter",
+        "parents": [
+          {
+            "name": "m82",
+            "dataset_id": "f9f954f6-f2ad-4800-97c5-07a8c0773abb",
+            "n_events": 3518
+          }
+        ],
+        "parameters": {
+          "selection": {
+            "energy_range_kev": null,
+            "pi_range": [
+              64,
+              256
+            ],
+            "detector_ids": null,
+            "time_intervals": null,
+            "gti": null,
+            "parent_n_events": 3518,
+            "n_events": 1690,
+            "effective_gti": [
+              [
+                "503797844.7161176",
+                "503797943.72047234"
+              ]
+            ]
+          }
+        },
+        "stingray_version": "2.3.2"
+      },
+      "mission": "xte",
+      "gti_count": 1
+    }
+  ],
+  "removed": [
+    {
+      "name": "m82",
+      "calibration": {
+        "method": "reader_derived"
+      },
+      "dataset_id": "f9f954f6-f2ad-4800-97c5-07a8c0773abb",
+      "pulsar_clock_warnings": [],
+      "n_events": 3518,
+      "time_range": [
+        503797844.97045517,
+        503797946.6809172
+      ],
+      "has_energy": true,
+      "has_pi": true,
+      "has_detector_id": true,
+      "lineage": null,
+      "gti_warnings": [
+        "Applied the GTI table's own time offset or units before intersecting intervals on the event clock. Verify the resulting GTIs before analysis.",
+        "103 events (2.93%) fall outside GTI boundaries"
+      ],
+      "mission": "xte",
+      "gti_count": 1
+    },
+    {
+      "name": "soft",
+      "calibration": {
+        "method": "reader_derived"
+      },
+      "dataset_id": "a6fd6ce5-9691-40ca-9ced-1d5269132903",
+      "pulsar_clock_warnings": [],
+      "n_events": 1828,
+      "time_range": [
+        503797844.97045517,
+        503797946.63460857
+      ],
+      "has_energy": true,
+      "has_pi": true,
+      "has_detector_id": true,
+      "lineage": {
+        "operation": "filter",
+        "parents": [
+          {
+            "name": "m82",
+            "dataset_id": "f9f954f6-f2ad-4800-97c5-07a8c0773abb",
+            "n_events": 3518
+          }
+        ],
+        "parameters": {
+          "selection": {
+            "energy_range_kev": null,
+            "pi_range": [
+              0,
+              64
+            ],
+            "detector_ids": null,
+            "time_intervals": null,
+            "gti": null,
+            "parent_n_events": 3518,
+            "n_events": 1828,
+            "effective_gti": [
+              [
+                "503797844.7161176",
+                "503797943.72047234"
+              ]
+            ]
+          }
+        },
+        "stingray_version": "2.3.2"
+      },
+      "mission": "xte",
+      "gti_count": 1
+    }
+  ],
+  "replaced": [
+    {
+      "name": "m82",
+      "calibration": {
+        "method": "reader_derived"
+      },
+      "dataset_id": "f9f954f6-f2ad-4800-97c5-07a8c0773abb",
+      "pulsar_clock_warnings": [],
+      "n_events": 3518,
+      "time_range": [
+        503797844.97045517,
+        503797946.6809172
+      ],
+      "has_energy": true,
+      "has_pi": true,
+      "has_detector_id": true,
+      "lineage": null,
+      "gti_warnings": [
+        "Applied the GTI table's own time offset or units before intersecting intervals on the event clock. Verify the resulting GTIs before analysis.",
+        "103 events (2.93%) fall outside GTI boundaries"
+      ],
+      "mission": "xte",
+      "gti_count": 1
+    },
+    {
+      "name": "soft",
+      "calibration": {
+        "method": "reader_derived"
+      },
+      "dataset_id": "a6fd6ce5-9691-40ca-9ced-1d5269132903",
+      "pulsar_clock_warnings": [],
+      "n_events": 1828,
+      "time_range": [
+        503797844.97045517,
+        503797946.63460857
+      ],
+      "has_energy": true,
+      "has_pi": true,
+      "has_detector_id": true,
+      "lineage": {
+        "operation": "filter",
+        "parents": [
+          {
+            "name": "m82",
+            "dataset_id": "f9f954f6-f2ad-4800-97c5-07a8c0773abb",
+            "n_events": 3518
+          }
+        ],
+        "parameters": {
+          "selection": {
+            "energy_range_kev": null,
+            "pi_range": [
+              0,
+              64
+            ],
+            "detector_ids": null,
+            "time_intervals": null,
+            "gti": null,
+            "parent_n_events": 3518,
+            "n_events": 1828,
+            "effective_gti": [
+              [
+                "503797844.7161176",
+                "503797943.72047234"
+              ]
+            ]
+          }
+        },
+        "stingray_version": "2.3.2"
+      },
+      "mission": "xte",
+      "gti_count": 1
+    },
+    {
+      "name": "hard",
+      "calibration": {
+        "method": "reader_derived"
+      },
+      "dataset_id": "1eb05b5c-4846-4d19-af9c-7cd8dcdba786",
+      "pulsar_clock_warnings": [],
+      "n_events": 1025,
+      "time_range": [
+        503797846.9062954,
+        503797946.6809172
+      ],
+      "has_energy": true,
+      "has_pi": true,
+      "has_detector_id": true,
+      "lineage": {
+        "operation": "filter",
+        "parents": [
+          {
+            "name": "m82",
+            "dataset_id": "f9f954f6-f2ad-4800-97c5-07a8c0773abb",
+            "n_events": 3518
+          }
+        ],
+        "parameters": {
+          "selection": {
+            "energy_range_kev": null,
+            "pi_range": [
+              64,
+              128
+            ],
+            "detector_ids": null,
+            "time_intervals": null,
+            "gti": null,
+            "parent_n_events": 3518,
+            "n_events": 1025,
+            "effective_gti": [
+              [
+                "503797844.7161176",
+                "503797943.72047234"
+              ]
+            ]
+          }
+        },
+        "stingray_version": "2.3.2"
+      },
+      "mission": "xte",
+      "gti_count": 1
+    }
+  ]
+}

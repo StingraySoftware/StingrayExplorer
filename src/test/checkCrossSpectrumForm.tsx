@@ -3,6 +3,7 @@ import { expect } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import catalogue from '@/test/rxteEventCatalog.json';
 import { EVENT_LISTS_QUERY_KEY } from '@/hooks/useEventLists';
 import { restoreWorkspaceSession, workspaceSession } from '@/api/workspaceSession';
 
@@ -13,13 +14,14 @@ export function checkCrossSpectrumForm(
   value: string
 ) {
   const client = new QueryClient();
-  client.setQueryData(EVENT_LISTS_QUERY_KEY, [
-    { name: 'soft', dataset_id: 'a', time_range: [0, 100], n_events: 300 },
-    { name: 'hard', dataset_id: 'b', time_range: [0, 100], n_events: 400 },
-  ]);
+  // tests.rxte_event_catalog captured the actual API listing before
+  // removing and re-deriving one band of the M82 observation.
+  const [, soft, hard] = catalogue.original;
+  const ids = [soft.dataset_id, hard.dataset_id];
+  client.setQueryData(EVENT_LISTS_QUERY_KEY, catalogue.original);
   restoreWorkspaceSession({ version: 1, fields: {
-    [`QuickLook/${page}/index.tsx:eventList1:1`]: 'soft',
-    [`QuickLook/${page}/index.tsx:eventList2:2`]: 'hard',
+    [`QuickLook/${page}/index.tsx:eventList1:1`]: soft.name,
+    [`QuickLook/${page}/index.tsx:eventList2:2`]: hard.name,
     [`QuickLook/${page}/index.tsx:dt:3`]: '0.25',
   } });
   const mount = () => render(
@@ -46,12 +48,21 @@ export function checkCrossSpectrumForm(
   // A new project records both IDs. A replacement under an old name must
   // invalidate only the corresponding selection when the page remounts.
   const sourceKey = `QuickLook/${page}:sourceIds`;
-  restoreWorkspaceSession({ ...saved, fields: { ...saved.fields, [sourceKey]: ['a', 'former-b'] } });
-  const changed = mount();
-  expect(screen.getByRole('button', { name: 'Compute' })).toBeDisabled();
-  expect(workspaceSession().fields[sourceKey]).toEqual(['a', '']);
-  expect(screen.getByLabelText('Store as (optional)')).toHaveValue('draft');
-  changed.unmount();
+  const pinned = { ...saved, fields: { ...saved.fields, [sourceKey]: ids } };
+  restoreWorkspaceSession(pinned);
+  const known = mount();
+  expect(screen.getByRole('button', { name: 'Compute' })).toBeEnabled();
+  expect(workspaceSession().fields[sourceKey]).toEqual(ids);
+  known.unmount();
+  for (const listings of [catalogue.removed, catalogue.replaced]) {
+    client.setQueryData(EVENT_LISTS_QUERY_KEY, listings);
+    restoreWorkspaceSession(pinned);
+    const changed = mount();
+    expect(screen.getByRole('button', { name: 'Compute' })).toBeDisabled();
+    expect(workspaceSession().fields[sourceKey]).toEqual([soft.dataset_id, '']);
+    expect(screen.getByLabelText('Store as (optional)')).toHaveValue('draft');
+    changed.unmount();
+  }
   client.clear();
   restoreWorkspaceSession();
 }
