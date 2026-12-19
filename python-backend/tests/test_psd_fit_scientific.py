@@ -6,11 +6,13 @@ adapter's optimum would not detect a likelihood or covariance scale error.
 """
 
 from copy import deepcopy
+from functools import lru_cache
 import json
 
 import numpy as np
 import pytest
 from scipy.stats import gamma
+from stingray import AveragedPowerspectrum
 
 from services.psd_fit_math import (
     FitCancelled,
@@ -20,6 +22,35 @@ from services.psd_fit_math import (
     gamma_log_likelihood,
     gamma_negative_log_likelihood,
 )
+from tests.mission_rxte import observed_window
+
+
+@lru_cache
+def _measured_spectrum(averages):
+    """Independent FFT of the measured M82 [0,64) s event selection."""
+    events = observed_window()
+    dt = 1 / 128
+    duration = 64 / averages
+    n_bins = int(duration / dt)
+    counts = np.diff(np.searchsorted(events.time, np.arange(8193) * dt))
+    assert counts.sum() == len(events.time)
+    blocks = counts.reshape(averages, n_bins)
+    power = 2 * np.sum(abs(np.fft.rfft(blocks)[:, 1:-1]) ** 2, axis=0) / counts.sum()
+    frequency = np.fft.rfftfreq(n_bins, dt)[1:-1]
+    direct = AveragedPowerspectrum.from_events(
+        events, dt=dt, segment_size=duration, norm="leahy", silent=True,
+    )
+    assert direct.m == averages
+    np.testing.assert_array_equal(direct.freq, frequency)
+    np.testing.assert_allclose(direct.power, power, rtol=2e-13, atol=1e-12)
+    np.testing.assert_allclose(direct.power_err, power / np.sqrt(averages), rtol=2e-13, atol=1e-12)
+    return frequency, power
+
+
+def _measured_bins(averages, n_bins):
+    frequency, power = _measured_spectrum(averages)
+    assert n_bins <= len(power) and np.all(power[:n_bins] > 0)
+    return frequency[:n_bins].copy(), power[:n_bins].copy()
 
 
 def _parameter(value, lower, upper, fixed=False):
@@ -59,7 +90,7 @@ def _value(result, name):
 
 @pytest.mark.parametrize("averages", [1, 2, 4, 16, 128])
 def test_normalized_likelihood_matches_independent_gamma_density(averages):
-    power = np.array([0.25, 1.0, 2.5, 7.0])
+    _, power = _measured_bins(averages, 4)
     model = np.array([0.7, 1.3, 3.7, 8.2])
     expected = np.sum(gamma.logpdf(power, a=averages, scale=model / averages))
     assert gamma_log_likelihood(power, model, averages) == pytest.approx(
@@ -71,7 +102,7 @@ def test_normalized_likelihood_matches_independent_gamma_density(averages):
 
 
 def test_scalar_one_and_unit_averaging_vector_define_the_same_density():
-    power = np.array([0.25, 1.0, 2.5, 7.0])
+    _, power = _measured_bins(1, 4)
     model = np.full(power.size, 3.7)
     scalar = gamma_log_likelihood(power, model, 1)
     vector = gamma_log_likelihood(power, model, np.ones(power.size))
@@ -79,9 +110,12 @@ def test_scalar_one_and_unit_averaging_vector_define_the_same_density():
 
 
 def test_per_bin_gamma_shapes_match_the_distribution_oracle():
-    power = np.array([0.25, 1.0, 2.5, 7.0])
+    _, measured = _measured_bins(1, 17)
+    # Disjoint groups of measured Fourier bins with different Gamma shapes.
+    groups = np.split(measured, [1, 3, 8])
+    power = np.array([group.mean() for group in groups])
     model = np.array([0.7, 1.3, 3.7, 8.2])
-    averages = np.array([1.0, 2.0, 5.0, 9.0])
+    averages = np.array([len(group) for group in groups])
     expected = np.sum(gamma.logpdf(power, a=averages, scale=model / averages))
     assert gamma_log_likelihood(power, model, averages) == pytest.approx(
         expected, rel=2e-12, abs=2e-12
@@ -142,7 +176,7 @@ def test_large_averaging_saturated_deviance_retains_small_residuals(averages):
 @pytest.mark.parametrize("averages", [1, 4, 32])
 @pytest.mark.parametrize("scale", [1e-6, 3.7, 1e6])
 def test_power_unit_change_has_the_exact_density_jacobian(averages, scale):
-    power = np.array([0.5, 1.25, 3.0, 7.0, 12.0])
+    _, power = _measured_bins(averages, 5)
     model = np.array([0.8, 1.5, 2.4, 6.0, 9.0])
     original = gamma_negative_log_likelihood(power, model, averages)
     changed_units = gamma_negative_log_likelihood(
@@ -155,7 +189,7 @@ def test_power_unit_change_has_the_exact_density_jacobian(averages, scale):
 
 @pytest.mark.parametrize("averages", [1, 4, 32])
 def test_constant_score_and_curvature_follow_analytic_derivatives(averages):
-    power = np.array([1.0, 2.0, 3.0, 4.0])
+    _, power = _measured_bins(averages, 4)
     trial = 1.7
     step = 1e-5
 
@@ -181,8 +215,7 @@ def test_constant_score_and_curvature_follow_analytic_derivatives(averages):
 
 @pytest.mark.parametrize("averages", [1, 2, 4, 16, 128])
 def test_constant_mle_and_error_have_the_correct_averaging_scale(averages):
-    frequency = np.linspace(0.1, 1.0, 4)
-    power = np.array([1.0, 2.0, 3.0, 4.0])
+    frequency, power = _measured_bins(averages, 4)
     result = fit_psd(
         frequency,
         power,
@@ -216,8 +249,7 @@ def test_constant_mle_and_error_have_the_correct_averaging_scale(averages):
 
 
 def test_reported_statistics_use_the_declared_likelihood_and_free_count():
-    frequency = np.linspace(0.1, 2.0, 20)
-    power = np.linspace(0.5, 4.0, frequency.size)
+    frequency, power = _measured_bins(8, 20)
     result = fit_psd(frequency, power, 8, "constant", _constant_parameters(), starts=1)
     mean = _value(result, "noise")
     log_likelihood = gamma.logpdf(power, a=8, scale=mean / 8).sum()
@@ -312,8 +344,7 @@ def test_fixed_parameter_is_not_counted_or_given_a_fitted_uncertainty():
 
 
 def test_all_fixed_model_evaluates_without_inventing_fit_parameters():
-    frequency = np.linspace(0.1, 2, 16)
-    power = np.linspace(1, 5, 16)
+    frequency, power = _measured_bins(4, 16)
     parameters = _constant_parameters(3)
     parameters["noise"]["fixed"] = True
     result = fit_psd(frequency, power, 4, "constant", parameters, starts=1)
@@ -325,18 +356,18 @@ def test_all_fixed_model_evaluates_without_inventing_fit_parameters():
 
 
 def test_bound_limited_fit_does_not_report_symmetric_local_error():
-    frequency = np.linspace(0.1, 2, 8)
-    power = np.arange(1.0, 9.0)
+    frequency, power = _measured_bins(16, 8)
+    upper = float(power.mean() * .8)
     result = fit_psd(
         frequency,
         power,
         16,
         "constant",
-        _constant_parameters(value=2.0, lower=0.1, upper=3.0),
+        _constant_parameters(value=upper / 2, lower=0.1, upper=upper),
         starts=1,
     )
     assert result["convergence"]["success"] is True
-    assert _value(result, "noise") == pytest.approx(3.0, abs=1e-7)
+    assert _value(result, "noise") == pytest.approx(upper, abs=1e-7)
     assert _row(result, "noise")["at_bound"] is True
     assert _row(result, "noise")["standard_error"] is None
     assert result["uncertainty"]["status"] == "unavailable"
@@ -345,11 +376,10 @@ def test_bound_limited_fit_does_not_report_symmetric_local_error():
 
 
 def test_nonidentifiable_constant_components_have_no_fabricated_errors():
-    frequency = np.linspace(0.1, 8, 128)
-    power = np.tile(np.array([1.0, 2, 3, 4, 5, 6, 7, 14]), 16)
+    frequency, power = _measured_bins(16, 128)
     parameters = {
-        "noise": _parameter(2.0, 0.01, 20.0),
-        "continuum_amplitude": _parameter(power.mean() - 2.0, 0.01, 20.0),
+        "noise": _parameter(power.mean() / 2, 0.01, 20.0),
+        "continuum_amplitude": _parameter(power.mean() / 2, 0.01, 20.0),
         "continuum_index": _parameter(0.0, 0.0, 4.0, fixed=True),
     }
     result = fit_psd(frequency, power, 16, "power_law_constant", parameters, starts=1)
@@ -363,8 +393,7 @@ def test_nonidentifiable_constant_components_have_no_fabricated_errors():
 
 
 def test_iteration_exhaustion_is_a_failed_fit_with_unavailable_errors():
-    frequency = np.linspace(0.05, 16, 512)
-    power = 2 + 3 / frequency**1.1 + 8 / (1 + 4 * ((frequency - 5) / 0.6) ** 2)
+    frequency, power = _measured_bins(8, 511)
     parameters = _lorentzian_parameters()
     parameters["noise"]["value"] = 8.0
     parameters["continuum_amplitude"]["value"] = 20.0
@@ -373,7 +402,7 @@ def test_iteration_exhaustion_is_a_failed_fit_with_unavailable_errors():
     result = fit_psd(
         frequency,
         power,
-        32,
+        8,
         "power_law_lorentzian_constant",
         parameters,
         max_iterations=1,
@@ -387,8 +416,7 @@ def test_iteration_exhaustion_is_a_failed_fit_with_unavailable_errors():
 
 
 def test_fit_does_not_mutate_scientific_arrays_or_requested_parameters():
-    frequency = np.linspace(0.1, 4.0, 32)
-    power = np.linspace(1.0, 5.0, 32)
+    frequency, power = _measured_bins(8, 32)
     frequency.setflags(write=False)
     power.setflags(write=False)
     before_frequency, before_power = frequency.tobytes(), power.tobytes()
