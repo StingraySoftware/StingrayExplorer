@@ -130,6 +130,72 @@ def subtract_baseline(curve, indices, breaks, output, request, warnings):
     )
 
 
+def _rebin_background(source, output, factor, warnings, aggregate):
+    """Preserve raw Poisson controls only where they still have one scale."""
+    counts = getattr(source, "bg_counts", None)
+    ratio = getattr(source, "bg_ratio", None)
+    if counts is None and ratio is None:
+        return
+    for column in (counts, ratio):
+        if column is not None and (
+            np.shape(column) != source.time.shape or np.asarray(column).dtype.kind not in "iuf"
+        ):
+            raise ValueError("Stored background columns must align with the count grid")
+
+    # A fraction of a Poisson count is not a new independent measurement.
+    # Preserve the source and expose missing values on the new grid rather
+    # than letting an estimator assume there was no recorded background.
+    if not float(factor).is_integer():
+        for key in ("bg_counts", "bg_ratio"):
+            if getattr(source, key, None) is not None:
+                setattr(output, key, np.ma.array(np.zeros(len(output.time)), mask=True))
+        warnings.append(
+            "Fractional rebinning splits background measurements. Stored background "
+            "columns are masked. Subtract on the original grid before rebinning."
+        )
+        return
+
+    start = np.searchsorted(source.time, output.time - output.dt / 2)
+    stop = np.searchsorted(source.time, output.time + output.dt / 2)
+    if np.any(stop - start != factor):
+        raise ValueError("The stored background does not share the rebinned count grid")
+
+    def any_in_group(flags):
+        prefix = np.r_[0, np.cumsum(flags, dtype=np.int64)]
+        return prefix[stop] != prefix[start]
+
+    def varies(values):
+        changes = np.cumsum(np.diff(np.asarray(values)) != 0, dtype=np.int64)
+        transitions = np.r_[0, changes]
+        return transitions[stop - 1] != transitions[start]
+
+    incomplete = False
+    if counts is not None:
+        raw = np.asarray(counts)
+        rejected = np.ma.getmaskarray(counts) | ~np.isfinite(raw) | (raw < 0)
+        missing = any_in_group(rejected)
+        totals = aggregate(np.where(rejected, 0, raw)).counts
+        output.bg_counts = np.ma.array(totals, mask=missing) if missing.any() else totals
+        incomplete = missing.any()
+    if ratio is not None:
+        areas = np.asarray(ratio)
+        rejected = np.ma.getmaskarray(ratio) | ~np.isfinite(areas) | (areas <= 0)
+        invalid = any_in_group(rejected) | varies(areas)
+        # For a corrected source each control would be divided by its
+        # own live fraction. A mean fraction cannot reproduce that sum.
+        applied = getattr(source, "input_frac_exp", None)
+        if applied is not None:
+            invalid |= varies(applied)
+        scales = areas[start]
+        output.bg_ratio = np.ma.array(scales, mask=invalid) if invalid.any() else scales
+        incomplete |= invalid.any()
+    if incomplete:
+        warnings.append(
+            "Masked rebinned background values where measurements were missing or "
+            "their scales differed. Subtract on the original grid before rebinning."
+        )
+
+
 def rebin_corrections(source, output, factor, warnings):
     """Use exactly the same GTI, tail and fractional-bin rules as the data."""
     from copy import copy
@@ -191,3 +257,4 @@ def rebin_corrections(source, output, factor, warnings):
             warnings.append(
                 "Rebinned errors propagate the Poisson variance at each original live fraction."
             )
+    _rebin_background(source, output, factor, warnings, aggregate)

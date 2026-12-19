@@ -90,6 +90,14 @@ and its variance is Var(S) + a² Var(B). The stored-column option uses
 live exposure as the source. Negative net counts are retained. The export
 includes ``background_estimate`` and ``background_error`` in count units.
 
+When grouping whole bins, Explorer adds the stored background counts.
+Missing measurements mask the affected sum. A single scale cannot
+describe different area ratios or different exposure corrections in a
+group, so Explorer masks that ratio. Fractional grouping splits photon
+counts across bins and masks the raw background columns. Subtract the
+background before rebinning in these cases. The subtracted estimate
+and its propagated uncertainty follow the same weights as the net counts.
+
 Baseline fitting starts with equal weights and penalizes squared second
 differences. At each iteration, bins above the fit get weight p and
 bins below it get weight 1 − p, where p is **Asymmetry**. Each run has

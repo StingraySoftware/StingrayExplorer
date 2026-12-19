@@ -288,3 +288,64 @@ def test_complete_m82_control_on_selected_intervals():
     inputs = _inputs(low)
     np.testing.assert_array_equal(inputs["retained"], np.flatnonzero(keep))
     assert inputs["rows"][:, 1] @ inputs["repeats"] == high.counts[keep].sum()
+
+
+@pytest.mark.parametrize("case", ["whole", "masked", "scaled", "fractional", "area"])
+def test_m82_rebin_control_inputs(case):
+    from services.lightcurve_service import LightcurveService
+    from services.project_service import decode, encode
+
+    low, high = _band_control()
+    low.gti = np.array([low[:353].gti[0], low[391:].gti[0]])
+    if case == "scaled":
+        from tests.test_curve_transforms import sampled_bands
+
+        events, edges, live, source, control = sampled_bands(
+            [0.5, 1, 0.75, 0.75, 1, 1, 1, 1], dt=0.125
+        )
+        low = events.filter_energy_range([0, 64], use_pi=True).to_lc(dt=0.125)[:8]
+        np.testing.assert_array_equal(low.time, edges[:-1] + low.dt / 2)
+        low.counts = source / live
+        low.input_frac_exp = live
+        low.bg_counts = control
+        low.bg_ratio = np.ones_like(control)
+    if case == "masked":
+        low.bg_counts = np.ma.array(high.counts, mask=high.counts == high.counts.max())
+    if case == "area":
+        # Test the scale transition on the same recorded control band.
+        low.bg_ratio = low.bg_ratio.astype(float)
+        low.bg_ratio[1:] /= 4
+    factor = 1.5 if case == "fractional" else 2
+    state = StateManager()
+    state.add_lightcurve_data("m82", low)
+    response = LightcurveService(state).rebin_lightcurve("m82", factor, "coarse")
+    assert response["success"], response["message"]
+    output = state.get_lightcurve_data("coarse")
+    assert output.bg_counts is not None and output.bg_ratio is not None
+    if case == "fractional":
+        assert np.ma.getmaskarray(output.bg_counts).all()
+        assert any("background" in warning for warning in response["warnings"])
+        return
+    rows = np.searchsorted(low.time, output.time - output.dt / 2)[:, None] + [0, 1]
+    expected = low.bg_counts[rows].sum(axis=1)
+    omitted = np.ma.getmaskarray(low.bg_counts)[rows].any(axis=1)
+    if case == "masked":
+        assert omitted.any() and not omitted.all()
+    for product in (output, decode(encode(output))):
+        np.testing.assert_array_equal(np.ma.getmaskarray(product.bg_counts), omitted)
+        np.testing.assert_array_equal(product.bg_counts[~omitted], expected[~omitted])
+        invalid = np.ma.getmaskarray(product.bg_ratio)
+        if case in ("area", "scaled"):
+            np.testing.assert_array_equal(np.flatnonzero(invalid), [0])
+        else:
+            assert not invalid.any()
+        np.testing.assert_array_equal(
+            product.bg_ratio[~invalid], low.bg_ratio[rows[~invalid, 0]]
+        )
+    result, net = _subtract(output)
+    if case == "whole":
+        assert result["success"], result["message"]
+        np.testing.assert_array_equal(net.counts, output.counts - expected)
+        np.testing.assert_allclose(net.counts_err, np.sqrt(output.counts + expected))
+    else:
+        assert not result["success"] and net is None
