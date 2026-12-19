@@ -88,6 +88,20 @@ function derivedName(name: string, suffix: string): string {
   return `${name.slice(0, 48)}_${suffix}`;
 }
 
+// Preserve the original text fields in older projects. A nonempty level
+// without a matching parent and normalization must be reviewed before use.
+// Bind each edit independently so editing one level never validates the other.
+function useNoiseDraft(key: string, source: string) {
+  const [value, setValue] = useWorkspaceState(key, '');
+  const [owner, setOwner] = useWorkspaceState(key + ':parent', '');
+  const needsReview = value.trim() !== '' && owner !== source;
+  const edit = (next: string) => {
+    setValue(next);
+    setOwner(next.trim() ? source : '');
+  };
+  return { value, edit, needsReview };
+}
+
 function formatRms(data: BandRmsData): string {
   if (data.rms === null) return 'undefined (no power above the noise)';
   const error = data.rms_err === null ? '' : ` ± ${(100 * data.rms_err).toPrecision(2)}`;
@@ -131,12 +145,14 @@ const PowerSpectrumToolkit: React.FC<PowerSpectrumToolkitProps> = ({
   const [targetNormChoice, setTargetNorm] = useWorkspaceState<PowerNorm | null>(key('targetNorm'), null);
   const [normOutputChoice, setNormOutput] = useWorkspaceState<string | null>(key('normOutput'), null);
   const [noiseOutputChoice, setNoiseOutput] = useWorkspaceState<string | null>(key('noiseOutput'), null);
-  const [customLevel, setCustomLevel] = useWorkspaceState(key('customLevel'), '');
+  const noiseSource = JSON.stringify([spectrumName, resultId, norm]);
+  const subtraction = useNoiseDraft(key('customLevel'), noiseSource);
+  const review = `Re-enter the level for this spectrum in ${norm ?? 'its own'} units.`;
   const [showNoise, setShowNoise] = useWorkspaceState(key('showNoise'), false);
   const [minFreq, setMinFreq] = useWorkspaceState(key('minFreq'), '');
   const [maxFreq, setMaxFreq] = useWorkspaceState(key('maxFreq'), '');
   const [rmsNoiseChoice, setRmsNoise] = useWorkspaceState<BandRmsNoise | null>(key('rmsNoise'), null);
-  const [rmsNoiseLevel, setRmsNoiseLevel] = useWorkspaceState(key('rmsNoiseLevel'), '');
+  const rmsDraft = useNoiseDraft(key('rmsNoiseLevel'), noiseSource);
   const diagnosticSource = { workspaceKey, spectrumName, resultId, available: available && !running };
   const levelDiagnostic = useSpectrumDiagnostic<WhiteNoiseLevelData>({ ...diagnosticSource, kind: 'white-noise' });
   const rmsDiagnostic = useSpectrumDiagnostic<BandRmsData>({ ...diagnosticSource, kind: 'band-rms' });
@@ -170,12 +186,14 @@ const PowerSpectrumToolkit: React.FC<PowerSpectrumToolkitProps> = ({
   }, [showNoise, level, onNoiseLevelChange]);
 
   const busy = running || !available || !resultId;
-  const customLevelNum = parsePositiveNumber(customLevel);
+  const customLevelNum = parsePositiveNumber(subtraction.value);
+  const customValid = !subtraction.needsReview && (subtraction.value.trim() === '' || customLevelNum !== null);
   const minNum = parseNumber(minFreq);
   const maxNum = parsePositiveNumber(maxFreq);
   const bandValid = minNum !== null && minNum >= 0 && maxNum !== null && minNum < maxNum;
-  const rmsLevelNum = parseNumber(rmsNoiseLevel);
-  const rmsLevelValid = rmsNoise !== 'custom' || (rmsLevelNum !== null && rmsLevelNum >= 0);
+  const rmsLevelNum = parseNumber(rmsDraft.value);
+  const rmsLevelValid = rmsNoise !== 'custom' ||
+    (!rmsDraft.needsReview && rmsLevelNum !== null && rmsLevelNum >= 0);
   const identity = { name: spectrumName, expected_result_id: resultId };
 
   const handleRenormalize = (): void => {
@@ -195,7 +213,7 @@ const PowerSpectrumToolkit: React.FC<PowerSpectrumToolkitProps> = ({
 
   const handleSubtract = (): void => {
     if (busy || whiteNoiseSubtracted || noiseNameError !== null) return;
-    if (customLevel.trim() !== '' && customLevelNum === null) return;
+    if (!customValid) return;
     const params = {
       ...identity,
       output_name: noiseOutput,
@@ -290,10 +308,12 @@ const PowerSpectrumToolkit: React.FC<PowerSpectrumToolkitProps> = ({
           <TextField
             label="Custom level (optional)"
             size="small"
-            value={customLevel}
-            onChange={(event) => setCustomLevel(event.target.value)}
-            error={customLevel.trim() !== '' && customLevelNum === null}
-            helperText={`In ${norm ?? 'the spectrum'} units; empty uses the ideal Poisson level`}
+            value={subtraction.value}
+            onChange={(event) => subtraction.edit(event.target.value)}
+            error={!customValid}
+            helperText={subtraction.needsReview
+              ? `${review} Or clear it to use the ideal Poisson level.`
+              : `In ${norm ?? 'the spectrum'} units; empty uses the ideal Poisson level`}
           />
           <TextField
             label="Store noise-subtracted as"
@@ -305,7 +325,7 @@ const PowerSpectrumToolkit: React.FC<PowerSpectrumToolkitProps> = ({
           />
           <Button
             variant="outlined"
-            disabled={busy || noiseNameError !== null || (customLevel.trim() !== '' && customLevelNum === null)}
+            disabled={busy || noiseNameError !== null || !customValid}
             onClick={handleSubtract}
           >
             Subtract white noise
@@ -350,10 +370,10 @@ const PowerSpectrumToolkit: React.FC<PowerSpectrumToolkitProps> = ({
         <TextField
           label="Noise level"
           size="small"
-          value={rmsNoiseLevel}
-          onChange={(event) => setRmsNoiseLevel(event.target.value)}
-          error={rmsNoiseLevel !== '' && !rmsLevelValid}
-          helperText={`In ${norm ?? 'the spectrum'} units`}
+          value={rmsDraft.value}
+          onChange={(event) => rmsDraft.edit(event.target.value)}
+          error={rmsDraft.value !== '' && !rmsLevelValid}
+          helperText={rmsDraft.needsReview ? review : `In ${norm ?? 'the spectrum'} units`}
         />
       )}
       <Button

@@ -104,6 +104,28 @@ ideal Poisson diagnostics and that subtracting a user level of 1.9
 in Leahy units preserves the signed powers. These are numerical
 controls only.
 
+## Native custom noise across normalizations
+
+In the version before parent tracking (32e6522), compute the same Leahy
+spectrum as `m82_units`. Enter 1.9 for subtraction and 1.95 for custom
+rms. Renormalise to fractional power and select custom rms again. Save
+as `before-units.srproj`. In the updated application open that archive
+in an empty session. Verify both entries are preserved for review.
+Create the same Leahy spectrum as `m82_draft`. Clear and re-enter
+both levels and calculate custom rms from 4 to 6 Hz. Renormalise to
+fractional power and select custom rms. Check both actions are disabled.
+Enter 0.056530014641288436 for rms (1.95 divided by 3415/99 counts/s).
+Compute rms and check that subtraction is still disabled. Enter
+0.0550805270863836 for subtraction (1.9 divided by the same rate).
+Save As `after-units.srproj`. Subtract and Save As `sub-units.srproj`.
+Check that the reviewed snapshot reopens read-only in a fresh session
+with the same values and no new level warnings. From `python-backend`
+compare the three projects with direct Stingray and photon counts.
+
+```sh
+python -m tests.check_rxte_noise_units before-units.srproj after-units.srproj sub-units.srproj
+```
+
 ## Native power peak to period search
 
 Open `xte_gx_test.evt.gz` in OGIP mode as `m82`. Compute `m82_ps` on

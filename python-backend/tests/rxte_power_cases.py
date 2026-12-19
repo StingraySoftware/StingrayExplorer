@@ -64,7 +64,7 @@ def allowed_power_requests(state, action):
         dataset = state.get_event_identity("m82")
         requests = [single_request(dataset, name) for name in (
             "m82_hold", "m82_next", "m82_ps", "m82_norm", "m82_log", "m82_signed", "m82_again", "m82_restart",
-            "m82_limits", "m82_weak", "m82_units",
+            "m82_limits", "m82_weak", "m82_units", "m82_draft",
         )]
         requests.append(single_request(dataset, "m82_ps", "frac"))
         requests.append(single_request(dataset, "m82_again", "frac"))
@@ -130,6 +130,8 @@ def allowed_power_requests(state, action):
             requests.append(dict(**source, confidence=.95))
     if action == "renormalize" and (source := parent("m82_units")):
         requests.append(dict(**source, norm="abs", output_name="m82_units_abs"))
+    if action == "renormalize" and (source := parent("m82_draft")):
+        requests.append(dict(**source, norm="frac", output_name="m82_draft_frac"))
     if source := parent("m82_weak"):
         if action == "white-noise-level":
             requests.append(source)

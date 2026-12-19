@@ -714,6 +714,12 @@ inverse Hz. Its integral over frequency is dimensionless.
   renormalisation keeps it removed, and a spectrum cannot have its noise
   subtracted twice. A noise-subtracted spectrum has negative powers, so its
   plot uses a linear power axis.
+  Both the subtraction level and the custom rms level use the displayed
+  spectrum's units. A change of spectrum or normalisation can change
+  their meaning. Explorer keeps your entries visible and asks you to
+  re-enter each affected level before using it. The same check applies
+  to older projects that did not record which spectrum a level belonged
+  to. Clear the subtraction field to use ideal Poisson noise where valid.
 - **Fractional rms in a band** gives ``compute_rms`` with its uncertainty, and
   the integrated power (``integrate_power_in_frequency_range``), after removing
   the ideal level, a custom level, or nothing when the noise was already

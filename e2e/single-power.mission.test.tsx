@@ -592,6 +592,46 @@ it('converts RXTE powers to absolute units and disables the restored tools', asy
   }
 });
 
+it('guards both RXTE custom levels across unit changes and preserves the original drafts', async () => {
+  const { data, record, revisit, reopen } = await compute('m82_draft');
+  const custom = 'Custom level (optional)';
+  const level = 'Noise level';
+  const selectCustom = async () => {
+    await userEvent.click(screen.getByLabelText('Noise'));
+    await userEvent.click(await screen.findByRole('option', { name: 'Subtract a custom level' }));
+  };
+  change(custom, '1.9');
+  await selectCustom();
+  change('From (Hz)', '4');
+  change('To (Hz)', '6');
+  change(level, '1.95');
+  revisit();
+  await waitFor(() => expect(button('Compute rms')).toBeEnabled());
+  expect(button('Subtract white noise')).toBeEnabled();
+  expect(screen.getByLabelText(custom)).toHaveValue('1.9');
+  expect(screen.getByLabelText(level)).toHaveValue('1.95');
+  const child = await derivative('Renormalise', 'm82_draft_frac', data, record.resultInputs, {
+    operation: 'renormalize_spectrum', norm: 'frac',
+  });
+  await waitFor(() => expect(button('Show white-noise level')).toBeEnabled());
+  await selectCustom();
+  expect(button('Subtract white noise')).toBeDisabled();
+  expect(button('Compute rms')).toBeDisabled();
+  expect(screen.getAllByText(/Re-enter the level for this spectrum in frac units/)).toHaveLength(2);
+  const rate = 3415 / 99;
+  change(custom, String(1.9 / rate));
+  expect(button('Subtract white noise')).toBeEnabled();
+  expect(button('Compute rms')).toBeDisabled();
+  change(level, String(1.95 / rate));
+  expect(button('Compute rms')).toBeEnabled();
+  expect(screen.queryByText(/Re-enter the level/)).toBeNull();
+  reopen();
+  expect(savedAnalyses()[label].resultIdentity?.resultId).toBe(child.result_id);
+  expect(screen.getByLabelText(custom)).toHaveValue(String(1.9 / rate));
+  expect(screen.getByLabelText(level)).toHaveValue(String(1.95 / rate));
+  expect(screen.queryByText(/Re-enter the level/)).toBeNull();
+});
+
 it('keeps the RXTE plot read-only through a real backend restart on the same port', async () => {
   const { data } = await compute('m82_restart');
   const original = await backend.source.getBackendStatus();
