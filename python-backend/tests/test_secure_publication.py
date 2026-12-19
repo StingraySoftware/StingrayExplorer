@@ -10,16 +10,12 @@ import pytest
 from tests.mission_session import grant_session as grant_session
 
 import services.secure_publication as publication_module
-import services.utility_helpers as utility_helpers
 from services.secure_publication import open_secure_publication
 from services.utility_helpers import (
     FILE_GRANT_SECRET_ENV,
-    FILE_GRANT_TTL_SECONDS,
     SECURE_DIR_FD_OPERATIONS_SUPPORTED,
     issue_file_grant,
 )
-
-TEST_SECRET = "secure-publication-test-secret-at-least-32-bytes"
 
 requires_posix_publication = pytest.mark.skipif(
     os.name != "posix" or not SECURE_DIR_FD_OPERATIONS_SUPPORTED,
@@ -27,117 +23,150 @@ requires_posix_publication = pytest.mark.skipif(
 )
 
 
-@pytest.fixture(autouse=True)
-def file_grant_secret(request, monkeypatch):
-    if "grant_session" in request.fixturenames:
-        # Mission checks use an isolated backend session in a child.
-        return
-    monkeypatch.setenv(FILE_GRANT_SECRET_ENV, TEST_SECRET)
-
-
 def _write_grant(path) -> str:
     return issue_file_grant(str(path), access="write").grant
 
 
 @requires_posix_publication
-def test_posix_publication_contract_writes_reopens_and_publishes(tmp_path, monkeypatch):
-    destination = tmp_path / "artifact.bin"
-    real_fsync = os.fsync
-    flushed_descriptors: list[int] = []
+def test_posix_publication_contract_writes_reopens_and_publishes(tmp_path, grant_session):
+    grant_session.submit(_posix_contract, tmp_path).result(timeout=60)
 
-    def tracked_fsync(descriptor: int) -> None:
-        flushed_descriptors.append(descriptor)
-        real_fsync(descriptor)
 
-    monkeypatch.setattr(publication_module.os, "fsync", tracked_fsync)
+def _measured_artifact():
+    from tests.mission_rxte import OBSERVATION, checked_observation
 
-    with open_secure_publication(
-        str(destination),
-        _write_grant(destination),
-    ) as publication:
+    checked_observation()
+    return OBSERVATION.read_bytes()
+
+
+def _posix_contract(tmp_path):
+    import sys
+
+    destination = tmp_path / "artifact.evt.gz"
+    measured = _measured_artifact()
+    flushed = []
+
+    def observe(frame, event, arg):
+        if event == "c_call" and arg is os.fsync:
+            if frame.f_code.co_filename == publication_module.__file__:
+                flushed.append(frame.f_locals["descriptor"])
+
+    with open_secure_publication(str(destination), _write_grant(destination)) as publication:
         assert publication.path == destination.resolve()
         assert publication.filename == destination.name
         publication.revalidate("destination changed")
         publication.assert_destination_available()
-        publication.reserve_staging(".bin")
-        with publication.open_writer("wb", encoding=None) as stream:
-            stream.write(b"scientifically verified bytes")
-            with pytest.raises(RuntimeError, match="writer is already active"):
-                with publication.open_writer("wb", encoding=None):
-                    pass
-        assert len(flushed_descriptors) == 1
+        publication.reserve_staging(".evt.gz")
+        expected_descriptor = publication._writer_descriptor
+        previous = sys.getprofile()
+        try:
+            sys.setprofile(observe)
+            with publication.open_writer("wb", encoding=None) as stream:
+                stream.write(measured)
+                with pytest.raises(RuntimeError, match="writer is already active"):
+                    with publication.open_writer("wb", encoding=None):
+                        pass
+        finally:
+            sys.setprofile(previous)
+        assert flushed == [expected_descriptor]
         with publication.open_reader("rb", encoding=None) as stream:
-            assert stream.read() == b"scientifically verified bytes"
+            assert stream.read() == measured
             with pytest.raises(RuntimeError, match="reader is already active"):
                 with publication.open_reader("rb", encoding=None):
                     pass
-        assert publication.verified_size() == len(b"scientifically verified bytes")
+        assert publication.verified_size() == len(measured)
         assert publication.publish() == []
 
-    assert destination.read_bytes() == b"scientifically verified bytes"
+    assert destination.read_bytes() == measured
     assert list(tmp_path.glob(".stingray-export-*")) == []
 
 
 @requires_posix_publication
-def test_posix_publication_writer_supports_seekable_read_write_stream(tmp_path):
-    destination = tmp_path / "artifact.hdf5"
+def test_posix_publication_writer_supports_seekable_read_write_stream(tmp_path, grant_session):
+    grant_session.submit(_seekable_writer, tmp_path).result(timeout=60)
 
-    with open_secure_publication(
-        str(destination),
-        _write_grant(destination),
-    ) as publication:
+
+def _seekable_writer(tmp_path):
+    import h5py
+    import numpy as np
+    from tests.mission_rxte import reference_events
+
+    measured = reference_events()
+    destination = tmp_path / "artifact.hdf5"
+    with open_secure_publication(str(destination), _write_grant(destination)) as publication:
         publication.reserve_staging(".hdf5")
         with publication.open_writer("w+b", encoding=None) as stream:
-            assert stream.seekable() is True
-            assert stream.readable() is True
-            assert stream.writable() is True
-            stream.write(b"HDF5-compatible stream")
+            assert stream.seekable() and stream.readable() and stream.writable()
+            with h5py.File(stream, "w") as archive:
+                archive.create_dataset("time", data=measured.time)
+                archive.create_dataset("pi", data=measured.pi)
+                archive.create_dataset("gti", data=measured.gti)
             stream.seek(0)
-            assert stream.read() == b"HDF5-compatible stream"
+            assert stream.read(8) == b"\x89HDF\r\n\x1a\n"
         with publication.open_reader("rb", encoding=None) as stream:
-            assert stream.read() == b"HDF5-compatible stream"
+            with h5py.File(stream, "r") as archive:
+                np.testing.assert_array_equal(archive["time"], measured.time)
+                np.testing.assert_array_equal(archive["pi"], measured.pi)
+                np.testing.assert_array_equal(archive["gti"], measured.gti)
         publication.verified_size()
         publication.publish()
+    with h5py.File(destination, "r") as archive:
+        np.testing.assert_array_equal(archive["time"], measured.time)
+        np.testing.assert_array_equal(archive["pi"], measured.pi)
+        np.testing.assert_array_equal(archive["gti"], measured.gti)
 
-    assert destination.read_bytes() == b"HDF5-compatible stream"
+
+def _grant_expiring_at(path, expiry):
+    from secrets import token_hex
+    from tests.file_grants import sign_grant
+
+    # Fresh disposable session credential; never read the inherited credential.
+    credential = token_hex(32)
+    os.environ[FILE_GRANT_SECRET_ENV] = credential
+    issued = issue_file_grant(str(path), access="write", secret=credential)
+    assert str(issued.path) == str(path.resolve())
+    return sign_grant(credential, path, "write", expires=expiry)
 
 
 @requires_posix_publication
-def test_posix_publication_uses_fixed_grant_admission_time(tmp_path, monkeypatch):
-    destination = tmp_path / "long-running.bin"
-    grant = _write_grant(destination)
-    future_time = int(time.time()) + FILE_GRANT_TTL_SECONDS + 30
+def test_posix_publication_uses_fixed_grant_admission_time(tmp_path, grant_session):
+    grant_session.submit(_fixed_admission_time, tmp_path).result(timeout=60)
 
+
+def _fixed_admission_time(tmp_path):
+    destination = tmp_path / "long-running.evt.gz"
+    measured = _measured_artifact()
+    expiry = int(time.time()) + 5
+    grant = _grant_expiring_at(destination, expiry)
     with open_secure_publication(str(destination), grant) as publication:
-        publication.reserve_staging(".bin")
+        publication.reserve_staging(".evt.gz")
         with publication.open_writer("wb", encoding=None) as stream:
-            stream.write(b"long-running export")
-        monkeypatch.setattr(utility_helpers.time, "time", lambda: future_time)
+            stream.write(measured)
+        time.sleep(max(0, expiry + 1 - time.time()))
+        assert int(time.time()) > expiry
+        with pytest.raises(PermissionError, match="expired"):
+            with open_secure_publication(str(destination), grant):
+                pass
         with publication.open_reader("rb", encoding=None) as stream:
-            assert stream.read() == b"long-running export"
+            assert stream.read() == measured
         publication.verified_size()
         publication.publish()
-
-    assert destination.read_bytes() == b"long-running export"
+    assert destination.read_bytes() == measured
 
 
 @requires_posix_publication
-def test_posix_publication_rejects_grant_expired_before_admission(
-    tmp_path, monkeypatch
-):
-    destination = tmp_path / "expired.bin"
-    admission_time = int(time.time())
-    monkeypatch.setattr(
-        utility_helpers.time,
-        "time",
-        lambda: admission_time - FILE_GRANT_TTL_SECONDS - 1,
-    )
-    expired_grant = _write_grant(destination)
-    monkeypatch.setattr(utility_helpers.time, "time", lambda: admission_time)
+def test_posix_publication_rejects_grant_expired_before_admission(tmp_path, grant_session):
+    grant_session.submit(_expired_before_admission, tmp_path).result(timeout=60)
 
+
+def _expired_before_admission(tmp_path):
+    destination = tmp_path / "expired.evt.gz"
+    expired_grant = _grant_expiring_at(destination, int(time.time()) - 1)
     with pytest.raises(PermissionError, match="expired"):
         with open_secure_publication(str(destination), expired_grant):
             pytest.fail("An expired grant must not be admitted")
+    assert not destination.exists()
+    assert list(tmp_path.glob(".stingray-export-*")) == []
 
 
 @requires_posix_publication
@@ -173,46 +202,57 @@ def _late_target(tmp_path):
 
 
 @requires_posix_publication
-def test_posix_publication_cleans_owned_staging_after_writer_failure(tmp_path):
-    destination = tmp_path / "artifact.bin"
+def test_posix_publication_cleans_owned_staging_after_writer_failure(tmp_path, grant_session):
+    grant_session.submit(_writer_failure, tmp_path).result(timeout=60)
 
-    with pytest.raises(OSError, match="synthetic writer failure"):
-        with open_secure_publication(
-            str(destination),
-            _write_grant(destination),
-        ) as publication:
-            publication.assert_destination_available()
-            publication.reserve_staging(".bin")
-            with publication.open_writer("wb", encoding=None) as stream:
-                stream.write(b"partial private bytes")
-                raise OSError("synthetic writer failure")
 
+def _writer_failure(tmp_path):
+    import resource
+    import signal
+
+    destination = tmp_path / "artifact.evt.gz"
+    measured = _measured_artifact()
+    original_size = resource.getrlimit(resource.RLIMIT_FSIZE)
+    original_signal = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    try:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (128, original_size[1]))
+        with pytest.raises(OSError, match="File too large"):
+            with open_secure_publication(str(destination), _write_grant(destination)) as publication:
+                publication.assert_destination_available()
+                publication.reserve_staging(".evt.gz")
+                with publication.open_writer("wb", encoding=None) as stream:
+                    remaining = measured
+                    while remaining:
+                        written = stream.write(remaining)
+                        remaining = remaining[written:]
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, original_size)
+        signal.signal(signal.SIGXFSZ, original_signal)
     assert not destination.exists()
-    assert list(tmp_path.glob(".stingray-export-*")) == []
+    assert not list(tmp_path.glob(".stingray-export-*"))
 
 
 @requires_posix_publication
-def test_posix_publication_enforces_verified_lifecycle(tmp_path):
-    destination = tmp_path / "artifact.bin"
+def test_posix_publication_enforces_verified_lifecycle(tmp_path, grant_session):
+    grant_session.submit(_verified_lifecycle, tmp_path).result(timeout=60)
 
-    with open_secure_publication(
-        str(destination),
-        _write_grant(destination),
-    ) as publication:
+
+def _verified_lifecycle(tmp_path):
+    destination = tmp_path / "artifact.evt.gz"
+    measured = _measured_artifact()
+    with open_secure_publication(str(destination), _write_grant(destination)) as publication:
         with pytest.raises(RuntimeError, match="has not completed verification"):
             publication.publish()
-
-        publication.reserve_staging(".bin")
+        publication.reserve_staging(".evt.gz")
         with pytest.raises(RuntimeError, match="has not completed"):
             with publication.open_reader("rb", encoding=None):
                 pass
         with pytest.raises(RuntimeError, match="has not completed verification"):
             publication.publish()
-
         with publication.open_writer("wb", encoding=None) as stream:
-            stream.write(b"verified bytes")
+            stream.write(measured)
         with publication.open_reader("rb", encoding=None) as stream:
-            assert stream.read() == b"verified bytes"
+            assert stream.read() == measured
         with pytest.raises(RuntimeError, match="reader already completed"):
             with publication.open_reader("rb", encoding=None):
                 pass
@@ -220,101 +260,119 @@ def test_posix_publication_enforces_verified_lifecycle(tmp_path):
         publication.publish()
         with pytest.raises(RuntimeError, match="already published"):
             publication.publish()
-
-    assert destination.read_bytes() == b"verified bytes"
+    assert destination.read_bytes() == measured
 
 
 @requires_posix_publication
-def test_posix_writer_stream_construction_closes_descriptor_once(tmp_path, monkeypatch):
-    destination = tmp_path / "artifact.bin"
+def test_posix_writer_stream_construction_closes_descriptor_once(tmp_path, grant_session):
+    grant_session.submit(_stream_construction_failure, tmp_path).result(timeout=60)
 
-    with open_secure_publication(
-        str(destination),
-        _write_grant(destination),
-    ) as publication:
-        publication.reserve_staging(".bin")
-        writer_descriptor = publication._writer_descriptor
-        real_close = publication_module.os.close
-        closed: list[int] = []
 
-        def tracked_close(descriptor: int) -> None:
-            closed.append(descriptor)
-            real_close(descriptor)
+def _stream_construction_failure(tmp_path):
+    import errno
+    import sys
 
-        def fail_file_io(*_args, **_kwargs):
-            raise OSError("synthetic stream construction failure")
+    # A real directory descriptor cannot become a FileIO data stream. Exercise
+    # the actual helper used by secure publication without substituting FileIO.
+    directory_descriptor = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    closed = []
 
-        monkeypatch.setattr(publication_module.os, "close", tracked_close)
-        monkeypatch.setattr(publication_module.io, "FileIO", fail_file_io)
+    def observe(frame, event, arg):
+        if event == "c_call" and arg is os.close and frame.f_locals.get("descriptor") == directory_descriptor:
+            closed.append(directory_descriptor)
 
-        with pytest.raises(OSError, match="synthetic stream construction failure"):
-            with publication.open_writer("wb", encoding=None):
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        with pytest.raises(IsADirectoryError):
+            with publication_module._descriptor_stream(directory_descriptor, "rb", encoding=None):
                 pass
+    finally:
+        sys.setprofile(previous)
+    assert closed == [directory_descriptor]
+    with pytest.raises(OSError) as exc:
+        os.fstat(directory_descriptor)
+    assert exc.value.errno == errno.EBADF
 
-        assert closed.count(writer_descriptor) == 1
-
+    # Also exercise a genuine construction failure after FileIO creation on
+    # the actual publication writer: an unsupported text codec.
+    destination = tmp_path / "artifact.evt"
+    with open_secure_publication(str(destination), _write_grant(destination)) as publication:
+        publication.reserve_staging(".evt")
+        descriptor = publication._writer_descriptor
+        with pytest.raises(LookupError):
+            with publication.open_writer("w", encoding="unrecognized-observatory-codec"):
+                pass
+        with pytest.raises(OSError) as exc:
+            os.fstat(descriptor)
+        assert exc.value.errno == errno.EBADF
     assert not destination.exists()
+    assert not list(tmp_path.glob(".stingray-export-*"))
 
 
 @requires_posix_publication
-def test_posix_invalid_stream_modes_close_transferred_descriptors(
-    tmp_path, monkeypatch
-):
-    writer_destination = tmp_path / "invalid-writer.bin"
-    with open_secure_publication(
-        str(writer_destination),
-        _write_grant(writer_destination),
-    ) as publication:
-        publication.reserve_staging(".bin")
+def test_posix_invalid_stream_modes_close_transferred_descriptors(tmp_path, grant_session):
+    grant_session.submit(_invalid_stream_modes, tmp_path).result(timeout=60)
+
+
+def _invalid_stream_modes(tmp_path):
+    import errno
+    import sys
+
+    measured = _measured_artifact()
+    closed = []
+    transferred = []
+
+    def observe(frame, event, arg):
+        if frame.f_code is publication_module._descriptor_stream.__wrapped__.__code__:
+            if event == "call" and frame.f_locals["mode"] == "invalid":
+                transferred.append(frame.f_locals["descriptor"])
+            if event == "c_call" and arg is os.close:
+                closed.append(frame.f_locals["descriptor"])
+
+    previous = sys.getprofile()
+    writer_destination = tmp_path / "invalid-writer.evt.gz"
+    with open_secure_publication(str(writer_destination), _write_grant(writer_destination)) as publication:
+        publication.reserve_staging(".evt.gz")
         writer_descriptor = publication._writer_descriptor
-        real_close = publication_module.os.close
-        closed: list[int] = []
+        try:
+            sys.setprofile(observe)
+            with pytest.raises(ValueError, match="Unsupported secure publication stream"):
+                with publication.open_writer("invalid", encoding=None):
+                    pass
+        finally:
+            sys.setprofile(previous)
+        assert transferred == closed == [writer_descriptor]
+        with pytest.raises(OSError) as exc:
+            os.fstat(writer_descriptor)
+        assert exc.value.errno == errno.EBADF
 
-        def tracked_close(descriptor: int) -> None:
-            closed.append(descriptor)
-            real_close(descriptor)
-
-        monkeypatch.setattr(publication_module.os, "close", tracked_close)
-        with pytest.raises(ValueError, match="Unsupported secure publication stream"):
-            with publication.open_writer("invalid", encoding=None):
-                pass
-        assert closed.count(writer_descriptor) == 1
-
-    reader_destination = tmp_path / "invalid-reader.bin"
-    with open_secure_publication(
-        str(reader_destination),
-        _write_grant(reader_destination),
-    ) as publication:
-        publication.reserve_staging(".bin")
+    reader_destination = tmp_path / "invalid-reader.evt.gz"
+    with open_secure_publication(str(reader_destination), _write_grant(reader_destination)) as publication:
+        publication.reserve_staging(".evt.gz")
         with publication.open_writer("wb", encoding=None) as stream:
-            stream.write(b"private bytes")
+            stream.write(measured)
         closed.clear()
-        opened: list[int] = []
-        real_open = publication_module.os.open
+        transferred.clear()
+        try:
+            sys.setprofile(observe)
+            with pytest.raises(ValueError, match="Unsupported secure publication stream"):
+                with publication.open_reader("invalid", encoding=None):
+                    pass
+        finally:
+            sys.setprofile(previous)
+        assert len(transferred) == 1 and closed == transferred
+        with pytest.raises(OSError) as exc:
+            os.fstat(transferred[0])
+        assert exc.value.errno == errno.EBADF
 
-        def tracked_open(*args, **kwargs):
-            descriptor = real_open(*args, **kwargs)
-            opened.append(descriptor)
-            return descriptor
-
-        monkeypatch.setattr(publication_module.os, "open", tracked_open)
-        with pytest.raises(ValueError, match="Unsupported secure publication stream"):
-            with publication.open_reader("invalid", encoding=None):
-                pass
-        assert opened
-        assert closed.count(opened[-1]) == 1
-
-    assert not writer_destination.exists()
-    assert not reader_destination.exists()
-    assert list(tmp_path.glob(".stingray-export-*")) == []
+    assert not writer_destination.exists() and not reader_destination.exists()
+    assert not list(tmp_path.glob(".stingray-export-*"))
 
 
-def test_secure_publication_fails_closed_without_a_platform_adapter(
-    tmp_path, monkeypatch
-):
-    destination = tmp_path / "artifact.bin"
-    monkeypatch.setattr(publication_module, "_platform_name", lambda: "unsupported")
-
+@pytest.mark.skipif(os.name in {"posix", "nt"}, reason="Requires an actual unsupported OS")
+def test_secure_publication_fails_closed_without_a_platform_adapter(tmp_path):
+    destination = tmp_path / "artifact.evt.gz"
     with pytest.raises(NotImplementedError, match="not supported"):
         with open_secure_publication(str(destination), "unused"):
             pytest.fail("An unsupported platform must not yield a publication")
@@ -740,7 +798,11 @@ def _curve_transforms_project_and_scientific_exports(tmp_path):
 
 
 @requires_posix_publication
-def test_curve_segment_export_masks_after_reopen(tmp_path):
+def test_curve_segment_export_masks_after_reopen(tmp_path, grant_session):
+    grant_session.submit(_curve_segment_export, tmp_path).result(timeout=60)
+
+
+def _curve_segment_export(tmp_path):
     import numpy as np
     from astropy.table import Table
 
@@ -780,7 +842,11 @@ def test_curve_segment_export_masks_after_reopen(tmp_path):
 
 
 @requires_posix_publication
-def test_gti_mask_history_and_export_after_reopen(tmp_path):
+def test_gti_mask_history_and_export_after_reopen(tmp_path, grant_session):
+    grant_session.submit(_gti_mask_export, tmp_path).result(timeout=60)
+
+
+def _gti_mask_export(tmp_path):
     import numpy as np
     from astropy.table import Table
 
@@ -788,9 +854,11 @@ def test_gti_mask_history_and_export_after_reopen(tmp_path):
     from services.io_utility_service import IOUtilityService
     from services.project_service import ProjectService
     from services.state_manager import StateManager
-    from tests.test_gti_service import _state_with_events
+    from tests.mission_rxte import observed_window
 
-    state, _ = _state_with_events()
+    state = StateManager()
+    source = observed_window(intervals=((0, 4), (6, 10)))
+    state.add_event_data("source", source)
     result = GTIService(state).save_masked("source", [[2, 8]], "filtered")
     assert result["success"], result
     project = tmp_path / "masked.srproj"
@@ -812,13 +880,17 @@ def test_gti_mask_history_and_export_after_reopen(tmp_path):
     )
     assert exported["success"], exported
     table = Table.read(path, format="ascii.ecsv")
-    np.testing.assert_array_equal(table["time"], [2.5, 3.5, 6.5, 7.5])
-    np.testing.assert_array_equal(table["pi"], [2, 3, 6, 7])
-    np.testing.assert_array_equal(table["energy"], [3, 4, 7, 8])
+    selected = ((source.time >= 2) & (source.time < 4)) | ((source.time >= 6) & (source.time < 8))
+    for key in ("time", "pi", "energy"):
+        np.testing.assert_array_equal(table[key], getattr(source, key)[selected])
 
 
 @requires_posix_publication
-def test_gti_csv_condition_project_roundtrip_and_grants(tmp_path):
+def test_gti_csv_condition_project_roundtrip_and_grants(tmp_path, grant_session):
+    grant_session.submit(_gti_csv_roundtrip, tmp_path).result(timeout=60)
+
+
+def _gti_csv_roundtrip(tmp_path):
     import csv
     from hashlib import sha256
 
@@ -826,10 +898,32 @@ def test_gti_csv_condition_project_roundtrip_and_grants(tmp_path):
     from services.gti_tables import Condition, condition_intervals
     from services.project_service import ProjectService
     from services.state_manager import StateManager
-    from tests.test_gti_tables import install, rows
+    import numpy as np
+    from stingray import Lightcurve
+    from tests.mission_rxte import observed_window
+    from tests.test_gti_tables import rows
 
     state = StateManager()
-    request = Condition(**install(state), quantity="rate", minimum=4, maximum=10)
+    dt = 1 / 16
+    events = observed_window(intervals=((0, 4), (6, 10)))
+    edges = np.arange(161) * dt
+    counts = np.histogram(events.time, bins=edges)[0]
+    curve = Lightcurve(edges[:-1] + dt / 2, counts, dt=dt, gti=events.gti,
+                       mjdref=events.mjdref, skip_checks=True)
+    curve.timesys, curve.timeref = events.timesys, events.timeref
+    state.add_lightcurve_data("windows", curve)
+    request = Condition(name="windows", expected_result_id=state.get_lightcurve_identity("windows"),
+                        quantity="rate", minimum=16, maximum=48)
+    expected = []
+    for i, count in enumerate(counts):
+        start, stop = edges[i:i+2]
+        if count < 1 or count >= 3 or not any(lo <= start < stop <= hi for lo, hi in events.gti):
+            continue
+        if expected and expected[-1][1] == start:
+            expected[-1][1] = stop
+        else:
+            expected.append([start, stop])
+    assert len(expected) > 1
     data = condition_intervals(state, request)
     project = tmp_path / "windows.srproj"
     saved = ProjectService(state).save(str(project), _write_grant(project), {})
@@ -850,9 +944,7 @@ def test_gti_csv_condition_project_roundtrip_and_grants(tmp_path):
     assert receipt["verified"] and sha256(raw).hexdigest() == receipt["sha256"]
     assert str(tmp_path).encode() not in raw
     records = csv.DictReader(raw.decode("ascii").splitlines()[1:])
-    assert [[float(r["START"]), float(r["STOP"])] for r in records] == [
-        [0, 1], [2, 3], [4, 4.5], [5, 5.5]
-    ]
+    assert [[float(r["START"]), float(r["STOP"])] for r in records] == expected
     with pytest.raises((OSError, ValueError)):
         export_table(target)
     assert path.read_bytes() == raw
@@ -871,7 +963,11 @@ def test_gti_csv_condition_project_roundtrip_and_grants(tmp_path):
 
 
 @requires_posix_publication
-def test_split_event_project_and_columns(tmp_path):
+def test_split_event_project_and_columns(tmp_path, grant_session):
+    grant_session.submit(_split_event_project, tmp_path).result(timeout=60)
+
+
+def _split_event_project(tmp_path):
     import numpy as np
     from astropy.table import Table
 
@@ -879,13 +975,13 @@ def test_split_event_project_and_columns(tmp_path):
     from services.io_utility_service import IOUtilityService
     from services.project_service import ProjectService
     from services.state_manager import StateManager
-    from tests.test_event_splits import install
+    from tests.test_event_splits import STEP, install
 
     state = StateManager()
     args = install(state)
     for method in ("detector", "gti", "time"):
         request = EventSplitRequest(
-            **{**args, "prefix": method}, method=method, duration=2 if method == "time" else None
+            **{**args, "prefix": method}, method=method, duration=2 * STEP if method == "time" else None
         )
         result = EventSplitService(state).run(request)
         assert result["success"], result
@@ -899,13 +995,13 @@ def test_split_event_project_and_columns(tmp_path):
     assert opened["success"], opened
     assert state.event_catalog()[1] == restored.event_catalog()[1]
     for name in restored.list_event_names():
-        if name == "source":
+        if name in {"source", "excerpt"}:
             continue
         events = restored.get_event_data(name)
         original = state.get_event_data(name)
         assert events.event_lineage == original.event_lineage
         np.testing.assert_array_equal(events.gti, original.gti)
-        for key in ("time", "pi", "energy", "detector_id", "quality"):
+        for key in ("time", "pi", "energy", "detector_id", "anode"):
             np.testing.assert_array_equal(getattr(events, key), getattr(original, key))
         if not len(events.time):
             continue
@@ -916,7 +1012,7 @@ def test_split_event_project_and_columns(tmp_path):
         )
         assert exported["success"], exported
         table = Table.read(path, format="ascii.ecsv")
-        for key in ("time", "pi", "energy", "detector_id", "quality"):
+        for key in ("time", "pi", "energy", "detector_id", "anode"):
             np.testing.assert_array_equal(table[key], getattr(original, key))
         assert table.meta["event_lineage"] == original.event_lineage
 
@@ -1066,32 +1162,53 @@ def _curve_baseline_project_and_ecsv(tmp_path):
 
 
 @requires_posix_publication
-def test_response_import_preserves_channel_mapping_through_export(tmp_path):
+def test_response_import_preserves_channel_mapping_through_export(tmp_path, grant_session):
+    grant_session.submit(_response_import_export, tmp_path).result(timeout=60)
+
+
+def _response_import_export(tmp_path):
     import hashlib
     import numpy as np
     from services.data_service import DataService
     from services.state_manager import StateManager
-    from tests.test_secure_data_boundary import _grant, _write_event_fits
+    from astropy.io import fits
     from astropy.table import Table
     from services.io_utility_service import IOUtilityService
     from services.project_service import ProjectService
-    from tests.test_io_utility_service import write_rmf
+    from tests.mission_nustar import observation_path, reference_events as nustar_events
+    from tests.mission_session import grant
+    from tests.test_io_utility_service import actual_response, measured_response_copy
 
+    original_path = observation_path("A")
+    measured = nustar_events("A")
     events = tmp_path / "input.evt"
+    with fits.open(original_path, memmap=False) as hdus:
+        table = hdus["EVENTS"]
+        selected = table.data["DET_ID"] == 3
+        assert selected.sum() == 7282
+        measured_pi = table.data["PI"][selected].copy()
+        np.testing.assert_array_equal(measured_pi, measured.pi[selected])
+        table.data = table.data[selected].copy()
+        hdus.writeto(events, checksum=True)
     response = tmp_path / "response.rmf"
-    _write_event_fits(events)
-    write_rmf(response, channels=(1, 0), e_min=(2000., 500.), e_max=(4., 1.5), units=("eV", "keV"))
+    _, (channels, lo, hi) = actual_response()
+    lo, hi = lo.astype(float), hi.astype(float)
+    measured_response_copy(response, rows=slice(None, None, -1), units=("eV", "keV"),
+                           mutate=lambda pi, low, high: (pi, low * 1000, high))
+    # The independent oracle uses the exact values encoded in the real response.
+    normalized_lo = lo * 1000 * 0.001
+    expected_energy = ((normalized_lo + hi) / 2)[measured_pi]
     state = StateManager()
     result = DataService(state).load_event_list(
         str(events), "source", fmt="ogip", rmf_file=str(response),
-        file_grant=_grant(events), rmf_grant=_grant(response)
+        file_grant=grant(events, "read"), rmf_grant=grant(response, "read")
     )
     assert result["success"], result
     project = tmp_path / "source.srproj"
     saved = ProjectService(state).save(str(project), _write_grant(project), {})
     assert saved["success"], saved
     restored = StateManager()
-    opened = ProjectService(restored).reopen(str(project), _grant(project))
+    opened = ProjectService(restored).reopen(str(project), grant(project, "read"))
     assert opened["success"], opened
     output = tmp_path / "source.ecsv"
     exported = IOUtilityService(restored).export_object(
@@ -1099,12 +1216,12 @@ def test_response_import_preserves_channel_mapping_through_export(tmp_path):
     )
     assert exported["success"], exported
     table = Table.read(output, format="ascii.ecsv")
-    np.testing.assert_array_equal(table["energy"], [1., 3.])
-    np.testing.assert_array_equal(table["pi"], [0, 1])
+    np.testing.assert_allclose(table["energy"], expected_energy, rtol=2e-15, atol=1e-14)
+    np.testing.assert_array_equal(table["pi"], measured_pi)
     record = table.meta["rmf_conversion_provenance"]
     expected = hashlib.sha256(
-        b"stingray-explorer.ebounds.keV.v1\0" + np.array([0, 1], dtype="<i8").tobytes()
-        + np.array([.5, 2., 1.5, 4.], dtype="<f8").tobytes()
+        b"stingray-explorer.ebounds.keV.v1\0" + channels.astype("<i8").tobytes()
+        + normalized_lo.astype("<f8").tobytes() + hi.astype("<f8").tobytes()
     ).hexdigest()
     assert record["parameters"]["ebounds_sha256"] == expected
     assert table.meta["energy_calibration"] == {"method": "rmf", "ebounds_sha256": expected}
