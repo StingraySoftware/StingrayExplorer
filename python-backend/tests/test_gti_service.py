@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import asyncio
 import inspect
 import json
 import threading
-import time
+import sys
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 
 import httpx
@@ -19,6 +19,7 @@ from routes import gti_routes
 from services.gti_service import GTIService
 from services.state_manager import StateManager
 from stingray import EventList
+from tests.mission_rxte import observed_window, empty_pi_band
 from stingray.gti import (
     append_gtis,
     create_gti_mask,
@@ -38,21 +39,40 @@ def _result_gtis(result: dict, key: str = "intervals") -> np.ndarray:
 
 
 def _state_with_events() -> tuple[StateManager, EventList]:
+    """Two genuine, explicitly selected windows inside the RXTE M82 exposure."""
     state = StateManager()
-    events = EventList(
-        time=np.arange(0.5, 10.0, 1.0),
-        energy=np.linspace(1.0, 10.0, 10),
-        pi=np.arange(10),
-        gti=np.asarray([[0.0, 4.0], [6.0, 10.0]]),
-        dt=0,
-        mjdref=59000.0,
-    )
+    events = observed_window(((0.0, 4.0), (6.0, 10.0)))
     state.add_event_data("source", events)
     return state, events
 
 
+def _requested_windows(count, *, lo=0.0, hi=64.0):
+    """Disjoint user-defined GTI selections inside actual M82 exposure."""
+    observed_window(((lo, hi),))  # Verify that the entire requested interval is observed.
+    edges = np.linspace(lo, hi, 2 * count + 1)
+    return np.column_stack((edges[1::2] - (edges[1] - edges[0]) / 2, edges[1::2]))
+
+
+@contextmanager
+def _observe_calls(*functions):
+    """Observe real Python function entry without replacing its behavior."""
+    calls = []
+    code = {function.__code__: function.__name__ for function in functions}
+
+    def observer(frame, event, _arg):
+        if event == "call" and frame.f_code in code:
+            calls.append(code[frame.f_code])
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observer)
+        yield calls
+    finally:
+        sys.setprofile(previous)
+
+
 def test_inspect_reports_all_intervals_and_scientific_summary():
-    state, _ = _state_with_events()
+    state, events = _state_with_events()
 
     result = GTIService(state).inspect("source")
 
@@ -64,15 +84,18 @@ def test_inspect_reports_all_intervals_and_scientific_summary():
     assert result["data"]["total_exposure_s"] == 8.0
     assert result["data"]["overall_time_span_s"] == 10.0
     assert result["data"]["duty_cycle"] == pytest.approx(0.8)
-    assert result["data"]["mjdref"] == 59000.0
+    assert result["data"]["mjdref"] == events.mjdref
     assert result["data"]["provenance"]["stingray_version"] == stingray.__version__
 
 
 def test_inspect_handles_missing_and_empty_gtis_without_mutating_source():
     state = StateManager()
-    missing = EventList()
-    empty = EventList(time=[1.0, 2.0], gti=np.empty((0, 2)))
-    inferred = EventList(time=[1.0, 2.0, 3.0])
+    missing = empty_pi_band(((0.0, 2.0),))
+    missing._gti = None
+    empty = observed_window(((0.0, 2.0),))
+    empty.gti = np.empty((0, 2))
+    inferred = observed_window(((0.0, 2.0),))
+    inferred._gti = None
     state.add_event_data("missing", missing)
     state.add_event_data("empty", empty)
     state.add_event_data("inferred", inferred)
@@ -171,16 +194,22 @@ def test_validate_rejects_non_array_gti_containers(gtis):
 )
 def test_set_operations_match_direct_stingray(operation, upstream):
     if operation == "append":
-        left = np.asarray([[0.0, 1.0], [4.0, 5.0]])
-        right = np.asarray([[2.0, 3.0], [6.0, 7.0]])
+        left = observed_window(((0.0, 1.0), (4.0, 5.0))).gti
+        right = observed_window(((2.0, 3.0), (6.0, 7.0))).gti
     else:
-        left = np.asarray([[0.0, 3.0], [5.0, 8.0]])
-        right = np.asarray([[2.0, 6.0], [7.0, 9.0]])
+        left = observed_window(((0.0, 3.0), (5.0, 8.0))).gti
+        right = observed_window(((2.0, 6.0), (7.0, 9.0))).gti
 
     result = GTIService(StateManager()).set_operation(left, right, operation)
 
     assert result["success"] is True
     np.testing.assert_allclose(_result_gtis(result), upstream(left, right))
+    expected = {
+        "intersection": [[2, 3], [5, 6], [7, 8]],
+        "union": [[0, 9]],
+        "append": [[0, 1], [2, 3], [4, 5], [6, 7]],
+    }[operation]
+    np.testing.assert_array_equal(_result_gtis(result), expected)
 
 
 def test_intersection_guards_stingray_empty_shape_and_append_checks_precondition():
@@ -196,24 +225,18 @@ def test_intersection_guards_stingray_empty_shape_and_append_checks_precondition
     assert "mutually exclusive" in invalid_append["message"]
 
 
-def test_union_cap_is_checked_before_stingray_allocation(monkeypatch):
-    monkeypatch.setattr(gti_module, "MAX_GTI_ROWS", 2)
-
-    def must_not_run(*_args, **_kwargs):
-        raise AssertionError("Stingray must not run after the cap fails")
-
-    monkeypatch.setattr(gti_module, "merge_gtis", must_not_run)
-    result = GTIService(StateManager()).set_operation(
-        [[0.0, 1.0], [2.0, 3.0]], [[4.0, 5.0]], "union"
-    )
-
+def test_union_cap_is_checked_before_stingray_allocation():
+    rows = _requested_windows(gti_module.MAX_GTI_ROWS + 1)
+    with _observe_calls(merge_gtis) as calls:
+        result = GTIService(StateManager()).set_operation(rows[:-1], rows[-1:], "union")
     assert result["success"] is False
     assert "cap" in result["message"]
+    assert not calls
 
 
 def test_bad_time_intervals_match_direct_stingray_and_allow_empty_gti():
     service = GTIService(StateManager())
-    gtis = np.asarray([[1.0, 2.0], [4.0, 5.0]])
+    gtis = observed_window(((1.0, 2.0), (4.0, 5.0))).gti
 
     result = service.bad_time_intervals(gtis, 0.0, 6.0)
     empty = service.bad_time_intervals([], 0.0, 6.0)
@@ -223,6 +246,7 @@ def test_bad_time_intervals_match_direct_stingray_and_allow_empty_gti():
         _result_gtis(result), get_btis(gtis, start_time=0.0, stop_time=6.0)
     )
     np.testing.assert_allclose(_result_gtis(empty), [[0.0, 6.0]])
+    np.testing.assert_array_equal(_result_gtis(result), [[0, 1], [2, 4], [5, 6]])
 
 
 def test_bad_time_intervals_omit_stingray_zero_duration_touch_boundary():
@@ -235,19 +259,13 @@ def test_bad_time_intervals_omit_stingray_zero_duration_touch_boundary():
     assert "zero-duration" in result["data"]["warnings"][0]
 
 
-def test_bad_time_interval_cap_is_checked_before_stingray(monkeypatch):
-    monkeypatch.setattr(gti_module, "MAX_GTI_ROWS", 2)
-
-    def must_not_run(*_args, **_kwargs):
-        raise AssertionError("Stingray must not run after the cap fails")
-
-    monkeypatch.setattr(gti_module, "get_btis", must_not_run)
-    result = GTIService(StateManager()).bad_time_intervals(
-        [[1.0, 2.0], [3.0, 4.0]], 0.0, 5.0
-    )
-
+def test_bad_time_interval_cap_is_checked_before_stingray():
+    rows = _requested_windows(gti_module.MAX_GTI_ROWS)
+    with _observe_calls(get_btis) as calls:
+        result = GTIService(StateManager()).bad_time_intervals(rows, 0.0, 64.0)
     assert result["success"] is False
     assert "cap" in result["message"]
+    assert not calls
 
 
 @pytest.mark.parametrize(
@@ -286,37 +304,46 @@ def test_mask_preview_matches_stingray_and_intersects_source_exposure():
     applied_rows = result["data"]["applied_gtis"]["intervals"]
     applied = np.asarray([[row["start"], row["stop"]] for row in applied_rows])
     np.testing.assert_allclose(applied, effective)
+    independent = ((source.time >= 1) & (source.time < 3)) | ((source.time >= 7) & (source.time < 10))
+    np.testing.assert_array_equal(result["data"]["mask_preview"]["retained"], independent)
     assert any("clipped" in warning for warning in result["data"]["warnings"])
 
 
-def test_mask_preview_is_bounded_and_json_safe(monkeypatch):
+def _tutorial_source(count):
+    from tests.test_io_utility_service import NICER_TUTORIAL, tutorial_rows
+    if not NICER_TUTORIAL.is_file():
+        pytest.skip("Optional verified NICER spectral timing tutorial observation unavailable")
+    return tutorial_rows(count)
+
+
+def test_mask_preview_is_bounded_and_json_safe():
     state = StateManager()
-    time_values = np.linspace(0.0, 10.0, 6001)
-    state.add_event_data("large", EventList(time=time_values, gti=[[0.0, 10.0]], dt=0))
-    monkeypatch.setattr(gti_module, "MAX_EXACT_OUTPUT", 3)
-
-    result = GTIService(state).mask_preview("large", [[1.0, 9.0]])
-
-    assert result["success"] is True
-    assert result["data"]["mask_preview"]["shown"] == 3
+    events = _tutorial_source(gti_module.MAX_EXACT_OUTPUT + 1)
+    state.add_event_data("large", events)
+    result = GTIService(state).mask_preview("large", events.gti[:1])
+    assert result["success"], result
+    assert result["data"]["mask_preview"]["shown"] == gti_module.MAX_EXACT_OUTPUT
     assert result["data"]["mask_preview"]["truncated"] is True
     assert len(result["data"]["plot"]["time"]) <= 5000
+    np.testing.assert_array_equal(result["data"]["mask_preview"]["time"], events.time[:gti_module.MAX_EXACT_OUTPUT].astype(float))
     json.dumps(result, allow_nan=False)
 
 
-def test_mask_event_cap_prevents_mask_allocation(monkeypatch):
-    state, _ = _state_with_events()
-    monkeypatch.setattr(gti_module, "MAX_MASK_EVENTS", 3)
-
-    result = GTIService(state).mask_preview("source", [[0.0, 1.0]])
-
+def test_mask_event_cap_prevents_mask_allocation():
+    state = StateManager()
+    events = _tutorial_source(gti_module.MAX_MASK_EVENTS + 1)
+    state.add_event_data("source", events)
+    with _observe_calls(create_gti_mask) as calls:
+        result = GTIService(state).mask_preview("source", events.gti[:1])
     assert result["success"] is False
     assert "cap" in result["message"]
+    assert not calls
 
 
 def test_mask_rejects_event_list_without_explicit_gti_instead_of_synthesizing():
     state = StateManager()
-    source = EventList(time=[1.0, 2.0, 3.0], dt=0)
+    source = observed_window(((0.0, 4.0),))
+    source._gti = None
     state.add_event_data("missing-gti", source)
 
     preview = GTIService(state).mask_preview("missing-gti", [[1.0, 2.0]])
@@ -372,7 +399,7 @@ def test_save_masked_guards_empty_gti_case():
 
 def test_save_masked_rejects_duplicate_and_invalid_destination():
     state, _ = _state_with_events()
-    state.add_event_data("duplicate", EventList(time=[1.0], gti=[[0.0, 2.0]]))
+    state.add_event_data("duplicate", observed_window(((0.0, 2.0),)))
     service = GTIService(state)
 
     duplicate = service.save_masked("source", [[0.0, 1.0]], "duplicate")
@@ -384,48 +411,38 @@ def test_save_masked_rejects_duplicate_and_invalid_destination():
     assert "whitespace" in invalid["message"]
 
 
-def test_concurrent_save_is_atomic(monkeypatch):
+def test_concurrent_save_is_atomic():
     state, _ = _state_with_events()
-    original_has_event_data = state.has_event_data
     start_barrier = threading.Barrier(2)
 
-    def ignore_preflight_for_destination(name):
-        if name == "race":
-            start_barrier.wait(timeout=5)
-            return False
-        return original_has_event_data(name)
+    def observe_admission(frame, event, result):
+        if (event == "return" and frame.f_code is StateManager.has_event_data.__code__
+                and frame.f_locals["name"] == "race" and result is False):
+            start_barrier.wait(timeout=20)
 
-    monkeypatch.setattr(state, "has_event_data", ignore_preflight_for_destination)
     services = [GTIService(state), GTIService(state)]
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        futures = [
-            executor.submit(
-                service.save_masked,
-                "source",
-                [[1.0, 3.0]],
-                "race",
-            )
-            for service in services
-        ]
-    results = [future.result() for future in futures]
-
+    previous = threading.getprofile()
+    try:
+        threading.setprofile(observe_admission)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(service.save_masked, "source", [[1.0, 3.0]], "race") for service in services]
+            results = [future.result() for future in futures]
+    finally:
+        threading.setprofile(previous)
     assert sorted(result["success"] for result in results) == [False, True]
     assert state.list_event_names().count("race") == 1
-    assert any(
-        "concurrently" in result["message"]
-        for result in results
-        if not result["success"]
-    )
+    assert any("concurrently" in result["message"] for result in results if not result["success"])
 
 
 def test_fixed_segments_match_direct_stingray():
-    gtis = np.asarray([[0.0, 5.0], [7.0, 12.0]])
+    gtis = observed_window(((0.0, 5.0), (7.0, 12.0))).gti
     starts, stops = time_intervals_from_gtis(gtis, 2.0)
 
     result = GTIService(StateManager()).fixed_segments(gtis, 2.0)
 
     assert result["success"] is True
     np.testing.assert_allclose(_result_gtis(result), np.column_stack((starts, stops)))
+    np.testing.assert_array_equal(_result_gtis(result), [[0, 2], [2, 4], [7, 9], [9, 11]])
     assert result["data"]["unused_exposure_s"] == pytest.approx(2.0)
 
 
@@ -465,16 +482,17 @@ def test_fixed_segments_reject_invalid_size(segment_size):
     assert result["success"] is False
 
 
-def test_fixed_segments_rejects_no_fit_and_allocation_cap(monkeypatch):
+def test_fixed_segments_rejects_no_fit_and_allocation_cap():
     service = GTIService(StateManager())
-    no_fit = service.fixed_segments([[0.0, 1.0]], 2.0)
-    monkeypatch.setattr(gti_module, "MAX_GTI_ROWS", 2)
-    over_cap = service.fixed_segments([[0.0, 10.0]], 1.0)
-
+    gtis = observed_window(((0.0, 1.0),)).gti
+    no_fit = service.fixed_segments(gtis, 2.0)
+    with _observe_calls(time_intervals_from_gtis) as calls:
+        over_cap = service.fixed_segments(gtis, 1 / (gti_module.MAX_GTI_ROWS + 2))
     assert no_fit["success"] is False
     assert "No GTI" in no_fit["message"]
     assert over_cap["success"] is False
     assert "cap" in over_cap["message"]
+    assert not calls
 
 
 @pytest.mark.parametrize("segment_size", [1.000001, 1.000005])
@@ -519,27 +537,24 @@ def test_fixed_segments_reject_unrepresentable_absolute_timestamp_step(
     assert "relative-second GTIs" in result["message"]
 
 
-def test_pathologically_small_segment_requests_fail_before_upstream(monkeypatch):
-    def must_not_run(*_args, **_kwargs):
-        raise AssertionError("Stingray must not run after the cap fails")
-
+def test_pathologically_small_segment_requests_fail_before_upstream():
     service = GTIService(StateManager())
-    monkeypatch.setattr(gti_module, "time_intervals_from_gtis", must_not_run)
-    fixed = service.fixed_segments([[0.0, 1.0]], np.nextafter(0.0, 1.0))
-    monkeypatch.setattr(gti_module, "split_gtis_by_exposure", must_not_run)
-    split = service.split_by_exposure([[0.0, 1.0]], np.nextafter(0.0, 1.0))
-
+    gtis = observed_window(((0.0, 1.0),)).gti
+    with _observe_calls(time_intervals_from_gtis, split_gtis_by_exposure) as calls:
+        fixed = service.fixed_segments(gtis, np.nextafter(0.0, 1.0))
+        split = service.split_by_exposure(gtis, np.nextafter(0.0, 1.0))
     assert fixed["success"] is False
     assert "cap" in fixed["message"]
     assert split["success"] is False
     assert "cap" in split["message"]
+    assert not calls
 
 
 def test_split_by_exposure_matches_direct_stingray_and_preserves_exposure():
-    gtis = np.asarray([[0.0, 30.0], [40.0, 70.0], [90.0, 120.0], [130.0, 160.0]])
-    expected = split_gtis_by_exposure(gtis, 60.0)
+    gtis = observed_window(((0.0, 10.0), (15.0, 25.0), (30.0, 40.0), (45.0, 55.0))).gti
+    expected = split_gtis_by_exposure(gtis, 20.0)
 
-    result = GTIService(StateManager()).split_by_exposure(gtis, 60.0)
+    result = GTIService(StateManager()).split_by_exposure(gtis, 20.0)
 
     assert result["success"] is True
     assert result["data"]["chunk_count"] == len(expected)
@@ -581,7 +596,7 @@ def test_split_by_exposure_treats_threshold_without_qualifying_gap_as_noop(
 
 
 def test_split_by_exposure_preserves_qualifying_gap_threshold_behavior():
-    gtis = np.asarray([[0.0, 5.0], [6.0, 10.0]])
+    gtis = observed_window(((0.0, 5.0), (6.0, 10.0))).gti
     expected = split_gtis_by_exposure(
         gtis,
         1.0,
@@ -741,14 +756,11 @@ def test_split_by_exposure_rejects_empty_and_invalid_parameters(
     ],
 )
 def test_split_by_exposure_rejects_unrepresentable_finite_exposure_before_upstream(
-    monkeypatch, gtis, message_fragment
+    gtis, message_fragment
 ):
-    def must_not_run(*_args, **_kwargs):
-        raise AssertionError("Stingray must not run after derived exposure validation")
-
-    monkeypatch.setattr(gti_module, "split_gtis_by_exposure", must_not_run)
-
-    result = GTIService(StateManager()).split_by_exposure(gtis, 1e308)
+    with _observe_calls(split_gtis_by_exposure) as calls:
+        result = GTIService(StateManager()).split_by_exposure(gtis, 1e308)
+    assert not calls
 
     assert result["success"] is False
     assert result["error"] is None
@@ -765,9 +777,12 @@ def test_validation_rejects_unrepresentable_finite_interval_arithmetic():
     assert "finite seconds" in result["message"]
 
 
-@pytest.mark.parametrize("times", [[5.0], [0.1, 9.9], [1.0, 2.0, 9.0]])
-def test_mask_without_dt_treats_events_as_point_timestamps(state_manager, times):
-    source = EventList(time=np.asarray(times), gti=np.asarray([[0.0, 10.0]]))
+@pytest.mark.parametrize("count", [1, 2, 3])
+def test_mask_without_dt_treats_events_as_point_timestamps(state_manager, count):
+    measured = observed_window(((0.0, 10.0),))
+    source = measured.apply_mask(np.arange(len(measured.time)) < count, inplace=False)
+    source.gti = measured.gti.copy()
+    times = source.time
     source.dt = None
     state_manager.add_event_data("point-events", source)
 
@@ -808,29 +823,27 @@ async def test_routes_return_strict_json_and_reject_nonfinite_payload():
 
 
 @pytest.mark.asyncio
-async def test_inspect_route_offloads_blocking_service(monkeypatch):
-    def slow_inspect(self, event_list_name):
-        del self, event_list_name
-        time.sleep(0.6)
-        return {"success": True, "data": None, "message": "ok", "error": None}
-
-    monkeypatch.setattr(gti_module.GTIService, "inspect", slow_inspect)
+async def test_inspect_route_offloads_blocking_service():
     app = _route_app()
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        slow_task = asyncio.create_task(
-            client.post(
-                "/api/utilities/gti/inspect", json={"event_list_name": "source"}
-            )
-        )
-        start = time.monotonic()
-        await asyncio.sleep(0)
-        await asyncio.sleep(0.05)
-        elapsed = time.monotonic() - start
-        response = await slow_task
+    app.state.state_manager, events = _state_with_events()
+    event_loop_thread = threading.get_ident()
+    service_threads = []
 
-    assert response.status_code == 200
-    assert elapsed < 0.4, f"event loop was blocked for {elapsed:.2f}s"
+    def observe_inspect(frame, event, _arg):
+        if event == "call" and frame.f_code is GTIService.inspect.__code__:
+            service_threads.append(threading.get_ident())
+
+    previous = threading.getprofile()
+    try:
+        threading.setprofile(observe_inspect)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post("/api/utilities/gti/inspect", json={"event_list_name": "source"})
+    finally:
+        threading.setprofile(previous)
+    assert response.status_code == 200 and response.json()["success"]
+    assert response.json()["data"]["event_count"] == len(events.time)
+    assert len(service_threads) == 1 and service_threads[0] != event_loop_thread
 
 
 def test_every_route_uses_asyncio_to_thread():
@@ -870,7 +883,7 @@ async def test_gti_source_identity_through_mask_routes():
             assert data["source_dataset_id"] == original
             assert data["provenance"]["input_source"]["dataset_id"] == original
         assert data["destination_dataset_id"] == state.get_event_identity("filtered")
-        state.add_event_data("source", EventList(time=[4.5], gti=[[0, 10]]))
+        state.add_event_data("source", observed_window(((4.0, 5.0),)))
         params["destination_name"] = "stale"
         for route in ["mask/save", "mask/preview", "inspect"]:
             result = (await client.post(f"/api/utilities/gti/{route}", json=params)).json()
@@ -887,7 +900,7 @@ def test_gti_replacement_during_mask_cannot_publish():
 
     def replace_after_mask(frame, event, arg):
         if event == "return" and frame.f_code is GTIService._prepare_mask.__code__:
-            state.add_event_data("source", EventList(time=[4.5], gti=[[0, 10]]))
+            state.add_event_data("source", observed_window(((4.0, 5.0),)))
 
     previous = sys.getprofile()
     try:
@@ -907,13 +920,14 @@ def test_gti_mask_records_parent_and_preserves_history():
     result = GTIService(state).save_masked("source", [[2, 8]], "filtered")
     assert result["success"], result
     derived = state.get_event_data("filtered")
-    np.testing.assert_array_equal(derived.time, [2.5, 3.5, 6.5, 7.5])
+    selected = ((events.time >= 2) & (events.time < 4)) | ((events.time >= 6) & (events.time < 8))
+    np.testing.assert_array_equal(derived.time, events.time[selected])
     np.testing.assert_array_equal(derived.gti, [[2, 4], [6, 8]])
     assert derived.gti_selection == events.gti_selection
     assert derived.event_lineage["operation"] == "gti.save_masked"
     assert derived.event_lineage["parents"] == [{
         "name": "source", "dataset_id": state.get_event_identity("source"),
-        "n_events": 10, "lineage": {"operation": "earlier"},
+        "n_events": len(events.time), "lineage": {"operation": "earlier"},
     }]
     assert derived.event_lineage["parameters"]["requested_gtis"] == [[2, 8]]
     assert events.event_lineage == {"operation": "earlier"}
@@ -922,7 +936,14 @@ def test_gti_mask_records_parent_and_preserves_history():
 @pytest.mark.parametrize("dt", [0.0, 0.125])
 def test_mask_after_multiple_unoccupied_intervals(dt):
     state = StateManager()
-    events = EventList(time=[0.5, 6.5, 6.75], gti=[[0, 8]], dt=dt)
+    source = observed_window(((0.0, 8.0),))
+    first = np.flatnonzero((source.time >= 0.125) & (source.time < 0.875))[:1]
+    later = np.flatnonzero((source.time >= 6.125) & (source.time < 6.875))[:2]
+    assert len(first) == 1 and len(later) == 2
+    events = source.apply_mask(np.isin(np.arange(len(source.time)), np.concatenate((first, later))), inplace=False)
+    events.gti = source.gti.copy()
+    # Deliberately test the unknown and coarser declared bin widths on the same measured arrivals.
+    events.dt = dt
     state.add_event_data("sparse", events)
     requested = [[0, 1], [2, 3], [4, 5], [6, 7]]
     service = GTIService(state)
@@ -936,9 +957,18 @@ def test_mask_after_multiple_unoccupied_intervals(dt):
 
 
 def test_mask_keeps_observed_exposure_even_with_no_photons():
-    state, _ = _state_with_events()
+    state = StateManager()
+    measured = observed_window(((0.0, 4.0), (6.0, 10.0)))
+    requested = ((0.1, 0.3), (6.8, 7.1))
+    selected = ((measured.time >= 0.1) & (measured.time < 0.3)) | ((measured.time >= 6.8) & (measured.time < 7.1))
+    quiet_channels = np.setdiff1d(measured.pi[~selected], measured.pi[selected])
+    assert len(quiet_channels) > 0
+    source = measured.apply_mask(measured.pi == quiet_channels[0], inplace=False)
+    source.gti = measured.gti.copy()
+    assert len(source.time) > 0
+    state.add_event_data("source", source)
     service = GTIService(state)
-    saved = service.save_masked("source", [[0.1, 0.3], [6.8, 7.1]], "quiet")
+    saved = service.save_masked("source", requested, "quiet")
     assert saved["success"], saved
     assert saved["data"]["retained_event_count"] == 0
     assert saved["data"]["retained_exposure_s"] == pytest.approx(0.5)
