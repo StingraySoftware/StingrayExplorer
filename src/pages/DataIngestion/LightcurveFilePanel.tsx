@@ -138,6 +138,20 @@ const LightcurveFilePanel: React.FC = () => {
     if (request !== inspection.current || !isBackendEpochCurrent(epoch)) return;
     setBusy(false);
     if (response.success && response.data) {
+      // Legacy Explorer FITS files can supply mission labels only after
+      // loading the metadata. Keep the chooser itself header-only.
+      const source = response.data.inputs?.[0];
+      if (source && typeof source === 'object') {
+        const telescope = 'telescope' in source && typeof source.telescope === 'string'
+          ? source.telescope : table.telescope;
+        const instrument = 'instrument' in source && typeof source.instrument === 'string'
+          ? source.instrument : table.instrument;
+        if (telescope !== table.telescope || instrument !== table.instrument) {
+          setTables(current => current?.map(candidate => candidate.index === table.index
+            ? { ...candidate, telescope, instrument }
+            : candidate) ?? null);
+        }
+      }
       setOutcome({
         severity: 'success',
         warnings: response.data.warnings,
@@ -192,7 +206,7 @@ const LightcurveFilePanel: React.FC = () => {
         {table && (
           <>
             <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-              {[table.telescope, table.instrument].filter(Boolean).join(' / ') || 'Unknown mission'}
+              {[table.telescope, table.instrument].filter(Boolean).join(' / ') || 'No mission in table header'}
               {' · '}HDU {table.index} {table.name} · {table.n_rows} bins · times in{' '}
               {table.timeunit === 'd' ? 'days' : 'seconds'}
             </Typography>
