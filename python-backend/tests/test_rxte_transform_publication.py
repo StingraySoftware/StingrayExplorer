@@ -16,6 +16,7 @@ from services.data_service import DataService
 from services.job_manager import JobManager
 from services.state_manager import StateManager
 from tests.mission_rxte import OBSERVATION, reference_events
+from tests.mission_session import grant, grant_session as grant_session
 
 
 def observation(method):
@@ -186,3 +187,39 @@ def test_m82_auxiliary_columns_keep_masks_and_units(method, kind):
         np.testing.assert_array_equal(
             np.ma.getmaskarray(state.get_lightcurve_data(name).band_counts), missing[rows]
         )
+
+
+def _export_measurements(root, fmt):
+    from astropy.table import MaskedColumn, Table
+
+    from services.io_utility_service import IOUtilityService
+
+    state, request, full, low, high = observation("split")
+    missing = low.counts < high.counts
+    full.band_counts = MaskedColumn(
+        low.counts, unit="ct", mask=missing, name="band_counts"
+    )
+    result = CurveTransformService(state).run(request)
+    assert result["success"], result
+    product = result["data"]["products"][0]
+    path = root / ("first." + fmt)
+    result = IOUtilityService(state).export_object(
+        "lightcurve", product["name"], fmt, str(path), grant(path, "write"),
+        expected_result_id=product["result_id"],
+    )
+    assert result["success"], result["message"]
+    table = Table.read(path, format="ascii.ecsv" if fmt == "ecsv" else "hdf5")
+    assert table.meta["result_identity"]["result_id"] == product["result_id"]
+    np.testing.assert_array_equal(table["time"], full.time[:353])
+    np.testing.assert_array_equal(table["counts"], full.counts[:353])
+    column = table["band_counts"]
+    assert str(column.unit) == "ct"
+    mask = missing[:353]
+    assert mask.any() and not mask.all()
+    np.testing.assert_array_equal(np.ma.getmaskarray(column), mask)
+    np.testing.assert_array_equal(column[~mask], low.counts[:353][~mask])
+
+
+@pytest.mark.parametrize("fmt", ["ecsv", "hdf5"])
+def test_split_m82_export(tmp_path, grant_session, fmt):
+    grant_session.submit(_export_measurements, tmp_path, fmt).result()
