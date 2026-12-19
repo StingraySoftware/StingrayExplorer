@@ -80,7 +80,10 @@ def selected_mask(events, gti):
     band = (events.energy >= 3) & (events.energy < 79)
     index = np.searchsorted(gti[:, 0], events.time, side="right") - 1
     exposure = (index >= 0) & (events.time < gti[np.maximum(index, 0), 1])
-    return region & band & exposure
+    # DataService preserves FITS TNULL masks on X/Y, whereas the direct
+    # Stingray reader returns the original negative sentinels. An undefined
+    # sky coordinate cannot establish membership in the source region.
+    return np.asarray(np.ma.filled(region & band & exposure, False), dtype=bool)
 
 
 def magnetar_events(module="A", *, initial_gtis=None):
