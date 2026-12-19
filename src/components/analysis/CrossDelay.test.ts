@@ -1,13 +1,13 @@
 import { expect, it } from 'vitest';
 import { delayTraces } from './CrossDelay';
 
-const values = {
-  freq: [1, 2, 3], cross_real: [2, -3, 5], cross_imag: [-4, 5, 6],
-  model_real: [-1, 1, -1], model_imag: [1, -1, 1],
-  residual_real: [3, -4, 6], residual_imag: [-5, 6, 5],
-};
+import { traces as values } from '@/test/rxteSpectrumViews.json';
 
 it.each(['real', 'imag'] as const)('plots signed %s values without mutating the recorded fit', part => {
+  for (const column of [values[`cross_${part}`], values[`model_${part}`], values[`residual_${part}`]]) {
+    expect(Math.min(...column)).toBeLessThan(0);
+    expect(Math.max(...column)).toBeGreaterThan(0);
+  }
   const traces = delayTraces(values, part);
   expect(traces).toMatchObject([
     { x: values.freq, y: values[`cross_${part}`], mode: 'markers' },

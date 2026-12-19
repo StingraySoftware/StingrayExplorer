@@ -19,6 +19,7 @@ import scipy
 import stingray
 
 from .analysis_helpers import event_gtis
+from .spectrum_binning import frequency_bin_widths
 
 
 def _decimal(value):
@@ -444,12 +445,12 @@ def spectrum_projection(spectrum):
             else "real power"
         ),
     }
-    # Existing callers expect scalar df on un-rebinned spectra. A log rebin
-    # instead exposes its widths under an explicit aligned-array field; export
-    # tables always retain df as a column.
+    # Keep Stingray's scalar df for existing callers. Logarithmic rebinning
+    # retains the parent df and stores the number of contributing bins in k.
+    # Use the same effective widths as integration, including derived spectra.
     if np.ndim(spectrum.df) == 0:
         data["df"] = float(spectrum.df)
-    else:
-        data["frequency_bin_width"] = _plain(np.asarray(spectrum.df))
+    if np.ndim(spectrum.df) or np.ndim(getattr(spectrum, "k", 1)):
+        data["frequency_bin_width"] = frequency_bin_widths(spectrum).tolist()
         data["metadata"]["units"]["frequency_bin_width"] = "Hz"
     return data

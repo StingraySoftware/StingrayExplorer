@@ -1,3 +1,4 @@
+import { frequencyLabel } from '@/utils/frequencyBinning';
 import { Contributions, useObservations } from './Observations';
 import { useSpectrumJob } from '@/hooks/useTimingJob';
 import { BACKGROUND_CANCELLED_MESSAGE } from '@/api/backgroundJobs';
@@ -147,6 +148,7 @@ const AvgPowerSpectrumPage: React.FC = () => {
       output_name: outputName.trim() || undefined,
     };
   const creationInputs = { operation: 'averaged_power_spectrum', ...createParams };
+  const binLabel = result ? frequencyLabel(result, resultInputs) : null;
   const currentInputs = resultInputs?.operation === 'rebin_spectrum'
     ? { ...resultInputs, rebin_factor: rebinNum, log: logRebin, creation_inputs: creationInputs }
     : isDerivedSpectrumOperation(resultInputs?.operation)
@@ -484,13 +486,7 @@ const AvgPowerSpectrumPage: React.FC = () => {
                 {typeof result?.n_segments === 'number' && (
                   <Chip size="small" label={`${result.n_segments} segments`} variant="outlined" />
                 )}
-                {typeof result?.df === 'number' && (
-                  <Chip size="small" label={`df = ${result.df.toPrecision(3)} Hz`} variant="outlined" />
-                )}
-                {Array.isArray(result?.df) || result?.frequency_bin_width ||
-                  (result !== null && result.df === undefined && resultInputs?.operation === 'rebin_spectrum' && resultInputs.log === true) ? (
-                  <Chip size="small" label="Variable frequency bin widths" variant="outlined" />
-                ) : null}
+                {binLabel && <Chip size="small" label={binLabel} variant="outlined" />}
                 <FormControlLabel
                   control={<Switch size="small" checked={logX} onChange={(e) => setLogX(e.target.checked)} />}
                   label="log f"

@@ -370,7 +370,10 @@ Power-spectrum binning and limits
 
 Integrated power uses each frequency bin's effective width. Logarithmic
 rebinning keeps the original frequency spacing in Stingray's ``df`` and the
-per-bin rebin factors in ``k``; the effective widths are ``df * k``. Bins that
+per-bin rebin factors in ``k``. The effective widths are ``df * k``.
+Power Spectrum and Averaged Power Spectrum label these bins as variable
+even after a normalization change. Use the original uniformly spaced
+spectrum to start a pulsar search around a peak. Bins that
 partly overlap the selected band contribute only their overlapping widths.
 The separate fractional-rms estimate follows Stingray's ``compute_rms``:
 it uses whole bins whose centers lie within the band. Its square can differ

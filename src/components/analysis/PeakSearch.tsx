@@ -1,3 +1,4 @@
+import { hasVariableBins } from '@/utils/frequencyBinning';
 import { Button, Typography } from '@mui/material';
 import { useNavigate } from 'react-router';
 import { prefillPulsarDraft } from '@/api/pulsarDraft';
@@ -8,6 +9,7 @@ export function peakSearchDraft(spectrum: PowerSpectrumData, frequency: number) 
   const input = spectrum.inputs?.[0] as Record<string, unknown> | undefined;
   if (spectrum.inputs?.length !== 1 || !input || typeof input.name !== 'string' ||
       typeof input.dataset_id !== 'string' || !input.dataset_id || input.selection) return null;
+  if (hasVariableBins(spectrum)) return null;
   const df = spectrum.df;
   if (!Number.isFinite(frequency) || typeof df !== 'number' || !Number.isFinite(df) || df <= 0) return null;
   // A symmetric interval spanning at most one independent Fourier bin keeps
