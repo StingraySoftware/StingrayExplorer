@@ -2,6 +2,7 @@
 
 import ctypes
 import re
+import select
 import subprocess
 import sys
 import time
@@ -89,7 +90,7 @@ def match_dialog():
 
 
 mode, *args = sys.argv[1:]
-assert mode in ('select', 'cancel') and len(args) == (1 if mode == 'select' else 0)
+assert mode in ('select', 'select-held', 'cancel') and len(args) == (0 if mode == 'cancel' else 1)
 window = None
 for _ in range(150):
     candidate = match_dialog()
@@ -107,6 +108,24 @@ for _ in range(150):
 if not window:
     raise AssertionError('The actual native file chooser did not become viewable and focused')
 time.sleep(.35)
+if mode == 'select-held':
+    # This gate delays only the actual XTest input after observing a real
+    # native dialog. It allows a genuine in-flight scientific operation to
+    # complete while the user is still choosing the project.
+    print('CHOOSER_READY', flush=True)
+    readable, _, _ = select.select([sys.stdin], [], [], 30)
+    release = sys.stdin.readline().strip() if readable else ''
+    assert release in ('SELECT', 'CANCEL'), 'Native chooser selection was not released'
+    assert match_dialog() == window, 'Actual native chooser changed before selection'
+    focus_error = False
+    x11.XRaiseWindow(display, window)
+    x11.XSetInputFocus(display, window, 1, 0)
+    x11.XSync(display, 0)
+    focused, revert = ctypes.c_ulong(), ctypes.c_int()
+    x11.XGetInputFocus(display, ctypes.byref(focused), ctypes.byref(revert))
+    assert not focus_error and focused.value == window, 'Actual native chooser lost focus while waiting'
+    if release == 'CANCEL':
+        mode = 'cancel'
 if mode == 'cancel':
     key('Escape')
 else:

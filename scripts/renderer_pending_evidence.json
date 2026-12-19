@@ -7,18 +7,6 @@
   },
   {
     "classname": "src/api/projectCommands.test.ts",
-    "name": "project command qualification gaps > keeps an unseen measured backend publication while the actual project chooser is pending (requires an in-flight scientific operation and fresh native selection)",
-    "message": "",
-    "reason": "requires an in-flight scientific operation and fresh native selection"
-  },
-  {
-    "classname": "src/api/projectCommands.test.ts",
-    "name": "project command qualification gaps > keeps new edits when the actual native project chooser is pending (requires an actual editable renderer transition during the modal native chooser)",
-    "message": "",
-    "reason": "requires an actual editable renderer transition during the modal native chooser"
-  },
-  {
-    "classname": "src/api/projectCommands.test.ts",
     "name": "project command qualification gaps > preserves a real staging cleanup warning alongside a late save acknowledgement (requires a reproducible genuine publication cleanup failure)",
     "message": "",
     "reason": "requires a reproducible genuine publication cleanup failure"

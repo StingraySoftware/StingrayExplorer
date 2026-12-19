@@ -20,16 +20,18 @@ const { values } = parseArgs({ options: {
   'commands-only': { type: 'boolean' }, 'panel-evidence': { type: 'string' },
   'panel-feedback-only': { type: 'boolean' },
   'clipboard-only': { type: 'boolean' },
+  'picker-race': { type: 'string' },
 } });
 assert.ok(process.platform === 'linux' && values.output && values['tools-dir']);
 assert.ok(!values['reopen-only'] || values['existing-evidence'], 'Reopen-only requires verified existing archive evidence');
 assert.ok(!values['panel-only'] || values['existing-evidence'], 'Project controls need verified existing archive evidence');
 assert.equal(Boolean(values['cross-project']), Boolean(values['cross-evidence']), 'Both measured cross project and evidence are required');
-assert.ok([values['reopen-only'], values['panel-only'], values['cross-project'], values['commands-only'], values['panel-feedback-only'], values['clipboard-only']].filter(Boolean).length <= 1, 'Run a single focused native qualification mode');
+assert.ok([values['reopen-only'], values['panel-only'], values['cross-project'], values['commands-only'], values['panel-feedback-only'], values['clipboard-only'], values['picker-race']].filter(Boolean).length <= 1, 'Run a single focused native qualification mode');
 assert.ok(!values['figure-panel'] || (values['cross-project'] && ['magnitude', 'phase'].includes(values['figure-panel'])));
 assert.ok(!values['panel-resume'] || values['panel-only']);
 assert.ok(!(values['commands-only'] || values['panel-feedback-only']) || (values['existing-evidence'] && values['panel-evidence']));
 assert.ok(!values['clipboard-only'] || values['existing-evidence']);
+assert.ok(!values['picker-race'] || (values['existing-evidence'] && ['renderer', 'backend'].includes(values['picker-race'])));
 const root = values.root ? resolve(values.root) : resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const output = resolve(values.output);
 await mkdir(output);
@@ -184,6 +186,7 @@ async function holdPost(endpoint, stage) {
   const session = await page.context().newCDPSession(page);
   let releasePaused;
   let resolveArrival;
+  let released = false;
   const arrived = new Promise(resolve => {
     resolveArrival = resolve;
   });
@@ -209,6 +212,8 @@ async function holdPost(endpoint, stage) {
       } finally { clearTimeout(timeout); }
     },
     async release() {
+      if (released) return;
+      released = true;
       try { await releasePaused?.(); }
       finally {
         session.off('Fetch.requestPaused', receive);
@@ -603,6 +608,93 @@ async function exerciseNativeClipboard() {
   await checkpoint();
 }
 
+async function exercisePickerRace() {
+  const baseline = JSON.parse(await readFile(resolve(values['existing-evidence']), 'utf8'));
+  const a = baseline.projects.a;
+  const b = baseline.projects.b;
+  assert.equal(await digest(a.path), a.sha256);
+  assert.equal(await digest(b.path), b.sha256);
+  await launch('picker-race');
+  await responseAfter('/api/projects/open', () => chooseNative(() => menu(['File', 'Open Project...']), a.path));
+  await checkRestoredPower(a);
+  const endpoint = '/api/spectrum/power-spectrum';
+  const renderer = values['picker-race'] === 'renderer';
+  const held = await holdPost(endpoint, renderer ? 'Response' : 'Request');
+  const calculated = renderer ? page.waitForResponse(item => new URL(item.url()).pathname === endpoint && item.request().method() === 'POST') : null;
+  let direct;
+  let pickerProcess;
+  const unapproved = [];
+  const observeOpen = request => {
+    if (new URL(request.url()).pathname === '/api/projects/open' && request.method() === 'POST') unapproved.push('open');
+  };
+  page.on('request', observeOpen);
+  try {
+    if (renderer) {
+      await field('Time bin dt (s)').fill('0.125');
+      await field('Store as (optional)').fill('picker-race-power');
+      await button('Compute').click();
+    } else {
+      // An independently authorized genuine backend mutation on the actual
+      // application connection, not a local renderer edit. The private
+      // native backend still validates the original real dataset identity.
+      direct = page.evaluate(async ({ endpoint, sourceId }) => {
+        const port = await window.electronAPI.getBackendPort();
+        const response = await fetch(`http://127.0.0.1:${port}${endpoint}`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ event_list_name: 'example', expected_dataset_id: sourceId, dt: 0.125, norm: 'leahy', output_name: 'picker-race-backend' }),
+        });
+        return await response.json();
+      }, { endpoint, sourceId: a.result.inputs[0].dataset_id }).catch(error => ({ success: false, error: String(error) }));
+    }
+    await held.arrived();
+    await menu(['File', 'Open Project...']);
+    pickerProcess = spawn('/usr/bin/python3', [picker, 'select-held', b.path], { stdio: ['pipe', 'pipe', 'inherit'] });
+    const outcome = once(pickerProcess, 'exit');
+    const chooserReady = Promise.race([
+      once(pickerProcess.stdout, 'data').then(([bytes]) => assert.match(String(bytes), /CHOOSER_READY/)),
+      outcome.then(() => { throw Error('Actual native chooser input process exited before selection'); }),
+    ]);
+    const discard = button('Discard changes and continue');
+    if (renderer || await discard.isVisible()) {
+      await discard.click();
+      const updated = page.getByText(/workspace changed while this question was open/i);
+      if (await updated.isVisible()) await discard.click();
+    }
+    await chooserReady;
+    await held.release();
+    const measured = direct ? await direct : await (await calculated).json();
+    assert.equal(measured.success, true);
+    assert.deepEqual(measured.data.freq, a.result.freq);
+    assert.deepEqual(measured.data.power, a.result.power);
+    assert.notEqual(measured.data.result_id, a.result.result_id);
+    if (renderer) {
+      await page.getByText('Result ID: ' + measured.data.result_id, { exact: true }).waitFor();
+    } else {
+      await page.getByText('Result ID: ' + a.result.result_id, { exact: true }).waitFor();
+    }
+    pickerProcess.stdin.end('SELECT\n');
+    assert.deepEqual(await outcome, [0, null]);
+    await page.getByText(/workspace changed while the file picker was open/i).first().waitFor();
+    assert.deepEqual(unapproved, []);
+    const retained = renderer ? measured.data.result_id : a.result.result_id;
+    await page.getByText('Result ID: ' + retained, { exact: true }).waitFor();
+    evidence.race = { mode: values['picker-race'], resultId: measured.data.result_id, currentResult: retained, unapprovedOpens: unapproved.length };
+    record('actual native picker refuses stale project selection after genuine measured ' + values['picker-race'] + ' publication');
+  } finally {
+    page.off('request', observeOpen);
+    await held.release().catch(() => undefined);
+    if (pickerProcess && pickerProcess.exitCode === null && pickerProcess.signalCode === null) {
+      pickerProcess.stdin.end('CANCEL\n');
+      await Promise.race([once(pickerProcess, 'exit'), pause(5000)]);
+      if (pickerProcess.exitCode === null && pickerProcess.signalCode === null) pickerProcess.kill('SIGTERM');
+    }
+  }
+  assert.equal(await digest(a.path), a.sha256);
+  assert.equal(await digest(b.path), b.sha256);
+  await quit();
+  await checkpoint();
+}
+
 try {
   if (values['panel-only']) {
     await exercisePanel();
@@ -612,6 +704,8 @@ try {
     await exercisePanelFeedback();
   } else if (values['clipboard-only']) {
     await exerciseNativeClipboard();
+  } else if (values['picker-race']) {
+    await exercisePickerRace();
   } else if (values['cross-project']) {
     await exerciseCrossFigures();
   } else {
