@@ -54,6 +54,37 @@ change on each run.
 Closing the test process input stops the listener. Native window and
 package checks remain separate.
 
+## Native correlations
+
+Open `xte_gx_test.evt.gz` in OGIP mode as `m82`. Select QuickLook and
+keep the default `same` mode throughout. Store three results in order.
+
+1. In Auto Correlation, set 2 s bins with variance normalization and
+   store as `acf_var`. The peak at zero lag is about 13.71. The denominator
+   uses the noise-subtracted variance, so the peak can exceed one.
+2. In Cross Correlation, enable two bands of one event list and select
+   `m82`. Choose PI for both bands, with subject [0, 64) and reference
+   [64, 256). Set 2 s bins and normalization `none`. Store as `ccf_two`.
+   Confirm the peak at −14 s. A positive shift means the subject lags.
+3. Keep the two PI bands. Change to 32 s bins and variance normalization,
+   verify the changed-input warning and store as `ccf_var`. The corrected
+   variances have opposite signs. All three lags are undefined. Check
+   that the app explains this and omits the shift.
+
+Save as a new project. From `python-backend`, run
+
+```sh
+python -m tests.check_rxte_correlation_forms /path/to/correlation.srproj
+```
+
+The checker verifies selections, complete bins from the TDB GTI start,
+units, result identities, both final views and every correlation value.
+Direct Stingray can warn about a negative square root for the third run.
+Its nonfinite values must match the missing values in the project.
+The lag grid and finite shifts must be exact. For mean-subtracted sums
+in different reduction orders, allow relative error 1e-13 and absolute
+error 1e-11. These methods return no per-lag uncertainty array.
+
 ## Native colour diagrams
 
 Load the unchanged `xte_gx_test.evt.gz` as `m82` in OGIP mode. Select it in

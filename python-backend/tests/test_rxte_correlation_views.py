@@ -27,7 +27,10 @@ def verify(events, request, data):
     assert data["mode"] == "same" and data["norm"] == request["norm"]
 
     def measured(name, selection=None):
-        if selection:
+        if selection and "pi_range" in selection:
+            lo, hi = selection["pi_range"]
+            times = events.time[(events.pi >= lo) & (events.pi < hi)]
+        elif selection:
             lo, hi = selection["energy_range"]
             times = events.time[(events.energy >= lo) & (events.energy < hi)]
         elif name == "m82":
