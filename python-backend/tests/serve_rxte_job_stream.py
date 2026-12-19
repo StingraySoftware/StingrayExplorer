@@ -11,7 +11,9 @@ from fastapi import FastAPI, Request, Response
 import uvicorn
 
 from routes.data_routes import list_event_lists
+from routes.correlation_routes import auto_correlation
 from routes.job_routes import cancel_job, get_job, get_job_partials, get_job_result, stream_job_updates
+from routes.mission_io_routes import convert_pi_to_energy
 from routes.spectrum_routes import create_dynamical_power_spectrum
 from services.job_manager import MAX_COMPLETED_JOBS, MAX_STREAM_UPDATES
 from tests.mission_rxte import OBSERVATION
@@ -46,13 +48,19 @@ async def run():
         app.state.performance_monitor = None
         app.add_api_route("/api/data/", list_event_lists, methods=["GET"])
         analysis_path = "/api/spectrum/dynamical-power-spectrum"
+        correlation_path = "/api/correlation/auto-correlation"
+        conversion_path = "/api/utilities/mission-io/convert-pi"
         app.add_api_route(analysis_path, create_dynamical_power_spectrum, methods=["POST"])
+        app.add_api_route(correlation_path, auto_correlation, methods=["POST"])
+        app.add_api_route(conversion_path, convert_pi_to_energy, methods=["POST"])
         requests = {"job": 0, "partials": 0, "result": 0, "cancel": 0}
         delivery = asyncio.Event()
         delivery.set()
         held = asyncio.Event()
         connections = set()
         submitted = {}
+        duplicate_frames = False
+        history_frames = []
 
         @app.get("/api/jobs/stream")
         async def controlled_stream(request: Request):
@@ -64,6 +72,7 @@ async def run():
             connections.add(stopped)
 
             async def chunks():
+                first = True
                 try:
                     while not stopped.is_set():
                         try:
@@ -75,6 +84,16 @@ async def run():
                         await delivery.wait()
                         if not stopped.is_set():
                             yield chunk
+                            if duplicate_frames and json.loads(chunk[6:])["type"] in {
+                                "initial_state", "job_completed", "job_failed", "job_cancelled"
+                            }:
+                                # Repeat the exact bytes published by the real
+                                # route to exercise defensive replay handling.
+                                yield chunk
+                            if first:
+                                first = False
+                                for frame in history_frames:
+                                    yield frame
                 finally:
                     await original.aclose()
                     connections.discard(stopped)
@@ -97,10 +116,19 @@ async def run():
             path = request.url.path
             if request.method == "GET" and path in {"/api/jobs/stream", "/api/data/"}:
                 return await call_next(request)
-            if request.method == "POST" and path == analysis_path:
+            if request.method == "POST" and path in {analysis_path, correlation_path, conversion_path}:
                 if not 0 < int(request.headers.get("content-length", 0)) <= 4096:
                     return Response(status_code=403)
                 body = await request.json()
+                source = dict(event_list_name="m82", expected_dataset_id=session.state.get_event_identity("m82"))
+                if path == conversion_path:
+                    if body != dict(source, epoch_mjd=-1):
+                        return Response(status_code=403)
+                    return await call_next(request)
+                if path == correlation_path:
+                    if body != dict(source, dt=0.125, mode="same", norm="none", output_name="hook-correlation"):
+                        return Response(status_code=403)
+                    return await call_next(request)
                 base = dict(dt=0.06250001, segment_size=8.01, norm="leahy", background=True)
                 allowed_bodies = [
                     dict(base, event_list_name="m82", expected_dataset_id=session.state.get_event_identity("m82"),
@@ -111,6 +139,15 @@ async def run():
                     dict(allowed_bodies[0], segment_size=512, output_name="background-fail"),
                     dict(base, event_list_name="missing", output_name="background-missing"),
                 ])
+                # Direct renderer lifecycle cases use uniquely named products
+                # from the same observation, or a genuine invalid segment.
+                output = body.get("output_name", "")
+                if isinstance(output, str) and output.startswith("hook-spectrum-") and output.removeprefix("hook-spectrum-").isdigit():
+                    allowed_bodies.extend(
+                        dict(source, dt=dt, segment_size=segment, norm="leahy",
+                             background=False, output_name=output)
+                        for dt, segment in ((0.06250001, 8.01), (0.125, 8), (0.0625, 512))
+                    )
                 if body not in allowed_bodies:
                     return Response(status_code=403)
                 return await call_next(request)
@@ -167,7 +204,41 @@ async def run():
             submitted["history-blocker"] = (blocker, "history-blocker")
             return {"oldest": oldest.id, "blocker": blocker.id}
 
+        async def capture_history():
+            # Observe the actual route while historical loads run. Retain the
+            # original terminal frames even before the renderer connects.
+            response = await stream_job_updates(Request({"type": "http", "app": app}))
+            iterator = response.body_iterator
+            assert json.loads((await anext(iterator))[6:])["type"] == "initial_state"
+            captured = {}
+
+            async def observe():
+                async for frame in iterator:
+                    update = json.loads(frame[6:])
+                    if update["type"] in {"job_completed", "job_failed", "job_cancelled"}:
+                        captured[update["job"]["id"]] = frame
+
+            observer = asyncio.create_task(observe())
+            try:
+                result = await asyncio.to_thread(historical_jobs)
+                retained = [job for job in manager.list_jobs(limit=200) if job.is_finished]
+                deadline = asyncio.get_running_loop().time() + 10
+                while not all(job.id in captured for job in retained):
+                    assert asyncio.get_running_loop().time() < deadline
+                    await asyncio.sleep(0.01)
+                # Reverse completion order exercises the renderer's bounded
+                # notification cache after its actual unordered snapshot.
+                recent = sorted(retained, key=lambda job: job.completed_at, reverse=True)[:80]
+                history_frames.extend(captured[job.id] for job in recent)
+                return result
+            finally:
+                observer.cancel()
+                with suppress(asyncio.CancelledError):
+                    await observer
+                await iterator.aclose()
+
         async def command(data):
+            nonlocal duplicate_frames
             action = data["action"]
             name = data.get("name")
             if action == "submit":
@@ -203,6 +274,9 @@ async def run():
                 held.clear()
                 delivery.clear()
                 return True
+            if action == "duplicate-frames":
+                duplicate_frames = True
+                return True
             if action == "flood":
                 job, _ = submitted[name]
                 count = data.get("count", MAX_STREAM_UPDATES + 8)
@@ -224,7 +298,7 @@ async def run():
             if action == "clear":
                 return manager.clear_completed_job_ids()
             if action == "history":
-                return await asyncio.to_thread(historical_jobs)
+                return await capture_history()
             if action == "analysis-source":
                 count = len(session.reference.time)
                 job = await asyncio.to_thread(session.submit, "m82", start=0, count=count)

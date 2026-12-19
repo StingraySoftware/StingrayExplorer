@@ -1,12 +1,7 @@
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { createInterface, type Interface } from 'node:readline';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
-import { BackendLifecycle } from '../electron/backendLifecycle';
-import { BackendStatusStore } from '../electron/backendStatus';
 import { apiClient } from '@/api/client';
 import { publishBackendEpoch } from '@/api/backendEpoch';
 import { BACKGROUND_CANCELLED_MESSAGE, isAwaitingAnalysisResult, runBackgroundAnalysis } from '@/api/backgroundJobs';
@@ -18,80 +13,10 @@ import { useJobStream } from '@/hooks/useJobStream';
 import { EVENT_LISTS_QUERY_KEY, useEventLists } from '@/hooks/useEventLists';
 import { useJobStore } from '@/store/jobStore';
 import { useUIStore } from '@/store/uiStore';
-import type { BackendStatus, BackendStatusSource } from '@/types/backendStatus';
 import type { Job } from '@/types/job';
 
-function actualJobBackend() {
-  const listeners = new Set<(status: BackendStatus) => void>();
-  const status = new BackendStatusStore(next => {
-    for (const listener of listeners) listener(next);
-  });
-  const source: BackendStatusSource = {
-    getBackendStatus: async () => status.getSnapshot(),
-    onBackendStatus: listener => {
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
-    },
-  };
-  let control: { output: Interface; send: (action: object) => void } | undefined;
-  let port = 0;
-  let previous: number;
-  const lifecycle = new BackendLifecycle({
-    publish: transition => status.publish(transition),
-    onError: error => { throw error; },
-    create() {
-      let close: (() => Promise<void>) | undefined;
-      let ready = false;
-      return {
-        async start() {
-          const backend = spawn('python', ['-B', '-m', 'tests.serve_rxte_job_stream', String(port)], {
-            cwd: 'python-backend', stdio: ['pipe', 'pipe', 'inherit'],
-          });
-          const closed = once(backend, 'close');
-          close = async () => {
-            control = undefined;
-            backend.stdin.end();
-            const [code] = await closed;
-            if (code !== 0) throw new Error(`Job stream backend exited with ${code}`);
-          };
-          const output = createInterface({ input: backend.stdout });
-          const [line] = await Promise.race([
-            once(output, 'line'),
-            closed.then(() => { throw new Error('Job stream service stopped before startup'); }),
-          ]);
-          const bound = Number(line);
-          if (!Number.isInteger(bound) || bound <= 0 || bound > 65535 || (port !== 0 && port !== bound)) {
-            throw new Error('Invalid loopback job backend handshake');
-          }
-          port = bound;
-          control = { output, send: action => { backend.stdin.write(JSON.stringify(action) + '\n'); } };
-          await apiClient.setPort(port);
-          ready = true;
-        },
-        async stop() { await close?.(); },
-        getIsRunning: () => ready,
-        getPort: () => port,
-      };
-    },
-  });
-  return {
-    source,
-    async start() { previous = await apiClient.getPort(); await lifecycle.start(); },
-    async stop() {
-      try { await lifecycle.stop(); } finally { await apiClient.setPort(previous); }
-    },
-    restart: () => lifecycle.restart(),
-    getPort: () => port,
-    async command<T>(action: string, fields: Record<string, unknown> = {}): Promise<T> {
-      const current = control;
-      if (!current) throw new Error('Backend is unavailable');
-      const reply = once(current.output, 'line');
-      current.send({ action, ...fields });
-      const [line] = await reply;
-      return JSON.parse(String(line)) as T;
-    },
-  };
-}
+
+import { actualJobBackend } from './jobStreamBackend';
 
 const backend = actualJobBackend();
 beforeAll(async () => { await backend.start(); });
@@ -152,6 +77,7 @@ async function closeJobs(view: ReturnType<typeof mountJobs>) {
 }
 
 it('reconciles genuine missed mission completions in bounded snapshots and notifies once', async () => {
+  await backend.command('duplicate-frames');
   await backend.command('pause-initial');
   const view = mountJobs();
   try {
@@ -265,6 +191,7 @@ it('recovers completions on a real reconnect and isolates same-port backend gene
 
 it('keeps real bounded, out-of-completion-order terminal history silent', async () => {
   await backend.restart();
+  await backend.command('duplicate-frames');
   const { oldest, blocker } = await backend.command<{ oldest: string; blocker: string }>('history');
   const view = mountJobs();
   try {
