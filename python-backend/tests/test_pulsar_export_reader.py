@@ -163,6 +163,24 @@ def test_direct_exposure_handles_negative_cycles_and_empty_intersections():
     np.testing.assert_array_equal(reader.direct_exposure([], 1, 0, [0, .5, 1]), [0, 0])
 
 
+def test_direct_exposure_conserves_measured_nustar_late_phaseogram_window():
+    # Actual 153-GTI FPMA observation and strongest candidate from the prior
+    # package's 1041-grid measured search. A late clipped phaseogram bin
+    # exposed cancellation in the independent cumulative phase primitive.
+    observed = magnetar_events()
+    intervals = np.asarray(observed.gti - np.longdouble(133623621), dtype=float)
+    time_edges = np.linspace(intervals[0, 0], intervals[-1, 1], 513)
+    lower, upper = time_edges[358:360]
+    clipped = np.column_stack((np.maximum(intervals[:, 0], lower), np.minimum(intervals[:, 1], upper)))
+    clipped = clipped[clipped[:, 1] > clipped[:, 0]]
+    assert len(clipped) == 1
+    frequency = 0.11507925733207715
+    expected = independent_exposure(clipped, frequency, 64)
+    actual = reader.direct_exposure(clipped, frequency, "0", np.arange(65)/64)
+    np.testing.assert_allclose(actual, expected, rtol=2e-12, atol=2e-11)
+    np.testing.assert_allclose(actual.sum(), np.diff(clipped).sum(), rtol=1e-13, atol=1e-12)
+
+
 def test_phase_histogram_and_time_phase_matrix_preserve_boundaries_and_zero_exposure():
     events, gtis = _gapped_nicer()
     edges, times = [0, .25, .5, .75, 1], [0, .5, 1, 1.5]
@@ -277,6 +295,7 @@ def _real_source_export(tmp_path):
     # real file-grant ingress and independent native JSON readback.
     from services.data_service import DataService
     from services.io_utility_service import IOUtilityService
+    from services.project_service import ProjectService
     from services.pulsar_products import capture_pulsar_source_snapshot, _export_snapshot
     from services.state_manager import StateManager
     expected = magnetar_events()
@@ -297,11 +316,13 @@ def _real_source_export(tmp_path):
         hdus["EVENTS"].data = rows[keep]
         hdus.writeto(selected, checksum=True)
     fixture = {
+        "schema": reader.MEASURED_SCHEMA,
         "event_times": np.asarray(expected.time, dtype=float).tolist(),
+        "event_pi": np.asarray(expected.pi).tolist(),
         "gti": np.asarray(expected.gti, dtype=float).tolist(),
         "timing_metadata": {
             "mjdref": str(expected.mjdref), "timesys": "TT", "timeref": "LOCAL",
-            "ephem": None, "barycentric_correction_applied": False,
+            "ephem": None, "barycentric_correction_applied": False, "clockapp": False,
         },
         "event_times_float64_le_sha256": hashlib.sha256(
             np.asarray(expected.time, dtype="<f8").tobytes()
@@ -321,10 +342,32 @@ def _real_source_export(tmp_path):
     assert report["event_times_checked"] == fixture["photons"]
     assert snapshot["metadata"]["timesys"] == raw_timesys
     destination = tmp_path / "native-source.json"
-    exported = IOUtilityService(state).export_object("event_list", "coherent", "json", str(destination), grant(destination, "write"))
+    exported = IOUtilityService(state).export_object("event_list", "coherent", "json", str(destination), grant(destination, "write"), identity["result_id"])
     assert exported["success"] is True, exported
     native_report = reader.verify_source_export(destination, fixture, identity)
     assert native_report["native_event_times_checked"] == fixture["photons"]
+    # A fresh project session retains the source identity and scientific data,
+    # while the next file export records its own exporting backend session.
+    project = tmp_path / "source.srproj"
+    assert ProjectService(state).save(str(project), grant(project, "write"), {})["success"]
+    restored = StateManager()
+    assert ProjectService(restored).reopen(str(project), grant(project, "read"))["success"]
+    assert restored.get_event_identity("coherent") == identity["result_id"]
+    after_path = tmp_path / "restored-native-source.json"
+    after = IOUtilityService(restored).export_object("event_list", "coherent", "json", str(after_path), grant(after_path, "write"), identity["result_id"])
+    assert after["success"], after
+    restored_report = reader.verify_source_export(after_path, fixture, identity)
+    assert restored_report["native_export_session_id"] == restored.session_id
+    continuity = reader.assert_source_export_continuity(destination, after_path, identity)
+    assert continuity["source_values_exact"]
+    assert continuity["original_export_session_id"] == state.session_id
+    assert continuity["restored_export_session_id"] == restored.session_id != state.session_id
+    corrupted = json.loads(after_path.read_bytes())
+    corrupted["metadata"]["gti"][0][0] += 1
+    modified = tmp_path / "corrupted-source.json"
+    modified.write_text(json.dumps(corrupted))
+    with pytest.raises(AssertionError, match="metadata changed"):
+        reader.assert_source_export_continuity(destination, modified, identity)
 
 
 @pytest.mark.parametrize("mutation", ["event", "gti", "epoch", "system", "correction"])

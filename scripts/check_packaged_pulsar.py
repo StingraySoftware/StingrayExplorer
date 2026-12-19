@@ -13,10 +13,10 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import platform
 
 import httpx
 
+from build_backend import validate_frozen_architecture
 from check_packaged_backend import live_owned_children, wait_for
 from check_packaged_modeling import frozen_server, post
 from check_packaged_posterior import wait_for_sampling_job
@@ -47,6 +47,7 @@ def helper_sources():
         "scripts/check_packaged_backend.py",
         "scripts/check_packaged_modeling.py",
         "scripts/check_packaged_posterior.py",
+        "scripts/build_backend.py",
         "e2e/create_pulsar_fixture.py",
         "e2e/verify_pulsar_exports.py",
     ]
@@ -96,6 +97,7 @@ def renderer_state(result, request):
 
 
 def requests_for(source, fixture):
+    frequency = fixture["frequency"]
     common = {
         "event_list_name": source["name"],
         "expected_event_list_id": source["result_id"],
@@ -107,8 +109,8 @@ def requests_for(source, fixture):
         "search": {
             **common,
             "output_name": "frozen_pulsar_search",
-            "frequency_min": 7.0,
-            "frequency_max": 7.25,
+            "frequency_min": frequency - 60e-6,
+            "frequency_max": frequency + 60e-6,
             "frequency_count": 1041,
             "method": "z2_n",
             "nharm": 2,
@@ -127,21 +129,27 @@ def requests_for(source, fixture):
     }
 
 
-def check_pulsar(executable, output):
+def check_pulsar(executable, output, source_path=None):
     if os.name != "posix":
         raise ValueError("The frozen Pulsar smoke currently certifies POSIX hosts")
     executable = executable.resolve(strict=True)
     receipt = json.loads((executable.parent / "build-receipt.json").read_text())
-    assert receipt["architecture"] == platform.machine()
+    validate_frozen_architecture(receipt, executable)
     output.mkdir(parents=True, exist_ok=False)
     sources = helper_sources()
     fixture_module = load_helper(
         "pulsar_acceptance_fixture", "e2e/create_pulsar_fixture.py"
     )
     reader = load_helper("pulsar_acceptance_reader", "e2e/verify_pulsar_exports.py")
-    fixture_path = output / "coherent-observation.json"
-    observation = output / "coherent-observation.evt"
-    fixture = fixture_module.create_fixture(observation, fixture_path)
+    fixture_path = output / "measured-observation.json"
+    observation = output / "measured-observation.evt"
+    stress_path = output / "measured-probability-stress.json"
+    stress_observation = output / "measured-probability-stress.evt"
+    source_options = {"source": source_path} if source_path is not None else {}
+    fixture = fixture_module.create_fixture(observation, fixture_path, **source_options)
+    stress_fixture = fixture_module.create_fixture(
+        stress_observation, stress_path, probability_stress=True, **source_options
+    )
     checks = []
     scientific_posts = []
     report = {
@@ -150,7 +158,7 @@ def check_pulsar(executable, output):
         "backend_receipt": receipt,
         "checks": checks,
         "scientific_posts": scientific_posts,
-        "host_python_role": "Authenticated HTTP orchestration, independent coherent Poisson fixture and independent numerical export readers only",
+        "host_python_role": "Authenticated HTTP orchestration, verified measured NuSTAR extraction and independent numerical export readers only",
         "harness_source_sha256": sources["scripts/check_packaged_pulsar.py"],
         "independent_reader_sha256": sources["e2e/verify_pulsar_exports.py"],
         "fixture_source_sha256": sources["e2e/create_pulsar_fixture.py"],
@@ -206,12 +214,12 @@ def check_pulsar(executable, output):
                 {
                     "file_path": selected["path"],
                     "file_grant": selected["grant"],
-                    "name": "coherent_observation",
+                    "name": "measured_observation",
                     "fmt": "ogip",
                 },
             )
             rows = get(client, "/api/data/")
-            row = next(item for item in rows if item["name"] == "coherent_observation")
+            row = next(item for item in rows if item["name"] == "measured_observation")
             source = {"name": row["name"], "result_id": row["dataset_id"]}
             original_exports = output / "original-exports"
             original_exports.mkdir()
@@ -219,11 +227,13 @@ def check_pulsar(executable, output):
                 client, grant, original_exports, source, "source", "json", native=True
             )
             record(
-                "a large-clock coherent Poisson FITS loads as a genuine native EventList",
+                "the selected real NuSTAR FPMA FITS loads as a genuine native EventList",
                 photons=fixture["photons"],
                 frequency=fixture["frequency"],
                 reference_time=fixture["reference_time"],
                 fixture_sha256=source_hash(observation),
+                source=fixture["source"],
+                clock_warning=fixture["clock_warning"],
             )
             requests = requests_for(source, fixture)
             for role in ("search", "fold", "phaseogram"):
@@ -326,15 +336,75 @@ def check_pulsar(executable, output):
                 **epoch_oracle,
             )
 
+            # The original measured source is not uniformly exposed. Retain the
+            # numerical underflow acceptance with a separately declared phase
+            # selection of real photons and complete observed eight-second GTIs.
+            selected = grant(stress_observation, "read")
+            post(
+                client,
+                "/api/data/load",
+                {
+                    "file_path": selected["path"],
+                    "file_grant": selected["grant"],
+                    "name": "measured_probability_stress",
+                    "fmt": "ogip",
+                },
+            )
+            stress_source = next(
+                item
+                for item in get(client, "/api/data/")
+                if item["name"] == "measured_probability_stress"
+            )
+            stress_request = {
+                "event_list_name": stress_source["name"],
+                "expected_event_list_id": stress_source["dataset_id"],
+                "output_name": "frozen_measured_probability_stress",
+                "reference_time": stress_fixture["reference_time"],
+                "nbin": 4,
+                "frequency_min": 0.125 - 1024e-5,
+                "frequency_max": 0.125 + 1024e-5,
+                "frequency_count": 2049,
+                "method": "z2_n",
+                "nharm": 2,
+                "background": True,
+            }
+            stress_product = completed_worker(
+                client, capture, post(client, "/api/pulsar/search", stress_request)
+            )
+            stress_export = export_product(
+                client,
+                grant,
+                original_exports,
+                stress_product,
+                "probability-stress",
+                "json",
+            )
+            stress_table, stress_metadata = reader.read_export("json", stress_export)
+            stress_record, stress_oracle = reader.verify_product(
+                "search", stress_table, stress_metadata, stress_fixture
+            )
+            reader.verify_summary(stress_product, stress_record)
+            leading = stress_record["candidates"][0]
+            assert leading["frequency"] == 0.125 and leading["local_p_value"] == 0
+            log_probability = stress_record["inference"]["local_log_p_values"][
+                leading["index"]
+            ]
+            assert log_probability < -1000
+            record(
+                "measured phase-selection stress preserves a finite underflowed local probability without a detection claim",
+                log_probability=log_probability,
+                **stress_oracle,
+            )
+
             # This is an ordinary expensive search within the advertised limits,
             # not a simulated delay or a mocked worker. Root coordinates the
             # final resource-admissible grid with the public configuration.
             cancel_request = {
                 **requests["search"],
                 "output_name": "cancelled_pulsar_search",
-                "frequency_min": 6.5,
-                "frequency_max": 7.5,
-                "frequency_count": 1041,
+                "frequency_min": fixture["frequency"] - 0.0005,
+                "frequency_max": fixture["frequency"] + 0.0005,
+                "frequency_count": 3001,
             }
             submitted = post(client, "/api/pulsar/search", cancel_request)
             running, workers = wait_for_sampling_job(
@@ -430,8 +500,8 @@ def check_pulsar(executable, output):
             workspace = {
                 "version": 1,
                 "fields": {
-                    "pulsarSearchUnsentFrequency": "6.9999999999999999",
-                    "pulsarFoldUnsentReferenceTime": "300000001.000000000001",
+                    "pulsarSearchUnsentFrequency": "0.1149999999999999",
+                    "pulsarFoldUnsentReferenceTime": "133623622.000000000001",
                     "pulsarPhaseogramUnsentName": "separate_next_phaseogram",
                 },
                 "path": "/pulsar/phaseogram",
@@ -491,7 +561,11 @@ def check_pulsar(executable, output):
             restored_source_export = export_product(
                 client, grant, restored_exports, source, "source", "json", native=True
             )
-            assert restored_source_export.read_bytes() == source_export.read_bytes()
+            reader.assert_source_export_continuity(
+                source_export,
+                restored_source_export,
+                products["search"]["source_event_list"],
+            )
             export_paths = {}
             for role, product in products.items():
                 export_paths[role] = {}
@@ -507,6 +581,7 @@ def check_pulsar(executable, output):
                 baselines,
                 export_paths,
                 source_export_path=restored_source_export,
+                source_baseline_path=source_export,
                 summaries=summaries,
             )
             record(
@@ -539,11 +614,38 @@ def check_pulsar(executable, output):
                 epoch_baselines,
                 epoch_export_paths,
                 source_export_path=restored_source_export,
+                source_baseline_path=source_export,
                 summaries=epoch_summaries,
             )
             record(
                 "fresh-reopened epoch-folding search retains full statistics across all three export formats",
                 **epoch_reopened_oracle,
+            )
+            assert (
+                get(
+                    client,
+                    f"/api/pulsar/results/{stress_product['name']}",
+                    expected_result_id=stress_product["result_id"],
+                )
+                == stress_product
+            )
+            for extension in ("ecsv", "json", "fits"):
+                path = export_product(
+                    client,
+                    grant,
+                    restored_exports,
+                    stress_product,
+                    "probability-stress",
+                    extension,
+                )
+                copied, metadata = reader.read_export(extension, path)
+                reader.assert_exact_export(
+                    stress_table, stress_metadata, copied, metadata
+                )
+                if extension == "json":
+                    assert path.read_bytes() == stress_export.read_bytes()
+            record(
+                "measured phase-selection stress remains exact across reopen and all three full export formats"
             )
             assert len(scientific_posts) == before_reopen_posts
             assert get(client, "/api/jobs/") == []
@@ -571,8 +673,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--executable", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument(
+        "--source",
+        type=Path,
+        help="Use the verified original NuSTAR FPMA archive file at this path",
+    )
     arguments = parser.parse_args()
-    check_pulsar(arguments.executable, arguments.output.resolve())
+    check_pulsar(arguments.executable, arguments.output.resolve(), arguments.source)
 
 
 if __name__ == "__main__":

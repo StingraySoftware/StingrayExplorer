@@ -191,11 +191,31 @@ that the completed 105,886-byte ASCA file keeps SHA256
 `569c65164cb992c1d736c0e03ebfffa92a388aed3c08d4d918726876bfe13bd6`, and that
 the actual workspace exits cleanly. The `--resume` and `--quit-only` options
 preserve a completed artifact when isolating cancellation or shutdown recovery.
-Three explicitly pending renderer cases retain the exact identities for native
-issuer rejection, an extra terminal event after confirmed completion, and
-terminal completion on a same-dialog retry. Their original assertions are
-in FileBrowserDialog.legacy-reference.txt and no simulated IPC or transfer
-executes in the renderer suite.
+For genuine same-dialog cancellation and full retry, use the additional
+option `--retry-complete`. The real GTK picker saves the distinct NICER
+unfiltered archived event file `ni2300020114_0mpu7_ufa.evt.gz` for observation
+2300020114. The first transfer is cancelled at measured progress. The dialog
+and selected file stay in place, the output and private staging are absent,
+and no dataset catalog refresh occurs. A second native selection of the same
+destination completes the 79,936,150-byte transfer, reports 76.2 MB and
+invokes exactly one actual authenticated dataset catalog refresh. The fresh
+workspace remains empty. Its SHA256 is
+`e8418dea383b1f4adc2a4b8103e6fd8783a9f220678bdd386cec765f1cb511dc`.
+Independent FITS reading verifies all ten HDU checksums and datasums, 4,429,420
+event rows, four main GTIs and four per MPU, TT LOCAL, TIMEZERO −1 s, and
+52 detectors. Combine `--retry-complete --quit-only` only to retain a completed
+artifact during isolated clean-exit recovery without repeating the download.
+The `--issuer-race` option uses a separate isolated desktop. It briefly pauses
+only its verified Python child while real GTK chooses an empty agent-owned
+destination parent, removes that parent, and resumes the child. The genuine
+native file-grant issuer returns HTTP 400, the dialog remains open with a
+sanitized failure notification, the backend is ready, and no archive POST,
+dataset catalog refresh or file mutation occurs outside the removed empty
+test parent. Both modes exit cleanly. One renderer regression remains
+explicitly pending, the adverse extra terminal event following confirmed
+completion. The unavailable condition and original assertions remain in
+FileBrowserDialog.test.tsx and FileBrowserDialog.legacy-reference.txt. No
+simulated IPC or transfer executes in the renderer suite.
 The renderer API check uses real test-session native grants and the actual
 download SSE route. It saves the distinct ASCA screened event
 `ad60000000g200270l.evt.gz` from sequence 60000000 (61,289 bytes, SHA256
@@ -1265,6 +1285,17 @@ cell against the verified measured photon times and GTIs using independent
 histograms, Fourier sums, exposure integration and matching public Stingray
 calculations. It reads complete ECSV, JSON and FITS,
 including full source snapshots and numerical arrays beyond display previews.
+Scientific product JSON bytes must match before and after reopening. The
+native event-list JSON additionally records the actual exporting backend
+session in its final history entry; its dataset ID, prior history and every
+other scientific value must stay exact.
+
+If the native export automation is interrupted after a successful project save,
+the fresh-profile mode accepts `--resume-exports /path/to/previous-output`
+alongside `--reopen-project`, `--expected-summary`, and `--expected-draft`.
+It reopens the exact saved project, retains already completed export files,
+finishes the remaining native export operations and independently verifies all
+formats. It submits no scientific calculations.
 
 Packaged reports bind actual ASAR and executable bytes to the immutable
 manifest; source-mode reports record the source revision, built renderer and

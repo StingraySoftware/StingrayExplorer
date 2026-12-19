@@ -1,7 +1,8 @@
-"""Independently verify complete Pulsar exports and coherent-event fixtures.
+"""Independently verify complete Pulsar exports and measured event extractions.
 
-Only the public ECSV, JSON and FITS formats and explicit scientific equations
-are used here.  Application codecs, timing kernels and product validators are
+Only the public ECSV, JSON and FITS formats, explicit scientific equations and
+matching public Stingray algorithms for measured observations are used here.
+Application codecs, timing kernels and product validators are
 deliberately not imported.  Pre-save JSON files are exact references for the
 files exported after a fresh process has reopened the saved project.
 """
@@ -26,6 +27,7 @@ from scipy.stats import chi2
 KINDS = ("search", "fold", "phaseogram")
 FORMATS = ("ecsv", "json", "fits")
 BOOLEAN_COLUMNS = {"valid_exposure", "valid_exposure_matrix", "phase_exposure_uniform"}
+MEASURED_SCHEMA = "stingray-explorer.measured-pulsar-fixture.v2"
 
 
 def semantic_timing_value(field, value):
@@ -211,7 +213,13 @@ def direct_exposure(gti, frequency, reference_time, phase_edges, phase0=0.0):
     exposure = np.zeros(len(edges) - 1, dtype=np.longdouble)
     for start, stop in np.asarray(gti, dtype=np.longdouble):
         assert start < stop
-        left, right = _relative_seconds([start, stop], reference_time) * frequency + np.longdouble(phase0)
+        # Drop the common integer cycles before evaluating the primitive.
+        # Subtracting two large cumulative values loses a tiny interval on
+        # hosts whose longdouble is binary64. The interval width comes from
+        # the actual time endpoints, rather than a difference of rounded cycles.
+        left = _relative_seconds([start], reference_time)[0] * frequency + np.longdouble(phase0)
+        left -= np.floor(left)
+        right = left + (stop - start) * frequency
         exposure += (
             _periodic_primitive(right, edges[:-1], edges[1:])
             - _periodic_primitive(left, edges[:-1], edges[1:])
@@ -305,7 +313,7 @@ def decode_exact_array(encoded):
 
 
 def verify_source_snapshot(snapshot, fixture):
-    """Bind each full product to all independently generated native photons."""
+    """Bind each full product to every independently verified photon."""
     identity = snapshot["identity"]
     assert set(identity) == {"name", "result_id", "backend_session_id"}
     assert all(isinstance(value, str) and value for value in identity.values())
@@ -327,6 +335,9 @@ def verify_source_snapshot(snapshot, fixture):
         assert semantic_timing_value(key, actual_metadata.get(key)) == semantic_timing_value(key, expected_metadata.get(key)), key
     assert expected_metadata["barycentric_correction_applied"] is False
     assert semantic_timing_value("timeref", actual_metadata.get("timeref")) == "local"
+    if fixture.get("schema") == MEASURED_SCHEMA:
+        assert expected_metadata["clockapp"] is False
+        assert not Decimal(str(actual_metadata.get("dt") or 0))
     assert isinstance(snapshot["source_digest"], str) and len(snapshot["source_digest"]) == 64
     actual_digest = hashlib.sha256(np.asarray(times, dtype="<f8").tobytes()).hexdigest()
     assert actual_digest == fixture["event_times_float64_le_sha256"]
@@ -343,6 +354,9 @@ def verify_source_export(path, fixture, source_identity):
     assert "time" in table.colnames
     assert not np.ma.getmaskarray(table["time"]).any()
     np.testing.assert_array_equal(table["time"], fixture["event_times"])
+    if fixture.get("schema") == MEASURED_SCHEMA:
+        assert "pi" in table.colnames
+        np.testing.assert_array_equal(table["pi"], fixture["event_pi"])
     assert u.Unit(table["time"].unit) == u.s
     np.testing.assert_array_equal(metadata["gti"], fixture["gti"])
     assert metadata["gti_status"] == "present"
@@ -352,12 +366,51 @@ def verify_source_export(path, fixture, source_identity):
             assert identity[key] == source_identity[key]
         if "name" in identity:
             assert identity["name"] == source_identity["name"]
+    history = metadata.get("event_export_history", [])
+    if history:
+        assert all(isinstance(item, dict) and set(item) == {"name", "result_id", "backend_session_id"}
+                   and all(isinstance(value, str) and value for value in item.values()) for item in history)
+        assert history[-1]["name"] == source_identity["name"]
+        assert history[-1]["result_id"] == source_identity["result_id"]
     assert Decimal(str(metadata["mjdref"])) == Decimal(str(fixture["timing_metadata"]["mjdref"]))
     for key in ("timesys", "timeref", "ephem"):
         assert semantic_timing_value(key, metadata.get(key)) == semantic_timing_value(key, fixture["timing_metadata"].get(key)), key
     return {"native_event_times_checked": len(table),
-            "native_export_identity_available": identity is not None,
+            "native_export_identity_available": identity is not None or bool(history),
+            "native_export_session_id": history[-1]["backend_session_id"] if history else None,
             "receipt": file_receipt(path)}
+
+
+def assert_source_export_continuity(reference_path, restored_path, source_identity=None):
+    """Keep every source value exact and recognise the actual export session.
+
+    Modern identified EventList exports record the exporting backend session
+    in a final history entry. Reopening a saved project preserves the dataset
+    ID and existing history, while its next export belongs to the new backend.
+    Older exports without this entry must remain byte-identical.
+    """
+    reference_bytes = Path(reference_path).read_bytes()
+    restored_bytes = Path(restored_path).read_bytes()
+    reference, restored = json.loads(reference_bytes), json.loads(restored_bytes)
+    before = reference["metadata"].get("event_export_history")
+    after = restored["metadata"].get("event_export_history")
+    if before is None and after is None:
+        assert reference_bytes == restored_bytes, "Native export bytes changed"
+        return {"native_export_history_available": False, "source_values_exact": True}
+    assert isinstance(before, list) and before and isinstance(after, list) and after
+    assert before[:-1] == after[:-1], "Prior native export history changed"
+    for item in (before[-1], after[-1]):
+        assert set(item) == {"name", "result_id", "backend_session_id"}
+        assert all(isinstance(value, str) and value for value in item.values())
+    assert before[-1]["name"] == after[-1]["name"]
+    assert before[-1]["result_id"] == after[-1]["result_id"]
+    if source_identity is not None:
+        assert before[-1] == source_identity
+    original_session, current_session = before[-1]["backend_session_id"], after[-1]["backend_session_id"]
+    after[-1]["backend_session_id"] = original_session
+    assert reference == restored, "Native measured arrays or other export metadata changed"
+    return {"native_export_history_available": True, "source_values_exact": True,
+            "original_export_session_id": original_session, "restored_export_session_id": current_session}
 
 
 def reconstruct_record(kind, table, metadata):
@@ -535,6 +588,23 @@ def verify_product(kind, table, metadata, fixture):
     quantized = dt is not None and Decimal(str(dt)) > 0
     phase_edges = np.linspace(0, 1, nbin + 1)
     report = {"kind": kind, **source_report, "full_rows_checked": len(table)}
+    measured = fixture["schema"] == MEASURED_SCHEMA
+    if measured:
+        from stingray.pulse.pulsar import ef_profile_stat, phase_exposure, pulse_phase, z_n_events
+
+        relative = np.asarray(_relative_seconds(times, epoch), dtype=float)
+        relative_gtis = np.asarray(_relative_seconds(gti, epoch), dtype=float)
+
+        def direct_stingray_profile(frequency):
+            phases = pulse_phase(relative, frequency)
+            return phases, np.histogram(phases, phase_edges)[0]
+
+        def direct_stingray_exposure(frequency, intervals):
+            if not len(intervals):
+                return np.zeros(nbin)
+            window = phase_exposure(intervals[0, 0], intervals[-1, 1], 1/frequency,
+                                    nbin=nbin, gti=intervals)
+            return window * (np.diff(intervals).sum() / window.sum())
     if kind == "search":
         frequencies = np.linspace(settings["frequency_min"], settings["frequency_max"], settings["frequency_count"])
         np.testing.assert_array_equal(arrays["frequencies"], frequencies)
@@ -554,6 +624,12 @@ def verify_product(kind, table, metadata, fixture):
                 cosine.append([float(np.cos(2 * np.pi * harmonic * phases).sum()) for harmonic in range(1, settings["nharm"] + 1)])
                 sine.append([float(np.sin(2 * np.pi * harmonic * phases).sum()) for harmonic in range(1, settings["nharm"] + 1)])
                 statistics.append(direct_z2(times, frequency, epoch, settings["nharm"]))
+            if measured:
+                direct_phases, direct_profile = direct_stingray_profile(frequency)
+                np.testing.assert_array_equal(profile, direct_profile)
+                direct_statistic = (ef_profile_stat(direct_profile) if settings["method"] == "epoch_folding"
+                                    else z_n_events(direct_phases, settings["nharm"]))
+                np.testing.assert_allclose(arrays["statistics"][index], direct_statistic, rtol=2e-12, atol=2e-10)
         np.testing.assert_allclose(arrays["statistics"], statistics, rtol=1e-10, atol=1e-8)
         if settings["method"] == "z2_n":
             np.testing.assert_allclose(arrays["harmonic_cos_sums"], cosine, rtol=1e-10, atol=1e-8)
@@ -572,6 +648,12 @@ def verify_product(kind, table, metadata, fixture):
         tolerance = 2 / summary["elapsed_duration"] + np.max(np.diff(frequencies))
         assert abs(record["candidates"][0]["frequency"] - fixture["frequency"]) <= tolerance
         report.update(frequencies_checked=len(frequencies), frequency_profile_cells_checked=len(frequencies) * nbin, event_frequency_pairs_checked=len(times) * len(frequencies), local_probability_references_checked=references, candidates_checked=len(ranked), best_sampled_frequency=record["candidates"][0]["frequency"], coherent_fixture_frequency=fixture["frequency"])
+        if measured:
+            for index in {0, int(ranked[0]), len(frequencies)-1}:
+                np.testing.assert_allclose(arrays["exposure_profiles"][index],
+                                           direct_stingray_exposure(frequencies[index], relative_gtis),
+                                           rtol=2e-12, atol=2e-8)
+            report.update(stingray_grid_statistics_checked=len(frequencies), stingray_exposure_trials_checked=3)
     else:
         np.testing.assert_array_equal(arrays["phase_edges"], phase_edges)
         np.testing.assert_array_equal(arrays["phase_centers"], (phase_edges[:-1] + phase_edges[1:]) / 2)
@@ -582,6 +664,13 @@ def verify_product(kind, table, metadata, fixture):
         _verify_rates(arrays["counts"], arrays["exposure"], arrays["rate"], arrays["rate_error"], arrays["valid_exposure"])
         statistic = direct_ef(profile) if profile.sum() else 0.0
         np.testing.assert_allclose(record["statistic"], statistic, rtol=1e-12, atol=1e-12)
+        if measured:
+            direct_phases, direct_profile = direct_stingray_profile(settings["frequency"])
+            np.testing.assert_array_equal(profile, direct_profile)
+            np.testing.assert_allclose(record["statistic"], ef_profile_stat(direct_profile), rtol=2e-12, atol=2e-10)
+            np.testing.assert_allclose(window, direct_stingray_exposure(settings["frequency"], relative_gtis),
+                                       rtol=2e-12, atol=2e-8)
+            report.update(stingray_phase_profile_cells_checked=nbin)
         references = verify_inference(record["inference"], [record["statistic"]], profile, window, "epoch_folding", 1, gti, [settings["frequency"]], quantized=quantized)
         report.update(phase_bins_checked=nbin, selected_photons_counted=int(profile.sum()), local_probability_references_checked=references)
         if kind == "phaseogram":
@@ -595,6 +684,15 @@ def verify_product(kind, table, metadata, fixture):
             _verify_rates(matrix, arrays["exposure_matrix"], arrays["rate_matrix"], arrays["rate_error_matrix"], arrays["valid_exposure_matrix"])
             np.testing.assert_array_equal(matrix.sum(axis=0), arrays["counts"])
             np.testing.assert_allclose(exposure.sum(axis=0), arrays["exposure"], rtol=1e-11, atol=1e-10)
+            if measured:
+                direct_matrix = np.histogram2d(relative, direct_phases, bins=(time_edges, phase_edges))[0]
+                np.testing.assert_array_equal(matrix, direct_matrix)
+                for i, (start, stop) in enumerate(zip(time_edges[:-1], time_edges[1:], strict=True)):
+                    clipped = np.column_stack((np.maximum(relative_gtis[:, 0], start), np.minimum(relative_gtis[:, 1], stop)))
+                    nonempty = clipped[clipped[:, 1] > clipped[:, 0]]
+                    np.testing.assert_allclose(exposure[i], direct_stingray_exposure(settings["frequency"], nonempty),
+                                               rtol=2e-12, atol=2e-8)
+                report.update(stingray_phaseogram_cells_checked=matrix.size)
             report.update(time_bins_checked=settings["nt"], phaseogram_cells_checked=matrix.size, zero_exposure_cells_checked=int(np.count_nonzero(exposure == 0)))
     return record, report
 
@@ -648,7 +746,7 @@ def verify_summary(summary, record):
             "original_frequency_count": display.get("original_frequency_count")}
 
 
-def validate_exports(fixture_path, baselines, paths, *, source_export_path=None, summaries=None):
+def validate_exports(fixture_path, baselines, paths, *, source_export_path=None, source_baseline_path=None, summaries=None):
     """Verify full pre-save products, any supplied format copies and views.
 
     ``baselines`` maps search/fold/phaseogram to JSON export paths; ``paths``
@@ -659,7 +757,7 @@ def validate_exports(fixture_path, baselines, paths, *, source_export_path=None,
     assert set(paths) == set(KINDS)
     fixture_path = Path(fixture_path)
     fixture = json.loads(fixture_path.read_text())
-    assert fixture["schema"] == "stingray-explorer.independent-pulsar-fixture.v1"
+    assert fixture["schema"] in (MEASURED_SCHEMA, "stingray-explorer.independent-pulsar-fixture.v1")
     assert fixture["photons"] == len(fixture["event_times"])
     records, products, copies, projections = {}, [], [], []
     for kind in KINDS:
@@ -690,6 +788,8 @@ def validate_exports(fixture_path, baselines, paths, *, source_export_path=None,
     source_report = None
     if source_export_path is not None:
         source_report = verify_source_export(source_export_path, fixture, identities[0])
+        if source_baseline_path is not None:
+            source_report["continuity"] = assert_source_export_continuity(source_baseline_path, source_export_path, identities[0])
     return {
         "schema": "stingray-explorer.independent-pulsar-export-verification.v1",
         "status": "passed", "fixture": file_receipt(fixture_path),
@@ -710,13 +810,14 @@ def _main():
         parser.add_argument(f"--{kind}-summary", type=Path)
     parser.add_argument("--directory", required=True, type=Path)
     parser.add_argument("--source-export", type=Path)
+    parser.add_argument("--source-baseline", type=Path)
     parser.add_argument("--report", type=Path)
     arguments = parser.parse_args()
     baselines = {kind: getattr(arguments, f"{kind}_baseline") for kind in KINDS}
     paths = {kind: {format_name: arguments.directory / f"{kind}.{format_name}" for format_name in FORMATS} for kind in KINDS}
     summary_paths = {kind: getattr(arguments, f"{kind}_summary") for kind in KINDS}
     assert all(summary_paths.values()) or not any(summary_paths.values()), "Pass all three bounded-view summaries together"
-    report = validate_exports(arguments.fixture, baselines, paths, source_export_path=arguments.source_export, summaries=summary_paths if all(summary_paths.values()) else None)
+    report = validate_exports(arguments.fixture, baselines, paths, source_export_path=arguments.source_export, source_baseline_path=arguments.source_baseline, summaries=summary_paths if all(summary_paths.values()) else None)
     encoded = json.dumps(report, indent=2, allow_nan=False)
     if arguments.report is not None:
         arguments.report.write_text(encoded + "\n")

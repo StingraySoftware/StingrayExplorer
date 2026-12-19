@@ -1,20 +1,23 @@
 /**
  * Native Pulsar search, candidate handoff, folding, phaseogram and persistence.
- * Only native chooser path selection is automated. Scientific workers, project
- * operations and exports are real, with an empty PATH and isolated profile.
+ * Actual native choosers, scientific workers, project operations and exports.
+ * Packaged runs use an empty PATH; Linux source-mode runs bind the actual
+ * preview build and its locked backend in an isolated profile.
  */
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { createHash } from 'node:crypto';
-import { appendFileSync, writeFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
+import { appendFileSync, writeFileSync, constants } from 'node:fs';
+import { access, copyFile, mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { startProcessMetrics } from './process_metrics.mjs';
 import { recordApplicationProcesses, watchFreshOpenRequests } from './native_evidence.mjs';
+import { nativeMacosPicker } from './native-macos-picker.mjs';
 
 const { values } = parseArgs({ options: {
   app: { type: 'string' },
@@ -23,19 +26,34 @@ const { values } = parseArgs({ options: {
   'expected-summary': { type: 'string' }, 'expected-draft': { type: 'string' },
   'exercise-unsaved-quit': { type: 'boolean', default: false },
   'disconnect-inspector-on-quit': { type: 'boolean', default: false },
+  'source-mode': { type: 'boolean', default: false }, 'source-revision': { type: 'string' },
+  'fixture-source': { type: 'string' },
+  'resume-exports': { type: 'string' },
 } });
-assert.ok(values.app, 'Pass --app /absolute/path/Stingray Explorer.app');
-assert.match(values['app-manifest-sha256'] ?? '', /^[a-f0-9]{64}$/, 'Pass --app-manifest-sha256 from the immutable-app proof');
+assert.ok(!values['resume-exports'] || values['reopen-project'], 'Resuming exports requires the original saved project');
+const sourceMode = values['source-mode'];
+if (sourceMode) {
+  assert.equal(process.platform, 'linux', 'Source acceptance requires a private Linux Xvfb/D-Bus session');
+  assert.match(values['source-revision'] ?? '', /^[a-f0-9]{40}$/, 'Pass the actual source revision used for the build');
+} else {
+  assert.ok(values.app, 'Pass --app /absolute/path/Stingray Explorer.app (macOS) or the packaged executable (Linux)');
+  assert.match(values['app-manifest-sha256'] ?? '', /^[a-f0-9]{64}$/, 'Pass --app-manifest-sha256 from the immutable-app proof');
+}
 const root = values.root ? resolve(values.root) : resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const bundle = await realpath(resolve(values.app));
 const harnessPath = fileURLToPath(import.meta.url);
+const harnessDirectory = dirname(harnessPath);
 const harnessSourceSha256 = createHash('sha256').update(await readFile(harnessPath)).digest('hex');
-const binaries = await readdir(join(bundle, 'Contents/MacOS'));
-assert.equal(binaries.length, 1);
-const executable = join(bundle, 'Contents/MacOS', binaries[0]);
 const requireProject = createRequire(join(root, 'package.json'));
 const requireTools = values['tools-dir'] ? createRequire(join(resolve(values['tools-dir']), 'package.json')) : requireProject;
 const { _electron: electron } = requireTools('playwright');
+const bundle = sourceMode ? await realpath(root) : process.platform === 'darwin' ? await realpath(resolve(values.app)) : dirname(await realpath(resolve(values.app)));
+let executable;
+if (sourceMode) executable = await realpath(requireProject('electron'));
+else if (process.platform === 'darwin') {
+  const binaries = await readdir(join(bundle, 'Contents/MacOS'));
+  assert.equal(binaries.length, 1);
+  executable = join(bundle, 'Contents/MacOS', binaries[0]);
+} else executable = await realpath(resolve(values.app));
 const outputCandidate = values.output ? resolve(values.output) : await mkdtemp(join(tmpdir(), 'stingray-pulsar-workflow-'));
 await mkdir(outputCandidate, { recursive: true });
 const output = await realpath(outputCandidate);
@@ -47,21 +65,28 @@ const isolatedTemporaryDirectory = join(output, 'isolated-tmp');
 await Promise.all([workingDirectory, emptyToolPath, isolatedTemporaryDirectory].map((path) => mkdir(path)));
 const hostPython = values.python ? resolve(values.python) : join(root, '.pixi/envs/default/bin/python');
 const fixture = join(output, 'pulsar_observation.evt');
-const fixturePath = join(output, 'coherent-observation.json');
-const fixtureGeneratorPath = join(root, 'e2e/create_pulsar_fixture.py');
+const fixturePath = join(output, 'measured-observation.json');
+const stressFixture = join(output, 'pulsar_probability_stress.evt');
+const stressFixturePath = join(output, 'measured-probability-stress.json');
+const fixtureGeneratorPath = join(harnessDirectory, 'create_pulsar_fixture.py');
 const fixtureGeneratorSha256 = createHash('sha256').update(await readFile(fixtureGeneratorPath)).digest('hex');
+const sourceArgs = values['fixture-source'] ? ['--source', resolve(values['fixture-source'])] : [];
 const fixtureSummary = values['reopen-project'] ? null : JSON.parse(execFileSync(hostPython,
-  [fixtureGeneratorPath, fixture, '--summary', fixturePath], { encoding: 'utf8' }));
+  [fixtureGeneratorPath, fixture, '--summary', fixturePath, ...sourceArgs], { encoding: 'utf8' }));
+const stressSummary = values['reopen-project'] ? null : JSON.parse(execFileSync(hostPython,
+  [fixtureGeneratorPath, stressFixture, '--summary', stressFixturePath, '--probability-stress', ...sourceArgs], { encoding: 'utf8' }));
 const project = join(output, 'pulsar-workspace.srproj');
 const projectCopy = join(output, 'pulsar-workspace-copy.srproj');
 const expectedSummaryPath = join(output, 'expected-pulsar-summary.json');
 const expectedDraftPath = join(output, 'expected-pulsar-drafts.json');
-const readerPath = join(root, 'e2e/verify_pulsar_exports.py');
+const readerPath = join(harnessDirectory, 'verify_pulsar_exports.py');
 const readerSourceSha256 = createHash('sha256').update(await readFile(readerPath)).digest('hex');
-const appAsarPath = join(bundle, 'Contents/Resources/app.asar');
+const appAsarPath = sourceMode ? join(bundle, 'dist/index.html') : join(bundle, process.platform === 'darwin' ? 'Contents/Resources/app.asar' : 'resources/app.asar');
 const applicationBinding = {
-  manifest_sha256: values['app-manifest-sha256'],
-  asar_sha256: createHash('sha256').update(await readFile(appAsarPath)).digest('hex'),
+  mode: sourceMode ? 'linux-source' : 'packaged',
+  ...(sourceMode ? { source_revision: values['source-revision'], renderer_index_sha256: createHash('sha256').update(await readFile(appAsarPath)).digest('hex'),
+    electron_main_sha256: createHash('sha256').update(await readFile(join(bundle, 'dist-electron/main.js'))).digest('hex') }
+    : { manifest_sha256: values['app-manifest-sha256'], asar_sha256: createHash('sha256').update(await readFile(appAsarPath)).digest('hex') }),
   executable_sha256: createHash('sha256').update(await readFile(executable)).digest('hex'),
 };
 const productKinds = ['search', 'fold', 'phaseogram'];
@@ -79,7 +104,7 @@ const scientificCounterKeys = ['searches', 'folds', 'phaseograms', 'other_scient
 const scientificCounts = Object.fromEntries(scientificCounterKeys.map((key) => [key, 0]));
 const scientificPostSnapshots = [], scientificRequests = [];
 let debuggerDrainObserved = false, quitRequested = false, applicationExitReceipt = null;
-let electronApp, applicationProcess, page, metrics, memoryReport;
+let electronApp, applicationProcess, page, metrics, memoryReport, previewServer;
 let successfulQuit = false, ownedChildren = [];
 function scientificPosts(label) {
   const snapshot = { label, at_epoch_ms: Date.now(), ...scientificCounts };
@@ -152,9 +177,21 @@ async function clickMenu(labels) {
   }, labels);
 }
 
-async function choose(label, option) {
+async function choose(label, option, whileOpen = null) {
   await page.getByRole('combobox', { name: label, exact: true }).click();
-  await page.getByRole('option', { name: option }).click();
+  if (whileOpen) await whileOpen();
+  const item = page.getByRole('option', { name: option });
+  // The dialog/menu transition may reposition the option after it becomes
+  // visible. Select the actual focused option by keyboard, then verify that
+  // the controlled value changed and the popup closed before advancing.
+  await item.focus();
+  await item.press('Enter');
+  await poll(async () => {
+    const control = page.getByRole('combobox', { name: label, exact: true });
+    if (!await control.isVisible()) return false;
+    const text = (await control.textContent())?.trim() ?? '';
+    return typeof option === 'string' ? text === option : option.test(text);
+  }, Boolean, `selected actual ${label}: ${option}`, 30_000);
 }
 
 async function navigate(path, heading) {
@@ -162,22 +199,25 @@ async function navigate(path, heading) {
   await page.getByRole('heading', { name: heading, exact: true }).waitFor();
 }
 
-async function selectDialog(kind, path) {
-  await electronApp.evaluate(({ dialog }, selection) => {
-    if (selection.kind === 'open') {
-      dialog.showOpenDialogSync = () => [selection.path];
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [selection.path] });
-    } else {
-      dialog.showSaveDialogSync = () => selection.path || undefined;
-      dialog.showSaveDialog = async () => selection.path
-        ? ({ canceled: false, filePath: selection.path }) : ({ canceled: true });
-    }
-  }, { kind, path });
+async function selectDialog(kind, path, action) {
+  if (process.platform === 'darwin') {
+    await nativeMacosPicker(applicationProcess.pid, path, action, kind === 'save');
+  } else {
+    // The XTest helper targets a viewable genuine GTK chooser on the
+    // caller's private Xvfb display. No Electron dialog methods are replaced.
+    const picker = join(harnessDirectory, 'native-linux-workspace-picker.py');
+    const input = spawn('/usr/bin/python3', [picker, 'select', path], { stdio: 'inherit' });
+    await Promise.all([action(), once(input, 'exit').then(([code]) => assert.equal(code, 0, 'Actual native GTK chooser selection'))]);
+  }
 }
 
 async function responseAfter(endpoint, action) {
+  // Opening large full scientific records on a fresh backend includes their
+  // exact numerical integrity checks. Permit the same bounded wait as a
+  // scientific worker without weakening any acceptance assertion.
+  const timeout = endpoint.startsWith('/api/projects/') ? 600_000 : 120_000;
   const pending = page.waitForResponse((response) =>
-    new URL(response.url()).pathname === endpoint && response.request().method() === 'POST', { timeout: 120_000 })
+    new URL(response.url()).pathname === endpoint && response.request().method() === 'POST', { timeout })
     .then((response) => ({ response }), (error) => ({ error }));
   await action();
   const outcome = await pending;
@@ -204,7 +244,7 @@ function jobRecord(id) {
 
 async function processChildren() {
   return JSON.parse(execFileSync(hostPython, ['-c',
-    'import json,psutil,sys\nitems=[]\nfor p in psutil.Process(int(sys.argv[1])).children(recursive=True):\n try:\n  args=p.cmdline(); items.append({"pid":p.pid,"created":p.create_time(),"executable":p.exe(),"frozen_worker":"--multiprocessing-fork" in args})\n except (psutil.NoSuchProcess,psutil.AccessDenied): pass\nprint(json.dumps(items))',
+    'import json,psutil,sys\nitems=[]\nfor p in psutil.Process(int(sys.argv[1])).children(recursive=True):\n try:\n  args=p.cmdline(); items.append({"pid":p.pid,"created":p.create_time(),"executable":p.exe(),"scientific_worker":"--multiprocessing-fork" in args})\n except (psutil.NoSuchProcess,psutil.AccessDenied): pass\nprint(json.dumps(items))',
     String(applicationProcess.pid)], { encoding: 'utf8' }));
 }
 
@@ -220,8 +260,11 @@ async function runScientificJob({ endpoint, button, kind, timeout = 600_000 }) {
   const workers = await poll(async () => {
     jobRecord(started.data.job_id);
     return processChildren();
-  }, (children) => children.some((child) => child.frozen_worker), `${kind} frozen scientific worker`);
-  assert.ok(workers.filter((child) => child.frozen_worker).every((child) => child.executable.startsWith(bundle)));
+  }, (children) => children.some((child) => child.scientific_worker), `${kind} actual scientific worker`);
+  if (sourceMode) {
+    const backendExecutable = await realpath(join(root, '.pixi/envs/default/bin/python'));
+    assert.ok(workers.filter((child) => child.scientific_worker).every((child) => child.executable === backendExecutable));
+  } else assert.ok(workers.filter((child) => child.scientific_worker).every((child) => child.executable.startsWith(bundle)));
   ownedChildren.push(...workers);
   const completed = await poll(() => jobRecord(started.data.job_id), (item) => Boolean(item?.result), `${kind} complete result`, timeout);
   assert.equal(completed.result.success, true);
@@ -233,12 +276,12 @@ async function quiescentScientificJobs(label) {
     const statuses = submittedJobIds.map((row) => jobStates.get(row.id)?.job?.status);
     const panelText = await page.getByText('Jobs', { exact: true }).evaluate((element) =>
       element.parentElement?.parentElement?.parentElement?.parentElement?.textContent ?? '');
-    const workers = (await processChildren()).filter((child) => child.frozen_worker);
+    const workers = (await processChildren()).filter((child) => child.scientific_worker);
     return { statuses, panelText, workers };
   }, ({ statuses, panelText, workers }) => statuses.every((status) => ['completed', 'cancelled'].includes(status))
       && (panelText.includes('No active jobs') || (statuses.length === 0 && panelText.includes('No jobs running or completed')))
       && workers.length === 0,
-  'terminal public job responses, reconciled sidebar and zero frozen workers', 60_000);
+  'terminal public job responses, reconciled sidebar and zero worker processes', 60_000);
   return captureJobStatus(label);
 }
 
@@ -272,14 +315,17 @@ async function assertDraftInputs(fields) {
   }
 }
 
-async function configureSearch(name, count = 2049, method = 'Z²ₙ (unbinned)') {
+async function configureSearch(name, count = 2049, method = 'Z²ₙ (unbinned)', summary = fixtureSummary) {
   await choose('Search method', method);
+  const stress = summary.probability_stress;
+  const low = summary.frequency - (stress ? 1024e-5 : 60e-6);
+  const high = summary.frequency + (stress ? 1024e-5 : 60e-6);
   await fillFields({
-    'Store result as': name, 'Reference epoch (s)': '300000000',
-    'Minimum frequency (Hz)': '6.875', 'Maximum frequency (Hz)': '7.375',
-    'Frequency samples': count, 'Phase bins': 64,
+    'Store result as': name, 'Reference epoch (s)': summary.reference_time,
+    'Minimum frequency (Hz)': low, 'Maximum frequency (Hz)': high,
+    'Frequency samples': count, 'Phase bins': stress ? 4 : 64,
   });
-  if (method === 'Z²ₙ (unbinned)') await page.getByLabel('Harmonics', { exact: true }).fill('1');
+  if (method === 'Z²ₙ (unbinned)') await page.getByLabel('Harmonics', { exact: true }).fill('2');
 }
 
 async function expectProduct(kind, product, { readOnly = false } = {}) {
@@ -309,14 +355,13 @@ async function inspectRestoredPulsar(renderer, expected, drafts) {
 }
 
 async function exportProduct(format, destination, product, { eventDataset = false } = {}) {
-  await selectDialog('save', destination);
   await clickMenu(['File', 'Export...']);
   await page.getByRole('tab', { name: 'Export / conversion', exact: true }).waitFor();
-  await page.getByRole('combobox', { name: 'Loaded object', exact: true }).click();
-  assert.equal(await page.getByRole('option', { name: /^native_cancelled_pulsar_search / }).count(), 0, 'Cancellation must not publish a partial search');
-  await page.getByRole('option', { name: new RegExp(`^${product.name} `) }).click();
+  await choose('Loaded object', new RegExp(`^${product.name} `), async () => {
+    assert.equal(await page.getByRole('option', { name: /^native_cancelled_pulsar_search / }).count(), 0, 'Cancellation must not publish a partial search');
+  });
   await choose('Format', format.toUpperCase());
-  await page.getByRole('button', { name: 'Choose destination', exact: true }).click();
+  await selectDialog('save', destination, () => page.getByRole('button', { name: 'Choose destination', exact: true }).click());
   const response = await responseAfter('/api/utilities/io/export', () => page.getByRole('button', { name: 'Export', exact: true }).click());
   if (eventDataset) {
     assert.equal(response.data.object_type, 'event_list');
@@ -326,17 +371,64 @@ async function exportProduct(format, destination, product, { eventDataset = fals
   return response;
 }
 
-async function independentReadback() {
+async function independentReadback(referenceDirectory = output) {
   const reportPath = join(output, 'independent-export-readback.json');
   const result = JSON.parse(execFileSync(hostPython, [readerPath,
-    '--fixture', fixturePath, '--search-baseline', productBaselines.search,
-    '--fold-baseline', productBaselines.fold, '--phaseogram-baseline', productBaselines.phaseogram,
-    '--search-summary', productSummaryPaths.search, '--fold-summary', productSummaryPaths.fold,
-    '--phaseogram-summary', productSummaryPaths.phaseogram,
-    '--directory', output, '--source-export', sourceExport, '--report', reportPath,
+    '--fixture', join(referenceDirectory, 'measured-observation.json'), '--search-baseline', join(referenceDirectory, 'search-baseline.json'),
+    '--fold-baseline', join(referenceDirectory, 'fold-baseline.json'), '--phaseogram-baseline', join(referenceDirectory, 'phaseogram-baseline.json'),
+    '--search-summary', join(referenceDirectory, 'search-view.json'), '--fold-summary', join(referenceDirectory, 'fold-view.json'),
+    '--phaseogram-summary', join(referenceDirectory, 'phaseogram-view.json'),
+    '--directory', output, '--source-export', sourceExport,
+    '--source-baseline', join(referenceDirectory, 'native-events-baseline.json'), '--report', reportPath,
   ], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }));
   assert.equal(result.status, 'passed');
   return result;
+}
+
+async function verifyEventExportReceipt(path, response) {
+  const native = JSON.parse(await readFile(path, 'utf8'));
+  const history = native.metadata.event_export_history;
+  if (history) {
+    // The exporting backend session is provenance of this new export, while
+    // the original project and source dataset identity remain unchanged.
+    assert.deepEqual(history.at(-1), response.data.result_identity);
+  }
+}
+
+function independentSearchReadback(fixtureMetadata, exported, summaryPath) {
+  return JSON.parse(execFileSync(hostPython, ['-B', '-c',
+    'import importlib.util,json,sys\nspec=importlib.util.spec_from_file_location("reader",sys.argv[1]); reader=importlib.util.module_from_spec(spec); spec.loader.exec_module(reader)\nfixture=json.load(open(sys.argv[2])); table,metadata=reader.read_export("json",sys.argv[3]); record,report=reader.verify_product("search",table,metadata,fixture); reader.verify_summary(json.load(open(sys.argv[4])),record); print(json.dumps(report))',
+    readerPath, fixtureMetadata, exported, summaryPath], { encoding: 'utf8', maxBuffer: 16*1024*1024 }));
+}
+
+async function resumeExports(previous, expected) {
+  const carried = [];
+  for (const kind of productKinds) {
+    for (const [format, destination] of Object.entries(productExports[kind])) {
+      const completed = join(previous, `${kind}.${format}`);
+      if (await access(completed).then(() => true, () => false)) {
+        await copyFile(completed, destination, constants.COPYFILE_EXCL);
+        assert.deepEqual(await readFile(destination), await readFile(completed));
+        carried.push({ kind, format });
+      } else {
+        await timed(`${kind}_${format}_export_ms`, () => exportProduct(format, destination, expected[kind]));
+      }
+    }
+    assert.deepEqual(await readFile(productExports[kind].json), await readFile(join(previous, `${kind}-baseline.json`)));
+  }
+  const exportedSource = await exportProduct('json', sourceExport, { name: 'pulsar_observation' }, { eventDataset: true });
+  await verifyEventExportReceipt(sourceExport, exportedSource);
+  for (const [base, measured] of [['probability-stress', 'measured-probability-stress.json'], ['epoch-search', 'measured-observation.json']]) {
+    const summaryPath = join(previous, `${base}-view.json`);
+    const summary = JSON.parse(await readFile(summaryPath, 'utf8'));
+    const destination = join(output, `${base}-reopened.json`);
+    await exportProduct('json', destination, summary);
+    assert.deepEqual(await readFile(destination), await readFile(join(previous, `${base}-baseline.json`)));
+    record(`verified resumed measured ${base} full search rows`, independentSearchReadback(join(previous, measured), destination, summaryPath));
+  }
+  const readback = await independentReadback(previous);
+  record('resumed actual native exports verify complete measured products and views from the original saved project', { reused_completed_exports: carried, independent_readback: readback });
+  return productKinds.length * 3 - carried.length + 3;
 }
 async function quitNormally({ protectedDraft = false } = {}) {
   ownedChildren.push(...await processChildren());
@@ -381,11 +473,12 @@ async function writeReport(schema, extra) {
   assert.equal(createHash('sha256').update(await readFile(harnessPath)).digest('hex'), harnessSourceSha256, 'The acceptance harness changed during the run');
   assert.equal(createHash('sha256').update(await readFile(readerPath)).digest('hex'), readerSourceSha256, 'The independent reader changed during the run');
   assert.equal(createHash('sha256').update(await readFile(fixtureGeneratorPath)).digest('hex'), fixtureGeneratorSha256, 'The independent fixture generator changed during the run');
-  assert.equal(createHash('sha256').update(await readFile(appAsarPath)).digest('hex'), applicationBinding.asar_sha256, 'The packaged application changed during the run');
-  assert.equal(createHash('sha256').update(await readFile(executable)).digest('hex'), applicationBinding.executable_sha256, 'The packaged executable changed during the run');
+  assert.equal(createHash('sha256').update(await readFile(appAsarPath)).digest('hex'), sourceMode ? applicationBinding.renderer_index_sha256 : applicationBinding.asar_sha256, 'The application changed during the run');
+  if (sourceMode) assert.equal(createHash('sha256').update(await readFile(join(bundle, 'dist-electron/main.js'))).digest('hex'), applicationBinding.electron_main_sha256);
+  assert.equal(createHash('sha256').update(await readFile(executable)).digest('hex'), applicationBinding.executable_sha256, 'The application executable changed during the run');
   await writeFile(join(output, 'result.json'), JSON.stringify({
     schema, status: 'passed', checks, timings_ms: timings,
-    process_metrics: memoryReport, isolation: { app: bundle, cwd: workingDirectory, path: emptyToolPath, user_data: profile },
+    process_metrics: memoryReport, isolation: { app: bundle, cwd: sourceMode ? root : workingDirectory, ...(sourceMode ? {} : { path: emptyToolPath }), user_data: profile },
     process_exit: { code: 0, signal: null, captured_owned_children_remaining: 0 },
     process_inventory: recordApplicationProcesses(hostPython, output, applicationExitReceipt, ownedChildren),
     lifecycle_markers: lifecycleMarkers, debugger_drain_observed: debuggerDrainObserved,
@@ -419,13 +512,20 @@ async function captureJobStatus(label) {
 }
 
 try {
+  if (sourceMode) {
+    const { preview } = await import(pathToFileURL(requireProject.resolve('vite')).href);
+    previewServer = await preview({ configFile: false, envDir: false, root,
+      build: { outDir: join(root, 'dist') }, preview: { host: 'localhost', port: 5173, strictPort: true }, logLevel: 'warn' });
+  }
   const launchStartedAt = performance.now();
-  electronApp = await electron.launch({
-    executablePath: executable, cwd: workingDirectory,
-    args: [`--user-data-dir=${profile}`],
-    env: { PATH: emptyToolPath, TMPDIR: isolatedTemporaryDirectory, LANG: 'en_US.UTF-8', NODE_ENV: 'development', ELECTRON_RENDERER_URL: 'http://127.0.0.1:1/must-not-be-used' },
-    timeout: 180_000,
-  });
+  const launch = { executablePath: executable, cwd: sourceMode ? root : workingDirectory,
+    args: [...(sourceMode ? [root] : []), `--user-data-dir=${profile}`, ...(process.platform === 'linux' ? ['--ozone-platform=x11'] : [])],
+    timeout: 180_000, chromiumSandbox: true };
+  if (!sourceMode) launch.env = { PATH: emptyToolPath, TMPDIR: isolatedTemporaryDirectory, LANG: 'en_US.UTF-8', NODE_ENV: 'development', ELECTRON_RENDERER_URL: 'http://127.0.0.1:1/must-not-be-used',
+    // Both are addresses required to reach the caller's private Linux display
+    // and message bus. No authentication or backend variables are read.
+    ...(process.platform === 'linux' ? { DISPLAY: process.env.DISPLAY, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS } : {}) };
+  electronApp = await electron.launch(launch);
   applicationProcess = electronApp.process();
   applicationProcess.once('exit', (code, signal) => {
     applicationExitReceipt = { pid: applicationProcess.pid, code, signal, at_epoch_ms: Date.now() };
@@ -513,24 +613,27 @@ try {
       jobStates.set(match[1], item);
     } catch { /* Cancelled network bodies cannot publish accepted fit records. */ }
   });
-  const ready = await poll(backendStatus, (status) => status.phase === 'ready', 'packaged backend readiness', 240_000);
+  const ready = await poll(backendStatus, (status) => status.phase === 'ready', 'authenticated backend readiness', 240_000);
   timings.launch_to_authenticated_ready_ms = Math.round((performance.now() - launchStartedAt) * 100) / 100;
   const shell = await electronApp.evaluate(({ app }) => ({
     isPackaged: app.isPackaged, appPath: app.getAppPath(), cwd: process.cwd(), architecture: process.arch,
     userData: app.getPath('userData'), sessionData: app.getPath('sessionData'), executable: process.execPath,
   }));
-  assert.equal(shell.isPackaged, true);
-  assert.equal(shell.appPath, join(bundle, 'Contents/Resources/app.asar'));
+  assert.equal(shell.isPackaged, !sourceMode);
+  assert.equal(shell.appPath, sourceMode ? root : appAsarPath);
   assert.equal(shell.executable, executable);
   assert.equal(shell.architecture, process.arch);
-  assert.equal(shell.cwd, workingDirectory);
+  assert.equal(shell.cwd, sourceMode ? root : workingDirectory);
   assert.equal(shell.userData, profile);
   assert.equal(shell.sessionData, profile);
-  assert.ok(page.url().startsWith('file://'));
-  assert.equal(await page.evaluate(() => window.electronAPI.isDev()), false);
+  assert.ok(page.url().startsWith(sourceMode ? 'http://localhost:5173' : 'file://'));
+  assert.equal(await page.evaluate(() => window.electronAPI.isDev()), sourceMode);
   ownedChildren = await processChildren();
-  assert.ok(ownedChildren.some((child) => child.executable.startsWith(bundle) && child.executable.endsWith('/stingray-backend')));
-  record('self-contained Pulsar beta starts with production assets and an empty tool PATH', { shell });
+  if (sourceMode) {
+    const backendExecutable = await realpath(join(root, '.pixi/envs/default/bin/python'));
+    assert.ok(ownedChildren.some((child) => child.executable === backendExecutable));
+  } else assert.ok(ownedChildren.some((child) => child.executable.startsWith(bundle) && child.executable.endsWith('/stingray-backend')));
+  record(sourceMode ? 'Linux source Electron starts with the production preview and locked backend' : 'self-contained Pulsar beta starts with production assets and an empty tool PATH', { shell });
 
   if (values['reopen-project']) {
     assert.ok(values['expected-summary'] && values['expected-draft'], 'Fresh reopening requires expected views and drafts');
@@ -540,8 +643,7 @@ try {
     const sourceProjectDigest = createHash('sha256').update(await readFile(sourceProject)).digest('hex');
     const beforeOpen = scientificPosts('fresh_ready_before_open');
     for (const key of scientificCounterKeys) assert.equal(beforeOpen[key], 0);
-    await selectDialog('open', sourceProject);
-    const opened = await timed('fresh_project_reopen_ms', () => responseAfter('/api/projects/open', () => clickMenu(['File', 'Open Project...'])));
+    const opened = await timed('fresh_project_reopen_ms', () => responseAfter('/api/projects/open', () => selectDialog('open', sourceProject, () => clickMenu(['File', 'Open Project...']))));
     await projectFinished();
     await inspectRestoredPulsar(opened.data.renderer, expected, drafts);
     assertNoScientificPostsSince(beforeOpen, 'fresh_all_views_and_drafts_restored');
@@ -550,26 +652,77 @@ try {
     });
     await quiescentScientificJobs('fresh_profile_reopened');
     record('read-only restored search, pulse profile and phaseogram render with no active jobs');
+    let openOnlyPosts;
+    const resumedPosts = [];
+    let expectedExportPosts = 0;
+    if (values['resume-exports']) {
+      // The fresh-open observer must finish before the explicitly authorized
+      // export-only continuation. Capture those real requests independently.
+      openOnlyPosts = [...finishFreshOpen()];
+      page.on('request', (request) => {
+        const path = new URL(request.url()).pathname;
+        if (request.method() === 'POST' && path.startsWith('/api/')) resumedPosts.push(path);
+      });
+      const previous = await realpath(resolve(values['resume-exports']));
+      assert.equal(createHash('sha256').update(await readFile(join(previous, 'pulsar-workspace-copy.srproj'))).digest('hex'), sourceProjectDigest);
+      expectedExportPosts = await resumeExports(previous, expected);
+      assertNoScientificPostsSince(beforeOpen, 'resumed_exports_readback');
+      await nativeNavigate('phaseogram');
+    }
     if (values['exercise-unsaved-quit']) await page.getByLabel('Store result as', { exact: true }).fill('unsaved_fresh_pulsar_quit_probe');
     await quitNormally({ protectedDraft: values['exercise-unsaved-quit'] });
     assertNoScientificPostsSince(beforeOpen, 'fresh_actual_quit');
     assert.equal(createHash('sha256').update(await readFile(sourceProject)).digest('hex'), sourceProjectDigest);
     record('fresh-profile quit exits normally and removes every captured owned child');
+    let apiPosts;
+    if (openOnlyPosts) {
+      assert.deepEqual(resumedPosts, Array(expectedExportPosts).fill('/api/utilities/io/export'));
+      apiPosts = [...openOnlyPosts, ...resumedPosts];
+    } else apiPosts = finishFreshOpen();
     await writeReport('stingray-explorer.pulsar-fresh-reopen.v1', {
-      scientific_posts: scientificPostCounts(), source_project_sha256: sourceProjectDigest, api_posts: finishFreshOpen(),
+      scientific_posts: scientificPostCounts(), source_project_sha256: sourceProjectDigest, api_posts: apiPosts,
       original_project: sourceProject, expected_summary: resolve(values['expected-summary']), expected_draft: resolve(values['expected-draft']),
       protected_quit_exercised: values['exercise-unsaved-quit'],
+      resumed_exports_from: values['resume-exports'] ? resolve(values['resume-exports']) : null,
       screenshots: Object.fromEntries(productKinds.map((kind) => [kind, join(output, `reopened-${kind}.png`)])),
     });
   } else {
-    await selectDialog('open', fixture);
+    await timed('measured_underflow_stress_import_ms', async () => {
+      await selectDialog('open', stressFixture, () => clickMenu(['File', 'Open Data File...']));
+      await page.getByRole('button', { name: 'Load Event List', exact: true }).click();
+      await page.getByRole('heading', { name: 'Loaded Event Lists', exact: true }).waitFor();
+      await page.getByText('pulsar_probability_stress', { exact: true }).waitFor();
+    });
+    await nativeNavigate('search');
+    await choose('Event list', /pulsar_probability_stress/);
+    await configureSearch('native_measured_probability_stress', 2049, 'Z²ₙ (unbinned)', stressSummary);
+    const stressProduct = await timed('measured_underflow_stress_search_ms', () => runScientificJob({ ...pageInfo.search, kind: 'measured_probability_stress_search' }));
+    await expectProduct('search', stressProduct);
+    const stressCandidate = stressProduct.candidates[0];
+    assert.equal(stressCandidate.frequency, .125);
+    assert.equal(stressCandidate.local_p_value, 0);
+    const stressIndex = stressProduct.display.frequency_indices.indexOf(stressCandidate.index);
+    assert.ok(stressIndex >= 0);
+    const stressLog = stressProduct.inference.local_log_p_values[stressIndex];
+    const half = stressCandidate.statistic / 2;
+    assert.ok(Math.abs(stressLog - (-half + Math.log1p(half))) < 1e-10);
+    const stressTable = page.getByRole('table', { name: 'Period search candidates', exact: true });
+    await stressTable.getByRole('row').nth(1).getByText('Underflow (stored 0)', { exact: true }).waitFor();
+    await screenshot('search', 'measured-underflow-stress');
+    record('measured phase-selection stress retains the finite underflow tail in the actual native candidate table; this is not a detection claim', { log_probability: stressLog, result_id: stressProduct.result_id });
+    const stressBaseline = join(output, 'probability-stress-baseline.json');
+    const stressRestored = join(output, 'probability-stress-reopened.json');
+    const stressView = join(output, 'probability-stress-view.json');
+    await writeFile(stressView, JSON.stringify(stressProduct));
+    await exportProduct('json', stressBaseline, stressProduct);
+
     await timed('native_import_ms', async () => {
-      await clickMenu(['File', 'Open Data File...']);
+      await selectDialog('open', fixture, () => clickMenu(['File', 'Open Data File...']));
       await page.getByRole('button', { name: 'Load Event List', exact: true }).click();
       await page.getByRole('heading', { name: 'Loaded Event Lists', exact: true }).waitFor();
       await page.getByText('pulsar_observation', { exact: true }).waitFor();
     });
-    record('native import reads an independent coherent Poisson fixture with a large mission epoch and an observing gap', fixtureSummary);
+    record('native import reads the checked measured NuSTAR FPMA data with its original large mission epoch and observing gaps', fixtureSummary);
 
     await nativeNavigate('search');
     await choose('Event list', /pulsar_observation/);
@@ -578,7 +731,13 @@ try {
       ...pageInfo.search, kind: 'pulsar_epoch_folding_search',
     }));
     await expectProduct('search', epochFolding);
-    record('a real frozen worker completes an epoch-folding frequency search', { result_id: epochFolding.result_id });
+    record('a real background worker completes an epoch-folding frequency search', { result_id: epochFolding.result_id });
+    const epochBaseline = join(output, 'epoch-search-baseline.json');
+    const epochRestored = join(output, 'epoch-search-reopened.json');
+    const epochView = join(output, 'epoch-search-view.json');
+    await writeFile(epochView, JSON.stringify(epochFolding));
+    await exportProduct('json', epochBaseline, epochFolding);
+    await nativeNavigate('search');
 
     await configureSearch(productNames.search);
     const search = await timed('unbinned_z2_search_ms', () => runScientificJob({ ...pageInfo.search, kind: 'pulsar_unbinned_z2_search' }));
@@ -588,12 +747,12 @@ try {
     const sentSearch = sentSearches.at(-1).body;
     assert.equal(sentSearch.event_list_name, 'pulsar_observation');
     assert.ok(sentSearch.expected_event_list_id);
-    assert.equal(sentSearch.reference_time, '300000000');
-    assert.equal(sentSearch.frequency_min, 6.875);
-    assert.equal(sentSearch.frequency_max, 7.375);
+    assert.equal(sentSearch.reference_time, fixtureSummary.reference_time);
+    assert.equal(sentSearch.frequency_min, fixtureSummary.frequency - 60e-6);
+    assert.equal(sentSearch.frequency_max, fixtureSummary.frequency + 60e-6);
     assert.equal(sentSearch.frequency_count, 2049);
     assert.equal(sentSearch.method, 'z2_n');
-    assert.equal(sentSearch.nharm, 1);
+    assert.equal(sentSearch.nharm, 2);
     assert.equal(sentSearch.background, true);
     assert.equal(search.display.original_frequency_count, 2049);
     assert.ok(search.display.displayed_frequency_count < 2049);
@@ -603,12 +762,9 @@ try {
     const candidateTable = page.getByRole('table', { name: 'Period search candidates', exact: true });
     await candidateTable.getByRole('columnheader', { name: 'Local ln(p)', exact: true }).waitFor();
     await candidateTable.getByRole('columnheader', { name: 'Reference status', exact: true }).waitFor();
-    if (search.candidates[0].local_p_value === 0) {
-      const previewIndex = search.display.frequency_indices.indexOf(search.candidates[0].index);
-      assert.ok(previewIndex >= 0);
-      assert.ok(Number.isFinite(search.inference.local_log_p_values[previewIndex]));
-      await candidateTable.getByRole('row').nth(1).getByText('Underflow (stored 0)', { exact: true }).waitFor();
-    }
+    assert.equal(search.candidates[0].local_p_value, null);
+    assert.equal(search.candidates[0].local_probability_status, 'unavailable_nonuniform_phase_exposure');
+    await candidateTable.getByRole('row').nth(1).getByText('unavailable_nonuniform_phase_exposure', { exact: true }).waitFor();
     await screenshot('search', 'completed');
     record('the native period-search page computes an unbinned search with a bounded preview and preserves the complete declared grid', { result_id: search.result_id, frequency_samples: 2049, displayed_frequencies: search.display.displayed_frequency_count });
 
@@ -617,8 +773,8 @@ try {
     await page.getByRole('heading', { name: pageInfo.fold.heading, exact: true }).waitFor();
     assertNoScientificPostsSince(beforeFoldHandoff, 'after_candidate_fold_handoff');
     const selectedFrequency = Number(await page.getByLabel('Frequency (Hz)', { exact: true }).inputValue());
-    assert.ok(Math.abs(selectedFrequency - fixtureSummary.frequency) <= 1 / fixtureSummary.duration_seconds, 'The strongest candidate must recover the declared coherent frequency within one Fourier resolution');
-    assert.equal(await page.getByLabel('Reference epoch (s)', { exact: true }).inputValue(), '300000000');
+    assert.ok(Math.abs(selectedFrequency - fixtureSummary.frequency) <= 1 / fixtureSummary.duration_seconds, 'The local reference pulsation must be recovered within one Fourier resolution');
+    assert.equal(await page.getByLabel('Reference epoch (s)', { exact: true }).inputValue(), fixtureSummary.reference_time);
     await fillFields({ 'Store result as': productNames.fold, 'Phase bins': 64 });
     const fold = await timed('candidate_folding_ms', () => runScientificJob({ ...pageInfo.fold, kind: 'pulsar_fold' }));
     await expectProduct('fold', fold);
@@ -634,7 +790,7 @@ try {
     await page.getByRole('heading', { name: pageInfo.phaseogram.heading, exact: true }).waitFor();
     assertNoScientificPostsSince(beforePhaseogramHandoff, 'after_fold_phaseogram_handoff');
     assert.equal(Number(await page.getByLabel('Frequency (Hz)', { exact: true }).inputValue()), selectedFrequency);
-    assert.equal(await page.getByLabel('Reference epoch (s)', { exact: true }).inputValue(), '300000000');
+    assert.equal(await page.getByLabel('Reference epoch (s)', { exact: true }).inputValue(), fixtureSummary.reference_time);
     await fillFields({ 'Store result as': productNames.phaseogram, 'Phase bins': 64, 'Time bins': 64 });
     const phaseogram = await timed('candidate_phaseogram_ms', () => runScientificJob({ ...pageInfo.phaseogram, kind: 'pulsar_phaseogram' }));
     await expectProduct('phaseogram', phaseogram);
@@ -650,30 +806,31 @@ try {
     await writeFile(expectedSummaryPath, JSON.stringify(expected));
     for (const kind of productKinds) await writeFile(productSummaryPaths[kind], JSON.stringify(expected[kind]));
     for (const kind of productKinds) await exportProduct('json', productBaselines[kind], expected[kind]);
-    await exportProduct('json', sourceBaseline, { name: 'pulsar_observation' }, { eventDataset: true });
+    const originalSourceExport = await exportProduct('json', sourceBaseline, { name: 'pulsar_observation' }, { eventDataset: true });
+    await verifyEventExportReceipt(sourceBaseline, originalSourceExport);
     record('pre-save complete JSON exports capture all three scientific products and the original native photon list');
 
     await nativeNavigate('search');
-    await configureSearch('native_cancelled_pulsar_search');
+    await configureSearch('native_cancelled_pulsar_search', 3001);
     const cancelled = await responseAfter('/api/pulsar/search', () => page.getByRole('button', { name: 'Search periods', exact: true }).click());
     assert.ok(cancelled.data.job_id);
     submittedJobIds.push({ kind: 'cancelled_pulsar_search', id: cancelled.data.job_id });
     const cancellable = await poll(async () => jobRecord(cancelled.data.job_id)?.job?.status === 'running' ? processChildren() : [],
-      (children) => children.some((child) => child.frozen_worker), 'running cancellable frozen Pulsar worker');
+      (children) => children.some((child) => child.scientific_worker), 'running cancellable actual Pulsar worker');
     ownedChildren.push(...cancellable);
     await timed('search_cancellation_ms', async () => {
       await page.getByRole('button', { name: 'Cancel search', exact: true }).click();
       await poll(() => jobStates.get(cancelled.data.job_id)?.job?.status, (status) => status === 'cancelled', 'cancelled Pulsar search receipt');
-      await poll(() => liveChildren(cancellable.filter((child) => child.frozen_worker)), (remaining) => remaining.length === 0, 'cancelled Pulsar worker gone');
+      await poll(() => liveChildren(cancellable.filter((child) => child.scientific_worker)), (remaining) => remaining.length === 0, 'cancelled Pulsar worker gone');
     });
     await expectProduct('search', search);
     await quiescentScientificJobs('cancelled_search_with_completed_products_intact');
-    record('cancelling a running frozen search preserves the completed search and publishes no partial product');
+    record('cancelling an actual running search preserves the completed search and publishes no partial product');
 
     const drafts = {
-      search: { 'Store result as': 'unsent_next_pulsar_search', 'Reference epoch (s)': '300000001.125', 'Minimum frequency (Hz)': '6.5', 'Maximum frequency (Hz)': '8.5', 'Frequency samples': 257 },
-      fold: { 'Store result as': 'unsent_next_pulsar_fold', 'Reference epoch (s)': '300000002.25', 'Frequency (Hz)': '8.25', 'Phase bins': 32 },
-      phaseogram: { 'Store result as': 'unsent_next_pulsar_phaseogram', 'Reference epoch (s)': '300000003.5', 'Frequency (Hz)': '9.5', 'Phase bins': 32, 'Time bins': 20 },
+      search: { 'Store result as': 'unsent_next_pulsar_search', 'Reference epoch (s)': '133623622.125', 'Minimum frequency (Hz)': '0.11', 'Maximum frequency (Hz)': '0.12', 'Frequency samples': 257 },
+      fold: { 'Store result as': 'unsent_next_pulsar_fold', 'Reference epoch (s)': '133623623.25', 'Frequency (Hz)': '0.116', 'Phase bins': 32 },
+      phaseogram: { 'Store result as': 'unsent_next_pulsar_phaseogram', 'Reference epoch (s)': '133623624.5', 'Frequency (Hz)': '0.114', 'Phase bins': 32, 'Time bins': 20 },
     };
     for (const kind of productKinds) {
       await nativeNavigate(kind);
@@ -683,14 +840,12 @@ try {
     await writeFile(expectedDraftPath, JSON.stringify(drafts));
     record('native navigation retains all three completed products beside distinct unsent timing drafts');
 
-    await selectDialog('save', project);
     await timed('project_save_ms', async () => {
-      await responseAfter('/api/projects/save', () => clickMenu(['File', 'Save']));
+      await responseAfter('/api/projects/save', () => selectDialog('save', project, () => clickMenu(['File', 'Save'])));
       await projectFinished();
     });
     const originalDigest = createHash('sha256').update(await readFile(project)).digest('hex');
-    await selectDialog('save', projectCopy);
-    await responseAfter('/api/projects/save', () => clickMenu(['File', 'Save As...']));
+    await responseAfter('/api/projects/save', () => selectDialog('save', projectCopy, () => clickMenu(['File', 'Save As...'])));
     await projectFinished();
     assert.equal(createHash('sha256').update(await readFile(project)).digest('hex'), originalDigest);
     record('native Save and Save As preserve the original checkpoint, all full Pulsar products and three separate drafts');
@@ -706,8 +861,7 @@ try {
     });
     await projectFinished();
     assertNoScientificPostsSince(beforeOpen, 'after_backend_restart');
-    await selectDialog('open', projectCopy);
-    const reopened = await timed('project_reopen_ms', () => responseAfter('/api/projects/open', () => clickMenu(['File', 'Open Project...'])));
+    const reopened = await timed('project_reopen_ms', () => responseAfter('/api/projects/open', () => selectDialog('open', projectCopy, () => clickMenu(['File', 'Open Project...']))));
     await projectFinished();
     await inspectRestoredPulsar(reopened.data.renderer, expected, drafts);
     assertNoScientificPostsSince(beforeOpen, 'after_all_views_and_drafts_reopened');
@@ -720,8 +874,15 @@ try {
       }
       assert.equal(await readFile(productExports[kind].json, 'utf8'), await readFile(productBaselines[kind], 'utf8'), `Restored ${kind} JSON must retain exact complete-product bytes`);
     }
-    await exportProduct('json', sourceExport, { name: 'pulsar_observation' }, { eventDataset: true });
-    assert.equal(await readFile(sourceExport, 'utf8'), await readFile(sourceBaseline, 'utf8'), 'The native photon list and lineage must retain exact JSON bytes');
+    const restoredSourceExport = await exportProduct('json', sourceExport, { name: 'pulsar_observation' }, { eventDataset: true });
+    await verifyEventExportReceipt(sourceExport, restoredSourceExport);
+    await exportProduct('json', stressRestored, stressProduct);
+    assert.equal(await readFile(stressBaseline, 'utf8'), await readFile(stressRestored, 'utf8'));
+    const stressReadback = independentSearchReadback(stressFixturePath, stressRestored, stressView);
+    record('the separately selected measured probability-stress search survives project round-trip with all full numerical rows independently verified', stressReadback);
+    await exportProduct('json', epochRestored, epochFolding);
+    assert.equal(await readFile(epochBaseline, 'utf8'), await readFile(epochRestored, 'utf8'));
+    record('the measured epoch-folding search independently verifies all grid statistics after project round-trip', independentSearchReadback(fixturePath, epochRestored, epochView));
     const readback = await independentReadback();
     assertNoScientificPostsSince(beforeOpen, 'after_complete_exports_and_independent_readback');
     record('independent ECSV, JSON and FITS readers verify complete search statistics, phase counts and exposure matrices against original photon times', { independent_readback: readback, all_json_baselines_byte_identical: true });
@@ -733,7 +894,7 @@ try {
     record('protected quit exits normally with every captured owned child removed');
     await writeReport('stingray-explorer.pulsar-workflow.v1', {
       fixture: fixtureSummary, selected_frequency_hz: selectedFrequency,
-      artifacts: { fixture, fixturePath, project, projectCopy, expectedSummaryPath, expectedDraftPath,
+      artifacts: { fixture, fixturePath, stressFixture, stressFixturePath, stressBaseline, stressRestored, stressView, epochBaseline, epochRestored, epochView, project, projectCopy, expectedSummaryPath, expectedDraftPath,
         productBaselines, productSummaryPaths, productExports, sourceBaseline, sourceExport,
         screenshots: Object.fromEntries(productKinds.flatMap((kind) => [['completed_' + kind, join(output, `completed-${kind}.png`)], ['reopened_' + kind, join(output, `reopened-${kind}.png`)]])),
         independentReadback: join(output, 'independent-export-readback.json') },
@@ -764,4 +925,5 @@ try {
       'import json,psutil,sys\nowned=[]\nfor item in json.loads(sys.argv[1]):\n try:\n  p=psutil.Process(item["pid"])\n  if p.create_time()==item["created"] and p.is_running(): p.terminate(); owned.append(p)\n except psutil.NoSuchProcess: pass\n_,alive=psutil.wait_procs(owned,timeout=3)\nfor p in alive:\n try: p.kill()\n except psutil.NoSuchProcess: pass\npsutil.wait_procs(alive,timeout=3)', JSON.stringify(ownedChildren)], { stdio: 'pipe' });
   }
   await metrics?.stop().catch(() => {});
+  await previewServer?.close().catch(() => {});
 }
