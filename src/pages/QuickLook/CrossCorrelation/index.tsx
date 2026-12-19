@@ -197,9 +197,14 @@ const CrossCorrelationPage: React.FC = () => {
                   </Stack>
                 </Alert>
               )}
-              {result ? (
+              {result && !result.corr.some(Number.isFinite) ? (
+                <Alert severity="info">
+                  No finite correlation values for these {result.n} lags.
+                  {result.norm === 'variance' && ' Try normalization “none” to inspect the unscaled correlation.'}
+                </Alert>
+              ) : result ? (
                 <>
-                  <PlotlyChart workspaceKey={form.chart1}                     data={traces}
+                  <PlotlyChart workspaceKey={form.chart1} data={traces}
                     layout={{
                       xaxis: { title: { text: 'Time lag (s)' } },
                       yaxis: {

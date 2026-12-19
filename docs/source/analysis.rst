@@ -265,6 +265,14 @@ error bars blank. For disjoint bands it applies the Stingray 2.3
 uncertainty convention even on 2.2, which can return a finite error
 based on uncorrected coherence.
 
+In **Auto Correlation** and **Cross Correlation**, variance normalization
+uses noise-subtracted variances. It can exceed one in magnitude. For
+example, binning the RXTE M82 list at 2 s gives an autocorrelation peak
+of about 13.71 at zero lag. If one light curve has a negative corrected
+variance and the other a positive one, the denominator has no real
+value. The result retains the lag axis, leaves the values undefined and
+omits the shift. Use **none** to inspect the correlation in counts squared.
+
 For energy-resolved rms, lag and covariance, check the stored
 ``fft_origin_s`` parameter. A nonzero value is the offset in seconds
 subtracted from a working copy of the selected events and GTIs to avoid

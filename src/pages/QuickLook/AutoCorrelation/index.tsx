@@ -129,7 +129,7 @@ const AutoCorrelationPage: React.FC = () => {
                   color: "text.secondary"
                 }}>
                   {norm === 'variance'
-                    ? "Variance normalization scales the correlation to roughly [-1, 1]."
+                    ? "The zero-lag peak divides the measured variance by the absolute noise-subtracted variance."
                     : "Counts² scale (unnormalized correlation)."}
                   {' '}A unique auto-correlation peak occurs at zero lag.
                   A constant signal has no distinct peak.
@@ -200,7 +200,7 @@ const AutoCorrelationPage: React.FC = () => {
                 </Alert>
               )}
               {result ? (
-                <PlotlyChart workspaceKey={form.chart1}                   data={traces}
+                <PlotlyChart workspaceKey={form.chart1} data={traces}
                   layout={{
                     xaxis: { title: { text: 'Time lag (s)' } },
                     yaxis: {

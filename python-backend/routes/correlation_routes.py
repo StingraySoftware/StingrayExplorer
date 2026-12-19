@@ -41,7 +41,7 @@ MODE_FIELD = Field(
 NORM_FIELD = Field(
     "none",
     title="Normalization",
-    description="'variance' divides by the light curves' variances",
+    description="Variance normalization uses noise-subtracted variances and can exceed one in magnitude.",
     json_schema_extra={"enum": ["none", "variance"]},
 )
 

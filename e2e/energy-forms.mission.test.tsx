@@ -8,6 +8,10 @@ import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { apiClient } from '@/api/client';
 import { savedAnalyses } from '@/api/projectResults';
+import type { CorrelationData } from '@/api/correlationApi';
+import AutoCorrelationPage from '@/pages/QuickLook/AutoCorrelation';
+import CrossCorrelationPage from '@/pages/QuickLook/CrossCorrelation';
+import correlations from '@/test/rxteCorrelations.json';
 import AvgCovarianceSpectrumPage from '@/pages/QuickLook/AvgCovarianceSpectrum';
 import ExcessVarianceSpectrumPage from '@/pages/QuickLook/ExcessVarianceSpectrum';
 import RmsEnergySpectrumPage from '@/pages/QuickLook/RmsEnergySpectrum';
@@ -21,6 +25,87 @@ import rms from '@/test/rxteRms.json';
 import variance from '@/test/rxteVariance.json';
 import threshold from '@/test/rxteAvgCovariance.json';
 import legacy from '@/test/rxteAvgCovariance22.json';
+
+it('submits the RXTE autocorrelation, shows the clock warning and verifies its stored name', async () => {
+  await openM82(<AutoCorrelationPage />);
+  await screen.findByLabelText('Time bin dt (s)');
+  change('Time bin dt (s)', '0.05');
+  await submitCorrelation('fine');
+  expect(screen.getByText(/unequal numbers of instrument ticks/)).toBeVisible();
+  expect(await screen.findByText('Correlation (counts²)')).toBeInTheDocument();
+  change('Time bin dt (s)', '0.1');
+  const output = screen.getByLabelText('Store as (optional)');
+  await userEvent.type(output, correlations.stored.request.output_name);
+  await submitCorrelation('stored');
+  expect(await screen.findByText(/Stored as 'acf kept'/)).toBeVisible();
+  await userEvent.clear(output);
+  expect(screen.getByText(/Stored as 'acf kept'/)).toBeVisible();
+});
+
+it('submits the RXTE cross-correlation with both identities and no filters', async () => {
+  await openForm(<CrossCorrelationPage />);
+  for (const [label, name] of [['Event list 1', /^soft \(/], ['Event list 2', /^hard \(/]] as const) {
+    await userEvent.click(screen.getByLabelText(label));
+    await userEvent.click(await screen.findByText(name));
+  }
+  await screen.findByLabelText('Time bin dt (s)');
+  await submitCorrelation('pair');
+  expect(screen.getByText(/time shift: -11\.1/)).toBeVisible();
+  expect(screen.getByText(/Positive shift means the first list lags the second/)).toBeVisible();
+});
+
+it('previews two M82 bands, flags shared photons and submits disjoint bands', async () => {
+  await openForm(<CrossCorrelationPage />);
+  await userEvent.click(screen.getByLabelText('Two bands of one event list'));
+  await userEvent.click(screen.getByLabelText('Event list'));
+  await userEvent.click(await screen.findByText(/m82 \(3,518 events\)/));
+  expect(screen.getByRole('button', { name: 'Compute' })).toBeDisabled();
+  for (const field of screen.getAllByRole('button', { name: 'Energy' })) await userEvent.click(field);
+  const [subjectLow, referenceLow] = screen.getAllByLabelText('From (keV)');
+  const [subjectHigh, referenceHigh] = screen.getAllByLabelText('To (keV)');
+  const edge = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } });
+  edge(subjectLow, '0.5');
+  edge(subjectHigh, '3');
+  edge(referenceLow, '2');
+  edge(referenceHigh, '10');
+  expect(screen.getByText(/These bands can share photons/)).toBeVisible();
+  edge(subjectHigh, '2');
+  expect(screen.queryByText(/These bands can share photons/)).toBeNull();
+  await waitFor(() => {
+    const previews = screen.getAllByTestId('selection-preview');
+    expect(previews).toHaveLength(2);
+    expect(previews[0]).toHaveTextContent(/28 of 3,518 events/);
+    expect(previews[1]).toHaveTextContent(/844 of 3,518 events/);
+  });
+  await submitCorrelation('split');
+});
+
+async function submitCorrelation(key: 'pair' | 'split' | 'fine' | 'stored') {
+  const { request, n, time_shift, peak } = correlations[key];
+  const auto = 'event_list_name' in request;
+  const name = auto ? 'Auto Correlation' : 'Cross Correlation';
+  const previous = savedAnalyses()[name]?.resultIdentity?.resultId;
+  await compute();
+  await waitFor(() => {
+    const current = savedAnalyses()[name];
+    expect(current?.resultIdentity?.resultId).toBeTruthy();
+    expect(current.resultIdentity?.resultId).not.toBe(previous);
+    const ids = auto ? { expected_dataset_id: expect.any(String) }
+      : { expected_dataset_ids: [expect.any(String), expect.any(String)] };
+    expect(current.resultInputs).toEqual({ operation: auto ? 'auto_correlation' : 'cross_correlation',
+      ...request, ...ids });
+    const data = current.result as CorrelationData;
+    expect(data.n).toBe(n);
+    expect(data.time_shift).toEqual(time_shift);
+    expect(Math.max(...data.corr.map(Number))).toBeCloseTo(peak, 9);
+  });
+  await waitFor(() => {
+    const plot = document.querySelector<HTMLElement & { data: unknown[] }>('.js-plotly-plot');
+    const data = savedAnalyses()[name].result as CorrelationData;
+    expect(plot?.data[0]).toMatchObject({ x: data.time_lags, y: data.corr });
+    expect(plot?.querySelector('.scatterlayer .js-line')).toBeTruthy();
+  }, { timeout: 4000 });
+}
 
 it('explains missing colour pairs without hiding other RXTE measurements', async () => {
   await openM82(<ColorDiagramsPage />);
@@ -311,14 +396,18 @@ const change = (field: string, value: string) => {
 };
 const compute = () => userEvent.click(screen.getByRole('button', { name: 'Compute' }));
 
-async function openM82(page: React.ReactNode) {
+async function openForm(page: React.ReactNode, label = 'Event list 1') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   render(<QueryClientProvider client={client}>
     <MemoryRouter>{page}</MemoryRouter>
   </QueryClientProvider>);
   await waitFor(() => {
-    expect(screen.getByLabelText('Event list')).not.toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByLabelText(label)).not.toHaveAttribute('aria-disabled', 'true');
   });
+}
+
+async function openM82(page: React.ReactNode) {
+  await openForm(page, 'Event list');
   await userEvent.click(screen.getByLabelText('Event list'));
   await userEvent.click(await screen.findByText(/m82 \(3,518 events\)/));
 }

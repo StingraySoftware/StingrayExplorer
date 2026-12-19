@@ -13,7 +13,7 @@ Run the following checks from the repository root with the project Python
 and Node dependencies available.
 
 ```sh
-python -m pytest -q python-backend/tests/test_rxte_averaged_covariance.py python-backend/tests/test_rxte_variance_views.py python-backend/tests/test_rxte_rms_views.py python-backend/tests/test_rxte_lag_views.py python-backend/tests/test_rxte_colour_views.py
+python -m pytest -q python-backend/tests/test_rxte_averaged_covariance.py python-backend/tests/test_rxte_variance_views.py python-backend/tests/test_rxte_rms_views.py python-backend/tests/test_rxte_lag_views.py python-backend/tests/test_rxte_colour_views.py python-backend/tests/test_rxte_correlation_views.py
 node node_modules/vitest/vitest.mjs run --config e2e/mission.vitest.config.ts e2e/energy-forms.mission.test.tsx
 ```
 
@@ -41,6 +41,15 @@ For colour diagrams, verify both hardness ratios and intensity against the
 same events in 16 s and 2 s intervals. Check the gaps when a selected band
 has no photons. Switch to one ratio over the entire GTI, save the result
 and confirm that a second submission leaves the original intact.
+
+For correlations, serve both request schemas, real event previews and
+the two M82 lists split at PI channel 64. The renderer exercises 50 and
+100 ms autocorrelations, named storage, unfiltered cross-correlation and
+two energy bands of one list. The [Stingray reference](https://docs.stingray.science/en/stable/_modules/stingray/crosscorrelation.html)
+and independent mean-subtracted dot products check the measured curves.
+To regenerate the capture, run `python -m tests.test_rxte_correlation_views`
+from `python-backend` and direct stdout to a fresh JSON file. Session IDs
+change on each run.
 
 Closing the test process input stops the listener. Native window and
 package checks remain separate.

@@ -11,8 +11,10 @@ from fastapi import FastAPI, Request, Response
 from stingray.varenergyspectrum import CovarianceSpectrum
 import uvicorn
 
-from routes.data_routes import list_event_lists
+from routes.correlation_routes import auto_correlation, cross_correlation
+from routes.data_routes import list_event_lists, preview_event_selection
 from routes.result_routes import list_stored_results
+from routes.schema_routes import get_form_schema
 from routes.varenergy_routes import (
     avg_covariance_spectrum,
     color_evolution,
@@ -23,6 +25,7 @@ from routes.varenergy_routes import (
 )
 from services.state_manager import StateManager
 from tests.mission_rxte import load_observation
+from tests.rxte_correlation_cases import correlation_cases
 
 
 async def run():
@@ -39,7 +42,22 @@ async def run():
     app.state.performance_monitor = None
     app.add_api_route("/api/data/", list_event_lists, methods=["GET"])
     app.add_api_route("/api/results/stored", list_stored_results, methods=["GET"])
+    app.add_api_route("/api/schemas/{form}", get_form_schema, methods=["GET"])
     allowed = {}
+    correlations = correlation_cases(state)
+    for name, handler in (("auto", auto_correlation), ("cross", cross_correlation)):
+        route = f"/api/correlation/{name}-correlation"
+        allowed[route] = [
+            payload for payload in correlations.values()
+            if ("event_list_name" in payload) == (name == "auto")
+        ]
+        app.add_api_route(route, handler, methods=["POST"])
+    preview = "/api/data/selection-preview"
+    app.add_api_route(preview, preview_event_selection, methods=["POST"])
+    allowed[preview] = [
+        dict(event_list_name="m82", expected_dataset_id=identity, selection={"energy_range": limits})
+        for limits in ([0.5, 3], [0.5, 2], [2, 10])
+    ]
 
     def add_form(path, handler, filename):
         saved = json.loads((root / "src/test" / filename).read_bytes())

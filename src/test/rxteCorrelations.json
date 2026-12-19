@@ -1,0 +1,988 @@
+{
+  "observation_sha256": "34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d",
+  "stingray": "2.3.2",
+  "events": [
+    {
+      "name": "m82",
+      "calibration": {
+        "method": "reader_derived"
+      },
+      "dataset_id": "555fe548-760a-45e3-a2b9-c8073133434e",
+      "pulsar_clock_warnings": [],
+      "n_events": 3518,
+      "time_range": [
+        503797844.97045517,
+        503797946.6809172
+      ],
+      "has_energy": true,
+      "has_pi": true,
+      "has_detector_id": true,
+      "lineage": null,
+      "gti_warnings": [
+        "Applied the GTI table's own time offset or units before intersecting intervals on the event clock. Verify the resulting GTIs before analysis.",
+        "103 events (2.93%) fall outside GTI boundaries"
+      ],
+      "mission": "xte",
+      "gti_count": 1
+    },
+    {
+      "name": "soft",
+      "calibration": {
+        "method": "reader_derived"
+      },
+      "dataset_id": "a8fa51f4-f104-4ea2-9e8e-17263bc7c69c",
+      "pulsar_clock_warnings": [],
+      "n_events": 1828,
+      "time_range": [
+        503797844.97045517,
+        503797946.63460857
+      ],
+      "has_energy": true,
+      "has_pi": true,
+      "has_detector_id": true,
+      "lineage": null,
+      "mission": "xte",
+      "gti_count": 1
+    },
+    {
+      "name": "hard",
+      "calibration": {
+        "method": "reader_derived"
+      },
+      "dataset_id": "d89df951-f66d-4fd3-a772-24a43136959f",
+      "pulsar_clock_warnings": [],
+      "n_events": 1690,
+      "time_range": [
+        503797846.9062954,
+        503797946.6809172
+      ],
+      "has_energy": true,
+      "has_pi": true,
+      "has_detector_id": true,
+      "lineage": null,
+      "mission": "xte",
+      "gti_count": 1
+    }
+  ],
+  "auto_correlation": {
+    "$defs": {
+      "EventSelection": {
+        "additionalProperties": false,
+        "description": "Photons to keep, applied to a detached copy of the stored EventList.\n\nRanges are half-open, [low, high), matching Stingray's\n``EventList.get_energy_mask``. Adjacent bands therefore never share a\nphoton. ``energy_range`` is in keV and needs a calibrated energy column;\n``pi_range`` selects instrument PI channels instead. Time intervals and the\nextra GTI list are intersected with the EventList's own GTIs.",
+        "properties": {
+          "energy_range": {
+            "anyOf": [
+              {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  {
+                    "minimum": 0,
+                    "type": "number"
+                  }
+                ],
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Energy Range"
+          },
+          "pi_range": {
+            "anyOf": [
+              {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pi Range"
+          },
+          "detector_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Detector Ids"
+          },
+          "time_intervals": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ],
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Time Intervals"
+          },
+          "gti": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ],
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Gti"
+          }
+        },
+        "title": "EventSelection",
+        "type": "object"
+      }
+    },
+    "properties": {
+      "event_list_name": {
+        "title": "Event List Name",
+        "type": "string"
+      },
+      "expected_dataset_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Expected Dataset Id"
+      },
+      "selection": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/EventSelection"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "background": {
+        "default": false,
+        "title": "Background",
+        "type": "boolean"
+      },
+      "output_name": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Also store the result under this name for General I/O and projects",
+        "title": "Store as (optional)"
+      },
+      "dt": {
+        "description": "Light-curve bin width; the lag axis is sampled at this step",
+        "examples": [
+          0.1
+        ],
+        "exclusiveMinimum": 0,
+        "title": "Time bin dt (s)",
+        "type": "number"
+      },
+      "mode": {
+        "default": "same",
+        "description": "'same' keeps the input length; 'full' keeps every overlap",
+        "enum": [
+          "same",
+          "full"
+        ],
+        "title": "Mode",
+        "type": "string"
+      },
+      "norm": {
+        "default": "none",
+        "description": "Variance normalization uses noise-subtracted variances and can exceed one in magnitude.",
+        "enum": [
+          "none",
+          "variance"
+        ],
+        "title": "Normalization",
+        "type": "string"
+      }
+    },
+    "required": [
+      "event_list_name",
+      "dt"
+    ],
+    "title": "AutoCorrelationRequest",
+    "type": "object"
+  },
+  "cross_correlation": {
+    "$defs": {
+      "EventSelection": {
+        "additionalProperties": false,
+        "description": "Photons to keep, applied to a detached copy of the stored EventList.\n\nRanges are half-open, [low, high), matching Stingray's\n``EventList.get_energy_mask``. Adjacent bands therefore never share a\nphoton. ``energy_range`` is in keV and needs a calibrated energy column;\n``pi_range`` selects instrument PI channels instead. Time intervals and the\nextra GTI list are intersected with the EventList's own GTIs.",
+        "properties": {
+          "energy_range": {
+            "anyOf": [
+              {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  {
+                    "minimum": 0,
+                    "type": "number"
+                  }
+                ],
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Energy Range"
+          },
+          "pi_range": {
+            "anyOf": [
+              {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pi Range"
+          },
+          "detector_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Detector Ids"
+          },
+          "time_intervals": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ],
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Time Intervals"
+          },
+          "gti": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ],
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Gti"
+          }
+        },
+        "title": "EventSelection",
+        "type": "object"
+      }
+    },
+    "properties": {
+      "event_list_1_name": {
+        "title": "Event List 1 Name",
+        "type": "string"
+      },
+      "event_list_2_name": {
+        "title": "Event List 2 Name",
+        "type": "string"
+      },
+      "expected_dataset_ids": {
+        "anyOf": [
+          {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Expected Dataset Ids"
+      },
+      "selection_1": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/EventSelection"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "selection_2": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/EventSelection"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "background": {
+        "default": false,
+        "title": "Background",
+        "type": "boolean"
+      },
+      "output_name": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Also store the result under this name for General I/O and projects",
+        "title": "Store as (optional)"
+      },
+      "dt": {
+        "description": "Light-curve bin width; the lag axis is sampled at this step",
+        "examples": [
+          0.1
+        ],
+        "exclusiveMinimum": 0,
+        "title": "Time bin dt (s)",
+        "type": "number"
+      },
+      "mode": {
+        "default": "same",
+        "description": "'same' keeps the input length; 'full' keeps every overlap",
+        "enum": [
+          "same",
+          "full"
+        ],
+        "title": "Mode",
+        "type": "string"
+      },
+      "norm": {
+        "default": "none",
+        "description": "Variance normalization uses noise-subtracted variances and can exceed one in magnitude.",
+        "enum": [
+          "none",
+          "variance"
+        ],
+        "title": "Normalization",
+        "type": "string"
+      }
+    },
+    "required": [
+      "event_list_1_name",
+      "event_list_2_name",
+      "dt"
+    ],
+    "title": "CrossCorrelationRequest",
+    "type": "object"
+  },
+  "auto": {
+    "request": {
+      "event_list_name": "m82",
+      "expected_dataset_id": "555fe548-760a-45e3-a2b9-c8073133434e",
+      "dt": 2,
+      "mode": "same",
+      "norm": "none"
+    },
+    "data": {
+      "time_lags": [
+        -48.0,
+        -46.0,
+        -44.0,
+        -42.0,
+        -40.0,
+        -38.0,
+        -36.0,
+        -34.0,
+        -32.0,
+        -30.0,
+        -28.0,
+        -26.0,
+        -24.0,
+        -22.0,
+        -20.0,
+        -18.0,
+        -16.0,
+        -14.0,
+        -12.0,
+        -10.0,
+        -8.0,
+        -6.0,
+        -4.0,
+        -2.0,
+        0.0,
+        2.0,
+        4.0,
+        6.0,
+        8.0,
+        10.0,
+        12.0,
+        14.0,
+        16.0,
+        18.0,
+        20.0,
+        22.0,
+        24.0,
+        26.0,
+        28.0,
+        30.0,
+        32.0,
+        34.0,
+        36.0,
+        38.0,
+        40.0,
+        42.0,
+        44.0,
+        46.0,
+        48.0
+      ],
+      "corr": [
+        -115.56809662640575,
+        761.9283631820074,
+        100.69012911286961,
+        -258.527696793003,
+        -822.3373594335695,
+        -208.41232819658487,
+        -410.56892961266146,
+        -181.70512286547256,
+        483.54643898375696,
+        -240.7938359017075,
+        -48.37900874635551,
+        -550.3927530195751,
+        -594.5289462723865,
+        -659.9304456476468,
+        -166.92378175760086,
+        -97.0599750104121,
+        104.84464806330702,
+        1070.6676384839648,
+        360.81715951686795,
+        449.41566014160753,
+        -1170.5572678050812,
+        -487.5301957517701,
+        -5.768429820907885,
+        462.21782590587236,
+        4087.6734693877547,
+        462.21782590587236,
+        -5.768429820907885,
+        -487.5301957517701,
+        -1170.5572678050812,
+        449.41566014160753,
+        360.81715951686795,
+        1070.6676384839648,
+        104.84464806330702,
+        -97.0599750104121,
+        -166.92378175760086,
+        -659.9304456476468,
+        -594.5289462723865,
+        -550.3927530195751,
+        -48.37900874635551,
+        -240.7938359017075,
+        483.54643898375696,
+        -181.70512286547256,
+        -410.56892961266146,
+        -208.41232819658487,
+        -822.3373594335695,
+        -258.527696793003,
+        100.69012911286961,
+        761.9283631820074,
+        -115.56809662640575
+      ],
+      "time_shift": 0.0,
+      "dt": 2.0,
+      "n": 49,
+      "mode": "same",
+      "norm": "none",
+      "warnings": [],
+      "selection": null
+    }
+  },
+  "normalized": {
+    "request": {
+      "event_list_name": "m82",
+      "expected_dataset_id": "555fe548-760a-45e3-a2b9-c8073133434e",
+      "dt": 2,
+      "mode": "same",
+      "norm": "variance"
+    },
+    "data": {
+      "time_lags": [
+        -48.0,
+        -46.0,
+        -44.0,
+        -42.0,
+        -40.0,
+        -38.0,
+        -36.0,
+        -34.0,
+        -32.0,
+        -30.0,
+        -28.0,
+        -26.0,
+        -24.0,
+        -22.0,
+        -20.0,
+        -18.0,
+        -16.0,
+        -14.0,
+        -12.0,
+        -10.0,
+        -8.0,
+        -6.0,
+        -4.0,
+        -2.0,
+        0.0,
+        2.0,
+        4.0,
+        6.0,
+        8.0,
+        10.0,
+        12.0,
+        14.0,
+        16.0,
+        18.0,
+        20.0,
+        22.0,
+        24.0,
+        26.0,
+        28.0,
+        30.0,
+        32.0,
+        34.0,
+        36.0,
+        38.0,
+        40.0,
+        42.0,
+        44.0,
+        46.0,
+        48.0
+      ],
+      "corr": [
+        -0.38768498075656455,
+        2.555966494568061,
+        0.3377753195476583,
+        -0.8672575570768181,
+        -2.758614640838207,
+        -0.6991404358550497,
+        -1.3772953974545206,
+        -0.6095483885071994,
+        1.6221059043512032,
+        -0.8077675099178118,
+        -0.16229232480555586,
+        -1.846348690441202,
+        -1.9944080574410614,
+        -2.2138040652226323,
+        -0.5599628704425874,
+        -0.3255975969370305,
+        0.35171207758357026,
+        3.5916639188422153,
+        1.2103980045300302,
+        1.5076107216417398,
+        -3.926753880099647,
+        -1.6354698232096982,
+        -0.019350786846854536,
+        1.5505568939232284,
+        13.712518044159099,
+        1.5505568939232284,
+        -0.019350786846854536,
+        -1.6354698232096982,
+        -3.926753880099647,
+        1.5076107216417398,
+        1.2103980045300302,
+        3.5916639188422153,
+        0.35171207758357026,
+        -0.3255975969370305,
+        -0.5599628704425874,
+        -2.2138040652226323,
+        -1.9944080574410614,
+        -1.846348690441202,
+        -0.16229232480555586,
+        -0.8077675099178118,
+        1.6221059043512032,
+        -0.6095483885071994,
+        -1.3772953974545206,
+        -0.6991404358550497,
+        -2.758614640838207,
+        -0.8672575570768181,
+        0.3377753195476583,
+        2.555966494568061,
+        -0.38768498075656455
+      ],
+      "time_shift": 0.0,
+      "dt": 2.0,
+      "n": 49,
+      "mode": "same",
+      "norm": "variance",
+      "warnings": [],
+      "selection": null
+    }
+  },
+  "cross": {
+    "request": {
+      "event_list_1_name": "soft",
+      "event_list_2_name": "hard",
+      "expected_dataset_ids": [
+        "a8fa51f4-f104-4ea2-9e8e-17263bc7c69c",
+        "d89df951-f66d-4fd3-a772-24a43136959f"
+      ],
+      "dt": 2,
+      "mode": "same",
+      "norm": "none"
+    },
+    "data": {
+      "time_lags": [
+        -48.0,
+        -46.0,
+        -44.0,
+        -42.0,
+        -40.0,
+        -38.0,
+        -36.0,
+        -34.0,
+        -32.0,
+        -30.0,
+        -28.0,
+        -26.0,
+        -24.0,
+        -22.0,
+        -20.0,
+        -18.0,
+        -16.0,
+        -14.0,
+        -12.0,
+        -10.0,
+        -8.0,
+        -6.0,
+        -4.0,
+        -2.0,
+        0.0,
+        2.0,
+        4.0,
+        6.0,
+        8.0,
+        10.0,
+        12.0,
+        14.0,
+        16.0,
+        18.0,
+        20.0,
+        22.0,
+        24.0,
+        26.0,
+        28.0,
+        30.0,
+        32.0,
+        34.0,
+        36.0,
+        38.0,
+        40.0,
+        42.0,
+        44.0,
+        46.0,
+        48.0
+      ],
+      "corr": [
+        430.4081632653061,
+        499.979591836735,
+        4.816326530612251,
+        314.3061224489796,
+        39.30612244897966,
+        160.3877551020409,
+        -231.69387755102034,
+        187.5510204081633,
+        330.8775510204083,
+        -499.4489795918367,
+        213.04081632653072,
+        -252.04081632653055,
+        0.040816326530681124,
+        -440.12244897959187,
+        519.6122448979593,
+        -634.2857142857143,
+        47.959183673469475,
+        1178.3469387755104,
+        856.1632653061225,
+        209.24489795918387,
+        -1222.6530612244899,
+        -345.81632653061223,
+        -197.97959183673456,
+        -234.3061224489795,
+        -2203.0,
+        -328.75510204081627,
+        55.918367346938794,
+        -6.163265306122447,
+        -443.40816326530626,
+        -402.08163265306126,
+        -35.51020408163262,
+        -215.5918367346938,
+        -311.7755102040816,
+        383.22448979591843,
+        -84.5306122448979,
+        -298.2857142857142,
+        374.6326530612246,
+        -317.3673469387754,
+        -44.26530612244894,
+        -27.59183673469385,
+        294.8367346938776,
+        217.5102040816327,
+        536.5102040816327,
+        296.26530612244886,
+        352.1020408163264,
+        130.18367346938766,
+        -23.653061224489818,
+        370.7551020408162,
+        141.9183673469387
+      ],
+      "time_shift": -14.0,
+      "dt": 2.0,
+      "n": 49,
+      "mode": "same",
+      "norm": "none",
+      "warnings": [
+        "Both event lists were binned onto a shared 2.0s grid over their common time range 503797844.716-503797942.716s (49 bins); events outside that range were excluded."
+      ],
+      "selections": [
+        null,
+        null
+      ]
+    }
+  },
+  "undefined": {
+    "request": {
+      "event_list_1_name": "soft",
+      "event_list_2_name": "hard",
+      "expected_dataset_ids": [
+        "a8fa51f4-f104-4ea2-9e8e-17263bc7c69c",
+        "d89df951-f66d-4fd3-a772-24a43136959f"
+      ],
+      "dt": 32,
+      "mode": "same",
+      "norm": "variance"
+    },
+    "data": {
+      "time_lags": [
+        -32.0,
+        0.0,
+        32.0
+      ],
+      "corr": [
+        null,
+        null,
+        null
+      ],
+      "time_shift": null,
+      "dt": 32.0,
+      "n": 3,
+      "mode": "same",
+      "norm": "variance",
+      "warnings": [
+        "'hard' has a negative noise-subtracted variance (var - mean(err)^2 = -254), which happens for flat or low-count data; the 'variance' normalisation is not physically meaningful here. Try a larger dt or norm='none'.",
+        "invalid value encountered in sqrt",
+        "The correlation contains NaN or infinite values. Variance normalization can be undefined for flat or low-count light curves. The time shift is unreliable and has been omitted."
+      ],
+      "selections": [
+        null,
+        null
+      ]
+    }
+  },
+  "fine": {
+    "request": {
+      "event_list_name": "m82",
+      "expected_dataset_id": "555fe548-760a-45e3-a2b9-c8073133434e",
+      "dt": 0.05,
+      "mode": "same",
+      "norm": "none"
+    },
+    "n": 1980,
+    "time_shift": 0.0,
+    "peak": 3680.987373737377
+  },
+  "stored": {
+    "request": {
+      "event_list_name": "m82",
+      "expected_dataset_id": "555fe548-760a-45e3-a2b9-c8073133434e",
+      "dt": 0.1,
+      "mode": "same",
+      "norm": "none",
+      "output_name": "acf kept"
+    },
+    "n": 990,
+    "time_shift": 0.0,
+    "peak": 3790.9747474747496
+  },
+  "pair": {
+    "request": {
+      "event_list_1_name": "soft",
+      "event_list_2_name": "hard",
+      "expected_dataset_ids": [
+        "a8fa51f4-f104-4ea2-9e8e-17263bc7c69c",
+        "d89df951-f66d-4fd3-a772-24a43136959f"
+      ],
+      "dt": 0.1,
+      "mode": "same",
+      "norm": "none"
+    },
+    "n": 990,
+    "time_shift": -11.100000000000001,
+    "peak": 181.83333945515759
+  },
+  "split": {
+    "request": {
+      "event_list_1_name": "m82",
+      "event_list_2_name": "m82",
+      "expected_dataset_ids": [
+        "555fe548-760a-45e3-a2b9-c8073133434e",
+        "555fe548-760a-45e3-a2b9-c8073133434e"
+      ],
+      "dt": 0.1,
+      "mode": "same",
+      "norm": "none",
+      "selection_1": {
+        "energy_range": [
+          0.5,
+          2
+        ]
+      },
+      "selection_2": {
+        "energy_range": [
+          2,
+          10
+        ]
+      }
+    },
+    "n": 990,
+    "time_shift": 0.0,
+    "peak": 89.47272727272731
+  }
+}
