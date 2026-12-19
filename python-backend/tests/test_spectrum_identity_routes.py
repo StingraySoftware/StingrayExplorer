@@ -6,29 +6,20 @@ import httpx
 import numpy as np
 import pytest
 from astropy.table import Table
-from stingray import EventList
 
 from main import create_app
 from services.state_manager import StateManager
 from tests.backend_auth import TEST_BACKEND_AUTH_HEADERS, TEST_BACKEND_SESSION_SECRET
-from tests.test_io_utility_service import TEST_SECRET, make_grant
+from tests.mission_rxte import observed_window
+from tests.mission_session import grant, grant_session as grant_session, run_async
 
 
 def scientific_app():
     app = create_app(session_secret=TEST_BACKEND_SESSION_SECRET)
     app.state.state_manager = StateManager()
     app.state.performance_monitor = None
-    rng = np.random.default_rng(29)
-    for name in ("first", "second"):
-        app.state.state_manager.add_event_data(
-            name,
-            EventList(
-                time=np.sort(rng.uniform(0.0, 64.0, 5_000)),
-                gti=[[0.0, 64.0]],
-                mjdref=55000,
-                timesys="TDB",
-            ),
-        )
+    for name, band in (("first", (0, 64)), ("second", (64, 256))):
+        app.state.state_manager.add_event_data(name, observed_window(pi=band))
     return app
 
 
@@ -40,7 +31,6 @@ def client_for(app):
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "path,inputs",
     [
@@ -60,10 +50,13 @@ def client_for(app):
         ),
     ],
 )
-async def test_created_spectrum_exports_original_inputs_through_registered_routes(
-    monkeypatch, tmp_path, path, inputs
+def test_created_spectrum_exports_original_inputs_through_registered_routes(
+    grant_session, tmp_path, path, inputs
 ):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+    grant_session.submit(run_async, _check_export, tmp_path, path, inputs).result()
+
+
+async def _check_export(tmp_path, path, inputs):
     app = scientific_app()
     async with client_for(app) as client:
         created_response = await client.post(
@@ -80,9 +73,7 @@ async def test_created_spectrum_exports_original_inputs_through_registered_route
         # Name reuse cannot rewrite the identity or epoch of the saved FFT.
         state = app.state.state_manager
         state.remove_event_data("first")
-        state.add_event_data(
-            "first", EventList(time=np.linspace(0.1, 63.9, 100), gti=[[0, 64]])
-        )
+        state.add_event_data("first", observed_window(pi=(32, 96)))
         assert state.get_event_identity("first") != original_dataset_id
         catalog = (await client.get("/api/utilities/io/exportable-objects")).json()
         entry = next(
@@ -100,7 +91,7 @@ async def test_created_spectrum_exports_original_inputs_through_registered_route
                 "object_name": "stored",
                 "format": "ecsv",
                 "destination_path": str(destination),
-                "destination_grant": make_grant(destination, "write"),
+                "destination_grant": grant(destination, "write"),
                 "expected_result_id": original["result_id"],
             },
         )
@@ -122,11 +113,13 @@ async def test_created_spectrum_exports_original_inputs_through_registered_route
     json.dumps(exported, allow_nan=False)
 
 
-@pytest.mark.asyncio
-async def test_new_backend_rejects_old_result_handles_for_rebin_and_export(
-    monkeypatch, tmp_path
+def test_new_backend_rejects_old_result_handles_for_rebin_and_export(
+    grant_session, tmp_path
 ):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
+    grant_session.submit(run_async, _check_restart, tmp_path).result()
+
+
+async def _check_restart(tmp_path):
     old_app, replacement_app = scientific_app(), scientific_app()
     async with (
         client_for(old_app) as old_client,
@@ -168,7 +161,7 @@ async def test_new_backend_rejects_old_result_handles_for_rebin_and_export(
                     "object_name": "same_name",
                     "format": "ecsv",
                     "destination_path": str(destination),
-                    "destination_grant": make_grant(destination, "write"),
+                    "destination_grant": grant(destination, "write"),
                     "expected_result_id": old["result_id"],
                 },
             )
