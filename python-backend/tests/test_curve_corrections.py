@@ -98,6 +98,7 @@ def test_retain_fits_scaling_and_exclude_failed_bins(tmp_path):
     apply(state, args, "exposure", "good", min_exposure=0.9)
     result = state.get_lightcurve_data("good")
     assert len(result.time) == 99
+    assert "Excluded 1 bin outside good times or failing exposure checks." in result.result_identity["warnings"]
     assert result.counts[0] == pytest.approx(counts[0] / 0.9375)
     assert result.counts_err[0] == pytest.approx(np.sqrt(counts[0]) / 0.9375)
     np.testing.assert_array_equal(

@@ -115,7 +115,8 @@ def exposure_selection(curve, indices, minimum, warnings):
     removed = len(curve.time) - len(retained)
     if removed:
         warnings.append(
-            f"Excluded {removed:,} bins outside good times or failing exposure checks."
+            f"Excluded {removed:,} {'bin' if removed == 1 else 'bins'} "
+            "outside good times or failing exposure checks."
         )
     return retained, fractions[keep], raw is not None
 
