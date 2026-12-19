@@ -176,9 +176,20 @@ for export and is saved with the project. The values shown on the page are the
 same either way. The name follows the derived-name rules, and an existing name
 is refused before anything is calculated. Another analysis cannot store under
 the name of such a result either; it reports an error and the stored result is
-kept. The variable-energy result stores
-its counts, rms and lag spectra and their errors as separate columns, and the
-FAD result stores ``cs`` (the magnitude of the corrected cross spectrum) and
+kept.
+
+**Variable Energy Spectrum** stores each measurement and its uncertainty
+in separate columns. The
+`Stingray count spectrum <https://docs.stingray.science/en/stable/_modules/stingray/varenergyspectrum.html#CountSpectrum>`_
+includes every selected photon inside the good times and the energy band,
+including photons in partial segments. Counts and their square-root
+uncertainties have units of ``ct``. Fractional rms is dimensionless and
+lags are in seconds. The Fourier calculations use complete segments
+and the requested frequency range. A band can have counts and still
+lack a usable rms or lag uncertainty. Keep missing values distinct
+from zero.
+
+The FAD result stores ``cs`` (the magnitude of the corrected cross spectrum) and
 ``cs_real`` (its real part). The colour-diagram result stores each segment's
 start, stop and centre time, both colours, the intensity and their errors as
 columns, and its bands as metadata. Each stored result gets its own identity, and

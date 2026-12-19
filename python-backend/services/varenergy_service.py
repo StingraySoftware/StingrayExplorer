@@ -1038,7 +1038,13 @@ class VarEnergyService(BaseService):
                     "log_bands": bool(log_bands),
                     "ref_band": ref_band,
                 },
-                {"energy": "keV", "lag": "s", "lag_error": "s"},
+                {
+                    "energy": "keV",
+                    "counts": "ct",
+                    "counts_error": "ct",
+                    "lag": "s",
+                    "lag_error": "s",
+                },
                 ("freq_range", "ref_band"),
                 columns={
                     key: values

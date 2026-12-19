@@ -164,6 +164,9 @@ def _energy(tmp_path, method):
     with ZipFile(path) as bundle:
         source = json.loads(bundle.read("source.json"))
         assert source["metadata"]["provenance"] == obj["provenance"]
+        if "counts" in obj:
+            assert source["column_units"]["counts"] == "ct"
+            assert source["column_units"]["counts_error"] == "ct"
         for key in ["counts", "rms", "lag"] if "counts" in obj else ["spectrum"]:
             values = np.array(obj[key], float)
             assert np.isnan(values).any() or np.any(

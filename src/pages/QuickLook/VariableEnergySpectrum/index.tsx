@@ -223,7 +223,7 @@ const VariableEnergySpectrumPage: React.FC = () => {
   return (
     <PageTemplate
       title="Variable Energy Spectrum"
-      description="Counts, fractional rms, and time lag vs energy from shared frequency and segment parameters"
+      description="Counts include all selected photons in good time. Fractional rms and lags use complete segments in the selected frequency range."
       category="Energy Dependent Analysis"
       status="ready"
     >
@@ -422,7 +422,7 @@ const VariableEnergySpectrumPage: React.FC = () => {
                         // Linear, not log: CountSpectrum legitimately returns 0 for an
                         // energy band with no photons, and a log axis silently drops
                         // those points (or the whole trace, if every band is empty).
-                        yaxis: { title: { text: 'Counts' }, type: 'linear' },
+                        yaxis: { title: { text: 'Counts (ct)' }, type: 'linear' },
                       }}
                       height={280}
                     />

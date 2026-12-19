@@ -509,6 +509,46 @@ dimensionless shape, masked padding and source identities. These are
 model draws conditional on the measured spectrum or sampling. They
 have no per-bin measurement uncertainties.
 
+Variable energy, QDP and XSPEC comparison
+------------------------------------------
+
+Open the RXTE PCA M82 GoodXenon observation described above as
+``m82``. Keep both GTIs intersected as recorded, with no photon cuts.
+On **QuickLook Analysis → Variable Energy Spectrum**, set the time
+bin to 0.0625 s, the segment to 8 s, and the frequency range to
+0.1–1 Hz. Select seven logarithmic bands from 0.5 to 80 keV.
+Leave both reference fields blank. Store as ``m82_bands`` and compute.
+
+The seven counts are 0, 27, 268, 489, 554, 923 and 904. The count
+spectrum uses all selected good times. The 12 complete Fourier
+segments cover 96 s of that interval, with 3,311 of the 3,415
+good-time photons before energy filtering. The first two bands have
+insufficient counts for rms. The first lag and three lag uncertainties
+are missing. Retain the finite lags even when their errors are absent.
+In the XSPEC fitting files exclude channels marked ``QUALITY=1``.
+The original values remain available in ``source.json``.
+
+Use **Export result** to save an XSPEC ZIP. Switch to QDP, confirm
+that the destination is cleared and save to a new file. Save the project
+under a fresh name. From ``python-backend`` run
+
+.. code-block:: console
+
+   python -m tests.check_rxte_bands PROJECT.srproj m82_bands.qdp m82_bands.zip
+
+The checker compares the common selection and clock to the original
+RXTE input. It applies the GTI to the direct reference before calling
+`CountSpectrum, RmsSpectrum and LagSpectrum <https://docs.stingray.science/en/stable/_modules/stingray/varenergyspectrum.html>`_.
+It compares the energy axes exactly and all measurements and errors
+with relative and absolute tolerances of 2 × 10⁻¹³. The independent
+histogram and FFT check uses frequencies 1/8 through 7/8 Hz, the
+full-band reference and magnitude-weighted mean frequency. Allow
+2 × 10⁻¹² relative and 2 × 10⁻¹⁴ absolute for differences in summation
+and noise subtraction. Match missing values exactly. QDP and JSON
+must recover the original numbers. Allow 10⁻⁷ relative error for
+single-precision FITS values. This checks the response and spectra
+on disk. Loading the bundle in XSPEC remains a separate release check.
+
 Energy-resolved excess variance comparison
 -------------------------------------------
 

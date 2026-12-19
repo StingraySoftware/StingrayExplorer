@@ -145,7 +145,21 @@ def _energy(tmp_path, method):
                 column.filled(np.nan), np.asarray(obj[source], float)
             )
     assert "NO" in path.read_text()
-    assert auxiliary(path)["metadata"]["provenance"] == obj["provenance"]
+    meta = auxiliary(path)
+    assert meta["metadata"]["provenance"] == obj["provenance"]
+    if "counts" in obj:
+        from tests.mission_rxte import reference_events
+
+        events = reference_events()
+        start, stop = events.gti[0]
+        energies = events.energy[(events.time >= start) & (events.time < stop)]
+        expected = np.diff(np.searchsorted(np.sort(energies), edges))
+        np.testing.assert_array_equal(obj["counts"], expected)
+        np.testing.assert_array_equal(obj["counts_error"], np.sqrt(expected))
+        assert meta["column_units"]["counts"] == "ct"
+        assert meta["column_units"]["counts_error"] == "ct"
+        assert meta["column_units"]["energy"] == "keV"
+        assert meta["column_units"]["lag"] == meta["column_units"]["lag_error"] == "s"
 
 
 def test_qdp_refuses_invalid_source_or_width(grant_session, tmp_path):
