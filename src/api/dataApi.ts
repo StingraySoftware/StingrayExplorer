@@ -4,6 +4,7 @@
 
 import { apiClient, ApiResponse } from './client';
 import type { EventLineage } from './selectionApi';
+import type { TimeOrigin } from '@/types/job';
 
 // Types
 
@@ -128,6 +129,8 @@ export interface LazyLoadingInfo {
   method: 'time_range' | 'event_count';
   // For time_range method
   requested_range?: [number, number];
+  time_origin?: TimeOrigin;
+  resolved_time_origin?: Exclude<TimeOrigin, 'auto'>;
   actual_range?: [number, number];
   loaded_duration?: number;
   // For event_count method
@@ -200,6 +203,7 @@ export type SingleFileConfig = GrantedEventFile & OptionalRmfGrant & {
   use_partial_loading?: boolean;
   partial_mode?: 'time_range' | 'event_count';
   time_range_start?: number;
+  time_origin?: TimeOrigin;
   scan_all_times?: boolean;
   time_range_end?: number;
   event_start_index?: number;
@@ -217,6 +221,7 @@ export type BatchLoadRequest = OptionalSharedRmfGrant & {
   shared_skip_checks?: boolean;
   shared_use_partial_loading?: boolean;
   shared_partial_mode?: 'time_range' | 'event_count';
+  shared_time_origin?: TimeOrigin;
   shared_time_range_start?: number;
   shared_time_range_end?: number;
   shared_event_start_index?: number;
@@ -599,6 +604,7 @@ export const dataApi = {
     name: string;
     start_time: number;
     end_time: number;
+    time_origin?: TimeOrigin;
     scan_all_times?: boolean;
     fmt?: EventInputFormat;
     notes?: string;
@@ -609,6 +615,7 @@ export const dataApi = {
       name: params.name,
       start_time: params.start_time,
       end_time: params.end_time,
+      ...(params.time_origin ? { time_origin: params.time_origin } : {}),
       ...(params.scan_all_times ? { scan_all_times: true } : {}),
       fmt: params.fmt || 'ogip',
       notes: params.notes,
@@ -689,6 +696,7 @@ export const dataApi = {
       shared_skip_checks: params.shared_skip_checks || false,
       shared_use_partial_loading: params.shared_use_partial_loading || false,
       shared_partial_mode: params.shared_partial_mode || 'time_range',
+      ...(params.shared_time_origin ? { shared_time_origin: params.shared_time_origin } : {}),
       shared_time_range_start: params.shared_time_range_start,
       shared_time_range_end: params.shared_time_range_end,
       shared_event_start_index: params.shared_event_start_index,
@@ -727,6 +735,7 @@ export const dataApi = {
         shared_skip_checks: params.shared_skip_checks || false,
         shared_use_partial_loading: params.shared_use_partial_loading || false,
         shared_partial_mode: params.shared_partial_mode || 'time_range',
+        ...(params.shared_time_origin ? { shared_time_origin: params.shared_time_origin } : {}),
         shared_time_range_start: params.shared_time_range_start,
         shared_time_range_end: params.shared_time_range_end,
         shared_event_start_index: params.shared_event_start_index,

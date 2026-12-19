@@ -1,4 +1,5 @@
 import type { FileMetadata } from '@/api/dataApi';
+import type { TimeOrigin } from '@/types/job';
 import { acceptsPreview, partialKeys } from './partialWindow';
 
 type Timing = Pick<FileMetadata, 'duration' | 'total_events' | 'time_range_from_rows' | 'total_gti_time'> & {
@@ -20,13 +21,20 @@ export function describeFileTiming(metadata: Timing) {
 type PreviewMetadata = Timing & {
   suggested_time_range?: readonly number[];
   gti_count: number;
+  gti_list?: readonly (readonly number[])[] | null;
   recommended_loading: Pick<FileMetadata['recommended_loading'], 'suggested_chunk_size'>;
 };
 
-export function suggestedWindow(data: PreviewMetadata) {
+export function suggestedWindow(data: PreviewMetadata, origin: TimeOrigin = 'auto') {
   const [first, last] = data.time_range;
   let times = data.suggested_time_range;
-  if (!times && first != null && last != null) {
+  if (origin === 'gti_start' && data.gti_count === 0) {
+    times = undefined;
+  } else if (origin === 'absolute' && data.gti_count > 0) {
+    const start = data.gti_list?.[0]?.[0];
+    const end = data.gti_list?.at(-1)?.[1];
+    times = start != null && end != null && start < end ? [start, Math.min(end, start + 100)] : undefined;
+  } else if (!times && first != null && last != null) {
     // Without GTIs the backend takes absolute bounds, even below 1000 s.
     const start = data.gti_count === 0 ? first : 0;
     times = [start, start + Math.min(data.duration, 100)];
@@ -34,9 +42,9 @@ export function suggestedWindow(data: PreviewMetadata) {
   return { times, count: data.recommended_loading.suggested_chunk_size };
 }
 
-export function previewDefaults(data: PreviewMetadata, signal: AbortSignal) {
-  if (signal.aborted) return {};
-  const { times, count } = suggestedWindow(data);
+export function previewDefaults(data: PreviewMetadata, signal: AbortSignal | undefined, origin: TimeOrigin = 'auto') {
+  if (signal?.aborted) return {};
+  const { times, count } = suggestedWindow(data, origin);
   return {
     times: acceptsPreview(partialKeys.start, 0) && acceptsPreview(partialKeys.end, 100) ? times : undefined,
     count: acceptsPreview(partialKeys.index, 0) && acceptsPreview(partialKeys.count, 10000) ? count : undefined,

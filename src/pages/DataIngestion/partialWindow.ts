@@ -1,10 +1,12 @@
 import { useCallback, useSyncExternalStore } from 'react';
+import type { TimeOrigin } from '@/types/job';
 import { readWorkspaceField, setWorkspaceFields, subscribeWorkspaceFields } from '@/api/workspaceSession';
 
 export type PartialInput = number | '';
 export interface PartialWindow {
   use_partial_loading?: boolean;
   partial_mode?: 'time_range' | 'event_count';
+  time_origin?: TimeOrigin;
   time_range_start?: PartialInput;
   time_range_end?: PartialInput;
   event_start_index?: PartialInput;
@@ -45,7 +47,7 @@ export function usePartialInput(key: string, initial: number) {
   return [input, update] as const;
 }
 
-export function partialWindowError(selection: PartialWindow, total?: number): string | null {
+export function partialWindowError(selection: PartialWindow, total?: number, gtiCount?: number): string | null {
   if (!selection.use_partial_loading) return null;
   if (selection.partial_mode === 'event_count') {
     const { event_start_index: first = 0, event_count: count = 10000 } = selection;
@@ -58,7 +60,11 @@ export function partialWindowError(selection: PartialWindow, total?: number): st
     if (total && first >= total) return `Start index must be below ${total.toLocaleString()} for this file.`;
     return null;
   }
-  const { time_range_start: start = 0, time_range_end: end = 100 } = selection;
+  const { time_range_start: start = 0, time_range_end: end = 100, time_origin: origin = 'auto' } = selection;
+  if (!['auto', 'absolute', 'gti_start'].includes(origin)) return 'Choose a time origin.';
+  if (origin === 'gti_start' && gtiCount === 0) {
+    return 'This file has no GTI start. Choose absolute event times.';
+  }
   if (typeof start !== 'number' || typeof end !== 'number' ||
       !Number.isFinite(start) || !Number.isFinite(end) || Math.max(Math.abs(start), Math.abs(end)) > 1e15) {
     return 'Enter both times in seconds between −10¹⁵ and 10¹⁵.';

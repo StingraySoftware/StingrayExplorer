@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { expect, it } from 'vitest';
 import { restoreWorkspaceSession, workspaceSession } from '@/api/workspaceSession';
-import { acceptsPreview, partialKeys, usePartialInput } from './partialWindow';
+import { acceptsPreview, partialKeys, partialWindowError, usePartialInput } from './partialWindow';
 import metadata from '@/test/missionFileMetadata.json';
 import { describeFileTiming, describeRowRequest, previewDefaults, suggestedWindow } from './filePreview';
 
@@ -27,6 +27,17 @@ it('reports RXTE good time separately and limits available rows to the selected 
   expect(describeRowRequest(37, 10000)).not.toContain('remain');
 });
 
+it('uses the measured common GTI for absolute bounds and refuses offsets without a GTI', () => {
+  const { rxte, crabEndpoints } = metadata;
+  expect(suggestedWindow(rxte, 'absolute').times).toEqual(rxte.gti_list[0]);
+  expect(suggestedWindow(rxte, 'gti_start').times).toEqual([0, 100]);
+  expect(suggestedWindow(crabEndpoints, 'absolute').times).toEqual(crabEndpoints.suggested_time_range);
+  expect(suggestedWindow(crabEndpoints, 'gti_start').times).toBeUndefined();
+  const window = { use_partial_loading: true, time_origin: 'gti_start' } as const;
+  expect(partialWindowError(window, rxte.total_events, rxte.gti_count)).toBeNull();
+  expect(partialWindowError(window, crabEndpoints.total_events, crabEndpoints.gti_count)).toMatch(/no GTI/);
+});
+
 it('ignores a cancelled RXTE preview and accepts the next Crab preview', () => {
   restoreWorkspaceSession();
   const previous = new AbortController();
@@ -47,6 +58,7 @@ it('preserves M82 time and row edits before and during preview, including restor
   act(() => inputs.result.current.start[1](2));
   const pending = new AbortController();
   expect(previewDefaults(metadata.rxte, pending.signal).times).toBeUndefined();
+  expect(previewDefaults(metadata.rxte, undefined, 'absolute').times).toBeUndefined();
   act(() => inputs.result.current.end[1](10));
   act(() => inputs.result.current.index[1](37));
   const saved = workspaceSession();

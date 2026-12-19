@@ -12,6 +12,7 @@ export type JobStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancel
  */
 export type JobType = 'load_event_list' | 'load_batch' | 'load_from_url' | 'analysis';
 
+export type TimeOrigin = 'auto' | 'absolute' | 'gti_start';
 export type JobEventInputFormat = 'ogip' | 'fits' | 'hdf5' | 'ascii.ecsv';
 
 export interface PublicBatchJobSuccess {
@@ -164,6 +165,7 @@ export type SubmitLoadJobParams = OptionalRmfGrant & {
   use_partial_loading?: boolean;
   partial_mode?: 'time_range' | 'event_count';
   time_range_start?: number;
+  time_origin?: TimeOrigin;
   scan_all_times?: boolean;
   time_range_end?: number;
   event_start_index?: number;
@@ -184,6 +186,7 @@ export type BatchFileConfig = OptionalRmfGrant & {
   use_partial_loading?: boolean;
   partial_mode?: 'time_range' | 'event_count';
   time_range_start?: number;
+  time_origin?: TimeOrigin;
   scan_all_times?: boolean;
   time_range_end?: number;
   event_start_index?: number;
@@ -203,6 +206,7 @@ export type SubmitBatchJobParams = OptionalSharedRmfGrant & {
   shared_skip_checks?: boolean;
   shared_use_partial_loading?: boolean;
   shared_partial_mode?: 'time_range' | 'event_count';
+  shared_time_origin?: TimeOrigin;
   shared_time_range_start?: number;
   shared_time_range_end?: number;
   shared_event_start_index?: number;

@@ -67,13 +67,25 @@ Local File
    The endpoint span cannot establish exposure, especially when both
    times coincide. Use an event count or load the full file if needed.
 
-   For a time range with GTIs, if both values are below 1,000 seconds,
-   the loader treats them as offsets from the first GTI start. Otherwise
-   enter times on the event clock, including ``TIMEZERO``. For example,
-   if the first GTI starts at 12,345.25 seconds on that clock, 16 to 32
-   selects the same interval as 12,361.25 to 12,377.25. For time-ordered
-   events the start is inclusive and the end is exclusive. A range spanning
-   a gap retains the GTIs, so check those intervals before using the counts.
+   Use **Time origin** to choose how to interpret the two bounds.
+   This choice is available for shared and individual file settings.
+
+   * **Automatic** keeps the convention used by older projects. With
+     GTIs and both values below 1,000 s, the numbers are offsets from
+     the first GTI start. Otherwise they are absolute event times.
+   * **Absolute event times** uses the photon clock in seconds including
+     ``TIMEZERO``, even for small or negative values. With GTIs the
+     suggested interval starts at the first GTI and spans up to 100 s.
+   * **First GTI start** adds both offsets to the beginning of each
+     file's first GTI, even for offsets of 1,000 s or more. Files without
+     GTIs cannot use this setting.
+
+   Changing the origin retains edited numbers. Check their meaning
+   before loading. For a first GTI starting at 12,345.25 s, offsets
+   of 16 to 32 s select the same interval as absolute times
+   12,361.25 to 12,377.25 s. The start is inclusive and the end is
+   exclusive. A range spanning a gap retains the GTIs, so check those
+   intervals before using the counts.
 
    With GTIs the fast range search assumes time-ordered input. The loader
    probes the file and checks every returned row. If it detects disorder,

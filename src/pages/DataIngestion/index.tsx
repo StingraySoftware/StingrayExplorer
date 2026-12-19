@@ -82,7 +82,8 @@ import {
 } from '@/api/dataApi';
 import { ioApi, type UtilityExportFormat } from '@/api/ioApi';
 import { jobApi } from '@/api/jobApi';
-import type { BatchFileConfig } from '@/types/job';
+import type { BatchFileConfig, TimeOrigin } from '@/types/job';
+import TimeOriginField from './TimeOriginField';
 import DerivedEventListsPanel, { describeLineage } from '@/components/analysis/DerivedEventListsPanel';
 import type { GrantedFileSelection } from '@/components/utilities/GrantedFileField';
 import { batchFileOverLimit, exceedsEventLimit, exportRowWarning, recommendPartialLoading } from './sizeLimits';
@@ -290,6 +291,7 @@ const DataIngestionPage: React.FC = () => {
   const [trueLazyMode, setTrueLazyMode] = useWorkspaceState<'time_range' | 'event_count'>('DataIngestion/index.tsx:trueLazyMode:11', 'time_range');
   const [timeRangeStart, setTimeRangeStart] = usePartialInput(partialKeys.start, 0);
   const [timeRangeEnd, setTimeRangeEnd] = usePartialInput(partialKeys.end, 100);
+  const [timeOrigin, setTimeOrigin] = useWorkspaceState<TimeOrigin>('DataIngestion:timeOrigin', 'auto');
   const [scanAllTimes, setScanAllTimes] = useWorkspaceState('DataIngestion:scanAllTimes', false);
   const [eventCountStart, setEventCountStart] = usePartialInput(partialKeys.index, 0);
   const [eventCount, setEventCount] = usePartialInput(partialKeys.count, 10000);
@@ -565,7 +567,17 @@ const DataIngestionPage: React.FC = () => {
 
   // Fetch file metadata for true lazy loading (uses first selected file as reference)
   const previewTiming = fileMetadata && describeFileTiming(fileMetadata);
-  const suggested = fileMetadata && suggestedWindow(fileMetadata);
+  const suggested = fileMetadata && suggestedWindow(fileMetadata, timeOrigin);
+  const changeTimeOrigin = (origin: TimeOrigin): void => {
+    cancelMetadata();
+    setTimeOrigin(origin);
+    if (!fileMetadata) return;
+    const { times } = previewDefaults(fileMetadata, undefined, origin);
+    if (times) {
+      setTimeRangeStart(times[0], 'automatic');
+      setTimeRangeEnd(times[1], 'automatic');
+    }
+  };
   const fetchFileMetadata = async (): Promise<void> => {
     if (selectedFiles.length === 0) {
       showAlert('Please select a file first', 'warning');
@@ -597,7 +609,7 @@ const DataIngestionPage: React.FC = () => {
       if (!current()) return;
       if (response.success && response.data) {
         setFileMetadata(response.data);
-        const { times, count } = previewDefaults(response.data, request.signal);
+        const { times, count } = previewDefaults(response.data, request.signal, timeOrigin);
         if (times) {
           setTimeRangeStart(times[0], 'automatic');
           setTimeRangeEnd(times[1], 'automatic');
@@ -968,11 +980,12 @@ const DataIngestionPage: React.FC = () => {
 
   const sharedWindow: PartialWindow = {
     use_partial_loading: useTrueLazyLoading, partial_mode: trueLazyMode,
-    time_range_start: timeRangeStart, time_range_end: timeRangeEnd,
+    time_origin: timeOrigin, time_range_start: timeRangeStart, time_range_end: timeRangeEnd,
     event_start_index: eventCountStart, event_count: eventCount,
   };
   const totalRows = selectedFiles.length === 1 ? fileMetadata?.total_events : undefined;
-  const sharedError = partialWindowError(sharedWindow, totalRows);
+  const sharedError = partialWindowError(sharedWindow, totalRows,
+    selectedFiles.length === 1 ? fileMetadata?.gti_count : undefined);
   const individualError = !useSameSettings && selectedFiles.map((file, index) => {
     const error = partialWindowError(perFileConfigs[file.path] ?? {});
     return error && `File ${index + 1} — ${error}`;
@@ -1051,6 +1064,8 @@ const DataIngestionPage: React.FC = () => {
           time_range_start: byTime ? Number(selection.time_range_start ?? 0) : undefined,
           time_range_end: byTime ? Number(selection.time_range_end ?? 100) : undefined,
           scan_all_times: byTime && (useSameSettings ? scanAllTimes : !!perFile.scan_all_times),
+          ...(byTime && selection.time_origin && selection.time_origin !== 'auto'
+            ? { time_origin: selection.time_origin } : {}),
           event_start_index: byCount ? Number(selection.event_start_index ?? 0) : undefined,
           event_count: byCount ? Number(selection.event_count ?? 10000) : undefined,
         };
@@ -1093,6 +1108,7 @@ const DataIngestionPage: React.FC = () => {
             shared_skip_checks: first.skip_checks,
             shared_use_partial_loading: first.use_partial_loading,
             shared_partial_mode: first.partial_mode,
+            ...(first.time_origin ? { shared_time_origin: first.time_origin } : {}),
             shared_time_range_start: first.time_range_start,
             shared_time_range_end: first.time_range_end,
             shared_event_start_index: first.event_start_index,
@@ -1156,6 +1172,7 @@ const DataIngestionPage: React.FC = () => {
     setSkipChecks(false);
     setTimeRangeStart(0, 'automatic');
     setTimeRangeEnd(100, 'automatic');
+    setTimeOrigin('auto');
     setScanAllTimes(false);
     setEventCountStart(0, 'automatic');
     setEventCount(10000, 'automatic');
@@ -2024,6 +2041,10 @@ const DataIngestionPage: React.FC = () => {
                                           </Grid>
                                           {perFileConfigs[filePath]?.partial_mode !== 'event_count' ? (
                                             <>
+                                              <Grid size={12}>
+                                                <TimeOriginField value={perFileConfigs[filePath]?.time_origin}
+                                                  onChange={origin => handlePerFileConfigChange(filePath, { time_origin: origin })} />
+                                              </Grid>
                                               <Grid size={6}>
                                                 <TextField
                                                   size="small"
@@ -2467,6 +2488,9 @@ const DataIngestionPage: React.FC = () => {
 
                       {/* Time Range Mode */}
                       {trueLazyMode === 'time_range' && (
+                        <TimeOriginField value={timeOrigin} onChange={changeTimeOrigin} />
+                      )}
+                      {trueLazyMode === 'time_range' && (
                         <FormControlLabel
                           control={<Checkbox checked={scanAllTimes} onChange={(e) => setScanAllTimes(e.target.checked)} />}
                           label="Scan all photon times (for unsorted files)"
@@ -2527,17 +2551,11 @@ const DataIngestionPage: React.FC = () => {
                         </Box>
                       )}
 
-                      <Typography
-                        variant="caption"
-                        sx={{
-                          color: "text.secondary",
-                          display: 'block',
-                          mt: 1
-                        }}>
-                        {trueLazyMode === 'time_range'
-                          ? 'With GTIs, two values below 1,000 s are offsets from the first GTI start. Otherwise use absolute event times including TIMEZERO.'
-                          : 'A row selection retains any source GTIs. Choose a time range to measure a rate.'}
-                      </Typography>
+                      {trueLazyMode === 'event_count' && (
+                        <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mt: 1 }}>
+                          A row selection retains any source GTIs. Choose a time range to measure a rate.
+                        </Typography>
+                      )}
                     </Box>
                   )}
 
