@@ -1,7 +1,6 @@
 """Platform boundary regressions that retain numerical and identity assertions."""
 
 import ast
-import io
 from pathlib import Path
 import platform
 import re
@@ -20,15 +19,6 @@ from tests.file_grants import sign_grant
 from packaging.version import Version
 
 ROOT = Path(__file__).resolve().parents[2]
-
-
-def test_retained_fits_snapshot_preserves_binary_bytes_on_windows():
-    from services.data_service import _scientific_reader_source
-
-    original = b"SIMPLE  = T\n\r\n\x1a\x00" + bytes(range(256)) * 32
-    with _scientific_reader_source(io.BytesIO(original), fmt="ogip") as path:
-        assert Path(path).read_bytes() == original
-    assert not Path(path).exists()
 
 
 def test_manual_gti_upstream_precision_is_independent_of_native_longdouble(monkeypatch):
@@ -105,6 +95,23 @@ def test_project_interchange_tool_preserves_saved_arrays_and_complete_identities
         )
         assert result.returncode == 0, result.stdout + result.stderr
         assert "PASS" in result.stdout
+
+    # A previous interrupted exchange can leave only an identity file.
+    # Refuse it before writing a project or array bundle alongside it.
+    partial = tmp_path / "partial"
+    partial.mkdir()
+    identity = next(tmp_path.glob("*.srproj.json"))
+    original = identity.read_bytes()
+    retained = partial / identity.name
+    retained.write_bytes(original)
+    refused = subprocess.run(
+        [sys.executable, str(script), "write", str(partial)],
+        capture_output=True,
+        text=True,
+    )
+    assert refused.returncode != 0 and "already exists" in refused.stderr
+    assert list(partial.iterdir()) == [retained]
+    assert retained.read_bytes() == original
 
 
 def test_project_interchange_tool_rejects_missing_fixtures(tmp_path):

@@ -1,5 +1,6 @@
 """FITS snapshots must close before unlink, even with live science arrays."""
 
+import gzip
 import mmap
 from pathlib import Path
 import sys
@@ -16,6 +17,21 @@ from services.state_manager import StateManager
 from tests import mission_astrosat as crab
 from tests import mission_rxte as rxte
 from tests.mission_session import grant, grant_session as grant_session
+
+
+def test_retained_fits_snapshot_preserves_binary_bytes_on_windows():
+    rxte.checked_observation()
+    compressed = rxte.OBSERVATION.read_bytes()
+    assert b"\r\n" in compressed and len(set(compressed)) == 256
+    for opener, original in (
+        (open, compressed),
+        (gzip.open, gzip.decompress(compressed)),
+    ):
+        assert b"\x1a" in original and b"\x00" in original
+        with opener(rxte.OBSERVATION, "rb") as source:
+            with data._scientific_reader_source(source, fmt="ogip") as path:
+                assert Path(path).read_bytes() == original
+            assert not Path(path).exists()
 
 
 def _check_import_storage(kind, mode, extra, corrected_path=None):
