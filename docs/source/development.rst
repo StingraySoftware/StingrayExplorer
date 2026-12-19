@@ -27,6 +27,15 @@ per-launch secrets: a session secret that every request must carry, and a key
 for signing file grants. The renderer never sees a file path chosen in a native
 dialog; it receives a short-lived signed grant and sends that instead.
 
+Start the application with ``pixi run dev`` or ``npm run dev``. Electron
+manages the backend process tree and its shutdown. For diagnosis,
+``pixi run health-check PORT`` checks the port announced in the backend log.
+If an orphaned development backend needs emergency cleanup, use
+``pixi run kill-backend PID`` with its explicit process ID. The command
+verifies that the process is running the source backend from this checkout
+and requests a graceful shutdown. Normally, quit through the application so
+the unsaved-work guard can run.
+
 The renderer runs with ``sandbox: true`` and context isolation, and it reaches
 Electron only through the preload bridge. Main-process handlers for dialogs,
 the clipboard, window controls, DevTools and external links answer only the
@@ -60,8 +69,8 @@ Every feature follows the same pattern:
 6. The result kind is registered in ``services/result_registry.py``, which
    decides how it is stored, saved to and reopened from ``.srproj`` projects,
    exported, and plotted by default.
-7. Backend tests use independent analytic, distributional or numerical
-   references on synthetic data with known properties. Agreement with a direct
+7. Backend tests use genuine mission observations and independent analytic,
+   distributional or numerical references. Agreement with a direct
    library call verifies integration but does not establish the correctness
    of a shared likelihood or uncertainty convention. Renderer tests use the
    existing controlled-API pattern; native acceptance retains actual scientific

@@ -12,8 +12,8 @@ start-frontend = { cmd = "npm run dev", description = "Start Electron frontend" 
 # Run both together (recommended)
 dev = { cmd = "bash scripts/dev.sh", description = "Start full development environment" }
 
-# Kill any orphaned backend processes
-kill-backend = { cmd = "pkill -f 'python main.py' || true", description = "Kill any running backend processes" }
+# Emergency cleanup is an explicit, checkout-verified development process.
+kill-backend = { cmd = "python scripts/dev_backend.py stop", description = "Request shutdown of a specific development backend PID" }
 
 # Build
 build = { cmd = "npm run build", description = "Build the Electron app" }
@@ -29,7 +29,7 @@ test = { depends-on = ["test-python"], description = "Run all tests" }
 # Utilities
 lint = { cmd = "npm run lint", description = "Run linter" }
 format = { cmd = "npm run format", description = "Apply automatic ESLint fixes to the renderer" }
-health-check = { cmd = "curl -s http://127.0.0.1:8765/health", description = "Check backend health" }
+health-check = { cmd = "python scripts/dev_backend.py health", description = "Check backend health on the announced port" }
 
 # Package
 package = { cmd = "npm run build && npm run package", description = "Package the application" }
