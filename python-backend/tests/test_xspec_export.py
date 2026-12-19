@@ -12,12 +12,13 @@ from services.io_utility_service import IOUtilityService
 from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
 from services.varenergy_service import VarEnergyService
-from tests.test_io_utility_service import (
-    file_grant_secret as file_grant_secret,
-    make_grant,
+from tests.mission_rxte import load_observation
+from tests.mission_session import grant, grant_session as grant_session
+from tests.mission_spectra import (
+    spectra as mission_spectra,
+    check_spectrum,
+    export_spectrum as _export,
 )
-from tests.test_spectrum_export import spectra as spectra, _export
-from tests.test_varenergy_service import modulated_event_list
 
 
 def check_product(bundle, key, low, high, y, error):
@@ -66,7 +67,14 @@ def check_product(bundle, key, low, high, y, error):
 
 
 @pytest.mark.parametrize("name", ["power", "average_cross", "grouped"])
-def test_xspec_spectrum_exchange(spectra, tmp_path, name):
+def test_xspec_spectrum_exchange(grant_session, tmp_path, name):
+    grant_session.submit(_exchange, tmp_path, name).result()
+
+
+def _exchange(tmp_path, name):
+    parent = "average_power" if name == "grouped" else name
+    spectra = mission_spectra(parent)
+    check_spectrum(spectra, parent)
     if name == "grouped":
         assert SpectrumService(spectra).rebin_spectrum(
             "average_power", 0.1, log=True, output_name=name
@@ -121,9 +129,13 @@ def test_xspec_spectrum_exchange(spectra, tmp_path, name):
 
 
 @pytest.mark.parametrize("method", ["variable_energy_spectrum", "rms_spectrum"])
-def test_xspec_energy_quality_and_provenance(tmp_path, method):
+def test_xspec_energy_quality_and_provenance(tmp_path, method, grant_session):
+    grant_session.submit(_energy, tmp_path, method).result()
+
+
+def _energy(tmp_path, method):
     state = StateManager()
-    state.add_event_data("input", modulated_event_list(n_events=40000))
+    load_observation(state, "input")
     response = getattr(VarEnergyService(state), method)(
         "input",
         freq_min=0.1,
@@ -144,7 +156,7 @@ def test_xspec_energy_quality_and_provenance(tmp_path, method):
         "bands",
         "xspec",
         str(path),
-        make_grant(path, "write"),
+        grant(path, "write"),
         obj["provenance"]["result_id"],
     )
     assert result["success"], result
@@ -167,13 +179,21 @@ def test_xspec_energy_quality_and_provenance(tmp_path, method):
             )
 
 
-def test_xspec_refuses_invalid_grant_identity_or_geometry(spectra, tmp_path):
+def test_xspec_refuses_invalid_grant_identity_or_geometry(grant_session, tmp_path):
+    grant_session.submit(_refuse, tmp_path).result()
+
+
+def _refuse(tmp_path):
+    spectra = mission_spectra("power", "average_power")
     service = IOUtilityService(spectra)
     path = tmp_path / "refused.zip"
     obj = spectra.get_spectrum_data("power")
     for identity, mode in [
         (None, "write"),
-        ("stale", "write"),
+        (
+            spectra.get_spectrum_data("average_power").result_identity["result_id"],
+            "write",
+        ),
         (obj.result_identity["result_id"], "read"),
     ]:
         result = service.export_object(
@@ -181,7 +201,7 @@ def test_xspec_refuses_invalid_grant_identity_or_geometry(spectra, tmp_path):
             "power",
             "xspec",
             str(path),
-            make_grant(path, "write") if mode == "write" else None,
+            grant(path, "write") if mode == "write" else None,
             identity,
         )
         assert not result["success"] and not path.exists()
@@ -194,10 +214,21 @@ def test_xspec_refuses_invalid_grant_identity_or_geometry(spectra, tmp_path):
 def test_xspec_rejects_lost_precision_and_changed_response():
     from services.xspec_export import _edges, _encode_fits, _response, _verify_fits
 
+    state = mission_spectra("average_power", "power")
+    source = state.get_spectrum_data("average_power")
+    # Narrow the support of a real pair to a single float32 rounding cell.
+    centre = source.freq[0]
+    step = np.spacing(np.float32(centre)).item() / 8
     with pytest.raises(ValueError, match="distinct"):
-        _edges(np.array([1.0, 1.0 + 1e-10]), np.array([5e-11, 5e-11]))
-    spec = _response(np.array([1.0, 2.0, 3.0]), np.array([1, 2]))
-    other = _response(np.array([1.0, 2.5, 3.0]), np.array([1, 2]))
+        _edges(centre + step * np.arange(2), np.full(2, step / 2))
+
+    def response(name):
+        obj = state.get_spectrum_data(name)
+        edges = _edges(obj.freq[:2], np.full(2, obj.df / 2))
+        return _response(edges, np.arange(1, len(edges)))
+
+    spec = response("average_power")
+    other = response("power")
     # A perfectly legal FITS file with valid checksums but the wrong response.
     with pytest.raises(ValueError, match="scientific values"):
         _verify_fits(_encode_fits(other), spec)

@@ -11,12 +11,13 @@ from services.io_utility_service import IOUtilityService
 from services.spectral_exchange import verify_qdp
 from services.state_manager import StateManager
 from services.varenergy_service import VarEnergyService
-from tests.test_io_utility_service import (
-    file_grant_secret as file_grant_secret,
-    make_grant,
+from tests.mission_rxte import load_observation
+from tests.mission_session import grant, grant_session as grant_session
+from tests.mission_spectra import (
+    spectra as mission_spectra,
+    check_spectrum,
+    export_spectrum as _export,
 )
-from tests.test_spectrum_export import spectra as spectra, _export
-from tests.test_varenergy_service import modulated_event_list
 
 
 def auxiliary(path):
@@ -29,7 +30,13 @@ def auxiliary(path):
 
 
 @pytest.mark.parametrize("name", ["power", "average_power", "cross", "average_cross"])
-def test_qdp_power_and_complex_components(spectra, tmp_path, name):
+def test_qdp_power_and_complex_components(grant_session, tmp_path, name):
+    grant_session.submit(_components, tmp_path, name).result()
+
+
+def _components(tmp_path, name):
+    spectra = mission_spectra(name)
+    check_spectrum(spectra, name)
     service = IOUtilityService(spectra)
     item = next(
         o
@@ -90,9 +97,13 @@ def test_qdp_power_and_complex_components(spectra, tmp_path, name):
         "excess_variance_spectrum",
     ],
 )
-def test_energy_logarithmic_edges_and_nulls(tmp_path, method):
+def test_energy_logarithmic_edges_and_nulls(tmp_path, method, grant_session):
+    grant_session.submit(_energy, tmp_path, method).result()
+
+
+def _energy(tmp_path, method):
     state = StateManager()
-    state.add_event_data("input", modulated_event_list(n_events=40000))
+    load_observation(state, "input")
     params = (
         {} if method == "excess_variance_spectrum" else dict(freq_min=0.1, freq_max=1.0)
     )
@@ -117,7 +128,7 @@ def test_energy_logarithmic_edges_and_nulls(tmp_path, method):
         "bands",
         "qdp",
         str(path),
-        make_grant(path, "write"),
+        grant(path, "write"),
         obj["provenance"]["result_id"],
     )
     assert result["success"], result
@@ -137,12 +148,20 @@ def test_energy_logarithmic_edges_and_nulls(tmp_path, method):
     assert auxiliary(path)["metadata"]["provenance"] == obj["provenance"]
 
 
-def test_qdp_refuses_invalid_source_or_width(spectra, tmp_path):
+def test_qdp_refuses_invalid_source_or_width(grant_session, tmp_path):
+    grant_session.submit(_refuse, tmp_path).result()
+
+
+def _refuse(tmp_path):
+    spectra = mission_spectra("power", "average_power")
     service = IOUtilityService(spectra)
     path = tmp_path / "refused.qdp"
-    for identity in (None, "other"):
+    for identity in (
+        None,
+        spectra.get_spectrum_data("average_power").result_identity["result_id"],
+    ):
         result = service.export_object(
-            "spectrum", "power", "qdp", str(path), make_grant(path, "write"), identity
+            "spectrum", "power", "qdp", str(path), grant(path, "write"), identity
         )
         assert not result["success"] and not path.exists()
     spectra.get_spectrum_data("power").df = -1
@@ -151,9 +170,16 @@ def test_qdp_refuses_invalid_source_or_width(spectra, tmp_path):
 
 
 @pytest.mark.parametrize("log, factor", [(False, 2), (True, 0.1)])
-def test_qdp_rebinned_width_is_full_original_support(spectra, tmp_path, log, factor):
+def test_qdp_rebinned_width_is_full_original_support(
+    grant_session, tmp_path, log, factor
+):
+    grant_session.submit(_rebin, tmp_path, log, factor).result()
+
+
+def _rebin(tmp_path, log, factor):
     from services.spectrum_service import SpectrumService
 
+    spectra = mission_spectra("average_power")
     ps = spectra.get_spectrum_data("average_power")
     result = SpectrumService(spectra).rebin_spectrum(
         "average_power", factor, log=log, output_name="grouped"
