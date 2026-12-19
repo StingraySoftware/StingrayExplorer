@@ -72,6 +72,7 @@ export interface PowerColorsData {
 export type CrossSpectrumType = 'averaged' | 'single';
 
 export interface TimeLagsData {
+  warnings?: string[];
   name: string | null;
   freq: number[];
   time_lags: Array<number | null>;
@@ -86,6 +87,7 @@ export interface TimeLagsData {
 }
 
 export interface CoherenceData {
+  warnings?: string[];
   name: string | null;
   freq: number[];
   coherence: Array<number | null>;

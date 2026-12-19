@@ -271,6 +271,38 @@ to account for finite-difference precision. Expect only 11 finite lag
 uncertainties and no defined intrinsic coherence. Twelve segments give
 poor Gaussian statistics. Retain the low-count and low-segment warnings.
 
+Single cross spectrum and time lags
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Repeat the two PI selections in **Cross Spectrum** with the same bin
+width and Leahy normalization. Save as ``m82_single`` and send it to
+**Time Lags**. Keep the inherited single spectrum and save as
+``m82_single_lags``. Check both time and phase views. Export both results
+to ECSV with their default filenames and save a new project. Reopen
+it and confirm that the incomplete-bin and unavailable uncertainty
+warnings are still visible once each. From ``python-backend``, run
+``python -m tests.check_rxte_single PROJECT.srproj DIRECTORY --renderer``
+with the desktop dependencies installed.
+
+The last 0.00435471534729 s cannot fill a bin. Use exactly the first
+99 s of the common interval in the direct Stingray comparison. Passing
+the entire interval to Stingray 2.3.2 changes the histogram edges while
+retaining the nominal frequency spacing. Expect 1,781 and 1,634 photons
+in 792 bins. Check all 395 positive frequencies below Nyquist and the
+phase of the conjugate of the first transform times the second. Divide
+phase by 2π times frequency for the delay in seconds. A single spectrum
+does not supply averaged lag errors.
+
+For a live warning check in **Coherence**, select the same bands and
+bin width, 8 s segments and no iterative bias adjustment. Run as a
+background job named ``m82_coherence``, export to ECSV and save a new
+project. Add ``--coherence`` to the single-spectrum check. The raw
+coherence and all masks must agree exactly. For its uncertainty, the
+compatibility calculation evaluates √(g² m) in one step and Stingray
+2.3.2 uses √(g²) times √m. Allow up to three units in the last place
+for those two square roots and their product. The separate Fourier
+check uses the same 10⁻¹² tolerances as above.
+
 Multitaper comparison
 ---------------------
 

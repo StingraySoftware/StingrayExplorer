@@ -315,7 +315,7 @@ const TimeLagsPage: React.FC = () => {
                   {error}
                 </Alert>
               )}
-              <UtilityWarnings warnings={warnings} />
+              <UtilityWarnings warnings={warnings} result={result} />
               <StoredResultNotice
                 name={resultInputs?.output_name}
                 resultId={resultIdentity?.resultId}

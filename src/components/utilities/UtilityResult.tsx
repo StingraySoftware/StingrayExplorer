@@ -41,11 +41,18 @@ function formatColumnHeader(column: ResultColumn): string {
   return `${column.label}${column.unit ? ` (${column.unit})` : ''}`;
 }
 
-export const UtilityWarnings: React.FC<{ warnings?: string[] }> = ({ warnings = [] }) =>
-  warnings.length > 0 ? (
+export const UtilityWarnings: React.FC<{
+  warnings?: string[];
+  result?: { warnings?: string[] } | null;
+}> = ({ warnings = [], result }) => {
+  // Shared analysis state keeps only warnings absent from the result.
+  const messages = Array.isArray(result?.warnings)
+    ? [...new Set([...warnings, ...result.warnings.filter(item => typeof item === 'string')])]
+    : warnings;
+  return messages.length > 0 ? (
     <Alert severity="warning">
       <Stack spacing={0.5}>
-        {warnings.map((warning, index) => (
+        {messages.map((warning, index) => (
           <Typography key={`${warning}-${index}`} variant="body2">
             {warning}
           </Typography>
@@ -53,6 +60,7 @@ export const UtilityWarnings: React.FC<{ warnings?: string[] }> = ({ warnings = 
       </Stack>
     </Alert>
   ) : null;
+};
 
 export const ProvenancePanel: React.FC<{ provenance?: Record<string, unknown> }> = ({ provenance }) =>
   provenance ? (

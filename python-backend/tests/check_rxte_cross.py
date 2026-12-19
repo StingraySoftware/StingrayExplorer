@@ -71,8 +71,10 @@ def check_delay(fit, freq, cross):
             )
 
 
-def check_exports(directory, products):
-    for name in ("m82_lags", "m82_coherence", "m82_delay"):
+def check_exports(
+    directory, products, names=("m82_lags", "m82_coherence", "m82_delay")
+):
+    for name in names:
         original = products[name]
         table = Table.read(directory / (name + ".ecsv"), format="ascii.ecsv")
         assert (
@@ -90,6 +92,41 @@ def check_exports(directory, products):
                 np.ma.filled(table[key].astype(float), np.nan), values
             )
         print(name, "ECSV matched", len(table), "rows including units and masks")
+
+
+def independent_powers(events):
+    edges = events.gti[0, 0] + np.arange(769) / 8
+    with fits.open(OBSERVATION) as hdus:
+        hdu = hdus["XTE_SE"]
+        time = hdu.data["TIME"] + hdu.header["TIMEDEL"] / 2
+        pi = hdu.data["PHA"]
+        pieces = [
+            np.histogram(time[(pi >= lo) & (pi < hi) & (time < edges[-1])], edges)[
+                0
+            ].reshape(12, 64)
+            for lo, hi in BANDS
+        ]
+    freq = np.arange(1, 32) / 8
+    x, y = [
+        np.fft.rfft(rows, axis=1)[:, 1:-1] * np.sqrt(2 / rows.sum(axis=1).mean())
+        for rows in pieces
+    ]
+    z = np.mean(x.conj() * y, axis=0)
+    px, py = [np.mean(abs(values) ** 2, axis=0) for values in (x, y)]
+    return freq, z, px, py
+
+
+def check_coherence(coh, z, px, py):
+    raw = np.maximum(abs(z) ** 2 - (2 * px + 2 * py - 4) / 12, 0) / (px * py)
+    close("raw coherence", coh["coherence"], raw)
+    close(
+        "coherence error",
+        coh["coherence_err"],
+        np.maximum(np.sqrt(raw / 6) * (1 - raw), 1 / 12),
+    )
+    assert np.all(np.minimum(px, py) <= 2 + 6 / np.sqrt(12))
+    assert all(v is None for v in coh["intrinsic_coherence"])
+    return raw
 
 
 def check(project, exports=None):
@@ -153,40 +190,15 @@ def check(project, exports=None):
             )
             if np.any(finite):
                 close("Stingray " + col, actual[finite], expected[finite])
-    edges = events.gti[0, 0] + np.arange(769) / 8
-    with fits.open(OBSERVATION) as hdus:
-        hdu = hdus["XTE_SE"]
-        time = hdu.data["TIME"] + hdu.header["TIMEDEL"] / 2
-        pi = hdu.data["PHA"]
-        pieces = [
-            np.histogram(time[(pi >= lo) & (pi < hi) & (time < edges[-1])], edges)[
-                0
-            ].reshape(12, 64)
-            for lo, hi in BANDS
-        ]
-    freq = np.arange(1, 32) / 8
+    freq, z, px, py = independent_powers(events)
     np.testing.assert_array_equal(cs.freq, freq)
-    x, y = [
-        np.fft.rfft(rows, axis=1)[:, 1:-1] * np.sqrt(2 / rows.sum(axis=1).mean())
-        for rows in pieces
-    ]
-    z = np.mean(x.conj() * y, axis=0)
-    px, py = [np.mean(abs(values) ** 2, axis=0) for values in (x, y)]
     close("complex cross power", cs.power, z)
     re = np.sqrt((px * py + z.real**2 - z.imag**2) / 24)
     im = np.sqrt((px * py - z.real**2 + z.imag**2) / 24)
     close("complex error", cs.power_err, re + 1j * im)
     close("phase lag", lag["phase_lags"], np.angle(z))
     close("time lag", lag["time_lags"], np.angle(z) / (2 * np.pi * freq))
-    raw = np.maximum(abs(z) ** 2 - (2 * px + 2 * py - 4) / 12, 0) / (px * py)
-    close("raw coherence", coh["coherence"], raw)
-    close(
-        "coherence error",
-        coh["coherence_err"],
-        np.maximum(np.sqrt(raw / 6) * (1 - raw), 1 / 12),
-    )
-    assert np.all(np.minimum(px, py) <= 2 + 6 / np.sqrt(12))
-    assert all(v is None for v in coh["intrinsic_coherence"])
+    raw = check_coherence(coh, z, px, py)
     valid = raw > 0
     assert valid.sum() == 11
     error = np.sqrt((1 - raw[valid]) / (24 * raw[valid]))
