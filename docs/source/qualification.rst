@@ -282,6 +282,17 @@ maxima both reach 5.25 counts² at ±48 s. Stingray reports the first,
 −48 s. Explorer leaves the shift unset. This checks peak selection,
 without inferring an astrophysical delay.
 
+Reopen that project in a new session. Under **General I/O → Stored
+results**, choose ``rxte_tied``, confirm both PI ranges and the warning,
+then select ``rxte_unique``. Confirm both source IDs, 1,583 lags and
+the shift. Use **Export selected result**, match the source ID, select
+JSON and choose a new destination. Save a separate project snapshot.
+Repeat the checker on the original project with
+``--history SECOND_PROJECT --export JSON_PATH``. Match its digest to
+the export receipt. Both stored records must be unchanged, and the
+exported columns, units, shift, warnings and provenance must belong
+to the earlier result.
+
 RXTE bands with one exposure per row
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

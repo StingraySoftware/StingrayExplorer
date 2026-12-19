@@ -1,6 +1,9 @@
 """Lag ambiguity in observed RXTE PCA channels, including genuinely constant counts."""
 
 import argparse
+from hashlib import sha256
+import json
+from pathlib import Path
 from zipfile import ZipFile
 
 import numpy as np
@@ -124,9 +127,30 @@ def test_undefined_variance_shift_keeps_lags_and_warning():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project")
-    with ZipFile(parser.parse_args().project) as archive:
+    parser.add_argument("--history", type=Path)
+    parser.add_argument("--export", type=Path)
+    args = parser.parse_args()
+    with ZipFile(args.project) as archive:
         manifest = verify(archive, allocating=True)
         state = decode(manifest["state"], arrays=ArrayReader(archive, manifest))
+    if args.history:
+        with ZipFile(args.history) as archive:
+            later = verify(archive, allocating=True)
+            reopened = decode(later["state"], arrays=ArrayReader(archive, later))
+        assert manifest["event_ids"] == later["event_ids"]
+        for name in ("rxte_unique", "rxte_tied"):
+            assert reopened["analysis_results"][name] == state["analysis_results"][name]
+    if args.export:
+        payload = args.export.read_bytes()
+        document = json.loads(payload)
+        expected = state["analysis_results"]["rxte_unique"]
+        assert document["object_name"] == "rxte_unique"
+        assert document["row_count"] == expected["n"]
+        assert document["column_units"] == {"time_lags": "s", "corr": "ct2"}
+        assert document["columns"] == {key: expected[key] for key in ("time_lags", "corr")}
+        for key in ("provenance", "selections", "warnings", "time_shift", "mode", "norm", "dt"):
+            assert document["metadata"][key] == expected[key]
+        print("Verified earlier result", sha256(payload).hexdigest())
     raw = reference_events()
     for name, mask in (("a", raw.pi < 64), ("b", raw.pi >= 64)):
         band = state["event_data"][name]

@@ -57,7 +57,13 @@ from .analysis_helpers import (
     overlap_error,
 )
 from .base_service import BaseService
-from .stored_results import correlation_units, output_name_error, publish_record, stored_result_field
+from .stored_results import (
+    correlation_units,
+    output_name_error,
+    publish_record,
+    stored_identity,
+    stored_result_field,
+)
 
 # 'valid' is deliberately excluded: with equal-length inputs (which the shared
 # grid always produces) it degenerates to a single point.
@@ -298,8 +304,102 @@ def _shared_grid_lightcurves(
     return lc1, lc2, start, min(stop, start + edges[-1])
 
 
+def _stored_sources(source, auto):
+    """Keep ordered input IDs and channel choices, including two cuts of one list."""
+    names = [source["name"]] if auto else source["names"]
+    ids = [source["dataset_id"]] if auto else source["dataset_ids"]
+    selections = [source.get("selection")] if auto else source.get("selections", [None, None])
+    if (
+        not all(isinstance(items, list) and len(items) == (1 if auto else 2)
+                for items in (names, ids, selections))
+        or not all(isinstance(item, str) and item for item in names + ids)
+    ):
+        raise ValueError("Invalid stored correlation sources.")
+    bands = []
+    for selection in selections:
+        if selection is not None and not isinstance(selection, dict):
+            raise ValueError("Invalid stored channel selection.")
+        band = None
+        for key, unit in (("pi_range", "PI"), ("energy_range_kev", "keV")):
+            bounds = selection.get(key) if selection else None
+            if bounds is None:
+                continue
+            if (
+                band or not isinstance(bounds, list) or len(bounds) != 2
+                or not all(type(v) in (float, int) and np.isfinite(v) for v in bounds)
+                or not 0 <= bounds[0] < bounds[1]
+            ):
+                raise ValueError("Invalid stored channel limits.")
+            band = {"unit": unit, "bounds": bounds}
+        bands.append(band)
+    return {"source_names": names, "source_ids": ids, "source_bands": bands}
+
+
 class CorrelationService(BaseService):
     """Service for auto/cross-correlation operations."""
+
+    def inspect_stored(self, name: str, expected_result_id: str) -> Dict[str, Any]:
+        """Return the chosen snapshot without reselecting photons or running a job."""
+        try:
+            record = self.state.copy_analysis_result(
+                name,
+                expected_result_id=expected_result_id,
+                max_rows=2 * MAX_BINS - 1,
+                max_cells=5 * MAX_BINS,
+                max_bytes=128 * 1024**2,
+            )
+            identity = stored_identity(name, record)
+            if not identity or identity["kind"] not in ("auto_correlation", "cross_correlation"):
+                raise ValueError("Select an available auto- or cross-correlation.")
+            if record["name"] != name or not expected_result_id:
+                raise ValueError("The stored correlation identity is inconsistent.")
+            auto = identity["kind"] == "auto_correlation"
+            source = record["provenance"]["input_source"]
+            if not isinstance(source, dict):
+                raise ValueError("Missing stored correlation inputs.")
+            sources = _stored_sources(source, auto)
+            n = record["n"]
+            dt = record["dt"]
+            warnings = record["warnings"]
+            if (
+                type(n) is not int or not MIN_BINS <= n <= 2 * MAX_BINS - 1
+                or type(dt) not in (float, int) or _dt_error(dt)
+                or _mode_error(record["mode"]) or _norm_error(record["norm"])
+                or not isinstance(warnings, list)
+                or not all(isinstance(message, str) for message in warnings)
+            ):
+                raise ValueError("Invalid stored correlation settings.")
+            for key in ("time_lags", "corr"):
+                values = record[key]
+                if not isinstance(values, list) or len(values) != n or any(
+                    type(value) not in (int, float)
+                    for value in values if not (key == "corr" and value is None)
+                ):
+                    raise ValueError("Invalid stored correlation columns.")
+            lags = np.asarray(record["time_lags"], dtype=float)
+            if not np.array_equal(lags, (np.arange(n) - n // 2) * dt):
+                raise ValueError("Stored lag coordinates disagree with the bin width.")
+            shift = record["time_shift"]
+            warning = _shift_warning(record["corr"])
+            if warning:
+                # Older projects may record the first of several equal peaks.
+                if warning not in warnings:
+                    warnings.append(warning)
+                shift = None
+            if shift is not None and (
+                type(shift) not in (int, float) or shift != lags[np.argmax(record["corr"])]
+            ):
+                raise ValueError("Stored shift disagrees with the correlation peak.")
+            return self.create_result(True, {
+                **identity,
+                **sources,
+                "time_shift": shift,
+                **{key: record[key] for key in (
+                    "n", "dt", "mode", "norm", "time_lags", "corr", "warnings",
+                )},
+            })
+        except (ValueError, KeyError, TypeError, OverflowError) as error:
+            return self.handle_error(error, "Opening stored correlation")
 
     def auto_correlation(
         self,

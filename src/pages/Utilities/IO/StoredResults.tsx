@@ -4,6 +4,8 @@ import { Alert, Button, FormControl, InputLabel, MenuItem, Select, Stack, Typogr
 import type { ApiResponse } from '@/api/client';
 import { ioApi, type ExportableObject } from '@/api/ioApi';
 import { TablePreview } from './TableImport';
+import { correlationApi } from '@/api/correlationApi';
+import StoredCorrelation from './StoredCorrelation';
 import { modelingApi } from '@/api/modelingApi';
 import { PSDFitResults } from '@/components/modeling/PSDModelingWorkbench';
 import { posteriorApi } from '@/api/posteriorApi';
@@ -41,6 +43,12 @@ async function loadView(item: ExportableObject) {
   const { name, kind, result_id: id } = item;
   if (!id) return null;
   switch (kind) {
+    case 'auto_correlation':
+    case 'cross_correlation': {
+      const result = checkedView(item, await correlationApi.inspectStored(name, id));
+      if (result.kind !== kind) throw new Error('Unexpected correlation type.');
+      return { kind: 'correlation', result } as const;
+    }
     case 'verified_table':
       return { kind, result: checkedView(item, await ioApi.inspectTable(name, id)) } as const;
     case 'psd_fit':
@@ -82,6 +90,7 @@ function StoredView({ item }: { item: ExportableObject }) {
   const view = query.data;
   if (!view) return <Typography>Use export to inspect the full numerical data for this result.</Typography>;
   if (view.kind === 'verified_table') return <TablePreview result={view.result} />;
+  if (view.kind === 'correlation') return <StoredCorrelation result={view.result} />;
   const result = view.result;
   const inputs = { ...result.settings.requested };
   const shared = {

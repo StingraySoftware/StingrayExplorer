@@ -31,8 +31,22 @@ export interface CorrelationData {
   warnings: string[];
 }
 
+export interface StoredCorrelationData extends CorrelationData {
+  kind: 'auto_correlation' | 'cross_correlation';
+  name: string;
+  result_id: string;
+  backend_session_id: string;
+  source_names: string[];
+  source_ids: string[];
+  source_bands: Array<{ unit: 'PI' | 'keV'; bounds: [number, number] } | null>;
+}
+
 // API functions
 export const correlationApi = {
+  inspectStored(name: string, id: string): Promise<ApiResponse<StoredCorrelationData>> {
+    return apiClient.post('/api/correlation/stored', { name, expected_result_id: id });
+  },
+
   /**
    * Compute the auto-correlation of a single event list.
    */

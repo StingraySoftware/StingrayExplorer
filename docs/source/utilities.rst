@@ -102,6 +102,16 @@ an estimated 512 MiB.
   list was replaced under the same name, refresh and select it again.
 * It verifies the file in its own format before publishing it.
 
+In **Stored results**, open an auto- or cross-correlation by its result
+ID. The plot uses the saved arrays, even when the input names have since
+changed. Check the original source IDs and any PI or energy limits before
+using **Export selected result**. Lag is in seconds. Unnormalized
+correlation is in counts squared (``ct2``), and variance-normalized
+correlation is dimensionless. A tied maximum has no unique time shift.
+For an older record that stored the first tied maximum, the preview
+omits the shift and warns about the tie. Export preserves the original
+recorded value.
+
 For raw event lists, the export receipt identifies the source dataset.
 For identified spectra, ECSV, JSON, FITS and HDF5 carry the result's
 identity and calculation record.

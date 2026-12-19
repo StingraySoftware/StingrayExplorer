@@ -8,7 +8,7 @@ import asyncio
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from services.analysis_jobs import submit_event_job
 from models.event_selection import EventSelection
 from services.correlation_service import CorrelationService
@@ -53,6 +53,20 @@ OUTPUT_NAME_FIELD = Field(
 
 
 # Request Models
+class StoredCorrelationRequest(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    name: str = Field(min_length=1, max_length=64)
+    expected_result_id: str = Field(min_length=1, max_length=128)
+
+
+@router.post("/stored")
+async def inspect_correlation(
+    request: StoredCorrelationRequest,
+    service: CorrelationService = Depends(get_correlation_service),
+):
+    return await asyncio.to_thread(service.inspect_stored, **request.model_dump())
+
+
 class AutoCorrelationRequest(BaseModel):
     event_list_name: str
     expected_dataset_id: Optional[str] = None
