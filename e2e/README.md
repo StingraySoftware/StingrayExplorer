@@ -515,33 +515,49 @@ clock checks, since neither establishes continuous exposure.
    at MJD 55197, detector IDs, energies in keV, times, warnings and selected
    bounds exactly. It includes the two photons with identical timestamps.
 
-## Legacy workspace harness
+## Source workspace qualification
 
-The generated observations and substituted dialogs below do not qualify
-as real mission or native file chooser evidence.
+`workspace-workflow.mjs` maps the original workspace acceptance options to
+real mission renderer, backend, and applicable native desktop checks. It deduplicates
+the selected test files and records the outstanding native assertions for every
+option. The following prints the mapping without starting any test:
 
-`workspace-workflow.mjs` runs the actual Electron application, its Vite renderer,
-and its owned authenticated Python backend. It generates an OGIP FITS observation
-and uses the native application menu and renderer controls to open Preferences,
-toggle the sidebar, import it, select photons, compute results and diagnostics,
-save two project snapshots, protect unsaved edits during reload and restart,
-reopen the saved workspace, export a spectrum, and quit with backend shutdown.
+```sh
+node e2e/workspace-workflow.mjs --plan --stored-results --psd-components
+```
 
-The deterministic automation boundary is the operating-system file chooser:
-Electron's synchronous and asynchronous `dialog.showOpenDialog*` and
-`dialog.showSaveDialog*` APIs return paths in a fresh temporary directory. Native
-IPC, file-grant signing and verification, scientific services, project archives,
-and export verification run without replacement. One real diagnostic response is
-delayed in the renderer to exercise stale-response rejection. The response data
-is produced by the real backend.
-
-Install Playwright outside the project to avoid changing project dependencies:
+Run with the project's Pixi development environment active, so the real
+renderer-driven backend and Python tests use the locked dependencies. To run
+only the mapped lower-layer checks, use `--without-native`. The
+`--remote-ingestion` option also selects the independent live archive suite.
+For native acceptance, build first and install Playwright outside the project:
 
 ```sh
 npm install --prefix /tmp/stingray-workspace-acceptance-tools --no-audit --no-fund playwright
 npm run build
-node e2e/workspace-workflow.mjs --tools-dir /tmp/stingray-workspace-acceptance-tools
+node e2e/workspace-workflow.mjs --tools-dir /tmp/stingray-workspace-acceptance-tools --output /tmp/stingray-workspace-qualification
 ```
+
+macOS uses the measured NICER project and actual native chooser workflow.
+For Linux, run in a private Xvfb/D-Bus session and pass both `--private-xvfb`
+and `--tools-dir`; this selects the measured M82 project A/B workflow. Without
+that opt-in the orchestration omits the Linux native subset. Windows has no
+equivalent source workspace picker driver in this orchestration yet.
+
+Use a new output directory. `qualification.json` records the selected paths,
+platform scope, execution statuses and pending acceptance assertions. Exit
+status 1 indicates a failed executed check; status 2 means the executed checks
+have finished and complete qualification is still pending. Renderer and
+service checks cannot qualify a native file chooser or project reopen.
+
+### Historical workspace assertions (migration reference)
+
+The following describes the retired harness preserved, byte for byte, in
+`workspace-workflow.legacy-reference.txt`. Its generated observations and
+substituted file dialogs are historical evidence only. These descriptions
+preserve the assertions that still require exact real-data equivalents.
+The current runner's option names refer to the explicit mapping in `--plan`,
+and remaining requirements appear in its report.
 
 Add `--stored-results` to exercise the history browser. The renderer client
 computes two PSD fits, two simulated observations with native event lists
@@ -666,9 +682,8 @@ recomputes the input spectrum, folded profile and phaseogram counts from
 the original FITS photons. The peak comparison checks source selection
 and frequency units. It does not estimate a search-wide false-alarm rate.
 
-After a run with any of these options, run
-`python e2e/check_workspace_products.py /path/to/output` in the scientific
-environment. This independently checks all three project archives. For
+The historical `check_workspace_products.py` run independently checked all
+three project archives produced by the previous harness. For
 stored results it compares the ECSV columns, masks, units and provenance
 before and after reopening. For spectrum handoffs it reads the original FITS
 events with Astropy and checks saved powers against a NumPy FFT. For cross
@@ -685,13 +700,12 @@ directory. It checks the PNG signature and dimensions, parses the SVG for
 plotted data and compares the axis titles and ticks with the on-screen plot.
 The selected result ID must survive both downloads.
 
-The default output is a fresh temporary directory. An explicit `--output` directory
-must be new; the fixture and project snapshots refuse accidental overwrite. Port
-5173 must be available. The harness uses an empty Vite environment-file directory
-and an isolated Chromium user-data directory. It records no request headers,
-credentials, or HAR trace. The report path is printed on success. Failures produce
-`result.json` and a screenshot, and the harness cleans up only its own Electron
-session and child processes.
+The retired harness used a new output directory and protected fixture and project
+snapshots from accidental overwrite. It used an isolated Chromium user-data
+directory and a Vite server on port 5173. It recorded no request headers,
+credentials, or HAR trace, saved a failure report and screenshot, and cleaned up
+only its own Electron session and child processes. Each surviving native check
+provides its own evidence files described in the relevant section above.
 
 `python-backend/tests/test_workspace_workflow.py` independently exercises the
 authenticated HTTP workflow and reads exported ECSV, JSON, and FITS with Astropy

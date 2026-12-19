@@ -235,9 +235,12 @@ import, independent selected-photon counts, real scientific calculations,
 project save and fresh-session reopen, and independently read ECSV, JSON and
 FITS exports. It also checks overwrite refusal and failure atomicity.
 
-``e2e/workspace-workflow.mjs`` runs the renderer in the installed Electron
-binary with the real Python backend. Build first, then provide Playwright from
-a temporary directory so no project dependency changes are needed:
+``e2e/workspace-workflow.mjs`` maps the historical workspace acceptance
+options to actual mission renderer and service checks, plus applicable native
+desktop checks. Use ``--plan`` to inspect the exact selected files and remaining
+native assertions without running tests. Run with the project's Pixi development
+environment active. Build first for desktop acceptance, then provide Playwright
+from a temporary directory so no project dependency changes are needed:
 
 .. code-block:: bash
 
@@ -245,15 +248,20 @@ a temporary directory so no project dependency changes are needed:
    npm run build
    node e2e/workspace-workflow.mjs --tools-dir /tmp/stingray-workflow-tools --output /tmp/stingray-workflow-run
 
-The output directory must be new. The harness generates its own FITS input,
-uses isolated application data and a Vite server on port 5173, and writes a
-validation report and failure screenshot when applicable. It intercepts only
-the native file-picker selection through Electron's public dialog API; signed
-file grants, IPC, authenticated HTTP, calculations, project publication and
-exports remain real. It does not read environment files, credentials, request
-headers or HAR traces. The workflow includes a deliberately delayed diagnostic
-response, navigation continuity, native Save and Save As, cancellation before
-restart, save-and-restart, reopen, export and guarded quit with process cleanup.
+The output directory must be new. Use ``--without-native`` to run lower-layer
+checks only. macOS selects the actual measured NICER mission-I/O subset.
+Opt in to the Linux measured M82 A/B project workflow with ``--private-xvfb``
+inside a private Xvfb/D-Bus session with ``--tools-dir``. Both native drivers
+use actual operating-system file choosers. Windows native workspace acceptance
+remains pending. The qualification report records executed checks and unresolved
+assertions. Exit status 1 means an executed check failed, while status 2 means
+the selected checks finished but complete qualification remains outstanding.
+
+``e2e/workspace-workflow.legacy-reference.txt`` preserves the original generated
+observation and substituted-dialog harness as a historical assertion reference.
+The option-level migration plan retains outstanding native chooser, recovery,
+project reopening, export and diagnostics assertions until corresponding
+real-data workflows are verified.
 
 Result and guard lifetimes
 --------------------------
