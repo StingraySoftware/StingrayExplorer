@@ -8,7 +8,8 @@ from stingray import Lightcurve
 
 from services.curve_likelihood import CurveLikelihood, LikelihoodRequest
 from services.state_manager import StateManager
-from tests.test_stored_analysis_results import file_grant_secret as file_grant_secret
+from tests.mission_rxte import reference_events
+from tests.mission_session import grant, grant_session as grant_session
 
 
 def fixture(curve, method="poisson"):
@@ -27,48 +28,77 @@ def fixture(curve, method="poisson"):
 
 @pytest.mark.parametrize("adjusted", [True, False])
 def test_rate_and_density_use_actual_live_time_once(adjusted):
-    raw = np.array([0, 5, 50, 12, 4, 0, 8])
-    fractions = np.array([1.0, 0.5, 1.0, 1.0, 0.25, 1.0, 1.0])
+    events = reference_events()
+    origin = events.gti[0, 0]
+    dt = 0.125
+    edges = origin + (np.arange(33) - 0.5) * dt
+    # Half of the first bin lies before the observing interval. Close
+    # the extraction a quarter of the way through the last bin.
+    live = np.clip(edges, origin, edges[-2] + dt / 4)
+    raw = np.diff(np.searchsorted(events.time, live))
+    fractions = np.diff(live) / dt
+    assert (fractions[0], fractions[-1]) == (0.5, 0.25)
     curve = Lightcurve(
-        np.arange(7) + 0.5,
+        edges[:-1] + dt / 2,
         raw / fractions if adjusted else raw,
-        dt=1.0,
-        gti=[[0.0, 2.0], [3.0, 7.0]],
+        dt=dt,
+        mjdref=events.mjdref,
+        gti=[[edges[0], edges[6]], [edges[9], edges[-1]]],
         skip_checks=True,
     )
     if adjusted:
         curve.input_frac_exp = fractions
     else:
         curve.frac_exp = fractions
-    curve.exposure_accepted = np.array([True, True, True, False, True, True, True])
+    curve.exposure_accepted = curve.time < edges[15]
+    curve.exposure_accepted |= curve.time >= edges[16]
     state, request = fixture(curve)
     response = CurveLikelihood(state).run(request)
     assert response["success"], response
     data = response["data"]
-    idx = [0, 1, 4, 5, 6]
-    rate = raw[idx].sum() / fractions[idx].sum()
+    idx = np.r_[0:6, 9:15, 16:32]
+    exposure = np.diff(live)[idx]
+    rate = raw[idx].sum() / exposure.sum()
     assert data["mean_rate"] == pytest.approx(rate)
-    assert data["mean_error"] == pytest.approx(
-        np.sqrt(raw[idx].sum()) / fractions[idx].sum()
-    )
+    assert data["mean_error"] == pytest.approx(np.sqrt(raw[idx].sum()) / exposure.sum())
     np.testing.assert_array_equal(data["bin_index"], idx)
-    np.testing.assert_array_equal(data["exposure"], fractions[idx])
+    np.testing.assert_array_equal(data["exposure"], exposure)
     np.testing.assert_allclose(
-        data["log_density"], poisson.logpmf(raw[idx], rate * fractions[idx])
+        data["log_density"], poisson.logpmf(raw[idx], rate * exposure)
     )
     assert data["log_likelihood"] == pytest.approx(sum(data["log_density"]))
 
 
-@pytest.mark.parametrize("gap", [0, 0.125, 1200])
-def test_ou_innovations_match_dense_covariance_at_irregular_centers(gap):
+def band_contrast(gap):
+    """Difference of disjoint measured PI bands in two observing windows."""
+    events = reference_events()
     dt = 0.25
-    t = 3.0e8 + dt * np.arange(18)
-    t[9:] += gap
-    y = np.random.default_rng(59).normal(2.5, 1.3, len(t))
-    err = np.linspace(0.1, 0.9, len(t))
-    curve = Lightcurve(
-        t, y * dt, err=err * dt, dt=dt, err_dist="gauss", skip_checks=True
+    start = events.gti[0, 0] + dt
+    edges = [start + dt * np.arange(10) + offset for offset in (0, 9 * dt + gap)]
+    assert edges[-1][-1] <= events.gti[0, 1]
+    lo, hi = [
+        np.concatenate([np.diff(np.searchsorted(events.time[mask], e)) for e in edges])
+        for mask in (events.pi < 64, events.pi >= 64)
+    ]
+    assert np.all(lo + hi > 0) and np.any(lo < hi)
+    return Lightcurve(
+        np.concatenate([e[:-1] + dt / 2 for e in edges]),
+        lo - hi,
+        err=np.sqrt(lo + hi),
+        err_dist="gauss",
+        dt=dt,
+        mjdref=events.mjdref,
+        gti=[[e[0], e[-1]] for e in edges] if gap else [[edges[0][0], edges[1][-1]]],
+        skip_checks=True,
     )
+
+
+@pytest.mark.parametrize("gap", [0, 0.125, 90])
+def test_ou_innovations_match_dense_covariance_at_irregular_centers(gap):
+    curve = band_contrast(gap)
+    t = np.asarray(curve.time - curve.time[0], float)
+    y = curve.counts / curve.dt
+    err = curve.counts_err / curve.dt
     state, request = fixture(curve, "ou")
     result = CurveLikelihood(state).run(request)
     assert result["success"], result
@@ -91,27 +121,59 @@ def test_ou_innovations_match_dense_covariance_at_irregular_centers(gap):
 
 
 @pytest.mark.parametrize(
-    "method,kind,values",
+    "case,reason",
     [
-        ("poisson", "gauss", [1, 2]),
-        ("ou", "poisson", [2, 3]),
-        ("poisson", "poisson", [0.01, 1]),
-        ("poisson", "poisson", [-1, 2]),
-        ("ou", "gauss", [1.0, np.nan]),
+        ("gaussian", "nonnegative observed Poisson counts"),
+        ("poisson", "requires a Gaussian light curve"),
+        ("fractional", "requires integer photon counts"),
+        ("negative", "nonnegative observed Poisson counts"),
+        ("undefined", "finite real series"),
     ],
 )
-def test_incompatible_likelihood_refused(method, kind, values):
-    state, request = fixture(
-        Lightcurve([0.5, 1.5], values, err_dist=kind, dt=1.0, skip_checks=True), method
-    )
-    assert not CurveLikelihood(state).run(request)["success"]
+def test_incompatible_likelihood_refused(case, reason):
+    events = reference_events()
+    curve = events.to_lc(dt=0.125)
+    method = "ou" if case in ("poisson", "undefined") else "poisson"
+    if case == "gaussian":
+        curve = band_contrast(0)
+    elif case == "negative":
+        # A signed difference cannot be treated as raw photons.
+        curve = band_contrast(0)
+        curve.err_dist = "poisson"
+    elif case == "fractional":
+        rates = events.to_lc(dt=2.0)
+        assert np.any(rates.countrate % 1)
+        curve = Lightcurve(
+            rates.time, rates.countrate, dt=rates.dt, gti=rates.gti, skip_checks=True
+        )
+    elif case == "undefined":
+        # A ratio of empty bands is undefined, including in the first bin.
+        soft, hard = [
+            events.filter_energy_range(band, use_pi=True).to_lc(dt=0.125)
+            for band in ([0, 64], [64, 256])
+        ]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ratio = soft.counts / hard.counts
+        assert np.isnan(ratio[0])
+        curve = Lightcurve(
+            curve.time,
+            ratio,
+            err_dist="gauss",
+            dt=curve.dt,
+            gti=curve.gti,
+            skip_checks=True,
+        )
+    state, request = fixture(curve, method)
+    response = CurveLikelihood(state).run(request)
+    assert not response["success"]
+    assert reason in response["error"]
     assert state.get_analysis_result("fit") is None
 
 
 def test_boundary_no_photons_has_exact_zero_and_no_symmetric_error():
-    state, request = fixture(
-        Lightcurve([0.5, 1.5], [0.0, 0.0], dt=1.0, skip_checks=True)
-    )
+    curve = reference_events().to_lc(dt=0.125)[:2]
+    assert len(curve.time) == 2 and curve.counts.sum() == 0
+    state, request = fixture(curve)
     response = CurveLikelihood(state).run(request)
     assert response["success"], response
     data = response["data"]
@@ -120,28 +182,26 @@ def test_boundary_no_photons_has_exact_zero_and_no_symmetric_error():
     assert data["residual"] == [0.0, 0.0]
 
 
-def test_ou_project_reopens_complete_innovations_and_exports_gaussian_terms(tmp_path):
+def test_ou_project_reopens_complete_innovations_and_exports_gaussian_terms(
+    tmp_path, grant_session
+):
+    grant_session.submit(_round_trip, tmp_path).result()
+
+
+def _round_trip(tmp_path):
     from services.io_utility_service import IOUtilityService
     from services.project_service import ProjectService
-    from tests.test_io_utility_service import make_grant
     from astropy.table import Table
 
-    curve = Lightcurve(
-        [1.0, 2.0, 4.0, 5.0],
-        [2.0, 3.0, 1.0, -3.0],
-        err=[0.5, 0.4, 0.6, 0.35],
-        err_dist="gauss",
-        dt=1.0,
-        skip_checks=True,
-    )
+    curve = band_contrast(0.125)
     state, request = fixture(curve, "ou")
     response = CurveLikelihood(state).run(request)
     assert response["success"], response
     project = tmp_path / "ou.srproj"
-    saved = ProjectService(state).save(str(project), make_grant(project, "write"), {})
+    saved = ProjectService(state).save(str(project), grant(project, "write"), {})
     assert saved["success"], saved
     reopened = StateManager()
-    opened = ProjectService(reopened).reopen(str(project), make_grant(project, "read"))
+    opened = ProjectService(reopened).reopen(str(project), grant(project, "read"))
     assert opened["success"], opened
     path = tmp_path / "ou.ecsv"
     exported = IOUtilityService(reopened).export_object(
@@ -149,7 +209,7 @@ def test_ou_project_reopens_complete_innovations_and_exports_gaussian_terms(tmp_
         "fit",
         "ecsv",
         str(path),
-        make_grant(path, "write"),
+        grant(path, "write"),
         expected_result_id=response["stored_result"]["result_id"],
     )
     assert exported["success"], exported

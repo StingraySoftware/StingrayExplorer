@@ -1,6 +1,7 @@
 """Check RXTE PCA Cyg X-2 Standard 1 and 2 tables without distributing them."""
 
 import argparse
+from decimal import Decimal, localcontext
 from hashlib import sha256
 from pathlib import Path
 import zipfile
@@ -12,6 +13,8 @@ from stingray import Lightcurve
 from stingray.io import lcurve_from_fits
 
 from services.curve_transforms import observed_runs
+from services.curve_likelihood import CurveLikelihood, LikelihoodRequest
+from services.state_manager import StateManager
 from services.lightcurve_files import read_lightcurve_fits
 from services.project_archive import ArrayReader, verify
 from services.project_service import decode
@@ -110,8 +113,49 @@ def compare(path, curve, meta, warnings, ref):
         print("Desktop result", curve.result_identity["result_id"])
 
 
-def check(directory, *, project=None, explicit=False):
+def check_deviance(directory):
+    """Two adjacent equal-duration PCA measurements one photon from the mean."""
+    path = directory / "std1_ao9_01_01.lc"
+    ref = reference(path)
+    with fits.open(path) as hdus:
+        header = hdus["RATE"].header
+        assert not any(header[key] for key in ("BACKAPP", "DEADAPP", "VIGNAPP"))
+    window = ref[729:3355]
+    counts = window.counts.reshape(2, 1313).sum(axis=1)
+    np.testing.assert_array_equal(counts, [5691973, 5691975])
+    start = window.time[0] - window.dt / 2
+    centers = window.time.reshape(2, 1313)[:, 656]
+    curve = Lightcurve(
+        centers, counts, dt=1313, gti=window.gti, mjdref=ref.mjdref, err_dist="poisson"
+    )
+    np.testing.assert_array_equal(curve.gti, [[start, start + 2626]])
+    state = StateManager()
+    state.add_lightcurve_data("standard1", curve)
+    response = CurveLikelihood(state).run(
+        LikelihoodRequest(
+            name="standard1",
+            expected_result_id=state.get_lightcurve_identity("standard1"),
+            method="poisson",
+        )
+    )
+    assert response["success"], response["message"]
+    with localcontext() as ctx:
+        ctx.prec = 60
+        mean = Decimal(int(counts.sum())) / 2
+        expected = []
+        for n in map(int, counts):
+            divergence = mean - n + n * (Decimal(n) / mean).ln()
+            expected.append(float((2 * divergence).sqrt().copy_sign(Decimal(n) - mean)))
+    np.testing.assert_allclose(
+        response["data"]["residual"], expected, rtol=1e-12, atol=0
+    )
+    print("Signed Poisson residuals", response["data"]["residual"])
+
+
+def check(directory, *, project=None, explicit=False, deviance=False):
     print("Stingray", stingray.__version__)
+    if deviance:
+        return check_deviance(directory)
     if project:
         with zipfile.ZipFile(project) as archive:
             manifest = verify(archive, allocating=True)
@@ -138,4 +182,5 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--project", type=Path)
     mode.add_argument("--explicit", action="store_true")
+    mode.add_argument("--deviance", action="store_true")
     check(**vars(parser.parse_args()))
