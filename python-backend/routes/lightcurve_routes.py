@@ -227,6 +227,9 @@ async def rebin_lightcurve(
     )
 
 
+# A slash in a stored label is decoded before path matching, and clients
+# normalize dot segments. The query form keeps those labels addressable.
+@router.get("/stored/curve")
 @router.get("/{name}")
 async def get_lightcurve_data(
     name: str,
@@ -248,6 +251,7 @@ async def list_lightcurves(
     return await asyncio.to_thread(service.list_lightcurves)
 
 
+@router.delete("/stored/curve")
 @router.delete("/{name}")
 async def delete_lightcurve(
     name: str,

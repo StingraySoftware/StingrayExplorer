@@ -39,6 +39,13 @@ from .utility_helpers import open_verified_read_grant, validate_derived_name
 DEFAULT_MAX_PLOT_POINTS = 200_000
 
 
+def _require_lightcurve_destination(name):
+    # Stored names are project keys. Keep established labels (including
+    # punctuation and spaces) but never write an empty or invisible key.
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("Provide a nonblank light curve name")
+
+
 def _decimate_for_plot(time, counts, max_points):
     """Stride-decimate arrays for display. Returns (time, counts, stride).
 
@@ -167,6 +174,7 @@ class LightcurveService(BaseService):
         """
         warning_messages: list[str] = []
         try:
+            _require_lightcurve_destination(output_name)
             source = self.state.copy_event_data_with_identity(
                 event_list_name, selection, expected_dataset_id=expected_dataset_id
             )
@@ -348,6 +356,7 @@ class LightcurveService(BaseService):
         """
         warning_messages: list[str] = []
         try:
+            _require_lightcurve_destination(output_name)
             times_arr = np.asarray(times, dtype=float).copy()
             counts_arr = np.asarray(counts, dtype=float).copy()
             if not np.isfinite(dt) or dt <= 0:
@@ -443,6 +452,7 @@ class LightcurveService(BaseService):
         """
         warning_messages: list[str] = []
         try:
+            _require_lightcurve_destination(output_name)
             source = self.state.copy_lightcurve_data_with_identity(
                 name, expected_result_id=expected_result_id
             )

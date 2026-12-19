@@ -227,6 +227,50 @@ def test_named_lightcurve_products_are_never_silently_replaced(m82_window, opera
     assert viewed["dt"] == 0.5
 
 
+@pytest.mark.parametrize("operation", ["create", "arrays", "rebin"])
+def test_empty_lightcurve_destination_cannot_poison_project(m82_window, operation):
+    service = LightcurveService(m82_window)
+    original = _create(service)
+    if operation == "create":
+        response = service.create_lightcurve_from_event_list("ev1", 1, "")
+    elif operation == "arrays":
+        curve = _measured_curve(8)
+        response = service.create_lightcurve_from_arrays(
+            curve.time.tolist(), curve.counts.tolist(), 1, ""
+        )
+    else:
+        response = service.rebin_lightcurve("base", 2, "")
+    assert not response["success"]
+    assert "name" in response["message"].lower()
+    assert m82_window.list_lightcurve_names() == ["base"]
+    assert m82_window.get_lightcurve_identity("base") == original["result_id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["m82/01 + PCA", ".."])
+async def test_stored_curve_with_path_like_name_preserves_identity(m82_window, name):
+    service = LightcurveService(m82_window)
+    original = _create(service, name)
+    other = _create(service, "base")
+    url = "/api/lightcurve/stored/curve"
+    params = dict(name=name, expected_result_id=original["result_id"])
+    for app in worker_application(m82_window):
+        async with await _client(app) as client:
+            response = await client.get(url, params=dict(params, max_points=8))
+            assert response.status_code == 200
+            viewed = response.json()["data"]
+            assert viewed["name"] == name and viewed["result_id"] == original["result_id"]
+            assert viewed["time"] == original["time"][::16]
+            assert viewed["counts"] == original["counts"][::16]
+            stale = dict(params, expected_result_id=other["result_id"])
+            assert not (await client.get(url, params=stale)).json()["success"]
+            assert not (await client.delete(url, params=stale)).json()["success"]
+            assert m82_window.get_lightcurve_identity(name) == original["result_id"]
+            assert (await client.delete(url, params=params)).json()["success"]
+            assert m82_window.list_lightcurve_names() == ["base"]
+            assert m82_window.get_lightcurve_identity("base") == other["result_id"]
+
+
 def test_array_input_record_is_frozen_and_identifies_actual_numeric_inputs(
     state_manager,
 ):

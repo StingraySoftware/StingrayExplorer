@@ -7,6 +7,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { apiClient } from '@/api/client';
+import { lightcurveApi } from '@/api/lightcurveApi';
 import { dataApi } from '@/api/dataApi';
 import DataIngestionPage from '@/pages/DataIngestion';
 import EventListPage from '@/pages/QuickLook/EventList';
@@ -34,6 +35,24 @@ import rms from '@/test/rxteRms.json';
 import variance from '@/test/rxteVariance.json';
 import threshold from '@/test/rxteAvgCovariance.json';
 import legacy from '@/test/rxteAvgCovariance22.json';
+
+it('views and deletes a real RXTE curve with a slash and plus in its label', async () => {
+  const name = 'm82/01 + PCA';
+  const events = (await dataApi.listEventLists()).data?.find(item => item.name === 'm82');
+  const generated = await lightcurveApi.createFromEventList({
+    event_list_name: 'm82', expected_dataset_id: events?.dataset_id, dt: 1, output_name: name,
+  });
+  const result = generated.data;
+  if (!result?.result_id) throw new Error(generated.message);
+  expect(result.n_bins).toBe(99);
+  const viewed = await lightcurveApi.getLightcurveData(name, 10, result.result_id);
+  expect(viewed.data?.result_id).toBe(result.result_id);
+  expect(viewed.data?.time).toEqual(result.time.filter((_, i) => i % 10 === 0));
+  expect(viewed.data?.counts).toEqual(result.counts.filter((_, i) => i % 10 === 0));
+  const removed = await lightcurveApi.deleteLightcurve(name, result.result_id);
+  expect(removed.success).toBe(true);
+  expect((await lightcurveApi.listLightcurves()).data?.some(row => row.name === name)).toBe(false);
+});
 
 it('opens both RXTE inspection dialogs and all seven preview tabs', async () => {
   mountForm(<DataIngestionPage />);

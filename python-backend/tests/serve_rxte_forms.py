@@ -19,6 +19,12 @@ from routes.data_routes import (
     list_event_lists,
     preview_event_selection,
 )
+from routes.lightcurve_routes import (
+    create_lightcurve_from_event_list,
+    delete_lightcurve,
+    get_lightcurve_data,
+    list_lightcurves,
+)
 from routes.result_routes import list_stored_results
 from routes.schema_routes import get_form_schema
 from routes.timing_routes import calculate_coherence, calculate_time_lags, create_bispectrum
@@ -59,6 +65,16 @@ async def run():
     app.add_api_route("/api/results/stored", list_stored_results, methods=["GET"])
     app.add_api_route("/api/schemas/{form}", get_form_schema, methods=["GET"])
     allowed = {}
+    create_curve = "/api/lightcurve/from-event-list"
+    named_curve = "/api/lightcurve/stored/curve"
+    curve_label = "m82/01 + PCA"
+    app.add_api_route(create_curve, create_lightcurve_from_event_list, methods=["POST"])
+    app.add_api_route("/api/lightcurve/", list_lightcurves, methods=["GET"])
+    app.add_api_route(named_curve, get_lightcurve_data, methods=["GET"])
+    app.add_api_route(named_curve, delete_lightcurve, methods=["DELETE"])
+    allowed[create_curve] = [
+        dict(event_list_name="m82", expected_dataset_id=identity, dt=1, output_name=curve_label)
+    ]
     correlations = correlation_cases(state)
     bispectrum = "/api/timing/bispectrum"
     allowed[bispectrum] = list(bispectrum_cases(state).values())
@@ -128,8 +144,17 @@ async def run():
             or "origin" in request.headers
         ):
             return Response(status_code=403)
-        # Only the disposable four-photon selection may be deleted.
-        if request.method == "DELETE":
+        # Only the disposable selection and the exact in-memory test curve
+        # can be deleted. No file or general management routes are exposed.
+        if request.url.path == named_curve:
+            handle = state.get_lightcurve_identity(curve_label)
+            if (
+                not handle
+                or request.query_params.get("name") != curve_label
+                or request.query_params.get("expected_result_id") != handle
+            ):
+                return Response(status_code=403)
+        elif request.method == "DELETE":
             if request.url.path != "/api/data/inspection" or request.query_params.multi_items() != [
                 ("expected_dataset_id", inspection)
             ]:

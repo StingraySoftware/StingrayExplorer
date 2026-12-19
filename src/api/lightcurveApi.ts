@@ -58,6 +58,19 @@ export interface LightcurveFileTable {
   instrument: string | null;
 }
 
+function curveEndpoint(name: string, expectedId?: string, maxPoints?: number): string {
+  const params = new URLSearchParams();
+  if (maxPoints !== undefined) params.set('max_points', String(maxPoints));
+  if (expectedId) params.set('expected_result_id', expectedId);
+  // Preserve old labels which cannot survive URL path normalization or
+  // percent-decoding before route matching. Ordinary paths stay unchanged.
+  if (!name || name.includes('/') || name === '.' || name === '..') {
+    params.set('name', name);
+    return `/api/lightcurve/stored/curve?${params}`;
+  }
+  return `/api/lightcurve/${encodeURIComponent(name)}${params.size ? '?' + params : ''}`;
+}
+
 // API functions
 export const lightcurveApi = {
   /** List the light-curve tables in a natively selected FITS file. */
@@ -144,11 +157,7 @@ export const lightcurveApi = {
     maxPoints?: number,
     expectedId?: string
   ): Promise<ApiResponse<LightcurveData>> {
-    const params = new URLSearchParams();
-    if (maxPoints !== undefined) params.set('max_points', String(maxPoints));
-    if (expectedId) params.set('expected_result_id', expectedId);
-    const query = params.size ? '?' + params.toString() : '';
-    return apiClient.get(`/api/lightcurve/${encodeURIComponent(name)}${query}`);
+    return apiClient.get(curveEndpoint(name, expectedId, maxPoints));
   },
 
   /**
@@ -162,8 +171,7 @@ export const lightcurveApi = {
    * Delete a lightcurve from state
    */
   async deleteLightcurve(name: string, expectedId?: string): Promise<ApiResponse<{ name: string }>> {
-    const query = expectedId ? `?expected_result_id=${encodeURIComponent(expectedId)}` : '';
-    return apiClient.delete(`/api/lightcurve/${encodeURIComponent(name)}${query}`);
+    return apiClient.delete(curveEndpoint(name, expectedId));
   },
 };
 
