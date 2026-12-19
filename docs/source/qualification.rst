@@ -742,6 +742,51 @@ the maximum only to compare with Stingray's relative exposure.
 Allow 10⁻¹⁴ relative error for normalization and rate ratios. The
 quantized input gives no pulsed-fraction confidence limits.
 
+Window edges and apparent acceleration
+---------------------------------------
+
+Use the RXTE M82 observation and TDB conventions above. Follow the
+`Stingray pulsar search guide <https://docs.stingray.science/en/stable/notebooks/Pulsar/Pulsar%20search%20with%20epoch%20folding%20and%20Z%20squared.html>`_
+for the harmonic statistic. Use unbinned ``pulse_phase`` and ``z_n_events``
+with two harmonics. In ``python-backend`` run
+
+.. code-block:: console
+
+   python -m tests.check_rxte_scan scan-input.srproj --prepare
+
+#. Open the input and select **Pulsar → Period Search**. Choose
+   ``m82_phase``, leave the epoch blank, and set 7.95–8.05 Hz,
+   five frequency samples and two harmonics. Open **Acceleration and
+   transient searches**. Use **Constant acceleration** from
+   −37474.05725 to 74948.1145 m/s² with seven trials. Store as
+   ``m82_acceleration`` and choose **Search pulsation grid**.
+#. Expect a maximum near 175.408 at 8 Hz and 37474.05725 m/s².
+   **Fold acceleration candidate** should carry the 44-photon source,
+   first GTI epoch and −0.001 Hz/s into Phase Folding. These photons were
+   selected within 0.01 cycles of phase 0.125 using this timing solution
+   over the first 64 seconds. This checks coherence and the derivative
+   sign only. No astrophysical significance follows from this selection.
+#. Return to Period Search and switch to ``m82_window``. The old
+   candidate should be disabled. Choose **Transient pulsations**, use
+   0.3 seconds per window and retain the frequency and harmonic settings.
+   Store as ``m82_transient`` and run. The GTI ends at the 21st
+   recorded photon, which is excluded. Its start is 0.9 seconds earlier,
+   rounded to native precision. The three windows must contain 13, 0
+   and 7 photons. The middle row should have five missing powers.
+#. Export this second result to ECSV and save both in a separate project.
+   Verify the archive and export from ``python-backend``.
+
+.. code-block:: console
+
+   python -m tests.check_rxte_scan scan-results.srproj m82_transient.ecsv
+
+Check both frequency axes and every populated statistic against Stingray
+2.3.2 exactly. Allow 10⁻⁹ absolute error for independent complex sums
+because their trigonometric arguments include whole cycles. Inspect
+the acceleration and derivative units, the exact window boundaries
+in seconds from MJDREF and the ECSV missing values. Add ``--catalog``
+with a new JSON path to regenerate the renderer comparison inputs.
+
 Pulse recovery with recorded photons
 -------------------------------------
 
