@@ -582,6 +582,59 @@ def _partial_fits_reader(source, **options):
                     info["file"].close()
 
 
+def _preview_event_hdu(hdus):
+    """Recognise mission event headers without loading the photon table."""
+    fallback = None
+    for index, hdu in enumerate(hdus):
+        if not isinstance(hdu, (fits.BinTableHDU, fits.TableHDU)):
+            continue
+        if hdu.name.upper() in {"EVENTS", "EVT"}:
+            return hdu
+        kind = str(hdu.header.get("HDUCLAS1", "")).strip().upper()
+        if kind in {"EVENT", "EVENTS"}:
+            fallback = hdu
+        elif index == 1 and not kind and hdu.name.upper() not in {"RATE", "SPECTRUM"}:
+            # LAXPC stores the event table first with a non-standard name.
+            names = {name.upper() for name in hdu.columns.names}
+            if "TIME" in names and names & {"ENERGY", "PI", "PHA"} and not names & {"RATE", "COUNTS"}:
+                fallback = hdu
+    return fallback
+
+
+def _preview_gtis(hdus, events, clock):
+    """Intersect repeated GTI extensions on the photon clock, independent of order."""
+    first_name = None
+    common = None
+    for hdu in hdus:
+        name = hdu.name.upper()
+        if name not in {"GTI", "STDGTI"} or (first_name and name != first_name):
+            continue
+        if not isinstance(hdu, (fits.BinTableHDU, fits.TableHDU)):
+            continue
+        if not {"START", "STOP"} <= {key.upper() for key in hdu.columns.names}:
+            continue
+        first_name = name
+        conversion = None
+        if clock is not None and same_time_reference(events.header, hdu.header):
+            conversion = gti_factors(hdu, events.header.get("TIMEUNIT", "s"), clock.offset)
+        if conversion is None:
+            # Preserve the existing single-table raw preview. Never combine
+            # intervals when their clocks cannot be reconciled.
+            if common is not None:
+                return None
+            common = np.column_stack([hdu.data["START"], hdu.data["STOP"]])
+            clock = None
+        else:
+            intervals = gti_seconds(hdu, *conversion)
+            if common is None:
+                common = intervals
+            elif not len(common) or not len(intervals):
+                return np.empty((0, 2), dtype=np.longdouble)
+            else:
+                common = cross_two_gtis(common, intervals)
+    return common
+
+
 def _event_columns_to_read(file_type_info, requested=None):
     # FITSTimeseriesReader assigns extra columns after converting the photon
     # clock and energy units. Raw TIME or ENERGY would overwrite those values.
@@ -3315,12 +3368,7 @@ class DataService(BaseService):
             if not isinstance(file_stream, str):
                 _rewind(file_stream)
             with fits.open(file_stream, memmap=isinstance(file_stream, str)) as hdulist:
-                # Find the EVENTS or EVT extension
-                events_hdu = None
-                for hdu in hdulist:
-                    if hdu.name.upper() in ["EVENTS", "EVT"]:
-                        events_hdu = hdu
-                        break
+                events_hdu = _preview_event_hdu(hdulist)
 
                 if events_hdu is not None:
                     # Get row count from header (NAXIS2) - no data loading!
@@ -3336,15 +3384,17 @@ class DataService(BaseService):
                         mjdref = mjdrefi + mjdreff
 
                     # Get mission/instrument from header
-                    mission = events_hdu.header.get(
-                        "TELESCOP", None
-                    ) or events_hdu.header.get("MISSION", None)
-                    instr = events_hdu.header.get("INSTRUME", None)
+                    primary = hdulist[0].header
+                    mission = (
+                        events_hdu.header.get("TELESCOP") or events_hdu.header.get("MISSION")
+                        or primary.get("TELESCOP") or primary.get("MISSION")
+                    )
+                    instr = events_hdu.header.get("INSTRUME") or primary.get("INSTRUME")
 
                     # Get time range from header keywords if available (fast!)
                     tstart = events_hdu.header.get("TSTART", None)
                     tstop = events_hdu.header.get("TSTOP", None)
-                    if "TIME" in available_columns:
+                    if "TIME" in {name.upper() for name in available_columns}:
                         clock = EventClock.from_hdu(events_hdu)
                         if clock is not None:
                             tstart = clock.keyword_seconds(events_hdu.header, "TSTART")
@@ -3363,34 +3413,7 @@ class DataService(BaseService):
                         time_min, time_max = sorted((float(first[0]), float(last[0])))
                         time_range_from_rows = True
 
-                # Read GTI extension (usually small, OK to load fully)
-                gti_hdu = None
-                for hdu in hdulist:
-                    if hdu.name.upper() in ["GTI", "STDGTI"]:
-                        gti_hdu = hdu
-                        break
-
-                if gti_hdu is not None and gti_hdu.data is not None:
-                    start_col = (
-                        gti_hdu.data["START"]
-                        if "START" in gti_hdu.columns.names
-                        else None
-                    )
-                    stop_col = (
-                        gti_hdu.data["STOP"]
-                        if "STOP" in gti_hdu.columns.names
-                        else None
-                    )
-                    if start_col is not None and stop_col is not None:
-                        conversion = None
-                        if clock is not None and same_time_reference(events_hdu.header, gti_hdu.header):
-                            conversion = gti_factors(
-                                gti_hdu, events_hdu.header.get("TIMEUNIT", "s"), clock.offset
-                            )
-                        if conversion is None:
-                            original_gti = np.column_stack([start_col, stop_col])
-                        else:
-                            original_gti = gti_seconds(gti_hdu, *conversion)
+                original_gti = _preview_gtis(hdulist, events_hdu, clock)
 
             # Calculate duration
             duration = (

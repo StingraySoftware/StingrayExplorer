@@ -126,27 +126,69 @@ def test_no_gti_outside_time_window_does_not_publish():
     assert "No events found" in result["message"]
 
 
-@pytest.mark.parametrize("times", [[10, 11, 12], [12, 11, 10], [10, 10, 10]])
-def test_preview_without_header_bounds_keeps_endpoint_photons(tmp_path, times):
-    path = tmp_path / "endpoints.evt"
-    table = fits.BinTableHDU.from_columns([
-        fits.Column(name="TIME", format="D", unit="s", array=times),
-        fits.Column(name="PI", format="J", array=[10, 20, 30]),
-    ], name="EVENTS")
-    table.header.update(TELESCOP="NICER", INSTRUME="XTI", MJDREFI=58000, MJDREFF=0.0)
-    table.writeto(path)
+def _preview(path):
     with path.open("rb") as stream:
         source = GrantedReadFile(path, stream, path.stat().st_size)
         metadata = DataService(StateManager()).get_file_metadata(str(path), _file_source=source)
     assert metadata["success"], metadata
-    meta = metadata["data"]
+    return metadata["data"]
+
+
+def test_astrosat_preview_header_and_primary_identity():
+    times, _, _ = crab.checked_rows()
+    meta = _preview(crab.OBSERVATION)
+    assert meta["total_events"] == len(times)
+    assert meta["mission"] == "ASTROSAT" and meta["instrument"] == "LAXPC3"
+    assert meta["mjdref"] == 55197
+    assert meta["gti_count"] == 0 and meta["total_gti_time"] is None
+    with fits.open(crab.OBSERVATION) as hdus:
+        assert meta["available_columns"] == hdus[1].columns.names
+        # The header describes the parent observation, not the cutout exposure.
+        assert meta["time_range"] == [hdus[1].header[k] for k in ("TSTART", "TSTOP")]
+
+
+@pytest.mark.parametrize("reverse_gtis", [False, True])
+def test_rxte_preview_intersects_mixed_case_gti_tables(tmp_path, reverse_gtis):
+    raw = m82.reference_events()
+    path = m82.OBSERVATION
+    if reverse_gtis:
+        path = tmp_path / "reordered.fits"
+        with fits.open(m82.OBSERVATION) as hdus:
+            hdus[2], hdus[3] = hdus[3], hdus[2]
+            hdus.writeto(path, checksum=True)
+    meta = _preview(path)
+    assert meta["total_events"] == len(raw.time)
+    assert meta["mission"] == "XTE" and meta["instrument"] == "PCA"
+    assert meta["mjdref"] == float(raw.mjdref)
+    assert meta["gti_count"] == 1
+    np.testing.assert_array_equal(meta["gti_list"], raw.gti)
+    assert meta["total_gti_time"] == raw.gti[0, 1] - raw.gti[0, 0]
+    with fits.open(path) as hdus:
+        assert meta["available_columns"] == hdus[1].columns.names
+        assert meta["time_range"] == [hdus[1].header[k] for k in ("TSTART", "TSTOP")]
+
+
+@pytest.mark.parametrize("rows", [[0, 1, 2], [2, 1, 0], [987, 988]])
+def test_preview_without_header_bounds_keeps_endpoint_photons(tmp_path, rows):
+    path = tmp_path / "endpoints.evt"
+    raw = crab.crab_events()
+    times = raw.time[rows]
+    with fits.open(crab.OBSERVATION) as hdus:
+        hdus[1].data = hdus[1].data[rows]
+        for hdu in hdus[:2]:
+            for key in ("TSTART", "TSTOP"):
+                for suffix in ("", "I", "F"):
+                    del hdu.header[key + suffix]
+        hdus.writeto(path, checksum=True)
+    meta = _preview(path)
     assert meta["time_range"] == [min(times), max(times)]
     assert meta["duration"] == max(times) - min(times)
     low, high = meta.get("suggested_time_range", meta["time_range"])
     result, events = _read(path, low, high)
     assert result["success"], result
     np.testing.assert_array_equal(events.time, times)
-    np.testing.assert_array_equal(events.pi, [10, 20, 30])
+    np.testing.assert_array_equal(events.energy, raw.energy[rows])
+    np.testing.assert_array_equal(events.detector_id, raw.detector_id[rows])
     assert meta["time_range_from_rows"]
 
 
