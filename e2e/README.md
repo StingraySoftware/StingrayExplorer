@@ -29,6 +29,7 @@ python -B -m tests.check_heasarc_live disconnect
 python -B -m tests.check_heasarc_live concurrency
 python -B -m tests.check_heasarc_live publication
 python -B -m tests.check_heasarc_live refusal
+python -B -m tests.check_remote_source_live
 cd ..
 node node_modules/vitest/vitest.mjs run --config e2e/heasarc-live.vitest.config.ts
 ```
@@ -85,6 +86,32 @@ event_cl directory indexes, with their source URLs and both raw and stored
 SHA256 values in `nicer_2300020114_index_provenance.json`. Deliberately altered
 links and missing size annotations exercise the actual parser's security
 boundary with the original observation names and directory metadata.
+The remote-source check uses the same genuine NICER directory index and the
+official TAP service with their real TLS peers. It verifies one DNS lookup per
+hop, numeric approved addresses, original Host and SNI, identity transfer
+encoding, disabled automatic redirects and environment proxies, phase timeout
+configuration, one-shot raw chunks, decoded HTML, the encoded TAP form and
+the real catalog result. Its individual sections are stream, form, refusal
+and redirect. The December 2026 run returned 975 HTML bytes with SHA256
+e0a3449523009662f378940707132f6f01847eb529ed206129477d07842c3c97,
+identical to the captured index, and the TAP response returned NICER observation
+2300020114 at RA 49.83990 and Dec 3.36977 degrees. The actual directory's
+301 redirect is refused with zero allowance and independently resolved and
+peer-validated on both legitimate hops with one allowed redirect. The genuine
+975-byte Content-Length is rejected before raw iteration when limited to 128
+bytes. Cancellation after one 64-byte chunk and async cancellation before I/O
+are verified. Deliberately malformed Content-Length values are applied to the
+closed, genuinely received response for direct parser checks. An actual absent
+file returns HTTP 404 and its query is redacted. These checks transfer only
+public archive metadata.
+Rare pre-existing simulated regressions in test_remote_source.py remain for
+mixed/empty/malformed DNS and resolver exceptions, DNS rebinding and address
+fallback, mismatched/private/unavailable peer details, adverse or cross-host
+redirects (including POST redirect refusal), incremental byte caps without
+Content-Length, unexpected content encoding, invalid UTF-8 and connect/read
+timeouts or expiry during DNS or body consumption. Those exact adverse
+transport conditions were not observed at the real archive and they are not
+counted as genuine mission validation.
 The crawl-disconnect check closes a genuine HTTP listing
 connection after the first real NASA directory response. The backend cancels
 the recursive child requests and preserves the workspace state.

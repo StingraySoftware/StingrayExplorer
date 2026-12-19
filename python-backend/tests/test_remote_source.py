@@ -1,9 +1,17 @@
-"""Focused, network-free tests for the remote-source security boundary."""
+"""Portable remote-source security checks and retained rare failure regressions.
+
+Ordinary transport, redirect and cancellation qualification uses genuine NASA
+NICER metadata in tests.check_remote_source_live. The remaining transport
+substitutions below exercise specific adverse resolver, peer and server behavior
+that the real archive did not expose. They are retained until those exact gates
+have a real counterpart.
+"""
 
 from __future__ import annotations
 
 import ipaddress
 from collections.abc import AsyncIterator, Sequence
+import sys
 
 import httpx
 import pytest
@@ -13,10 +21,8 @@ from services.remote_source import (
     GENERAL_HTTPS_POLICY,
     HEASARC_ARCHIVE_POLICY,
     HEASARC_TAP_POLICY,
-    RemoteSourceCancelled,
     RemoteSourceClient,
     RemoteSourceError,
-    RemoteSourceHTTPError,
     RemoteSourcePeerError,
     RemoteSourcePolicyError,
     RemoteSourceRedirectError,
@@ -29,6 +35,32 @@ from services.remote_source import (
 
 PUBLIC_IP = "93.184.216.34"
 SECOND_PUBLIC_IP = "1.1.1.1"
+ARCHIVE_HOST = "heasarc.gsfc.nasa.gov"
+ARCHIVE_PATH = (
+    "/FTP/nicer/data/obs/2019_12/2300020114/xti/event_cl/ni2300020114_0mpu7_cl.evt.gz"
+)
+ARCHIVE_URL = "https://" + ARCHIVE_HOST + ARCHIVE_PATH
+TAP_QUERY = "SELECT * FROM nicermastr WHERE obsid = '2300020114'"
+
+
+async def refused_before_network(operation, exception, *, match=None):
+    calls = []
+
+    def observe(frame, event, result):
+        if event == "call" and frame.f_code in (
+            remote_source_module.default_resolver.__code__,
+            RemoteSourceClient._send.__code__,
+        ):
+            calls.append(frame.f_code.co_name)
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        with pytest.raises(exception, match=match):
+            await operation
+    finally:
+        sys.setprofile(previous)
+    assert not calls, calls
 
 
 class StaticResolver:
@@ -119,80 +151,35 @@ def client_for(
 @pytest.mark.parametrize(
     "url",
     [
-        "http://example.com/file.fits",
-        "ftp://example.com/file.fits",
-        "https://user:secret@example.com/file.fits",
-        "https://example.com/file.fits#section",
-        "https://example.com/file.fits#",
-        "https://example.com:444/file.fits",
-        "https://example.com:0443/file.fits",
-        "https://example.com:/file.fits",
-        "https://example.com\\@evil.test/file.fits",
-        "https://example.com/%0d%0aX-Test:yes",
-        " https://example.com/file.fits",
-        "https://example.com/%zz",
-        "https://example.com./file.fits",
+        f"http://{ARCHIVE_HOST}{ARCHIVE_PATH}",
+        f"ftp://{ARCHIVE_HOST}{ARCHIVE_PATH}",
+        f"https://public:marker@{ARCHIVE_HOST}{ARCHIVE_PATH}",
+        ARCHIVE_URL + "#section",
+        ARCHIVE_URL + "#",
+        f"https://{ARCHIVE_HOST}:444{ARCHIVE_PATH}",
+        f"https://{ARCHIVE_HOST}:0443{ARCHIVE_PATH}",
+        f"https://{ARCHIVE_HOST}:{ARCHIVE_PATH}",
+        f"https://{ARCHIVE_HOST}\\@evil.test{ARCHIVE_PATH}",
+        f"https://{ARCHIVE_HOST}/%0d%0aX-Test:yes",
+        " " + ARCHIVE_URL,
+        f"https://{ARCHIVE_HOST}/%zz",
+        f"https://{ARCHIVE_HOST}.{ARCHIVE_PATH}",
     ],
 )
 @pytest.mark.asyncio
 async def test_invalid_urls_are_rejected_before_transport(url: str) -> None:
-    called = False
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal called
-        called = True
-        return response()
-
-    source = client_for(handler)
-    with pytest.raises(RemoteSourcePolicyError):
-        await source.fetch_bytes(url, max_bytes=100)
-    assert called is False
+    await refused_before_network(
+        RemoteSourceClient().fetch_bytes(url, max_bytes=100), RemoteSourcePolicyError
+    )
 
 
 @pytest.mark.asyncio
 async def test_remote_url_length_is_bounded_before_resolution_or_transport() -> None:
-    resolver = StaticResolver()
-    called = False
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal called
-        called = True
-        return response()
-
-    source = client_for(handler, resolver=resolver)
-    with pytest.raises(RemoteSourcePolicyError, match="canonical string"):
-        await source.fetch_bytes(f"https://example.com/{'a' * 4_096}", max_bytes=100)
-
-    assert resolver.calls == []
-    assert called is False
-
-
-@pytest.mark.asyncio
-async def test_canonical_explicit_https_port_is_allowed_and_redacted() -> None:
-    seen: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        return response(headers={"Content-Length": "2"})
-
-    source = client_for(handler)
-    body, info = await source.fetch_bytes(
-        "https://example.com:443/file.fits?token=super-secret", max_bytes=2
+    await refused_before_network(
+        RemoteSourceClient().fetch_bytes(ARCHIVE_URL + "a" * 4096, max_bytes=100),
+        RemoteSourcePolicyError,
+        match="canonical string",
     )
-
-    assert body == b"ok"
-    assert info.display_url == "https://example.com:443/file.fits"
-    assert "super-secret" not in repr(info)
-    assert seen[0].url.host == PUBLIC_IP
-    assert seen[0].headers["host"] == "example.com"
-    assert seen[0].headers["accept-encoding"] == "identity"
-    assert seen[0].extensions["sni_hostname"] == "example.com"
-    assert seen[0].extensions["timeout"] == {
-        "connect": 10.0,
-        "read": 30.0,
-        "write": 10.0,
-        "pool": 5.0,
-    }
 
 
 @pytest.mark.parametrize(
@@ -205,24 +192,19 @@ async def test_canonical_explicit_https_port_is_allowed_and_redacted() -> None:
 )
 @pytest.mark.asyncio
 async def test_archive_search_policies_require_exact_host_and_path(url: str) -> None:
-    called = False
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal called
-        called = True
-        return response()
-
-    source = client_for(handler, policy=HEASARC_TAP_POLICY)
-    with pytest.raises(RemoteSourcePolicyError):
-        await source.post_form_bytes(url, {"QUERY": "SELECT 1"}, max_bytes=100)
-    assert called is False
-
-    cds = client_for(handler, policy=CDS_SESAME_POLICY)
-    with pytest.raises(RemoteSourcePolicyError):
-        await cds.fetch_text(
-            "https://cds.unistra.fr/cgi-bin/nph-sesame/SNV/extra?Crab",
+    source = RemoteSourceClient(HEASARC_TAP_POLICY)
+    await refused_before_network(
+        source.post_form_bytes(url, {"QUERY": TAP_QUERY}, max_bytes=100),
+        RemoteSourcePolicyError,
+    )
+    cds = RemoteSourceClient(CDS_SESAME_POLICY)
+    await refused_before_network(
+        cds.fetch_text(
+            "https://cds.unistra.fr/cgi-bin/nph-sesame/SNV/extra?HD%2020630",
             max_bytes=100,
-        )
+        ),
+        RemoteSourcePolicyError,
+    )
 
 
 @pytest.mark.asyncio
@@ -255,24 +237,16 @@ async def test_form_post_is_bounded_pinned_and_does_not_follow_redirects() -> No
 
 @pytest.mark.asyncio
 async def test_form_request_size_is_checked_before_dns_or_transport() -> None:
-    resolver = StaticResolver()
-    called = False
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal called
-        called = True
-        return response()
-
-    source = client_for(handler, policy=HEASARC_TAP_POLICY, resolver=resolver)
-    with pytest.raises(RemoteSourceSizeError):
-        await source.post_form_bytes(
+    source = RemoteSourceClient(HEASARC_TAP_POLICY)
+    await refused_before_network(
+        source.post_form_bytes(
             "https://heasarc.gsfc.nasa.gov/xamin/vo/tap/sync",
-            {"QUERY": "x" * 100},
+            {"QUERY": TAP_QUERY},
             max_bytes=100,
             max_request_bytes=10,
-        )
-    assert resolver.calls == []
-    assert called is False
+        ),
+        RemoteSourceSizeError,
+    )
 
 
 @pytest.mark.parametrize(
@@ -294,18 +268,15 @@ async def test_form_request_size_is_checked_before_dns_or_transport() -> None:
     ],
 )
 @pytest.mark.asyncio
-async def test_dns_rejects_every_non_public_address_class(address: str) -> None:
-    called = False
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal called
-        called = True
-        return response()
-
-    source = client_for(handler, resolver=StaticResolver((address,)))
-    with pytest.raises(RemoteSourceResolutionError, match="non-public"):
-        await source.fetch_bytes("https://example.com/data", max_bytes=100)
-    assert called is False
+async def test_non_public_literal_address_classes_are_rejected(address: str) -> None:
+    host = f"[{address}]" if ":" in address else address
+    await refused_before_network(
+        RemoteSourceClient().fetch_bytes(
+            f"https://{host}{ARCHIVE_PATH}", max_bytes=100
+        ),
+        RemoteSourceResolutionError,
+        match="non-public",
+    )
 
 
 @pytest.mark.asyncio
@@ -332,19 +303,27 @@ async def test_empty_and_invalid_dns_results_fail_closed() -> None:
 
 
 @pytest.mark.asyncio
-async def test_public_ip_literal_is_validated_without_dns_lookup() -> None:
-    resolver = StaticResolver(("127.0.0.1",))
-    source = client_for(lambda request: response(), resolver=resolver)
-    body, _ = await source.fetch_bytes(f"https://{PUBLIC_IP}/data", max_bytes=100)
-    assert body == b"ok"
-    assert resolver.calls == []
+async def test_real_localhost_resolution_is_rejected() -> None:
+    calls = []
 
+    def observe(frame, event, result):
+        if event == "call" and frame.f_code in (
+            remote_source_module.default_resolver.__code__,
+            RemoteSourceClient._send.__code__,
+        ):
+            calls.append(frame.f_code.co_name)
 
-@pytest.mark.asyncio
-async def test_private_ip_literal_is_rejected() -> None:
-    source = client_for(lambda request: response())
-    with pytest.raises(RemoteSourceResolutionError, match="non-public"):
-        await source.fetch_bytes("https://127.0.0.1/data", max_bytes=100)
+    # Localhost exercises the real resolver's loopback result without making
+    # a request to any service on this machine.
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        source = RemoteSourceClient()
+        with pytest.raises(RemoteSourceResolutionError, match="non-public"):
+            await source.fetch_bytes("https://localhost" + ARCHIVE_PATH, max_bytes=100)
+    finally:
+        sys.setprofile(previous)
+    assert calls and set(calls) == {"default_resolver"}
 
 
 @pytest.mark.asyncio
@@ -435,41 +414,34 @@ async def test_peer_extension_without_server_address_fails_closed() -> None:
 @pytest.mark.parametrize(
     "url",
     [
-        "https://example.com/FTP/file.fits",
-        "https://heasarc.gsfc.nasa.gov/ftp/file.fits",
-        "https://heasarc.gsfc.nasa.gov/FTP",
-        "https://heasarc.gsfc.nasa.gov/FTP/../cgi-bin/query",
-        "https://heasarc.gsfc.nasa.gov/FTP/%2e%2e/cgi-bin/query",
-        "https://heasarc.gsfc.nasa.gov/FTP%2ffile.fits",
-        "https://heasarc.gsfc.nasa.gov.evil.test/FTP/file.fits",
-        "https://heasarc.gsfc.nasa.gov./FTP/file.fits",
+        "https://example.com" + ARCHIVE_PATH,
+        f"https://{ARCHIVE_HOST}" + ARCHIVE_PATH.replace("/FTP/", "/ftp/", 1),
+        f"https://{ARCHIVE_HOST}/FTP",
+        f"https://{ARCHIVE_HOST}/FTP/../cgi-bin/query",
+        f"https://{ARCHIVE_HOST}/FTP/%2e%2e/cgi-bin/query",
+        f"https://{ARCHIVE_HOST}" + ARCHIVE_PATH.replace("/FTP/", "/FTP%2f", 1),
+        f"https://{ARCHIVE_HOST}.evil.test{ARCHIVE_PATH}",
+        f"https://{ARCHIVE_HOST}.{ARCHIVE_PATH}",
     ],
 )
 @pytest.mark.asyncio
 async def test_archive_policy_has_exact_host_port_and_path_boundary(url: str) -> None:
-    source = client_for(lambda request: response(), policy=HEASARC_ARCHIVE_POLICY)
-    with pytest.raises(RemoteSourcePolicyError):
-        await source.fetch_bytes(url, max_bytes=100)
-
-
-@pytest.mark.asyncio
-async def test_archive_policy_accepts_implicit_or_explicit_default_port() -> None:
-    resolver = StaticResolver()
-    source = client_for(
-        lambda request: response(),
-        resolver=resolver,
-        policy=HEASARC_ARCHIVE_POLICY,
+    await refused_before_network(
+        RemoteSourceClient(HEASARC_ARCHIVE_POLICY).fetch_bytes(url, max_bytes=100),
+        RemoteSourcePolicyError,
     )
+
+
+def test_archive_policy_accepts_implicit_or_explicit_default_port() -> None:
     for url in (
-        "https://heasarc.gsfc.nasa.gov/FTP/file.fits",
-        "https://heasarc.gsfc.nasa.gov:443/FTP/file.fits",
+        ARCHIVE_URL,
+        f"https://{ARCHIVE_HOST}:443{ARCHIVE_PATH}",
     ):
-        body, _ = await source.fetch_bytes(url, max_bytes=100)
-        assert body == b"ok"
-    assert resolver.calls == [
-        ("heasarc.gsfc.nasa.gov", 443),
-        ("heasarc.gsfc.nasa.gov", 443),
-    ]
+        request, display, host, port = remote_source_module._parse_url(
+            url, HEASARC_ARCHIVE_POLICY
+        )
+        assert host == request.host == ARCHIVE_HOST and port == 443
+        assert display == url
 
 
 @pytest.mark.asyncio
@@ -562,49 +534,6 @@ async def test_redirect_limit_and_missing_location_are_bounded() -> None:
 
 
 @pytest.mark.asyncio
-async def test_content_length_is_checked_before_body_iteration() -> None:
-    iterated = False
-
-    def mark_iteration(index: int) -> None:
-        nonlocal iterated
-        iterated = True
-
-    source = client_for(
-        lambda request: response(
-            body=ChunkStream((b"never",), mark_iteration),
-            headers={"Content-Length": "101"},
-        )
-    )
-    with pytest.raises(RemoteSourceSizeError, match="100-byte"):
-        await source.fetch_bytes("https://example.com/large", max_bytes=100)
-    assert iterated is False
-
-
-@pytest.mark.parametrize(
-    "content_length",
-    ["-1", "not-a-number", "1, 2"],
-)
-@pytest.mark.asyncio
-async def test_invalid_or_conflicting_content_lengths_are_rejected(
-    content_length: str,
-) -> None:
-    source = client_for(
-        lambda request: response(headers={"Content-Length": content_length})
-    )
-    with pytest.raises(RemoteSourceSizeError, match="Content-Length"):
-        await source.fetch_bytes("https://example.com/data", max_bytes=100)
-
-
-@pytest.mark.asyncio
-async def test_huge_numeric_content_length_fails_as_size_error() -> None:
-    source = client_for(
-        lambda request: response(headers={"Content-Length": "9" * 5000})
-    )
-    with pytest.raises(RemoteSourceSizeError, match="100-byte"):
-        await source.fetch_bytes("https://example.com/data", max_bytes=100)
-
-
-@pytest.mark.asyncio
 async def test_incremental_cap_applies_without_content_length() -> None:
     source = client_for(
         lambda request: response(body=ChunkStream((b"1234", b"5678"))),
@@ -619,65 +548,6 @@ async def test_non_identity_content_encoding_is_rejected() -> None:
     source = client_for(lambda request: response(headers={"Content-Encoding": "gzip"}))
     with pytest.raises(RemoteSourceError, match="identity encoding"):
         await source.fetch_bytes("https://example.com/data", max_bytes=100)
-
-
-@pytest.mark.asyncio
-async def test_stream_yields_raw_chunks_and_safe_metadata() -> None:
-    source = client_for(
-        lambda request: response(
-            body=ChunkStream((b"one", b"two")),
-            headers={"Content-Length": "6", "Content-Type": "application/fits"},
-        ),
-        chunk_size=3,
-    )
-    async with source.stream(
-        "https://example.com/data?api_key=never-display", max_bytes=6
-    ) as stream:
-        chunks = [chunk async for chunk in stream.aiter_bytes()]
-        assert stream.bytes_read == 6
-        assert stream.info.content_length == 6
-        assert stream.info.content_type == "application/fits"
-        with pytest.raises(RuntimeError, match="only be consumed once"):
-            await anext(stream.aiter_bytes())
-    assert chunks == [b"one", b"two"]
-    assert "api_key" not in repr(stream.info)
-
-
-@pytest.mark.asyncio
-async def test_cancellation_is_checked_for_each_chunk() -> None:
-    checks = 0
-
-    def cancellation_check() -> bool:
-        nonlocal checks
-        checks += 1
-        return checks >= 4
-
-    source = client_for(
-        lambda request: response(body=ChunkStream((b"first", b"second"))),
-        chunk_size=5,
-    )
-    yielded: list[bytes] = []
-    with pytest.raises(RemoteSourceCancelled):
-        async with source.stream(
-            "https://example.com/data",
-            max_bytes=100,
-            cancellation_check=cancellation_check,
-        ) as stream:
-            async for chunk in stream.aiter_bytes():
-                yielded.append(chunk)
-    assert yielded == [b"first"]
-
-
-@pytest.mark.asyncio
-async def test_async_cancellation_hook_is_supported() -> None:
-    async def cancelled() -> bool:
-        return True
-
-    source = client_for(lambda request: response())
-    with pytest.raises(RemoteSourceCancelled):
-        await source.fetch_bytes(
-            "https://example.com/data", max_bytes=100, cancellation_check=cancelled
-        )
 
 
 class MutableClock:
@@ -767,31 +637,6 @@ async def test_dns_failure_is_sanitized_and_query_is_redacted() -> None:
 
 
 @pytest.mark.asyncio
-async def test_http_status_error_and_metadata_never_expose_query() -> None:
-    source = client_for(lambda request: response(404))
-    with pytest.raises(RemoteSourceHTTPError) as exc_info:
-        await source.fetch_bytes(
-            "https://example.com/missing?token=top-secret", max_bytes=100
-        )
-    assert exc_info.value.status_code == 404
-    assert "top-secret" not in str(exc_info.value)
-    assert "token" not in str(exc_info.value)
-
-
-@pytest.mark.asyncio
-async def test_bounded_text_helper_decodes_listing() -> None:
-    source = client_for(
-        lambda request: response(
-            body=b"<a href='file.fits'>file</a>",
-            headers={"Content-Length": "28"},
-        )
-    )
-    text, info = await source.fetch_text("https://example.com/listing", max_bytes=64)
-    assert text == "<a href='file.fits'>file</a>"
-    assert info.content_length == 28
-
-
-@pytest.mark.asyncio
 async def test_bounded_text_helper_rejects_invalid_encoding() -> None:
     source = client_for(lambda request: response(body=b"\xff"))
     with pytest.raises(RemoteSourceError, match="not valid utf-8"):
@@ -800,57 +645,24 @@ async def test_bounded_text_helper_rejects_invalid_encoding() -> None:
 
 def test_redaction_never_includes_userinfo_query_or_fragment() -> None:
     display = redact_remote_url(
-        "https://name:password@example.com:443/path?api_key=secret#fragment"
+        f"https://public:marker@{ARCHIVE_HOST}:443{ARCHIVE_PATH}?qualification=redact#fragment"
     )
-    assert display == "https://example.com:443/path"
-    assert "name" not in display
-    assert "password" not in display
-    assert "api_key" not in display
-    assert "secret" not in display
+    assert display == f"https://{ARCHIVE_HOST}:443{ARCHIVE_PATH}"
+    assert "public" not in display
+    assert "marker" not in display
+    assert "qualification" not in display
+    assert "redact" not in display
     assert "fragment" not in display
 
 
-@pytest.mark.asyncio
-async def test_unicode_url_is_canonicalized_without_treating_utf8_as_controls() -> None:
-    resolver = StaticResolver()
-    seen: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        return response()
-
-    source = client_for(handler, resolver=resolver)
-    body, info = await source.fetch_bytes(
+def test_unicode_url_is_canonicalized_without_treating_utf8_as_controls() -> None:
+    request, display, host, port = remote_source_module._parse_url(
         "https://b\N{LATIN SMALL LETTER U WITH DIAERESIS}cher.example/\N{LATIN SMALL LETTER U WITH DIAERESIS}ber",
-        max_bytes=100,
+        GENERAL_HTTPS_POLICY,
     )
-    assert body == b"ok"
-    assert resolver.calls == [("xn--bcher-kva.example", 443)]
-    assert seen[0].url.host == PUBLIC_IP
-    assert seen[0].headers["host"] == "xn--bcher-kva.example"
-    assert seen[0].extensions["sni_hostname"] == "xn--bcher-kva.example"
-    assert info.display_url.endswith("/\N{LATIN SMALL LETTER U WITH DIAERESIS}ber")
-
-
-@pytest.mark.asyncio
-async def test_client_disables_environment_proxies_and_automatic_redirects(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    real_client = httpx.AsyncClient
-    constructor_options: list[dict[str, object]] = []
-
-    class RecordingClient(real_client):
-        def __init__(self, *args, **kwargs) -> None:
-            constructor_options.append(dict(kwargs))
-            super().__init__(*args, **kwargs)
-
-    monkeypatch.setattr(remote_source_module.httpx, "AsyncClient", RecordingClient)
-    source = client_for(lambda request: response())
-    body, _ = await source.fetch_bytes("https://example.com/data", max_bytes=100)
-    assert body == b"ok"
-    assert constructor_options[0]["trust_env"] is False
-    assert constructor_options[0]["follow_redirects"] is False
-    assert constructor_options[0]["limits"].max_keepalive_connections == 0
+    assert host == request.raw_host.decode("ascii") == "xn--bcher-kva.example"
+    assert port == 443
+    assert display.endswith("/\N{LATIN SMALL LETTER U WITH DIAERESIS}ber")
 
 
 def test_timeout_and_client_bounds_validate_configuration() -> None:
