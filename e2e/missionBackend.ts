@@ -7,7 +7,7 @@ import { apiClient } from '@/api/client';
 import type { BackendStatus, BackendStatusSource } from '@/types/backendStatus';
 
 /** Track real loopback launches through the desktop lifecycle and status store. */
-export function missionBackend({ diagnosticCurves = false, dynamicalJobs = false } = {}) {
+export function missionBackend({ diagnosticCurves = false, dynamicalJobs = false, missionIO = false } = {}) {
   const listeners = new Set<(status: BackendStatus) => void>();
   const status = new BackendStatusStore(next => {
     for (const listener of listeners) listener(next);
@@ -34,6 +34,7 @@ export function missionBackend({ diagnosticCurves = false, dynamicalJobs = false
           const args = ['-B', '-m', 'tests.serve_rxte_forms', String(port)];
           if (diagnosticCurves) args.push('--diagnostic-curves');
           if (dynamicalJobs) args.push('--dynamical-jobs');
+          if (missionIO) args.push('--mission-io');
           const backend = spawn('python', args, {
             cwd: 'python-backend', stdio: ['pipe', 'pipe', 'inherit'],
           });

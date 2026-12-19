@@ -204,6 +204,38 @@ async def run():
         {k: v for k, v in dynamic_request.items() if k != "output_name"},
     ]
     app.add_api_route(dynamic, create_dynamical_power_spectrum, methods=["POST"])
+    if "--mission-io" in sys.argv[2:]:
+        from routes.mission_io_routes import (
+            convert_pi_to_energy, get_mission_info, identify_mission_source, list_mission_capabilities,
+        )
+
+        measured = state.get_event_data("m82")
+        incomplete = measured.apply_mask(slice(0, 17))
+        for field in ("mission", "instr", "mode", "header"):
+            setattr(incomplete, field, None)
+        state.add_event_data("unknown-m82", incomplete)
+        incomplete_id = state.get_event_identity("unknown-m82")
+        mission_prefix = "/api/utilities/mission-io/"
+        app.add_api_route(mission_prefix + "capabilities", list_mission_capabilities, methods=["GET"])
+        app.add_api_route(mission_prefix + "info", get_mission_info, methods=["POST"])
+        app.add_api_route(mission_prefix + "identify", identify_mission_source, methods=["POST"])
+        app.add_api_route(mission_prefix + "convert-pi", convert_pi_to_energy, methods=["POST"])
+        original = dict(event_list_name="m82", expected_dataset_id=identity)
+        allowed[mission_prefix + "info"] = [
+            dict(mission=mission, instrument="PCA", **(dict(mode=mode) if mode else {}))
+            for mission in ("xte", "XTE") for mode in (None, "GoodXenon_2s")
+        ]
+        allowed[mission_prefix + "identify"] = [
+            original, dict(original, mission_override="XMM"),
+            dict(event_list_name="unknown-m82", expected_dataset_id=incomplete_id),
+        ]
+        actual_epoch = json.loads((root / "src/test/rxteMissionIO.json").read_bytes())["epoch"]
+        allowed[mission_prefix + "convert-pi"] = [
+            original, dict(original, save_as="m82-rough"),
+            dict(pi_values=measured.pi[:3].tolist(), mission_override="XTE",
+                 instrument_override="PCA", epoch_mjd=actual_epoch,
+                 detector_ids=[int(measured.detector_id[0])]),
+        ]
     manager = None
     budget = None
     memory_release = None
