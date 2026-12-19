@@ -17,6 +17,7 @@ ordinary offline test runs.
 cd python-backend
 python -B -m tests.check_heasarc_live browse
 python -B -m tests.check_heasarc_live rxte
+python -B -m tests.check_heasarc_live mission-browse --mission IXPE
 python -B -m tests.check_heasarc_live search
 python -B -m tests.check_heasarc_live search-timeout
 python -B -m tests.check_heasarc_live name
@@ -58,6 +59,12 @@ from XTEMASTER, traverses the official directory and identifies both measured
 PCA SE7 event files. Older records with the proposal number alone retain their
 estimated archive path. Search the exact observation again to obtain its catalog
 cycle. See the [RXTE archive guide](https://heasarc.gsfc.nasa.gov/docs/xte/archive.html).
+The mission-browse check also accepts `XMM-Newton`, `Swift`, `Chandra` and
+`NuSTAR`. It uses the exact original public event product metadata in
+`mission_channel_references.json`, verifies the live catalog and directory
+entry and checks the event classification and approximate listed size.
+It transfers catalog and directory metadata only. Qualification observations are XMM
+0123700401, IXPE 03250801, Swift 00375246000, Chandra 635 and NuSTAR 30001023002.
 The disconnect check closes the real SSE response after the first progress
 event from NuSTAR observation 10002007001 (Vela X-1), FPMA cleaned event file
 (343,254,700 bytes). The backend must remove staging and join its writer

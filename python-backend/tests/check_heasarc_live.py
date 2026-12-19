@@ -26,6 +26,7 @@ import sys
 import tempfile
 import threading
 import time
+from urllib.parse import urlsplit
 
 import httpx
 import numpy as np
@@ -58,6 +59,7 @@ from services.archive_service import (
 from services.remote_source import RemoteSourceClient
 from services.secure_publication import PosixSecurePublication, WindowsSecurePublication, open_secure_publication
 from tests.mission_nicer import OBSERVATION, SHA256, checked_observation
+from tests.mission_channel_references import channel_reference
 from tests.mission_session import _start_session, grant
 
 
@@ -183,6 +185,38 @@ async def browse_rxte(client):
         assert entry["file_type"] == "event"
         assert entry["size_bytes"] is not None and abs(entry["size_bytes"] - size) <= size * .06
     print("HEASARC RXTE catalog:", observation, "actual AO12 listing:", len(files), "files; events:", science, flush=True)
+
+
+async def browse_mission(client, mission):
+    reference = channel_reference(mission)
+    obsid = reference["header"]["OBS_ID"]
+    url = reference["url"]
+    if mission == "Chandra":
+        # The independently verified CDA N005 product also exists under
+        # HEASARC's archive tree for the same observation and filename.
+        url = url.replace("https://cxc.cfa.harvard.edu/cdaftp/", "https://heasarc.gsfc.nasa.gov/FTP/chandra/data/", 1)
+    filename = Path(urlsplit(url).path).name
+    response = await client.post("/api/archive/search/obsid", json={"mission": mission, "obsid": obsid})
+    response.raise_for_status()
+    search = response.json()
+    assert search["success"], search
+    observations = search["data"]["observations"]
+    assert len(observations) == 1 and observations[0]["obsid"] == obsid, observations
+    response = await client.post("/api/archive/list-files", json={
+        "mission": mission, "obsid": obsid, "obs_time": observations[0]["time"],
+        "recursive": True, "max_depth": 3,
+    })
+    response.raise_for_status()
+    listing = response.json()
+    assert listing["success"], listing
+    files = list(files_beneath(listing["data"]["files"]))
+    assert len(files) == listing["data"]["total_files"]
+    measured = [entry for entry in files if entry["full_url"] == url]
+    assert len(measured) == 1 and measured[0]["name"] == filename, measured
+    assert measured[0]["file_type"] == "event", measured
+    size = reference["compressed_size_bytes"]
+    assert measured[0]["size_bytes"] is not None and abs(measured[0]["size_bytes"] - size) <= size * .06
+    print(mission, obsid, "actual listing:", len(files), "files; measured product:", measured[0], flush=True)
 
 
 async def search(client, *, by_name=False):
@@ -705,12 +739,14 @@ async def remote_refusal(app, client, directory):
     print("Actual HEASARC denial:", events[0]["error"], "only; unrelated measured NICER bytes and checksum preserved", flush=True)
 
 
-async def main(mode):
+async def main(mode, mission):
     async with backend() as (app, client, address):
         if mode == "browse":
             await browse(client)
         elif mode == "rxte":
             await browse_rxte(client)
+        elif mode == "mission-browse":
+            await browse_mission(client, mission)
         elif mode == "search":
             await search(client)
         elif mode == "search-timeout":
@@ -734,5 +770,9 @@ async def main(mode):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("browse", "rxte", "search", "search-timeout", "name", "download", "disconnect", "concurrency", "publication", "refusal"))
-    asyncio.run(main(parser.parse_args().mode))
+    parser.add_argument("mode", choices=("browse", "rxte", "mission-browse", "search", "search-timeout", "name", "download", "disconnect", "concurrency", "publication", "refusal"))
+    parser.add_argument("--mission", choices=("XMM-Newton", "IXPE", "Swift", "Chandra", "NuSTAR"))
+    arguments = parser.parse_args()
+    if (arguments.mode == "mission-browse") != (arguments.mission is not None):
+        parser.error("--mission is required only for mission-browse")
+    asyncio.run(main(arguments.mode, arguments.mission))

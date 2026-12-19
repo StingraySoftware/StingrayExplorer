@@ -1413,6 +1413,8 @@ class ArchiveService(BaseService):
             return "event"
         if mission == "RXTE" and filename_lower.endswith(".evt"):
             return "event"
+        if mission == "IXPE" and re.search(r"_evt2_v[0-9]+\.fits$", filename_lower):
+            return "event"
 
         # Calibration patterns
         cal_patterns = [

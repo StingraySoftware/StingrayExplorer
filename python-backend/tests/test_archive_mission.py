@@ -9,6 +9,7 @@ import secrets
 import sys
 import threading
 import time
+from urllib.parse import urlsplit
 
 import pytest
 from pydantic import ValidationError
@@ -35,6 +36,7 @@ from services.utility_helpers import (
     issue_file_grant,
 )
 from tests.mission_rxte import OBSERVATION, SHA256, checked_observation
+from tests.mission_channel_references import channel_reference
 from tests.mission_session import grant, grant_session as grant_session, run_async
 
 
@@ -42,6 +44,12 @@ from tests.mission_session import grant, grant_session as grant_session, run_asy
 # the public AO12 directory by the live HEASARC qualification.
 RXTE_ARCHIVE_OBSID = "93087-01-02-11"
 RXTE_PROPOSAL = "93087"
+
+
+@pytest.mark.parametrize("mission", ["XMM-Newton", "IXPE", "Swift", "Chandra", "NuSTAR"])
+def test_real_mission_archive_event_products_are_classified(mission):
+    filename = urlsplit(channel_reference(mission)["url"]).path.rsplit("/", 1)[-1]
+    assert ArchiveService(StateManager())._classify_file_type(filename, mission) == "event"
 
 
 def test_rxte_archive_uses_measured_catalog_cycle_and_classifies_event_products():
