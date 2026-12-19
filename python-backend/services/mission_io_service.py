@@ -199,6 +199,46 @@ def _field(
     }
 
 
+def _rough_energy_preview(
+    pi_array: np.ndarray,
+    energy_array: np.ndarray,
+    detector_array: Optional[np.ndarray],
+    warnings: list[str],
+) -> tuple[Optional[list[dict[str, Any]]], Optional[str]]:
+    """Validate the converted shape and serialize a bounded scientific preview."""
+    if energy_array.shape != pi_array.shape:
+        return None, "Stingray returned an unexpected energy-array shape"
+    bad_energy = np.flatnonzero(~np.isfinite(energy_array))
+    if bad_energy.size:
+        warnings.append(
+            f"Stingray returned {bad_energy.size:,} non-finite approximate energy "
+            "value(s); JSON previews represent those values as null."
+        )
+    negative_energy = np.flatnonzero(energy_array < 0)
+    if negative_energy.size:
+        index = int(negative_energy[0])
+        return None, (
+            "Stingray returned a negative approximate photon energy at PI value "
+            f"index {index}; the result was withheld"
+        )
+    preview_count = min(pi_array.size, PREVIEW_ROWS)
+    rows = []
+    for index in range(preview_count):
+        row: dict[str, Any] = {
+            "index": index,
+            "pi": int(pi_array[index]),
+            "energy_kev": (
+                float(energy_array[index])
+                if math.isfinite(float(energy_array[index]))
+                else None
+            ),
+        }
+        if detector_array is not None:
+            row["detector_id"] = int(detector_array[index])
+        rows.append(row)
+    return rows, None
+
+
 class MissionIOService(BaseService):
     """Mission-specific read-only inspection and derived EventList operations."""
 
@@ -1738,24 +1778,12 @@ class MissionIOService(BaseService):
             return self._failure(message, warnings=warnings)
 
         energy_array = np.asarray(energies, dtype=float)
-        if energy_array.shape != pi_array.shape:
-            return self._failure(
-                "Stingray returned an unexpected energy-array shape", warnings=warnings
-            )
-        bad_energy = np.flatnonzero(~np.isfinite(energy_array))
-        if bad_energy.size:
-            warnings.append(
-                f"Stingray returned {bad_energy.size:,} non-finite approximate energy "
-                "value(s); JSON previews represent those values as null."
-            )
-        negative_energy = np.flatnonzero(energy_array < 0)
-        if negative_energy.size:
-            index = int(negative_energy[0])
-            return self._failure(
-                "Stingray returned a negative approximate photon energy at PI value "
-                f"index {index}; the result was withheld",
-                warnings=warnings,
-            )
+        rows, energy_error = _rough_energy_preview(
+            pi_array, energy_array, detector_array, warnings
+        )
+        if energy_error:
+            return self._failure(energy_error, warnings=warnings)
+        assert rows is not None
 
         detector_parameters = None
         if detector_array is not None:
@@ -1832,21 +1860,7 @@ class MissionIOService(BaseService):
             )
             saved_name = save_as
 
-        preview_count = min(pi_array.size, PREVIEW_ROWS)
-        rows = []
-        for index in range(preview_count):
-            row: dict[str, Any] = {
-                "index": index,
-                "pi": int(pi_array[index]),
-                "energy_kev": (
-                    float(energy_array[index])
-                    if math.isfinite(float(energy_array[index]))
-                    else None
-                ),
-            }
-            if detector_array is not None:
-                row["detector_id"] = int(detector_array[index])
-            rows.append(row)
+        preview_count = len(rows)
 
         data = {
             "label": "APPROXIMATE rough PI-to-energy conversion",
