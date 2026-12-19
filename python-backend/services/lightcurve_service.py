@@ -431,6 +431,15 @@ class LightcurveService(BaseService):
                 rebin_corrections(
                     lightcurve, rebinned_lc, rebin_factor, warning_messages
                 )
+            if not float(rebin_factor).is_integer():
+                # Weighted sums of shared photons are no longer independent
+                # Poisson draws, even if some resulting sums are integers.
+                rebinned_lc.err_dist = "gauss"
+                warning_messages.append(
+                    "Fractional rebinning shares input bins between adjacent samples. "
+                    "The propagated standard errors exclude correlations between bins. "
+                    "Use whole-bin factors for Poisson analysis."
+                )
             # Stingray constructs a fresh object but does not carry these
             # scientific metadata fields across, and its GTIs retain fractional
             # tail exposure even when rebinning discarded the last partial bin.

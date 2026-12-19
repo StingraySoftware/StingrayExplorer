@@ -488,6 +488,10 @@ def rebin_lightcurve_with_standard_errors(lightcurve, factor):
 
     working = copy.copy(lightcurve)
     errors = np.asarray(lightcurve.counts_err, dtype=float)
+    if not float(factor).is_integer() and lightcurve.counts.dtype.kind in "iu":
+        # Stingray's rebin_data allocates its accumulator with the input
+        # dtype. Splitting an odd count would truncate both contributions.
+        working.counts = lightcurve.counts.astype(np.longdouble)
     finite = np.abs(errors[np.isfinite(errors)])
     scale = float(np.max(finite)) if finite.size else 1.0
     if scale == 0:

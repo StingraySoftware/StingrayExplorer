@@ -84,6 +84,14 @@ over that bin. Error propagation uses each input fraction separately.
 Background and fitted baseline counts follow the same rebinning grid
 as the measurements.
 
+Fractional rebin factors split a bin in proportion to its overlap with
+each output interval. Explorer uses floating-point counts for this
+calculation. Stingray 2.3.2 can truncate the shares when given integers.
+The output uses propagated Gaussian errors, with each input error
+multiplied by its overlap fraction before summing in quadrature.
+Adjacent bins can share photons. The error bars do not include that
+covariance. Use whole-bin factors for independent Poisson measurements.
+
 For an independent background B with scale a, the net count is S − aB
 and its variance is Var(S) + a² Var(B). The stored-column option uses
 ``bg_counts`` and ``bg_ratio`` with Poisson background noise and the same

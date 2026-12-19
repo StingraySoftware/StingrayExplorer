@@ -435,3 +435,30 @@ def test_rebin_refuses_ambiguous_live_intervals(issue):
     assert not response["success"]
     assert "exposure" in response["message"].lower()
     assert state.list_lightcurve_names() == ["base"]
+
+
+def test_fractional_rebin_integral_pca_counts():
+    from services.lightcurve_service import LightcurveService
+    from services.project_service import decode, encode
+
+    state = StateManager()
+    background_pair(state)
+    source = state.get_lightcurve_data("sky")
+    np.testing.assert_array_equal(source.counts, [10, 9, 15, 9])
+    # This recorded odd count contributes equally to two output bins.
+    reference = source[:]
+    reference.counts = source.counts.astype(float)
+    expected = reference.rebin(f=1.5)
+    response = LightcurveService(state).rebin_lightcurve("sky", 1.5, "coarse")
+    assert response["success"], response["message"]
+    output = state.get_lightcurve_data("coarse")
+    for record in (output, decode(encode(output))):
+        np.testing.assert_array_equal(record.counts, [14.5, 19.5])
+        np.testing.assert_array_equal(record.counts, expected.counts)
+        np.testing.assert_array_equal(record.time, expected.time)
+        np.testing.assert_allclose(
+            record.counts_err, np.hypot(source.counts_err[[0, 2]], source.counts_err[1] / 2)
+        )
+        assert record.err_dist == "gauss"
+        assert any("correlat" in note for note in record.result_identity["warnings"])
+    np.testing.assert_array_equal(source.counts, [10, 9, 15, 9])
