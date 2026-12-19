@@ -431,7 +431,10 @@ measured frequency in Hz. A cross spectrum passes both event selections and
 the bin width to time lags. An averaged cross spectrum can also seed coherence.
 
 For event-based **Averaged Cross Spectrum**, averaged **Time Lags** and
-**Coherence**, the FFT uses a common clock for both detectors. To reproduce
+**Coherence**, the FFT uses a common clock for both detectors. Stingray
+skips a segment if either event list contains fewer than two photons in it.
+If no shared segment qualifies, try a longer segment within a GTI or a
+wider selection in each band. To reproduce
 the calculation with Stingray, subtract the recorded ``fft_origin_s`` from
 both sets of arrival times and the common GTIs before segmenting. The offset
 can be zero. Filter each detector to the common half-open GTIs. If

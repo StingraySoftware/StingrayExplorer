@@ -434,6 +434,32 @@ def cross_grid_error(gti, dt, segment_size, *, budget=None):
     return None
 
 
+def has_paired_fft_segment(first, second, duration: float) -> bool:
+    """Stingray skips an event FFT if either stream has fewer than two arrivals.
+
+    Both streams have already been sorted and screened on the same FFT clock.
+    """
+    from stingray.gti import time_intervals_from_gtis
+
+    if any(stream.time is None or len(stream.time) < 2 for stream in (first, second)):
+        return False
+    # For well populated data avoid a second allocation of the time grid.
+    start, stop = first.gti[0]
+    end = start + duration
+    if end <= stop and max(first.time[1], second.time[1]) < end:
+        return True
+    starts, stops = time_intervals_from_gtis(first.gti, duration)
+    for offset in range(0, len(starts), 65536):
+        block = slice(offset, offset + 65536)
+        populated = np.ones(len(starts[block]), dtype=bool)
+        for events in (first, second):
+            counts = events.time.searchsorted(stops[block]) - events.time.searchsorted(starts[block])
+            populated &= counts >= 2
+        if populated.any():
+            return True
+    return False
+
+
 def averaged_event_cross_spectrum(
     first, second, gti, dt, segment_size, norm, *, silent=False, clock_parameters=None
 ):
@@ -454,11 +480,16 @@ def averaged_event_cross_spectrum(
         return analysis_event_copy(detached, filter_gtis=True)
 
     first, second = screened(first), screened(second)
-    if not first.time.size or not second.time.size:
+    if any(stream.time is None or not stream.time.size for stream in (first, second)):
         raise ValueError("Both inputs need photons in the common good-time intervals")
     origin = localize_fft_clock(gti, duration, first, second)
     notes = []
     guard = isolate_fft_gtis(duration, notes, first, second)
+    if not has_paired_fft_segment(first, second, duration):
+        raise ValueError(
+            "Each event list needs at least two photons in the same complete segment. "
+            "Try a longer segment or select more photons in each band."
+        )
     if clock_parameters is not None:
         clock_parameters.update(guard)
     for note in notes:

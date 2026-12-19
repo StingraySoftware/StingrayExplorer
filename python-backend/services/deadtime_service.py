@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 from stingray import AveragedPowerspectrum, EventList
 from stingray.deadtime.fad import FAD
-from stingray.gti import generate_indices_of_segment_boundaries_unbinned, time_intervals_from_gtis
+from stingray.gti import generate_indices_of_segment_boundaries_unbinned
 from stingray.utils import fix_segment_size_to_integer_samples
 
 from models.event_selection import EventSelection
@@ -22,6 +22,7 @@ from .analysis_helpers import (
     collect_warnings,
     common_gtis,
     finite_list,
+    has_paired_fft_segment,
     isolate_fft_gtis,
     localize_fft_clock,
     overlap_error,
@@ -168,22 +169,6 @@ def _detached_copy(event_list, intervals) -> EventList:
     working = copy(event_list)
     working.gti = intervals.copy()
     return analysis_event_copy(working, filter_gtis=True)
-
-
-def _has_fad_segment(first, second, duration: float) -> bool:
-    """FAD skips an interval if either detector has fewer than two photons."""
-    if any(stream.time is None or len(stream.time) < 2 for stream in (first, second)):
-        return False
-    starts, stops = time_intervals_from_gtis(first.gti, duration)
-    for offset in range(0, len(starts), 65536):
-        block = slice(offset, offset + 65536)
-        populated = np.ones(len(starts[block]), dtype=bool)
-        for events in (first, second):
-            counts = events.time.searchsorted(stops[block]) - events.time.searchsorted(starts[block])
-            populated &= counts >= 2
-        if populated.any():
-            return True
-    return False
 
 
 class DeadtimeService(BaseService):
@@ -682,7 +667,7 @@ class DeadtimeService(BaseService):
                 guard = isolate_fft_gtis(
                     segment_size, warning_messages, first_input, second_input
                 )
-                if not _has_fad_segment(first_input, second_input, segment_size):
+                if not has_paired_fft_segment(first_input, second_input, segment_size):
                     return self.create_result(
                         False,
                         message=(
