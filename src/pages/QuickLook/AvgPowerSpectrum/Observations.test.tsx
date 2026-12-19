@@ -1,16 +1,25 @@
 import { expect, it } from 'vitest';
 import { render, screen } from '@testing-library/react';
+import type { LightcurveSummary } from '@/api/lightcurveApi';
+import type { PowerSpectrumData } from '@/api/spectrumApi';
+import capture from '@/test/rxteObservationAverage.json';
 import { spectrumSendTo } from '@/utils/sendTo';
 import { Contributions, observationInputs } from './Observations';
 
-const rows = [{ name: 'b', id: 'later' }, { name: 'a', id: 'early' }];
-const curves = rows.map(row => ({ name: row.name, result_id: row.id, n_bins: 32, dt: 1, time_range: [0, 32] as [number, number] }));
+// The response was calculated from disjoint RXTE M82 PI 12–14 selections.
+const rows = capture.request.lightcurve_names.map((name, i) => ({ name, id: capture.request.expected_lightcurve_ids[i] }));
+function catalogue(items: typeof capture.catalogue): LightcurveSummary[] {
+  return items.map(({ time_range, ...row }) => ({ ...row, time_range: [time_range[0], time_range[1]] }));
+}
+const curves = catalogue(capture.catalogue);
 
 it('retains the selected observation order and never binds a replacement with the same name', () => {
-  const submitted = observationInputs(rows, [...curves].reverse());
+  expect(curves.map(curve => curve.name)).toEqual(['first', 'second']);
+  const submitted = observationInputs(rows, curves);
   expect(submitted.ready).toBe(true);
-  expect(submitted.params).toEqual({ lightcurve_names: ['b', 'a'], expected_lightcurve_ids: ['later', 'early'] });
-  const changed = observationInputs(rows, [curves[0], { ...curves[1], result_id: 'changed' }]);
+  expect(submitted.params).toEqual({ lightcurve_names: ['second', 'first'], expected_lightcurve_ids: capture.request.expected_lightcurve_ids });
+  expect(capture.result.inputs.map(input => input.result_id)).toEqual(submitted.params.expected_lightcurve_ids);
+  const changed = observationInputs(rows, catalogue(capture.replacement));
   expect(changed.ready).toBe(false);
   expect(changed.missing).toEqual([rows[1]]);
   expect(changed.params).toEqual(submitted.params);
@@ -27,10 +36,10 @@ it('blocks incomplete, duplicated or damaged observation drafts', () => {
 });
 
 it('shows actual contributing exposure alongside the recorded result', () => {
-  render(<Contributions result={{
-    name: 'combined', power: [2], n_freq: 1, freq: [1], provenance: { input_source: { kind: 'lightcurve_collection' } },
-    inputs: [{ name: 'b', n_segments: 2, exposure_s: 16 }, { name: 'a', n_segments: 5, exposure_s: 40 }],
-  }} />);
-  expect(screen.getByText('b · 2 segments · 16 s')).toBeInTheDocument();
-  expect(screen.getByText('a · 5 segments · 40 s')).toBeInTheDocument();
+  render(<Contributions result={capture.result as unknown as PowerSpectrumData} />);
+  const second = screen.getByText('second · 4 segments · 16 s');
+  const first = screen.getByText('first · 2 segments · 8 s');
+  expect(second).toBeInTheDocument();
+  expect(first).toBeInTheDocument();
+  expect(second.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });

@@ -222,18 +222,22 @@ def _round_trip(tmp_path):
 def test_poisson_deviance_retains_precision_near_a_large_mode():
     from decimal import Decimal as D, localcontext
 
+    from services.curve_likelihood import poisson_fit
+
+    # A numerical-domain control: the likelihood kernel accepts integer
+    # counts adjacent to a huge mode. No mission observation is claimed here;
+    # the real-observation service and publication paths are exercised above.
     n = 10**12
-    state, request = fixture(
-        Lightcurve([0.5, 1.5], [n - 1, n + 1], dt=1.0, skip_checks=True)
+    result = poisson_fit(
+        {
+            "counts": np.array([n - 1, n + 1], dtype=np.int64),
+            "exposure": np.ones(2),
+        }
     )
-    response = CurveLikelihood(state).run(request)
-    assert response["success"], response
     with localcontext() as ctx:
         ctx.prec = 60
         expected = []
         for count in (n - 1, n + 1):
             divergence = D(n - count) + D(count) * (D(count) / D(n)).ln()
             expected.append((count - n) * float((2 * divergence).sqrt()))
-    np.testing.assert_allclose(
-        response["data"]["residual"], expected, rtol=1e-12, atol=0
-    )
+    np.testing.assert_allclose(result["residual"], expected, rtol=1e-12, atol=0)

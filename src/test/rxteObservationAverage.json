@@ -1,0 +1,372 @@
+{
+  "source": {
+    "path": "files/data/xte_gx_test.evt.gz",
+    "sha256": "34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d",
+    "target": "M82_ULX",
+    "mission": "RXTE/PCA",
+    "date_obs": "2009-12-18T23:51:44",
+    "clock": "TDB/SOLARSYSTEM, rebased MJDREF 55183.994348917826",
+    "stingray": "2.3.2"
+  },
+  "selections": {
+    "first": {
+      "gti": [
+        [
+          0,
+          4.5
+        ],
+        [
+          6.25,
+          12.5
+        ]
+      ],
+      "pi": [
+        12,
+        14
+      ]
+    },
+    "second": {
+      "gti": [
+        [
+          20,
+          40.5
+        ]
+      ],
+      "pi": [
+        12,
+        14
+      ]
+    },
+    "replacement_first_pi": [
+      14,
+      16
+    ],
+    "dt": 0.25,
+    "segment_size": 4,
+    "norm": "leahy"
+  },
+  "catalogue": [
+    {
+      "name": "first",
+      "n_bins": 50,
+      "dt": 0.25,
+      "time_range": [
+        0.125,
+        12.375
+      ],
+      "schema": "stingray-explorer.lightcurve-result.v1",
+      "result_id": "7bc4ebd2-3619-4369-8f8c-d821ef732964",
+      "backend_session_id": "19a7bad9-8d70-4461-8a54-c2ba013d4fa7",
+      "operation": "unrecorded_lightcurve",
+      "inputs": [],
+      "parameters": {},
+      "warnings": [
+        "The original creation parameters were not recorded for this light curve."
+      ],
+      "provenance": {}
+    },
+    {
+      "name": "second",
+      "n_bins": 82,
+      "dt": 0.25,
+      "time_range": [
+        20.125,
+        40.375
+      ],
+      "schema": "stingray-explorer.lightcurve-result.v1",
+      "result_id": "878e9fee-4032-4818-abe9-981aa22bdb70",
+      "backend_session_id": "19a7bad9-8d70-4461-8a54-c2ba013d4fa7",
+      "operation": "unrecorded_lightcurve",
+      "inputs": [],
+      "parameters": {},
+      "warnings": [
+        "The original creation parameters were not recorded for this light curve."
+      ],
+      "provenance": {}
+    }
+  ],
+  "replacement": [
+    {
+      "name": "first",
+      "n_bins": 50,
+      "dt": 0.25,
+      "time_range": [
+        0.125,
+        12.375
+      ],
+      "schema": "stingray-explorer.lightcurve-result.v1",
+      "result_id": "ea76d6b1-a2d9-407a-8eea-1f0800e6ac25",
+      "backend_session_id": "19a7bad9-8d70-4461-8a54-c2ba013d4fa7",
+      "operation": "unrecorded_lightcurve",
+      "inputs": [],
+      "parameters": {},
+      "warnings": [
+        "The original creation parameters were not recorded for this light curve."
+      ],
+      "provenance": {}
+    },
+    {
+      "name": "second",
+      "n_bins": 82,
+      "dt": 0.25,
+      "time_range": [
+        20.125,
+        40.375
+      ],
+      "schema": "stingray-explorer.lightcurve-result.v1",
+      "result_id": "878e9fee-4032-4818-abe9-981aa22bdb70",
+      "backend_session_id": "19a7bad9-8d70-4461-8a54-c2ba013d4fa7",
+      "operation": "unrecorded_lightcurve",
+      "inputs": [],
+      "parameters": {},
+      "warnings": [
+        "The original creation parameters were not recorded for this light curve."
+      ],
+      "provenance": {}
+    }
+  ],
+  "request": {
+    "lightcurve_names": [
+      "second",
+      "first"
+    ],
+    "expected_lightcurve_ids": [
+      "878e9fee-4032-4818-abe9-981aa22bdb70",
+      "7bc4ebd2-3619-4369-8f8c-d821ef732964"
+    ],
+    "segment_size": 4,
+    "output_name": "pooled"
+  },
+  "result": {
+    "freq": [
+      0.25,
+      0.5,
+      0.75,
+      1.0,
+      1.25,
+      1.5,
+      1.75
+    ],
+    "power": [
+      1.321259946171155,
+      1.898984745544779,
+      1.4579745838303813,
+      1.5714285714285712,
+      3.4338312286152295,
+      2.101015254455221,
+      2.3583628128118037
+    ],
+    "power_phase": null,
+    "schema": "stingray-explorer.spectrum-result.v1",
+    "result_id": "77317fb6-6a0b-40ea-8232-3943206ac700",
+    "backend_session_id": "19a7bad9-8d70-4461-8a54-c2ba013d4fa7",
+    "operation": "averaged_power_spectrum",
+    "created_at": "2026-12-19T23:47:13.260440+00:00",
+    "inputs": [
+      {
+        "name": "second",
+        "kind": "lightcurve",
+        "result_id": "878e9fee-4032-4818-abe9-981aa22bdb70",
+        "dt": 0.25,
+        "n_bins": 82,
+        "time_range": [
+          "20.125",
+          "40.375"
+        ],
+        "mjdref": "55183.994348917826",
+        "lineage": {
+          "operation": null,
+          "inputs": null,
+          "parameters": null,
+          "warnings": null
+        },
+        "n_segments": 4,
+        "dropped_tail_bins": 2,
+        "empty_segments": 1,
+        "exposure_s": 16.0,
+        "analysis_gti": [
+          [
+            "20.0",
+            "28.0"
+          ],
+          [
+            "32.0",
+            "40.0"
+          ]
+        ],
+        "mission": "xte",
+        "instrument": "PCA",
+        "timesys": "tdb",
+        "timeref": "solarsystem",
+        "ephem": "de430"
+      },
+      {
+        "name": "first",
+        "kind": "lightcurve",
+        "result_id": "7bc4ebd2-3619-4369-8f8c-d821ef732964",
+        "dt": 0.25,
+        "n_bins": 50,
+        "time_range": [
+          "0.125",
+          "12.375"
+        ],
+        "mjdref": "55183.994348917826",
+        "lineage": {
+          "operation": null,
+          "inputs": null,
+          "parameters": null,
+          "warnings": null
+        },
+        "n_segments": 2,
+        "dropped_tail_bins": 11,
+        "empty_segments": 0,
+        "exposure_s": 8.0,
+        "analysis_gti": [
+          [
+            "0.0",
+            "4.0"
+          ],
+          [
+            "6.25",
+            "10.25"
+          ]
+        ],
+        "mission": "xte",
+        "instrument": "PCA",
+        "timesys": "tdb",
+        "timeref": "solarsystem",
+        "ephem": "de430"
+      }
+    ],
+    "parameters": {
+      "dt": 0.25,
+      "segment_size": 4.0,
+      "norm": "leahy",
+      "output_name": "pooled",
+      "observation_averaging": "pooled_segments",
+      "exposure_s": 24.0,
+      "samples_per_segment": 16,
+      "requested_dt": 0.25,
+      "requested_segment_size": 4.0,
+      "n_segments": 6,
+      "analysis_gti": [
+        [
+          "0.0",
+          "4.0"
+        ],
+        [
+          "6.25",
+          "10.25"
+        ],
+        [
+          "20.0",
+          "28.0"
+        ],
+        [
+          "32.0",
+          "40.0"
+        ]
+      ]
+    },
+    "warnings": [
+      "second excluded 2 trailing bins and 1 empty segments.",
+      "first excluded 11 trailing bins and 0 empty segments.",
+      "Verify that source selection, calibration and observing conditions are comparable. All segments share one mean count rate."
+    ],
+    "provenance": {
+      "operation": "averaged_power_spectrum",
+      "input_source": {
+        "kind": "lightcurve_collection",
+        "names": [
+          "second",
+          "first"
+        ]
+      },
+      "parameters": {
+        "dt": 0.25,
+        "segment_size": 4.0,
+        "norm": "leahy",
+        "output_name": "pooled",
+        "observation_averaging": "pooled_segments",
+        "exposure_s": 24.0,
+        "samples_per_segment": 16,
+        "requested_dt": 0.25,
+        "requested_segment_size": 4.0,
+        "n_segments": 6,
+        "analysis_gti": [
+          [
+            "0.0",
+            "4.0"
+          ],
+          [
+            "6.25",
+            "10.25"
+          ],
+          [
+            "20.0",
+            "28.0"
+          ],
+          [
+            "32.0",
+            "40.0"
+          ]
+        ]
+      },
+      "original_parameters": {
+        "dt": 0.25,
+        "segment_size": 4.0,
+        "norm": "leahy",
+        "output_name": "pooled",
+        "observation_averaging": "pooled_segments",
+        "exposure_s": 24.0,
+        "samples_per_segment": 16,
+        "requested_dt": 0.25,
+        "requested_segment_size": 4.0,
+        "n_segments": 6,
+        "analysis_gti": [
+          [
+            "0.0",
+            "4.0"
+          ],
+          [
+            "6.25",
+            "10.25"
+          ],
+          [
+            "20.0",
+            "28.0"
+          ],
+          [
+            "32.0",
+            "40.0"
+          ]
+        ]
+      },
+      "stingray_version": "2.3.2",
+      "versions": {
+        "python": "3.14.10",
+        "stingray": "2.3.2",
+        "numpy": "2.5.4",
+        "scipy": "1.18.1",
+        "astropy": "8.0.2"
+      }
+    },
+    "norm": "leahy",
+    "n_freq": 7,
+    "metadata": {
+      "units": {
+        "freq": "Hz",
+        "power": ""
+      },
+      "power_representation": "real power"
+    },
+    "df": 0.25,
+    "name": "pooled",
+    "white_noise_subtracted": false,
+    "dt": 0.25,
+    "segment_size": 4.0,
+    "requested_segment_size": 4.0,
+    "n_segments": 6,
+    "n_averaged": 6
+  }
+}

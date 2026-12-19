@@ -1,0 +1,177 @@
+{
+  "source": {
+    "path": "files/data/xte_gx_test.evt.gz",
+    "sha256": "34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d",
+    "target": "M82_ULX",
+    "mission": "RXTE/PCA",
+    "date_obs": "2009-12-18T23:51:44",
+    "clock": "TDB/SOLARSYSTEM, rebased MJDREF 55183.994348917826",
+    "stingray": "2.3.2"
+  },
+  "mixed": {
+    "gti": [
+      [
+        8,
+        12
+      ],
+      [
+        28,
+        32
+      ]
+    ],
+    "request": {
+      "name": "mixed",
+      "expected_result_id": "3858bb0a-dcd6-49a6-a106-ea1f60a01476",
+      "norm": "leahy",
+      "sigma": 3.0,
+      "background": false
+    },
+    "data": {
+      "lightcurve_name": "mixed",
+      "lightcurve_id": "3858bb0a-dcd6-49a6-a106-ea1f60a01476",
+      "dt": 1.0,
+      "origin": "8.5",
+      "mjdref": "55183.994348917826",
+      "n_observed": 8,
+      "n_grid": 24,
+      "fill_counts": 32.5,
+      "exposure_fraction": 0.3333333333333333,
+      "freq": [
+        0.041666666666666664,
+        0.08333333333333333,
+        0.125,
+        0.16666666666666666,
+        0.20833333333333331,
+        0.25,
+        0.29166666666666663,
+        0.3333333333333333,
+        0.375,
+        0.41666666666666663,
+        0.4583333333333333
+      ],
+      "power": [
+        1.9444868690756743,
+        5.561530492972474,
+        6.649731375682347,
+        4.051923076923077,
+        0.9447605716270908,
+        0.0,
+        0.19061455776064537,
+        0.10961538461538463,
+        0.4271917012407294,
+        1.3846233531813732,
+        1.9355226169212059
+      ],
+      "power_err": [
+        1.9444868690756743,
+        5.561530492972474,
+        6.649731375682347,
+        4.051923076923077,
+        0.9447605716270908,
+        0.0,
+        0.19061455776064537,
+        0.10961538461538463,
+        0.4271917012407294,
+        1.3846233531813732,
+        1.9355226169212059
+      ],
+      "window_leahy": [
+        1073.0267536398096,
+        272.90621530347414,
+        0.0,
+        73.125,
+        49.33005868325011,
+        0.0,
+        29.0450801028533,
+        24.374999999999996,
+        1.682903264471492e-30,
+        19.593784696525844,
+        18.598107574087013
+      ],
+      "retained": [
+        false,
+        false,
+        true,
+        false,
+        false,
+        true,
+        false,
+        false,
+        true,
+        false,
+        false
+      ],
+      "norm": "leahy",
+      "sigma": 3.0,
+      "threshold": 13.2154524430207,
+      "n_flagged": 8,
+      "warnings": [
+        "Filled 16 internal missing bins with the observed mean. The window threshold flags 8 frequencies. Gaps can correlate Fourier bins and alter signal amplitudes.",
+        "The window threshold is a diagnostic, not a significance test for source variability. Single-spectrum errors are approximate."
+      ]
+    }
+  },
+  "all_flagged": {
+    "gti": [
+      [
+        0,
+        1
+      ],
+      [
+        2,
+        3
+      ],
+      [
+        4,
+        5
+      ]
+    ],
+    "request": {
+      "name": "all_flagged",
+      "expected_result_id": "0219d5c0-aeb7-4799-b16c-bfeb631a1cba",
+      "norm": "leahy",
+      "sigma": 3.0,
+      "background": false
+    },
+    "data": {
+      "lightcurve_name": "all_flagged",
+      "lightcurve_id": "0219d5c0-aeb7-4799-b16c-bfeb631a1cba",
+      "dt": 1.0,
+      "origin": "0.5",
+      "mjdref": "55183.994348917826",
+      "n_observed": 3,
+      "n_grid": 5,
+      "fill_counts": 32.333333333333336,
+      "exposure_fraction": 0.6,
+      "freq": [
+        0.2,
+        0.4
+      ],
+      "power": [
+        1.2056296774656405,
+        1.3029613878264579
+      ],
+      "power_err": [
+        1.2056296774656405,
+        1.3029613878264579
+      ],
+      "window_leahy": [
+        13.72248262639267,
+        94.05529515138511
+      ],
+      "retained": [
+        false,
+        false
+      ],
+      "norm": "leahy",
+      "sigma": 3.0,
+      "threshold": 13.2154524430207,
+      "n_flagged": 2,
+      "warnings": [
+        "Filled 2 internal missing bins with the observed mean. The window threshold flags 2 frequencies. Gaps can correlate Fourier bins and alter signal amplitudes.",
+        "The window threshold is a diagnostic, not a significance test for source variability. Single-spectrum errors are approximate.",
+        "All frequencies were flagged. Inspect the window before interpreting the spectrum."
+      ]
+    }
+  }
+}
