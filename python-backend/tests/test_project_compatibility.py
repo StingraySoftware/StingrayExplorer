@@ -2,12 +2,13 @@
 
 import stingray
 import json
+import sys
 import zipfile
 from copy import deepcopy
 
 import numpy as np
 import pytest
-from tests.mission_rxte import load_observation, reference_events
+from tests.mission_rxte import OBSERVATION, load_observation, reference_events
 from tests.mission_session import grant, grant_session as grant_session
 from services.project_compatibility import (
     compatibility,
@@ -17,7 +18,6 @@ from services.project_compatibility import (
 from services.project_service import ProjectService, CLASSES
 from services.state_manager import StateManager
 from services.spectrum_service import SpectrumService
-from tests.test_io_utility_service import TEST_SECRET, make_grant
 
 
 @pytest.mark.parametrize(
@@ -103,14 +103,57 @@ def test_installed_project_writer_and_reader(tmp_path):
     assert f"PASS read {version} {version}.srproj" in run.stdout
 
 
-def test_unsupported_runtime_fails_without_publishing(tmp_path, monkeypatch):
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", TEST_SECRET)
-    monkeypatch.setattr("services.project_service.stingray.__version__", "9.0")
+def test_unsupported_runtime_fails_without_publishing(tmp_path, grant_session):
+    """Run separately with a genuine unsupported Stingray development build."""
+    try:
+        checked_version(stingray.__version__)
+    except ValueError:
+        pass
+    else:
+        pytest.skip("This check requires an actual unsupported Stingray installation")
+    grant_session.submit(_unsupported_runtime_fails_without_publishing, tmp_path).result(timeout=60)
+
+
+def _unsupported_runtime_fails_without_publishing(tmp_path):
+    from services.secure_publication import open_secure_publication
+    from services.data_service import DataService
+
+    state = StateManager()
+    result = DataService(state).load_event_list(
+        str(OBSERVATION), "m82", file_grant=grant(OBSERVATION, "read")
+    )
+    assert result["success"], result
+    events = state.get_event_data("m82")
+    original_times = events.time.copy()
+    original_gti = events.gti.copy()
+    before = state.workspace_status()
+    identity = state.get_event_identity("m82")
+    np.testing.assert_array_equal(original_times, reference_events().time)
+    with pytest.raises(ValueError, match="Unsupported Stingray version"):
+        checked_version(stingray.__version__)
     path = tmp_path / "unsupported.srproj"
-    assert not ProjectService(state_manager=StateManager()).save(
-        str(path), make_grant(path, "write"), {}
-    )["success"]
-    assert not path.exists()
+    destination_grant = grant(path, "write")
+    publication_calls = []
+
+    def observe(frame, event, _):
+        if event == "call" and frame.f_code is open_secure_publication.__wrapped__.__code__:
+            publication_calls.append(event)
+
+    previous = sys.getprofile()
+    sys.setprofile(observe)
+    try:
+        result = ProjectService(state).save(str(path), destination_grant, {})
+    finally:
+        sys.setprofile(previous)
+    assert not result["success"], result
+    assert "Unsupported Stingray version" in result["error"]
+    assert not publication_calls
+    assert not list(tmp_path.iterdir())
+    assert state.workspace_status() == before
+    assert state.get_event_identity("m82") == identity
+    assert state.get_event_data("m82") is events
+    np.testing.assert_array_equal(events.time, original_times)
+    np.testing.assert_array_equal(events.gti, original_gti)
 
 
 def _check_producer_rejection(tmp_path):
