@@ -209,8 +209,13 @@ to every option of the upstream API. For example,
   expose arbitrary arithmetic on generic time series.
 * The Astropy adapter in :doc:`utilities` projects verified count
   curves and checks the original clock, flux and errors on return.
-  The optional xarray and Lightkurve mappings remain pending until
-  round trips with those packages have been verified.
+  The optional xarray and Lightkurve workflows use the same verified
+  table exchange. Their independent Python environments were exercised
+  with measured RXTE data, as documented there.
+* The event partition workflow splits a stored observation by detector, good
+  interval or measured time window. Arbitrary nested GTI-list iterators and
+  direct partitioning of large FITS files into multiple output files remain
+  distinct from that workflow.
 * :doc:`modeling` describes the bounded PSD fits, including up to four
   Lorentzians, and the constant Poisson rate with measured live time.
   The complex delay fit uses a single nonnegative magnitude and one delay.
@@ -221,10 +226,16 @@ to every option of the upstream API. For example,
   spectrum is a distinct calculation and remains listed separately.
 
 Internal helpers include constructors reached through other Stingray
-methods, exception classes, and file operations handled by the desktop
-permission and publication checks. The ``planned`` entries include options
-that still lack verified routes. Keep the entries for newer releases
-separate until qualification of that release. The inventory cannot
+methods, generic object introspection, exception classes, and file operations
+handled by the desktop permission and publication checks. The ``planned``
+entries retain options without verified routes. Among the current scientific
+boundaries are direct FITS/iterable partitioning and arbitrary time-series
+arithmetic, joint cross-spectrum iterators and additional dynamical cross
+diagnostics, Lomb–Scargle cross spectra, energy-resolved complex covariance,
+arbitrary likelihoods and general Gaussian-process models, binned pulsar
+statistic variants and template fitting, and the general spectroscopy API.
+The newer-release bispectrum and statistical symbols remain separate until
+qualification of the release that provides them. The inventory cannot
 establish release readiness or scientific agreement.
 
 Distribution and optional components
@@ -251,9 +262,9 @@ replay script as described in :doc:`analysis`. Notebook generation and an
 unattended runner for new observations are deferred. The replay verifies
 an existing snapshot. For the scope of pandas,
 HENDRICS and the optional xarray and Lightkurve adapters see
-:doc:`utilities`. The latter two still need independent runtime
-round trips. Keep those dependencies outside the required desktop
-installation until their compatibility has been verified.
+:doc:`utilities`. Keep the optional adapters outside the required desktop
+installation. The verified Lightkurve environment has a different pandas
+requirement from the desktop runtime.
 
 Validation records
 ------------------

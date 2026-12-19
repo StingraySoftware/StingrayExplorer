@@ -285,8 +285,11 @@ adapter. With xarray installed, use ``dataset = et.to_xarray(table)`` and
 dimensions represent the elements of fixed-size array cells. Keep rows
 first and convert additional coordinates to columns before importing.
 For edited data supply the same three arguments as for pandas and
-match each variable's ``units`` attribute. The optional xarray runtime
-still awaits an end-to-end check.
+match each variable's ``units`` attribute. The in-memory exchange was
+verified on a table of measured RXTE M82 arrivals with xarray 2026.12.0,
+NumPy 2.5.4 and pandas 3.1.0, including missing cells, signed offsets,
+units, unchanged identity, and a separately identified edited table.
+Install xarray in the independent Python environment used for the exchange.
 
 Viewing timed curves in Python
 ------------------------------
@@ -313,7 +316,12 @@ digest and comparing time, counts, errors and units. To import changes
 use the explicit pandas procedure above. The corresponding optional
 `Lightkurve <https://lightkurve.github.io/lightkurve/reference/api/lightkurve.LightCurve.html>`_
 functions are ``et.to_lightkurve(table)`` and ``et.from_lightkurve(curve)``.
-The Lightkurve round trip still needs testing in its own runtime.
+The measured RXTE M82 partially exposed light-curve table was round-tripped
+with Lightkurve 2.6.0, Astropy 8.0.3, NumPy 2.5.5 and pandas 2.3.3 in a
+separate Python 3.14 environment. The original TDB time coordinate, counts,
+uncertainties, units and table identity survived exactly. Lightkurve 2.6.0
+requires pandas below 3.0; use a separate environment for it because the
+desktop uses pandas 3.1 or later.
 
 Exchanging an X-ray count stream with PRESTO
 --------------------------------------------
