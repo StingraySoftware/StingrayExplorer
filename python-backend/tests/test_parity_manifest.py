@@ -180,16 +180,44 @@ def test_a_symbol_in_both_tables_fails():
 
 
 def test_backend_scan_ignores_build_output_and_tests(tmp_path):
+    services = parity.BACKEND / "services"
     (tmp_path / "services").mkdir()
-    (tmp_path / "services/a.py").write_text("used_by_the_app = 1\n")
-    # A local frozen build bundles all of Stingray; scanning it would make
-    # every "the backend never uses" check pass trivially.
+    (tmp_path / "services/event_tables.py").write_bytes(
+        (services / "event_tables.py").read_bytes()
+    )
     for folder in ("dist/stingray-backend/_internal/stingray", "build/x", "tests"):
         (tmp_path / folder).mkdir(parents=True)
-        (tmp_path / folder / "b.py").write_text("bundled_only = 1\n")
-    source = parity._backend_source(tmp_path)
-    assert "used_by_the_app" in source
-    assert "bundled_only" not in source
+        (tmp_path / folder / "data_service.py").write_bytes(
+            (services / "data_service.py").read_bytes()
+        )
+    names, calls = parity.backend_usage(tmp_path)
+    assert "EventList" in names and "from_astropy_table" in calls
+    assert "FITSTimeseriesReader" not in names
+    assert "filter_at_time_intervals" not in calls
+
+
+def test_backend_review_uses_executable_calls_and_reports_locations():
+    from stingray import EventList
+    from stingray.base import StingrayObject
+
+    names, calls = parity.backend_usage()
+    # These methods appear in the streaming proposal in DataService.
+    assert "apply_gti_lists" not in calls
+    assert "split_by_number_of_samples" not in calls
+    assert "avg_pds_from_iterable" not in names
+    assert (
+        EventList.from_astropy_table.__func__
+        is StingrayObject.from_astropy_table.__func__
+    )
+    for leaf, receiver in (
+        ("from_astropy_table", "EventList"),
+        ("filter_at_time_intervals", "reader"),
+    ):
+        assert any(
+            f"{receiver}.{leaf}("
+            in (parity.BACKEND / path).read_text().splitlines()[line - 1]
+            for path, line in calls[leaf]
+        )
 
 
 INSTALLED = {

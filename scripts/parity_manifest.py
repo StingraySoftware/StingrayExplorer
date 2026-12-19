@@ -112,10 +112,29 @@ def _backend_files(backend=BACKEND):
             yield path
 
 
-def _backend_source(backend=BACKEND):
-    return "\n".join(
-        path.read_text(encoding="utf-8") for path in _backend_files(backend)
-    )
+def _source_usage(source, filename, names, calls):
+    tree = ast.parse(source, filename=filename)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            names.add(node.id)
+        elif isinstance(node, ast.alias):
+            names.add(node.name.rsplit(".", 1)[-1])
+        elif isinstance(node, ast.Attribute):
+            names.add(node.attr)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            calls.setdefault(node.func.attr, []).append((filename, node.lineno))
+
+
+def backend_usage(backend=BACKEND):
+    """Executable identifiers and attribute calls, without comments or strings.
+
+    Same-named methods on unrelated classes still need human review.
+    """
+    names, calls = set(), {}
+    for path in _backend_files(backend):
+        relative = path.relative_to(backend).as_posix()
+        _source_usage(path.read_text(encoding="utf-8"), relative, names, calls)
+    return names, calls
 
 
 def _referenced_names(tree):
@@ -221,15 +240,20 @@ def check(
     workflows=frozenset(),
 ):
     """Return a list of human-readable problems; empty means the manifest holds."""
+    if isinstance(backend_source, str):
+        names = set()
+        _source_usage(backend_source, "<backend>", names, {})
+    else:
+        names = backend_source
     settings, symbols, older, newer = manifest
     mapped = {**older, **newer, **symbols}
     problems = []
-    for first, second, names in (
+    for first, second, duplicates in (
         ("symbols", "older_releases", set(symbols) & set(older)),
         ("symbols", "newer_releases", set(symbols) & set(newer)),
         ("older_releases", "newer_releases", set(older) & set(newer)),
     ):
-        for symbol in sorted(names):
+        for symbol in sorted(duplicates):
             problems.append(f"duplicate: {symbol} is in both [{first}] and [{second}]")
     for symbol in sorted(set(installed) - set(mapped)):
         problems.append(f"unmapped: {symbol} ({installed[symbol]})")
@@ -276,7 +300,7 @@ def check(
             if detail not in routes:
                 problems.append(f"unknown route for {symbol}: {detail!r}")
             leaf = symbol.rsplit(".", 1)[-1]
-            if not re.search(rf"\b{re.escape(leaf)}\b", backend_source):
+            if leaf not in names:
                 problems.append(
                     f"{symbol} is mapped to {status!r} but the backend never uses {leaf}"
                 )
@@ -293,7 +317,7 @@ def run_check():
         installed,
         manifest,
         routes,
-        _backend_source(),
+        backend_usage()[0],
         stingray.__version__,
         backend_references(installed),
         workflows=workflow_functions(),
@@ -323,15 +347,19 @@ def main():
             print(f'"{symbol}" = "planned:phase-9"')
         return 0
     if args.suggest_used:
-        source = _backend_source()
+        _, calls = backend_usage()
         for symbol, status in sorted(mapped.items()):
             leaf = symbol.rsplit(".", 1)[-1]
             if (
                 installed.get(symbol) == "method"
                 and parse_status(status)[0] == "planned"
-                and re.search(rf"\.{re.escape(leaf)}\(", source)
+                and leaf in calls
             ):
-                print(f"{symbol} = {status!r}  (the backend calls .{leaf}(...))")
+                filename, line = min(calls[leaf])
+                print(
+                    f"{symbol} = {status!r}  ({len(calls[leaf])} calls named .{leaf}, "
+                    f"first at {filename}:{line}, verify receiver)"
+                )
         return 0
     counts = {}
     for status in mapped.values():
