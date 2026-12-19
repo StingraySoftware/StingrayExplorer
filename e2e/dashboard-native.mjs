@@ -148,7 +148,7 @@ function verifyReport(report) {
       assert.deepEqual(input.gti.map(pair => pair.map(Number)), source.gti);
       assert.equal(input.timing.timesys, source.timesys);
       assert.equal(input.timing.timeref, source.timeref);
-      assert.ok(Math.abs(Number(input.timing.mjdref)-Number(source.mjdref)) <= 1e-10);
+      assert.equal(Number(input.timing.mjdref), Number(source.mjdref));
       assert.equal(input.instrument_time_resolution, source.time_resolution);
       assert.equal(data.dt, config.analysis.dt);
       if (key === 'lightcurve') {

@@ -1,6 +1,7 @@
 """Prepare documented FITS selections and the existing measured dashboard references."""
 
 import argparse
+from decimal import Decimal
 import json
 from hashlib import sha256
 from pathlib import Path
@@ -41,14 +42,20 @@ def selection(source, expected, destination, mission):
         timezero = np.longdouble(str(header["TIMEZERO"]))
         if mission == "M82":
             # Same exact binary epoch as mission_rxte.local_epoch_events.
-            days = np.longdouble("5830.99365234375")
+            offset_days = Decimal("5830.99365234375")
+            days = np.longdouble(str(offset_days))
             offset = days * 86400
-            reference = np.longdouble(str(header["MJDREFF"])) + days
-            extra = int(np.floor(reference))
+            whole_days = int(days)
+            # Keep the fractional MJD reference separate from the large integer
+            # day count. Adding and subtracting the whole epoch on binary64
+            # hosts would discard several nanoseconds before writing the header.
+            fraction = Decimal(str(header["MJDREFF"])) + (offset_days - whole_days)
+            carry = int(fraction)
             clock = {
-                "MJDREFI": header["MJDREFI"] + extra,
-                "MJDREFF": float(reference - extra),
+                "MJDREFI": header["MJDREFI"] + whole_days + carry,
+                "MJDREFF": float(fraction - carry),
             }
+            assert Decimal(str(clock["MJDREFF"])) == fraction - carry
             raw_local = raw - offset
             mask = (raw_local + center >= start) & (raw_local + center < stop)
             gtis = [select_gti(hdu, start, stop) for hdu in hdus if hdu.name == "GTI"]
@@ -94,6 +101,11 @@ def selection(source, expected, destination, mission):
         fits.HDUList([primary, event, *gtis]).writeto(destination, checksum=True)
     with fits.open(destination) as hdus:
         assert all(hdu.verify_checksum() == hdu.verify_datasum() == 1 for hdu in hdus)
+        for hdu in hdus[1:]:
+            assert all(
+                Decimal(str(hdu.header[key])) == Decimal(str(value))
+                for key, value in clock.items()
+            )
 
 
 def main(output):

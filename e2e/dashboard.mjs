@@ -73,7 +73,7 @@ export async function checkDashboardFigure({ page, electronApp, output, poll }, 
     const bytes = await readFile(path);
     if (format === 'png') {
       assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
-      assert.ok(bytes.readUInt32BE(16) > 0 && bytes.readUInt32BE(20) > 0);
+      assert.ok(bytes.readUInt32BE(16) >= 950 && bytes.readUInt32BE(20) >= 770);
       downloads[format] = { path, size: bytes.length, width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
       continue;
     }
