@@ -1905,6 +1905,10 @@ class ArchiveService(BaseService):
                 )
                 publication.revalidate("The selected destination path changed")
                 self._validate_download_filename(publication.filename)
+                # The renderer can disconnect while the native destination
+                # is being checked. Do not claim a slot, reserve a private
+                # file or start the writer for an already cancelled request.
+                await self._raise_if_download_cancelled(cancellation_check)
                 destination_key = hashlib.sha256(
                     os.fsencode(os.path.normcase(str(publication.path)))
                 ).digest()
