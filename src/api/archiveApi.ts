@@ -131,7 +131,7 @@ export type DownloadToDiskEvent =
 const isFiniteNonNegativeNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0;
 
-const parseDownloadEvent = (value: unknown): DownloadToDiskEvent => {
+export const parseDownloadEvent = (value: unknown): DownloadToDiskEvent => {
   if (!value || typeof value !== 'object') {
     throw new Error('Malformed download progress response');
   }

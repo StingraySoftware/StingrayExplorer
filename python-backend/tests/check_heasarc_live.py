@@ -56,9 +56,16 @@ from services.archive_service import (
     MAX_ARCHIVE_SEARCH_REMOTE_ROWS,
     MAX_ARCHIVE_SEARCH_REQUEST_BYTES,
     MAX_ARCHIVE_SEARCH_RESPONSE_BYTES,
+    ArchiveCrawlBudget,
     ArchiveService,
 )
-from services.remote_source import HEASARC_ARCHIVE_POLICY, RemoteSourceClient
+from services.remote_source import (
+    HEASARC_ARCHIVE_POLICY,
+    RemoteSourceClient,
+    RemoteSourceSizeError,
+    RemoteSourceTimeout,
+    RemoteTimeouts,
+)
 from services.secure_publication import PosixSecurePublication, WindowsSecurePublication, open_secure_publication
 from tests.mission_nicer import OBSERVATION, SHA256, checked_observation
 from tests.mission_channel_references import channel_reference
@@ -239,6 +246,7 @@ async def crawl_contract(client):
     fetches = {}
     sent = []
     raw_clients = []
+    budgets = {}
 
     def observe(frame, event, result):
         if event != "call":
@@ -257,6 +265,9 @@ async def crawl_contract(client):
             sent.append(frame.f_locals["method"])
         elif code is httpx.AsyncClient.__init__.__code__:
             raw_clients.append((frame.f_back.f_code.co_filename if frame.f_back else ""))
+        elif code is ArchiveService._list_directory_with_metadata.__code__:
+            budget = frame.f_locals["budget"]
+            budgets[id(budget)] = budget
 
     previous = sys.getprofile()
     try:
@@ -284,9 +295,66 @@ async def crawl_contract(client):
     assert all(Path(source).name == "remote_source.py" for source in raw_clients), raw_clients
     files = list(files_beneath(listing["data"]["files"]))
     assert len(files) == listing["data"]["total_files"] == 22
+    assert len(budgets) == 1
+    budget = next(iter(budgets.values()))
+    assert budget.directories == len(expected_directories)
+    assert budget.entries == len(files) + len(expected_directories) - 1
     cleaned = [entry for entry in files if entry["full_url"] == ARCHIVE_URL]
     assert len(cleaned) == 1 and cleaned[0]["file_type"] == "event"
     print("Actual NICER recursive archive contract:", len(fetches), "bounded pinned GET hops, no extra navigation, 22 files, actual HTTP cancellation callback bound", flush=True)
+
+
+async def crawl_limits(app):
+    root = ARCHIVE_URL.split("xti/event_cl/")[0]
+    remote = RemoteSourceClient(
+        HEASARC_ARCHIVE_POLICY,
+        timeouts=RemoteTimeouts(connect=10, read=10, write=10, pool=5, total=30),
+        max_redirects=3, chunk_size=64 * 1024,
+    )
+    # The previously captured original root index is 934 bytes. Exercise the
+    # true transport's byte rejection on that live response under a lower,
+    # explicit client cap, while crawl_contract verifies the production 2 MiB cap.
+    try:
+        await remote.fetch_bytes(root, max_bytes=128)
+    except RemoteSourceSizeError:
+        pass
+    else:
+        raise AssertionError("The real oversized response was accepted")
+
+    budget = ArchiveCrawlBudget(time.monotonic() + 15)
+    fetches = set()
+    root_received = False
+
+    def observe(frame, event, result):
+        nonlocal root_received
+        if frame.f_code is RemoteSourceClient.fetch_bytes.__code__:
+            url = frame.f_locals["url"]
+            if event == "call":
+                fetches.add(url)
+            elif event == "return" and url == root and isinstance(result, tuple) and len(result) == 2:
+                body, info = result
+                assert body and info.status_code == 200
+                root_received = True
+                # Let the actual passed deadline elapse after a genuine root
+                # response. The production crawl must recheck it before any
+                # subsequent directory fetch without replacing its clock.
+                time.sleep(max(0, budget.deadline - time.monotonic() + .01))
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        try:
+            await ArchiveService(app.state.state_manager)._list_files_recursive(
+                root, "NICER", True, 3, 0, budget, None,
+            )
+        except RemoteSourceTimeout:
+            pass
+        else:
+            raise AssertionError("The expired actual crawl was allowed to continue")
+    finally:
+        sys.setprofile(previous)
+    assert root_received and fetches == {root}
+    print("Actual NICER archive byte cap refused and real elapsed crawl deadline stopped after one root response", flush=True)
 
 
 async def crawl_disconnect(app, client, address):
@@ -886,6 +954,8 @@ async def main(mode, mission):
             await browse_mission(client, mission)
         elif mode == "crawl":
             await crawl_contract(client)
+        elif mode == "crawl-limits":
+            await crawl_limits(app)
         elif mode == "crawl-disconnect":
             await crawl_disconnect(app, client, address)
         elif mode == "search":
@@ -911,7 +981,7 @@ async def main(mode, mission):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("browse", "rxte", "mission-browse", "crawl", "crawl-disconnect", "search", "search-timeout", "name", "download", "disconnect", "concurrency", "publication", "refusal"))
+    parser.add_argument("mode", choices=("browse", "rxte", "mission-browse", "crawl", "crawl-limits", "crawl-disconnect", "search", "search-timeout", "name", "download", "disconnect", "concurrency", "publication", "refusal"))
     parser.add_argument("--mission", choices=("XMM-Newton", "IXPE", "Swift", "Chandra", "NuSTAR", *GUIDE_EVENT_URLS))
     arguments = parser.parse_args()
     if (arguments.mode == "mission-browse") != (arguments.mission is not None):

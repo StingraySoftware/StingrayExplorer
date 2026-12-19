@@ -19,6 +19,7 @@ python -B -m tests.check_heasarc_live browse
 python -B -m tests.check_heasarc_live rxte
 python -B -m tests.check_heasarc_live mission-browse --mission IXPE
 python -B -m tests.check_heasarc_live crawl
+python -B -m tests.check_heasarc_live crawl-limits
 python -B -m tests.check_heasarc_live crawl-disconnect
 python -B -m tests.check_heasarc_live search
 python -B -m tests.check_heasarc_live search-timeout
@@ -76,7 +77,15 @@ XRISM 000126000 and Hitomi 100040030. The archived ASCA identifier is its catalo
 and [Hitomi analysis guide](https://heasarc.gsfc.nasa.gov/docs/hitomi/analysis/hitomi_stepbystep_20161222c.pdf).
 The crawl check observes seven real bounded, pinned NICER archive GET hops,
 including the authenticated request-disconnect callback, and verifies all
-22 listed products. The crawl-disconnect check closes a genuine HTTP listing
+22 listed products and the shared directory and entry budget. The crawl-limits
+check exercises a real archive response beyond an explicit smaller byte cap and
+allows a real crawl deadline to expire after one genuine root response.
+The portable parser checks use the losslessly retained NASA NICER root and
+event_cl directory indexes, with their source URLs and both raw and stored
+SHA256 values in `nicer_2300020114_index_provenance.json`. Deliberately altered
+links and missing size annotations exercise the actual parser's security
+boundary with the original observation names and directory metadata.
+The crawl-disconnect check closes a genuine HTTP listing
 connection after the first real NASA directory response. The backend cancels
 the recursive child requests and preserves the workspace state.
 The disconnect check closes the real SSE response after the first progress
@@ -106,6 +115,12 @@ propagation from the observation form, file-tree selection, collapse and
 expansion, one-file admission and fail-closed behavior
 when a native save grant is unavailable. Native save-dialog acceptance and the
 Electron renderer's Cancel Download action remain separate checks.
+The renderer API check uses real test-session native grants and the actual
+download SSE route. It saves the distinct ASCA screened event
+`ad60000000g200270l.evt.gz` from sequence 60000000 (61,289 bytes, SHA256
+`b3023157b0eb72269003e517a56c2a202532f702297415d7989ea0092f3e83d5`), verifies
+3,038 measured events and all three FITS HDU checksums, refuses a same-path retry,
+and cancels a real partial NuSTAR transfer with the renderer's AbortSignal.
 
 ## Toolbar accessibility and reduced motion
 

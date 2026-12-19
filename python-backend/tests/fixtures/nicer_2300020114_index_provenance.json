@@ -1,0 +1,28 @@
+{
+  "root": {
+    "file": "nicer_2300020114_root_index.html.gz",
+    "url": "https://heasarc.gsfc.nasa.gov/FTP/nicer/data/obs/2019_12/2300020114/",
+    "bytes": 934,
+    "sha256": "db12b275498b158c57d290616b402dc03558cad11fe466e8ea759a0c8123cefa",
+    "captured_utc": "2026-12-19T22:56:50.961792+00:00",
+    "status": 200,
+    "content_type": "text/html;charset=ISO-8859-1",
+    "observation_id": "2300020114",
+    "mission": "NICER",
+    "stored_encoding": "gzip",
+    "stored_sha256": "331d08d08a195689e3317adb7bf312c0ac4ab46a89327c8523c6a24432068b3c"
+  },
+  "event_cl": {
+    "file": "nicer_2300020114_event_cl_index.html.gz",
+    "url": "https://heasarc.gsfc.nasa.gov/FTP/nicer/data/obs/2019_12/2300020114/xti/event_cl/",
+    "bytes": 975,
+    "sha256": "e0a3449523009662f378940707132f6f01847eb529ed206129477d07842c3c97",
+    "captured_utc": "2026-12-19T22:56:51.487577+00:00",
+    "status": 200,
+    "content_type": "text/html;charset=ISO-8859-1",
+    "observation_id": "2300020114",
+    "mission": "NICER",
+    "stored_encoding": "gzip",
+    "stored_sha256": "7482f5b06edc3b73fb2043e470e0bdaaf32781bb56376d26100f5c4ba24ab141"
+  }
+}

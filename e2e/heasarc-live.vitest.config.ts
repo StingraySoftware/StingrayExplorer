@@ -6,7 +6,7 @@ export default defineConfig({
   ...renderer,
   test: {
     ...renderer.test,
-    include: ['e2e/heasarc-live.test.tsx'],
+    include: ['e2e/heasarc-live.test.tsx', 'e2e/heasarc-download-live.test.ts'],
     testTimeout: 170_000,
     maxWorkers: 1,
   },

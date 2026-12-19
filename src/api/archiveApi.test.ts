@@ -1,115 +1,31 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
-import { archiveApi } from './archiveApi';
+import { parseDownloadEvent, type DownloadToDiskCompleteEvent } from './archiveApi';
 
-function sseResponse(events: string[]) {
-  const encoder = new TextEncoder();
-  const stream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      for (const event of events) {
-        controller.enqueue(encoder.encode(`data: ${event}\n\n`));
-      }
-      controller.close();
-    },
-  });
-  return {
-    ok: true,
-    status: 200,
-    statusText: 'OK',
-    body: stream,
-  };
-}
+// Actual authenticated HEASARC SSE receipt for NICER observation 2300020114,
+// independently verified against the original archived FITS product.
+const measuredReceipt: DownloadToDiskCompleteEvent = {
+  type: 'complete',
+  file_name: 'ni2300020114_0mpu7_cl.evt.gz',
+  size_bytes: 2032317,
+  sha256: 'e66f8a675eccb2316c76cfa3cb8220a6d1aab23a4a959310db8271ae72ba3961',
+  warnings: [],
+};
 
-describe('archiveApi secure download stream', () => {
-  beforeEach(() => {
-    Object.defineProperty(window, 'electronAPI', {
-      configurable: true,
-      value: { getBackendPort: vi.fn().mockResolvedValue(8765) },
-    });
-  });
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-  });
-
-  it('posts the exact destination grant and forwards cancellation', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      sseResponse([
-        JSON.stringify({
-          type: 'complete',
-          file_name: 'download.evt',
-          size_bytes: 12,
-          sha256: 'a'.repeat(64),
-          warnings: [],
-          file_path: '/must/not/survive/parsing',
-          destination_grant: 'must-not-survive-parsing',
-        }),
-      ])
-    );
-    vi.stubGlobal('fetch', fetchMock);
-    const abortController = new AbortController();
-
-    const events = [];
-    for await (const event of archiveApi.downloadToDiskSSE({
-      url: 'https://heasarc.gsfc.nasa.gov/FTP/nicer/download.evt',
-      destination_path: '/native/download.evt',
-      destination_grant: 'write-grant',
-      signal: abortController.signal,
-    })) {
-      events.push(event);
-    }
-
-    expect(events).toEqual([
-      {
-        type: 'complete',
-        file_name: 'download.evt',
-        size_bytes: 12,
-        sha256: 'a'.repeat(64),
-        warnings: [],
-      },
-    ]);
-    expect(fetchMock).toHaveBeenCalledWith(
-      'http://127.0.0.1:8765/api/archive/download-to-disk',
-      expect.objectContaining({
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: abortController.signal,
-      })
-    );
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
-      url: 'https://heasarc.gsfc.nasa.gov/FTP/nicer/download.evt',
-      destination_path: '/native/download.evt',
-      destination_grant: 'write-grant',
-    });
-  });
-
-  it('rejects malformed completion data instead of treating a path as a filename', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(
-        sseResponse([
-          JSON.stringify({
-            type: 'complete',
-            file_name: '/unverified/private/file.evt',
-            size_bytes: 12,
-            sha256: 'a'.repeat(64),
-            warnings: [],
-          }),
-        ])
-      )
-    );
-
-    const consume = async () => {
-      for await (const _event of archiveApi.downloadToDiskSSE({
-        url: 'https://heasarc.gsfc.nasa.gov/FTP/nicer/download.evt',
-        destination_path: '/native/download.evt',
-        destination_grant: 'write-grant',
-      })) {
-        // Exhaust the stream.
-      }
+describe('archive download receipt parsing', () => {
+  it('retains the measured receipt and discards unexpected sensitive metadata', () => {
+    const alteredReceipt = {
+      ...measuredReceipt,
+      file_path: `/FTP/nicer/data/obs/2019_12/2300020114/xti/event_cl/${measuredReceipt.file_name}`,
+      destination_grant: 'public-qualification-marker',
     };
+    expect(parseDownloadEvent(alteredReceipt)).toEqual(measuredReceipt);
+  });
 
-    await expect(consume()).rejects.toThrow('Malformed download progress response');
+  it('rejects a receipt that uses the measured archive path as its filename', () => {
+    expect(() => parseDownloadEvent({
+      ...measuredReceipt,
+      file_name: `/FTP/nicer/data/obs/2019_12/2300020114/xti/event_cl/${measuredReceipt.file_name}`,
+    })).toThrow('Malformed download progress response');
   });
 });
