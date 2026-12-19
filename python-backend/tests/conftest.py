@@ -63,6 +63,16 @@ def m82_window(state_manager: StateManager) -> StateManager:
 
 
 @pytest.fixture()
+def m82_pair(state_manager: StateManager) -> StateManager:
+    """Disjoint RXTE/PCA PI bands with the same 64 s of good time."""
+    from tests.mission_rxte import observed_window
+
+    for name, band in (("ev1", (0, 64)), ("ev2", (64, 256))):
+        state_manager.add_event_data(name, observed_window(pi=band))
+    return state_manager
+
+
+@pytest.fixture()
 def loaded_state(state_manager: StateManager) -> StateManager:
     state_manager.add_event_data("ev1", make_event_list(1))
     state_manager.add_event_data("ev2", make_event_list(2))

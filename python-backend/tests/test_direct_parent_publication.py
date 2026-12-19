@@ -23,8 +23,8 @@ from services.spectrum_service import SpectrumService
         "subtract_white_noise",
     ],
 )
-def test_direct_product_rechecks_pinned_parent(loaded_state, operation):
-    state = loaded_state
+def test_direct_product_rechecks_pinned_parent(m82_window, operation):
+    state = m82_window
     spectra = SpectrumService(state)
     curves = LightcurveService(state)
     curve = curves.create_lightcurve_from_event_list("ev1", 0.125, "base")
