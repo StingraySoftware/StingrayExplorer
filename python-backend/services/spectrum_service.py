@@ -55,7 +55,7 @@ from .spectrum_products import (
 )
 from .spectrum_binning import (
     frequency_bin_widths, propagate_cross_errors, rebin_history, rebin_linear_spectrum,
-    require_spectrum_measurements,
+    repair_legacy_power_errors, require_spectrum_measurements,
 )
 from .display_projection import dynamical_projection
 from .utility_helpers import MAX_GTI_ROWS, validate_derived_name
@@ -1164,17 +1164,23 @@ class SpectrumService(BaseService):
                     rebinned = spectrum.rebin_log(rebin_factor)
                 else:
                     rebinned = rebin_linear_spectrum(spectrum, rebin_factor, warnings)
+                    if repair_legacy_power_errors(spectrum, rebinned, rebin_factor):
+                        error_settings["linear_error_propagation"] = "weighted_quadrature"
+                        warnings.append(
+                            "Corrected legacy Stingray linear rebinning of power uncertainties "
+                            "using the quadrature sum of weighted standard errors."
+                        )
                     if propagate_cross_errors(spectrum, rebinned, rebin_factor):
                         error_settings["complex_error_propagation"] = "component_quadrature"
                         warnings.append(
                             "Real and imaginary errors are propagated separately in "
                             "quadrature assuming independent input frequency bins."
                         )
-                        if not float(rebin_factor).is_integer():
-                            warnings.append(
-                                "Fractional frequency groups share input powers. "
-                                "The reported component errors omit between-group covariance."
-                            )
+                    if not float(rebin_factor).is_integer():
+                        warnings.append(
+                            "Fractional frequency groups share input powers. "
+                            "The reported errors omit between-group covariance."
+                        )
             data = self._complete(
                 rebinned,
                 output_name,

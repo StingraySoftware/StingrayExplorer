@@ -130,11 +130,66 @@ def rebin_linear_spectrum(spectrum, factor, warnings):
     return result
 
 
+def _legacy_group_errors(values, source, result, factor):
+    """Propagate standard errors over the same groups as linear rebin_data.
+
+    Older versions take sqrt(sum(weight * error)). Feeding variances would
+    still leave fractional weights unsquared. Keep the upstream powers and
+    compute the norm of the weighted errors, one output window at a time.
+    """
+    if np.shape(values) != np.shape(source.freq) or np.ma.is_masked(values):
+        raise ValueError("Use aligned, unmasked spectrum uncertainties")
+    size = len(result.freq)
+    if float(factor).is_integer():
+        width = int(factor)
+        groups = values[:size * width].reshape(size, width)
+        return np.hypot.reduce(groups, axis=1) / width
+
+    # Stingray uses the frequency coordinates as left edges for overlap
+    # weighting, including the final sample's explicit width.
+    edges = np.append(source.freq, source.freq[-1] + source.df)
+    boundaries = np.arange(edges[0], edges[-1] + result.df, result.df)[:size + 1]
+    if len(boundaries) != size + 1 or np.any(np.diff(edges) <= 0):
+        raise ValueError("Cannot align linear frequency groups and their errors")
+    starts = np.searchsorted(edges, boundaries[:-1], side="right") - 1
+    ends = np.searchsorted(edges, boundaries[1:], side="left").clip(max=len(values))
+    errors = np.empty(size, dtype=np.result_type(values, float))
+    for i, (start, end) in enumerate(zip(starts, ends)):
+        if start < 0 or end <= start:
+            raise ValueError("A linear frequency group has no contributing bins")
+        left, right = edges[start:end], edges[start + 1:end + 1]
+        weights = (np.minimum(right, boundaries[i + 1]) - np.maximum(left, boundaries[i])) / (right - left)
+        errors[i] = np.hypot.reduce(values[start:end] * weights) / weights.sum()
+    return errors
+
+
+def repair_legacy_power_errors(source, result, factor):
+    """Correct real power errors, including the two auto spectra of a cross spectrum."""
+    from .misc_service import LINEAR_REBIN_NEEDS_VARIANCE_INPUT
+
+    if not LINEAR_REBIN_NEEDS_VARIANCE_INPUT:
+        return False
+    applied = False
+    for field in ("power_err", "unnorm_power_err"):
+        values = getattr(source, field, None)
+        if values is not None and not np.iscomplexobj(values):
+            setattr(result, field, _legacy_group_errors(values, source, result, factor))
+            applied = True
+    for field in ("pds1", "pds2"):
+        auto = getattr(source, field, None)
+        if auto is not None:
+            applied |= repair_legacy_power_errors(auto, getattr(result, field), factor)
+    return applied
+
+
 def propagate_cross_errors(source, result, factor):
     """Propagate the two component errors stored in each complex number."""
     from stingray.utils import rebin_data
+    from .misc_service import LINEAR_REBIN_NEEDS_VARIANCE_INPUT
 
     def combine(values):
+        if LINEAR_REBIN_NEEDS_VARIANCE_INPUT:
+            return _legacy_group_errors(values, source, result, factor)
         if float(factor).is_integer():
             width = int(factor)
             pairs = values[:len(result.freq) * width].reshape(-1, width)

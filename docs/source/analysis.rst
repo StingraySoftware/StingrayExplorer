@@ -696,7 +696,14 @@ inverse Hz. Its integral over frequency is dimensionless.
   linear factor (2 to 16). Rebin the original spectrum when changing a
   logarithmic binning choice; further rebinning of a logarithmically binned
   spectrum is refused because its frequency-bin metadata cannot be preserved
-  reliably by supported Stingray releases.
+  reliably by supported Stingray releases. Linear groups combine the
+  standard errors of independent input bins in quadrature, applying
+  each overlap weight before squaring. Explorer records a correction
+  when the installed Stingray sums weighted standard errors as variances.
+  This changes the uncertainties of new results on affected versions.
+  Previously saved errors are preserved. Rebin from the original spectrum
+  to obtain corrected errors. Noninteger factors can split a bin across
+  adjacent groups. Their reported errors omit this covariance.
 - **Renormalise** converts the spectrum to Leahy, fractional rms, absolute rms
   or no normalisation (``to_norm``).
 - **White noise** shows the ideal Poisson level (``poisson_level``: 2 in Leahy,

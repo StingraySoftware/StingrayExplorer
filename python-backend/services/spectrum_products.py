@@ -412,15 +412,24 @@ def spectrum_table(spectrum):
         table.meta["gti"] = [
             [_decimal(start), _decimal(stop)] for start, stop in spectrum.gti
         ]
-    table.meta["uncertainty_convention"] = (
-        "Real and imaginary errors propagated separately in quadrature over "
-        "independent input bins using their fractional weights. "
-        "These errors describe individual components only."
-        if any(step.get("complex_error_propagation") == "component_quadrature"
-               for step in rebin_history(spectrum))
-        else "power_err is the upstream Stingray estimate; complex errors retain separate "
-        "real/imaginary components and are not magnitude or phase uncertainties"
-    )
+    history = rebin_history(spectrum)
+    if any(step.get("complex_error_propagation") == "component_quadrature" for step in history):
+        convention = (
+            "Real and imaginary errors propagated separately in quadrature over "
+            "independent input bins using their fractional weights. "
+            "These errors describe individual components only."
+        )
+    elif any(step.get("linear_error_propagation") == "weighted_quadrature" for step in history):
+        convention = (
+            "Standard power errors propagated in quadrature over independent "
+            "input bins using their fractional weights."
+        )
+    else:
+        convention = (
+            "power_err is the upstream Stingray estimate; complex errors retain separate "
+            "real/imaginary components and are not magnitude or phase uncertainties"
+        )
+    table.meta["uncertainty_convention"] = convention
     return table
 
 
