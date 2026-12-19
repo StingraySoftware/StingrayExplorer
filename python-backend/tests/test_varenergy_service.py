@@ -14,6 +14,7 @@ import pytest
 from stingray import EventList
 
 from services.varenergy_service import VarEnergyService
+from tests.mission_rxte import observed_window
 from tests.backend_auth import (
     TEST_BACKEND_AUTH_HEADERS,
     TEST_BACKEND_SESSION_SECRET,
@@ -74,6 +75,48 @@ def modulated_state(state_manager):
     return state_manager
 
 
+M82_BANDS = dict(energy_min=0.5, energy_max=80, n_bands=5)
+
+
+@pytest.fixture()
+def measured_state(state_manager):
+    state_manager.add_event_data("m82", observed_window())
+    return state_manager
+
+
+def measured_products(state, duration=8):
+    """Five actual bands, independent GTI counts and FFTs with a full reference."""
+    events = state.get_event_data("m82")
+    edges = np.arange(1025) / 16
+    size = 16 * duration
+    freq = np.fft.rfftfreq(size, 1 / 16)
+    use = (freq >= 0.1) & (freq < 1)
+    bandwidth = use.sum() / duration
+
+    def transform(times):
+        counts = np.diff(np.searchsorted(times, edges)).reshape(-1, size)
+        assert np.all(counts.sum(axis=1) > 1)
+        f = np.fft.rfft(counts)[:, use]
+        return f, 2 * np.mean(abs(f)**2) / duration
+
+    ref, reference = transform(events.time)
+    ref_excess = reference - 2 * len(events.time) / 64
+    assert ref_excess > 0
+    values = []
+    bands = np.linspace(0.5, 80, 6)
+    for lo, hi in zip(bands[:-1], bands[1:], strict=True):
+        times = events.time[(events.energy >= lo) & (events.energy < hi)]
+        rate = len(times) / 64
+        fft, power = transform(times)
+        rms = np.sqrt(abs(power - 2 * rate) * bandwidth)
+        cross = (fft.conj() * ref).mean(axis=0)
+        lag = np.angle(cross.mean()) / (2 * np.pi * np.average(freq[use], weights=abs(cross)))
+        covariance = abs(2 * cross.mean() / duration - 2 * rate) * np.sqrt(bandwidth / ref_excess)
+        values.append([len(times), rate, rms, rms / rate, lag, covariance])
+    return dict(zip(("counts", "rate", "absolute", "rms", "lag", "covariance"),
+                    np.asarray(values).T, strict=True))
+
+
 def finite_values(values):
     return np.asarray([v for v in values if v is not None], dtype=float)
 
@@ -83,10 +126,10 @@ def finite_values(values):
 # --------------------------------------------------------------------------
 
 
-def test_rms_spectrum_returns_finite_spectrum_and_serializes(modulated_state):
-    svc = VarEnergyService(modulated_state)
+def test_rms_spectrum_returns_finite_spectrum_and_serializes(measured_state):
+    svc = VarEnergyService(measured_state)
     result = svc.rms_spectrum(
-        "ev_mod", bin_time=0.0625, segment_size=8.0, norm="frac", **FREQ, **ESPEC
+        "m82", bin_time=0.0625, segment_size=8.0, norm="frac", **FREQ, **M82_BANDS
     )
     assert result["success"], result
     json.dumps(result, allow_nan=False)
@@ -95,35 +138,36 @@ def test_rms_spectrum_returns_finite_spectrum_and_serializes(modulated_state):
     assert len(data["spectrum"]) == 5
     assert len(data["spectrum_error"]) == 5
     assert all(v is not None for v in data["spectrum"])
-    # 60% sinusoidal modulation -> fractional rms of order 0.4 in every band.
-    rms = finite_values(data["spectrum"])
-    assert np.all(rms > 0.2) and np.all(rms < 0.8)
+    expected = measured_products(measured_state)
+    np.testing.assert_allclose(data["spectrum"], expected["rms"], rtol=2e-12)
     assert data["freq_range"] == [0.1, 1.0]
     assert data["norm"] == "frac"
     assert data["n_segments_hint"] == 8  # 64 s of GTI / 8 s segments
     assert data["warnings"] == [] or isinstance(data["warnings"], list)
 
 
-def test_rms_spectrum_abs_norm_differs_from_frac(modulated_state):
-    svc = VarEnergyService(modulated_state)
+def test_rms_spectrum_abs_norm_differs_from_frac(measured_state):
+    svc = VarEnergyService(measured_state)
     frac = svc.rms_spectrum(
-        "ev_mod", bin_time=0.0625, segment_size=8.0, norm="frac", **FREQ, **ESPEC
+        "m82", bin_time=0.0625, segment_size=8.0, norm="frac", **FREQ, **M82_BANDS
     )
     absolute = svc.rms_spectrum(
-        "ev_mod", bin_time=0.0625, segment_size=8.0, norm="abs", **FREQ, **ESPEC
+        "m82", bin_time=0.0625, segment_size=8.0, norm="abs", **FREQ, **M82_BANDS
     )
     assert absolute["success"], absolute
-    assert (
-        finite_values(absolute["data"]["spectrum"])[0]
-        > 10 * finite_values(frac["data"]["spectrum"])[0]
+    expected = measured_products(measured_state)
+    np.testing.assert_allclose(absolute["data"]["spectrum"], expected["absolute"], rtol=2e-12)
+    np.testing.assert_allclose(
+        np.asarray(frac["data"]["spectrum"]) * expected["rate"],
+        absolute["data"]["spectrum"], rtol=2e-13,
     )
     assert absolute["data"]["norm"] == "abs"
 
 
-def test_rms_spectrum_rejects_unknown_norm(modulated_state):
-    svc = VarEnergyService(modulated_state)
+def test_rms_spectrum_rejects_unknown_norm(measured_state):
+    svc = VarEnergyService(measured_state)
     result = svc.rms_spectrum(
-        "ev_mod", bin_time=0.0625, segment_size=8.0, norm="leahy", **FREQ, **ESPEC
+        "m82", bin_time=0.0625, segment_size=8.0, norm="leahy", **FREQ, **M82_BANDS
     )
     assert not result["success"]
     assert "norm" in result["message"]
@@ -132,58 +176,58 @@ def test_rms_spectrum_rejects_unknown_norm(modulated_state):
 def test_rms_spectrum_missing_event_list(state_manager):
     svc = VarEnergyService(state_manager)
     result = svc.rms_spectrum(
-        "nope", bin_time=0.0625, segment_size=8.0, **FREQ, **ESPEC
+        "nope", bin_time=0.0625, segment_size=8.0, **FREQ, **M82_BANDS
     )
     assert not result["success"]
     assert "not found" in result["message"]
 
 
-def test_rms_spectrum_rejects_tiny_segment_size(modulated_state):
-    svc = VarEnergyService(modulated_state)
+def test_rms_spectrum_rejects_tiny_segment_size(measured_state):
+    svc = VarEnergyService(measured_state)
     result = svc.rms_spectrum(
-        "ev_mod", bin_time=0.0625, segment_size=0.125, **FREQ, **ESPEC
+        "m82", bin_time=0.0625, segment_size=0.125, **FREQ, **M82_BANDS
     )
     assert not result["success"]
     assert "3x dt" in result["message"]
 
 
-def test_rms_spectrum_rejects_segment_longer_than_gti(modulated_state):
-    svc = VarEnergyService(modulated_state)
+def test_rms_spectrum_rejects_segment_longer_than_gti(measured_state):
+    svc = VarEnergyService(measured_state)
     result = svc.rms_spectrum(
-        "ev_mod", bin_time=0.0625, segment_size=200.0, **FREQ, **ESPEC
+        "m82", bin_time=0.0625, segment_size=200.0, **FREQ, **M82_BANDS
     )
     assert not result["success"]
     assert "good-time interval" in result["message"]
     assert "64" in result["message"]
 
 
-def test_rms_spectrum_rejects_freq_max_above_nyquist(modulated_state):
-    svc = VarEnergyService(modulated_state)
+def test_rms_spectrum_rejects_freq_max_above_nyquist(measured_state):
+    svc = VarEnergyService(measured_state)
     result = svc.rms_spectrum(
-        "ev_mod",
+        "m82",
         bin_time=0.0625,
         segment_size=8.0,
         freq_min=0.1,
         freq_max=20.0,
-        **ESPEC,
+        **M82_BANDS,
     )
     assert not result["success"]
     assert "Nyquist" in result["message"]
 
 
-def test_rms_spectrum_rejects_inverted_freq_range(modulated_state):
-    svc = VarEnergyService(modulated_state)
+def test_rms_spectrum_rejects_inverted_freq_range(measured_state):
+    svc = VarEnergyService(measured_state)
     result = svc.rms_spectrum(
-        "ev_mod", bin_time=0.0625, segment_size=8.0, freq_min=1.0, freq_max=0.1, **ESPEC
+        "m82", bin_time=0.0625, segment_size=8.0, freq_min=1.0, freq_max=0.1, **M82_BANDS
     )
     assert not result["success"]
     assert "freq_min" in result["message"]
 
 
-def test_rms_spectrum_rejects_bad_energy_range(modulated_state):
-    svc = VarEnergyService(modulated_state)
+def test_rms_spectrum_rejects_bad_energy_range(measured_state):
+    svc = VarEnergyService(measured_state)
     result = svc.rms_spectrum(
-        "ev_mod",
+        "m82",
         bin_time=0.0625,
         segment_size=8.0,
         energy_min=10.0,
@@ -195,10 +239,10 @@ def test_rms_spectrum_rejects_bad_energy_range(modulated_state):
     assert "energy_min" in result["message"]
 
 
-def test_rms_spectrum_rejects_single_band(modulated_state):
-    svc = VarEnergyService(modulated_state)
+def test_rms_spectrum_rejects_single_band(measured_state):
+    svc = VarEnergyService(measured_state)
     result = svc.rms_spectrum(
-        "ev_mod",
+        "m82",
         bin_time=0.0625,
         segment_size=8.0,
         energy_min=0.5,
@@ -210,10 +254,10 @@ def test_rms_spectrum_rejects_single_band(modulated_state):
     assert "n_bands" in result["message"]
 
 
-def test_log_bands_rejected_for_zero_energy_min(modulated_state):
-    svc = VarEnergyService(modulated_state)
+def test_log_bands_rejected_for_zero_energy_min(measured_state):
+    svc = VarEnergyService(measured_state)
     result = svc.rms_spectrum(
-        "ev_mod",
+        "m82",
         bin_time=0.0625,
         segment_size=8.0,
         energy_min=0.0,
@@ -226,15 +270,15 @@ def test_log_bands_rejected_for_zero_energy_min(modulated_state):
     assert "log" in result["message"]
 
 
-def test_log_bands_produce_log_spaced_energies(modulated_state):
-    svc = VarEnergyService(modulated_state)
+def test_log_bands_produce_log_spaced_energies(measured_state):
+    svc = VarEnergyService(measured_state)
     result = svc.rms_spectrum(
-        "ev_mod",
+        "m82",
         bin_time=0.0625,
         segment_size=8.0,
         log_bands=True,
         **FREQ,
-        **ESPEC,
+        **M82_BANDS,
     )
     assert result["success"], result
     energies = np.asarray(result["data"]["energy"], dtype=float)
@@ -244,12 +288,12 @@ def test_log_bands_produce_log_spaced_energies(modulated_state):
 
 
 def test_event_list_without_energy_is_rejected(state_manager):
-    rng = np.random.default_rng(4)
-    times = np.sort(rng.uniform(0.0, 64.0, 5000))
-    state_manager.add_event_data("ev_noe", EventList(time=times, gti=[[0.0, 64.0]]))
+    events = observed_window()
+    events.energy = None
+    state_manager.add_event_data("ev_noe", events)
     svc = VarEnergyService(state_manager)
     result = svc.rms_spectrum(
-        "ev_noe", bin_time=0.0625, segment_size=8.0, **FREQ, **ESPEC
+        "ev_noe", bin_time=0.0625, segment_size=8.0, **FREQ, **M82_BANDS
     )
     assert not result["success"]
     assert "energy" in result["message"]
@@ -274,38 +318,39 @@ def test_low_count_data_yields_nulls_and_warnings(state_manager):
 # --------------------------------------------------------------------------
 
 
-def test_lag_spectrum_returns_seconds_and_serializes(modulated_state):
-    svc = VarEnergyService(modulated_state)
+def test_lag_spectrum_returns_seconds_and_serializes(measured_state):
+    svc = VarEnergyService(measured_state)
     result = svc.lag_spectrum(
-        "ev_mod", bin_time=0.0625, segment_size=8.0, **FREQ, **ESPEC
+        "m82", bin_time=0.0625, segment_size=8.0, **FREQ, **M82_BANDS
     )
     assert result["success"], result
     json.dumps(result, allow_nan=False)
     data = result["data"]
     assert len(data["energy"]) == 5
     assert all(v is not None for v in data["spectrum"])
-    # No injected energy-dependent delay -> lags consistent with zero (<0.1 s).
-    assert np.all(np.abs(finite_values(data["spectrum"])) < 0.1)
+    np.testing.assert_allclose(
+        data["spectrum"], measured_products(measured_state)["lag"], rtol=2e-12, atol=2e-14,
+    )
     assert data["ref_band"] is None
     assert data["freq_range"] == [0.1, 1.0]
     assert data["n_segments_hint"] == 8
 
 
-def test_lag_spectrum_with_reference_band(modulated_state):
-    svc = VarEnergyService(modulated_state)
+def test_lag_spectrum_with_reference_band(measured_state):
+    svc = VarEnergyService(measured_state)
     result = svc.lag_spectrum(
-        "ev_mod",
+        "m82",
         bin_time=0.0625,
         segment_size=8.0,
         ref_min=8.0,
         ref_max=10.0,
         **FREQ,
-        **ESPEC,
+        **M82_BANDS,
     )
     assert result["success"], result
     assert result["data"]["ref_band"] == [8.0, 10.0]
     full = svc.lag_spectrum(
-        "ev_mod", bin_time=0.0625, segment_size=8.0, **FREQ, **ESPEC
+        "m82", bin_time=0.0625, segment_size=8.0, **FREQ, **M82_BANDS
     )
     assert result["data"]["spectrum"] != full["data"]["spectrum"]
     # A narrow reference band makes stingray's error formula take the sqrt of a
@@ -331,31 +376,31 @@ def test_bare_numpy_warnings_are_wrapped_in_an_explanation():
 
 
 @pytest.mark.parametrize("ref_min,ref_max", [(8.0, None), (None, 10.0)])
-def test_lag_spectrum_rejects_half_a_reference_band(modulated_state, ref_min, ref_max):
-    svc = VarEnergyService(modulated_state)
+def test_lag_spectrum_rejects_half_a_reference_band(measured_state, ref_min, ref_max):
+    svc = VarEnergyService(measured_state)
     result = svc.lag_spectrum(
-        "ev_mod",
+        "m82",
         bin_time=0.0625,
         segment_size=8.0,
         ref_min=ref_min,
         ref_max=ref_max,
         **FREQ,
-        **ESPEC,
+        **M82_BANDS,
     )
     assert not result["success"]
     assert "ref_min" in result["message"] and "ref_max" in result["message"]
 
 
-def test_lag_spectrum_rejects_inverted_reference_band(modulated_state):
-    svc = VarEnergyService(modulated_state)
+def test_lag_spectrum_rejects_inverted_reference_band(measured_state):
+    svc = VarEnergyService(measured_state)
     result = svc.lag_spectrum(
-        "ev_mod",
+        "m82",
         bin_time=0.0625,
         segment_size=8.0,
         ref_min=10.0,
         ref_max=8.0,
         **FREQ,
-        **ESPEC,
+        **M82_BANDS,
     )
     assert not result["success"]
     assert "ref_min" in result["message"]
@@ -536,10 +581,10 @@ def test_nan_advice_on_the_excess_variance_page_names_only_its_own_controls(
 # --------------------------------------------------------------------------
 
 
-def test_variable_energy_spectrum_returns_three_panels(modulated_state):
-    svc = VarEnergyService(modulated_state)
+def test_variable_energy_spectrum_returns_three_panels(measured_state):
+    svc = VarEnergyService(measured_state)
     result = svc.variable_energy_spectrum(
-        "ev_mod", bin_time=0.0625, segment_size=8.0, **FREQ, **ESPEC
+        "m82", bin_time=0.0625, segment_size=8.0, **FREQ, **M82_BANDS
     )
     assert result["success"], result
     json.dumps(result, allow_nan=False)
@@ -549,33 +594,33 @@ def test_variable_energy_spectrum_returns_three_panels(modulated_state):
         assert set(data[key]) == {"spectrum", "error"}
         assert len(data[key]["spectrum"]) == 5
         assert len(data[key]["error"]) == 5
-    assert np.all(finite_values(data["counts"]["spectrum"]) > 0)
-    assert np.all(finite_values(data["rms"]["spectrum"]) > 0.2)
-    assert np.all(np.abs(finite_values(data["lag"]["spectrum"])) < 0.1)
+    expected = measured_products(measured_state)
+    for key in ("counts", "rms", "lag"):
+        np.testing.assert_allclose(data[key]["spectrum"], expected[key], rtol=2e-12, atol=2e-14)
     assert data["freq_range"] == [0.1, 1.0]
     assert data["ref_band"] is None
     assert data["n_segments_hint"] == 8
 
 
-def test_variable_energy_spectrum_honours_reference_band(modulated_state):
-    svc = VarEnergyService(modulated_state)
+def test_variable_energy_spectrum_honours_reference_band(measured_state):
+    svc = VarEnergyService(measured_state)
     result = svc.variable_energy_spectrum(
-        "ev_mod",
+        "m82",
         bin_time=0.0625,
         segment_size=8.0,
         ref_min=8.0,
         ref_max=10.0,
         **FREQ,
-        **ESPEC,
+        **M82_BANDS,
     )
     assert result["success"], result
     assert result["data"]["ref_band"] == [8.0, 10.0]
 
 
-def test_variable_energy_spectrum_rejects_half_a_reference_band(modulated_state):
-    svc = VarEnergyService(modulated_state)
+def test_variable_energy_spectrum_rejects_half_a_reference_band(measured_state):
+    svc = VarEnergyService(measured_state)
     result = svc.variable_energy_spectrum(
-        "ev_mod", bin_time=0.0625, segment_size=8.0, ref_min=8.0, **FREQ, **ESPEC
+        "m82", bin_time=0.0625, segment_size=8.0, ref_min=8.0, **FREQ, **M82_BANDS
     )
     assert not result["success"]
     assert "ref_min" in result["message"]
@@ -586,9 +631,9 @@ def test_variable_energy_spectrum_rejects_half_a_reference_band(modulated_state)
 # --------------------------------------------------------------------------
 
 
-def test_covariance_spectrum_uses_the_whole_gti_as_one_segment(modulated_state):
-    svc = VarEnergyService(modulated_state)
-    result = svc.covariance_spectrum("ev_mod", bin_time=0.0625, **FREQ, **ESPEC)
+def test_covariance_spectrum_uses_the_whole_gti_as_one_segment(measured_state):
+    svc = VarEnergyService(measured_state)
+    result = svc.covariance_spectrum("m82", bin_time=0.0625, **FREQ, **M82_BANDS)
     assert result["success"], result
     json.dumps(result, allow_nan=False)
     data = result["data"]
@@ -600,20 +645,23 @@ def test_covariance_spectrum_uses_the_whole_gti_as_one_segment(modulated_state):
     assert np.all(finite_values(data["spectrum"]) > 0)
 
 
-def test_covariance_spectrum_frac_norm(modulated_state):
-    svc = VarEnergyService(modulated_state)
+def test_covariance_spectrum_frac_norm(measured_state):
+    svc = VarEnergyService(measured_state)
     result = svc.covariance_spectrum(
-        "ev_mod", bin_time=0.0625, norm="frac", **FREQ, **ESPEC
+        "m82", bin_time=0.0625, norm="frac", **FREQ, **M82_BANDS
     )
     assert result["success"], result
     assert result["data"]["norm"] == "frac"
-    assert np.all(finite_values(result["data"]["spectrum"]) < 1.0)
+    products = measured_products(measured_state, duration=64)
+    np.testing.assert_allclose(
+        result["data"]["spectrum"], products["covariance"] / products["rate"], rtol=2e-12,
+    )
 
 
-def test_avg_covariance_spectrum_averages_segments(modulated_state):
-    svc = VarEnergyService(modulated_state)
+def test_avg_covariance_spectrum_averages_segments(measured_state):
+    svc = VarEnergyService(measured_state)
     result = svc.avg_covariance_spectrum(
-        "ev_mod", bin_time=0.0625, segment_size=8.0, **FREQ, **ESPEC
+        "m82", bin_time=0.0625, segment_size=8.0, **FREQ, **M82_BANDS
     )
     assert result["success"], result
     json.dumps(result, allow_nan=False)
@@ -622,31 +670,35 @@ def test_avg_covariance_spectrum_averages_segments(modulated_state):
     assert data["n_segments_hint"] == 8
     assert all(v is not None for v in data["spectrum"])
     assert np.all(finite_values(data["spectrum"]) > 0)
-    # Averaging 8 segments must not change the covariance level materially.
-    single = svc.covariance_spectrum("ev_mod", bin_time=0.0625, **FREQ, **ESPEC)
-    ratio = finite_values(data["spectrum"]) / finite_values(single["data"]["spectrum"])
-    assert np.all(np.abs(ratio - 1.0) < 0.2)
+    # The two FFT grids need not have the same integrated covariance.
+    single = svc.covariance_spectrum("m82", bin_time=0.0625, **FREQ, **M82_BANDS)
+    assert single["success"], single
+    for duration, values in ((8, data), (64, single["data"])):
+        np.testing.assert_allclose(
+            values["spectrum"], measured_products(measured_state, duration)["covariance"],
+            rtol=2e-12, atol=2e-14,
+        )
 
 
-def test_avg_covariance_spectrum_rejects_segment_longer_than_gti(modulated_state):
-    svc = VarEnergyService(modulated_state)
+def test_avg_covariance_spectrum_rejects_segment_longer_than_gti(measured_state):
+    svc = VarEnergyService(measured_state)
     result = svc.avg_covariance_spectrum(
-        "ev_mod", bin_time=0.0625, segment_size=100.0, **FREQ, **ESPEC
+        "m82", bin_time=0.0625, segment_size=100.0, **FREQ, **M82_BANDS
     )
     assert not result["success"]
     assert "good-time interval" in result["message"]
 
 
-def test_avg_covariance_spectrum_with_reference_band(modulated_state):
-    svc = VarEnergyService(modulated_state)
+def test_avg_covariance_spectrum_with_reference_band(measured_state):
+    svc = VarEnergyService(measured_state)
     result = svc.avg_covariance_spectrum(
-        "ev_mod",
+        "m82",
         bin_time=0.0625,
         segment_size=8.0,
         ref_min=8.0,
         ref_max=10.0,
         **FREQ,
-        **ESPEC,
+        **M82_BANDS,
     )
     assert result["success"], result
     assert result["data"]["ref_band"] == [8.0, 10.0]
@@ -658,10 +710,10 @@ def test_covariance_spectrum_reports_the_gtis_it_dropped(state_manager):
     # (full GTI)" is only true for a single-GTI observation. The payload has to
     # say how much exposure actually contributed.
     state_manager.add_event_data(
-        "ev_gaps", gappy_modulated_event_list(gti=((0.0, 24.0), (28.0, 64.0)))
+        "ev_gaps", observed_window(((0.0, 24.0), (28.0, 64.0)))
     )
     svc = VarEnergyService(state_manager)
-    result = svc.covariance_spectrum("ev_gaps", bin_time=0.0625, **FREQ, **ESPEC)
+    result = svc.covariance_spectrum("ev_gaps", bin_time=0.0625, **FREQ, **M82_BANDS)
     assert result["success"], result
     json.dumps(result, allow_nan=False)
     data = result["data"]
@@ -678,9 +730,9 @@ def test_covariance_spectrum_reports_the_gtis_it_dropped(state_manager):
     assert "1 of 2 good-time intervals" in result["message"]
 
 
-def test_single_gti_covariance_says_nothing_about_dropped_exposure(modulated_state):
-    svc = VarEnergyService(modulated_state)
-    result = svc.covariance_spectrum("ev_mod", bin_time=0.0625, **FREQ, **ESPEC)
+def test_single_gti_covariance_says_nothing_about_dropped_exposure(measured_state):
+    svc = VarEnergyService(measured_state)
+    result = svc.covariance_spectrum("m82", bin_time=0.0625, **FREQ, **M82_BANDS)
     assert result["success"], result
     data = result["data"]
     assert data["n_gtis_total"] == data["n_gtis_used"] == 1
@@ -693,11 +745,11 @@ def test_segmented_endpoints_warn_when_a_gti_is_too_short_for_the_segment(
     state_manager,
 ):
     state_manager.add_event_data(
-        "ev_gaps", gappy_modulated_event_list(gti=((0.0, 6.0), (8.0, 64.0)))
+        "ev_gaps", observed_window(((0.0, 6.0), (8.0, 64.0)))
     )
     svc = VarEnergyService(state_manager)
     result = svc.rms_spectrum(
-        "ev_gaps", bin_time=0.0625, segment_size=8.0, **FREQ, **ESPEC
+        "ev_gaps", bin_time=0.0625, segment_size=8.0, **FREQ, **M82_BANDS
     )
     assert result["success"], result
     skipped = [w for w in result["data"]["warnings"] if "skips entirely" in w]
@@ -733,15 +785,15 @@ def test_covariance_on_sparse_poisson_data_is_null_with_warnings(state_manager):
     [(0.03, 8.0, 8.01), (0.07, 10.0, 10.01), (0.05, 8.03, 8.05), (0.09, 32.0, 32.04)],
 )
 def test_segment_size_is_snapped_to_a_whole_number_of_bins(
-    modulated_state, bin_time, segment_size, expected
+    measured_state, bin_time, segment_size, expected
 ):
     # stingray masks frequencies on rint(segment_size/bin_time) bins but sizes
     # the FFT with floor(); when they disagree sub_power[good] raised
     # "IndexError: boolean index did not match indexed array", and when they
     # happened to match in length the mask was applied to the wrong grid.
-    svc = VarEnergyService(modulated_state)
+    svc = VarEnergyService(measured_state)
     result = svc.rms_spectrum(
-        "ev_mod", bin_time=bin_time, segment_size=segment_size, **FREQ, **ESPEC
+        "m82", bin_time=bin_time, segment_size=segment_size, **FREQ, **M82_BANDS
     )
     assert result["success"], result
     assert "IndexError" not in (result["message"] or "")
@@ -754,30 +806,30 @@ def test_segment_size_is_snapped_to_a_whole_number_of_bins(
     "bin_time,segment_size", [(0.03, 8.0), (0.07, 10.0), (0.05, 8.03), (0.09, 32.0)]
 )
 def test_adjusted_segment_puts_stingrays_two_grids_on_one_bin_count(
-    modulated_state, bin_time, segment_size
+    measured_state, bin_time, segment_size
 ):
     from stingray.utils import fix_segment_size_to_integer_samples
 
-    svc = VarEnergyService(modulated_state)
+    svc = VarEnergyService(measured_state)
     adjusted, note = svc._fit_segment_to_bins(segment_size, bin_time, None)
     assert note
     _, fft_bins = fix_segment_size_to_integer_samples(adjusted, bin_time)
     assert fft_bins == int(np.rint(adjusted / bin_time))
 
 
-def test_variable_energy_spectrum_survives_a_non_integer_segment_ratio(modulated_state):
-    svc = VarEnergyService(modulated_state)
+def test_variable_energy_spectrum_survives_a_non_integer_segment_ratio(measured_state):
+    svc = VarEnergyService(measured_state)
     result = svc.variable_energy_spectrum(
-        "ev_mod", bin_time=0.03, segment_size=8.0, **FREQ, **ESPEC
+        "m82", bin_time=0.03, segment_size=8.0, **FREQ, **M82_BANDS
     )
     assert result["success"], result
     assert all(v is not None for v in result["data"]["rms"]["spectrum"])
 
 
-def test_segment_size_that_already_fits_is_left_alone(modulated_state):
-    svc = VarEnergyService(modulated_state)
+def test_segment_size_that_already_fits_is_left_alone(measured_state):
+    svc = VarEnergyService(measured_state)
     result = svc.rms_spectrum(
-        "ev_mod", bin_time=0.0625, segment_size=8.0, **FREQ, **ESPEC
+        "m82", bin_time=0.0625, segment_size=8.0, **FREQ, **M82_BANDS
     )
     assert result["success"], result
     assert not [
@@ -846,16 +898,16 @@ def test_frequency_window_wider_than_one_bin_is_accepted(m82_state):
 @pytest.mark.parametrize(
     "method", ["lag_spectrum", "variable_energy_spectrum", "avg_covariance_spectrum"]
 )
-def test_empty_reference_band_is_rejected_readably(modulated_state, method):
-    svc = VarEnergyService(modulated_state)
+def test_empty_reference_band_is_rejected_readably(measured_state, method):
+    svc = VarEnergyService(measured_state)
     result = getattr(svc, method)(
-        "ev_mod",
+        "m82",
         bin_time=0.0625,
         segment_size=8.0,
-        ref_min=50.0,
-        ref_max=100.0,
+        ref_min=130.0,
+        ref_max=140.0,
         **FREQ,
-        **ESPEC,
+        **M82_BANDS,
     )
     assert not result["success"]
     assert "reference band" in result["message"]
@@ -863,10 +915,10 @@ def test_empty_reference_band_is_rejected_readably(modulated_state, method):
     assert "NoneType" not in result["message"]
 
 
-def test_empty_reference_band_is_rejected_by_covariance_spectrum(modulated_state):
-    svc = VarEnergyService(modulated_state)
+def test_empty_reference_band_is_rejected_by_covariance_spectrum(measured_state):
+    svc = VarEnergyService(measured_state)
     result = svc.covariance_spectrum(
-        "ev_mod", bin_time=0.0625, ref_min=50.0, ref_max=100.0, **FREQ, **ESPEC
+        "m82", bin_time=0.0625, ref_min=130.0, ref_max=140.0, **FREQ, **M82_BANDS
     )
     assert not result["success"]
     assert "reference band" in result["message"]
@@ -924,7 +976,7 @@ async def test_rms_spectrum_endpoint_end_to_end():
     app = create_app(session_secret=TEST_BACKEND_SESSION_SECRET)
     app.state.state_manager = StateManager()
     app.state.performance_monitor = PerformanceMonitor()
-    app.state.state_manager.add_event_data("ev_mod", modulated_event_list())
+    app.state.state_manager.add_event_data("ev_mod", observed_window())
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(
