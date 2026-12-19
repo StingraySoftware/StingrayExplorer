@@ -14,6 +14,7 @@ from services.bayesian_variance import VarianceRequest, VarianceService
 from services.harmonic_waveform import WaveformRequest, WaveformService
 from services.curve_segments import SegmentRequest, SegmentService
 from services.curve_transforms import CurveTransformRequest, CurveTransformService
+from services.energy_transfer import EnergyTransferRequest, EnergyTransferService
 from services.lightcurve_service import DEFAULT_MAX_PLOT_POINTS, LightcurveService
 
 from services.weighted_events import WeightedRequest, WeightedService
@@ -137,6 +138,16 @@ async def create_lightcurve_from_arrays(
         counts=request.counts,
         dt=request.dt,
         output_name=request.output_name,
+    )
+
+
+@router.post("/energy-transfer")
+async def energy_transfer(request: EnergyTransferRequest, http_request: Request):
+    state = http_request.app.state
+    return await asyncio.to_thread(
+        EnergyTransferService(state.state_manager).run,
+        request,
+        getattr(state, "job_manager", None),
     )
 
 

@@ -73,6 +73,57 @@ Save a new project and export this prediction as ECSV, then run
 ``python -m tests.check_rxte_impulse --two-peak PROJECT.srproj peaks.ecsv``.
 This also checks the two sampled exponentials independently.
 
+Predicting energy channels
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The `transfer function tutorial <https://docs.stingray.science/en/stable/notebooks/Transfer%20Functions/TransferFunction%20Tutorial.html>`_
+describes the matrix and its projections. To apply a response to each
+channel, open **Energy transfer** under the measured **Light Curve**.
+Choose a single uninterrupted, fully exposed Poisson series. Enter
+the first energy edge and the common channel width in keV. These
+are model labels. They do not select measured events, assign photon
+energies or apply a detector response.
+
+Enter one row per channel in order of increasing energy. Each row
+contains the delay in bins, width in bins and positive weight per bin,
+separated by commas. Use 2 to 16 channels. The driver needs at least
+as many bins as there are channels. The matrix has at
+most 65,536 cells. The delay plus width must fit inside the driver.
+
+For the same RXTE M82 example, view ``m82_lc`` and keep the first
+edge and channel width at 2 keV. Enter the following rows.
+
+.. code-block:: text
+
+   0, 1, 1
+   80, 40, 0.1
+
+Store as ``channels`` and click **Predict energy channels**.
+The 2–4 keV prediction reproduces the driver. The 4–6 keV model
+uses the tutorial delay of 10 s and width of 5 s. Each prediction
+propagates counting variance as for the rectangular response above.
+All channels share the driver and their errors are correlated.
+
+* **Energy and delay matrix** shows one row per channel with zero
+  weight outside its response. The horizontal axis is lag in seconds.
+* **Mean across channels** averages each column. Explorer supplies
+  explicit zero-based channel bounds because Stingray 2.3.2 can omit
+  the last channel by default on a square matrix.
+* **Mean across all lags** includes the zero weights. Multiply this
+  mean by the number of lags to recover the channel gain.
+* **Predicted counts** uses seconds from the first observed bin
+  centre. The delayed prediction starts at bin index 119. Earlier
+  values and their uncertainties are missing.
+
+Export the stored result as ECSV and save a new project. The table
+is ordered by channel and then sample index. Use ``lag`` for the
+weights and ``time_offset`` for the predictions. From ``python-backend``,
+run ``python -m tests.check_rxte_transfer PROJECT.srproj channels.ecsv``.
+The checker verifies every row against direct Stingray channel
+convolutions and means, independent photon sums, masks and units.
+Use project snapshots to reopen results. Stingray's pickle-based
+transfer file format is unsupported.
+
 Generating an observation
 ----------------------------------------
 
