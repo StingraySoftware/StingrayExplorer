@@ -8,8 +8,10 @@ Includes lazy loading support for large files.
 import asyncio
 import gc
 import gzip
+import hashlib
 import os
 import re
+import sys
 import tempfile
 import threading
 import time
@@ -201,46 +203,124 @@ def _open_granted_source(
                 raise OSError("The selected input could not be closed safely") from None
 
 
+def _macos_smb_source(source, source_stat):
+    """Recognize the containing SMB mount of this already pinned descriptor."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        mounts = [
+            mount for mount in psutil.disk_partitions(all=True)
+            if source.path.is_relative_to(Path(mount.mountpoint))
+        ]
+        if not mounts:
+            return False
+        mount = max(mounts, key=lambda item: len(Path(item.mountpoint).parts))
+        return (
+            mount.fstype == "smbfs"
+            and os.stat(mount.mountpoint).st_dev == source_stat.st_dev
+        )
+    except (OSError, ValueError, psutil.Error):
+        return False
+
+
+def _pinned_read_identity(metadata):
+    return (
+        metadata.st_dev,
+        metadata.st_ino,
+        metadata.st_size,
+        metadata.st_mtime_ns,
+        metadata.st_ctime_ns,
+    )
+
+
+def _pinned_security_identity(metadata):
+    """Supplement file identity when an SMB change time is incoherent."""
+    return (
+        metadata.st_dev,
+        metadata.st_ino,
+        metadata.st_size,
+        metadata.st_mtime_ns,
+        metadata.st_mode,
+        metadata.st_uid,
+        metadata.st_gid,
+        metadata.st_nlink,
+    )
+
+
+def _verify_smb_retained_bytes(stream, expected_size, retained_digest, metadata, cancellation_check):
+    """Verify one bounded repeat read from the same descriptor, never by path."""
+    def unchanged():
+        current = os.fstat(stream.fileno())
+        return (
+            _pinned_read_identity(current) == _pinned_read_identity(metadata)
+            and _pinned_security_identity(current) == _pinned_security_identity(metadata)
+        )
+
+    _raise_if_cancelled(cancellation_check)
+    if not unchanged():
+        raise OSError("Selected input changed while it was being retained")
+    stream.seek(0)
+    verified = hashlib.sha256()
+    remaining = expected_size
+    while remaining:
+        _raise_if_cancelled(cancellation_check)
+        chunk = stream.read(min(COPY_CHUNK_SIZE, remaining))
+        if not chunk:
+            raise OSError("Selected input changed while it was being retained")
+        verified.update(chunk)
+        remaining -= len(chunk)
+    _raise_if_cancelled(cancellation_check)
+    if (
+        stream.read(1)
+        or stream.tell() != expected_size
+        or not unchanged()
+        or verified.digest() != retained_digest.digest()
+    ):
+        raise OSError("Selected input changed while it was being retained")
+
+
 @contextmanager
 def _checked_pinned_read(
     source: GrantedReadFile,
     *,
     max_bytes: int,
     cancellation_check=None,
-) -> Generator[BinaryIO, None, None]:
+) -> Generator[tuple[BinaryIO, Any], None, None]:
     """Validate the pinned descriptor around a complete, bounded read."""
     if source.size_bytes < 0 or source.size_bytes > max_bytes:
         raise ValueError(f"Selected input exceeds the {max_bytes}-byte safety cap")
     before = os.fstat(source.stream.fileno())
     if before.st_size != source.size_bytes:
         raise OSError("Selected input changed before it could be retained")
+    retained_digest = hashlib.sha256() if _macos_smb_source(source, before) else None
     source.stream.seek(0)
     _raise_if_cancelled(cancellation_check)
-    yield source.stream
+    yield source.stream, retained_digest
     if source.stream.tell() != source.size_bytes:
         raise OSError("Selected input changed while it was being retained")
     after = os.fstat(source.stream.fileno())
-    before_identity = (
-        before.st_dev,
-        before.st_ino,
-        before.st_size,
-        before.st_mtime_ns,
-        before.st_ctime_ns,
-    )
-    after_identity = (
-        after.st_dev,
-        after.st_ino,
-        after.st_size,
-        after.st_mtime_ns,
-        after.st_ctime_ns,
-    )
+    before_identity = _pinned_read_identity(before)
+    after_identity = _pinned_read_identity(after)
     if after_identity != before_identity:
-        raise OSError("Selected input changed while it was being retained")
+        # macOS SMB can return a cached, later change time at open and an
+        # earlier server change time after a complete read. Accept only that
+        # backwards ctime anomaly when a second stable read matches every
+        # byte actually retained. All other metadata changes remain errors.
+        if (
+            retained_digest is None
+            or after.st_ctime_ns >= before.st_ctime_ns
+            or _pinned_security_identity(before) != _pinned_security_identity(after)
+            or not _macos_smb_source(source, after)
+        ):
+            raise OSError("Selected input changed while it was being retained")
+        _verify_smb_retained_bytes(
+            source.stream, source.size_bytes, retained_digest, after, cancellation_check
+        )
     _raise_if_cancelled(cancellation_check)
 
 
 @contextmanager
-def _bounded_input_spool(stream, max_bytes, expected_bytes, cancellation_check):
+def _bounded_input_spool(stream, max_bytes, expected_bytes, cancellation_check, *, retained_digest=None):
     with tempfile.SpooledTemporaryFile(
         max_size=SPOOL_MEMORY_LIMIT, mode="w+b"
     ) as spool:
@@ -256,6 +336,8 @@ def _bounded_input_spool(stream, max_bytes, expected_bytes, cancellation_check):
                 raise ValueError(
                     f"Selected input exceeds the {max_bytes}-byte safety cap"
                 )
+            if retained_digest is not None:
+                retained_digest.update(chunk)
             spool.write(chunk)
         if copied != expected_bytes:
             raise OSError("Selected input changed while it was being retained")
@@ -274,10 +356,11 @@ def _spooled_copy(
     with ExitStack() as stack:
         with _checked_pinned_read(
             source, max_bytes=max_bytes, cancellation_check=cancellation_check
-        ) as stream:
+        ) as (stream, retained_digest):
             spool = stack.enter_context(
                 _bounded_input_spool(
-                    stream, max_bytes, source.size_bytes, cancellation_check
+                    stream, max_bytes, source.size_bytes, cancellation_check,
+                    retained_digest=retained_digest,
                 )
             )
         yield spool
@@ -453,6 +536,7 @@ def _scientific_reader_source(
     *,
     fmt: str,
     cancellation_check=None,
+    retained_digest=None,
 ) -> Generator[BinaryIO | str, None, None]:
     """Adapt a retained stream for third-party readers that reopen by name.
 
@@ -482,6 +566,8 @@ def _scientific_reader_source(
                 copied += len(chunk)
                 if copied > MAX_FITS_INSPECT_BYTES:
                     raise ValueError("Event input exceeds the scientific input cap")
+                if retained_digest is not None:
+                    retained_digest.update(chunk)
                 remaining = memoryview(chunk)
                 while remaining:
                     written = os.write(descriptor, remaining)
@@ -514,7 +600,7 @@ def _partial_event_source(source: GrantedReadFile, fmt, cancellation_check):
                 source,
                 max_bytes=MAX_FITS_INSPECT_BYTES,
                 cancellation_check=cancellation_check,
-            ) as stream,
+            ) as (stream, retained_digest),
             ExitStack() as decoding,
         ):
             # Raw FITS goes directly to the private file. Limit compressed
@@ -526,14 +612,17 @@ def _partial_event_source(source: GrantedReadFile, fmt, cancellation_check):
                         MAX_FITS_INSPECT_BYTES,
                         source.size_bytes,
                         cancellation_check,
+                        retained_digest=retained_digest,
                     )
                 )
                 stream = decoding.enter_context(
                     gzip.GzipFile(fileobj=retained, mode="rb")
                 )
+                retained_digest = None
             path = snapshot.enter_context(
                 _scientific_reader_source(
-                    stream, fmt=fmt, cancellation_check=cancellation_check
+                    stream, fmt=fmt, cancellation_check=cancellation_check,
+                    retained_digest=retained_digest,
                 )
             )
         # The size and identity checks must finish before the reader runs.
