@@ -37,6 +37,7 @@ from .stored_results import deadtime_units, output_name_error, publish_record, s
 # Below this many averaged segments the FAD correction is unreliable
 # (Bachetti & Huppenkothen 2018 / stingray docstring recommendation).
 MIN_FAD_SEGMENTS = 30
+FAD_TOLERANCE = 0.05  # Stingray default, a fraction of the theoretical scatter.
 
 
 def _single_counter(events) -> Optional[str]:
@@ -589,6 +590,7 @@ class DeadtimeService(BaseService):
                     dt=dt,
                     norm=norm,
                     smoothing_length=smoothing_length,
+                    tolerance=FAD_TOLERANCE,
                     strict=False,
                 )
 
@@ -609,21 +611,18 @@ class DeadtimeService(BaseService):
             if fad_delta is None:
                 warning_messages.append(
                     "The FAD compliance diagnostic (fad_delta) could not be "
-                    "computed: the smoothed Fourier difference between the "
-                    "two inputs was zero, which happens when the two event "
-                    "lists are identical or otherwise fully correlated. FAD "
-                    "relies on two independent detectors whose dead times "
-                    "distort their spectra independently; one detector's data "
-                    "cannot provide that. Use two independent, simultaneous "
-                    "detectors; fad_delta and the compliance check are "
-                    "unavailable for this run."
+                    "computed. A zero smoothed Fourier difference can cause this, "
+                    "for example with identical event lists. Check that the inputs "
+                    "come from independent, simultaneous detectors before using the correction."
                 )
             elif not bool(results.meta["is_compliant"]):
+                direction = "below" if fad_delta < 0 else "above"
                 warning_messages.append(
-                    "FAD diagnostic failed: the scatter of the smoothed Fourier "
-                    "difference deviates from theory by "
-                    f"{fad_delta * 100:.1f}%. The two event "
-                    "lists may not be independent simultaneous detectors."
+                    "FAD diagnostic failed. The scatter of the averaged, corrected Fourier "
+                    f"differences is {abs(fad_delta):.2%} {direction} the theoretical value. "
+                    f"The deviation must be less than {FAD_TOLERANCE:.0%}. Check for "
+                    "independent detectors and simultaneous exposure, and review the "
+                    "segment length and smoothing width."
                 )
 
             # `cs` is complex (the corrected cross spectrum); serialize its
@@ -680,6 +679,7 @@ class DeadtimeService(BaseService):
                             None if smoothing_length is None else float(smoothing_length)
                         ),
                         "smoothing_length": result_data["smoothing_length"],
+                        "fad_tolerance": FAD_TOLERANCE,
                         "fft_origin_s": fft_origin,
                         # cs holds |cs| of the corrected cross spectrum; cs_real
                         # its real part (the signed cospectrum).

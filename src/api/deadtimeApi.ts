@@ -42,7 +42,8 @@ export interface FadCorrectionData {
   norm: string;
   smoothing_length: number;
   is_compliant: boolean;
-  fad_delta: number;
+  /** Fractional scatter deviation, null if the diagnostic is undefined. */
+  fad_delta: number | null;
   warnings: string[];
 }
 
@@ -78,7 +79,7 @@ export const deadtimeApi = {
   },
 
   /**
-   * Frequency-Amplitude-Determined (FAD) dead-time correction between two
+   * Fourier Amplitude Difference (FAD) dead-time correction between two
    * independent, simultaneous event lists (different detectors).
    */
   async fadCorrection(params: {

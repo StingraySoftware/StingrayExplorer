@@ -819,8 +819,9 @@ const DeadTimeCorrectionsPage: React.FC = () => {
                   >
                     {fadNonCompliant && (
                       <AlertTitle>
-                        FAD self-check failed — the two event lists are probably not independent
-                        simultaneous detectors
+                        {fadResult.fad_delta == null
+                          ? 'FAD self-check unavailable'
+                          : 'FAD self-check failed — scatter outside tolerance'}
                       </AlertTitle>
                     )}
                     <WarningLines warnings={fadResult.warnings} />

@@ -85,8 +85,12 @@ def test_fad_at_mission_epoch_matches_common_relative_histograms(state_manager):
     assert data["n_segments"] == direct.meta["M"] == expected["n_segments"] == 34
     np.testing.assert_allclose(data["fad_delta"], expected["fad_delta"], atol=2e-14, rtol=0)
     assert not data["is_compliant"] and not direct.meta["is_compliant"]
-    assert any("diagnostic failed" in w for w in data["warnings"])
+    warning, = (w for w in data["warnings"] if "diagnostic failed" in w)
+    assert "corrected Fourier differences" in warning
+    assert "5.68% below" in warning and "5%" in warning
+    assert "independent" in warning and "simultaneous" in warning
     record = state_manager.get_analysis_result("pair")
+    assert record["provenance"]["parameters"]["fad_tolerance"] == 0.05
     assert float(record["provenance"]["parameters"]["fft_origin_s"]) == origin
 
 

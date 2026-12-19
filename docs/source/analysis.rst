@@ -251,6 +251,15 @@ duration. The original request remains in the record. A supplied
 smoothing length is a Gaussian width in frequency bins. Leave it blank
 to use the default width of 3 Hz.
 
+The FAD self-check compares the scatter of the averaged, corrected
+Fourier differences with the expected value of two divided by the square
+root of the number of segments. FAD Δ is the signed fractional difference.
+Stingray requires its absolute value to be below 0.05. A failed check
+flags an unreliable correction without identifying the cause. Verify
+detector independence, time overlap, segmentation and smoothing. An
+undefined Δ (for example with identical inputs) leaves the check
+unavailable. The project keeps the warning and any undefined bins.
+
 Both corrections can use a local time origin for the Fourier calculation.
 At large mission times, stepping through segments in absolute seconds can
 move photons across bin edges. To reproduce a stored result with Stingray,
