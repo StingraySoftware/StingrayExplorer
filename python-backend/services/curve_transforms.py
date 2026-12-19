@@ -370,18 +370,11 @@ class CurveTransformService(BaseService):
             sources = {request.name: request.expected_result_id}
             if request.second_name is not None:
                 sources[request.second_name] = request.second_result_id
-            curves = []
-            for name, result_id in sources.items():
-                captured = self.state.copy_lightcurve_data_with_identity(
-                    name, expected_result_id=result_id
-                )
-                if captured is None:
-                    raise ValueError(f"Original light curve '{name}' not found")
-                curves.append(captured[0])
+            snapshots = self.state.snapshot_lightcurve_group(sources)
             payload = dict(
                 request=request.model_dump(),
                 sources=sources,
-                curves=curves,
+                curves=list(snapshots.values()),
                 session=session,
             )
 
@@ -422,7 +415,7 @@ class CurveTransformService(BaseService):
                         )
                     )
                 messages = list(dict.fromkeys(messages))
-                self.state.publish_lightcurve_group(products, session, sources)
+                self.state.publish_lightcurve_group(products, session, sources, snapshots)
                 first = summaries[0]
                 return {
                     "kind": "lightcurve_" + request.method,

@@ -16,6 +16,7 @@ from uuid import uuid4
 
 import numpy as np
 from astropy import units as u
+from astropy.io.fits import Header
 from astropy.table import Column
 from astropy.utils.masked import Masked
 
@@ -25,7 +26,7 @@ from .scientific_compatibility import copy_stored_gti, stored_gti
 logger = logging.getLogger(__name__)
 
 
-def _same_lightcurve_input(curve, live):
+def _same_lightcurve_input(curve, live, *, transformed=False):
     """Compare the analysis inputs while the source lock is held, without inferring GTIs."""
     if live is None:
         return False
@@ -47,6 +48,14 @@ def _same_lightcurve_input(curve, live):
                 type(a) is type(b) and len(a) == len(b)
                 and all(equal(x, y) for x, y in zip(a, b))
             )
+        if isinstance(a, Header) or isinstance(b, Header):
+            # Array coercion retains only FITS keywords, losing card values.
+            return isinstance(a, Header) and isinstance(b, Header) and a == b
+        if getattr(a, "unit", None) != getattr(b, "unit", None):
+            return False
+        mask_a, mask_b = getattr(a, "mask", None), getattr(b, "mask", None)
+        if mask_a is not mask_b and not np.array_equal(mask_a, mask_b):
+            return False
         left, right = np.asarray(a), np.asarray(b)
         if left.dtype != right.dtype:
             return False
@@ -69,7 +78,18 @@ def _same_lightcurve_input(curve, live):
         "frac_exp",
         "input_frac_exp",
     )
-    if str(getattr(curve, "err_dist", "")).lower() == "gauss":
+    if transformed:
+        # A transform copies aligned columns beyond those consumed by timing
+        # analyses, including background data and previous corrections.
+        columns = set(curve.array_attrs()) | set(live.array_attrs())
+        fields += tuple(columns.difference(fields)) + ("notes", "header")
+    if str(getattr(curve, "err_dist", "")).lower() == "gauss" or (
+        transformed and any(
+            getattr(source, key, None) is not None
+            for source in (curve, live)
+            for key in ("_counts_err", "_countrate_err")
+        )
+    ):
         fields += ("counts_err",)
     return equal(stored_gti(curve), stored_gti(live)) and all(
         equal(getattr(curve, key, None), getattr(live, key, None)) for key in fields
@@ -723,7 +743,7 @@ class StateManager:
             self._workspace_changed_locked()
             return True
 
-    def publish_lightcurve_group(self, products, session, sources):
+    def publish_lightcurve_group(self, products, session, sources, snapshots):
         """Reserve all split/derived names together under the same source check."""
         identities = {}
         for name, curve in products.items():
@@ -737,6 +757,13 @@ class StateManager:
                 for name, expected in sources.items()
             ):
                 raise ValueError("An input light curve was deleted or replaced during analysis")
+            if any(
+                not _same_lightcurve_input(
+                    snapshots[name], self._lightcurve_data[name], transformed=True
+                )
+                for name in sources
+            ):
+                raise ValueError("A selected light curve changed during the analysis")
             if self._lightcurve_data.keys() & products.keys():
                 raise ValueError("An output light curve already exists. Choose a new name.")
             self._lightcurve_data.update(products)
