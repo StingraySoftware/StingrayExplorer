@@ -87,10 +87,10 @@ def test_widely_truncated_tail_matches_independent_reference(kind):
 
 def test_assessment_accepts_normal_prior_after_verified_sampling():
     from services.psd_assessment_math import validate_assessment_inputs
-    from tests.test_psd_assessment_scientific import _real_parent_inputs
+    from tests.test_psd_assessment_scientific import _m82_band, _real_parent_inputs
 
     prior = definition(
         "truncated_normal", location=2.0, lower=0.1, upper=4.0, scale=0.5
     )
-    parents = _real_parent_inputs(np.full(33, 2.0), priors={"noise": prior})
+    parents = _real_parent_inputs(*_m82_band(), priors={"noise": prior})
     validate_assessment_inputs(*parents)

@@ -600,8 +600,7 @@ def _real_parent_inputs(
     return null, alternative, posterior
 
 
-@pytest.fixture(scope="module")
-def real_inputs():
+def _m82_band():
     """First 32 s of the common RXTE M82 window, 1 to 9 Hz inclusive."""
     state = StateManager()
     load_observation(state)
@@ -637,7 +636,12 @@ def real_inputs():
         np.testing.assert_allclose(result.power_err, reference / np.sqrt(8), rtol=2e-13)
     band = (frequency >= 1) & (frequency <= 9)
     assert band.sum() == 33
-    return _real_parent_inputs(parent, frequency[band], powers[band], averages)
+    return parent, frequency[band], powers[band], averages
+
+
+@pytest.fixture(scope="module")
+def real_inputs():
+    return _real_parent_inputs(*_m82_band())
 
 
 def _cyg_band():
