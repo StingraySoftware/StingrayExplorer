@@ -554,6 +554,66 @@ def test_publication_rechecks_all_three_parents_source_and_session(changed_paren
 @pytest.mark.parametrize(
     "change",
     [
+        "missing_failure",
+        "nonzero_parameter",
+        "extra_success",
+        "tail_mismatch",
+        "negative_outlier",
+        "negative_lrt",
+        "invalid_draw",
+        "off_grid_frequency",
+    ],
+)
+def test_historical_view_checks_visible_evidence_without_full_product(change):
+    from services.assessment_products import (
+        psd_assessment_projection,
+        validate_psd_assessment_view,
+    )
+
+    state = _state_with_parents(search=True)
+    record = _make_assessment(state, math_result=_failed_math(1729))
+    view = psd_assessment_projection(record)
+    view["display"].update(
+        export_full_trials_available=False, full_calibration_verified=False
+    )
+    assert validate_psd_assessment_view(view) is view
+    trials = view["trials"]
+    failed = view["failures"][0]["index"]
+    good = trials["success"].index(True)
+    if change == "missing_failure":
+        view["failures"].pop()
+    elif change == "nonzero_parameter":
+        trials["null_parameters"][failed] = trials["null_parameters"][good]
+    elif change == "extra_success":
+        trials["success"][failed] = True
+        view["failures"].pop(0)
+    elif change == "tail_mismatch":
+        threshold = view["observed"]["highest_outlier"]
+        values = trials["highest_outlier"]
+        low = next(
+            i for i, v in enumerate(values) if trials["success"][i] and v < threshold
+        )
+        values[low] = max(values)
+        assert values[low] >= threshold
+    elif change == "negative_outlier":
+        trials["highest_outlier"][good] *= -1
+    elif change == "negative_lrt":
+        peak = int(np.argmax(trials["lrt"]))
+        assert trials["lrt"][peak] > 0
+        trials["lrt"][peak] *= -1
+    elif change == "invalid_draw":
+        trials["posterior_draw_index"][good] = -1
+    else:
+        trials["highest_outlier_frequency"][good] += (
+            view["freq"][1] - view["freq"][0]
+        ) / 2
+    with pytest.raises(ValueError):
+        validate_psd_assessment_view(view)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
         "future_schema",
         "missing_identity",
         "colliding_identity",

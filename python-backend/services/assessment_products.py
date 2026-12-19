@@ -308,8 +308,12 @@ def _same_input(null_fit, alternative_fit):
 def _tail(observed, values, success):
     n = len(success)
     valid = int(np.count_nonzero(success))
-    failures = n - valid
     k = int(np.count_nonzero(values[success] >= observed))
+    return _tail_counts(observed, n, valid, k)
+
+
+def _tail_counts(observed, n, valid, k):
+    failures = n - valid
     alpha = (1 - 0.95) / 2
     low = 0.0 if k == 0 else float(beta.ppf(alpha, k, n - k + 1))
     high_k = k + failures
@@ -1496,23 +1500,49 @@ def validate_psd_assessment_view(view, canonical=None):
         _fail("display trial mapping")
     count = len(trial_indices)
     success = _array(trials["success"], "display trial mask", shape=(count,), kind="b")
-    _array(
+    draws = _array(
         trials["posterior_draw_index"],
         "display selected draws",
         shape=(count,),
         kind="iu",
     )
+    if np.any(draws < 0):
+        _fail("display selected draws")
+    _failure_rows(view.get("failures"), trial_indices[~success])
+    n, failed = display["original_trials"], display["original_failed_trials"]
+    visible_successes = int(np.count_nonzero(success))
+    omitted_successes = n - failed - visible_successes
+    if not 0 <= omitted_successes <= n - count:
+        _fail("display full failure count bounds")
     for key in TRIAL_FLOATS:
         array = _array(trials[key], "display " + key, shape=(count,))
         if np.any(array[~success] != 0):
             _fail("display failed placeholder")
     for key, (_, names) in TRIAL_PARAMETERS.items():
-        _array(trials[key], "display " + key, shape=(count, len(names)))
+        parameters = _array(trials[key], "display " + key, shape=(count, len(names)))
+        if key != "simulated_parameters" and np.any(parameters[~success] != 0):
+            _fail("display failed parameter placeholder")
+    peaks = np.asarray(trials["highest_outlier_frequency"])[success]
+    if (
+        np.any(np.asarray(trials["lrt"]) < 0)
+        or np.any(np.asarray(trials["highest_outlier"])[success] <= 0)
+        or np.any(peaks < frequency[0])
+        or np.any(peaks > frequency[-1])
+        or (
+            len(frequency) == display["original_bins"]
+            and not np.isin(peaks, frequency).all()
+        )
+    ):
+        _fail("display trial statistic or outlier frequency")
     tail = view.get("tail")
     if not isinstance(tail, dict) or set(tail) != {"lrt", "highest_outlier"}:
         _fail("display tail summaries")
     for key, summary in tail.items():
-        n, failed = display["original_trials"], display["original_failed_trials"]
+        # A standalone view can omit successful trials. Its full exceedance
+        # count must still be possible given every visible trial.
+        visible = int(
+            np.count_nonzero(np.asarray(trials[key])[success] >= observed[key])
+        )
         if (
             not isinstance(summary, dict)
             or summary.get("observed") != observed[key]
@@ -1520,17 +1550,12 @@ def validate_psd_assessment_view(view, canonical=None):
             or summary.get("failed_trials") != failed
             or summary.get("successful_trials") != n - failed
             or not _integer(summary.get("exceedances"))
-            or summary["exceedances"] > n - failed
+            or not visible <= summary["exceedances"] <= visible + omitted_successes
         ):
             _fail("display tail counts")
-        synthetic = np.zeros(n)
-        synthetic[: summary["exceedances"]] = observed[key]
-        # Use a value strictly below the observed statistic, including the
-        # zero case where all successful nonnegative trials must exceed it.
         if observed[key] == 0 and summary["exceedances"] != n - failed:
             _fail("display nonnegative tail at zero")
-        valid = np.arange(n) < n - failed
-        expected = _tail(observed[key], synthetic, valid)
+        expected = _tail_counts(observed[key], n, n - failed, summary["exceedances"])
         if summary != expected:
             _fail("display tail interval or qualification")
     expected_status = "incomplete" if display["original_failed_trials"] else "complete"
