@@ -236,6 +236,7 @@ const DataIngestionPage: React.FC = () => {
   const selectedFilesRef = useRef<GrantedFileSelection[]>([]);
   const [fileNames, setFileNames] = useState<Record<string, string>>({});
   const [fileFormat, setFileFormat] = useWorkspaceState<EventInputFormat>('DataIngestion/index.tsx:fileFormat:1', 'ogip');
+  const automaticFormat = useRef(true);
   const [isLoading, setIsLoading] = useState<boolean>(false);
 
   // Batch file settings mode
@@ -645,6 +646,7 @@ const DataIngestionPage: React.FC = () => {
     setSelectedFiles(mergedFiles);
 
     if (newFiles.length > 0 && wasEmpty) {
+      automaticFormat.current = true;
       changeFileFormat(detectFormatFromExtension(newFiles[0].path));
     }
 
@@ -755,6 +757,9 @@ const DataIngestionPage: React.FC = () => {
   const handleRemoveFile = (filePath: string): void => {
     invalidateSelectionDetails();
     const newFiles = selectedFilesRef.current.filter((file) => file.path !== filePath);
+    if (automaticFormat.current && newFiles.length && selectedFilesRef.current[0]?.path === filePath) {
+      changeFileFormat(detectFormatFromExtension(newFiles[0].path));
+    }
     selectedFilesRef.current = newFiles;
     setSelectedFiles(newFiles);
 
@@ -992,35 +997,39 @@ const DataIngestionPage: React.FC = () => {
         ? additionalColumns.split(',').map((col) => col.trim()).filter((col) => col)
         : undefined;
 
-      // Single file: submit a single load job
-      if (selectedFiles.length === 1) {
-        const source = selectedFiles[0];
-        const jobParams = {
-          file_path: source.path,
-          file_grant: source.grant,
-          name: fileNames[source.path].trim(),
-          fmt: fileFormat,
-          additional_columns: additionalColumnsArray,
-          high_precision: highPrecision,
-          skip_checks: skipChecks,
-          notes: eventNotes.trim() || undefined,
-          use_partial_loading: useTrueLazyLoading,
-          partial_mode: trueLazyMode,
-          time_range_start: useTrueLazyLoading && trueLazyMode === 'time_range' ? timeRangeStart : undefined,
-          time_range_end: useTrueLazyLoading && trueLazyMode === 'time_range' ? timeRangeEnd : undefined,
-          scan_all_times: useTrueLazyLoading && trueLazyMode === 'time_range' && scanAllTimes,
-          event_start_index: useTrueLazyLoading && trueLazyMode === 'event_count' ? eventCountStart : undefined,
-          event_count: useTrueLazyLoading && trueLazyMode === 'event_count' ? eventCount : undefined,
+      // File count determines the endpoint, not which settings are active.
+      const buildFileConfig = (file: GrantedFileSelection): BatchFileConfig => {
+        const perFile = perFileConfigs[file.path] || {};
+        const partial = useSameSettings ? useTrueLazyLoading : !!perFile.use_partial_loading;
+        const mode = useSameSettings ? trueLazyMode : (perFile.partial_mode || 'time_range');
+        const byTime = partial && mode === 'time_range';
+        const byCount = partial && mode === 'event_count';
+        const config: BatchFileConfig = {
+          file_path: file.path,
+          file_grant: file.grant,
+          name: fileNames[file.path].trim(),
+          fmt: useSameSettings ? fileFormat : (perFile.fmt || detectFormatFromExtension(file.path)),
+          additional_columns: useSameSettings ? additionalColumnsArray : perFile.additional_columns,
+          high_precision: useSameSettings ? highPrecision : !!perFile.high_precision,
+          skip_checks: useSameSettings ? skipChecks : !!perFile.skip_checks,
+          notes: (useSameSettings ? eventNotes : perFile.notes)?.trim() || undefined,
+          use_partial_loading: partial,
+          partial_mode: mode,
+          time_range_start: byTime ? (useSameSettings ? timeRangeStart : perFile.time_range_start) : undefined,
+          time_range_end: byTime ? (useSameSettings ? timeRangeEnd : perFile.time_range_end) : undefined,
+          scan_all_times: byTime && (useSameSettings ? scanAllTimes : !!perFile.scan_all_times),
+          event_start_index: byCount ? (useSameSettings ? eventCountStart : perFile.event_start_index) : undefined,
+          event_count: byCount ? (useSameSettings ? eventCount : perFile.event_count) : undefined,
         };
-        const response = await jobApi.submitLoadJob(
-          rmfSelection
-            ? {
-                ...jobParams,
-                rmf_file: rmfSelection.path,
-                rmf_grant: rmfSelection.grant,
-              }
-            : jobParams
-        );
+        // Shared batch response files travel once, at the batch level.
+        const rmf = useSameSettings
+          ? (selectedFiles.length === 1 ? rmfSelection : null)
+          : perFileRmfSelections[file.path];
+        return rmf ? { ...config, rmf_file: rmf.path, rmf_grant: rmf.grant } : config;
+      };
+
+      if (selectedFiles.length === 1) {
+        const response = await jobApi.submitLoadJob(buildFileConfig(selectedFiles[0]));
 
         if (!currentSelection()) return;
         if (response.success && response.data) {
@@ -1039,50 +1048,23 @@ const DataIngestionPage: React.FC = () => {
         }
       } else {
         // Multiple files: submit a batch load job
-        const fileConfigs: BatchFileConfig[] = selectedFiles.map((file) => {
-          const perFile = perFileConfigs[file.path] || {};
-          const perFileRmf = useSameSettings
-            ? undefined
-            : perFileRmfSelections[file.path];
-          const fileConfig = {
-            file_path: file.path,
-            file_grant: file.grant,
-            name: fileNames[file.path].trim(),
-            fmt: useSameSettings ? fileFormat : (perFile.fmt || 'ogip'),
-            additional_columns: useSameSettings ? additionalColumnsArray : perFile.additional_columns,
-            high_precision: useSameSettings ? highPrecision : (perFile.high_precision || false),
-            skip_checks: useSameSettings ? skipChecks : (perFile.skip_checks || false),
-            use_partial_loading: useSameSettings ? useTrueLazyLoading : (perFile.use_partial_loading || false),
-            partial_mode: useSameSettings ? trueLazyMode : (perFile.partial_mode || 'time_range'),
-            time_range_start: useSameSettings ? timeRangeStart : perFile.time_range_start,
-            time_range_end: useSameSettings ? timeRangeEnd : perFile.time_range_end,
-            scan_all_times: useSameSettings ? scanAllTimes : perFile.scan_all_times,
-            event_start_index: useSameSettings ? eventCountStart : perFile.event_start_index,
-            event_count: useSameSettings ? eventCount : perFile.event_count,
-            notes: useSameSettings ? (eventNotes.trim() || undefined) : (perFile.notes?.trim() || undefined),
-          };
-          return perFileRmf
-            ? {
-                ...fileConfig,
-                rmf_file: perFileRmf.path,
-                rmf_grant: perFileRmf.grant,
-              }
-            : fileConfig;
-        });
-
+        const fileConfigs = selectedFiles.map(buildFileConfig);
+        const first = fileConfigs[0];
         const batchParams = {
           files: fileConfigs,
           use_same_settings: useSameSettings,
-          shared_fmt: fileFormat,
-          shared_additional_columns: additionalColumnsArray,
-          shared_high_precision: highPrecision,
-          shared_skip_checks: skipChecks,
-          shared_use_partial_loading: useTrueLazyLoading,
-          shared_partial_mode: trueLazyMode,
-          shared_time_range_start: useTrueLazyLoading ? timeRangeStart : undefined,
-          shared_time_range_end: useTrueLazyLoading ? timeRangeEnd : undefined,
-          shared_event_start_index: useTrueLazyLoading ? eventCountStart : undefined,
-          shared_event_count: useTrueLazyLoading ? eventCount : undefined,
+          ...(useSameSettings && {
+            shared_fmt: first.fmt,
+            shared_additional_columns: first.additional_columns,
+            shared_high_precision: first.high_precision,
+            shared_skip_checks: first.skip_checks,
+            shared_use_partial_loading: first.use_partial_loading,
+            shared_partial_mode: first.partial_mode,
+            shared_time_range_start: first.time_range_start,
+            shared_time_range_end: first.time_range_end,
+            shared_event_start_index: first.event_start_index,
+            shared_event_count: first.event_count,
+          }),
         };
         const response = await jobApi.submitBatchJob(
           useSameSettings && rmfSelection
@@ -1712,8 +1694,8 @@ const DataIngestionPage: React.FC = () => {
                       </Box>
                     ))}
 
-                    {/* Settings Mode Toggle (only for batch) */}
-                    {selectedFiles.length > 1 && (
+                    {/* Keep individual settings reachable when a batch shrinks to one file. */}
+                    {(selectedFiles.length > 1 || !useSameSettings) && (
                       <Box sx={{ mb: 2, p: 1.5, bgcolor: 'action.hover', borderRadius: 1 }}>
                         <FormControlLabel
                           control={
@@ -1737,7 +1719,7 @@ const DataIngestionPage: React.FC = () => {
                             ml: 3.5
                           }}>
                           {useSameSettings
-                            ? 'All files will use the format and options below'
+                            ? 'Options apply to all files. In mixed batches, known file types are detected individually.'
                             : 'Each file can have different settings (expand to configure)'}
                         </Typography>
                       </Box>
@@ -1800,7 +1782,7 @@ const DataIngestionPage: React.FC = () => {
                                     )}
                                   </Box>
                                   {/* Per-file settings button (only when not using same settings) */}
-                                  {selectedFiles.length > 1 && !useSameSettings && (
+                                  {!useSameSettings && (
                                     <IconButton
                                       size="small"
                                       aria-label={`Settings for file ${index + 1}, ${fileName}`}
@@ -1828,8 +1810,10 @@ const DataIngestionPage: React.FC = () => {
                                       {/* Format */}
                                       <Grid size={12}>
                                         <FormControl fullWidth size="small">
-                                          <InputLabel>Format</InputLabel>
+                                          <InputLabel id={`event-format-${index}-label`}>Format</InputLabel>
                                           <Select
+                                            labelId={`event-format-${index}-label`}
+                                            id={`event-format-${index}`}
                                             value={perFileConfigs[filePath]?.fmt || 'ogip'}
                                             label="Format"
                                             onChange={(e) => handlePerFileConfigChange(filePath, {
@@ -1991,8 +1975,10 @@ const DataIngestionPage: React.FC = () => {
                                         <>
                                           <Grid size={12}>
                                             <FormControl fullWidth size="small">
-                                              <InputLabel>Mode</InputLabel>
+                                              <InputLabel id={`partial-mode-${index}-label`}>Mode</InputLabel>
                                               <Select
+                                                labelId={`partial-mode-${index}-label`}
+                                                id={`partial-mode-${index}`}
                                                 value={perFileConfigs[filePath]?.partial_mode || 'time_range'}
                                                 label="Mode"
                                                 onChange={(e) => handlePerFileConfigChange(filePath, { partial_mode: e.target.value as 'time_range' | 'event_count' })}
@@ -2077,11 +2063,16 @@ const DataIngestionPage: React.FC = () => {
               {/* File Format - only shown when using same settings for all files */}
               {useSameSettings && (
                 <FormControl fullWidth size="small" sx={{ mb: 2 }}>
-                  <InputLabel>File Format</InputLabel>
+                  <InputLabel id="event-file-format-label">File Format</InputLabel>
                   <Select
+                    labelId="event-file-format-label"
+                    id="event-file-format"
                     value={fileFormat}
                     label="File Format"
-                    onChange={(e) => changeFileFormat(e.target.value as EventInputFormat)}
+                    onChange={(e) => {
+                      automaticFormat.current = false;
+                      changeFileFormat(e.target.value as EventInputFormat);
+                    }}
                   >
                     <MenuItem value="ogip">OGIP/FITS (recommended)</MenuItem>
                     <MenuItem value="hdf5">HDF5</MenuItem>
@@ -2578,8 +2569,10 @@ const DataIngestionPage: React.FC = () => {
 
               {/* File Format */}
               <FormControl fullWidth size="small" sx={{ mb: 3 }}>
-                <InputLabel>File Format</InputLabel>
+                <InputLabel id="url-file-format-label">File Format</InputLabel>
                 <Select
+                  labelId="url-file-format-label"
+                  id="url-file-format"
                   value={urlFormat}
                   label="File Format"
                   onChange={(e) => { urlDraft.current += 1; setUrlFormat(e.target.value as EventInputFormat); }}

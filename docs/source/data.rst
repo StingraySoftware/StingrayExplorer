@@ -12,6 +12,14 @@ Local File
    several files at once. **Reselect Last Files** shows the earlier paths
    and asks you to choose the files again to renew access.
 
+   Shared options apply to the entire batch. When the selection mixes
+   recognized FITS event files, HDF5 and ECSV, the reader detects each
+   format by extension. The selected format still applies to unknown
+   extensions and to batches with a single recognized format. To edit
+   each input separately, clear **Apply same settings to all files** and
+   open the settings for that file. Removing other files keeps those
+   individual choices, including the row selection and notes.
+
    For FITS events, **Advanced Options** offers **Partial loading** by
    time range or by a starting index and event count. Indices start at zero.
    The reader works from a private snapshot of the entire decoded file.

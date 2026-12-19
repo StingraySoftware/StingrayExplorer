@@ -626,3 +626,30 @@ before addition. Require exact agreement with that result. For the direct
 Stingray comparison, allow half a float32 machine epsilon relative and
 no absolute tolerance because 2.3.2 adds float32 bounds before division.
 This comparison has no time axis, GTI, binning or statistical uncertainty.
+
+RXTE mixed and partial imports
+------------------------------
+
+Use the M82 observation, Stingray event list guide and GTI conventions
+from the RXTE desktop comparison. From ``python-backend``, run
+``python -m tests.check_rxte_batch prepare PATH`` with a new directory.
+The exports use the observed energies in eV, masking energies for PI ≥ 64.
+
+#. In an empty workspace, select ``channels.ecsv`` and then the original
+   ``xte_gx_test.evt.gz``. Clear **Apply same settings to all files**.
+   Open settings for the second file and enter the note
+   ``RXTE PCA M82_ULX GoodXenon_2s``. Select **Partial loading**,
+   **Event Count**, start index 100 and count 256.
+#. Remove the ECSV entry. Verify the remaining settings still show
+   OGIP, the note and both numbers. Collapse the panel and load.
+   Keep the default name ``xte_gx_test``.
+#. Add ``channels.hdf5``, enable shared settings and add the original
+   FITS file. Name the FITS list ``m82_full``. Load both with the HDF5
+   format displayed and save a new project.
+#. Run ``python -m tests.check_rxte_batch check PROJECT.srproj``.
+   Require three distinct IDs, the exact note, event indices 100 through
+   355 and two full sets of 3,518 rows. Check time in seconds, channels
+   and detector IDs against the FITS columns and direct Stingray. Compare
+   clock metadata, GTIs, masks and valid keV energies exactly. Only the
+   HDF5 list should have 1,690 missing energies. There is no binning,
+   normalization or statistical uncertainty for these event records.
