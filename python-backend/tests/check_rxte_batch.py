@@ -68,9 +68,39 @@ def check(project):
         print(stingray.__version__, name, len(item.time), present.sum(), "valid energies")
 
 
+def check_columns(project):
+    raw = reference_events()
+    inputs, ids = read(project)
+    assert set(inputs) == set(ids) == {"channels", "xte_gx_test"}
+    assert len(set(ids.values())) == 2 and all(ids.values())
+    original = inputs["channels"]
+    np.testing.assert_array_equal(original.time, raw.time)
+    np.testing.assert_array_equal(np.ma.getmaskarray(original.energy), raw.pi >= 64)
+    np.testing.assert_array_equal(original.energy[raw.pi < 64], raw.energy[raw.pi < 64])
+    selected = inputs["xte_gx_test"]
+    interval = raw.gti[0, 0] + np.array([[2.0, 10.0]])
+    rows = (raw.time >= interval[0, 0]) & (raw.time < interval[0, 1])
+    assert rows.sum() == 257
+    np.testing.assert_array_equal(selected.gti, interval)
+    direct = stingray.EventList.read(
+        str(OBSERVATION), fmt="ogip", additional_columns=["ANODEID"]
+    )
+    for key in ("time", "energy", "pi", "detector_id", "anodeid"):
+        np.testing.assert_array_equal(getattr(selected, key), getattr(direct, key)[rows], err_msg=key)
+    for key in ("mjdref", "timesys", "timeref", "ephem", "dt"):
+        np.testing.assert_array_equal(getattr(selected, key), getattr(raw, key), err_msg=key)
+    with fits.open(OBSERVATION) as hdus:
+        hdu = hdus["XTE_SE"]
+        centered = hdu.data["TIME"] + (0.5 - hdu.header["TIMEPIXR"]) * hdu.header["TIMEDEL"]
+        np.testing.assert_array_equal(selected.time, centered[rows])
+        np.testing.assert_array_equal(selected.anodeid, hdu.data["ANODEID"][rows])
+    print(stingray.__version__, len(selected.time), "aligned anodes", len(original.time), "ECSV rows")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("prepare", "check"))
+    actions = {"prepare": prepare, "check": check, "columns": check_columns}
+    parser.add_argument("action", choices=actions)
     parser.add_argument("path", type=Path)
     args = parser.parse_args()
-    (prepare if args.action == "prepare" else check)(args.path.resolve())
+    actions[args.action](args.path.resolve())

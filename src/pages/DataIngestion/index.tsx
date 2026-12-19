@@ -126,6 +126,14 @@ const RMF_FILE_FILTERS = [
   { name: 'FITS Files', extensions: ['fits', 'fit'] },
 ];
 
+const TIMING_PRECISION_HELP = 'Request extended timing precision where supported. The reader and platform determine the precision. On Apple silicon, long double has the same precision as float64.';
+const READER_CHECKS_HELP = 'Request fewer checks from readers that support this option. Explorer still checks event order, good time intervals and data quality.';
+
+const requestedColumns = (names?: string[]): string[] | undefined => {
+  const columns = names?.map((name) => name.trim()).filter(Boolean);
+  return columns?.length ? columns : undefined;
+};
+
 type PerFileUiConfig = Omit<
   Partial<SingleFileConfig>,
   'file_path' | 'file_grant' | 'name' | 'rmf_file' | 'rmf_grant'
@@ -993,9 +1001,7 @@ const DataIngestionPage: React.FC = () => {
       if (!currentSelection()) return;
 
       // Parse additional columns if provided (for shared settings)
-      const additionalColumnsArray = additionalColumns.trim()
-        ? additionalColumns.split(',').map((col) => col.trim()).filter((col) => col)
-        : undefined;
+      const additionalColumnsArray = requestedColumns(additionalColumns.split(','));
 
       // File count determines the endpoint, not which settings are active.
       const buildFileConfig = (file: GrantedFileSelection): BatchFileConfig => {
@@ -1009,7 +1015,7 @@ const DataIngestionPage: React.FC = () => {
           file_grant: file.grant,
           name: fileNames[file.path].trim(),
           fmt: useSameSettings ? fileFormat : (perFile.fmt || detectFormatFromExtension(file.path)),
-          additional_columns: useSameSettings ? additionalColumnsArray : perFile.additional_columns,
+          additional_columns: useSameSettings ? additionalColumnsArray : requestedColumns(perFile.additional_columns),
           high_precision: useSameSettings ? highPrecision : !!perFile.high_precision,
           skip_checks: useSameSettings ? skipChecks : !!perFile.skip_checks,
           notes: (useSameSettings ? eventNotes : perFile.notes)?.trim() || undefined,
@@ -1874,12 +1880,10 @@ const DataIngestionPage: React.FC = () => {
                                         <TextField
                                           size="small"
                                           label="Additional Columns"
-                                          value={perFileConfigs[filePath]?.additional_columns?.join(', ') || ''}
+                                          value={perFileConfigs[filePath]?.additional_columns?.join(',') || ''}
                                           onChange={(e) => handlePerFileConfigChange(filePath, {
-                                            additional_columns: e.target.value
-                                              .split(',')
-                                              .map((s) => s.trim())
-                                              .filter(Boolean)
+                                            // Preserve the delimiter while the next column is being typed.
+                                            additional_columns: e.target.value.split(','),
                                           })}
                                           fullWidth
                                           placeholder="e.g., PI, ENERGY, DET_ID"
@@ -1911,7 +1915,7 @@ const DataIngestionPage: React.FC = () => {
 
                                       {/* High Precision & Skip Checks */}
                                       <Grid size={6}>
-                                        <Tooltip title="Uses float128 for time arrays (nanosecond precision)" arrow placement="top">
+                                        <Tooltip title={TIMING_PRECISION_HELP} describeChild arrow placement="top">
                                           <FormControlLabel
                                             control={
                                               <Checkbox
@@ -1930,7 +1934,7 @@ const DataIngestionPage: React.FC = () => {
                                         </Tooltip>
                                       </Grid>
                                       <Grid size={6}>
-                                        <Tooltip title="Skip time ordering and GTI validation" arrow placement="top">
+                                        <Tooltip title={READER_CHECKS_HELP} describeChild arrow placement="top">
                                           <FormControlLabel
                                             control={
                                               <Checkbox
@@ -2194,13 +2198,10 @@ const DataIngestionPage: React.FC = () => {
                           fontWeight: "bold"
                         }}>High Precision Timing</Typography>
                         <Typography variant="caption" component="p" gutterBottom>
-                          Uses numpy.float128 (128-bit) instead of float64 for time arrays, providing ~18 more decimal digits of precision.
+                          {TIMING_PRECISION_HELP}
                         </Typography>
                         <Typography variant="caption" component="p" sx={{ mt: 1 }}>
-                          <strong>Use when:</strong> Pulsar timing analysis, millisecond pulsars, phase-coherent timing, or any analysis requiring nanosecond-level accuracy.
-                        </Typography>
-                        <Typography variant="caption" component="p" sx={{ mt: 1 }}>
-                          <strong>Avoid when:</strong> General spectral/timing analysis, large files (increases memory ~2x), or when float64 precision is sufficient.
+                          The setting cannot recover precision lost when recording or exporting events. Check the source time resolution and clock corrections before phase analysis.
                         </Typography>
                       </Box>
                     }
@@ -2232,13 +2233,10 @@ const DataIngestionPage: React.FC = () => {
                           fontWeight: "bold"
                         }}>Skip Validation Checks</Typography>
                         <Typography variant="caption" component="p" gutterBottom>
-                          Bypasses time ordering verification and GTI (Good Time Interval) validation during loading.
+                          {READER_CHECKS_HELP}
                         </Typography>
                         <Typography variant="caption" component="p" sx={{ mt: 1 }}>
-                          <strong>Use when:</strong> Loading trusted/verified data, re-loading previously validated files, or when you need faster loading and will validate manually.
-                        </Typography>
-                        <Typography variant="caption" component="p" sx={{ mt: 1 }}>
-                          <strong>Avoid when:</strong> Loading new/untrusted data, data from unfamiliar sources, or when data integrity is critical for your analysis.
+                          Stingray 2.3.2 uses the same FITS reader checks either way. Review import warnings before analysis.
                         </Typography>
                       </Box>
                     }

@@ -20,6 +20,14 @@ Local File
    open the settings for that file. Removing other files keeps those
    individual choices, including the row selection and notes.
 
+   **High precision timing** requests extended precision from readers
+   that support it. On Apple silicon, NumPy's long double has the same
+   precision as float64. Check the original time resolution and clock
+   corrections. **Skip validation checks** applies only to optional
+   checks in compatible readers. Stingray 2.3.2 uses the same FITS reader
+   settings either way. Explorer still checks event order, GTIs and
+   data quality.
+
    For FITS events, **Advanced Options** offers **Partial loading** by
    time range or by a starting index and event count. Indices start at zero.
    The reader works from a private snapshot of the entire decoded file.

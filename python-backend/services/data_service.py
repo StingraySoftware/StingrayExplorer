@@ -1649,8 +1649,8 @@ class DataService(BaseService):
             fmt: File format (ogip, hdf5, hea, etc.)
             rmf_file: Optional path to RMF file
             additional_columns: Optional list of additional columns to read
-            high_precision: Use numpy.float128 for time array (pulsar timing)
-            skip_checks: Skip time ordering and GTI validation (performance)
+            high_precision: Request extended precision where supported by the reader and host
+            skip_checks: Request fewer upstream checks when supported
             notes: Optional user notes/comments about this data
 
         Returns:

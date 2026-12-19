@@ -653,3 +653,18 @@ The exports use the observed energies in eV, masking energies for PI ≥ 64.
    clock metadata, GTIs, masks and valid keV energies exactly. Only the
    HDF5 list should have 1,690 missing energies. There is no binning,
    normalization or statistical uncertainty for these event records.
+
+For the column-entry regression, start a new workspace with the ECSV
+and original FITS files in that order. Use individual settings. In the
+FITS **Additional Columns** field type ``TIME``, press the comma key,
+then type a space and ``ANODEID``. Check that the comma remains. Enable
+**Partial loading** by time from 2 to 10 seconds after the GTI start and
+**Scan all photon times**. Keep the default names. Load both files and
+check **Full preview → Metadata** for ``anodeid``, TDB and SOLARSYSTEM.
+
+Reselect the original FITS file. Choose the NuSTAR response described
+above, a distinct name and a partial time range from 0 to 10 seconds.
+The mismatch must leave the two loaded lists intact. Save a new project
+and run ``python -m tests.check_rxte_batch columns PROJECT.srproj``.
+Expect 3,518 ECSV rows and 257 OGIP events. Require exact agreement with
+the centered FITS times, anodes, direct Stingray arrays and clipped GTIs.
