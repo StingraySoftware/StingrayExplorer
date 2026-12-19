@@ -99,6 +99,9 @@ def _exposure(directory):
     state = StateManager()
     loaded = LightcurveService(state).load_lightcurve_file(str(source), grant(source, "read"), "live")
     assert loaded["success"], loaded
+    assert loaded["data"]["n_accepted"] == 99
+    accepted = expected.exposure_accepted
+    assert loaded["data"]["count_rate_mean"] == float(np.mean(expected.counts[accepted] / expected.dt))
     copy = _export_import(state, "live", directory)
     indices, breaks = observed_runs(copy)
     np.testing.assert_array_equal(indices, np.delete(np.arange(100), 10))

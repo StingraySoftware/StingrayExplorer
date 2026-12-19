@@ -18,6 +18,11 @@ export interface LightcurveData {
   parameters?: Record<string, unknown>;
   warnings?: string[];
   plot_stride?: number;
+  /** Accepted count before display decimation, when exposure flags exclude bins. */
+  n_accepted?: number;
+  plot_exposure_accepted?: boolean[];
+  /** A rejected exposure between two adjacent displayed points. */
+  plot_gap_before?: boolean[];
   time_range?: [number, number];
   count_rate_mean?: number;
   count_stats?: {

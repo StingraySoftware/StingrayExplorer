@@ -219,6 +219,12 @@ Light Curve
    counts and standard errors by the live fraction once and flags bins
    below the threshold as zeros on the original grid. Use **Correct exposure**
    on the Light Curve page to remove flagged bins and keep the gaps.
+   QuickLook keeps the original bin count and marks rejected samples
+   as gaps, including between downsampled points. The accepted mean
+   uses every bin that passes the exposure and value checks. It is
+   omitted when none pass. This display statistic does not apply
+   additional good-time cuts. For a saved plot from an earlier version,
+   select the stored curve again and click **View** to update the plot.
 
    In Explorer's generic count tables, ``exposure_accepted`` retains the
    original exclusions. The loader keeps raw ``frac_exp`` separate from

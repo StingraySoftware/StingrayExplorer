@@ -393,11 +393,14 @@ const LightCurvePage: React.FC = () => {
                 {typeof result?.parameters?.weight_column === 'string' &&
                   <Chip label={`Weights from ${result.parameters.weight_column}`} size="small" />}
                 {result && <Chip size="small" label={`${result.n_bins.toLocaleString()} bins`} />}
+                {result?.n_accepted !== undefined && (
+                  <Chip size="small" label={`${result.n_accepted.toLocaleString()} accepted`} />
+                )}
                 {result && <Chip size="small" label={`dt = ${result.dt} s`} variant="outlined" />}
                 {result?.count_rate_mean !== undefined && (
                   <Chip
                     size="small"
-                    label={`mean ${result.count_rate_mean.toFixed(2)} cts/s`}
+                    label={`${result.n_accepted === undefined ? 'mean' : 'accepted mean'} ${result.count_rate_mean.toFixed(2)} cts/s`}
                     variant="outlined"
                   />
                 )}

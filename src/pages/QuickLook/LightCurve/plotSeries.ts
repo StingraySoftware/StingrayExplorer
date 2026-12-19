@@ -9,12 +9,12 @@ export function plotSeries(curve: LightcurveData) {
     const t = curve.time[i];
     const previous = curve.time[i - 1];
     const tolerance = 4 * Number.EPSILON * Math.max(1, Math.abs(t), Math.abs(previous));
-    if (i > 0 && t - previous > spacing + tolerance) {
+    if (i > 0 && (curve.plot_gap_before?.[i] || t - previous > spacing + tolerance)) {
       x.push(t);
       y.push(null);
     }
     x.push(t);
-    y.push(curve.counts[i]);
+    y.push(curve.plot_exposure_accepted?.[i] === false ? null : curve.counts[i]);
   }
   return { x, y };
 }

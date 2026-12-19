@@ -20,7 +20,7 @@ from models.event_selection import EventSelection
 
 from .base_service import BaseService
 from .curve_corrections import rebin_corrections
-from .curve_exposure import require_curve_samples
+from .curve_exposure import accepted_bins, require_curve_samples
 from .scientific_compatibility import (
     binned_gti_mask,
     compatible_event_lightcurve,
@@ -49,6 +49,36 @@ def _decimate_for_plot(time, counts, max_points):
         return time, counts, 1
     stride = int(np.ceil(n / max_points))
     return time[::stride], counts[::stride], stride
+
+
+def _preview_statistics(curve, stride, *, include_stats=False):
+    """Describe the full accepted grid while preserving the original plot rows."""
+    result = {}
+    counts = curve.counts
+    if getattr(curve, "exposure_accepted", None) is not None:
+        valid = accepted_bins(curve)
+        if not valid.all():
+            shown = valid[::stride]
+            result["n_accepted"] = int(np.count_nonzero(valid))
+            result["plot_exposure_accepted"] = shown.tolist()
+            if stride > 1 and len(shown) > 1:
+                # A rejected bin may fall entirely between plotted samples.
+                blocks = valid[: (len(shown) - 1) * stride].reshape(-1, stride)
+                skipped = ~blocks[:, 1:].all(axis=1)
+                if skipped.any():
+                    result["plot_gap_before"] = [False, *skipped.tolist()]
+            if not result["n_accepted"]:
+                return result
+            counts = counts[valid]
+    result["count_rate_mean"] = float(np.mean(counts / curve.dt))
+    if include_stats:
+        result["count_stats"] = {
+            "mean": float(np.mean(counts)),
+            "std": float(np.std(counts)),
+            "min": float(np.min(counts)),
+            "max": float(np.max(counts)),
+        }
+    return result
 
 
 def _validated_gtis(value: Any, label: str) -> np.ndarray:
@@ -510,7 +540,7 @@ class LightcurveService(BaseService):
                 "dt": float(rebinned_lc.dt),
                 "n_bins": len(rebinned_lc.time),
                 "plot_stride": stride,
-                "count_rate_mean": float(np.mean(rebinned_lc.counts / rebinned_lc.dt)),
+                **_preview_statistics(rebinned_lc, stride),
                 **deepcopy(identity),
             }
 
@@ -574,13 +604,7 @@ class LightcurveService(BaseService):
                 "n_bins": len(lc.time),
                 "plot_stride": stride,
                 "time_range": [float(lc.time.min()), float(lc.time.max())],
-                "count_rate_mean": float(np.mean(lc.counts / lc.dt)),
-                "count_stats": {
-                    "mean": float(np.mean(lc.counts)),
-                    "std": float(np.std(lc.counts)),
-                    "min": float(np.min(lc.counts)),
-                    "max": float(np.max(lc.counts)),
-                },
+                **_preview_statistics(lc, stride, include_stats=True),
                 **deepcopy(identity),
             }
 
@@ -701,7 +725,7 @@ class LightcurveService(BaseService):
                 "n_bins": len(lc.time),
                 "plot_stride": stride,
                 "time_range": [float(lc.time.min()), float(lc.time.max())],
-                "count_rate_mean": float(np.mean(lc.counts / lc.dt)),
+                **_preview_statistics(lc, stride),
                 **deepcopy(identity),
             }
             if not self.state.add_lightcurve_data_if_absent(output_name, lc):

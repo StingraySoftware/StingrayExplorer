@@ -57,14 +57,15 @@ def test_zero_exposure_gap_and_poisson_errors():
     assert output.err_dist == "gauss"
 
 
-def measured_fits(path):
+def measured_fits(path, *, fractions=None):
     """Export a binned RXTE time selection as OGIP with explicit exposure."""
     from astropy.io import fits
 
     from services.lightcurve_files import read_lightcurve_fits
 
-    fractions = np.ones(100)
-    fractions[[0, 10]] = [15 / 16, 0.5]
+    if fractions is None:
+        fractions = np.ones(100)
+        fractions[[0, 10]] = [15 / 16, 0.5]
     events, edges, live, source, control = sampled_bands(fractions)
     counts = source + control
     dt = edges[1] - edges[0]
@@ -330,6 +331,47 @@ def test_rebin_cannot_erase_baseline_or_enable_second_fit():
     np.testing.assert_allclose(curve.counts + curve.baseline_counts, summed)
 
 
+def test_preview_preserves_grid_without_counting_failed_exposures(tmp_path):
+    from services.lightcurve_service import LightcurveService
+
+    curve, counts, _ = measured_fits(tmp_path / "m82.lc")
+    state = StateManager()
+    state.add_lightcurve_data("input", curve)
+    service = LightcurveService(state)
+    accepted = curve.input_frac_exp >= 0.9
+    expected = (counts / curve.input_frac_exp)[accepted]
+    for cap, step in ((0, 1), (50, 2), (34, 3)):
+        result = service.get_lightcurve_data("input", max_points=cap)
+        assert result["success"], result
+        data = result["data"]
+        assert data["count_rate_mean"] == pytest.approx((expected / curve.dt).mean())
+        assert data["count_stats"] == pytest.approx({
+            "min": expected.min(), "max": expected.max(),
+            "mean": expected.mean(), "std": expected.std(),
+        })
+        assert data["n_accepted"] == 99 and data["n_bins"] == 100
+        np.testing.assert_array_equal(data["time"], curve.time[::step])
+        np.testing.assert_array_equal(data["counts"], curve.counts[::step])
+        np.testing.assert_array_equal(data["plot_exposure_accepted"], accepted[::step])
+        if step == 3:
+            np.testing.assert_array_equal(np.flatnonzero(data["plot_gap_before"]), [4])
+
+
+def test_fully_excluded_preview_has_no_mean(tmp_path):
+    from services.lightcurve_service import LightcurveService
+
+    curve, counts, _ = measured_fits(tmp_path / "m82.lc", fractions=[0.5, 0.75, 0.5])
+    assert counts.sum() > 0
+    state = StateManager()
+    state.add_lightcurve_data("cut", curve)
+    response = LightcurveService(state).get_lightcurve_data("cut")
+    assert response["success"], response
+    data = response["data"]
+    assert "count_rate_mean" not in data and "count_stats" not in data
+    assert data["n_accepted"] == 0 and not any(data["plot_exposure_accepted"])
+    assert data["n_bins"] == 3
+
+
 def test_rebin_keeps_invalid_exposure_flag_and_mean_fraction(tmp_path):
     from services.lightcurve_service import LightcurveService
 
@@ -340,6 +382,10 @@ def test_rebin_keeps_invalid_exposure_flag_and_mean_fraction(tmp_path):
     assert result["success"], result
     stored = state.get_lightcurve_data("coarse")
     np.testing.assert_array_equal(np.flatnonzero(~stored.exposure_accepted), [5])
+    assert result["data"]["count_rate_mean"] == pytest.approx(
+        np.mean(stored.counts[stored.exposure_accepted] / stored.dt)
+    )
+    assert result["data"]["n_accepted"] == 49
     np.testing.assert_allclose(stored.input_frac_exp, curve.input_frac_exp.reshape(-1, 2).mean(axis=1))
     args = dict(name="coarse", expected_result_id=result["data"]["result_id"])
     apply(state, args, "exposure", "clean", min_exposure=0.1)
