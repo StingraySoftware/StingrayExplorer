@@ -429,11 +429,12 @@ Scientific validation and limits
 ----------------------------------
 
 Regression tests use independent phase histograms, Fourier sums and GTI-exposure
-integration, along with separately specified coherent Poisson pulsations and
-homogeneous-Poisson null observations. Tests cover boundaries, empty bins, sparse
-and gapped observations, large clock values, epoch translations and complete
-project/export round trips. The Simulator's damped stochastic oscillator is not
-an exact coherent-pulsar truth model.
+integration on measured RXTE and NuSTAR photons. Conditional calibration tests
+independently reproduce the ideal Poisson draws using the measured event count
+and GTIs. Tests cover boundaries, empty bins, sparse and gapped observations,
+large clock values, epoch translations and complete project/export round trips.
+The Simulator's damped stochastic oscillator does not produce an exact coherent
+pulsar phase model.
 
 These products describe the declared timing solution on the recorded
 input and observing window. Instrumental dead time, background variability,
@@ -447,3 +448,107 @@ Relevant upstream sources are the
 <https://docs.stingray.science/en/stable/_modules/stingray/pulse/search.html>`_
 and `probability functions
 <https://docs.stingray.science/en/stable/_modules/stingray/stats.html>`_.
+
+Worked example — local NuSTAR timing
+------------------------------------
+
+This example follows the methods in
+`Stingray's pulsar search guide
+<https://docs.stingray.science/en/stable/notebooks/Pulsar/Pulsar%20search%20with%20epoch%20folding%20and%20Z%20squared.html>`_
+using the genuine 4U 0142+61 magnetar observation 30001023002 from 27 March
+2014. The published period of approximately 8.689158 s in
+`the 2015 NuSTAR analysis
+<https://doi.org/10.1088/0004-637X/808/1/32>`_
+provides a reference around which to search. The published period used
+barycentric correction. In this example the cleaned archive events still
+have TIMESYS=TT, TIMEREF=LOCAL and CLOCKAPP=False. Retain the local clock
+for reproducing the numbers below. Use appropriate mission clock and
+barycentric corrections before physical comparison with a timing solution.
+
+Download the cleaned
+`FPMA event file
+<https://heasarc.gsfc.nasa.gov/FTP/nustar/data/obs/00/3/30001023002/event_cl/nu30001023002A01_cl.evt.gz>`_
+and, optionally, the corresponding
+`FPMB event file
+<https://heasarc.gsfc.nasa.gov/FTP/nustar/data/obs/00/3/30001023002/event_cl/nu30001023002B01_cl.evt.gz>`_.
+See the `NuSTAR archive guide
+<https://heasarc.gsfc.nasa.gov/docs/nustar/nustar_archive.html>`_
+for the original observation products.
+The checked compressed archive files have the following SHA256 digests.
+
+.. code-block:: text
+
+   FPMA 16bb367ef24254782b87a1995da1d217be49ad0726f29d54d411467f9948c80a
+   FPMB 1ce9a7e73f9f7a322cef97ebd8957f60578a9382a28d0aff97a56717b0f70496
+
+Prepare a source-selected event FITS outside Explorer. Use a circular
+60-arcsec source region centred at the actual sky WCS reference pixel
+(500.5, 500.5), with 2.45810736 arcsec per pixel, and retain events in the
+diagnostic energy band 3 ≤ E < 79 keV using Stingray's NuSTAR PI-bin centres
+``E = 1.62 + 0.04 * PI`` keV. Retain the original GTIs and clock metadata.
+For official science reduction and instrument-specific corrections, refer to
+`the NuSTAR analysis guide
+<https://heasarc.gsfc.nasa.gov/docs/nustar/analysis/>`_ and
+`nuproducts documentation
+<https://heasarc.gsfc.nasa.gov/docs/software/lheasoft/help/nuproducts.html>`_.
+
+The following Astropy extraction reproduces the precise local timing
+qualification selection. It creates a new file without overwriting the
+original and does not apply livetime, clock or barycentric corrections.
+
+.. code-block:: python
+
+   import numpy as np
+   from astropy.io import fits
+
+   with fits.open("nu30001023002A01_cl.evt.gz", checksum=True) as hdus:
+       table = hdus["EVENTS"]
+       rows = table.data
+       radius = 60 / (abs(table.header["TCDLT38"]) * 3600)
+       on_source = ((rows["X"] - 500.5)**2
+                    + (rows["Y"] - 500.5)**2 <= radius**2)
+       energy = 1.62 + 0.04 * rows["PI"]
+       live = np.zeros(len(rows), dtype=bool)
+       for start, stop in zip(hdus["GTI"].data["START"],
+                              hdus["GTI"].data["STOP"], strict=True):
+           live |= (rows["TIME"] >= start) & (rows["TIME"] < stop)
+       keep = on_source & (energy >= 3) & (energy < 79) & live
+       table.data = rows[keep]
+       table.header.add_history("60 arcsec at SKY (500.5,500.5); 3<=E<79 keV")
+       hdus.writeto("nu30001023002A_source.evt", checksum=True)
+
+The selected FPMA file has 12,637 photons in the original 153 GTIs.
+The same selection on FPMB yields 11,958 photons in 153 GTIs.
+Their GTI exposures are approximately 26,140.2732 and 26,134.2732 s,
+respectively, distinct from the shorter instrument livetimes.
+
+1. Load the selected event FITS using **Data Ingestion**, then open
+   **Pulsar → Period Search**. Check the warnings about the local time
+   reference and TT scale.
+2. Select **Z squared n**, two harmonics, 32 phase bins and
+   **Refine strongest peak**. Set reference epoch to ``133623621`` seconds
+   relative to the file's MJDREF (55197.00076601852). Set the frequency
+   range to 0.11502594963976945–0.11514594963976945 Hz, with 121 trials.
+   Leave both spin derivatives at zero and conditional calibration disabled.
+3. Run the search. FPMA's strongest sampled peak is approximately
+   0.11507894963976945 Hz with Z²₂ = 102.1829642449. Refinement gives
+   about 0.11507928297405265 Hz with conditional error 8.15107e-7 Hz.
+   FPMB gives 0.11507994963976945 Hz, Z²₂ = 98.2692613495 and refined
+   0.11507998263748655 Hz with conditional error 1.19335e-6 Hz.
+   The observed GTIs yield nonuniform phase exposure. Neither a local
+   chi-square probability nor a calibrated global probability is reported
+   for this search.
+4. Transfer the refined frequency to **Phase Folding** with the same
+   reference epoch and 32 phase bins. Retain the count and exposure
+   profiles separately. Transfer the timing solution to **Phaseogram**,
+   using 20 time bins and 32 phase bins. The summed matrix must reproduce
+   the count profile, and its exposure must sum to the same phase exposure.
+
+The regression reference uses Stingray 2.3.2 and evaluates the unbinned
+``z_n_events(pulse_phase(times - epoch, frequency), 2)`` at every trial.
+The guide's accelerated ``z_n_search`` bins phases and therefore may
+return slightly different peak statistics even when the peak trial is
+the same. An independent integration of phase-bin intersections with the
+recorded GTIs checks the exposures. Refined frequency uncertainties are
+conditional local estimates and exclude the uncorrected satellite
+clock, instrument deadtime and search selection.
