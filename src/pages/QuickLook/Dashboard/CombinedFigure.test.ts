@@ -2,19 +2,10 @@ import { expect, it } from 'vitest';
 import type { DashboardReport } from '@/api/dashboardApi';
 import { combinedFigure } from './CombinedFigure';
 
+import capture from '@/test/rxteDashboard.json';
+
 function fixture(): DashboardReport {
-  const base = { dt: 1, warnings: [] };
-  const spectrum = { ...base, freq: [1, 2], power: [4, 9], norm: 'frac' as const, metadata: { units: { power: '1 / Hz' } } };
-  return {
-    result_id: 'report-id', backend_session_id: 'session', failures: 0, created_at: '2026-12-18',
-    config: { version: 1, layout: { columns: 2 }, panels: ['lightcurve', 'power', 'averaged_power'],
-      analysis: { dt: 1, segment_size: 4, norm: 'frac', selection: { pi_range: [50, 90] } } },
-    observations: [{ dataset_id: 'a', name: '<b>Counter & 2</b>', panels: {
-      lightcurve: { data: { ...base, result_id: 'curve', time: [0.5, 2.5], counts: [3, 5] } },
-      power: { data: { ...spectrum, result_id: 'single' } },
-      averaged_power: { data: { ...spectrum, n_segments: 9, segment_size: 4, result_id: 'average' } },
-    } }],
-  };
+  return structuredClone(capture.report) as unknown as DashboardReport;
 }
 
 it('keeps selection, units and bins, and draws errors only for independent averages', () => {
@@ -27,10 +18,11 @@ it('keeps selection, units and bins, and draws errors only for independent avera
   expect(layout.title?.text).toContain('PI 50–90');
   expect(layout.title?.text).toContain('&lt;b&gt;Counter &amp; 2&lt;/b&gt;');
   expect(layout.yaxis3?.title).toEqual({ text: 'Power (frac, 1 / Hz)' });
-  expect(data[0]).toMatchObject({ y: [3, null, 5], xaxis: 'x', yaxis: 'y' });
+  expect(data[0]).toMatchObject({ x: capture.report.observations[0].panels.lightcurve.data.time, y: capture.report.observations[0].panels.lightcurve.data.counts, xaxis: 'x', yaxis: 'y' });
   expect(data[0]).not.toHaveProperty('error_y');
   expect(data[1]).not.toHaveProperty('error_y');
-  expect(data[2]).toMatchObject({ xaxis: 'x3', yaxis: 'y3', error_y: { array: [4 / 3, 3] } });
+  const average = capture.report.observations[0].panels.averaged_power.data;
+  expect(data[2]).toMatchObject({ xaxis: 'x3', yaxis: 'y3', error_y: { array: average.power.map(value => value / Math.sqrt(average.n_segments)) } });
   expect(layout.yaxis3?.domain?.[1]).toBeLessThan(layout.yaxis?.domain?.[0] ?? 0);
   expect(report).toEqual(before);
 });
@@ -56,4 +48,13 @@ it('omits unsupported errors for one segment or an undefined power', () => {
   average.n_segments = 2;
   average.power![0] = null;
   expect(combinedFigure(report, row, true).data[2]).not.toHaveProperty('error_y');
+});
+
+it('keeps recorded measured arrays when older report metadata omits units', () => {
+  const report = fixture();
+  const row = report.observations[0];
+  delete row.panels!.averaged_power!.data!.metadata!.units;
+  const figure = combinedFigure(report, row, true);
+  expect(figure.layout.yaxis3?.title).toEqual({ text: 'Power (frac)' });
+  expect(figure.data[2]).toMatchObject({ y: row.panels!.averaged_power!.data!.power });
 });

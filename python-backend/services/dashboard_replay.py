@@ -99,6 +99,11 @@ def replay(project, digest):
             for key in ("dt", "n_segments", "segment_size", "norm"):
                 if before.get(key) != after.get(key):
                     raise ValueError(f"{row.name} {panel} changed {key}")
+            units = (before.get("metadata") or {}).get("units")
+            if units is not None and units != (after.get("metadata") or {}).get(
+                "units"
+            ):
+                raise ValueError(f"{row.name} {panel} changed units")
             for key in columns:
                 expected = np.asarray(before[key], dtype=float)
                 computed = np.asarray(after[key], dtype=float)

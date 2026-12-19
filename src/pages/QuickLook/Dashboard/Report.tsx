@@ -30,7 +30,7 @@ export default function Report({ report }: { report: DashboardReport }) {
               {config.panels.map(key => {
                 const panel = row.panels?.[key];
                 const data = panel?.data;
-                const units = data?.metadata?.units.power;
+                const units = data?.metadata?.units?.power;
                 return (
                   <Paper variant="outlined" key={key} sx={{ p: 2, minWidth: 0 }}>
                     <Stack spacing={1}>

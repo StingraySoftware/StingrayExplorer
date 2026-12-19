@@ -64,7 +64,7 @@ export function combinedFigure(report: DashboardReport, row: Observation, errors
       trace.error_y = { type: 'data', visible: true, array: panel.power.map(value => Number(value) / divisor) };
     }
     data.push({ ...trace, xaxis: x, yaxis: y } as Data);
-    const units = panel.metadata?.units.power;
+    const units = panel.metadata?.units?.power;
     const axis = { gridcolor: '#e1e8ef', zeroline: false };
     Object.assign(layout, {
       ['xaxis' + suffix]: { ...axis, domain: [left, left + width], anchor: y,

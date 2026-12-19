@@ -26,7 +26,7 @@ export interface PanelData {
   freq?: number[];
   power?: (number | null)[];
   norm?: PowerNorm;
-  metadata?: { units: { power: string } };
+  metadata?: { units?: { power?: string } };
 }
 export interface DashboardReport {
   result_id: string;

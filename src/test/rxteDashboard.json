@@ -1,0 +1,823 @@
+{
+  "source": {
+    "path": "files/data/xte_gx_test.evt.gz",
+    "sha256": "34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d",
+    "target": "M82_ULX",
+    "date_obs": "2009-12-18T23:51:44",
+    "mission": "RXTE/PCA",
+    "stingray": "2.3.2",
+    "time_system": "TDB/SOLARSYSTEM, exact rebased MJDREF 55183.994348917826",
+    "continuous_gti": [
+      [
+        10,
+        16
+      ]
+    ],
+    "gap_gti": [
+      [
+        10,
+        12
+      ],
+      [
+        14,
+        16
+      ]
+    ],
+    "pi_range": [
+      50,
+      90
+    ]
+  },
+  "report": {
+    "result_id": "ed0ba576-49c1-4a05-80bb-23b3b597e2d4",
+    "created_at": "2026-12-19T23:28:44.601168+00:00",
+    "backend_session_id": "9c775a56-60f9-4b75-b4c2-74731bd2a4b9",
+    "config": {
+      "version": 1,
+      "panels": [
+        "lightcurve",
+        "power",
+        "averaged_power"
+      ],
+      "analysis": {
+        "dt": 0.125,
+        "segment_size": 2.0,
+        "norm": "frac",
+        "selection": {
+          "pi_range": [
+            50,
+            90
+          ]
+        }
+      },
+      "layout": {
+        "columns": 2
+      }
+    },
+    "observations": [
+      {
+        "name": "<b>Counter & 2</b>",
+        "dataset_id": "0e2b92e6-6d2f-43aa-96db-402cd92fafd6",
+        "panels": {
+          "lightcurve": {
+            "data": {
+              "name": "dashboard_curve",
+              "time": [
+                10.0625,
+                10.1875,
+                10.3125,
+                10.4375,
+                10.5625,
+                10.6875,
+                10.8125,
+                10.9375,
+                11.0625,
+                11.1875,
+                11.3125,
+                11.4375,
+                11.5625,
+                11.6875,
+                11.8125,
+                11.9375,
+                12.0625,
+                12.1875,
+                12.3125,
+                12.4375,
+                12.5625,
+                12.6875,
+                12.8125,
+                12.9375,
+                13.0625,
+                13.1875,
+                13.3125,
+                13.4375,
+                13.5625,
+                13.6875,
+                13.8125,
+                13.9375,
+                14.0625,
+                14.1875,
+                14.3125,
+                14.4375,
+                14.5625,
+                14.6875,
+                14.8125,
+                14.9375,
+                15.0625,
+                15.1875,
+                15.3125,
+                15.4375,
+                15.5625,
+                15.6875,
+                15.8125,
+                15.9375
+              ],
+              "counts": [
+                0.0,
+                1.0,
+                5.0,
+                3.0,
+                2.0,
+                1.0,
+                0.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                3.0,
+                0.0,
+                1.0,
+                0.0,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+                2.0,
+                1.0,
+                0.0,
+                1.0,
+                0.0,
+                1.0,
+                1.0,
+                1.0,
+                0.0,
+                1.0,
+                0.0,
+                2.0,
+                0.0,
+                1.0,
+                0.0,
+                1.0,
+                1.0,
+                1.0,
+                2.0,
+                0.0,
+                1.0,
+                4.0,
+                0.0,
+                0.0,
+                3.0,
+                2.0,
+                2.0,
+                0.0
+              ],
+              "dt": 0.125,
+              "n_bins": 48,
+              "plot_stride": 1,
+              "time_range": [
+                10.0625,
+                15.9375
+              ],
+              "count_rate_mean": 8.333333333333334,
+              "schema": "stingray-explorer.lightcurve-result.v1",
+              "result_id": "a1849407-adbb-4080-bc75-3d62cda4e51d",
+              "backend_session_id": "9c775a56-60f9-4b75-b4c2-74731bd2a4b9",
+              "operation": "lightcurve_from_event_list",
+              "created_at": "2026-12-19T23:28:44.597558+00:00",
+              "inputs": [
+                {
+                  "name": "<b>Counter & 2</b>",
+                  "dataset_id": "0e2b92e6-6d2f-43aa-96db-402cd92fafd6",
+                  "n_events": 50,
+                  "time_range": [
+                    "10.203611373901367",
+                    "15.833915948867798"
+                  ],
+                  "gti": [
+                    [
+                      "10.0",
+                      "16.0"
+                    ]
+                  ],
+                  "timing": {
+                    "mjdref": "55183.994348917826",
+                    "timesys": "tdb",
+                    "timeref": "solarsystem",
+                    "ephem": "de430",
+                    "mission": "xte",
+                    "instr": "PCA"
+                  },
+                  "instrument_time_resolution": 9.5367431640625e-07,
+                  "energy_range": [
+                    22.54,
+                    39.01
+                  ],
+                  "pi_range": [
+                    51,
+                    87
+                  ],
+                  "selection": {
+                    "energy_range_kev": null,
+                    "pi_range": [
+                      50,
+                      90
+                    ],
+                    "detector_ids": null,
+                    "time_intervals": null,
+                    "gti": null,
+                    "parent_n_events": 209,
+                    "n_events": 50,
+                    "effective_gti": [
+                      [
+                        "10.0",
+                        "16.0"
+                      ]
+                    ]
+                  }
+                }
+              ],
+              "parameters": {
+                "requested_dt": 0.125,
+                "dt": 0.125,
+                "output_name": "dashboard_curve",
+                "gti": null,
+                "gti_selection": {
+                  "input_event_list": "<b>Counter & 2</b>",
+                  "bin_policy": "retain_complete_original_grid_bins",
+                  "boundary_encoding": "decimal_seconds",
+                  "requested_gti": null,
+                  "intersected_gti": [
+                    [
+                      "10.0",
+                      "16.0"
+                    ]
+                  ]
+                }
+              },
+              "warnings": [
+                "The input event list has a time resolution of 9.5367431640625e-07. Using a multiple of that as dt (0.125)."
+              ],
+              "provenance": {
+                "operation": "lightcurve_from_event_list",
+                "input_source": {
+                  "kind": "event_lists",
+                  "names": [
+                    "<b>Counter & 2</b>"
+                  ]
+                },
+                "parameters": {
+                  "requested_dt": 0.125,
+                  "dt": 0.125,
+                  "output_name": "dashboard_curve",
+                  "gti": null,
+                  "gti_selection": {
+                    "input_event_list": "<b>Counter & 2</b>",
+                    "bin_policy": "retain_complete_original_grid_bins",
+                    "boundary_encoding": "decimal_seconds",
+                    "requested_gti": null,
+                    "intersected_gti": [
+                      [
+                        "10.0",
+                        "16.0"
+                      ]
+                    ]
+                  }
+                },
+                "original_parameters": {
+                  "requested_dt": 0.125,
+                  "dt": 0.125,
+                  "output_name": "dashboard_curve",
+                  "gti": null,
+                  "gti_selection": {
+                    "input_event_list": "<b>Counter & 2</b>",
+                    "bin_policy": "retain_complete_original_grid_bins",
+                    "boundary_encoding": "decimal_seconds",
+                    "requested_gti": null,
+                    "intersected_gti": [
+                      [
+                        "10.0",
+                        "16.0"
+                      ]
+                    ]
+                  }
+                },
+                "stingray_version": "2.3.2",
+                "versions": {
+                  "python": "3.14.10",
+                  "stingray": "2.3.2",
+                  "numpy": "2.5.4",
+                  "scipy": "1.18.1",
+                  "astropy": "8.0.2"
+                }
+              }
+            }
+          },
+          "power": {
+            "data": {
+              "freq": [
+                0.16666666666666666,
+                0.3333333333333333,
+                0.5,
+                0.6666666666666666,
+                0.8333333333333333,
+                1.0,
+                1.1666666666666665,
+                1.3333333333333333,
+                1.5,
+                1.6666666666666665,
+                1.8333333333333333,
+                2.0,
+                2.1666666666666665,
+                2.333333333333333,
+                2.5,
+                2.6666666666666665,
+                2.833333333333333,
+                3.0,
+                3.1666666666666665,
+                3.333333333333333,
+                3.5,
+                3.6666666666666665,
+                3.833333333333333
+              ],
+              "power": [
+                0.7977880450450464,
+                0.11291576418976022,
+                0.04045381535868004,
+                0.030086156123669376,
+                0.38199175746045233,
+                0.5216114282798983,
+                0.2816048111113349,
+                0.5231999999999999,
+                0.34025392711252916,
+                0.6586474972906282,
+                0.574150290435921,
+                0.009599999999999997,
+                0.1605107652614778,
+                0.13608475574130607,
+                0.11395767447772447,
+                0.7823999999999998,
+                0.1415529148226439,
+                0.07358857172010172,
+                0.2690413860470219,
+                0.04671384387633059,
+                0.19653458305106625,
+                0.2827519827783051,
+                0.2733600298161011
+              ],
+              "power_phase": null,
+              "schema": "stingray-explorer.spectrum-result.v1",
+              "result_id": "258def01-78ac-44ee-842e-e9db29c8dea1",
+              "backend_session_id": "9c775a56-60f9-4b75-b4c2-74731bd2a4b9",
+              "operation": "power_spectrum",
+              "created_at": "2026-12-19T23:28:44.600191+00:00",
+              "inputs": [
+                {
+                  "name": "<b>Counter & 2</b>",
+                  "dataset_id": "0e2b92e6-6d2f-43aa-96db-402cd92fafd6",
+                  "n_events": 50,
+                  "time_range": [
+                    "10.203611373901367",
+                    "15.833915948867798"
+                  ],
+                  "gti": [
+                    [
+                      "10.0",
+                      "16.0"
+                    ]
+                  ],
+                  "timing": {
+                    "mjdref": "55183.994348917826",
+                    "timesys": "tdb",
+                    "timeref": "solarsystem",
+                    "ephem": "de430",
+                    "mission": "xte",
+                    "instr": "PCA"
+                  },
+                  "instrument_time_resolution": 9.5367431640625e-07,
+                  "energy_range": [
+                    22.54,
+                    39.01
+                  ],
+                  "pi_range": [
+                    51,
+                    87
+                  ],
+                  "selection": {
+                    "energy_range_kev": null,
+                    "pi_range": [
+                      50,
+                      90
+                    ],
+                    "detector_ids": null,
+                    "time_intervals": null,
+                    "gti": null,
+                    "parent_n_events": 209,
+                    "n_events": 50,
+                    "effective_gti": [
+                      [
+                        "10.0",
+                        "16.0"
+                      ]
+                    ]
+                  }
+                }
+              ],
+              "parameters": {
+                "dt": 0.125,
+                "norm": "frac",
+                "output_name": null,
+                "requested_dt": 0.125,
+                "segment_size": 6.0,
+                "analysis_gti": [
+                  [
+                    "10.0",
+                    "16.0"
+                  ]
+                ]
+              },
+              "warnings": [
+                "The input event list has a time resolution of 9.5367431640625e-07. Using a multiple of that as dt (0.125)."
+              ],
+              "provenance": {
+                "operation": "power_spectrum",
+                "input_source": {
+                  "kind": "event_lists",
+                  "names": [
+                    "<b>Counter & 2</b>"
+                  ]
+                },
+                "parameters": {
+                  "dt": 0.125,
+                  "norm": "frac",
+                  "output_name": null,
+                  "requested_dt": 0.125,
+                  "segment_size": 6.0,
+                  "analysis_gti": [
+                    [
+                      "10.0",
+                      "16.0"
+                    ]
+                  ]
+                },
+                "original_parameters": {
+                  "dt": 0.125,
+                  "norm": "frac",
+                  "output_name": null,
+                  "requested_dt": 0.125,
+                  "segment_size": 6.0,
+                  "analysis_gti": [
+                    [
+                      "10.0",
+                      "16.0"
+                    ]
+                  ]
+                },
+                "stingray_version": "2.3.2",
+                "versions": {
+                  "python": "3.14.10",
+                  "stingray": "2.3.2",
+                  "numpy": "2.5.4",
+                  "scipy": "1.18.1",
+                  "astropy": "8.0.2"
+                }
+              },
+              "norm": "frac",
+              "n_freq": 23,
+              "metadata": {
+                "units": {
+                  "freq": "Hz",
+                  "power": "1 / Hz"
+                },
+                "power_representation": "real power"
+              },
+              "df": 0.16666666666666666,
+              "name": null,
+              "white_noise_subtracted": false,
+              "dt": 0.125,
+              "segment_size": 6.0,
+              "n_averaged": 1,
+              "freq_range": [
+                0.16666666666666666,
+                3.833333333333333
+              ]
+            }
+          },
+          "averaged_power": {
+            "data": {
+              "freq": [
+                0.5,
+                1.0,
+                1.5,
+                2.0,
+                2.5,
+                3.0,
+                3.5
+              ],
+              "power": [
+                0.22263853779955595,
+                0.5066704760932994,
+                0.25512896261310036,
+                0.38399999999999995,
+                0.20800038798324472,
+                0.35732952390670053,
+                0.15903211160409886
+              ],
+              "power_phase": null,
+              "schema": "stingray-explorer.spectrum-result.v1",
+              "result_id": "3858c2dd-87c0-4920-ac06-305f892200b3",
+              "backend_session_id": "9c775a56-60f9-4b75-b4c2-74731bd2a4b9",
+              "operation": "averaged_power_spectrum",
+              "created_at": "2026-12-19T23:28:44.600966+00:00",
+              "inputs": [
+                {
+                  "name": "<b>Counter & 2</b>",
+                  "dataset_id": "0e2b92e6-6d2f-43aa-96db-402cd92fafd6",
+                  "n_events": 50,
+                  "time_range": [
+                    "10.203611373901367",
+                    "15.833915948867798"
+                  ],
+                  "gti": [
+                    [
+                      "10.0",
+                      "16.0"
+                    ]
+                  ],
+                  "timing": {
+                    "mjdref": "55183.994348917826",
+                    "timesys": "tdb",
+                    "timeref": "solarsystem",
+                    "ephem": "de430",
+                    "mission": "xte",
+                    "instr": "PCA"
+                  },
+                  "instrument_time_resolution": 9.5367431640625e-07,
+                  "energy_range": [
+                    22.54,
+                    39.01
+                  ],
+                  "pi_range": [
+                    51,
+                    87
+                  ],
+                  "selection": {
+                    "energy_range_kev": null,
+                    "pi_range": [
+                      50,
+                      90
+                    ],
+                    "detector_ids": null,
+                    "time_intervals": null,
+                    "gti": null,
+                    "parent_n_events": 209,
+                    "n_events": 50,
+                    "effective_gti": [
+                      [
+                        "10.0",
+                        "16.0"
+                      ]
+                    ]
+                  }
+                }
+              ],
+              "parameters": {
+                "dt": 0.125,
+                "segment_size": 2.0,
+                "norm": "frac",
+                "output_name": null,
+                "requested_dt": 0.125,
+                "requested_segment_size": 2.0,
+                "n_segments": 3,
+                "analysis_gti": [
+                  [
+                    "10.0",
+                    "16.0"
+                  ]
+                ]
+              },
+              "warnings": [
+                "The input event list has a time resolution of 9.5367431640625e-07. Using a multiple of that as dt (0.125)."
+              ],
+              "provenance": {
+                "operation": "averaged_power_spectrum",
+                "input_source": {
+                  "kind": "event_lists",
+                  "names": [
+                    "<b>Counter & 2</b>"
+                  ]
+                },
+                "parameters": {
+                  "dt": 0.125,
+                  "segment_size": 2.0,
+                  "norm": "frac",
+                  "output_name": null,
+                  "requested_dt": 0.125,
+                  "requested_segment_size": 2.0,
+                  "n_segments": 3,
+                  "analysis_gti": [
+                    [
+                      "10.0",
+                      "16.0"
+                    ]
+                  ]
+                },
+                "original_parameters": {
+                  "dt": 0.125,
+                  "segment_size": 2.0,
+                  "norm": "frac",
+                  "output_name": null,
+                  "requested_dt": 0.125,
+                  "requested_segment_size": 2.0,
+                  "n_segments": 3,
+                  "analysis_gti": [
+                    [
+                      "10.0",
+                      "16.0"
+                    ]
+                  ]
+                },
+                "stingray_version": "2.3.2",
+                "versions": {
+                  "python": "3.14.10",
+                  "stingray": "2.3.2",
+                  "numpy": "2.5.4",
+                  "scipy": "1.18.1",
+                  "astropy": "8.0.2"
+                }
+              },
+              "norm": "frac",
+              "n_freq": 7,
+              "metadata": {
+                "units": {
+                  "freq": "Hz",
+                  "power": "1 / Hz"
+                },
+                "power_representation": "real power"
+              },
+              "df": 0.5,
+              "name": null,
+              "white_noise_subtracted": false,
+              "dt": 0.125,
+              "segment_size": 2.0,
+              "requested_segment_size": 2.0,
+              "n_segments": 3,
+              "n_averaged": 3
+            }
+          }
+        }
+      }
+    ],
+    "failures": 0
+  },
+  "gap": {
+    "name": "dashboard_curve",
+    "time": [
+      10.25,
+      10.75,
+      11.25,
+      11.75,
+      14.25,
+      14.75,
+      15.25,
+      15.75
+    ],
+    "counts": [
+      9.0,
+      4.0,
+      6.0,
+      2.0,
+      2.0,
+      4.0,
+      5.0,
+      7.0
+    ],
+    "dt": 0.5,
+    "n_bins": 8,
+    "plot_stride": 1,
+    "time_range": [
+      10.25,
+      15.75
+    ],
+    "count_rate_mean": 9.75,
+    "schema": "stingray-explorer.lightcurve-result.v1",
+    "result_id": "cfbb1389-75b1-4e56-9b98-0b7693918bd4",
+    "backend_session_id": "9c775a56-60f9-4b75-b4c2-74731bd2a4b9",
+    "operation": "lightcurve_from_event_list",
+    "created_at": "2026-12-19T23:28:44.627924+00:00",
+    "inputs": [
+      {
+        "name": "gap",
+        "dataset_id": "e8abb462-75f9-4e5b-958e-7e004bcea74a",
+        "n_events": 39,
+        "time_range": [
+          "10.203611373901367",
+          "15.833915948867798"
+        ],
+        "gti": [
+          [
+            "10.0",
+            "12.0"
+          ],
+          [
+            "14.0",
+            "16.0"
+          ]
+        ],
+        "timing": {
+          "mjdref": "55183.994348917826",
+          "timesys": "tdb",
+          "timeref": "solarsystem",
+          "ephem": "de430",
+          "mission": "xte",
+          "instr": "PCA"
+        },
+        "instrument_time_resolution": 9.5367431640625e-07,
+        "energy_range": [
+          22.98,
+          39.01
+        ],
+        "pi_range": [
+          52,
+          87
+        ]
+      }
+    ],
+    "parameters": {
+      "requested_dt": 0.5,
+      "dt": 0.5,
+      "output_name": "dashboard_curve",
+      "gti": null,
+      "gti_selection": {
+        "input_event_list": "gap",
+        "bin_policy": "retain_complete_original_grid_bins",
+        "boundary_encoding": "decimal_seconds",
+        "requested_gti": null,
+        "intersected_gti": [
+          [
+            "10.0",
+            "12.0"
+          ],
+          [
+            "14.0",
+            "16.0"
+          ]
+        ]
+      }
+    },
+    "warnings": [
+      "The input event list has a time resolution of 9.5367431640625e-07. Using a multiple of that as dt (0.5)."
+    ],
+    "provenance": {
+      "operation": "lightcurve_from_event_list",
+      "input_source": {
+        "kind": "event_lists",
+        "names": [
+          "gap"
+        ]
+      },
+      "parameters": {
+        "requested_dt": 0.5,
+        "dt": 0.5,
+        "output_name": "dashboard_curve",
+        "gti": null,
+        "gti_selection": {
+          "input_event_list": "gap",
+          "bin_policy": "retain_complete_original_grid_bins",
+          "boundary_encoding": "decimal_seconds",
+          "requested_gti": null,
+          "intersected_gti": [
+            [
+              "10.0",
+              "12.0"
+            ],
+            [
+              "14.0",
+              "16.0"
+            ]
+          ]
+        }
+      },
+      "original_parameters": {
+        "requested_dt": 0.5,
+        "dt": 0.5,
+        "output_name": "dashboard_curve",
+        "gti": null,
+        "gti_selection": {
+          "input_event_list": "gap",
+          "bin_policy": "retain_complete_original_grid_bins",
+          "boundary_encoding": "decimal_seconds",
+          "requested_gti": null,
+          "intersected_gti": [
+            [
+              "10.0",
+              "12.0"
+            ],
+            [
+              "14.0",
+              "16.0"
+            ]
+          ]
+        }
+      },
+      "stingray_version": "2.3.2",
+      "versions": {
+        "python": "3.14.10",
+        "stingray": "2.3.2",
+        "numpy": "2.5.4",
+        "scipy": "1.18.1",
+        "astropy": "8.0.2"
+      }
+    }
+  }
+}

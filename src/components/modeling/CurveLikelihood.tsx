@@ -6,7 +6,7 @@ import { BACKGROUND_CANCELLED_MESSAGE, runBackgroundAnalysis } from '@/api/backg
 import { jobApi } from '@/api/jobApi';
 import { useWorkspaceState } from '@/api/workspaceSession';
 import AnalysisResultIdentity from '@/components/analysis/AnalysisResultIdentity';
-import LightcurveSelector from '@/components/analysis/LightcurveSelector';
+import LightcurveSelector, { useSelectedLightcurve } from '@/components/analysis/LightcurveSelector';
 import { StoreAsField, StoredResultNotice, storeAsError, storeAsParam } from '@/components/analysis/StoredResult';
 import PlotlyChart from '@/components/plots/PlotlyChart';
 import { useAnalysisRunner } from '@/hooks/useAnalysisRunner';
@@ -45,10 +45,11 @@ function CurvePanel() {
   const [cancelError, setCancelError] = useState('');
   const runner = useAnalysisRunner<Fit>('Light curve likelihood');
   const { job, result, resultIdentity, resultStatus, resultInputs, error, running, backendAvailable } = runner;
+  const source = useSelectedLightcurve(name, id, true);
   const kernel = kernelParameters(method, rms, scale);
   const request = { name, expected_result_id: id, ...kernel, ...storeAsParam(output) };
   const inputs = { operation: 'curve_likelihood', ...request };
-  const enabled = Boolean(name && id && kernel && !storeAsError(output) && !running && backendAvailable);
+  const enabled = Boolean(name && id && source.available && kernel && !storeAsError(output) && !running && backendAvailable);
   function compute() {
     if (!enabled) return;
     setCancelError('');
