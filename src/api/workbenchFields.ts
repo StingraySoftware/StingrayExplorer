@@ -10,6 +10,7 @@ export const archiveSearchFields = {
   ra: 'DataIngestion/HeasarcBrowserPanel.tsx:ra:4',
   dec: 'DataIngestion/HeasarcBrowserPanel.tsx:dec:5',
   searchRadius: 'DataIngestion/HeasarcBrowserPanel.tsx:searchRadius:6',
+  maxResults: 'archive:region:maxResults',
   obsidInput: 'DataIngestion/HeasarcBrowserPanel.tsx:obsidInput:7',
   showFilters: 'DataIngestion/HeasarcBrowserPanel.tsx:showFilters:8',
   minExposure: 'DataIngestion/HeasarcBrowserPanel.tsx:minExposure:9',

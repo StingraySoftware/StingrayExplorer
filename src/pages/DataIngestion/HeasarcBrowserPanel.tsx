@@ -52,6 +52,7 @@ import {
 } from '@/api/archiveApi';
 import { useUIStore } from '@/store/uiStore';
 import FileBrowserDialog from './FileBrowserDialog';
+import { useArchiveRegion } from './archiveRegion';
 
 interface HeasarcBrowserPanelProps {
   onDataLoaded?: () => void;
@@ -89,17 +90,16 @@ const HeasarcBrowserPanel: React.FC<HeasarcBrowserPanelProps> = ({ onDataLoaded 
   const [sourceName, setSourceName] = useWorkspaceState<string>(archiveSearchFields.sourceName, '');
   const [ra, setRa] = useWorkspaceState<string>(archiveSearchFields.ra, '');
   const [dec, setDec] = useWorkspaceState<string>(archiveSearchFields.dec, '');
-  const [searchRadius, setSearchRadius] = useWorkspaceState<number>(archiveSearchFields.searchRadius, 0.5);
+  const {
+    radius: searchRadius, setRadius: setSearchRadius, maxResults, setMaxResults,
+    minExposure, setMinExposure, startDate, setStartDate, endDate, setEndDate,
+    error: regionError, params: region,
+  } = useArchiveRegion();
   const [obsidInput, setObsidInput] = useWorkspaceState<string>(archiveSearchFields.obsidInput, '');
-  const [maxResults, setMaxResults] = useState<number>(100);
 
-  // Filter state
   const [showFilters, setShowFilters] = useWorkspaceState<boolean>(archiveSearchFields.showFilters, false);
-  const [minExposure, setMinExposure] = useWorkspaceState<string>(archiveSearchFields.minExposure, '');
-  const [startDate, setStartDate] = useWorkspaceState<string>(archiveSearchFields.startDate, '');
-  const [endDate, setEndDate] = useWorkspaceState<string>(archiveSearchFields.endDate, '');
 
-  // Search results state
+  // A submitted query and its rows live only in this backend session.
   const searchRequest = useRef(0);
   const [isSearching, setIsSearching] = useState(false);
   const [searchResults, setSearchResults] = useState<HeasarcObservation[]>([]);
@@ -185,29 +185,9 @@ const HeasarcBrowserPanel: React.FC<HeasarcBrowserPanelProps> = ({ onDataLoaded 
     return () => { active = false; };
   }, [addNotification, catalogAttempt]);
 
-  /** Build filter params for name/coordinate searches */
-  const getFilterParams = (): {
-    min_exposure?: number;
-    start_date?: string;
-    end_date?: string;
-  } => {
-    const params: { min_exposure?: number; start_date?: string; end_date?: string } = {};
-    const minExpVal = parseFloat(minExposure);
-    if (!isNaN(minExpVal) && minExpVal > 0) {
-      params.min_exposure = minExpVal;
-    }
-    if (startDate) {
-      params.start_date = startDate;
-    }
-    if (endDate) {
-      params.end_date = endDate;
-    }
-    return params;
-  };
-
-  // Handle search
+  const searchDisabled = isSearching || (searchMode !== 'obsid' && !region);
   const handleSearch = async (): Promise<void> => {
-    if (isSearching) return;
+    if (searchDisabled) return;
     const request = ++searchRequest.current;
     const epoch = captureBackendEpoch();
     const current = () => searchRequest.current === request && isBackendEpochCurrent(epoch);
@@ -245,6 +225,8 @@ const HeasarcBrowserPanel: React.FC<HeasarcBrowserPanelProps> = ({ onDataLoaded 
             message: response.message || 'Search failed',
           });
         }
+      } else if (!region) {
+        return;
       } else if (searchMode === 'name') {
         if (!sourceName.trim()) {
           addNotification({
@@ -259,9 +241,7 @@ const HeasarcBrowserPanel: React.FC<HeasarcBrowserPanelProps> = ({ onDataLoaded 
         const response = await archiveApi.searchByName({
           source_name: sourceName.trim(),
           mission: selectedMission,
-          radius: searchRadius,
-          max_results: maxResults,
-          ...getFilterParams(),
+          ...region,
         });
 
         if (!current()) return;
@@ -301,9 +281,7 @@ const HeasarcBrowserPanel: React.FC<HeasarcBrowserPanelProps> = ({ onDataLoaded 
           ra: raNum,
           dec: decNum,
           mission: selectedMission,
-          radius: searchRadius,
-          max_results: maxResults,
-          ...getFilterParams(),
+          ...region,
         });
 
         if (!current()) return;
@@ -760,26 +738,23 @@ const HeasarcBrowserPanel: React.FC<HeasarcBrowserPanelProps> = ({ onDataLoaded 
           <TextField
             label="Search Radius (degrees)"
             value={searchRadius}
-            onChange={(e) => setSearchRadius(parseFloat(e.target.value) || 0.5)}
+            onChange={(e) => setSearchRadius(e.target.value)}
             size="small"
             sx={{ width: 200 }}
             type="number"
             slotProps={{
-              htmlInput: { step: 0.1, min: 0.01, max: 10 }
+              htmlInput: { step: 'any', min: 0, max: 10 }
             }}
           />
           <TextField
             label="Max Results"
             value={maxResults}
-            onChange={(e) => {
-              const val = parseInt(e.target.value, 10);
-              if (!isNaN(val) && val > 0) setMaxResults(val);
-            }}
+            onChange={(e) => setMaxResults(e.target.value)}
             size="small"
             sx={{ width: 140 }}
             type="number"
             slotProps={{
-              htmlInput: { min: 1, step: 50 }
+              htmlInput: { min: 1, max: 1000, step: 1 }
             }}
           />
         </Box>
@@ -808,7 +783,7 @@ const HeasarcBrowserPanel: React.FC<HeasarcBrowserPanelProps> = ({ onDataLoaded 
                   type="number"
                   placeholder="e.g., 1000"
                   slotProps={{
-                    htmlInput: { min: 0, step: 100 }
+                    htmlInput: { min: 0, max: 1e9, step: 'any' }
                   }}
                 />
                 <TextField
@@ -852,11 +827,15 @@ const HeasarcBrowserPanel: React.FC<HeasarcBrowserPanelProps> = ({ onDataLoaded 
         </Box>
       )}
 
+      {searchMode !== 'obsid' && regionError && (
+        <Alert severity="warning" sx={{ mb: 2 }}>{regionError}</Alert>
+      )}
+
       {/* Search Button */}
       <Button
         variant="contained"
         onClick={handleSearch}
-        disabled={isSearching}
+        disabled={searchDisabled}
         fullWidth
         startIcon={isSearching ? <CircularProgress size={20} /> : <SearchIcon />}
         sx={{ mb: 3 }}

@@ -150,7 +150,13 @@ From URL
    waiting for submission to finish.
 
 Browse HEASARC
-   Search the HEASARC archive and browse an observation. Select one event
+   Search by source name, coordinates or exact observation ID. For name
+   and coordinate searches, enter a radius greater than zero and at most
+   10 degrees. **Max Results** accepts whole numbers from 1 to 1,000.
+   The project keeps these settings when you switch tabs or reopen it.
+   Exact **ObsID** lookups ignore the radius, result limit and filters.
+
+   Select an observation and browse its files. Select one event
    file and click **Download** to save it. After the download completes, use
    **Local File** to open the saved file. Downloads can be up to 20 GiB.
    The event reader limits both input and decoded data to 8 GiB, including

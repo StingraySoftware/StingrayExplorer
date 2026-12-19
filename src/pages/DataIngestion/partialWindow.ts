@@ -37,11 +37,15 @@ export function acceptsPreview(key: string, initial: number): boolean {
 
 // Keep the original numeric workspace keys. An unfinished number must
 // survive navigation and reopening without turning back into a default.
-export function usePartialInput(key: string, initial: number) {
+export function useNumericDraft(key: string, initial: number): PartialInput {
   const snapshot = useCallback(() => readWorkspaceField(key), [key]);
   const saved = useSyncExternalStore(subscribeWorkspaceFields, snapshot, snapshot);
-  const input: PartialInput = saved === undefined ? initial :
+  return saved === undefined ? initial :
     typeof saved === 'number' && Number.isFinite(saved) ? saved : '';
+}
+
+export function usePartialInput(key: string, initial: number) {
+  const input = useNumericDraft(key, initial);
   const update = useCallback((value: PartialInput, source: 'manual' | 'automatic' = 'manual') => {
     setWorkspaceFields({ [key]: value, [key + ':automatic']: source === 'automatic' });
   }, [key]);
