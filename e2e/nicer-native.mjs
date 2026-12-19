@@ -7,14 +7,16 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { nativeMacosPicker } from './native-macos-picker.mjs';
+import { captureProcessTree, remainingProcessTree } from './native-process-lifetime.mjs';
 
 const { values } = parseArgs({ options: {
   root: { type: 'string' }, 'tools-dir': { type: 'string' }, output: { type: 'string' },
-  project: { type: 'string' },
+  project: { type: 'string' }, python: { type: 'string' },
 } });
 assert.ok(values.output, 'Pass an unused output directory');
 const root = values.root ? resolve(values.root) : resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const output = resolve(values.output);
+const hostPython = values.python ?? join(root, '.pixi/envs/default/bin/python');
 await mkdir(output);
 const requireProject = createRequire(join(root, 'package.json'));
 const requireTools = values['tools-dir'] ? createRequire(join(resolve(values['tools-dir']), 'package.json')) : requireProject;
@@ -31,6 +33,10 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const sha = async path => createHash('sha256').update(await readFile(path)).digest('hex');
 const observations = [];
 let app, page, child;
+let ownedProcesses = [];
+function rememberProcesses() {
+  if (child && child.exitCode === null) ownedProcesses = captureProcessTree(hostPython, child.pid, ownedProcesses);
+}
 
 function record(label, value) {
   observations.push({ label, value });
@@ -83,14 +89,17 @@ async function launch(profile) {
     args: [root, `--user-data-dir=${join(output, profile)}`], timeout: 120_000,
   });
   child = app.process();
+  rememberProcesses();
   page = await app.firstWindow();
   page.setDefaultTimeout(60_000);
   await page.waitForURL(url => url.origin === 'http://localhost:5173');
   const ready = await until(() => page.evaluate(() => window.electronAPI.getBackendStatus()),
     status => status.phase === 'ready', 'native authenticated backend');
+  rememberProcesses();
   record('actual Electron and backend ready', { generation: ready.generation });
 }
 async function quit() {
+  rememberProcesses();
   let requestError;
   const requested = app.evaluate(({ app }) => app.quit()).catch(error => { requestError = error; });
   await until(async () => {
@@ -105,6 +114,9 @@ async function quit() {
   }, code => code === 0, 'clean native quit', 60_000);
   await requested;
   if (requestError && child.exitCode !== 0) throw requestError;
+  const remaining = await until(() => remainingProcessTree(hostPython, ownedProcesses), ids => ids.length === 0, 'owned native processes to exit', 15_000);
+  assert.deepEqual(remaining, []);
+  ownedProcesses = [];
   record('native quit', child.exitCode);
 }
 async function plotRows() {
@@ -198,9 +210,11 @@ try {
   await page?.screenshot({ path: join(output, 'failure.png') }).catch(() => {});
   throw error;
 } finally {
+  rememberProcesses();
   if (child && child.exitCode === null) {
     await Promise.race([app?.close().catch(() => {}), pause(5_000)]);
-    if (child.exitCode === null) child.kill('SIGTERM');
   }
+  const remaining = remainingProcessTree(hostPython, ownedProcesses, true);
   await new Promise(resolve => server.httpServer.close(resolve));
+  assert.deepEqual(remaining, [], 'isolated native test descendants');
 }
