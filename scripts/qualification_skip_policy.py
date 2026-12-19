@@ -62,19 +62,22 @@ GIT_CASES = (
 
 WINDOWS_NTFS_CASES = (
     "test_windows_drive_root_is_really_pinned",
-    "test_windows_v3_grant_pins_read_identity_and_closes_handles",
-    "test_windows_v3_grants_reject_stale_file_and_parent_identities",
     "test_windows_v3_grant_rejects_malformed_and_future_tokens",
     "test_windows_publication_is_seekable_verified_and_handle_clean",
     "test_windows_publication_rejects_grant_expired_before_admission",
+    "test_windows_publication_checks_final_reopen_identity",
+    "test_windows_grants_reject_junction_prefixes",
+)
+
+WINDOWS_MISSION_CASES = (
+    "test_windows_v3_grant_pins_read_identity_and_closes_handles",
+    "test_windows_v3_grants_reject_stale_file_and_parent_identities",
     "test_windows_publication_roundtrips_real_hdf5_file_object_driver",
     "test_windows_publication_enforces_verified_lifecycle_and_nonempty_output",
     "test_windows_publication_refuses_late_target_race_without_replacement",
     "test_windows_publication_cleans_owned_handles_after_writer_failure",
     "test_windows_invalid_stream_mode_closes_every_owned_handle[writer]",
     "test_windows_invalid_stream_mode_closes_every_owned_handle[reader]",
-    "test_windows_publication_checks_final_reopen_identity",
-    "test_windows_grants_reject_junction_prefixes",
 )
 
 POSIX_PUBLICATION_CASES = (
@@ -167,6 +170,10 @@ def _platform_skips(identity):
             "test_windows_secure_publication",
             "Real Windows NTFS handles are required",
             WINDOWS_NTFS_CASES,
+        ) + _cases(
+            "test_windows_mission_files",
+            "Real Windows NTFS handles are required",
+            WINDOWS_MISSION_CASES,
         )
     else:
         symlinks_reason = "Windows symlinks require extra privileges"

@@ -42,6 +42,8 @@ jobs:
         run: >-
           pixi run -e dev pytest -q
           python-backend/tests/test_windows_secure_publication.py
+          python-backend/tests/test_windows_mission_files.py
+          python-backend/tests/test_fits_snapshot_lifetime.py
           python-backend/tests/test_internal_grant_routes.py
           python-backend/tests/test_backend_startup.py
 
@@ -54,6 +56,7 @@ jobs:
           python-backend/services/utility_helpers.py
           python-backend/routes/internal_grant_routes.py
           python-backend/tests/test_windows_secure_publication.py
+          python-backend/tests/test_windows_mission_files.py
           python-backend/tests/test_secure_publication.py
           python-backend/tests/test_internal_grant_routes.py
           python-backend/main.py
@@ -68,6 +71,8 @@ jobs:
           python-backend/services/utility_helpers.py
           python-backend/routes/internal_grant_routes.py
           python-backend/tests/test_windows_secure_publication.py
+          python-backend/tests/test_windows_mission_files.py
+          python-backend/tests/test_fits_snapshot_lifetime.py
           python-backend/tests/test_secure_publication.py
           python-backend/tests/test_internal_grant_routes.py
           python-backend/main.py
