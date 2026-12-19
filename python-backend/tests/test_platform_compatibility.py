@@ -1,6 +1,10 @@
 """Platform boundary regressions that retain numerical and identity assertions."""
 
 import ast
+import os
+import secrets
+import shutil
+from hashlib import sha256
 from pathlib import Path
 import platform
 import re
@@ -16,23 +20,35 @@ from services.project_compatibility import SUPPORTED
 from services.state_manager import StateManager
 from services.utility_helpers import verify_file_grant
 from tests.file_grants import sign_grant
+from tests.mission_rxte import OBSERVATION, SHA256, local_epoch_events, observed_window
+from tests.mission_session import grant_session as grant_session
+from services.utility_helpers import FILE_GRANT_SECRET_ENV
 from packaging.version import Version
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_manual_gti_upstream_precision_is_independent_of_native_longdouble(monkeypatch):
+def test_manual_gti_upstream_precision_is_independent_of_native_longdouble():
     original = gti_service.split_gtis_by_exposure
     observed = []
 
-    def capture(gtis, *args, **kwargs):
-        observed.append(gtis.dtype)
-        return original(gtis, *args, **kwargs)
+    def observe(frame, event, result):
+        if event == "call" and frame.f_code is original.__code__:
+            observed.append(next(value.dtype for value in frame.f_locals.values()
+                                 if isinstance(value, np.ndarray)))
 
-    monkeypatch.setattr(gti_service, "split_gtis_by_exposure", capture)
-    source = np.array([[50000.0, 50001.8]], dtype=np.longdouble)
+    recorded = local_epoch_events().gti[0]
+    start = int(np.ceil(recorded[0]))
+    assert start + 96 <= recorded[1]
+    event = observed_window(intervals=((start, start + 96),))
+    source = np.asarray(event.gti, dtype=np.longdouble)
     before = source.copy()
-    result = GTIService(StateManager()).split_by_exposure(source, 0.3)
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        result = GTIService(StateManager()).split_by_exposure(source, 16)
+    finally:
+        sys.setprofile(previous)
     assert result["success"], result
     assert result["data"]["chunk_count"] == 6
     assert result["data"]["source_exposure_s"] == pytest.approx(
@@ -42,18 +58,21 @@ def test_manual_gti_upstream_precision_is_independent_of_native_longdouble(monke
     np.testing.assert_array_equal(source, before)
 
 
-def test_independent_native_grant_signer_roundtrips_unicode_and_spaces(
-    tmp_path, monkeypatch
-):
-    secret = "cross-platform-synthetic-test-secret-32-bytes"
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", secret)
-    path = tmp_path / "observation Ω with spaces.evt"
-    path.write_bytes(b"original observation")
-    grant = sign_grant(secret, path, "read")
-    assert (
-        verify_file_grant(str(path), grant, access="read", must_exist=True)
-        == path.resolve()
-    )
+def _native_unicode_grant(directory):
+    # This child owns the fresh test-only grant signing authority. The parent
+    # process's credentials are never read or changed.
+    secret = secrets.token_hex(32)
+    os.environ[FILE_GRANT_SECRET_ENV] = secret
+    path = directory / "observation Ω with spaces.evt.gz"
+    shutil.copyfile(OBSERVATION, path)
+    assert sha256(path.read_bytes()).hexdigest() == SHA256
+    token = sign_grant(secret, path, "read")
+    assert verify_file_grant(str(path), token, access="read", must_exist=True) == path.resolve()
+    assert sha256(path.read_bytes()).hexdigest() == SHA256
+
+
+def test_independent_native_grant_signer_roundtrips_unicode_and_spaces(tmp_path, grant_session):
+    grant_session.submit(_native_unicode_grant, tmp_path).result(timeout=60)
 
 
 def test_full_suite_ci_matrix_matches_every_supported_stingray_release():
