@@ -294,6 +294,18 @@ clock. Recompute under a new name to check for boundary changes.
 For example, the RXTE M82 data have 9,900 complete 0.01 s segments.
 Only 466 contain the two or more photons required for a colour measurement.
 Individual colours can still be undefined when either band is empty.
+If the two colours are valid in different segments, only the time plots
+and any available hardness-intensity pairs can be drawn.
+
+Stingray can accept a segment that extends slightly past a GTI stop.
+If it reaches into another GTI, Explorer runs the same estimators on
+separate photon lists at that boundary. Each photon belongs to its own
+half-open GTI. The rate still uses the nominal segment duration, while
+the reported exposure excludes time outside the GTI. The warning and
+``isolated_gti_boundaries`` parameter identify these calculations. For
+comparison in Python, filter each GTI separately before calling
+``get_color_evolution`` and ``get_intensity_evolution``. An unrestricted
+call across such a boundary can count a photon twice.
 
 On **Dead Time Corrections**, **Show Zhang model** overlays the predicted
 Leahy noise for the non-paralyzable detector. The dashed line marks the

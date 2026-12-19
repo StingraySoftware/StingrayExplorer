@@ -315,8 +315,9 @@ def localize_fft_clock(intervals, segment_size, *working_events):
     Stingray steps through each GTI with arange. At a large starting epoch
     the rounded increment can move photons to other bins over many segments.
     Keep the existing arrays for exactly representable steps or clocks already
-    close to zero. This is only for frequency-domain outputs, never a change
-    to the source MJDREF or to saved photon and selection times.
+    close to zero. Time-domain callers must add the returned origin back
+    to reported times. The source MJDREF, saved photons and selection times
+    are unchanged.
     """
     start = intervals[0, 0]
     starts = intervals[:, 0]

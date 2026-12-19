@@ -39,7 +39,7 @@ from models.event_selection import NonSpectralEventSelection
 
 from .analysis_helpers import analysis_event_copy, collect_warnings, finite_list, localize_fft_clock
 from .base_service import BaseService
-from .energy_grid import GTI_EPSILON, segment_grid_error
+from .energy_grid import GTI_EPSILON, segment_counts, segment_grid_error
 from .event_selection import selection_record
 from .scientific_compatibility import time_segmented_events
 from .stored_results import output_name_error, publish_record, stored_result_field
@@ -101,6 +101,38 @@ def _segment_edges(gti: np.ndarray, segment_size: Optional[float]):
     from stingray.gti import time_intervals_from_gtis
 
     return time_intervals_from_gtis(gti, segment_size)
+
+
+def _segment_groups(events, size, stops):
+    """Split only where a nominal window extends into a later GTI.
+
+    Stingray accepts slightly short GTIs but searches the entire event list
+    up to the nominal stop. Separate the photons at each affected boundary
+    while retaining its normal segment duration and Poisson estimator.
+    """
+    gti = events.gti
+    if size is None or len(gti) == 1:
+        yield events, slice(None)
+        return
+    counts = segment_counts(gti, size).astype(np.intp)
+    ends = np.cumsum(counts)
+    if ends[-1] != len(stops):
+        raise ValueError("Cannot associate the colour segments with their GTIs")
+    candidates = np.flatnonzero(counts[:-1])
+    split = candidates[stops[ends[candidates] - 1] > gti[candidates + 1, 0]] + 1
+    if not split.size:
+        yield events, slice(None)
+        return
+
+    first = start = 0
+    for last in np.append(split, len(gti)):
+        end = ends[last - 1]
+        intervals = gti[first:last]
+        lo, hi = np.searchsorted(events.time, [intervals[0, 0], intervals[-1, 1]])
+        group = events.apply_mask(slice(lo, hi))
+        group.gti = intervals
+        yield group, slice(start, end)
+        first, start = last, end
 
 
 class ColorService(BaseService):
@@ -279,57 +311,73 @@ class ColorService(BaseService):
             # returns no results at all and the colour estimators fail while
             # unpacking them; say why before calling Stingray.
             planned_starts, planned_stops = _segment_edges(gti, size)
-            if not np.any(
-                _kept_segments(
-                    np.asarray(segmented.time), planned_starts, planned_stops
-                )
-            ):
-                return self.create_result(
-                    False,
-                    None,
-                    _NO_SEGMENT_MESSAGE,
-                    None,
-                )
-            del planned_starts, planned_stops
             stingray_messages: List[str] = []
+            pieces = []
+            n_skipped = 0
+            isolated = 0
+
+            def measured(estimator, bands, left, right, count):
+                starts, stops, values, errors = estimator(
+                    bands, segment_size=size, use_pi=use_pi
+                )
+                if (
+                    np.size(values) != count
+                    or np.size(errors) != count
+                    or not np.array_equal(starts, left)
+                    or not np.array_equal(stops, right)
+                ):
+                    raise ValueError(
+                        "Stingray returned colours that cannot be matched to their "
+                        "segments; no diagram is shown rather than misplaced points"
+                    )
+                return values, errors
+
             with collect_warnings(stingray_messages):
                 # Empty intervals are counted explicitly below. Do not retain
                 # a separate warning string per interval per colour and rate.
                 filterwarnings("ignore", message=r"Segment .*has one data point or less")
-                starts, stops, color1, color1_err = segmented.get_color_evolution(
-                    [_band_list(color1_soft), _band_list(color1_hard)],
-                    segment_size=size,
-                    use_pi=use_pi,
-                )
-                if has_color2:
-                    _, _, color2, color2_err = segmented.get_color_evolution(
-                        [_band_list(color2_soft), _band_list(color2_hard)],
-                        segment_size=size,
-                        use_pi=use_pi,
+                groups = _segment_groups(segmented, size, planned_stops)
+                for isolated, (group, section) in enumerate(groups):
+                    left, right = planned_starts[section], planned_stops[section]
+                    kept = _kept_segments(group.time, left, right)
+                    count = int(kept.sum())
+                    n_skipped += kept.size - count
+                    if not count:
+                        continue
+                    first = measured(
+                        group.get_color_evolution,
+                        [_band_list(color1_soft), _band_list(color1_hard)],
+                        left, right, count,
                     )
-                _, _, rate, rate_err = segmented.get_intensity_evolution(
-                    _band_list(intensity_band), segment_size=size, use_pi=use_pi
-                )
+                    second = ()
+                    if has_color2:
+                        second = measured(
+                            group.get_color_evolution,
+                            [_band_list(color2_soft), _band_list(color2_hard)],
+                            left, right, count,
+                        )
+                    rates = measured(
+                        group.get_intensity_evolution, _band_list(intensity_band),
+                        left, right, count,
+                    )
+                    pieces.append((left[kept], right[kept], *first, *rates, *second))
 
-            kept = _kept_segments(np.asarray(segmented.time), starts, stops)
-            n_kept = int(np.count_nonzero(kept))
-            arrays = [color1, color1_err, rate, rate_err]
-            if has_color2:
-                arrays += [color2, color2_err]
-            if any(np.size(values) != n_kept for values in arrays):
-                return self.create_result(
-                    False,
-                    None,
-                    "Stingray returned colours that cannot be matched to their "
-                    "segments; no diagram is shown rather than misplaced points",
-                    None,
-                )
-            if n_kept == 0:
+            if not pieces:
                 return self.create_result(False, None, _NO_SEGMENT_MESSAGE, None)
-            starts = np.asarray(starts)[kept]
-            stops = np.asarray(stops)[kept]
-
-            n_skipped = int(kept.size - n_kept)
+            combined = pieces[0] if len(pieces) == 1 else tuple(
+                np.concatenate(column) for column in zip(*pieces, strict=True)
+            )
+            starts, stops, color1, color1_err, rate, rate_err, *second = combined
+            if has_color2:
+                color2, color2_err = second
+            n_kept = len(starts)
+            del pieces, planned_starts, planned_stops, left, right, group, kept
+            if isolated:
+                warnings.append(
+                    "Stingray's GTI endpoint tolerance reaches a later GTI. "
+                    "The affected intervals were evaluated separately to keep "
+                    "photons in their own GTIs."
+                )
             if n_skipped:
                 warnings.append(
                     f"{n_skipped} segment{'s' if n_skipped != 1 else ''} with at "
@@ -438,6 +486,7 @@ class ColorService(BaseService):
                         "intensity_band": _band_list(intensity_band),
                         "segment_size": size,
                         "segment_origin_s": origin,
+                        **({"isolated_gti_boundaries": isolated} if isolated else {}),
                         "use_pi": bool(use_pi),
                         "hid_color": hid_color,
                         "segmentation": (
