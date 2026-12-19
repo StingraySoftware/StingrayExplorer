@@ -1271,6 +1271,7 @@ class StateManager:
 
     def _check_fit_bins(self, spectrum, fit):
         from .psd_groups import require_unmasked_spectrum
+        from .modeling_service import frequency_grid_encoding, optimizer_frequency_grid
 
         # array_equal can compare the hidden backing values of masked bins.
         require_unmasked_spectrum(spectrum)
@@ -1281,7 +1282,7 @@ class StateManager:
             from .psd_groups import verify_source
 
             parent_id = fit["settings"]["requested"]["grouped_parent_id"]
-            _, _, _, averaging, counts, resolution, _ = verify_source(
+            _, frequency, _, averaging, counts, resolution, _ = verify_source(
                 self, spectrum, parent_id
             )
             if (
@@ -1289,10 +1290,14 @@ class StateManager:
                 or counts[selected].tolist() != fit["grouping"]["bin_counts"]
             ):
                 raise ValueError("The Fourier group membership changed during fitting")
+        else:
+            frequency = optimizer_frequency_grid(spectrum)
         if (
             spectrum.norm != fit["norm"]
             or not np.array_equal(averaging, fit["m"])
-            or not np.array_equal(spectrum.freq[selected], fit["freq"])
+            or frequency_grid_encoding(spectrum.freq, frequency, grouped="grouping" in fit)
+            != fit.get("frequency_grid_encoding")
+            or not np.array_equal(frequency[selected], fit["freq"])
             or not np.array_equal(spectrum.power[selected], fit["power"])
         ):
             raise ValueError("The parent spectrum bins changed during analysis")
@@ -1434,7 +1439,7 @@ class StateManager:
             validate_assessment_parent_inputs,
             validate_psd_assessment,
         )
-        from .modeling_service import eligible_psd
+        from .modeling_service import eligible_psd, frequency_grid_encoding
 
         validate_psd_assessment(record)
         with self._lock:
@@ -1484,6 +1489,7 @@ class StateManager:
                 != expected_source["backend_session_id"]
                 or np.any(indices < 0)
                 or np.any(indices >= len(frequency))
+                or frequency_grid_encoding(source.freq, frequency) != parents[0].get("frequency_grid_encoding")
                 or not np.array_equal(frequency[indices], record["freq"])
                 or not np.array_equal(power[indices], record["power"])
                 or averaging != record["m"]

@@ -1262,7 +1262,7 @@ def validate_assessment_parent_inputs(
 
 def validate_assessment_source_input(record, spectrum):
     """Bind an available matching-ID source; historical absence is caller policy."""
-    from .modeling_service import eligible_psd
+    from .modeling_service import eligible_psd, frequency_grid_encoding
 
     identity, frequency, power, averages = eligible_psd(spectrum)
     if (
@@ -1276,6 +1276,7 @@ def validate_assessment_source_input(record, spectrum):
     if (
         np.any(indices < 0)
         or np.any(indices >= len(frequency))
+        or frequency_grid_encoding(spectrum.freq, frequency) != record["input_snapshot"]["null_fit"].get("frequency_grid_encoding")
         or not _equal(frequency[indices], record["freq"])
         or not _equal(power[indices], record["power"])
         or averages != record["m"]

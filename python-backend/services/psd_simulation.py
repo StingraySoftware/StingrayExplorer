@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .base_service import BaseService
 from .fit_products import fit_identity
-from .modeling_service import eligible_psd
+from .modeling_service import eligible_psd, frequency_grid_encoding
 from .pulsar_products import _snapshot_digest
 from .spectrum_products import _public_lineage
 from .stored_results import output_name_error, publish_record, stored_result_field
@@ -59,6 +59,10 @@ def capture(state, request):
         gti=np.asarray(spectrum.gti, dtype=np.longdouble).astype(str).tolist(),
     )
     warnings = list(parent.get("warnings") or [])
+    encoding = frequency_grid_encoding(spectrum.freq, frequency)
+    if encoding is not None:
+        lineage["frequency_grid_encoding"] = encoding
+        warnings.append("The native source Fourier coordinates are evaluated at their nearest float64 centers in this simulation.")
     # The last irfft ordinate has no imaginary part. Always include a
     # zero Nyquist bin so the final measured bin retains both quadratures.
     shape = np.zeros(n // 2)

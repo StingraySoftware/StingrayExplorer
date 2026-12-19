@@ -6,7 +6,7 @@ import numpy as np
 
 from models.posterior import PsdSampleRequest
 from services.base_service import BaseService
-from services.modeling_service import eligible_psd
+from services.modeling_service import eligible_psd, frequency_grid_encoding
 from services import psd_groups
 
 MAX_TOTAL_DRAWS = 250_000
@@ -135,6 +135,8 @@ class PosteriorService(BaseService):
         if (
             np.any(indices < 0)
             or np.any(indices >= len(frequencies))
+            or frequency_grid_encoding(spectrum.freq, frequencies, grouped="grouping" in fit)
+            != fit.get("frequency_grid_encoding")
             or not np.array_equal(frequencies[indices], fit["freq"])
             or not np.array_equal(powers[indices], fit["power"])
             or averages != fit["m"]

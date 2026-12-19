@@ -27,10 +27,16 @@ ancestor does not make it eligible. Invalid or uncertain sampling information
 is not replaced by an assumed averaging factor.
 
 The supported normalizations are Leahy, fractional rms, absolute rms and
-unnormalized powers. The optimizer uses float64 arithmetic. A stored frequency
-or power that cannot be represented exactly in float64 is refused rather than
-silently rounded; accepted input snapshots retain their stored dtypes. Each fit
-is limited to 100,000 selected bins.
+unnormalized powers. The optimizer uses float64 arithmetic. Observed powers
+must be exactly representable in float64. On platforms with wider native
+floating-point coordinates, the backend can verify an original uniform
+Fourier grid exactly from its native bin width and Fourier length. It can
+also verify the exact native centers of a whole-number linear rebin of that
+grid. The model uses the nearest float64 centers only after these checks.
+The source spectrum retains its native coordinate dtype and values, and the
+fit records the source precision and model evaluation encoding. Other
+extended-precision frequency coordinates are refused. Each fit is limited
+to 100,000 selected bins.
 
 Grouped Gamma likelihood
 ------------------------

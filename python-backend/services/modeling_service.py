@@ -34,6 +34,63 @@ def _require_float64_exact(array, label):
         )
 
 
+def optimizer_frequency_grid(spectrum):
+    """Use float64 only for an exactly identified native Fourier grid.
+
+    Stingray can produce a wider-than-float64 frequency axis on native x86.
+    Validate its original FFT coordinates in their own precision before a
+    model uses the nearest float64 centers. Do not round arbitrary axes.
+    """
+    frequency = np.asarray(spectrum.freq)
+    try:
+        _require_float64_exact(frequency, "frequencies")
+        return frequency
+    except ValueError as loss:
+        if (
+            frequency.dtype.kind != "f"
+            or np.finfo(frequency.dtype).nmant <= np.finfo(np.float64).nmant
+            or frequency.ndim != 1
+            or not np.isfinite(frequency).all()
+        ):
+            raise
+        n = np.asarray(getattr(spectrum, "n", None))
+        dt = np.asarray(getattr(spectrum, "dt", None))
+        df = np.asarray(getattr(spectrum, "df", None))
+        if (
+            any(value.ndim != 0 or value.dtype.kind not in "fiu" or not np.isfinite(value)
+                for value in (n, dt, df))
+            or n < 4 or n > 2**53 - 1 or n != int(n)
+            or dt <= 0 or df <= 0
+            or len(frequency) != (int(n) - 1) // 2
+        ):
+            raise loss
+        native = frequency.dtype.type
+        fundamental = native(1) / (native(n) * native(dt))
+        expected = np.arange(1, len(frequency) + 1, dtype=frequency.dtype) * fundamental
+        if native(df) != fundamental or not np.array_equal(frequency, expected):
+            raise loss
+        with np.errstate(over="ignore", invalid="ignore"):
+            evaluated = frequency.astype(np.float64)
+        if (
+            not np.isfinite(evaluated).all()
+            or np.any(evaluated <= 0)
+            or np.any(np.diff(evaluated) <= 0)
+        ):
+            raise loss
+        return evaluated
+
+
+def frequency_grid_encoding(source_frequency, evaluated_frequency, *, grouped=False):
+    """Declare a verified grid conversion without changing source coordinates."""
+    if np.array_equal(source_frequency, evaluated_frequency):
+        return None
+    return {
+        "grid": "grouped_linear_fourier_centers" if grouped else "original_uniform_fourier",
+        "source_precision_bits": np.finfo(np.asarray(source_frequency).dtype).nmant + 1,
+        "model_frequency_dtype": "float64",
+    }
+
+
 def _reject_correction_flags(metadata):
     for key in ("white_noise_subtracted", "noise_subtracted", "deadtime_corrected"):
         value = (
@@ -111,9 +168,8 @@ def eligible_psd(spectrum):
     psd_groups.require_unmasked_spectrum(spectrum)
     if np.ma.isMaskedArray(spectrum.freq) or np.ma.isMaskedArray(spectrum.power):
         raise ValueError("PSD fitting does not support masked frequency or power bins")
-    frequency = np.asarray(spectrum.freq)
+    frequency = optimizer_frequency_grid(spectrum)
     power = np.asarray(spectrum.power)
-    _require_float64_exact(frequency, "frequencies")
     _require_float64_exact(power, "powers")
     if (
         frequency.ndim != 1
@@ -257,6 +313,7 @@ def compute_psd_fit(payload, emit=None):
         m=payload["m"],
         frequency_indices=payload["frequency_indices"],
         norm=payload["norm"],
+        frequency_encoding=payload.get("frequency_grid_encoding"),
     )
     if emit is not None:
         emit("progress", (0.95, "Preparing the immutable fit result"))
@@ -370,6 +427,9 @@ class ModelingService(BaseService):
                 "power": np.array(power[start:stop], copy=True),
                 "m": averages,
                 "frequency_indices": np.arange(start, stop, dtype=np.int64),
+                "frequency_grid_encoding": frequency_grid_encoding(
+                    spectrum.freq, frequency, grouped=request.grouped_parent_id is not None
+                ),
             }
 
     def _publish(self, payload, outcome):
@@ -387,6 +447,7 @@ class ModelingService(BaseService):
             or record["settings"]["requested"] != request
             or record["norm"] != payload["norm"]
             or record["m"] != payload["m"]
+            or record.get("frequency_grid_encoding") != payload.get("frequency_grid_encoding")
             or not np.array_equal(
                 record["input_snapshot"]["frequency_indices"],
                 payload["frequency_indices"],

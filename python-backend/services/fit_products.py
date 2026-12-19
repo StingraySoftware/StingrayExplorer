@@ -25,6 +25,10 @@ from .spectrum_products import _plain, _public_lineage, _unit
 FIT_SCHEMA = "stingray-explorer.psd-fit.v1"
 FIT_OPERATION = "modeling_psd_fit"
 MAX_FIT_BINS = 100_000
+FOURIER_GRID_ROUNDING_WARNING = (
+    "The source Fourier frequency coordinates retain their native precision; "
+    "the fitted model uses their nearest float64 centers."
+)
 PARAMETER_CONVENTION = {
     "frequency_evaluation": "Mean model evaluated at original Fourier-bin centers; no finite-window convolution or frequency-bin integration",
     "power_law": "A * (frequency / 1 Hz) ** (-index)",
@@ -570,6 +574,23 @@ def validate_psd_fit(record):
         not isinstance(item, str) for item in warnings
     ):
         raise ValueError("Invalid saved PSD fit warnings")
+    encoding = record.get("frequency_grid_encoding")
+    if encoding is not None:
+        if (
+            not isinstance(encoding, dict)
+            or set(encoding) != {"grid", "source_precision_bits", "model_frequency_dtype"}
+            or encoding.get("grid") != (
+                "grouped_linear_fourier_centers" if "grouping" in record else "original_uniform_fourier"
+            )
+            or not _integer(encoding.get("source_precision_bits"), 54)
+            or encoding["source_precision_bits"] > 113
+            or encoding.get("model_frequency_dtype") != "float64"
+            or frequency.dtype != np.dtype(np.float64)
+            or FOURIER_GRID_ROUNDING_WARNING not in warnings
+        ):
+            raise ValueError("Invalid saved PSD fit Fourier grid evaluation encoding")
+    elif "frequency_grid_encoding" in record or FOURIER_GRID_ROUNDING_WARNING in warnings:
+        raise ValueError("Missing PSD fit Fourier grid evaluation encoding")
     provenance = _mapping(record.get("provenance"), "provenance")
     if (
         provenance.get("operation") != FIT_OPERATION
@@ -588,9 +609,10 @@ def validate_psd_fit(record):
             or not _text(original.get("result_id"))
             or not _text(original.get("backend_session_id"))
             or psd_groups.LIMITATION not in warnings
+            or (encoding is not None and (lineage.get("parameters") or {}).get("log") is not False)
         ):
             raise ValueError("Invalid original spectrum for grouped likelihood")
-    if model in builder.MODELS or "grouping" in record:
+    if model in builder.MODELS or "grouping" in record or encoding is not None:
         from models.modeling import PsdFitRequest
 
         request = PsdFitRequest.model_validate(settings["requested"])
@@ -630,6 +652,8 @@ def _effective_settings(record, norm, m, indices):
         "model": record["model"],
         "norm": norm,
         "m": float(m),
+        **({"frequency_grid_encoding": deepcopy(record["frequency_grid_encoding"])}
+           if "frequency_grid_encoding" in record else {}),
         **(
             {
                 "averaging": "temporal m times fourier_bins",
@@ -667,9 +691,13 @@ def build_psd_fit_record(
     m,
     frequency_indices,
     norm=None,
+    frequency_encoding=None,
 ):
     """Stamp a detached record without changing the parent or optimizer output."""
     record = deepcopy(math_result)
+    if frequency_encoding is not None:
+        record["frequency_grid_encoding"] = deepcopy(frequency_encoding)
+        record["warnings"] = [*record.get("warnings", []), FOURIER_GRID_ROUNDING_WARNING]
     for key, value in (
         ("freq", freq),
         ("power", power),

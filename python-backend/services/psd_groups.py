@@ -108,6 +108,7 @@ def verify_source(state, spectrum, expected_original=None):
     """Reconstruct every group against the identified unrebinned spectrum."""
     from .modeling_service import (
         eligible_psd,
+        frequency_grid_encoding,
         _reject_correction_flags,
         _require_float64_exact,
     )
@@ -150,7 +151,7 @@ def verify_source(state, spectrum, expected_original=None):
         _reject_correction_flags(value)
     resolution = float(original.df)
     require_unmasked_spectrum(spectrum)
-    for values in (spectrum.freq, spectrum.power, spectrum.m, spectrum.k):
+    for values in (spectrum.power, spectrum.m, spectrum.k):
         if np.ma.isMaskedArray(values):
             raise ValueError("Grouped spectra cannot contain masked data")
         _require_float64_exact(np.asarray(values), "group values")
@@ -202,6 +203,34 @@ def verify_source(state, spectrum, expected_original=None):
         np.broadcast_to(spectrum.m, frequency.shape), counts.astype(float) * temporal
     ):
         raise ValueError("Grouped spectrum widths and averaging disagree")
+    try:
+        _require_float64_exact(frequency, "group values")
+    except ValueError as loss:
+        # Stingray's integer linear rebin uses its original native grid to
+        # construct centers. A non-binary original resolution can retain
+        # extra precision at that stage on x86. Verify those exact centers,
+        # not just their rounded coordinates or approximate membership.
+        original_frequency = np.asarray(original.freq)
+        if (
+            params.get("log") is not False
+            or frequency.dtype != original_frequency.dtype
+            or frequency_grid_encoding(original_frequency, freq) is None
+            or not np.isfinite(frequency).all()
+        ):
+            raise
+        native_resolution = original_frequency.dtype.type(original.df)
+        group_width = native_resolution * int(factor)
+        first_center = (original_frequency[0] - 0.5 * native_resolution) + 0.5 * group_width
+        expected = np.arange(len(frequency)) * group_width + first_center
+        if spectrum.df != group_width or not np.array_equal(frequency, expected):
+            raise loss
+        frequency = frequency.astype(np.float64)
+        if (
+            not np.isfinite(frequency).all()
+            or np.any(frequency <= 0)
+            or np.any(np.diff(frequency) <= 0)
+        ):
+            raise loss
     group = geometry(frequency, temporal, counts, resolution)
     starts = np.cumsum(counts) - counts + group["first_fourier_bin"] - 1
     end = int(starts[-1] + counts[-1])
