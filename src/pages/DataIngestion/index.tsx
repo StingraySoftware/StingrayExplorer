@@ -87,6 +87,7 @@ import DerivedEventListsPanel, { describeLineage } from '@/components/analysis/D
 import type { GrantedFileSelection } from '@/components/utilities/GrantedFileField';
 import { batchFileOverLimit, exceedsEventLimit, exportRowWarning, recommendPartialLoading } from './sizeLimits';
 import { describeFileTiming, describeRowRequest } from './filePreview';
+import { partialInput, partialWindowError, usePartialInput, type PartialWindow } from './partialWindow';
 import HeasarcBrowserPanel from './HeasarcBrowserPanel';
 import EnergyCalibration from '@/components/analysis/EnergyCalibration';
 import LightcurveFilePanel from './LightcurveFilePanel';
@@ -137,8 +138,8 @@ const requestedColumns = (names?: string[]): string[] | undefined => {
 
 type PerFileUiConfig = Omit<
   Partial<SingleFileConfig>,
-  'file_path' | 'file_grant' | 'name' | 'rmf_file' | 'rmf_grant'
->;
+  'file_path' | 'file_grant' | 'name' | 'rmf_file' | 'rmf_grant' | keyof PartialWindow
+> & PartialWindow;
 
 type LegacySaveFormat = Extract<UtilityExportFormat, 'hdf5' | 'ecsv'>;
 
@@ -287,11 +288,11 @@ const DataIngestionPage: React.FC = () => {
   // True lazy loading options
   const [useTrueLazyLoading, setUseTrueLazyLoading] = useWorkspaceState<boolean>('DataIngestion:useTrueLazyLoading', false);
   const [trueLazyMode, setTrueLazyMode] = useWorkspaceState<'time_range' | 'event_count'>('DataIngestion/index.tsx:trueLazyMode:11', 'time_range');
-  const [timeRangeStart, setTimeRangeStart] = useWorkspaceState<number>('DataIngestion/index.tsx:timeRangeStart:12', 0);
-  const [timeRangeEnd, setTimeRangeEnd] = useWorkspaceState<number>('DataIngestion/index.tsx:timeRangeEnd:13', 100);
+  const [timeRangeStart, setTimeRangeStart] = usePartialInput('DataIngestion/index.tsx:timeRangeStart:12', 0);
+  const [timeRangeEnd, setTimeRangeEnd] = usePartialInput('DataIngestion/index.tsx:timeRangeEnd:13', 100);
   const [scanAllTimes, setScanAllTimes] = useWorkspaceState('DataIngestion:scanAllTimes', false);
-  const [eventCountStart, setEventCountStart] = useWorkspaceState<number>('DataIngestion/index.tsx:eventCountStart:14', 0);
-  const [eventCount, setEventCount] = useWorkspaceState<number>('DataIngestion/index.tsx:eventCount:15', 10000);
+  const [eventCountStart, setEventCountStart] = usePartialInput('DataIngestion/index.tsx:eventCountStart:14', 0);
+  const [eventCount, setEventCount] = usePartialInput('DataIngestion/index.tsx:eventCount:15', 10000);
   const [fileMetadata, setFileMetadata] = useState<FileMetadata | null>(null);
   const [isLoadingMetadata, setIsLoadingMetadata] = useState<boolean>(false);
 
@@ -961,6 +962,19 @@ const DataIngestionPage: React.FC = () => {
     setPerFileRmfSelections((previous) => ({ ...previous, [filePath]: undefined }));
   };
 
+  const sharedWindow: PartialWindow = {
+    use_partial_loading: useTrueLazyLoading, partial_mode: trueLazyMode,
+    time_range_start: timeRangeStart, time_range_end: timeRangeEnd,
+    event_start_index: eventCountStart, event_count: eventCount,
+  };
+  const totalRows = selectedFiles.length === 1 ? fileMetadata?.total_events : undefined;
+  const sharedError = partialWindowError(sharedWindow, totalRows);
+  const individualError = !useSameSettings && selectedFiles.map((file, index) => {
+    const error = partialWindowError(perFileConfigs[file.path] ?? {});
+    return error && `File ${index + 1} — ${error}`;
+  }).find(Boolean);
+  const selectionError = useSameSettings ? sharedError : individualError;
+
   // Handle loading files (single or batch) - submits background jobs
   const handleLoadFile = async (): Promise<void> => {
     if (!isBackendEpochCurrent(selectionEpoch.current)) {
@@ -971,6 +985,11 @@ const DataIngestionPage: React.FC = () => {
     }
     if (selectedFiles.length === 0) {
       showAlert('Please select a file first', 'warning');
+      return;
+    }
+
+    if (selectionError) {
+      showAlert(selectionError, 'warning');
       return;
     }
 
@@ -1009,8 +1028,9 @@ const DataIngestionPage: React.FC = () => {
       // File count determines the endpoint, not which settings are active.
       const buildFileConfig = (file: GrantedFileSelection): BatchFileConfig => {
         const perFile = perFileConfigs[file.path] || {};
-        const partial = useSameSettings ? useTrueLazyLoading : !!perFile.use_partial_loading;
-        const mode = useSameSettings ? trueLazyMode : (perFile.partial_mode || 'time_range');
+        const selection = useSameSettings ? sharedWindow : perFile;
+        const partial = !!selection.use_partial_loading;
+        const mode = selection.partial_mode || 'time_range';
         const byTime = partial && mode === 'time_range';
         const byCount = partial && mode === 'event_count';
         const config: BatchFileConfig = {
@@ -1024,11 +1044,11 @@ const DataIngestionPage: React.FC = () => {
           notes: (useSameSettings ? eventNotes : perFile.notes)?.trim() || undefined,
           use_partial_loading: partial,
           partial_mode: mode,
-          time_range_start: byTime ? (useSameSettings ? timeRangeStart : perFile.time_range_start) : undefined,
-          time_range_end: byTime ? (useSameSettings ? timeRangeEnd : perFile.time_range_end) : undefined,
+          time_range_start: byTime ? Number(selection.time_range_start ?? 0) : undefined,
+          time_range_end: byTime ? Number(selection.time_range_end ?? 100) : undefined,
           scan_all_times: byTime && (useSameSettings ? scanAllTimes : !!perFile.scan_all_times),
-          event_start_index: byCount ? (useSameSettings ? eventCountStart : perFile.event_start_index) : undefined,
-          event_count: byCount ? (useSameSettings ? eventCount : perFile.event_count) : undefined,
+          event_start_index: byCount ? Number(selection.event_start_index ?? 0) : undefined,
+          event_count: byCount ? Number(selection.event_count ?? 10000) : undefined,
         };
         // Shared batch response files travel once, at the batch level.
         const rmf = useSameSettings
@@ -1995,7 +2015,7 @@ const DataIngestionPage: React.FC = () => {
                                               </Select>
                                             </FormControl>
                                           </Grid>
-                                          {perFileConfigs[filePath]?.partial_mode === 'time_range' ? (
+                                          {perFileConfigs[filePath]?.partial_mode !== 'event_count' ? (
                                             <>
                                               <Grid size={6}>
                                                 <TextField
@@ -2003,7 +2023,7 @@ const DataIngestionPage: React.FC = () => {
                                                   label="Start (s)"
                                                   type="number"
                                                   value={perFileConfigs[filePath]?.time_range_start ?? 0}
-                                                  onChange={(e) => handlePerFileConfigChange(filePath, { time_range_start: parseFloat(e.target.value) || 0 })}
+                                                  onChange={(e) => handlePerFileConfigChange(filePath, { time_range_start: partialInput(e.target.value) })}
                                                   fullWidth
                                                 />
                                               </Grid>
@@ -2013,7 +2033,7 @@ const DataIngestionPage: React.FC = () => {
                                                   label="End (s)"
                                                   type="number"
                                                   value={perFileConfigs[filePath]?.time_range_end ?? 100}
-                                                  onChange={(e) => handlePerFileConfigChange(filePath, { time_range_end: parseFloat(e.target.value) || 100 })}
+                                                  onChange={(e) => handlePerFileConfigChange(filePath, { time_range_end: partialInput(e.target.value) })}
                                                   fullWidth
                                                 />
                                               </Grid>
@@ -2035,7 +2055,7 @@ const DataIngestionPage: React.FC = () => {
                                                   label="Start Index"
                                                   type="number"
                                                   value={perFileConfigs[filePath]?.event_start_index ?? 0}
-                                                  onChange={(e) => handlePerFileConfigChange(filePath, { event_start_index: parseInt(e.target.value) || 0 })}
+                                                  onChange={(e) => handlePerFileConfigChange(filePath, { event_start_index: partialInput(e.target.value) })}
                                                   fullWidth
                                                 />
                                               </Grid>
@@ -2045,7 +2065,7 @@ const DataIngestionPage: React.FC = () => {
                                                   label="Count"
                                                   type="number"
                                                   value={perFileConfigs[filePath]?.event_count ?? 10000}
-                                                  onChange={(e) => handlePerFileConfigChange(filePath, { event_count: parseInt(e.target.value) || 10000 })}
+                                                  onChange={(e) => handlePerFileConfigChange(filePath, { event_count: partialInput(e.target.value) })}
                                                   fullWidth
                                                 />
                                               </Grid>
@@ -2429,22 +2449,22 @@ const DataIngestionPage: React.FC = () => {
                             label="Start Time (s)"
                             type="number"
                             value={timeRangeStart}
-                            onChange={(e) => setTimeRangeStart(parseFloat(e.target.value) || 0)}
+                            onChange={(e) => setTimeRangeStart(partialInput(e.target.value))}
                             size="small"
                             fullWidth
                             slotProps={{
-                              htmlInput: { min: 0, step: 1 }
+                              htmlInput: { step: 'any' }
                             }}
                           />
                           <TextField
                             label="End Time (s)"
                             type="number"
                             value={timeRangeEnd}
-                            onChange={(e) => setTimeRangeEnd(parseFloat(e.target.value) || 100)}
+                            onChange={(e) => setTimeRangeEnd(partialInput(e.target.value))}
                             size="small"
                             fullWidth
                             slotProps={{
-                              htmlInput: { min: 0, step: 1 }
+                              htmlInput: { step: 'any' }
                             }}
                           />
                         </Box>
@@ -2457,22 +2477,22 @@ const DataIngestionPage: React.FC = () => {
                             label="Start Index"
                             type="number"
                             value={eventCountStart}
-                            onChange={(e) => setEventCountStart(parseInt(e.target.value) || 0)}
+                            onChange={(e) => setEventCountStart(partialInput(e.target.value))}
                             size="small"
                             fullWidth
                             slotProps={{
-                              htmlInput: { min: 0, step: 1000 }
+                              htmlInput: { min: 0, step: 1 }
                             }}
                           />
                           <TextField
                             label="Event Count"
                             type="number"
                             value={eventCount}
-                            onChange={(e) => setEventCount(parseInt(e.target.value) || 10000)}
+                            onChange={(e) => setEventCount(partialInput(e.target.value))}
                             size="small"
                             fullWidth
                             slotProps={{
-                              htmlInput: { min: 1, step: 1000 }
+                              htmlInput: { min: 1, step: 1 }
                             }}
                           />
                         </Box>
@@ -2486,17 +2506,14 @@ const DataIngestionPage: React.FC = () => {
                           mt: 1
                         }}>
                         {trueLazyMode === 'time_range'
-                          ? `Will load events from ${timeRangeStart}s to ${timeRangeEnd}s (${timeRangeEnd - timeRangeStart}s duration). ` +
-                            (fileMetadata?.gti_count !== 0 && timeRangeStart < 1000 && timeRangeEnd < 1000
-                              ? 'With GTIs, both values below 1,000 s are offsets from the first GTI start.'
-                              : 'These are absolute times on the event clock, including TIMEZERO.')
+                          ? 'With GTIs, two values below 1,000 s are offsets from the first GTI start. Otherwise use absolute event times including TIMEZERO.'
                           : 'A row selection retains any source GTIs. Choose a time range to measure a rate.'}
                       </Typography>
                     </Box>
                   )}
 
                   {/* Loading mode indicator */}
-                  {useTrueLazyLoading && !(fileSizeInfo && exceedsEventLimit(fileSizeInfo.file_size_bytes)) &&
+                  {useTrueLazyLoading && !sharedError && !(fileSizeInfo && exceedsEventLimit(fileSizeInfo.file_size_bytes)) &&
                     !batchSizeInfo?.files.some(batchFileOverLimit) && (
                     <Alert
                       severity="success"
@@ -2505,18 +2522,22 @@ const DataIngestionPage: React.FC = () => {
                     >
                       {trueLazyMode === 'time_range'
                         ? `Select events from ${timeRangeStart} s up to but excluding ${timeRangeEnd} s.`
-                        : describeRowRequest(eventCountStart, eventCount, selectedFiles.length === 1 ? fileMetadata?.total_events : undefined)}
+                        : describeRowRequest(Number(eventCountStart), Number(eventCount), totalRows)}
                     </Alert>
                   )}
                 </Box>
               </Collapse>
+
+              {selectionError && selectedFiles.length > 0 && (
+                <Alert severity="warning" sx={{ mb: 2 }}>{selectionError}</Alert>
+              )}
 
               {/* Load Button */}
               <Button
                 variant="contained"
                 onClick={handleLoadFile}
                 // Size checks can change the loading mode. Wait for the final settings.
-                disabled={isLoading || isCheckingFileSize || isCheckingBatchSize || selectedFiles.length === 0}
+                disabled={isLoading || isCheckingFileSize || isCheckingBatchSize || selectedFiles.length === 0 || !!selectionError}
                 fullWidth
                 startIcon={isLoading ? <CircularProgress size={20} /> : <UploadFileIcon />}
               >
