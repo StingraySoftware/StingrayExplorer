@@ -1,7 +1,7 @@
 """Exercise an actual frozen backend without a developer runtime on its PATH.
 
-The Python interpreter running this checker only creates fixtures and drives
-HTTP. The tested executable receives its own isolated working directory and
+The Python interpreter verifies a real observation and drives HTTP. The
+tested executable receives its own isolated working directory and
 environment, and must start both the server and real spawned scientific jobs.
 No existing environment files or application credentials are inspected.
 """
@@ -9,20 +9,22 @@ No existing environment files or application credentials are inspected.
 from __future__ import annotations
 
 import argparse
-import importlib.util
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import platform
 import re
 import secrets
+import shutil
 import signal
 import socket
 import subprocess
 import sys
 import time
 
-from astropy.io import fits
+from astropy import units as u
+from astropy.table import Table
 import httpx
 import numpy as np
 import psutil
@@ -59,29 +61,36 @@ def live_owned_children(identities):
     return remaining
 
 
-def stop_frozen_server(process, executable, identities):
-    """Require an observed normal exit and an empty owned process group."""
+def stop_frozen_server(process, executable, identities, watched_parent=None):
+    """Require an observed normal exit and no surviving owned children."""
     root = psutil.Process(process.pid)
     identity = process_identity(root)
     actual_executable = Path(root.exe()).resolve(strict=True)
     assert actual_executable == executable.resolve(strict=True), (
         f"Expected bundled backend process, found {actual_executable}"
     )
-    process.terminate()
+    if watched_parent is not None:
+        # Windows does not deliver SIGTERM as a graceful Python signal.
+        # Exercise the actual Electron parent-lifetime watchdog instead.
+        watched_parent.stdin.close()
+        assert watched_parent.wait(timeout=10) == 0
+    else:
+        process.terminate()
     exit_code = process.wait(timeout=20)
     assert exit_code == 0, f"Unexpected backend exit code {exit_code}"
 
     def remaining():
         alive = set(live_owned_children(identities))
-        for child in psutil.process_iter(attrs=["pid", "status"]):
-            try:
-                if (
-                    os.getpgid(child.pid) == process.pid
-                    and child.info["status"] != psutil.STATUS_ZOMBIE
-                ):
-                    alive.add(child.pid)
-            except (ProcessLookupError, PermissionError, psutil.NoSuchProcess):
-                pass
+        if sys.platform != "win32":
+            for child in psutil.process_iter(attrs=["pid", "status"]):
+                try:
+                    if (
+                        os.getpgid(child.pid) == process.pid
+                        and child.info["status"] != psutil.STATUS_ZOMBIE
+                    ):
+                        alive.add(child.pid)
+                except (ProcessLookupError, PermissionError, psutil.NoSuchProcess):
+                    pass
         return sorted(alive)
 
     survivors = wait_for(
@@ -93,6 +102,7 @@ def stop_frozen_server(process, executable, identities):
     return {
         "root": {**identity, "executable": str(actual_executable)},
         "exit_code": exit_code,
+        "mechanism": "parent_watchdog" if watched_parent is not None else "sigterm",
         "captured_owned_children": [
             {"pid": pid, "created_at": created_at}
             for pid, created_at in child_identities
@@ -101,25 +111,82 @@ def stop_frozen_server(process, executable, identities):
     }
 
 
-def create_fixture(destination):
-    spec = importlib.util.spec_from_file_location(
-        "workspace_fixture", ROOT / "e2e/create_workspace_fixture.py"
+def measured_observation(destination):
+    sys.path.insert(0, str(ROOT / "python-backend"))
+    try:
+        from tests.mission_rxte import OBSERVATION, SHA256, reference_events
+
+        measured = reference_events()
+        shutil.copyfile(OBSERVATION, destination)
+        assert sha256(destination.read_bytes()).hexdigest() == SHA256
+    finally:
+        sys.path.pop(0)
+    return measured, SHA256
+
+
+def check_measured_grid(measured, parameters, result):
+    """Compare direct and independent Fourier calculations on the same GTI."""
+    from stingray import DynamicalPowerspectrum
+
+    dt = parameters["dt"]
+    segment_size = parameters["segment_size"]
+    direct = DynamicalPowerspectrum(
+        measured.to_lc(dt), segment_size=segment_size, norm="frac"
     )
-    fixture = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(fixture)
-    fixture.create_fixture(destination)
-    # A fine synthetic instrument clock also permits a substantial cancellation
-    # workload without manufacturing millions of input photons.
-    with fits.open(destination, mode="update") as document:
-        document["EVENTS"].header["TIMEDEL"] = 1 / 16_384
-        for hdu in document:
-            hdu.add_checksum()
-        document.flush(output_verify="exception")
+    bins = int(segment_size / dt)
+    segments = int((measured.gti[0, 1] - measured.gti[0, 0]) / segment_size)
+    times = measured.time - measured.gti[0, 0]
+    counts = np.diff(np.searchsorted(times, np.arange(segments * bins + 1) * dt))
+    blocks = counts.reshape(segments, bins)
+    assert blocks.sum() == 3311
+    expected = (
+        2
+        * dt
+        * abs(np.fft.rfft(blocks, axis=1)[:, 1:-1]) ** 2
+        / (bins * blocks.mean() ** 2)
+    )
+    np.testing.assert_array_equal(result["freq"], direct.freq)
+    np.testing.assert_array_equal(result["time"], direct.time)
+    np.testing.assert_allclose(result["dyn_ps"], direct.dyn_ps, rtol=2e-12, atol=2e-15)
+    np.testing.assert_allclose(result["dyn_ps"], expected.T, rtol=2e-12, atol=2e-15)
 
 
-def check_backend(executable: Path, output: Path):
-    if sys.platform not in {"darwin", "linux"}:
-        raise ValueError("The packaged-beta smoke currently certifies POSIX hosts")
+def check_exported_grid(path, result):
+    table = Table.read(path, format="hdf5", path="stingray_explorer/table")
+    matrix = np.asarray(result["dyn_ps"])
+    frequency_indices = np.asarray(table["frequency_index"], dtype=int)
+    time_indices = np.asarray(table["time_index"], dtype=int)
+    assert len(table) == matrix.size
+    assert np.all((0 <= frequency_indices) & (frequency_indices < matrix.shape[0]))
+    assert np.all((0 <= time_indices) & (time_indices < matrix.shape[1]))
+    assert len(set(zip(frequency_indices, time_indices, strict=True))) == matrix.size
+    reconstructed = np.empty_like(matrix)
+    reconstructed[frequency_indices, time_indices] = table["power"]
+    np.testing.assert_array_equal(reconstructed, matrix)
+    np.testing.assert_array_equal(
+        table["freq"], np.asarray(result["freq"])[frequency_indices]
+    )
+    np.testing.assert_array_equal(
+        table["time"], np.asarray(result["time"])[time_indices]
+    )
+    assert table["freq"].unit == u.Hz and table["time"].unit == u.s
+    assert table["power"].unit == u.Hz**-1
+    assert table.meta["result_identity"]["result_id"] == result["result_id"]
+
+
+def windows_system_root():
+    import ctypes
+
+    buffer = ctypes.create_unicode_buffer(32768)
+    size = ctypes.windll.kernel32.GetWindowsDirectoryW(buffer, len(buffer))
+    if not 0 < size < len(buffer):
+        raise OSError("Unable to locate the Windows system directory")
+    return buffer.value
+
+
+def check_backend(executable: Path, output: Path, *, watch_parent=False):
+    if sys.platform not in {"darwin", "linux", "win32"}:
+        raise ValueError("Unsupported native packaged-beta smoke platform")
     executable = executable.resolve(strict=True)
     receipt = json.loads((executable.parent / "build-receipt.json").read_text())
     assert receipt["platform"] == sys.platform, "Frozen platform must match host"
@@ -131,8 +198,8 @@ def check_backend(executable: Path, output: Path):
     empty_path.mkdir()
     cache = isolated / "cache"
     cache.mkdir()
-    observation = output / "synthetic-observation.evt"
-    create_fixture(observation)
+    observation = output / "rxte-m82.evt.gz"
+    measured, observation_sha256 = measured_observation(observation)
     version = json.loads((ROOT / "package.json").read_text())["version"]
     # These are generated test-only credentials. Neither values nor headers are
     # written to logs or reports, and no developer environment is inherited.
@@ -151,6 +218,7 @@ def check_backend(executable: Path, output: Path):
     checks = []
     identities = []
     process = None
+    watched_parent = None
     log = output / "backend.log"
 
     def record(name, **details):
@@ -159,6 +227,26 @@ def check_backend(executable: Path, output: Path):
 
     try:
         with log.open("w") as stream:
+            helper_environment = {"PATH": str(empty_path), "TMPDIR": str(cache)}
+            if sys.platform == "win32":
+                system_root = windows_system_root()
+                environment.update(
+                    SystemRoot=system_root,
+                    WINDIR=system_root,
+                    TEMP=str(cache),
+                    TMP=str(cache),
+                )
+                helper_environment["SystemRoot"] = system_root
+            if sys.platform == "win32" or watch_parent:
+                watched_parent = subprocess.Popen(
+                    [sys.executable, "-B", "-c", "import sys; sys.stdin.buffer.read()"],
+                    cwd=isolated,
+                    env=helper_environment,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                environment["STINGRAY_PARENT_PID"] = str(watched_parent.pid)
             # Avoid the desktop's default port when this check runs beside
             # independent acceptance. Only our child announces readiness after
             # successfully binding; a competing bind fails closed.
@@ -171,7 +259,7 @@ def check_backend(executable: Path, output: Path):
                 env=environment,
                 stdout=stream,
                 stderr=subprocess.STDOUT,
-                start_new_session=True,
+                start_new_session=sys.platform != "win32",
             )
 
             def announced_port():
@@ -222,7 +310,7 @@ def check_backend(executable: Path, output: Path):
                     return granted.json()
 
                 selected = grant(observation, "read")
-                post(
+                loaded = post(
                     "/api/data/load",
                     {
                         "file_path": selected["path"],
@@ -231,7 +319,12 @@ def check_backend(executable: Path, output: Path):
                         "fmt": "ogip",
                     },
                 )
-                record("real granted FITS import succeeds")
+                assert loaded["n_events"] == len(measured.time) == 3518
+                record(
+                    "real granted FITS import succeeds",
+                    sha256=observation_sha256,
+                    events=3518,
+                )
                 parameters = {
                     "event_list_name": "packaged_observation",
                     "dt": 1 / 128,
@@ -271,6 +364,7 @@ def check_backend(executable: Path, output: Path):
                 assert result["success"], result.get("message")
                 for field in ("freq", "time", "dyn_ps"):
                     np.testing.assert_array_equal(result["data"][field], direct[field])
+                check_measured_grid(measured, parameters, direct)
                 assert completed["partial_count"] >= 1
                 record("real frozen spawn worker matches direct scientific arrays")
                 destination = grant(output / "spawned-spectrum.hdf5", "write")
@@ -287,6 +381,7 @@ def check_backend(executable: Path, output: Path):
                 )
                 assert exported["verified"] is True
                 assert exported["result_id"] == result["data"]["result_id"]
+                check_exported_grid(output / "spawned-spectrum.hdf5", result["data"])
                 record("compiled HDF5 export round trip retains frozen worker identity")
 
                 cancelled = post(
@@ -327,7 +422,9 @@ def check_backend(executable: Path, output: Path):
                 process_identity(child)
                 for child in psutil.Process(process.pid).children(recursive=True)
             )
-            shutdown = stop_frozen_server(process, executable, identities)
+            shutdown = stop_frozen_server(
+                process, executable, identities, watched_parent
+            )
             record(
                 "graceful shutdown leaves no owned workers or resource tracker",
                 shutdown=shutdown,
@@ -360,20 +457,37 @@ def check_backend(executable: Path, output: Path):
                 )
             except psutil.NoSuchProcess:
                 pass
-            try:
-                os.killpg(process.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.wait(timeout=5)
-            if live_owned_children(identities):
+            if sys.platform == "win32":
+                # Only terminate this check's captured process identities if
+                # a failed assertion prevented the normal watchdog shutdown.
+                for identity in identities:
+                    try:
+                        child = psutil.Process(identity["pid"])
+                        if child.create_time() == identity["created_at"]:
+                            child.kill()
+                    except psutil.NoSuchProcess:
+                        pass
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5)
+            else:
                 try:
-                    os.killpg(process.pid, signal.SIGKILL)
+                    os.killpg(process.pid, signal.SIGTERM)
                 except ProcessLookupError:
                     pass
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait(timeout=5)
+                if live_owned_children(identities):
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+        if watched_parent is not None and watched_parent.poll() is None:
+            watched_parent.stdin.close()
+            watched_parent.wait(timeout=5)
 
 
 def main():
