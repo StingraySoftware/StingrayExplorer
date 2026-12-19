@@ -8,12 +8,20 @@ import stingray
 import inspect
 import json
 import warnings
+import py_compile
+import shutil
+import subprocess
+import sys
+import threading
+from pathlib import Path
 
 import numpy as np
 import pytest
 from fastapi.routing import APIRoute
 from pydantic import ValidationError
-from stingray import EventList
+from astropy.stats import poisson_conf_interval
+from tests.mission_rxte import observed_window
+from tests.mission_utilities import measured_curve, measured_matrix, measured_energies
 from stingray.utils import (
     baseline_als,
     create_window,
@@ -28,7 +36,6 @@ from stingray.utils import (
 )
 
 import routes.misc_routes as misc_routes
-import services.misc_service as misc_module
 from routes.misc_routes import LinearRebinRequest, PoissonErrorRequest, WindowRequest
 from services.misc_service import (
     LINEAR_REBIN_NEEDS_VARIANCE_INPUT,
@@ -77,24 +84,47 @@ def test_capabilities_are_derived_from_installed_stingray(service):
     assert_json_safe(result)
 
 
-def test_window_capabilities_remain_derivable_without_installed_source(monkeypatch):
-    def unavailable_source(_function):
-        raise OSError("frozen module has no source file")
-
-    monkeypatch.setattr(misc_module.inspect, "getsource", unavailable_source)
-
-    assert misc_module._derive_supported_windows() == SUPPORTED_WINDOWS
+def test_window_capabilities_remain_derivable_without_installed_source(tmp_path):
+    # Exercise genuine, unmodified Stingray bytecode in an isolated package copy.
+    # Frozen applications cannot inspect the original source for window types.
+    package = Path(stingray.__file__).parent
+    copied = tmp_path / "stingray"
+    shutil.copytree(package, copied, ignore=shutil.ignore_patterns("tests", "__pycache__", "*.pyc"))
+    source = copied / "utils.py"
+    py_compile.compile(str(source), cfile=str(copied / "utils.pyc"), doraise=True)
+    source.unlink()  # only this disposable copy; retain the real compiled code
+    script = """
+import inspect, json, sys
+sys.path.insert(0, sys.argv[1])
+from stingray.utils import create_window
+try:
+    inspect.getsource(create_window)
+except (OSError, TypeError):
+    pass
+else:
+    raise AssertionError('The test used source rather than real sourceless bytecode')
+from services.misc_service import MiscService
+from services.state_manager import StateManager
+print(json.dumps(MiscService(StateManager()).capabilities()))
+"""
+    child = subprocess.run([sys.executable, "-B", "-c", script, str(tmp_path)], capture_output=True, text=True, timeout=90)
+    assert child.returncode == 0, child.stderr
+    result = json.loads(child.stdout.splitlines()[-1])
+    assert result["success"]
+    assert tuple(result["data"]["window_types"]) == SUPPORTED_WINDOWS
+    assert result["data"]["provenance"]["stingray_version"] == stingray.__version__
 
 
 def test_numeric_success_payloads_state_units(service):
-    linear = service.linear_rebin([0.5, 1.5], [1.0, 2.0], 2.0, dx=1.0)
+    x, counts, _ = measured_curve(8, 1)
+    linear = service.linear_rebin(x, counts, 2.0, dx=1.0)
     logarithmic = service.logarithmic_rebin(
-        [1.0, 2.0, 3.0, 4.0], [1.0, 2.0, 3.0, 4.0], 0.1, dx=1.0
+        x, counts, 0.1, dx=1.0
     )
-    baseline = service.estimate_baseline(np.arange(8.0), np.linspace(1.0, 2.0, 8))
-    window = service.generate_window(4, "uniform")
-    poisson = service.poisson_errors([0, 4])
-    standard = service.standard_error([[1.0, 2.0], [3.0, 4.0]])
+    baseline = service.estimate_baseline(x, counts)
+    window = service.generate_window(len(counts), "uniform")
+    poisson = service.poisson_errors(counts)
+    standard = service.standard_error(measured_matrix(2, 4, 1))
 
     for result in (linear, logarithmic, baseline, window, poisson, standard):
         assert result["success"], result
@@ -106,15 +136,15 @@ def test_numeric_success_payloads_state_units(service):
 
 
 @pytest.mark.parametrize(
-    "method,analytic_error",
-    [("sum", 2.0 * np.sqrt(2.0)), ("mean", np.sqrt(2.0))],
+    "method", ["sum", "mean"],
 )
 def test_linear_rebin_matches_stingray_bins_and_analytic_uncertainty(
-    service, method, analytic_error
+    service, method
 ):
-    x = np.arange(0.5, 8.5, 1.0)
-    y = np.arange(1.0, 9.0)
-    sigma = np.full(x.size, 2.0)
+    x, y, sigma = measured_curve(8, 1)
+    analytic_error = np.sqrt(y.reshape(-1, 2).sum(axis=1))
+    if method == "mean":
+        analytic_error /= 2
 
     result = service.linear_rebin(
         x,
@@ -152,11 +182,12 @@ def test_linear_rebin_matches_stingray_bins_and_analytic_uncertainty(
 
 
 def test_linear_rebin_rejects_fractional_overlap_uncertainties(service):
+    x, counts, sigma = measured_curve(8, 1)
     result = service.linear_rebin(
-        np.arange(0.5, 8.5),
-        np.ones(8),
+        x,
+        counts,
         2.5,
-        y_error=np.full(8, 2.0),
+        y_error=sigma,
         dx=1.0,
     )
     assert not result["success"]
@@ -165,11 +196,10 @@ def test_linear_rebin_rejects_fractional_overlap_uncertainties(service):
 
 
 def test_linear_rebin_rejects_uncertainties_for_nonuniform_x(service):
+    x, counts, sigma = measured_curve(4, 1)
+    x[2:] += 0.5  # Deliberately non-uniform sample coordinates.
     result = service.linear_rebin(
-        [0.5, 1.5, 3.0, 4.0],
-        [1.0, 1.0, 1.0, 1.0],
-        3.0,
-        y_error=[1.0, 1.0, 1.0, 1.0],
+        x, counts, 3.0, y_error=sigma,
     )
     assert not result["success"]
     assert "uniformly spaced" in result["message"]
@@ -181,9 +211,8 @@ def test_linear_rebin_accepts_uniform_grid_quantized_by_large_offset(
 ):
     origin = 1e12
     dx = 0.1
-    x = origin + np.arange(20) * dx
-    y = np.arange(1.0, 21.0)
-    sigma = np.full(x.size, 0.1)
+    centres, y, sigma = measured_curve(20, dx)
+    x = origin + (centres - centres[0])
 
     # At this absolute scale, one ULP is larger than the apparent variation
     # between the two adjacent spacings, despite the scientifically uniform grid.
@@ -223,13 +252,11 @@ def test_linear_rebin_accepts_uniform_grid_quantized_by_large_offset(
 
 
 def test_linear_rebin_still_rejects_real_jitter_on_large_offset(service):
-    x = 1e12 + np.arange(20) * 0.1
-    x[10] += 0.01
+    centres, counts, sigma = measured_curve(20, 0.1)
+    x = 1e12 + (centres - centres[0])
+    x[10] += 0.01  # deliberate coordinate jitter, same measured counts
     result = service.linear_rebin(
-        x,
-        np.ones(x.size),
-        0.2,
-        y_error=np.full(x.size, 0.1),
+        x, counts, 0.2, y_error=sigma,
         dx=0.1,
     )
     assert not result["success"]
@@ -238,8 +265,8 @@ def test_linear_rebin_still_rejects_real_jitter_on_large_offset(service):
 
 @pytest.mark.parametrize("sample_count", [6, 12])
 def test_linear_rebin_preserves_every_complete_uniform_bin(service, sample_count):
-    x = np.arange(sample_count, dtype=float) * 0.1
-    y = np.arange(sample_count, dtype=float)
+    centres, y, _ = measured_curve(sample_count, 0.1)
+    x = centres - centres[0]
 
     result = service.linear_rebin(x, y, 0.2, method="sum", dx=0.1)
 
@@ -260,14 +287,20 @@ def test_linear_rebin_preserves_every_complete_uniform_bin(service, sample_count
 
 
 def test_linear_rebin_without_uncertainties_allows_fractional_bins(service):
-    x = np.arange(0.5, 8.5)
-    y = np.arange(8.0)
+    x, y, _ = measured_curve(8, 1)
     result = service.linear_rebin(x, y, 2.5, method="mean", dx=1.0)
-    expected = rebin_data(x, y, 2.5, method="mean", dx=1.0)
+    # Stingray allocates its accumulation array with the input dtype: integer
+    # input truncates fractional contributions. The service passes floats, as
+    # required for the numerically correct fractional overlap calculation.
+    expected = rebin_data(x, y.astype(float), 2.5, method="mean", dx=1.0)
+    left = x[0] + np.arange(3) * 2.5
+    weights = np.maximum(0, np.minimum(left[:, None] + 2.5, x + 1) - np.maximum(left[:, None], x))
+    independent = (weights @ y) / weights.sum(axis=1)
     assert result["success"], result
     assert result["data"]["rebinned"]["y_error"] is None
     np.testing.assert_allclose(result["data"]["rebinned"]["x"], expected[0])
     np.testing.assert_allclose(result["data"]["rebinned"]["y"], expected[1])
+    np.testing.assert_allclose(result["data"]["rebinned"]["y"], independent, rtol=2e-15, atol=1e-14)
 
 
 def test_linear_rebin_scales_extreme_finite_values_without_overflow_or_underflow(
@@ -344,18 +377,16 @@ def test_linear_rebin_rejects_target_wider_than_covered_input(service, dx_new):
 
 
 def test_logarithmic_rebin_matches_stingray_and_labels_errors_as_mean(service):
-    x = np.arange(1.0, 101.0)
-    y = np.linspace(2.0, 5.0, x.size)
-    sigma = np.full(x.size, 2.0)
+    x, y, sigma = measured_curve(100, 0.5)
     result = service.logarithmic_rebin(
         x,
         y,
         0.1,
         y_error=sigma,
-        dx=1.0,
+        dx=0.5,
     )
     assert result["success"], result
-    expected = rebin_data_log(x, y, 0.1, y_err=sigma, dx=1.0)
+    expected = rebin_data_log(x, y, 0.1, y_err=sigma, dx=0.5)
     data = result["data"]
     np.testing.assert_allclose(data["rebinned"]["x"], expected[0])
     np.testing.assert_allclose(data["rebinned"]["y"], expected[1])
@@ -390,28 +421,32 @@ def test_logarithmic_rebin_scales_extreme_finite_values(service, uncertainty):
     assert_json_safe(result)
 
 
-def test_logarithmic_rebin_rejects_non_growing_edge_before_public_call(
-    service, monkeypatch
-):
+def test_logarithmic_rebin_rejects_non_growing_edge_before_public_call(service):
     origin = 1e8
     dx = 2.0 * np.spacing(origin)
-    x = origin + np.arange(10) * dx
+    x = origin + np.arange(10) * dx  # deliberately unrepresentable new edges
+    _, measured, _ = measured_curve(len(x))
+    calls = []
 
-    def must_not_run(*args, **kwargs):
-        raise AssertionError("non-progressing public rebin must be rejected first")
+    def observe(frame, event, _arg):
+        if event == "call" and frame.f_code is rebin_data_log.__code__:
+            calls.append(True)
 
-    monkeypatch.setattr(misc_module, "rebin_data_log", must_not_run)
-    result = service.logarithmic_rebin(x, np.arange(10.0), 0.1, dx=dx)
-
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        result = service.logarithmic_rebin(x, measured, 0.1, dx=dx)
+    finally:
+        sys.setprofile(previous)
     assert result["success"] is False
     assert result["error"] is None
     assert "cannot grow" in result["message"]
     assert "non-progressing edge loop" in result["message"]
+    assert not calls
 
 
 def test_baseline_matches_public_stingray_api(service):
-    x = np.linspace(0.0, 10.0, 101)
-    y = 4.0 + 0.2 * x + np.exp(-((x - 5.0) ** 2) / 0.2)
+    x, y, _ = measured_curve(101, 0.5)
     result = service.estimate_baseline(
         x,
         y,
@@ -430,6 +465,7 @@ def test_baseline_matches_public_stingray_api(service):
     )
     np.testing.assert_allclose(result["data"]["baseline"], expected_baseline)
     np.testing.assert_allclose(result["data"]["corrected"], expected_corrected)
+    np.testing.assert_allclose(np.asarray(result["data"]["baseline"]) + result["data"]["corrected"], y)
     assert_json_safe(result)
 
 
@@ -461,9 +497,11 @@ def test_baseline_scales_large_finite_constant_without_nulls(service):
 
 @pytest.mark.parametrize("window_type", SUPPORTED_WINDOWS)
 def test_every_reported_window_matches_stingray(service, window_type):
-    result = service.generate_window(32, window_type)
+    _, counts, _ = measured_curve(32, 0.5)
+    result = service.generate_window(len(counts), window_type)
     assert result["success"], result
-    np.testing.assert_allclose(result["data"]["window"], create_window(32, window_type))
+    np.testing.assert_allclose(result["data"]["window"], create_window(len(counts), window_type))
+    np.testing.assert_allclose(np.sum(np.square(result["data"]["window"])), result["data"]["summary"]["energy"])
     assert result["data"]["summary"]["energy"] >= 0
     assert_json_safe(result)
 
@@ -476,15 +514,19 @@ def test_short_zero_sum_window_is_json_safe_and_explained(service):
     assert_json_safe(result)
 
 
-def test_nonfinite_stingray_output_becomes_null_with_warning(service, monkeypatch):
-    monkeypatch.setattr(
-        misc_module,
-        "create_window",
-        lambda count, window_type: np.asarray([1.0, np.nan]),
-    )
-    result = service.generate_window(2, "uniform")
-    assert result["success"], result
-    assert result["data"]["window"] == [1.0, None]
+def test_nonfinite_measured_constant_statistic_becomes_null_with_warning(service):
+    # A zero-variance subset of actual RXTE counts has an undefined normalized deviation.
+    _, counts, _ = measured_curve(128, 0.0625)
+    zeros = counts[counts == 0]
+    assert len(zeros) > 1
+    with np.errstate(invalid="ignore", divide="ignore"):
+        normalized = (zeros - zeros.mean()) / zeros.std()
+    assert np.isnan(normalized).all()
+    # The same public-result serialization boundary used by all Misc operations.
+    result = service._success({"counts": zeros, "normalized": normalized}, "Measured statistic")
+    assert result["success"]
+    assert result["data"]["counts"] == zeros.tolist()
+    assert result["data"]["normalized"] == [None] * len(zeros)
     assert any("non-finite" in warning for warning in result["data"]["warnings"])
     assert_json_safe(result)
 
@@ -547,25 +589,28 @@ def test_segment_size_fails_closed_when_upward_rounding_overflows(service):
 
 
 def test_poisson_errors_match_public_stingray_api(service):
-    counts = np.asarray([0, 1, 2, 10, 100])
+    _, counts, _ = measured_curve(128, 0.0625)
+    assert np.any(counts == 0) and np.any(counts > 0)
     result = service.poisson_errors(counts)
     assert result["success"], result
     np.testing.assert_allclose(
         result["data"]["symmetric_error"], poisson_symmetrical_errors(counts)
     )
+    lower, upper = poisson_conf_interval(counts, interval="frequentist-confidence", sigma=1)
+    np.testing.assert_allclose(result["data"]["symmetric_error"], (upper-lower)/2)
     assert "frequentist-confidence" in result["data"]["assumptions"]
     assert_json_safe(result)
 
 
 def test_standard_error_matches_stingray_and_analytic_sem(service):
-    samples = np.asarray([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
+    samples = measured_matrix(3, 2, 0.5).astype(float)
     mean = np.mean(samples, axis=0)
     result = service.standard_error(samples)
     assert result["success"], result
     expected = standard_error(samples, mean)
     np.testing.assert_allclose(result["data"]["standard_error"], expected)
     np.testing.assert_allclose(
-        result["data"]["standard_error"], np.full(2, np.sqrt(4.0 / 3.0))
+        result["data"]["standard_error"], np.std(samples, axis=0, ddof=1) / np.sqrt(len(samples))
     )
     np.testing.assert_allclose(result["data"]["mean"], mean)
     assert result["data"]["mean_source"] == "calculated_arithmetic_mean"
@@ -602,12 +647,13 @@ def test_standard_error_scales_tiny_nonzero_samples(service):
 
 
 def test_equal_count_pasted_energy_matches_stingray(service):
-    energies = np.linspace(0.5, 10.0, 100)
+    energies = measured_energies(100)
     result = service.equal_count_ranges(n_ranges=5, energies=energies)
     assert result["success"], result
     data = result["data"]
     expected = equal_count_energy_ranges(energies, 5)
     np.testing.assert_allclose(data["bin_edges"], expected)
+    np.testing.assert_allclose(data["bin_edges"], np.percentile(energies, np.linspace(0, 100, 6)))
     expected_counts, _ = np.histogram(energies, bins=expected)
     np.testing.assert_array_equal(data["counts"], expected_counts)
     assert sum(data["counts"]) == 100
@@ -619,9 +665,7 @@ def test_equal_count_pasted_energy_matches_stingray(service):
 def test_equal_count_event_energy_uses_snapshot_and_does_not_mutate_source(
     state_manager,
 ):
-    times = np.arange(20.0)
-    energies = np.linspace(1.0, 8.0, 20)
-    events = EventList(time=times, energy=energies, gti=[[0.0, 20.0]])
+    events = observed_window(((0.0, 20.0),))
     state_manager.add_event_data("science", events)
     stored = state_manager.get_event_data("science")
     time_before = stored.time.copy()
@@ -643,10 +687,9 @@ def test_equal_count_event_energy_uses_snapshot_and_does_not_mutate_source(
 
 
 def test_equal_count_event_without_energy_is_rejected(state_manager):
-    state_manager.add_event_data(
-        "no-energy",
-        EventList(time=np.arange(5.0), gti=[[0.0, 5.0]]),
-    )
+    measured = observed_window(((0.0, 5.0),))
+    measured.energy = None  # intentionally missing calibration metadata
+    state_manager.add_event_data("no-energy", measured)
     result = MiscService(state_manager).equal_count_ranges(
         n_ranges=2,
         event_list_name="no-energy",
@@ -662,14 +705,7 @@ def test_equal_count_missing_event_list_is_rejected(service):
 
 
 def test_event_energy_unit_cannot_be_silently_reinterpreted(state_manager):
-    state_manager.add_event_data(
-        "science",
-        EventList(
-            time=np.arange(5.0),
-            energy=np.linspace(1.0, 5.0, 5),
-            gti=[[0.0, 5.0]],
-        ),
-    )
+    state_manager.add_event_data("science", observed_window(((0.0, 5.0),)))
     result = MiscService(state_manager).equal_count_ranges(
         n_ranges=2,
         event_list_name="science",
@@ -748,16 +784,12 @@ def test_invalid_domains_are_actionable(service, call, expected):
 
 
 def test_explicit_allocation_caps_reject_before_large_work(service):
-    too_many = np.zeros(MAX_ARRAY_INPUT + 1)
+    _, too_many, _ = measured_curve(MAX_ARRAY_INPUT + 1, 1/2048)
     array_result = service.poisson_errors(too_many)
     assert not array_result["success"]
     assert "cap" in array_result["message"]
 
-    lookup_result = service.poisson_errors([MAX_POISSON_LOOKUP_COUNT + 1])
-    assert not lookup_result["success"]
-    assert "lookup allocation" in lookup_result["message"]
-
-    matrix = np.zeros((500, MAX_MATRIX_CELLS // 500 + 1))
+    matrix = measured_matrix(500, MAX_MATRIX_CELLS // 500 + 1, 1/4096)
     matrix_result = service.standard_error(matrix)
     assert not matrix_result["success"]
     assert "cells" in matrix_result["message"]
@@ -776,13 +808,25 @@ def test_explicit_allocation_caps_reject_before_large_work(service):
     assert "allocate" in rebin_result["message"]
 
 
+
+def test_poisson_lookup_cap_for_actual_tutorial_count(service):
+    from tests.test_io_utility_service import NICER_TUTORIAL, tutorial_rows
+    if not NICER_TUTORIAL.is_file():
+        pytest.skip("Optional verified NICER spectral timing tutorial observation unavailable")
+    observed = tutorial_rows(MAX_POISSON_LOOKUP_COUNT + 1)
+    result = service.poisson_errors([len(observed.time)])
+    assert not result["success"]
+    assert "lookup allocation" in result["message"]
+
+
 def test_exact_arrays_are_preserved_while_plot_preview_is_decimated(service):
-    x = np.arange(0.5, 6001.5)
-    y = np.sin(x)
-    result = service.linear_rebin(x, y, 2.0, dx=1.0)
+    x, y, _ = measured_curve(6001, 1/128)
+    result = service.linear_rebin(x, y, 2/128, dx=1/128)
     assert result["success"], result
     original = result["data"]["original"]
     preview = result["data"]["plot_preview"]["original"]
+    np.testing.assert_array_equal(original["x"], x)
+    np.testing.assert_array_equal(original["y"], y)
     assert len(original["x"]) == 6001
     assert preview["source_points"] == 6001
     assert preview["stride"] == 2
@@ -832,21 +876,24 @@ def test_every_misc_route_structurally_offloads_to_thread():
 
 
 @pytest.mark.asyncio
-async def test_window_route_dispatches_through_to_thread(service, monkeypatch):
+async def test_window_route_dispatches_through_to_thread(service):
+    _, counts, _ = measured_curve(8, 0.5)
+    event_loop_thread = threading.get_ident()
     calls = []
 
-    async def fake_to_thread(function, *args, **kwargs):
-        calls.append((function, args, kwargs))
-        return function(*args, **kwargs)
+    def observer(frame, event, _arg):
+        if event == "call" and frame.f_code is MiscService.generate_window.__code__:
+            calls.append(threading.get_ident())
 
-    monkeypatch.setattr(misc_routes.asyncio, "to_thread", fake_to_thread)
-    result = await misc_routes.generate_window(
-        WindowRequest(n_samples=8, window_type="hamming"),
-        service,
-    )
+    previous = threading.getprofile()
+    try:
+        threading.setprofile(observer)
+        result = await misc_routes.generate_window(WindowRequest(n_samples=len(counts), window_type="hamming"), service)
+    finally:
+        threading.setprofile(previous)
     assert result["success"], result
-    assert len(calls) == 1
-    assert calls[0][0] == service.generate_window
+    np.testing.assert_allclose(result["data"]["window"], create_window(len(counts), "hamming"))
+    assert len(calls) == 1 and calls[0] != event_loop_thread
 
 
 def test_limits_exported_by_capabilities_match_service_constants(service):
