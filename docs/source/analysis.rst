@@ -588,7 +588,9 @@ a segment size of 3 to 1,048,576 whole bins. Each observation must supply
 at least one complete nonempty segment. Enable the cancellable background
 job for long runs. Enter a name to keep the spectrum for rebinning or
 export. Check the exposure beside each observation and the warnings for
-excluded tails and empty segments.
+excluded tails and empty segments. Used Fourier windows may touch but
+must not overlap. Even a small overlap can count a photon twice. Check
+the actual GTIs and the light-curve bin edges before pooling.
 
 For an event list on **Averaged Power Spectrum**, **Stream segments** bins
 photons in chunks of 65,536 and passes complete segments to

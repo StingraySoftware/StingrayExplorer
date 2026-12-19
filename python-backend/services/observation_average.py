@@ -6,10 +6,11 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from stingray import AveragedPowerspectrum
 
-from .analysis_helpers import collect_warnings, timing_reference_error
+from .analysis_helpers import collect_warnings, event_gtis, timing_reference_error
 from .base_service import BaseService
 from .curve_exposure import scaled_fractions
 from .curve_transforms import observed_runs
+from .scientific_compatibility import stored_gti
 from .spectrum_service import SpectrumService
 from .state_manager import StateManager
 from .utility_helpers import MAX_GTI_ROWS, validate_derived_name
@@ -69,6 +70,21 @@ def _segments(curve, samples, row):
             raise ValueError("Too many separate Fourier windows")
     if not used:
         raise ValueError(f"{row['name']} has no complete nonempty segments")
+    # Reconstructing an edge from a centre can extend an otherwise
+    # touching interval by one rounding step. Clip each end to the GTI
+    # containing its outermost bin, before testing for real overlaps.
+    if stored_gti(curve) is not None:
+        gtis = event_gtis(curve)
+        intervals = np.asarray(intervals, dtype=np.longdouble)
+        centers = intervals + np.array([dt / 2, -dt / 2])
+        which = np.searchsorted(gtis[:, 0], centers, side="right") - 1
+        if np.any(which < 0) or np.any(which[:, 0] != which[:, 1]):
+            raise ValueError(
+                "Fourier segments must stay within a single good-time interval"
+            )
+        bounds = gtis[which[:, 0]]
+        intervals[:, 0] = np.maximum(intervals[:, 0], bounds[:, 0])
+        intervals[:, 1] = np.minimum(intervals[:, 1], bounds[:, 1])
     row.update(
         n_segments=used,
         dropped_tail_bins=tail,
@@ -124,7 +140,9 @@ def compute(payload, emit=None):
             )
         blocks, intervals = _segments(curve, samples, source)
         groups.extend(blocks)
-        windows.extend(intervals)
+        windows.extend(
+            (interval, stored_gti(curve) is not None) for interval in intervals
+        )
         if len(windows) > MAX_GTI_ROWS:
             raise ValueError("Select at most 10,000 separate Fourier windows")
         inputs.append(source)
@@ -133,20 +151,25 @@ def compute(payload, emit=None):
             messages.append(
                 f"{name} excluded {source['dropped_tail_bins']} trailing bins and {source['empty_segments']} empty segments."
             )
-    # Adjacent edges reconstructed from separate bin centres can differ by
-    # a few ULPs. Reconcile only that roundoff, including in each source GTI.
-    windows.sort(key=lambda pair: pair[0])
-    for previous, current in zip(windows, windows[1:]):
+    # Once clipped to explicit GTIs, an overlapping bin cannot be fixed
+    # by relabelling it: its counts are already part of both transforms.
+    # Preserve the old roundoff allowance for implicit, non-exact edges.
+    windows.sort(key=lambda entry: entry[0][0])
+    for (previous, declared), (current, other) in zip(windows, windows[1:]):
         if current[0] < previous[1]:
-            tolerance = (
-                4 * np.finfo(float).eps * max(1, abs(previous[1]), abs(current[0]))
-            )
-            if previous[1] - current[0] > tolerance or tolerance >= dt / 4:
+            scale = max(1, abs(previous[1]), abs(current[0]))
+            tolerance = 4 * np.finfo(float).eps * scale
+            if (
+                (declared and other)
+                or (dt / 2) % np.spacing(float(scale)) == 0
+                or previous[1] - current[0] > tolerance
+                or tolerance >= dt / 4
+            ):
                 raise ValueError(
                     "Overlapping analysis intervals would double-count exposure"
                 )
             current[0] = previous[1]
-    windows = np.asarray(windows, dtype=np.longdouble)
+    windows = np.asarray([pair for pair, _ in windows], dtype=np.longdouble)
     for source in inputs:
         source["analysis_gti"] = np.asarray(source["analysis_gti"]).astype(str).tolist()
     messages.append(

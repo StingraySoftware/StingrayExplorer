@@ -2,35 +2,75 @@
 
 import numpy as np
 import pytest
-from stingray import Lightcurve
+from stingray import AveragedPowerspectrum, Lightcurve
 
 from services.observation_average import (
     ObservationAverageRequest,
     ObservationAverageService,
 )
 from services.state_manager import StateManager
+from tests.mission_rxte import observed_window, reference_events
 from tests.test_process_jobs import _client, _wait, app as app
 
 
-def install(state):
-    rng = np.random.default_rng(9981)
-    first, second = rng.poisson(25, 50), rng.poisson(51, 82)
-    second[32:48] = 0
-    for name, origin, counts, gti in (
-        ("first", 0, first, [[0, 4.5], [6.25, 12.5]]),
-        ("second", 20, second, [[20, 40.5]]),
-    ):
-        curve = Lightcurve(
-            origin + (np.arange(len(counts)) + 0.5) / 4,
-            counts,
-            dt=0.25,
-            gti=gti,
-            mjdref=59000,
-            mission="NICER",
-            instr="XTI",
-            skip_checks=True,
+@pytest.mark.parametrize("offset", [-1, 0, 1])
+def test_one_timestamp_step_between_pooled_observations(offset):
+    events = reference_events()
+    t = events.time[1000]
+    step = np.spacing(float(t))
+    end = t + offset * step
+    assert step == events.dt / 16
+    state = StateManager()
+    names = ["early", "late"]
+    totals = []
+    for name, lo, hi in (("early", end - 1, end), ("late", t, t + 1)):
+        events.gti = np.array([[lo, hi]])
+        curve = events.to_lc(dt=1 / 16)
+        np.testing.assert_array_equal(
+            curve.counts, np.diff(np.searchsorted(events.time, lo + np.arange(17) / 16))
         )
+        totals.append(curve.counts.sum())
         state.add_lightcurve_data(name, curve)
+    # This photon belongs to both inputs only for the true overlap.
+    assert totals == [29 if offset > 0 else 28, 40]
+    response = ObservationAverageService(state).run(
+        ObservationAverageRequest(
+            lightcurve_names=names,
+            expected_lightcurve_ids=[state.get_lightcurve_identity(n) for n in names],
+            segment_size=1,
+            output_name="pooled",
+        )
+    )
+    if offset > 0:
+        assert not response["success"]
+        assert "double-count" in response["message"]
+        assert not state.has_spectrum_data("pooled")
+        return
+    assert response["success"], response
+    pooled = state.get_spectrum_data("pooled")
+    assert pooled.nphots == 34 and pooled.m == 2
+    np.testing.assert_array_equal(pooled.gti, [[end - 1, end], [t, t + 1]])
+
+
+def install(state):
+    counts = []
+    for name, gti in (
+        ("first", ((0, 4.5), (6.25, 12.5))),
+        ("second", ((20, 40.5),)),
+    ):
+        events = observed_window(gti, pi=(12, 14))
+        curve = events.to_lc(dt=0.25)
+        edges = np.arange(gti[0][0], gti[-1][1] + 0.25, 0.25)
+        measured = np.diff(np.searchsorted(events.time, edges))
+        np.testing.assert_array_equal(curve.counts, measured)
+        counts.append(measured)
+        for key in ("mission", "instr", "ephem", "timesys", "timeref"):
+            setattr(curve, key, getattr(events, key))
+        state.add_lightcurve_data(name, curve)
+    first, second = counts
+    np.testing.assert_array_equal(
+        second[:80].reshape(-1, 16).sum(axis=1), [5, 2, 0, 3, 6]
+    )
     names = ["second", "first"]
     return dict(
         lightcurve_names=names,
@@ -71,6 +111,21 @@ def test_matches_independent_segment_pool(norm):
     data = result["data"]
     np.testing.assert_array_equal(data["freq"], np.arange(1, 8) / 4)
     expected = reference(blocks, norm)
+    direct = AveragedPowerspectrum.from_lc_iterable(
+        iter(blocks.astype(float)),
+        0.25,
+        segment_size=4,
+        norm=norm,
+        silent=True,
+        use_common_mean=True,
+    )
+    for field in ("freq", "power", "power_err"):
+        np.testing.assert_allclose(
+            getattr(state.get_spectrum_data("pooled"), field),
+            getattr(direct, field),
+            rtol=1e-12,
+            atol=1e-13,
+        )
     np.testing.assert_allclose(data["power"], expected, rtol=1e-12)
     np.testing.assert_allclose(
         state.get_spectrum_data("pooled").power_err, expected / np.sqrt(6), rtol=1e-12
@@ -111,18 +166,29 @@ def test_refuse_incompatible_observations(bad):
     if bad == "epoch":
         other.mjdref += 1
     elif bad == "overlap":
-        other.time = other.time - 20
-        other.gti = [[0, 20.5]]
+        overlapping = observed_window(((0, 20.5),), pi=(12, 14)).to_lc(dt=0.25)
+        other.time, other.counts, other.gti = (
+            overlapping.time,
+            overlapping.counts,
+            overlapping.gti,
+        )
     elif bad == "gaussian":
         other.err_dist = "gauss"
     elif bad == "stale":
-        args["expected_lightcurve_ids"][0] = "stale"
+        state.add_lightcurve_data("second", other)
     elif bad == "partial":
-        other.frac_exp = np.full(len(other.time), 0.5)
+        # Trim the first half-bin of measured exposure.
+        photons = observed_window(((20.125, 40.5),), pi=(12, 14))
+        edges = np.arange(20, 40.75, 0.25)
+        other.frac_exp = np.diff(np.maximum(edges, photons.gti[0, 0])) / other.dt
+        other.counts = np.diff(np.searchsorted(photons.time, edges))
     elif bad == "fractional":
         args["segment_size"] = 2.1
     elif bad == "empty":
-        other.counts = np.zeros(len(other.time))
+        photons = observed_window(((20, 40.5),))
+        empty = photons.time[photons.pi < 2]
+        assert empty.size == 0
+        other.counts = np.diff(np.searchsorted(empty, np.arange(20, 40.75, 0.25)))
     else:
         assert ObservationAverageService(state).run(ObservationAverageRequest(**args))[
             "success"
@@ -169,15 +235,18 @@ def test_touching_observations_never_join_tails(bins):
     state = StateManager()
     names = ["early", "late"]
     series = []
+    events = observed_window()
     for i, name in enumerate(names):
         start = i * (bins / 10)
-        values = np.arange(bins) + 10 * i + 1
+        # A user grid on measured times, preserving decimal edge roundoff.
+        values = np.diff(np.searchsorted(events.time, start + np.arange(bins + 1) / 10))
         series.append(values[:3])
         curve = Lightcurve(
             start + (np.arange(bins) + 0.5) / 10,
             values,
             dt=0.1,
             gti=[[start, start + bins / 10]],
+            mjdref=events.mjdref,
             skip_checks=True,
         )
         state.add_lightcurve_data(name, curve)

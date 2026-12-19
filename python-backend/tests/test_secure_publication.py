@@ -1112,7 +1112,11 @@ def test_response_import_preserves_channel_mapping_through_export(tmp_path):
 
 
 @requires_posix_publication
-def test_observation_average_export_and_reopen(tmp_path):
+def test_observation_average_export_and_reopen(tmp_path, grant_session):
+    grant_session.submit(_observation_average_export_and_reopen, tmp_path).result()
+
+
+def _observation_average_export_and_reopen(tmp_path):
     import numpy as np
     from astropy.table import Table
 
