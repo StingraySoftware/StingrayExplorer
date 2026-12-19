@@ -238,8 +238,12 @@ in separate columns. The
 `Stingray count spectrum <https://docs.stingray.science/en/stable/_modules/stingray/varenergyspectrum.html#CountSpectrum>`_
 includes every selected photon inside the good times and the energy band,
 including photons in partial segments. Counts and their square-root
-uncertainties have units of ``ct``. Fractional rms is dimensionless and
-lags are in seconds. The Fourier calculations use complete segments
+uncertainties have units of ``ct``. Fractional rms and its error are
+dimensionless. JSON, QDP and XSPEC source metadata represent that unit
+with an empty string. Older exports may have null units for both rms
+columns. Exporting a saved fractional result supplies missing column
+units without changing the saved record. Lags are in seconds.
+The Fourier calculations use complete segments
 and the requested frequency range. A band can have counts and still
 lack a usable rms or lag uncertainty. Keep missing values distinct
 from zero.

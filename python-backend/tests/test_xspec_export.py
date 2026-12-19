@@ -174,6 +174,7 @@ def _energy(tmp_path, method):
         if "counts" in obj:
             assert source["column_units"]["counts"] == "ct"
             assert source["column_units"]["counts_error"] == "ct"
+            assert source["column_units"]["rms"] == source["column_units"]["rms_error"] == ""
         for key in ["counts", "rms", "lag"] if "counts" in obj else ["spectrum"]:
             values = np.array(obj[key], float)
             assert np.isnan(values).any() or np.any(

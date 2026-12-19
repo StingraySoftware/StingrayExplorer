@@ -165,6 +165,7 @@ def _energy(tmp_path, method):
         assert meta["column_units"]["counts_error"] == "ct"
         assert meta["column_units"]["energy"] == "keV"
         assert meta["column_units"]["lag"] == meta["column_units"]["lag_error"] == "s"
+        assert meta["column_units"]["rms"] == meta["column_units"]["rms_error"] == ""
 
 
 def test_qdp_refuses_invalid_source_or_width(grant_session, tmp_path):

@@ -73,7 +73,13 @@ from .spectrum_products import (
     dynamical_spectrum_table,
     spectrum_table,
 )
-from .stored_results import correlation_units, deadtime_units, energy_amplitude_units, stored_identity
+from .stored_results import (
+    correlation_units,
+    deadtime_units,
+    energy_amplitude_units,
+    stored_identity,
+    variable_energy_units,
+)
 from .state_manager import _enforce_precopy_caps
 from .utility_helpers import (
     MAX_ARRAY_INPUT,
@@ -1682,6 +1688,12 @@ def _apply_known_units(
             known_units.update(
                 {key: u.Unit(label) for key, label in energy_amplitude_units(obj["norm"]).items()}
             )
+        elif (
+            isinstance(source, dict)
+            and source.get("operation") == "varenergy_variable_energy_spectrum"
+            and obj.get("norm") == "frac"
+        ):
+            known_units.update({key: u.Unit(label) for key, label in variable_energy_units().items()})
     if object_type in {"event_list", "lightcurve"}:
         known_units["time"] = u.s
     if object_type == "event_list":

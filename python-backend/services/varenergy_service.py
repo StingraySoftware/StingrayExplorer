@@ -49,6 +49,7 @@ from .stored_results import (
     output_name_error,
     publish_record,
     stored_result_field,
+    variable_energy_units,
 )
 from .base_service import BaseService
 
@@ -1117,13 +1118,7 @@ class VarEnergyService(BaseService):
                     "log_bands": bool(log_bands),
                     "ref_band": ref_band,
                 },
-                {
-                    "energy": "keV",
-                    "counts": "ct",
-                    "counts_error": "ct",
-                    "lag": "s",
-                    "lag_error": "s",
-                },
+                variable_energy_units(),
                 ("freq_range", "ref_band"),
                 columns={
                     key: values

@@ -135,6 +135,36 @@ def _export_amplitudes(directory, kind):
         assert state.get_analysis_result(norm)["metadata"]["units"] == units
 
 
+def test_combined_spectrum_labels_dimensionless_columns(grant_session, tmp_path):
+    grant_session.submit(_export_combined, tmp_path).result(timeout=60)
+
+
+def _export_combined(directory):
+    state = StateManager()
+    load_observation(state)
+    response = VarEnergyService(state).variable_energy_spectrum(
+        "m82", bin_time=0.1, segment_size=8, freq_min=0.1, freq_max=1,
+        energy_min=0.5, energy_max=10, n_bands=5, output_name="combined",
+    )
+    assert response["success"], response["message"]
+    record = state.get_analysis_result("combined")
+    identity = response["stored_result"]["result_id"]
+    destination = directory / "combined.json"
+    receipt = export(IOUtilityService(state), "combined", destination, identity)
+    assert receipt["success"], receipt["message"]
+    document = json.loads(destination.read_bytes())
+    units = {
+        "energy": "keV", "counts": "ct", "counts_error": "ct",
+        "rms": "", "rms_error": "", "lag": "s", "lag_error": "s",
+    }
+    assert document["column_units"] == units
+    assert document["metadata"]["metadata"]["units"] == record["metadata"]["units"] == units
+    assert document["metadata"]["provenance"] == record["provenance"]
+    for field in units:
+        assert document["columns"][field] == record[field]
+    assert record["rms"][0] is record["rms_error"][0] is None
+
+
 def read_native(path):
     with ZipFile(path) as archive:
         manifest = verify(archive, allocating=True)

@@ -157,14 +157,22 @@ def check(project, qdp, xspec):
         source = json.loads(bundle.read("source.json"))
         for product in (meta, source):
             assert product["metadata"]["provenance"] == provenance
+            # Pre-label projects exported before the dimensionless unit
+            # was explicit have null entries for both fractional columns.
+            fractional = product["column_units"]["rms"]
+            if fractional is None:
+                assert "rms" not in obj["metadata"]["units"]
+                assert "rms_error" not in obj["metadata"]["units"]
+            else:
+                assert fractional == ""
             assert product["column_units"] == dict(
                 energy="keV",
                 counts="ct",
                 counts_error="ct",
                 lag="s",
                 lag_error="s",
-                rms=None,
-                rms_error=None,
+                rms=fractional,
+                rms_error=fractional,
             )
         assert source["columns"]["energy"] == list(obj["energy"])
         for j, (key, result) in enumerate(direct.items(), 2):

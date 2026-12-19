@@ -123,6 +123,19 @@ def energy_amplitude_units(norm: str) -> dict[str, str]:
     return {"energy": "keV", "spectrum": amplitude, "spectrum_error": amplitude}
 
 
+def variable_energy_units() -> dict[str, str]:
+    """The combined spectrum always uses fractional rms, even for its error."""
+    return {
+        "energy": "keV",
+        "counts": "ct",
+        "counts_error": "ct",
+        "rms": "",
+        "rms_error": "",
+        "lag": "s",
+        "lag_error": "s",
+    }
+
+
 def deadtime_units(operation: str, norm: str) -> dict[str, str]:
     """Use the same power units as the underlying periodogram."""
     from astropy import units as u
