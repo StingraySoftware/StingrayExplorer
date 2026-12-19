@@ -60,13 +60,21 @@ const PlotlyChart: React.FC<PlotlyChartProps> = ({ data, layout = {}, height = 4
   const [view, setView] = useWorkspaceState<Record<string, { range?: [number, number]; autorange?: boolean }>>(
     workspaceKey ? `${workspaceKey}:view` : `ephemeral:${id}`, {}
   );
+  const secondaryAxes = Object.entries(layout).filter(([axis, settings]) =>
+    settings != null && /^[xy]axis(?:[2-9]|[1-9]\d+)$/.test(axis)
+  );
   const onRelayout = (event: Record<string, unknown>) => {
     if (!workspaceKey) return;
     setView((previous) => {
       const next = { ...previous };
-      for (const axis of ['xaxis', 'yaxis', 'xaxis2', 'yaxis2', 'xaxis3', 'yaxis3']) {
+      for (const axis of ['xaxis', 'yaxis', ...secondaryAxes.map(([name]) => name)]) {
         if (event[`${axis}.autorange`] === true) next[axis] = { autorange: true };
-        const low = event[`${axis}.range[0]`], high = event[`${axis}.range[1]`];
+        // Plotly emits both individual range entries and a complete range
+        // array. Store either representation so a visible zoom persists.
+        const range = event[`${axis}.range`];
+        const bounds = Array.isArray(range) && range.length === 2 ? range : [];
+        const low = event[`${axis}.range[0]`] ?? bounds[0];
+        const high = event[`${axis}.range[1]`] ?? bounds[1];
         if (typeof low === 'number' && typeof high === 'number' && Number.isFinite(low) && Number.isFinite(high)) next[axis] = { range: [low, high], autorange: false };
       }
       return JSON.stringify(next) === JSON.stringify(previous) ? previous : next;
@@ -84,6 +92,9 @@ const PlotlyChart: React.FC<PlotlyChartProps> = ({ data, layout = {}, height = 4
   const theme = useTheme();
   const isDark = theme.palette.mode === 'dark';
   const gridColor = isDark ? 'rgba(148, 163, 184, 0.12)' : 'rgba(100, 116, 139, 0.2)';
+  const secondaryViews = Object.fromEntries(secondaryAxes
+    .filter(([axis]) => view[axis])
+    .map(([axis, settings]) => [axis, { ...settings, ...view[axis] }]));
 
   const mergedLayout: Partial<Layout> = {
     autosize: true,
@@ -97,11 +108,8 @@ const PlotlyChart: React.FC<PlotlyChartProps> = ({ data, layout = {}, height = 4
     margin: { l: 64, r: 24, t: 24, b: 52 },
     showlegend: false,
     ...layout,
+    ...secondaryViews,
     xaxis: { gridcolor: gridColor, zeroline: false, ...layout.xaxis, ...view.xaxis },
-    ...(layout.xaxis2 && view.xaxis2 && { xaxis2: { ...layout.xaxis2, ...view.xaxis2 } }),
-    ...(layout.yaxis2 && view.yaxis2 && { yaxis2: { ...layout.yaxis2, ...view.yaxis2 } }),
-    ...(layout.xaxis3 && view.xaxis3 && { xaxis3: { ...layout.xaxis3, ...view.xaxis3 } }),
-    ...(layout.yaxis3 && view.yaxis3 && { yaxis3: { ...layout.yaxis3, ...view.yaxis3 } }),
     yaxis: { gridcolor: gridColor, zeroline: false, ...layout.yaxis, ...view.yaxis },
   };
 
