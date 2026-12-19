@@ -1,0 +1,946 @@
+{
+  "observation_sha256": "34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d",
+  "stingray": "2.3.2",
+  "jobs": {
+    "completed": [
+      {
+        "type": "job_created",
+        "timestamp": "2026-12-19T22:07:02.627248+00:00",
+        "job": {
+          "id": "838d8061-66f6-4bc0-b6c7-5739475dc8fe",
+          "type": "analysis",
+          "status": "pending",
+          "progress": 0.0,
+          "progress_message": "Waiting for shared memory budget",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:02.626942+00:00",
+          "started_at": null,
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_progress",
+        "timestamp": "2026-12-19T22:07:02.627280+00:00",
+        "job": {
+          "id": "838d8061-66f6-4bc0-b6c7-5739475dc8fe",
+          "type": "analysis",
+          "status": "pending",
+          "progress": 0.0,
+          "progress_message": "Waiting for shared memory budget",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:02.626942+00:00",
+          "started_at": null,
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_started",
+        "timestamp": "2026-12-19T22:07:02.627334+00:00",
+        "job": {
+          "id": "838d8061-66f6-4bc0-b6c7-5739475dc8fe",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.0,
+          "progress_message": "Running...",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:02.626942+00:00",
+          "started_at": "2026-12-19T22:07:02.627331+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_progress",
+        "timestamp": "2026-12-19T22:07:06.016089+00:00",
+        "job": {
+          "id": "838d8061-66f6-4bc0-b6c7-5739475dc8fe",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.05,
+          "progress_message": "Preparing the event list",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:02.626942+00:00",
+          "started_at": "2026-12-19T22:07:02.627331+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_progress",
+        "timestamp": "2026-12-19T22:07:06.032962+00:00",
+        "job": {
+          "id": "838d8061-66f6-4bc0-b6c7-5739475dc8fe",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.15,
+          "progress_message": "Computing a preview of the first segments",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:02.626942+00:00",
+          "started_at": "2026-12-19T22:07:02.627331+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_partial",
+        "timestamp": "2026-12-19T22:07:06.049527+00:00",
+        "job": {
+          "id": "838d8061-66f6-4bc0-b6c7-5739475dc8fe",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.15,
+          "progress_message": "Computing a preview of the first segments",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:02.626942+00:00",
+          "started_at": "2026-12-19T22:07:02.627331+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 1,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_progress",
+        "timestamp": "2026-12-19T22:07:06.066619+00:00",
+        "job": {
+          "id": "838d8061-66f6-4bc0-b6c7-5739475dc8fe",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.3,
+          "progress_message": "Computing the dynamical power spectrum",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:02.626942+00:00",
+          "started_at": "2026-12-19T22:07:02.627331+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 1,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_progress",
+        "timestamp": "2026-12-19T22:07:06.082896+00:00",
+        "job": {
+          "id": "838d8061-66f6-4bc0-b6c7-5739475dc8fe",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.95,
+          "progress_message": "Returning the result",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:02.626942+00:00",
+          "started_at": "2026-12-19T22:07:02.627331+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 1,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_completed",
+        "timestamp": "2026-12-19T22:07:06.439471+00:00",
+        "job": {
+          "id": "838d8061-66f6-4bc0-b6c7-5739475dc8fe",
+          "type": "analysis",
+          "status": "completed",
+          "progress": 1.0,
+          "progress_message": "Completed",
+          "total_items": 1,
+          "completed_items": 1,
+          "created_at": "2026-12-19T22:07:02.626942+00:00",
+          "started_at": "2026-12-19T22:07:02.627331+00:00",
+          "completed_at": "2026-12-19T22:07:06.439458+00:00",
+          "result": {
+            "name": "completed",
+            "kind": "dynamical_power_spectrum",
+            "result_id": "193b3b11-3f89-4915-aa88-1990cfcc751f"
+          },
+          "error": null,
+          "partial_count": 1,
+          "display_name": "Dynamical power spectrum"
+        }
+      }
+    ],
+    "completed_alt": [
+      {
+        "type": "job_created",
+        "timestamp": "2026-12-19T22:07:06.441719+00:00",
+        "job": {
+          "id": "9eaff4f1-20c1-4dec-8fab-a36f52c9e673",
+          "type": "analysis",
+          "status": "pending",
+          "progress": 0.0,
+          "progress_message": "Pending...",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:06.441436+00:00",
+          "started_at": null,
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_progress",
+        "timestamp": "2026-12-19T22:07:06.441773+00:00",
+        "job": {
+          "id": "9eaff4f1-20c1-4dec-8fab-a36f52c9e673",
+          "type": "analysis",
+          "status": "pending",
+          "progress": 0.0,
+          "progress_message": "Waiting for shared memory budget",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:06.441436+00:00",
+          "started_at": null,
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_started",
+        "timestamp": "2026-12-19T22:07:06.441827+00:00",
+        "job": {
+          "id": "9eaff4f1-20c1-4dec-8fab-a36f52c9e673",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.0,
+          "progress_message": "Running...",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:06.441436+00:00",
+          "started_at": "2026-12-19T22:07:06.441824+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_progress",
+        "timestamp": "2026-12-19T22:07:10.000397+00:00",
+        "job": {
+          "id": "9eaff4f1-20c1-4dec-8fab-a36f52c9e673",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.05,
+          "progress_message": "Preparing the event list",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:06.441436+00:00",
+          "started_at": "2026-12-19T22:07:06.441824+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_progress",
+        "timestamp": "2026-12-19T22:07:10.016691+00:00",
+        "job": {
+          "id": "9eaff4f1-20c1-4dec-8fab-a36f52c9e673",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.15,
+          "progress_message": "Computing a preview of the first segments",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:06.441436+00:00",
+          "started_at": "2026-12-19T22:07:06.441824+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_partial",
+        "timestamp": "2026-12-19T22:07:10.055330+00:00",
+        "job": {
+          "id": "9eaff4f1-20c1-4dec-8fab-a36f52c9e673",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.15,
+          "progress_message": "Computing a preview of the first segments",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:06.441436+00:00",
+          "started_at": "2026-12-19T22:07:06.441824+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 1,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_progress",
+        "timestamp": "2026-12-19T22:07:10.075566+00:00",
+        "job": {
+          "id": "9eaff4f1-20c1-4dec-8fab-a36f52c9e673",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.3,
+          "progress_message": "Computing the dynamical power spectrum",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:06.441436+00:00",
+          "started_at": "2026-12-19T22:07:06.441824+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 1,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_progress",
+        "timestamp": "2026-12-19T22:07:10.108968+00:00",
+        "job": {
+          "id": "9eaff4f1-20c1-4dec-8fab-a36f52c9e673",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.95,
+          "progress_message": "Returning the result",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:06.441436+00:00",
+          "started_at": "2026-12-19T22:07:06.441824+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 1,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_completed",
+        "timestamp": "2026-12-19T22:07:10.511861+00:00",
+        "job": {
+          "id": "9eaff4f1-20c1-4dec-8fab-a36f52c9e673",
+          "type": "analysis",
+          "status": "completed",
+          "progress": 1.0,
+          "progress_message": "Completed",
+          "total_items": 1,
+          "completed_items": 1,
+          "created_at": "2026-12-19T22:07:06.441436+00:00",
+          "started_at": "2026-12-19T22:07:06.441824+00:00",
+          "completed_at": "2026-12-19T22:07:10.511848+00:00",
+          "result": {
+            "name": "completed_alt",
+            "kind": "dynamical_power_spectrum",
+            "result_id": "fa47948f-b103-4643-a380-ed77c2a098b9"
+          },
+          "error": null,
+          "partial_count": 1,
+          "display_name": "Dynamical power spectrum"
+        }
+      }
+    ],
+    "failed": [
+      {
+        "type": "job_created",
+        "timestamp": "2026-12-19T22:07:10.523927+00:00",
+        "job": {
+          "id": "e85a9c26-61e7-48c2-8d74-3d78e5b1514c",
+          "type": "analysis",
+          "status": "pending",
+          "progress": 0.0,
+          "progress_message": "Pending...",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:10.523679+00:00",
+          "started_at": null,
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_progress",
+        "timestamp": "2026-12-19T22:07:10.523977+00:00",
+        "job": {
+          "id": "e85a9c26-61e7-48c2-8d74-3d78e5b1514c",
+          "type": "analysis",
+          "status": "pending",
+          "progress": 0.0,
+          "progress_message": "Waiting for shared memory budget",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:10.523679+00:00",
+          "started_at": null,
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_started",
+        "timestamp": "2026-12-19T22:07:10.524027+00:00",
+        "job": {
+          "id": "e85a9c26-61e7-48c2-8d74-3d78e5b1514c",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.0,
+          "progress_message": "Running...",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:10.523679+00:00",
+          "started_at": "2026-12-19T22:07:10.524023+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_progress",
+        "timestamp": "2026-12-19T22:07:13.985625+00:00",
+        "job": {
+          "id": "e85a9c26-61e7-48c2-8d74-3d78e5b1514c",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.05,
+          "progress_message": "Preparing the event list",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:10.523679+00:00",
+          "started_at": "2026-12-19T22:07:10.524023+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_progress",
+        "timestamp": "2026-12-19T22:07:14.002100+00:00",
+        "job": {
+          "id": "e85a9c26-61e7-48c2-8d74-3d78e5b1514c",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.15,
+          "progress_message": "Computing a preview of the first segments",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:10.523679+00:00",
+          "started_at": "2026-12-19T22:07:10.524023+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_partial",
+        "timestamp": "2026-12-19T22:07:14.019491+00:00",
+        "job": {
+          "id": "e85a9c26-61e7-48c2-8d74-3d78e5b1514c",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.15,
+          "progress_message": "Computing a preview of the first segments",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:10.523679+00:00",
+          "started_at": "2026-12-19T22:07:10.524023+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 1,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_progress",
+        "timestamp": "2026-12-19T22:07:14.041511+00:00",
+        "job": {
+          "id": "e85a9c26-61e7-48c2-8d74-3d78e5b1514c",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.3,
+          "progress_message": "Computing the dynamical power spectrum",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:10.523679+00:00",
+          "started_at": "2026-12-19T22:07:10.524023+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 1,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_progress",
+        "timestamp": "2026-12-19T22:07:14.056888+00:00",
+        "job": {
+          "id": "e85a9c26-61e7-48c2-8d74-3d78e5b1514c",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.95,
+          "progress_message": "Returning the result",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:10.523679+00:00",
+          "started_at": "2026-12-19T22:07:10.524023+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 1,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_failed",
+        "timestamp": "2026-12-19T22:07:14.417268+00:00",
+        "job": {
+          "id": "e85a9c26-61e7-48c2-8d74-3d78e5b1514c",
+          "type": "analysis",
+          "status": "failed",
+          "progress": 0.95,
+          "progress_message": "Failed",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:10.523679+00:00",
+          "started_at": "2026-12-19T22:07:10.524023+00:00",
+          "completed_at": "2026-12-19T22:07:14.417257+00:00",
+          "result": null,
+          "error": "Creating dynamical power spectrum: Invalid value provided. Length of the segment is too long to create any segments of the light curve!",
+          "partial_count": 1,
+          "display_name": "Dynamical power spectrum"
+        }
+      }
+    ],
+    "failed_alt": [
+      {
+        "type": "job_created",
+        "timestamp": "2026-12-19T22:07:14.424079+00:00",
+        "job": {
+          "id": "e65490b7-635b-407c-93c6-740216bf7d8c",
+          "type": "analysis",
+          "status": "pending",
+          "progress": 0.0,
+          "progress_message": "Pending...",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:14.423848+00:00",
+          "started_at": null,
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_progress",
+        "timestamp": "2026-12-19T22:07:14.424126+00:00",
+        "job": {
+          "id": "e65490b7-635b-407c-93c6-740216bf7d8c",
+          "type": "analysis",
+          "status": "pending",
+          "progress": 0.0,
+          "progress_message": "Waiting for shared memory budget",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:14.423848+00:00",
+          "started_at": null,
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_started",
+        "timestamp": "2026-12-19T22:07:14.424167+00:00",
+        "job": {
+          "id": "e65490b7-635b-407c-93c6-740216bf7d8c",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.0,
+          "progress_message": "Running...",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:14.423848+00:00",
+          "started_at": "2026-12-19T22:07:14.424164+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_progress",
+        "timestamp": "2026-12-19T22:07:17.991389+00:00",
+        "job": {
+          "id": "e65490b7-635b-407c-93c6-740216bf7d8c",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.05,
+          "progress_message": "Preparing the event list",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:14.423848+00:00",
+          "started_at": "2026-12-19T22:07:14.424164+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_progress",
+        "timestamp": "2026-12-19T22:07:18.007906+00:00",
+        "job": {
+          "id": "e65490b7-635b-407c-93c6-740216bf7d8c",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.15,
+          "progress_message": "Computing a preview of the first segments",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:14.423848+00:00",
+          "started_at": "2026-12-19T22:07:14.424164+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_partial",
+        "timestamp": "2026-12-19T22:07:18.024178+00:00",
+        "job": {
+          "id": "e65490b7-635b-407c-93c6-740216bf7d8c",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.15,
+          "progress_message": "Computing a preview of the first segments",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:14.423848+00:00",
+          "started_at": "2026-12-19T22:07:14.424164+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 1,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_progress",
+        "timestamp": "2026-12-19T22:07:18.040330+00:00",
+        "job": {
+          "id": "e65490b7-635b-407c-93c6-740216bf7d8c",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.3,
+          "progress_message": "Computing the dynamical power spectrum",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:14.423848+00:00",
+          "started_at": "2026-12-19T22:07:14.424164+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 1,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_progress",
+        "timestamp": "2026-12-19T22:07:18.055311+00:00",
+        "job": {
+          "id": "e65490b7-635b-407c-93c6-740216bf7d8c",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.95,
+          "progress_message": "Returning the result",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:14.423848+00:00",
+          "started_at": "2026-12-19T22:07:14.424164+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 1,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_failed",
+        "timestamp": "2026-12-19T22:07:18.382404+00:00",
+        "job": {
+          "id": "e65490b7-635b-407c-93c6-740216bf7d8c",
+          "type": "analysis",
+          "status": "failed",
+          "progress": 0.95,
+          "progress_message": "Failed",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:14.423848+00:00",
+          "started_at": "2026-12-19T22:07:14.424164+00:00",
+          "completed_at": "2026-12-19T22:07:18.382391+00:00",
+          "result": null,
+          "error": "segment_size (0.5s) must be at least 3x dt (1s) to produce a non-empty spectrum",
+          "partial_count": 1,
+          "display_name": "Dynamical power spectrum"
+        }
+      }
+    ],
+    "cancelled": [
+      {
+        "type": "job_created",
+        "timestamp": "2026-12-19T22:07:18.390429+00:00",
+        "job": {
+          "id": "c80d1b77-c53f-4eed-ac80-cc0c1d7d8ae4",
+          "type": "analysis",
+          "status": "pending",
+          "progress": 0.0,
+          "progress_message": "Pending...",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:18.390085+00:00",
+          "started_at": null,
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_progress",
+        "timestamp": "2026-12-19T22:07:18.390502+00:00",
+        "job": {
+          "id": "c80d1b77-c53f-4eed-ac80-cc0c1d7d8ae4",
+          "type": "analysis",
+          "status": "pending",
+          "progress": 0.0,
+          "progress_message": "Waiting for shared memory budget",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:18.390085+00:00",
+          "started_at": null,
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_started",
+        "timestamp": "2026-12-19T22:07:18.390574+00:00",
+        "job": {
+          "id": "c80d1b77-c53f-4eed-ac80-cc0c1d7d8ae4",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.0,
+          "progress_message": "Running...",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:18.390085+00:00",
+          "started_at": "2026-12-19T22:07:18.390568+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_progress",
+        "timestamp": "2026-12-19T22:07:21.873538+00:00",
+        "job": {
+          "id": "c80d1b77-c53f-4eed-ac80-cc0c1d7d8ae4",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.05,
+          "progress_message": "Preparing the event list",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:18.390085+00:00",
+          "started_at": "2026-12-19T22:07:18.390568+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_progress",
+        "timestamp": "2026-12-19T22:07:21.890522+00:00",
+        "job": {
+          "id": "c80d1b77-c53f-4eed-ac80-cc0c1d7d8ae4",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.15,
+          "progress_message": "Computing a preview of the first segments",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:18.390085+00:00",
+          "started_at": "2026-12-19T22:07:18.390568+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_partial",
+        "timestamp": "2026-12-19T22:07:21.906875+00:00",
+        "job": {
+          "id": "c80d1b77-c53f-4eed-ac80-cc0c1d7d8ae4",
+          "type": "analysis",
+          "status": "running",
+          "progress": 0.15,
+          "progress_message": "Computing a preview of the first segments",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:18.390085+00:00",
+          "started_at": "2026-12-19T22:07:18.390568+00:00",
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 1,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_cancelled",
+        "timestamp": "2026-12-19T22:07:21.907009+00:00",
+        "job": {
+          "id": "c80d1b77-c53f-4eed-ac80-cc0c1d7d8ae4",
+          "type": "analysis",
+          "status": "cancelled",
+          "progress": 0.15,
+          "progress_message": "Cancelled",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:18.390085+00:00",
+          "started_at": "2026-12-19T22:07:18.390568+00:00",
+          "completed_at": "2026-12-19T22:07:21.906994+00:00",
+          "result": null,
+          "error": null,
+          "partial_count": 1,
+          "display_name": "Dynamical power spectrum"
+        }
+      }
+    ],
+    "cancelled_alt": [
+      {
+        "type": "job_created",
+        "timestamp": "2026-12-19T22:07:21.935691+00:00",
+        "job": {
+          "id": "fbc2ca0f-29a9-4fe8-89c4-cfd364885325",
+          "type": "analysis",
+          "status": "pending",
+          "progress": 0.0,
+          "progress_message": "Pending...",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:21.935493+00:00",
+          "started_at": null,
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_progress",
+        "timestamp": "2026-12-19T22:07:21.935752+00:00",
+        "job": {
+          "id": "fbc2ca0f-29a9-4fe8-89c4-cfd364885325",
+          "type": "analysis",
+          "status": "pending",
+          "progress": 0.0,
+          "progress_message": "Waiting for shared memory budget",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:21.935493+00:00",
+          "started_at": null,
+          "completed_at": null,
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      },
+      {
+        "type": "job_cancelled",
+        "timestamp": "2026-12-19T22:07:21.948372+00:00",
+        "job": {
+          "id": "fbc2ca0f-29a9-4fe8-89c4-cfd364885325",
+          "type": "analysis",
+          "status": "cancelled",
+          "progress": 0.0,
+          "progress_message": "Cancelled",
+          "total_items": 1,
+          "completed_items": 0,
+          "created_at": "2026-12-19T22:07:21.935493+00:00",
+          "started_at": null,
+          "completed_at": "2026-12-19T22:07:21.948341+00:00",
+          "result": null,
+          "error": null,
+          "partial_count": 0,
+          "display_name": "Dynamical power spectrum"
+        }
+      }
+    ]
+  }
+}
