@@ -29,6 +29,11 @@ Good time intervals
 * GTI selections on a light curve are intersected with its own exposure, and
   only complete bins on the original grid are kept. Gaps are excluded from the
   stored product and from the mean rate.
+* A masked count is a missing measurement. Its underlying numerical
+  value cannot establish a photon count. If a light curve contains
+  masked counts, use **Trim** to select a complete interval before
+  computing a spectrum or rebinning. For masked time values, GTI
+  boundaries or exposure flags, first check the original observation.
 * **Power Spectrum** uses one continuous run of complete, accepted bins.
   Selecting a shorter GTI trims the input before the FFT. For missing
   samples or multiple runs, choose **Avg Power Spectrum** to start a new

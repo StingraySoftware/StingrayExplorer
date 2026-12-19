@@ -2,6 +2,32 @@
 
 import numpy as np
 
+from .scientific_compatibility import stored_gti
+
+
+def require_curve_samples(curve, indices=slice(None), *, errors=False):
+    """Reject missing measurements before array conversion drops their masks."""
+    for label, column in (
+        ("times", curve.time),
+        ("GTI boundaries", stored_gti(curve)),
+        ("exposure flags", getattr(curve, "exposure_accepted", None)),
+    ):
+        if np.ma.is_masked(column):
+            raise ValueError(f"Resolve masked light-curve {label} before selecting bins")
+    keys = ("counts", "frac_exp", "input_frac_exp")
+    if errors:
+        keys += ("_counts_err", "_countrate_err")
+    for key in keys:
+        column = getattr(curve, key, None)
+        if not np.ma.is_masked(column):
+            continue
+        mask = np.ma.getmaskarray(column)
+        if mask.shape != curve.time.shape or mask[indices].any():
+            raise ValueError(
+                f"The selected bins contain masked {key.lstrip('_')}. "
+                "Choose a range with complete measurements."
+            )
+
 
 def accepted_bins(curve):
     """Distinguish a valid measured zero from a rejected FITS grid placeholder."""

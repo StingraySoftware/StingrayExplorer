@@ -4,7 +4,7 @@ import numpy as np
 
 from .analysis_helpers import event_gtis
 from .base_service import BaseService
-from .curve_exposure import accepted_bins
+from .curve_exposure import accepted_bins, require_curve_samples
 from .scientific_compatibility import stored_gti
 from .stored_results import output_name_error, publish_record, stored_result_field
 
@@ -43,6 +43,7 @@ def _samples(curve, weighted):
         right = times + np.longdouble(dt) / 2
         index = np.searchsorted(intervals[:, 0], left + tol, side="right") - 1
         keep &= (index >= 0) & (right <= intervals[index, 1] + tol)
+    require_curve_samples(curve, keep, errors=weighted)
     if keep.sum() < 4:
         raise ValueError("At least four complete observed bins are required")
     exposure = getattr(curve, "frac_exp", None)

@@ -116,7 +116,7 @@ def _full_power_interval(curve):
 
 def _power_grid(curve, warnings, *, averaged):
     """Constrain the detached FFT input to complete, accepted sampling runs."""
-    from .curve_exposure import scaled_fractions
+    from .curve_exposure import require_curve_samples, scaled_fractions
     from .curve_transforms import observed_runs
 
     if any(
@@ -124,6 +124,7 @@ def _power_grid(curve, warnings, *, averaged):
         for key in ("time", "counts", "frac_exp", "input_frac_exp", "exposure_accepted")
     ):
         raise ValueError("Resolve masked samples before computing power")
+    require_curve_samples(curve, errors=curve.err_dist == "gauss")
     full_interval = _full_power_interval(curve)
     if full_interval is not None:
         curve.gti = full_interval

@@ -9,7 +9,7 @@ from stingray import AveragedCrossspectrum, Crossspectrum, Lightcurve
 from .analysis_helpers import collect_warnings, event_gtis, timing_reference_error
 from .base_service import BaseService
 from . import dynamical_cross
-from .curve_exposure import accepted_bins, scaled_fractions
+from .curve_exposure import accepted_bins, require_curve_samples, scaled_fractions
 from .scientific_compatibility import stored_gti
 from .spectrum_service import SpectrumService
 from .state_manager import StateManager
@@ -104,6 +104,7 @@ def _observed_grid(curve, origin, dt):
             - 1
         )
         keep &= (index >= 0) & (times + dt / 2 <= intervals[index, 1] + tolerance)
+    require_curve_samples(curve, keep)
     scaled = scaled_fractions(curve, keep)
     if scaled is not None and np.any(scaled != 1):
         raise ValueError("Exposure-scaled counts do not have Poisson counting noise")

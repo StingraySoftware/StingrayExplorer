@@ -10,7 +10,7 @@ from stingray import Lightcurve
 from .analysis_helpers import collect_warnings, event_gtis, timing_reference_error
 from .base_service import BaseService
 from .curve_corrections import subtract_background, subtract_baseline
-from .curve_exposure import accepted_bins, exposure_selection, normalize_exposure
+from .curve_exposure import accepted_bins, exposure_selection, normalize_exposure, require_curve_samples
 from .lightcurve_service import _result_identity
 from .scientific_compatibility import stored_gti
 from .spectrum_products import _decimal, _public_lineage, attach_spectrum_identity
@@ -139,6 +139,7 @@ def observed_runs(curve, start=None, stop=None):
     indices = np.flatnonzero(keep)
     if not indices.size:
         raise ValueError("There are no complete bins inside the requested good times")
+    require_curve_samples(curve, indices, errors=curve.err_dist == "gauss")
     breaks = np.flatnonzero(np.diff(t[indices]) > dt + tol) + 1
     return indices, np.r_[0, breaks, len(indices)]
 
@@ -222,6 +223,7 @@ def _parts(curves, request, warnings):
     if not np.isfinite(epoch):
         raise ValueError("Invalid reference epoch")
     if request.method in ("shift", "epoch"):
+        require_curve_samples(first, errors=True)
         if request.method == "epoch":
             new_epoch = np.longdouble(request.mjdref)
             offset = (epoch - new_epoch) * 86400

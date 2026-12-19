@@ -20,6 +20,7 @@ from models.event_selection import EventSelection
 
 from .base_service import BaseService
 from .curve_corrections import rebin_corrections
+from .curve_exposure import require_curve_samples
 from .scientific_compatibility import (
     compatible_event_lightcurve,
     rebin_lightcurve_with_standard_errors,
@@ -414,6 +415,7 @@ class LightcurveService(BaseService):
                 )
 
             lightcurve, parent_id = source
+            require_curve_samples(lightcurve, errors=True)
             if not np.isfinite(rebin_factor) or rebin_factor <= 0:
                 raise ValueError("rebin_factor must be finite and greater than zero")
             parent_identity = _result_identity(
