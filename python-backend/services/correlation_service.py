@@ -3,7 +3,7 @@ Correlation service for auto/cross-correlation analysis.
 
 Implemented per docs/superpowers/plans/2026-07-29-quicklook-remaining-pages.md.
 
-Sign convention (verified against stingray 2.2.10 by aligning a Gaussian pulse):
+Sign convention (verified by direct lag sums on RXTE PCA energy bands):
 **a positive ``time_shift`` means the first event list lags behind the second**;
 a negative ``time_shift`` means the first list leads. Surface this verbatim in
 the UI -- it is easy to get backwards.
@@ -217,22 +217,22 @@ def _variance_warning(lc: Lightcurve, label: str) -> Optional[str]:
     )
 
 
-def _nan_corr_warning(corr) -> Optional[str]:
-    """Advisory when stingray silently produced an all/partly-NaN correlation.
-
-    Must be evaluated on the RAW stingray array, before finite_list() turns the
-    NaNs into JSON nulls. stingray still reports an argmax-derived time_shift
-    for an all-NaN corr, which is meaningless, so the caller nulls it out.
-    """
+def _shift_warning(corr) -> Optional[str]:
+    """Stingray selects the first maximum even if several lags tie."""
     values = np.asarray(corr, dtype=float)
-    if not np.isnan(values).any():
-        return None
-    return (
-        "The correlation contains NaN values (stingray's 'variance' "
-        "normalisation takes the square root of a negative variance product "
-        "for flat or low-count light curves). The time shift is unreliable "
-        "and has been omitted."
-    )
+    if not np.isfinite(values).all():
+        return (
+            "The correlation contains NaN or infinite values. Variance normalization "
+            "can be undefined for flat or low-count light curves. The time shift "
+            "is unreliable and has been omitted."
+        )
+    peaks = np.count_nonzero(values == np.max(values))
+    if peaks > 1:
+        return (
+            f"The correlation has no unique peak. {peaks:,} lags share the maximum, "
+            "so the time shift has been omitted."
+        )
+    return None
 
 
 def _grid_edges(start: float, stop: float, dt: float) -> np.ndarray:
@@ -316,8 +316,7 @@ class CorrelationService(BaseService):
         ``norm='none'`` uses ``AutoCorrelation``; ``norm='variance'`` must go
         through ``CrossCorrelation(lc, lc, norm='variance')`` because
         ``AutoCorrelation.__init__`` does not forward ``norm`` (it is hardcoded
-        to ``'none'`` upstream). ``time_shift`` is always 0 for an
-        auto-correlation.
+        to ``'none'`` upstream). A unique auto-correlation peak is at zero lag.
 
         The light curve is built with the same helper the cross path uses, NOT
         ``EventList.to_lc``: ``to_lc`` snaps dt to a multiple of the event
@@ -378,9 +377,8 @@ class CorrelationService(BaseService):
                 warnings_out.append(resolution)
 
             with collect_warnings(warnings_out):
-                lc = _grid_lightcurve(
-                    event_list, start, stop, _grid_edges(start, stop, dt), dt
-                )
+                edges = _grid_edges(start, stop, dt)
+                lc = _grid_lightcurve(event_list, start, stop, edges, dt)
                 if norm == "variance":
                     variance_warning = _variance_warning(lc, "The light curve")
                     if variance_warning:
@@ -408,7 +406,8 @@ class CorrelationService(BaseService):
                         "dt": data["dt"],
                         "mode": mode,
                         "norm": norm,
-                        "interval": [float(start), float(stop)],
+                        "interval": [float(start), float(min(stop, start + edges[-1]))],
+                        "source_interval": [float(start), float(stop)],
                     },
                     units={"time_lags": "s"},
                 )
@@ -631,12 +630,12 @@ class CorrelationService(BaseService):
     ) -> Dict[str, Any]:
         """Serialise a stingray correlation object into the API payload."""
         # Evaluated on the raw array: finite_list() replaces NaN with None.
-        nan_warning = _nan_corr_warning(correlation.corr)
-        if nan_warning and nan_warning not in warnings_out:
-            warnings_out.append(nan_warning)
+        warning = _shift_warning(correlation.corr)
+        if warning and warning not in warnings_out:
+            warnings_out.append(warning)
 
         time_shift: Optional[float] = None
-        if nan_warning is None:
+        if warning is None:
             shift = float(correlation.time_shift)
             if np.isfinite(shift):
                 time_shift = shift

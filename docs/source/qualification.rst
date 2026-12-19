@@ -261,6 +261,27 @@ Garwood intervals and overlap-weighted quadrature allow relative
 error 2 × 10⁻¹⁴ for quantile evaluation and summation. The count
 and time arrays must agree exactly.
 
+RXTE correlation peaks
+~~~~~~~~~~~~~~~~~~~~~~~
+
+Open the M82 Darwin project from ``scripts/project_platform_fixture.py``.
+In **Cross Correlation**, choose ``a`` then ``b``, 0.125 s bins,
+full mode and no normalization. Store as ``rxte_unique``. Expect
+1,583 lags and −11.875 s. Switch to two bands of ``a``, using PI
+[25, 26) and [26, 27), 24 s bins and the same mode and normalization.
+Store as ``rxte_tied``. The four complete bins contain [10, 10, 7, 7]
+and [5, 3, 10, 5] photons. Verify a warning and no shift indicator.
+
+Use **Save As** and run ``python -m tests.test_rxte_correlation PROJECT``
+from ``python-backend``. The checker verifies the original TDB samples,
+GTI, source IDs, selections and lag axis in seconds. Require exact
+agreement with ``stingray.CrossCorrelation`` on the arrays. Allow
+absolute error 10⁻¹¹ counts² plus relative error 10⁻¹³ for direct
+overlapping dot products with a different summation order. The tied
+maxima both reach 5.25 counts² at ±48 s. Stingray reports the first,
+−48 s. Explorer leaves the shift unset. This checks peak selection,
+without inferring an astrophysical delay.
+
 RXTE bands with one exposure per row
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

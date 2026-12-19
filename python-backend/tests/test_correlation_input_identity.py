@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from services.job_manager import JobManager
-from tests.test_color_service import _events
+from tests.mission_rxte import reference_events
 from tests.test_process_jobs import _client, _wait
 from tests.test_workspace_workflow import _empty_app
 
@@ -15,13 +15,22 @@ async def test_correlation_input_identity(kind):
     app = _empty_app()
     state = app.state.state_manager
     jobs = app.state.job_manager = JobManager(state, None, max_workers=1)
-    first, second = _events(), _events(seed=22)
+    events = reference_events()
+    edges = events.gti[0, 0] + np.arange(1025) / 16
+    keep = (events.time >= edges[0]) & (events.time < edges[-1])
+
+    def selected(mask):
+        result = events.apply_mask(mask, inplace=False)
+        result.gti = edges[[[0, -1]]]
+        return result
+
+    first, second = selected(keep & (events.pi < 64)), selected(keep & (events.pi >= 64))
     state.add_event_data("first", first)
     state.add_event_data("other", second)
     target = "other" if kind == "pair" else "first"
     old = state.get_event_identity(target)
     state.remove_event_data(target)
-    replacement = _events(seed=56)
+    replacement = selected(keep)
     state.add_event_data(target, replacement)
     one, two = state.get_event_identity("first"), state.get_event_identity(target)
     assert old != two
@@ -67,7 +76,7 @@ async def test_correlation_input_identity(kind):
                     assert source["dataset_id"] == one
                 else:
                     assert source["dataset_ids"] == [one, two]
-            x, y = [np.histogram(t, np.arange(1025) / 16)[0] for t in (a, b)]
+            x, y = [np.diff(np.searchsorted(t, edges)) for t in (a, b)]
             expected = np.correlate(x - x.mean(), y - y.mean(), mode="same")
             np.testing.assert_allclose(legacy["data"]["corr"], expected, rtol=1e-12, atol=1e-10)
     finally:

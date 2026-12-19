@@ -131,8 +131,8 @@ const AutoCorrelationPage: React.FC = () => {
                   {norm === 'variance'
                     ? "Variance normalization scales the correlation to roughly [-1, 1]."
                     : "Counts² scale (unnormalized correlation)."}
-                  {' '}The time shift is always 0 for an auto-correlation by construction &mdash; it
-                  is not shown as a measurement here.
+                  {' '}A unique auto-correlation peak occurs at zero lag.
+                  A constant signal has no distinct peak.
                 </Typography>
                 <StoreAsField value={outputName} onChange={setOutputName} />
                 {analysisJob.controls}

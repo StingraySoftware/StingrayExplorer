@@ -13,9 +13,8 @@ import type { EventSelection } from './selectionApi';
  *
  * Sign convention (cross-correlation only): time_shift > 0 means the first
  * event list lags the second; time_shift < 0 means the first list leads.
- * For auto-correlation the backend returns 0.0 (the peak is at zero lag by
- * construction) -- not null. time_shift is null only when corr contains NaN,
- * which can happen on either endpoint with norm='variance'.
+ * A unique auto-correlation peak has zero lag. Either endpoint omits the
+ * shift (null) if several lags tie for the maximum or values are nonfinite.
  *
  * dt is the bin size actually used, which is always the dt requested: both
  * endpoints bin onto their own grid rather than going through
