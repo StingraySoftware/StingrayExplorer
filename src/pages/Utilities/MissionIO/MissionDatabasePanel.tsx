@@ -70,13 +70,16 @@ const MissionDatabasePanel: React.FC = () => {
   const [mission, setMission] = useWorkspaceState(missionDatabaseFields.mission, '');
   const [instrument, setInstrument] = useWorkspaceState(missionDatabaseFields.instrument, '');
   const [mode, setMode] = useWorkspaceState(missionDatabaseFields.mode, '');
-  const { result: runnerResult, running, error, warnings, run } = useAnalysisRunner<MissionInfoData>(
+  const { result: runnerResult, resultStatus, running, error, warnings, run } = useAnalysisRunner<MissionInfoData>(
     'Mission mapping lookup'
   );
   const [resultSignature, setResultSignature] = React.useState<string | null>(null);
   const [requestSignature, setRequestSignature] = React.useState<string | null>(null);
   const inputSignature = JSON.stringify({ mission, instrument, mode });
-  const result = resultSignature === inputSignature ? runnerResult : null;
+  // Reopened projects and remounted tabs retain the accepted result but may
+  // no longer have its original in-memory input signature (including grants).
+  const historicalResult = runnerResult !== null && (resultSignature === null || resultStatus === 'stale');
+  const result = historicalResult || resultSignature === inputSignature ? runnerResult : null;
   const feedbackIsCurrent = requestSignature === inputSignature;
   const instrumentError =
     instrument.length > 128 ? 'Instrument must be at most 128 characters' : null;
@@ -325,10 +328,15 @@ const MissionDatabasePanel: React.FC = () => {
 
       <ResultFeedback
         error={feedbackIsCurrent ? error : null}
-        warnings={feedbackIsCurrent ? mergeWarnings(warnings, result?.warnings) : []}
+        warnings={feedbackIsCurrent || historicalResult
+          ? mergeWarnings(feedbackIsCurrent || !error ? warnings : [], result?.warnings)
+          : []}
       />
       {result ? (
         <ResultSection title={`Mapping for ${result.mission}`}>
+          {historicalResult ? (
+            <Alert severity="info">Saved result. Run again to refresh for current inputs.</Alert>
+          ) : null}
           <MappingTable mapping={result.mapping} />
           <Stack direction="row" spacing={1} useFlexGap sx={{
             flexWrap: "wrap"

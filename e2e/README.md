@@ -963,3 +963,29 @@ owned child processes are required. Frozen-backend acceptance additionally uses
 `scripts/check_packaged_pulsar.py`; a source-only preflight is distinguished from
 an actual frozen-runtime result. Earlier package reports and archives are
 preserved independently.
+
+## Native macOS NICER mission-I/O acceptance
+
+From a source checkout with a current Electron production build, locked Python
+runtime and Playwright installed in a separate tools directory, run the real
+macOS file picker, mission identification, approximate PI conversion, project
+save and fresh-profile reopen. Use an unused output directory and keep the
+native display available. The process drives the actual chooser via macOS
+Accessibility, so the shell running the test needs that existing permission.
+
+```sh
+node e2e/nicer-native.mjs --root /path/to/clean-built-source \
+  --tools-dir /path/to/playwright-tools --output /path/to/new-output
+cd python-backend
+python -B -m tests.check_nicer_native /path/to/new-output/nicer-native.srproj
+```
+
+The fixture is the checksum-verified NASA NICER observation 2300020114. Its
+88,403 measured arrival times, PI channels, detector IDs and GTIs are compared
+independently with both saved datasets. The checker verifies the active clock,
+separate parent/derived identities, approximate PI/100 keV values and preview.
+The native test checks the actual unsupported specialized-interpreter refusal,
+the source digest, Plotly arrays and axes, historical restore and clean quit.
+To check just a previously generated native project, pass `--project` with its
+path and use another unused output directory. The test verifies its original
+bytes and shows the saved result without recomputing it.

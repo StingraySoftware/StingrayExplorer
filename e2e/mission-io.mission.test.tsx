@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BackendStatusProvider } from '@/context/BackendContext';
 import { publishBackendEpoch } from '@/api/backendEpoch';
+import { restoreAnalyses, savedAnalyses } from '@/api/projectResults';
 import { dataApi } from '@/api/dataApi';
 import { missionIoApi } from '@/api/missionIoApi';
 import MissionIOPage from '@/pages/Utilities/MissionIO';
@@ -200,8 +201,8 @@ it('converts real PCA channels, preserves the preview, and validates a detached 
   expect(run).toBeDisabled();
 }, 60_000);
 
-it('uses measured NICER channels and explicitly reports the actual epoch is unused', async () => {
-  mount();
+it('uses measured NICER channels, preserves the saved result and reports the unused epoch', async () => {
+  const view = mount();
   await tab('Approximate conversion');
   await userEvent.click(screen.getByRole('radio', { name: 'Pasted PI channels' }));
   // Genuine NICER PI channels use an epoch-independent approximate scale.
@@ -214,6 +215,21 @@ it('uses measured NICER channels and explicitly reports the actual epoch is unus
   const observation = (await dataApi.listEventLists()).data?.find(entry => entry.name === 'nicer');
   expect(observation?.n_events).toBe(nicer.count);
   expect(observation?.has_detector_id).toBe(true);
+  const saved = savedAnalyses();
+  const original = saved['Approximate PI-to-energy conversion'];
+  expect(original.result).toBeTruthy();
+  // Reopen the accepted real backend response without running another conversion.
+  view.unmount();
+  restoreAnalyses(saved);
+  mount();
+  await tab('Approximate conversion');
+  expect(await screen.findByText('Saved result. Run again to refresh for current inputs.')).toBeVisible();
+  expect(screen.getByText(`epoch_mjd: requested ${nicer.epoch}; not used`)).toBeVisible();
+  await checkPlot(nicer.pi, nicer.energy);
+  change(/Observation epoch/, String(nicer.epoch + 1));
+  expect(screen.getByText('Saved result. Run again to refresh for current inputs.')).toBeVisible();
+  expect(savedAnalyses()['Approximate PI-to-energy conversion'].resultIdentity?.resultId).toBe(original.resultIdentity?.resultId);
+  expect(savedAnalyses()['Approximate PI-to-energy conversion'].result).toEqual(original.result);
 }, 60_000);
 
 it('disables identification once the actual workspace is empty', async () => {

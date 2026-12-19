@@ -1,0 +1,53 @@
+/** Drive an actual macOS chooser in one isolated Electron process. */
+import { execFile } from 'node:child_process';
+import { basename, dirname } from 'node:path';
+import { promisify } from 'node:util';
+
+const execute = promisify(execFile);
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+export async function nativeMacosPicker(pid, file, action, save = false) {
+  const script=`on run argv
+set targetPid to item 1 of argv as integer
+set selectedPath to item 2 of argv
+set saveFile to item 3 of argv
+set saveName to item 4 of argv
+tell application "System Events"
+set p to first application process whose unix id is targetPid
+set frontmost of p to true
+set dialogReady to false
+repeat 80 times
+  repeat with w in (get windows of p)
+    if (subrole of w as text) is in {"AXDialog", "AXSystemDialog"} then set dialogReady to true
+    if exists sheet 1 of w then set dialogReady to true
+  end repeat
+  if dialogReady then exit repeat
+  delay 0.125
+end repeat
+if not dialogReady then error "No native picker appeared in the isolated process"
+tell p
+  keystroke "g" using {command down, shift down}
+  delay 0.9
+  keystroke selectedPath
+  delay 0.5
+  key code 36
+  delay 1.0
+  if saveFile is "true" then
+    keystroke "a" using command down
+    keystroke saveName
+    delay 0.4
+  end if
+  key code 36
+end tell
+end tell
+end run`;
+  if (process.platform !== 'darwin') throw new Error('The native macOS picker requires a graphical macOS session');
+  let actionError;
+  const picking=Promise.resolve().then(action).catch(error=>{actionError=error;});
+  await pause(500);
+  if(actionError) throw actionError;
+  try {await execute('/usr/bin/osascript',['-e',script,String(pid),save?dirname(file):file,String(save),basename(file)],{timeout:25000});}
+  catch (error) { throw new Error('Native picker: ' + error.message); }
+  await picking;
+  if(actionError) throw actionError;
+}

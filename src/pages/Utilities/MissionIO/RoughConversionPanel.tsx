@@ -110,6 +110,7 @@ const RoughConversionPanel: React.FC = () => {
   const [saveAs, setSaveAs] = useWorkspaceState(roughConversionFields.saveAs, '');
   const {
     result: runnerResult,
+    resultStatus,
     running,
     error,
     warnings,
@@ -129,7 +130,10 @@ const RoughConversionPanel: React.FC = () => {
     saveDerived,
     saveAs,
   });
-  const result = resultSignature === inputSignature ? runnerResult : null;
+  // Reopened projects and remounted tabs retain the accepted result but may
+  // no longer have its original in-memory input signature (including grants).
+  const historicalResult = runnerResult !== null && (resultSignature === null || resultStatus === 'stale');
+  const result = historicalResult || resultSignature === inputSignature ? runnerResult : null;
   const feedbackIsCurrent = requestSignature === inputSignature;
 
   const parsedPi = sourceType === 'pasted' ? parsePiValues(piText) : { value: null, error: null };
@@ -443,10 +447,15 @@ const RoughConversionPanel: React.FC = () => {
 
       <ResultFeedback
         error={feedbackIsCurrent ? error : null}
-        warnings={feedbackIsCurrent ? mergeWarnings(warnings, result?.warnings) : []}
+        warnings={feedbackIsCurrent || historicalResult
+          ? mergeWarnings(feedbackIsCurrent || !error ? warnings : [], result?.warnings)
+          : []}
       />
       {result ? (
         <ResultSection title={result.label}>
+          {historicalResult ? (
+            <Alert severity="info">Saved result. Run again to refresh for current inputs.</Alert>
+          ) : null}
           <Alert severity="warning">
             These values are approximate. For publication-quality calibrated energies, use{' '}
             {result.precise_calibration.method} in {result.precise_calibration.location}.

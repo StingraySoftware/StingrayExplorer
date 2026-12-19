@@ -50,6 +50,7 @@ const IdentificationPanel: React.FC = () => {
   const [overrides, setOverrides] = useWorkspaceState<OverrideValues>(missionIdentificationFields.overrides, EMPTY_OVERRIDES);
   const {
     result: runnerResult,
+    resultStatus,
     running,
     error,
     warnings,
@@ -59,7 +60,10 @@ const IdentificationPanel: React.FC = () => {
   const [requestSignature, setRequestSignature] = React.useState<string | null>(null);
 
   const inputSignature = JSON.stringify({ sourceType, eventListName, datasetId, fitsFile, overrides });
-  const result = resultSignature === inputSignature ? runnerResult : null;
+  // Reopened projects and remounted tabs retain the accepted result but may
+  // no longer have its original in-memory input signature (including grants).
+  const historicalResult = runnerResult !== null && (resultSignature === null || resultStatus === 'stale');
+  const result = historicalResult || resultSignature === inputSignature ? runnerResult : null;
   const feedbackIsCurrent = requestSignature === inputSignature;
 
   const sourceReady = sourceType === 'event_list' ? eventListName !== '' : fitsFile !== null;
@@ -157,11 +161,16 @@ const IdentificationPanel: React.FC = () => {
 
       <ResultFeedback
         error={feedbackIsCurrent ? error : null}
-        warnings={feedbackIsCurrent ? mergeWarnings(warnings, result?.warnings) : []}
+        warnings={feedbackIsCurrent || historicalResult
+          ? mergeWarnings(feedbackIsCurrent || !error ? warnings : [], result?.warnings)
+          : []}
       />
 
       {result ? (
         <ResultSection title="Identification result">
+          {historicalResult ? (
+            <Alert severity="info">Saved result. Run again to refresh for current inputs.</Alert>
+          ) : null}
           <MissionFieldCards
             mission={result.mission}
             instrument={result.instrument}

@@ -50,6 +50,7 @@ const InterpretationPanel: React.FC = () => {
   const [overrides, setOverrides] = useWorkspaceState<OverrideValues>(missionInterpretationFields.overrides, EMPTY_OVERRIDES);
   const {
     result: runnerResult,
+    resultStatus,
     running,
     error,
     warnings,
@@ -58,7 +59,10 @@ const InterpretationPanel: React.FC = () => {
   const [resultSignature, setResultSignature] = React.useState<string | null>(null);
   const [requestSignature, setRequestSignature] = React.useState<string | null>(null);
   const inputSignature = JSON.stringify({ fitsFile, overrides });
-  const result = resultSignature === inputSignature ? runnerResult : null;
+  // Reopened projects and remounted tabs retain the accepted result but may
+  // no longer have its original in-memory input signature (including grants).
+  const historicalResult = runnerResult !== null && (resultSignature === null || resultStatus === 'stale');
+  const result = historicalResult || resultSignature === inputSignature ? runnerResult : null;
   const feedbackIsCurrent = requestSignature === inputSignature;
   const overridesInvalid = hasOverrideErrors(overrides);
 
@@ -152,10 +156,15 @@ const InterpretationPanel: React.FC = () => {
 
       <ResultFeedback
         error={feedbackIsCurrent ? error : null}
-        warnings={feedbackIsCurrent ? mergeWarnings(warnings, result?.warnings) : []}
+        warnings={feedbackIsCurrent || historicalResult
+          ? mergeWarnings(feedbackIsCurrent || !error ? warnings : [], result?.warnings)
+          : []}
       />
       {result ? (
         <ResultSection title={result.label}>
+          {historicalResult ? (
+            <Alert severity="info">Saved result. Run again to refresh for current inputs.</Alert>
+          ) : null}
           <Alert severity="success">
             Read-only result: the source file was not modified.
           </Alert>
