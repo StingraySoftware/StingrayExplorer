@@ -49,6 +49,46 @@ on this observation and grid. The window, intrinsic variability and clock
 resolution influence both arms. These intervals do not establish the
 significance of a signal in the original observation.
 
+Worked example — conditional recovery on NuSTAR
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use the FPMA source extraction for observation 30001023002 in the
+local NuSTAR worked example in :doc:`pulsar`. It retains 12,637 measured
+4U 0142+61 arrivals in the 60-arcsec source region, 3 ≤ E < 79 keV, and
+the original 153 GTIs. Keep the FPMA and FPMB files separate.
+
+On **Simulator → Pulse recovery**, select that FPMA event list. Set
+the frequency to 0.11508594963976945 Hz (the reciprocal of 8.689158 s),
+eight steps to each side, amplitude 0.5, peak
+phase 0.125 cycles, 16 paired trials and seed 1909. Enter the frequency
+step calculated from the original GTI extent, using the source file
+prepared in the pulsar example.
+
+.. code-block:: python
+
+   from astropy.io import fits
+
+   with fits.open("nu30001023002A_source.evt") as hdus:
+       gti = hdus["GTI"].data
+       step_hz = 0.5 / (gti["STOP"][-1] - gti["START"][0])
+       print(repr(float(step_hz)))
+
+The local-clock test retains 8,498–8,634 photons per trial, with
+16/16 unique central maxima in the injected arm (95% Wilson interval
+80.64–100%) and 1/16 in the matched control (1.11–28.33%). It compares
+the original and both arms to direct Stingray unbinned Rayleigh powers
+and independent complex phasor sums. The two count histograms and
+uncertainties must remain present when saving and reopening the result.
+For automated reproduction, run
+``python -m pytest python-backend/tests/test_nustar_pulse_recovery.py``
+with the verified FPMA archive file in the documented mission fixtures
+directory ``python-backend/tests/fixtures``.
+
+The archived arrival times are TT LOCAL with CLOCKAPP=False.
+Frequency 1/8.689158 Hz serves as a reference for this injected grid.
+Physical barycentric periods and detection significance require
+appropriate clock corrections and separately qualified inference.
+
 Simulating from a measured or fitted PSD
 ----------------------------------------
 
@@ -302,6 +342,46 @@ PSD. A recovery trial
 with such a segment remains a failed analysis trial. It is never replaced,
 given artificial counts or removed from the experiment's denominator.
 
+Worked example — an RXTE-scale observing design
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The checked RXTE PCA M82_ULX GoodXenon observation
+``files/data/xte_gx_test.evt.gz`` contains 3,518 recorded photons
+(SHA256 ``34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d``).
+Using the exact local epoch of the measured reference in
+``python-backend/tests/mission_rxte.py``, select the intervals [0, 12)
+and [16, 32) seconds. There are 951 photons over 28 s of exposure,
+corresponding to a rate of 33.964285714285715 counts/s.
+
+On **Simulator → Generate observation**, enter that rate and the
+following explicit model controls. The rate and chosen observing
+intervals come from the measurement; the oscillator and red-noise
+parameters describe a new model rather than fitted properties of M82.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Control
+     - Value
+   * - Duration and bin size
+     - 32 s, 0.0625 s
+   * - Mean rate
+     - 951/28 counts/s (33.964285714285715)
+   * - Red-noise rms and timescale
+     - 0.1, 2 s
+   * - Oscillator rms, frequency and FWHM
+     - 0.2, 2 Hz, 0.5 Hz
+   * - Segment size and GTIs
+     - 8 s, ``[[0,12],[16,32]]``
+   * - Seed and optional event output
+     - 20261116, enabled
+
+This realization contains 966 observed counts in 448 exposed bins.
+Three complete 8 s segments produce 63 positive-frequency Leahy
+powers. The model's time axis is relative, even though its chosen
+mean rate uses measured RXTE events. The generated native event list
+and light curve therefore have no absolute observation epoch.
+
 Injection-recovery experiments
 ----------------------------------------
 
@@ -331,6 +411,70 @@ claim that the generator has exactly that parametric PSD.
 The experiment does not run MCMC and a complete posterior-predictive assessment
 inside every trial. Its independent calibration ensemble supplies the score
 threshold directly.
+
+For the RXTE-scale observing design above, select the stored generated
+observation. Use 32 calibration trials, 32 held-out null trials and 32
+trials at each rms level 0.15 and 0.65. Choose alpha 0.05, localization
+tolerance 0.5 Hz, seed 20261116, search frequencies 0.5–6 Hz, 200
+iterations and three deterministic starts. Use the following fit parameters.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Component
+     - Start
+     - Lower
+     - Upper
+     - Fixed
+   * - Noise level
+     - 2
+     - 0.1
+     - 100
+     - No
+   * - Continuum amplitude
+     - 0
+     - 0
+     - 0
+     - Yes
+   * - Continuum index
+     - 1
+     - 1
+     - 1
+     - Yes
+   * - Lorentzian peak height
+     - 0.5
+     - 0
+     - 100
+     - No
+   * - Lorentzian centroid (Hz)
+     - 2
+     - 0.5
+     - 6
+     - No
+   * - Lorentzian FWHM (Hz)
+     - 0.5
+     - 0.25
+     - 2
+     - No
+
+With Stingray 2.3.2 and the recorded compatible numerical versions,
+the independent replay obtains a frozen LRT threshold of about
+11.34924108. The held-out null and 0.15-rms cohorts each have 0/32
+exceedances. At 0.65 rms, all 32 exceed the threshold and satisfy the
+localization criterion. The 95% interval for 32/32 is approximately
+0.891119–1. These are conditional operating-characteristic results for
+the declared model and short observation, without a claim about an
+astrophysical QPO in M82.
+
+As a fixed-centroid control, fix the Lorentzian centroid to 2 Hz and
+use one deterministic start. Keep the remainder of the protocol.
+The threshold is approximately 2.25772676. The held-out group has
+four exceedances and one unknown outcome over 32 requested trials.
+Its point estimate is withheld, with an interval of approximately
+0.035131–0.327879. The injected groups have 10/32 and 32/32
+exceedances, respectively, and the same localized recovery totals.
+The independent trajectory, PSD and likelihood replay is covered by
+``python -m pytest python-backend/tests/test_rxte_simulator_view.py``.
 
 Finite calibration and failures
 -------------------------------
@@ -400,6 +544,11 @@ multidimensional recovery columns and complete scientific metadata. Exact RNG
 replay for independent verification requires the recorded compatible numerical
 environment, as described by `NumPy's random compatibility policy
 <https://numpy.org/doc/stable/reference/random/compatibility.html>`_.
+Native products belonging to the same observation identity also retain
+their relative clock, cached Poisson measurement uncertainties and
+frequency grid, raw powers and normalized PSD errors during save and
+reopen. An all-false mask remains a valid representation; actively
+withheld measurements cannot masquerade as available generated values.
 
 Resource limits are checked before worker admission and allocation. The initial
 protocol bounds trajectory bins, materialized photon times, trial counts,
