@@ -6,18 +6,18 @@ import json
 import httpx
 import numpy as np
 import pytest
-from stingray import EventList
 
 from main import create_app
 from services.state_manager import StateManager
 from tests.backend_auth import TEST_BACKEND_AUTH_HEADERS, TEST_BACKEND_SESSION_SECRET
-from tests.conftest import make_event_list
-from tests.test_varenergy_service import modulated_event_list
+from tests.mission_astrosat import detector_pair
+from tests.mission_rxte import observed_window
 
 _names = (f"out{index}" for index in itertools.count())
 
 SINGLE = {
     "/api/lightcurve/from-event-list": {"dt": 0.5},
+    "/api/lightcurve/weighted": {"dt": 0.5, "weight_column": "relative_energy"},
     "/api/spectrum/power-spectrum": {"dt": 0.125},
     "/api/spectrum/averaged-power-spectrum": {"dt": 0.125, "segment_size": 8.0},
     "/api/spectrum/dynamical-power-spectrum": {"dt": 0.125, "segment_size": 8.0},
@@ -47,14 +47,15 @@ PAIR = {
     "/api/correlation/cross-correlation": {"dt": 0.125},
     "/api/deadtime/fad-correction": {"dt": 0.125, "segment_size": 8.0},
 }
-_BANDS = {"freq_min": 0.125, "freq_max": 2.0, "energy_min": 0.5, "energy_max": 10.0}
+_BANDS = {"freq_min": 0.1, "freq_max": 1.0, "energy_min": 0.5, "energy_max": 80.0}
 ENERGY_RESOLVED = {
     "/api/varenergy/rms-spectrum": {"bin_time": 0.125, "segment_size": 8.0, **_BANDS},
     "/api/varenergy/lag-spectrum": {"bin_time": 0.125, "segment_size": 8.0, **_BANDS},
     "/api/varenergy/excess-variance": {
         "bin_time": 0.125,
         "energy_min": 0.5,
-        "energy_max": 10.0,
+        "energy_max": 80.0,
+        "normalization": "none",
     },
     "/api/varenergy/variable-energy-spectrum": {
         "bin_time": 0.125,
@@ -68,9 +69,9 @@ ENERGY_RESOLVED = {
         **_BANDS,
     },
     "/api/varenergy/color-evolution": {
-        "color1_soft": [0.5, 2.0],
-        "color1_hard": [2.0, 4.0],
-        "intensity_band": [0.5, 10.0],
+        "color1_soft": [0.5, 4.0],
+        "color1_hard": [4.0, 10.5],
+        "intensity_band": [0.5, 10.5],
         "segment_size": 8.0,
     },
 }
@@ -108,6 +109,11 @@ EXEMPT = {
         "captures one immutable EventList and its selection provenance; derive "
         "a filtered EventList first"
     ),
+    "/api/pulsar/ephemeris": "reads the observation clock without counting photons",
+    "/api/pulsar/correct-times": "transforms the selected dataset and its GTI boundaries together",
+    "/api/pulsar/scan": "scans a fixed, identified event list including its selection provenance",
+    "/api/pulsar/pulsed-fraction": "partitions the identified event list by its own band edges",
+    "/api/simulator/pulse-recovery": "thins an identified source according to its injection model",
 }
 # Counts a selection for the renderer's live preview; publishes nothing.
 PREVIEW = "/api/data/selection-preview"
@@ -128,10 +134,12 @@ def selection_app():
     app = create_app(session_secret=TEST_BACKEND_SESSION_SECRET)
     app.state.state_manager = StateManager()
     app.state.performance_monitor = None
-    app.state.state_manager.add_event_data("a", make_event_list(1))
-    app.state.state_manager.add_event_data("b", make_event_list(2))
-    # Energy-resolved spectra need real variability to produce finite values.
-    app.state.state_manager.add_event_data("v", modulated_event_list())
+    # Disjoint PI partitions of the measured M82 photons, and the full
+    # observation for routes that define their own energy bands.
+    events = observed_window()
+    app.state.state_manager.add_event_data("a", events.apply_mask(events.pi < 64))
+    app.state.state_manager.add_event_data("b", events.apply_mask(events.pi >= 64))
+    app.state.state_manager.add_event_data("v", events)
     return app
 
 
@@ -240,7 +248,126 @@ def test_every_event_list_route_is_covered_or_exempt(selection_app):
         assert expected <= fields[path], path
     assert readers - covered - set(EXEMPT) == set()
     assert set(EXEMPT) <= readers
+    for path in EXEMPT:
+        if path.startswith(("/api/pulsar/", "/api/simulator/")):
+            assert {"expected_dataset_id", "expected_event_list_id"} & fields[path], path
+            assert "selection" not in fields[path], path
     assert covered <= readers
+
+
+@pytest.fixture
+def selected_app():
+    from tests.test_process_jobs import worker_application
+
+    state = StateManager()
+    state.add_event_data("input", observed_window())
+    yield from worker_application(state)
+
+
+async def _derive(app):
+    _payload(await _post(app, FILTER, {
+        "event_list_name": "input", "selection": ENERGY_CUT, "output_name": "chosen",
+    }))
+    state = app.state.state_manager
+    source = state.get_event_data("input")
+    selected = state.get_event_data("chosen")
+    chosen = (source.energy >= 2) & (source.energy < 5)
+    np.testing.assert_array_equal(selected.time, source.time[chosen])
+    assert len(selected.time) == 207
+    return selected, state.get_event_identity("chosen")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["scan", "pulsed-fraction", "ephemeris"])
+async def test_fixed_source_routes_bind_selected_photons(selected_app, operation):
+    events, identity = await _derive(selected_app)
+    state = selected_app.state.state_manager
+    request = dict(event_list_name="chosen", expected_event_list_id=identity)
+    if operation == "ephemeris":
+        # Trial frequency with PEPOCH on the actual selected TDB clock.
+        request["spin_ephemeris"] = (
+            f"UNITS TDB\nTIMEREF SOLARSYSTEM\nEPHEM JPL-DE430\nPEPOCH {events.mjdref!s}\nF0 2"
+        )
+    elif operation == "scan":
+        request.update(mode="acceleration", reference_time="0", frequency_min=0.5,
+                       frequency_max=1.0, frequency_count=3, nharm=1,
+                       acceleration_min=-1.0, acceleration_max=1.0, acceleration_count=3,
+                       output_name="scan")
+    else:
+        request.update(axis="energy", edges=[2.0, 4.0, 5.0], frequency=2.0, nbin=8,
+                       reference_time="0", output_name="pulsed-fraction")
+    path = "/api/pulsar/" + operation
+    stale = dict(request, expected_event_list_id=state.get_event_identity("input"))
+    assert not (await _post(selected_app, path, stale)).json()["success"]
+    assert not state.has_analysis_result(operation)
+    data = _payload(await _post(selected_app, path, request))["data"]
+    if operation == "ephemeris":
+        assert float(data["reference_time"]) == 0 and data["frequency"] == 2
+        return
+    record = state.get_analysis_result(operation)
+    parent = record["provenance"]["input_source"]
+    assert parent["dataset_id"] == identity and parent["lineage"]["operation"] == "filter"
+    if operation == "scan":
+        t = events.time
+        for freq, fdot, n, observed in zip(
+            data["freq"], data["fdot"], data["photons"], data["statistic"], strict=True
+        ):
+            assert n == len(t)
+            phase = freq * t + 0.5 * fdot * t**2
+            expected = 2 * abs(np.exp(2j * np.pi * phase).sum()) ** 2 / n
+            np.testing.assert_allclose(observed, expected, rtol=2e-12, atol=2e-12)
+    else:
+        for lo, hi, profile in zip((2, 4), (4, 5), data["profiles"], strict=True):
+            ticks = events.time[(events.energy >= lo) & (events.energy < hi)]
+            bins = np.floor((ticks * 2 % 1) * 8).astype(int)
+            np.testing.assert_array_equal(profile, np.bincount(bins, minlength=8))
+
+
+@pytest.mark.asyncio
+async def test_correct_selected_photon_clock(selected_app):
+    from tests.mission_rxte import geocentric_input
+
+    selected, _ = await _derive(selected_app)
+    source, direction = geocentric_input(selected)
+    state = selected_app.state.state_manager
+    state.add_event_data("earth", source)
+    identity = state.get_event_identity("earth")
+    result = _payload(await _post(selected_app, "/api/pulsar/correct-times", {
+        "event_list_name": "earth", "expected_dataset_id": identity,
+        "output_name": "corrected", "method": "geocentric", **direction,
+    }))
+    assert result["data"]["dataset_id"] != identity
+    corrected = state.get_event_data("corrected")
+    assert corrected.event_lineage["parents"][0]["dataset_id"] == identity
+    for field in ("time", "gti"):
+        np.testing.assert_allclose(getattr(corrected, field), getattr(selected, field),
+                                   rtol=0, atol=1e-9)
+    np.testing.assert_array_equal(corrected.energy, selected.energy)
+
+
+@pytest.mark.asyncio
+async def test_recovery_zero_amplitude_retains_only_the_selected_photons(selected_app):
+    from tests.test_process_jobs import _client, _wait
+
+    events, identity = await _derive(selected_app)
+    # Zero amplitude keeps every selected arrival in both trial arms.
+    result = _payload(await _post(selected_app, "/api/simulator/pulse-recovery", {
+        "event_list_name": "chosen", "expected_event_list_id": identity,
+        "frequency": 1.0, "step_hz": 0.125, "half_steps": 1, "amplitude": 0.0,
+        "peak_phase": 0.0, "trials": 2, "seed": 41, "output_name": "unaltered",
+    }))
+    async with await _client(selected_app) as client:
+        job = await _wait(client, result["data"]["job_id"])
+        assert job["status"] == "completed", job
+    record = selected_app.state.state_manager.get_analysis_result("unaltered")
+    assert record["dataset_id"] == identity
+    assert record["retained"] == [len(events.time)] * 2
+    for freq, power in zip(record["frequency"], record["observed"], strict=True):
+        expected = 2 * abs(np.exp(2j * np.pi * freq * events.time).sum()) ** 2 / len(events.time)
+        np.testing.assert_allclose(power, expected, rtol=2e-12, atol=2e-12)
+    for arm in ("injected", "control"):
+        np.testing.assert_array_equal(record[arm + "_mean"], record["observed"])
+        np.testing.assert_array_equal(record[arm + "_sd"], 0)
 
 
 @pytest.mark.asyncio
@@ -310,27 +437,62 @@ async def test_pulsar_routes_analyze_the_derived_selection(selection_app, operat
 @pytest.mark.parametrize("path", sorted(SINGLE) + sorted(ENERGY_RESOLVED))
 async def test_single_list_routes_apply_the_selection(selection_app, path):
     cut = TIME_CUT if path in ENERGY_RESOLVED else ENERGY_CUT
-    plain = _payload(await _post(selection_app, path, _body(path)))
-    selected = _payload(await _post(selection_app, path, _body(path, selection=cut)))
+    plain_body, cut_body = _body(path), _body(path, selection=cut)
+    if path == "/api/lightcurve/weighted":
+        state = selection_app.state.state_manager
+        events = state.get_event_data("a")
+        # Dimensionless measured energy weights on the original photon rows.
+        events.relative_energy = events.energy / events.energy.max()
+        for body in (plain_body, cut_body):
+            body.update(expected_dataset_id=state.get_event_identity("a"), output_name=next(_names))
+    plain = _payload(await _post(selection_app, path, plain_body))
+    selected = _payload(await _post(selection_app, path, cut_body))
 
     records = _selection_records(selected["data"])
     assert len(records) == 1, records
     assert 0 < records[0]["n_events"] < records[0]["parent_n_events"]
     assert _selection_records(plain["data"]) == []
     assert _numbers(selected["data"]) != _numbers(plain["data"])
+    if path == "/api/lightcurve/weighted":
+        curve = state.get_lightcurve_data(cut_body["output_name"])
+        keep = (events.energy >= 2.0) & (events.energy < 5.0)
+        assert keep.sum() == records[0]["n_events"]
+        for center, count, error in zip(curve.time, curve.counts, curve.counts_err, strict=True):
+            weights = events.relative_energy[
+                keep & (events.time >= center - 0.25) & (events.time < center + 0.25)
+            ]
+            assert count == pytest.approx(sum(weights), rel=2e-14)
+            assert error**2 == pytest.approx(sum(weights**2), rel=2e-14)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("path", sorted(PAIR))
 @pytest.mark.parametrize("side", ["selection_1", "selection_2"])
 async def test_pair_routes_apply_each_selection(selection_app, path, side):
-    plain = _payload(await _post(selection_app, path, _body(path)))
+    params = _body(path)
+    cut = TIME_CUT
+    if path == "/api/deadtime/fad-correction":
+        # Two energy bands from one PCU cannot serve as separate counters.
+        first, second = detector_pair()
+        state = selection_app.state.state_manager
+        state.add_event_data("laxpc_1", first)
+        state.add_event_data("laxpc_2", second)
+        dt = float(20 * first.dt)
+        params.update(event_list_1_name="laxpc_1", event_list_2_name="laxpc_2",
+                      dt=dt, segment_size=24 * dt, smoothing_length=3)
+        cut = {"time_intervals": [[float(first.gti[0, 0]), float(first.time[len(first.time) // 2])]]}
+    plain = _payload(await _post(selection_app, path, params))
     selected = _payload(
-        await _post(selection_app, path, _body(path, **{side: TIME_CUT}))
+        await _post(selection_app, path, {**params, side: cut})
     )
     records = _selection_records(selected["data"])
     assert len(records) == 1, records
-    assert records[0]["time_intervals"] == [[0.0, 32.0]]
+    assert records[0]["time_intervals"] == cut["time_intervals"]
+    source = selection_app.state.state_manager.get_event_data(
+        params["event_list_1_name" if side == "selection_1" else "event_list_2_name"]
+    )
+    start, stop = cut["time_intervals"][0]
+    assert records[0]["n_events"] == np.count_nonzero((source.time >= start) & (source.time < stop))
     assert _numbers(selected["data"]) != _numbers(plain["data"])
 
 
@@ -347,11 +509,9 @@ async def test_energy_resolved_routes_reject_spectral_selection(
 
 @pytest.mark.asyncio
 async def test_energy_cut_without_energy_column_is_a_422(selection_app):
-    times = np.sort(np.random.default_rng(3).uniform(0, 64, 2000))
-    selection_app.state.state_manager.add_event_data(
-        "pi_only",
-        EventList(time=times, pi=np.arange(2000) % 100, gti=[[0.0, 64.0]]),
-    )
+    events = observed_window()
+    events.energy = None
+    selection_app.state.state_manager.add_event_data("pi_only", events)
     body = {"event_list_name": "pi_only", "dt": 0.125, "selection": ENERGY_CUT}
     response = await _post(selection_app, "/api/spectrum/power-spectrum", body)
     assert response.status_code == 422
@@ -362,7 +522,7 @@ async def test_energy_cut_without_energy_column_is_a_422(selection_app):
 @pytest.mark.parametrize(
     "selection,message",
     [
-        ({"energy_range": [50.0, 60.0]}, "leaves no events"),
+        ({"energy_range": [130.0, 140.0]}, "leaves no events"),
         ({"time_intervals": [[100.0, 200.0]]}, "does not overlap"),
     ],
 )
@@ -444,9 +604,12 @@ async def test_band_light_curves_sum_to_the_union_light_curve(selection_app):
 
 
 @pytest.mark.asyncio
-async def test_selection_preview_counts_without_publishing(selection_app):
+@pytest.mark.parametrize("with_pi", [True, False])
+async def test_selection_preview_counts_without_publishing(selection_app, with_pi):
     state = selection_app.state.state_manager
     stored = state.get_event_data("a")
+    if not with_pi:
+        stored.pi = None
     response = await _post(
         selection_app,
         "/api/data/selection-preview",
@@ -456,9 +619,13 @@ async def test_selection_preview_counts_without_publishing(selection_app):
     energy = np.asarray(stored.energy)
     expected = int(np.count_nonzero((energy >= 2.0) & (energy < 5.0)))
     assert payload["n_events"] == expected
-    assert payload["parent_n_events"] == 20000
+    assert payload["parent_n_events"] == len(stored.time) == 1084
     assert 2.0 <= payload["energy_coverage"][0] <= payload["energy_coverage"][1] < 5.0
-    assert payload["pi_coverage"] is None
+    if with_pi:
+        pi = stored.pi[(energy >= 2.0) & (energy < 5.0)]
+        assert payload["pi_coverage"] == [pi.min(), pi.max()]
+    else:
+        assert payload["pi_coverage"] is None
     assert payload["exposure"] == pytest.approx(64.0)
     assert {name for name, _ in state.get_event_data()} == {"a", "b", "v"}
 
@@ -468,7 +635,7 @@ async def test_selection_preview_reports_selection_errors(selection_app):
     response = await _post(
         selection_app,
         "/api/data/selection-preview",
-        {"event_list_name": "a", "selection": {"energy_range": [50.0, 60.0]}},
+        {"event_list_name": "a", "selection": {"energy_range": [130.0, 140.0]}},
     )
     assert response.status_code == 422
     assert "leaves no events" in response.json()["detail"]
