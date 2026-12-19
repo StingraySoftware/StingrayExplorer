@@ -24,7 +24,10 @@ from services.remote_source import (
     RemoteSourceClient,
     RemoteSourceHTTPError,
     RemoteSourceRedirectError,
+    RemoteSourceResolutionError,
     RemoteSourceSizeError,
+    RemoteSourceTimeout,
+    RemoteTimeouts,
     _content_length,
     default_resolver,
 )
@@ -356,6 +359,66 @@ async def redirect():
     )
 
 
+async def deadlines():
+    source = RemoteSourceClient(
+        HEASARC_ARCHIVE_POLICY, timeouts=RemoteTimeouts(connect=0.000001)
+    )
+    with observe_transport() as calls, expect_failure(RemoteSourceTimeout) as failure:
+        await source.fetch_bytes(DIRECTORY_URL + "?" + QUERY_MARKER, max_bytes=2048)
+    assert QUERY_MARKER not in str(failure[0]) and failure[0].__cause__ is None
+    assert (
+        calls["resolver"] == [(HOST, 443)] and calls["requests"] and not calls["peers"]
+    )
+    assert all(
+        ipaddress.ip_address(request.url.host).is_global
+        for request in calls["requests"]
+    )
+    print(
+        "Genuine configured connect timeout; one DNS lookup,",
+        len(calls["requests"]),
+        "numeric attempts and no peer or leaked query.",
+        flush=True,
+    )
+
+    source = RemoteSourceClient(
+        HEASARC_ARCHIVE_POLICY, timeouts=RemoteTimeouts(total=5), chunk_size=64
+    )
+    started = time.monotonic()
+    with expect_failure(RemoteSourceTimeout, match="deadline") as failure:
+        async with source.stream(
+            DIRECTORY_URL + "?" + QUERY_MARKER, max_bytes=2048
+        ) as stream:
+            iterator = stream.aiter_bytes()
+            assert len(await anext(iterator)) == 64
+            await asyncio.sleep(max(0, started + 5.25 - time.monotonic()))
+            await anext(iterator)
+    assert stream.bytes_read == 64 and QUERY_MARKER not in str(failure[0])
+    print(
+        "Actual body deadline after",
+        round(time.monotonic() - started, 3),
+        "seconds; 64 bytes counted, no later chunk delivered.",
+        flush=True,
+    )
+
+    # The reserved .invalid hostname cannot refer to a real remote endpoint.
+    # Actual default DNS resolution must fail before any transport request.
+    invalid_host = HOST + ".invalid"
+    source = RemoteSourceClient(timeouts=RemoteTimeouts(total=10))
+    with (
+        observe_transport() as calls,
+        expect_failure(RemoteSourceResolutionError) as failure,
+    ):
+        await source.fetch_bytes(
+            f"https://{invalid_host}{DIRECTORY_PATH}?{QUERY_MARKER}", max_bytes=2048
+        )
+    assert calls["resolver"] == [(invalid_host, 443)] and not calls["requests"]
+    assert failure[0].__cause__ is None and QUERY_MARKER not in str(failure[0])
+    print(
+        "Real resolver failure for reserved invalid hostname; sanitized error, no transport.",
+        flush=True,
+    )
+
+
 async def main(section):
     if section in ("all", "stream"):
         await stream_and_text()
@@ -365,6 +428,8 @@ async def main(section):
         await cancellation_and_refusal()
     if section in ("all", "redirect"):
         await redirect()
+    if section in ("all", "deadlines"):
+        await deadlines()
 
 
 if __name__ == "__main__":
@@ -372,7 +437,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "section",
         nargs="?",
-        choices=("all", "stream", "form", "refusal", "redirect"),
+        choices=("all", "stream", "form", "refusal", "redirect", "deadlines"),
         default="all",
     )
     asyncio.run(main(parser.parse_args().section))

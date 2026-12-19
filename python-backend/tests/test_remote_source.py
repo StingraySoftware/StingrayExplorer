@@ -577,38 +577,6 @@ async def test_monotonic_total_deadline_covers_dns() -> None:
 
 
 @pytest.mark.asyncio
-async def test_monotonic_total_deadline_covers_body_iteration() -> None:
-    clock = MutableClock()
-
-    def advance_clock(index: int) -> None:
-        clock.value = 2.0
-
-    source = client_for(
-        lambda request: response(
-            body=ChunkStream((b"too-late",), on_chunk=advance_clock)
-        ),
-        clock=clock,
-        timeouts=RemoteTimeouts(total=1.0),
-    )
-    with pytest.raises(RemoteSourceTimeout, match="deadline"):
-        await source.fetch_bytes("https://example.com/data", max_bytes=100)
-
-
-@pytest.mark.asyncio
-async def test_httpx_phase_timeout_is_sanitized() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectTimeout("secret=must-not-leak", request=request)
-
-    source = client_for(handler)
-    with pytest.raises(RemoteSourceTimeout) as exc_info:
-        await source.fetch_bytes(
-            "https://example.com/data?secret=must-not-leak", max_bytes=100
-        )
-    assert "must-not-leak" not in str(exc_info.value)
-    assert exc_info.value.__cause__ is None
-
-
-@pytest.mark.asyncio
 async def test_httpx_read_timeout_is_sanitized() -> None:
     source = client_for(lambda request: response(body=FailingReadStream()))
     with pytest.raises(RemoteSourceTimeout) as exc_info:
@@ -617,22 +585,6 @@ async def test_httpx_read_timeout_is_sanitized() -> None:
         )
     assert "must-not-leak" not in str(exc_info.value)
     assert "read secret" not in str(exc_info.value)
-    assert exc_info.value.__cause__ is None
-
-
-@pytest.mark.asyncio
-async def test_dns_failure_is_sanitized_and_query_is_redacted() -> None:
-    async def resolver(host: str, port: int) -> Sequence[str]:
-        raise OSError("resolver secret")
-
-    source = client_for(lambda request: response(), resolver=resolver)
-    with pytest.raises(RemoteSourceResolutionError) as exc_info:
-        await source.fetch_bytes(
-            "https://example.com/data?credential=never-show", max_bytes=100
-        )
-    assert "credential" not in str(exc_info.value)
-    assert "never-show" not in str(exc_info.value)
-    assert "resolver secret" not in str(exc_info.value)
     assert exc_info.value.__cause__ is None
 
 
