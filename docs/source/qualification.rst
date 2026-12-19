@@ -332,6 +332,20 @@ the recorded errors and rates in counts per second after multiplying
 both by the bin width. The squared errors recover counts to a relative
 tolerance of 5 × 10⁻¹⁵ for floating-point rounding in the source files.
 
+For a time-domain fit, use **Fit a light curve in the time domain**
+on the modeling page. Choose ``cyg_std2`` and **Gaussian process (OU)**.
+Use a fixed stationary rms of 100 counts/s and a correlation time of
+64 s. Store as ``cyg_ou``, export to ECSV and save a new project.
+Run ``python -m tests.check_rxte_ou DIRECTORY PROJECT.srproj cyg_ou.ecsv``.
+The checker uses the original observation and a dense covariance matrix
+with independent measurement variances on its diagonal. It keeps both
+gaps in elapsed time. The expected mean rate is 2412.38278 ± 10.94933
+counts/s for this choice of kernel. The uncertainty is conditional on
+the fixed kernel parameters. The independent Cholesky solution and
+the recursive implementation must agree within absolute and relative
+tolerances of 10⁻¹² for double-precision summation. The saved columns
+and their ECSV copies must agree exactly.
+
 Multitaper comparison
 ---------------------
 
