@@ -2,28 +2,42 @@
 
 import numpy as np
 import pytest
-from stingray import EventList
+from astropy.io import fits
 
+from services.derived_events import DerivedEventService
 from services.event_splits import EventSplitRequest, EventSplitService
 from services.scientific_compatibility import stored_gti
 from services.state_manager import StateManager
-from tests.test_process_jobs import _client, _wait, app as app
+from tests.mission_rxte import OBSERVATION, reference_events
+from tests.test_process_jobs import _client, _wait, worker_application
+
+
+STEP = 1 / 32
+
+
+@pytest.fixture
+def app():
+    state = StateManager()
+    state.add_event_data("existing", reference_events())
+    yield from worker_application(state)
 
 
 def install(state):
-    events = EventList(
-        time=[0, 0.5, 1, 1, 1.5, 2, 3.5, 4, 4.25, 5, 8],
-        pi=np.arange(11) + 10,
-        energy=np.arange(11) * 0.25,
-        detector_id=np.array([2, 4, 4, 2, 2, 4, 2, 2, 2, 4, 4]),
-        gti=[[0, 1], [1, 2], [3, 5], [7, 8]],
-        mjdref=59000.125,
-    )
-    events.quality = np.arange(11) * 5
-    events.timesys = "TT"
-    events.gti_selection = {"extension": "GTI"}
-    events.event_lineage = {"operation": "earlier"}
-    state.add_event_data("source", events)
+    # The 62nd RXTE photon lies exactly on a boundary shared by two
+    # windows. Leave excluded photons and an exposed empty window.
+    raw = reference_events()
+    origin = raw.time[61] - STEP
+    keep = (raw.time >= origin) & (raw.time < origin + 9 * STEP)
+    events = raw.apply_mask(keep, inplace=False)
+    assert len(events.time) == 20
+    with fits.open(OBSERVATION) as hdus:
+        events.anode = hdus["XTE_SE"].data["ANODEID"][keep].copy()
+    windows = [[0, 1], [1, 2], [3, 5], [7, 8]]
+    events.gti = origin + np.asarray(windows) * STEP
+    events.gti_selection = {"intervals": events.gti.tolist()}
+    state.add_event_data("excerpt", events)
+    result = DerivedEventService(state).derive_sorted("excerpt", "source")
+    assert result["success"], result["message"]
     return dict(
         event_list_name="source",
         expected_dataset_id=state.get_event_identity("source"),
@@ -32,62 +46,59 @@ def install(state):
 
 
 @pytest.mark.parametrize(
-    "method,indices,windows",
+    "method,windows,counts",
     [
-        ("detector", [[0, 3, 4, 6, 7, 8], [1, 2, 5, 9, 10]], None),
-        (
-            "gti",
-            [[0, 1], [2, 3, 4], [6, 7, 8], []],
-            [[[0, 1]], [[1, 2]], [[3, 5]], [[7, 8]]],
-        ),
-        (
-            "time",
-            [[0, 1, 2, 3, 4], [6], [7, 8], []],
-            [[[0, 1], [1, 2]], [[3, 4]], [[4, 5]], [[7, 8]]],
-        ),
+        ("detector", None, [20]),
+        ("gti", [[[0, 1]], [[1, 2]], [[3, 5]], [[7, 8]]], [3, 4, 4, 0]),
+        ("time", [[[0, 1], [1, 2]], [[3, 4]], [[4, 5]], [[7, 8]]], [7, 3, 1, 0]),
     ],
 )
-def test_split_retains_aligned_columns_and_windows(method, indices, windows):
+def test_split_retains_aligned_columns_and_windows(method, windows, counts):
     state = StateManager()
     args = install(state)
     source = state.get_event_data("source")
     request = EventSplitRequest(
-        **args, method=method, duration=2 if method == "time" else None
+        **args, method=method, duration=2 * STEP if method == "time" else None
     )
     response = EventSplitService(state).run(request)
     assert response["success"], response
     items = response["data"]["products"]
-    assert len(items) == len(indices)
-    assert response["data"]["excluded"] == (0 if method == "detector" else 3)
+    assert [item["n_events"] for item in items] == counts
+    assert response["data"]["excluded"] == (0 if method == "detector" else 9)
     for i, item in enumerate(items):
         name = f"part_{i + 1:02}"
         assert item["name"] == name
         assert item["dataset_id"] == state.get_event_identity(name)
         child = state.get_event_data(name)
-        for key in ["time", "pi", "energy", "detector_id", "quality"]:
+        if method == "detector":
+            assert item["detector_id"] == 2
+            indices = np.flatnonzero(source.detector_id == 2)
+            bounds = source.gti
+        else:
+            bounds = source.gti[0, 0] + np.asarray(windows[i]) * STEP
+            indices = [
+                row
+                for row, t in enumerate(source.time)
+                if any(start <= t < stop for start, stop in bounds)
+            ]
+        for key in ["time", "pi", "energy", "detector_id", "anode"]:
             column = getattr(source, key)
-            np.testing.assert_array_equal(getattr(child, key), column[indices[i]])
+            np.testing.assert_array_equal(getattr(child, key), column[indices])
             assert not np.shares_memory(column, getattr(child, key))
-        np.testing.assert_array_equal(
-            child.gti, source.gti if windows is None else windows[i]
-        )
+        np.testing.assert_array_equal(child.gti, bounds)
         assert child.gti_selection == source.gti_selection
-        assert child.mjdref == source.mjdref and child.timesys == "TT"
+        assert child.mjdref == source.mjdref and child.timesys == source.timesys
         (parent,) = child.event_lineage["parents"]
         assert parent["dataset_id"] == args["expected_dataset_id"]
         assert parent["lineage"] == source.event_lineage
-        if method == "detector":
-            assert item["detector_id"] == [2, 4][i]
 
 
 def test_detector_split_does_not_invent_missing_gti():
     state = StateManager()
-    args = install(state)
-    state.get_event_data("source").gti = None
-    response = EventSplitService(state).run(
-        EventSplitRequest(**args, method="detector")
-    )
+    request = _crab_split(state)
+    response = EventSplitService(state).run(request)
     assert response["success"], response
+    assert len(response["data"]["products"]) == 2
     assert all(stored_gti(events) is None for name, events in state.get_event_data())
 
 
@@ -100,22 +111,29 @@ def test_split_failure_publishes_no_partial_products(fault):
     method = "gti"
     source = state.get_event_data("source")
     if fault == "collision":
-        state.add_event_data("part_03", EventList(time=[4]))
+        state.add_event_data("part_03", reference_events())
     if fault == "replaced":
-        install(state)
+        state.add_event_data("source", reference_events())
     if fault == "missing":
         source.gti = None
     if fault == "columns":
         source.detector_id = None
         method = "detector"
     if fault in ("cap", "precision"):
-        args["duration"] = 0.01 if fault == "cap" else 1e-20
+        args["duration"] = 0.001 if fault == "cap" else 1e-20
         method = "time"
-        if fault == "precision":
-            source.gti = [[1e9, 1e9 + 8]]
     before = state.event_catalog()[1]
     result = EventSplitService(state).run(EventSplitRequest(**args, method=method))
     assert not result["success"], result
+    expected = {
+        "collision": "already exists",
+        "replaced": "removed or replaced",
+        "missing": "explicit good-time intervals",
+        "columns": "integer detector ID",
+        "cap": "at most 64 time windows",
+        "precision": "below the available timestamp precision",
+    }
+    assert expected[fault] in result["message"], result["message"]
     assert state.event_catalog()[1] == before
 
 
@@ -124,14 +142,14 @@ def test_split_failure_publishes_no_partial_products(fault):
 async def test_split_worker(app, action):
     state = app.state.state_manager
     existing = state.event_catalog()[1]
-    args = dict(**install(state), method="time", duration=2, background=True)
+    args = dict(**install(state), method="time", duration=2 * STEP, background=True)
     async with await _client(app) as client:
         if action == "replace":
             with state._lock:
                 response = EventSplitService(state).run(
                     EventSplitRequest(**args), app.state.job_manager
                 )
-                install(state)
+                state.add_event_data("source", reference_events())
         else:
             response = (await client.post("/api/data/derived/split", json=args)).json()
         assert response["success"], response
@@ -144,9 +162,10 @@ async def test_split_worker(app, action):
             products = (await client.get(f"/api/jobs/{job_id}/result")).json()["data"][
                 "products"
             ]
-            assert [item["n_events"] for item in products] == [5, 1, 2, 0]
+            assert [item["n_events"] for item in products] == [7, 3, 1, 0]
             assert set(state.list_event_names()) == set(existing) | {
                 "source",
+                "excerpt",
                 "part_01",
                 "part_02",
                 "part_03",
@@ -154,39 +173,82 @@ async def test_split_worker(app, action):
             }
         else:
             assert job["status"] == ("failed" if action == "replace" else "cancelled")
-            assert set(state.list_event_names()) == set(existing) | {"source"}
+            assert set(state.list_event_names()) == set(existing) | {
+                "source",
+                "excerpt",
+            }
         assert all(state.get_event_identity(k) == v for k, v in existing.items())
+
+
+def _relative_rxte_slice(state, anchor, stop):
+    # Express the observation in elapsed seconds relative to an actual
+    # arrival. Apply one common translation to all photons and GTIs.
+    raw = reference_events()
+    relative = raw.shift(-raw.time[1600]).shift(anchor)
+    assert relative.gti[0, 0] < 0 < stop < relative.gti[0, 1]
+    events = relative.apply_mask((relative.time >= 0) & (relative.time <= stop))
+    events.gti = [[0, stop]]
+    assert np.count_nonzero(events.time == anchor) == 1
+    state.add_event_data("example", events)
+    return dict(
+        event_list_name="example",
+        expected_dataset_id=state.get_event_identity("example"),
+        method="time",
+        prefix="tiny",
+    )
 
 
 def test_decimal_duration_avoids_roundoff_only_tail():
     state = StateManager()
-    args = install(state)
-    state.get_event_data("source").gti = [[0, 0.9]]
-    data = EventSplitService(state).run(
-        EventSplitRequest(**args, method="time", duration=0.3)
-    )
+    args = _relative_rxte_slice(state, 0.9, 0.9)
+    data = EventSplitService(state).run(EventSplitRequest(**args, duration=0.3))
     assert data["success"], data
     assert len(data["data"]["products"]) == 3
-    assert state.get_event_data("part_03").gti[-1, 1] == 0.9
+    assert data["data"]["excluded"] == 1
+    assert state.get_event_data("tiny_03").gti[-1, 1] == 0.9
 
 
-def test_decimal_duration_preserves_a_real_tail_and_tied_boundary():
+@pytest.mark.parametrize("anchor,part", [(0.3, "tiny_04"), (0.9, "tiny_10")])
+def test_decimal_duration_preserves_a_real_tail_and_tied_boundary(anchor, part):
     state = StateManager()
     end = np.nextafter(0.9, np.inf)
-    state.add_event_data("example", EventList(time=[0.3, 0.9, end], gti=[[0.0, end]]))
+    args = _relative_rxte_slice(state, anchor, end)
+    response = EventSplitService(state).run(EventSplitRequest(**args, duration=0.1))
+    assert response["success"], response
+    assert len(response["data"]["products"]) == 10
+    assert state.get_event_data(part).time[0] == anchor
+    np.testing.assert_array_equal(state.get_event_data("tiny_10").gti, [[0.9, end]])
+
+
+def test_tied_crab_arrivals_both_follow_the_half_open_boundary():
+    from tests.mission_astrosat import crab_events
+
+    state = StateManager()
+    events = crab_events()
+    # Two distinct LAXPC detectors recorded the same timestamp.
+    edge = events.time[987]
+    assert (
+        edge == events.time[988] and events.detector_id[987] != events.detector_id[988]
+    )
+    events.gti = [[events.time[986], edge], [edge, events.time[989]]]
+    state.add_event_data("crab", events)
     request = EventSplitRequest(
-        event_list_name="example",
-        expected_dataset_id=state.get_event_identity("example"),
-        method="time",
-        duration=0.1,
-        prefix="tiny",
+        event_list_name="crab",
+        expected_dataset_id=state.get_event_identity("crab"),
+        method="gti",
+        prefix="tie",
     )
     response = EventSplitService(state).run(request)
     assert response["success"], response
-    assert len(response["data"]["products"]) == 10
-    np.testing.assert_array_equal(state.get_event_data("tiny_04").time, [0.3])
-    np.testing.assert_array_equal(state.get_event_data("tiny_10").time, [0.9])
-    np.testing.assert_array_equal(state.get_event_data("tiny_10").gti, [[0.9, end]])
+    np.testing.assert_array_equal(
+        state.get_event_data("tie_01").time, events.time[986:987]
+    )
+    np.testing.assert_array_equal(
+        state.get_event_data("tie_02").time, events.time[987:989]
+    )
+    np.testing.assert_array_equal(
+        state.get_event_data("tie_02").detector_id, events.detector_id[987:989]
+    )
 
 
 def _crab_split(state):
@@ -240,8 +302,15 @@ def test_crab_detector_split_preserves_missing_energy_and_absent_gti():
         child = state.get_event_data(item["name"])
         assert stored_gti(child) is None
         assert item["detector_id"] == detector
-        assert child.event_lineage["parents"][0]["dataset_id"] == request.expected_dataset_id
-        for key, values in (("time", time), ("energy", energy), ("detector_id", detectors)):
+        assert (
+            child.event_lineage["parents"][0]["dataset_id"]
+            == request.expected_dataset_id
+        )
+        for key, values in (
+            ("time", time),
+            ("energy", energy),
+            ("detector_id", detectors),
+        ):
             column = getattr(child, key)
             assert not np.shares_memory(column, getattr(source, key))
             np.testing.assert_array_equal(np.asarray(column), values[kept])
