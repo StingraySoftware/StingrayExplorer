@@ -247,13 +247,36 @@ def _pinned_security_identity(metadata):
     )
 
 
-def _verify_smb_retained_bytes(stream, expected_size, retained_digest, metadata, cancellation_check):
+def _smb_access_time_advanced(before, after):
+    """Recognize a forward, client-generated SMB access/change time pair."""
+    if after.st_ctime_ns <= before.st_ctime_ns or after.st_atime_ns <= before.st_atime_ns:
+        return False
+    # SMB FILETIME has 100-ns resolution. Darwin can instead stamp a local
+    # nanosecond change time immediately after updating access time. Require
+    # both observed change times to have this extra precision and fall in a
+    # narrow access-time window, as measured on a real SMB observation.
+    return all(
+        metadata.st_ctime_ns % 100 != 0
+        and metadata.st_atime_ns % 100 == 0
+        and 0 < metadata.st_ctime_ns - metadata.st_atime_ns <= 20_000_000
+        for metadata in (before, after)
+    )
+
+
+def _verify_smb_retained_bytes(
+    stream, expected_size, retained_digest, metadata, cancellation_check,
+    *, require_stable_access_time=False,
+):
     """Verify one bounded repeat read from the same descriptor, never by path."""
     def unchanged():
         current = os.fstat(stream.fileno())
         return (
             _pinned_read_identity(current) == _pinned_read_identity(metadata)
             and _pinned_security_identity(current) == _pinned_security_identity(metadata)
+            and (
+                not require_stable_access_time
+                or current.st_atime_ns == metadata.st_atime_ns
+            )
         )
 
     _raise_if_cancelled(cancellation_check)
@@ -266,6 +289,8 @@ def _verify_smb_retained_bytes(stream, expected_size, retained_digest, metadata,
         _raise_if_cancelled(cancellation_check)
         chunk = stream.read(min(COPY_CHUNK_SIZE, remaining))
         if not chunk:
+            raise OSError("Selected input changed while it was being retained")
+        if require_stable_access_time and not unchanged():
             raise OSError("Selected input changed while it was being retained")
         verified.update(chunk)
         remaining -= len(chunk)
@@ -305,17 +330,20 @@ def _checked_pinned_read(
     after_identity = _pinned_read_identity(after)
     if after_identity != before_identity:
         # macOS SMB can return a cached, later change time at open and an
-        # earlier server change time after a complete read. Accept only that
-        # backwards ctime anomaly when a second stable read matches every
-        # byte actually retained. All other metadata changes remain errors.
+        # earlier server change time after a complete read. A concurrent
+        # read-only mapping can also advance its client-generated change
+        # and access times together. In either case require a stable second
+        # read that matches every byte actually retained.
+        access_time_advanced = _smb_access_time_advanced(before, after)
         if (
             retained_digest is None
-            or after.st_ctime_ns >= before.st_ctime_ns
+            or (after.st_ctime_ns >= before.st_ctime_ns and not access_time_advanced)
             or not _macos_smb_source(source, after)
         ):
             raise OSError("Selected input changed while it was being retained")
         _verify_smb_retained_bytes(
-            source.stream, source.size_bytes, retained_digest, after, cancellation_check
+            source.stream, source.size_bytes, retained_digest, after, cancellation_check,
+            require_stable_access_time=access_time_advanced,
         )
     _raise_if_cancelled(cancellation_check)
 

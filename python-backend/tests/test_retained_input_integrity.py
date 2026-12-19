@@ -1,11 +1,14 @@
 """Exercise the complete-read integrity gate with actual NICER observations."""
 
+import gzip
 import hashlib
 import os
 import shutil
 import stat
 import sys
+import time
 
+from astropy.io import fits
 import pytest
 
 from services import data_service as data
@@ -120,3 +123,67 @@ def test_local_pinned_read_preserves_observed_binary_bytes(tmp_path):
         source = GrantedReadFile(path, stream, path.stat().st_size)
         with data._spooled_copy(source, max_bytes=source.size_bytes) as retained:
             assert hashlib.file_digest(retained, "sha256").hexdigest() == SHA256
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Darwin SMB timestamp regression")
+@pytest.mark.parametrize("mutate", [False, True])
+def test_smb_forward_access_time_with_real_nicer_mapping(tmp_path, mutate):
+    # Run this integration test with --basetemp on an actual mounted SMB
+    # share. Concurrent read-only FITS mappings reproduce the real Darwin
+    # client timestamp anomaly; the filesystem supplies all metadata.
+    checked_observation()
+    path = tmp_path / "observed.evt"
+    with gzip.open(OBSERVATION, "rb") as compressed, path.open("xb") as output:
+        shutil.copyfileobj(compressed, output)
+    # The disposable file uses the SMB share's permissive mode so that its
+    # first permission-cache refresh does not change the observed mode.
+    path.chmod(0o777)
+    with fits.open(path, memmap=True) as original, path.open("rb") as stream:
+        reference_channel = int(original["EVENTS"].data["PI"][100])
+        source = GrantedReadFile(path, stream, path.stat().st_size)
+        before = os.fstat(stream.fileno())
+        if not data._macos_smb_source(source, before):
+            pytest.skip("Requires an actual Darwin SMB test directory")
+        after = None
+
+        def reopen_mapping(frame, event, result):
+            nonlocal after
+            if (
+                after is None
+                and event == "return"
+                and frame.f_code is data._bounded_input_spool.__wrapped__.__code__
+            ):
+                if mutate:
+                    # Corrupt one byte of this disposable FITS copy and
+                    # restore its original mtime. A second read-only mapping
+                    # then produces the same client timestamp anomaly.
+                    with path.open("r+b") as changed:
+                        changed.seek(-1, os.SEEK_END)
+                        original_byte = changed.read(1)
+                        changed.seek(-1, os.SEEK_END)
+                        changed.write(bytes([original_byte[0] ^ 1]))
+                        changed.flush()
+                        os.fsync(changed.fileno())
+                    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+                time.sleep(0.2)
+                with fits.open(path, memmap=True) as reopened:
+                    assert int(reopened["EVENTS"].data["PI"][100]) == reference_channel
+                after = os.fstat(stream.fileno())
+
+        previous = sys.getprofile()
+        sys.setprofile(reopen_mapping)
+        try:
+            if mutate:
+                with pytest.raises(OSError, match="Selected input changed"):
+                    with data._spooled_copy(source, max_bytes=source.size_bytes):
+                        pytest.fail("A changed input was accepted")
+            else:
+                with data._spooled_copy(source, max_bytes=source.size_bytes) as retained:
+                    assert hashlib.file_digest(retained, "sha256").hexdigest() == (
+                        "2b65f275f24f1b8f35726b88333ece2946f0141e5b72199495df934006575011"
+                    )
+        finally:
+            sys.setprofile(previous)
+        assert after is not None
+        assert data._pinned_security_identity(before) == data._pinned_security_identity(after)
+        assert data._smb_access_time_advanced(before, after)
