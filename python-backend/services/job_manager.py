@@ -21,7 +21,7 @@ from models.event_formats import (
     require_input_event_format,
     shared_batch_formats,
 )
-from models.job import Job, JobStatus, JobType
+from models.job import Job, JobStatus, JobType, load_error_code
 from services.job_memory import JobMemoryBudget
 from services.process_jobs import default_memory_cap_bytes, run_process_job
 from services.utility_helpers import (
@@ -956,7 +956,7 @@ class JobManager:
                     logger.info("Local load job %s completed", job.id)
             else:
                 if self._fail_active_job(
-                    job, "The selected event file could not be loaded"
+                    job, load_error_code(result.get("error"), "The selected event file could not be loaded")
                 ):
                     logger.error("Local load job %s failed", job.id)
         except Exception as error:
@@ -1071,7 +1071,9 @@ class JobManager:
                         failed.append(
                             {
                                 "name": name,
-                                "error": "The selected file could not be loaded",
+                                "error": load_error_code(
+                                    result.get("error"), "The selected file could not be loaded"
+                                ),
                             }
                         )
                 except Exception as error:
@@ -1099,7 +1101,11 @@ class JobManager:
                 "total_files": total,
             }
             if not successful and failed:
-                self._fail_active_job(job, f"All {total} selected files failed to load")
+                reasons = {item["error"] for item in failed}
+                reason = reasons.pop() if len(reasons) == 1 else None
+                self._fail_active_job(
+                    job, load_error_code(reason, f"All {total} selected files failed to load")
+                )
             else:
                 self._complete_running_job(job, result)
             logger.info(

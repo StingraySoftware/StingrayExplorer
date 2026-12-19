@@ -13,6 +13,13 @@ from tests.mission_rxte import OBSERVATION, reference_events
 from tests.mission_session import grant, grant_session as grant_session
 
 
+def _wait_for_load(job):
+    deadline = time.monotonic() + 60
+    while job.status.value not in ("completed", "failed", "cancelled"):
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+
+
 def _mixed_batch(root, mode, fmt, tabular_first):
     raw = reference_events()
     original = StateManager()
@@ -50,10 +57,7 @@ def _mixed_batch(root, mode, fmt, tabular_first):
         manager = JobManager(state, service, max_workers=1)
         try:
             job = manager.submit_batch_load_job(files, shared_fmt=settings)
-            deadline = time.monotonic() + 60
-            while job.status.value not in ("completed", "failed", "cancelled"):
-                assert time.monotonic() < deadline
-                time.sleep(0.02)
+            _wait_for_load(job)
             assert job.status.value == "completed", job.error
             assert job.result["success_count"] == 2, job.result["failed"]
         finally:
@@ -119,13 +123,16 @@ def _partial_m82(route, mode, response):
                 job = manager.submit_batch_load_job(
                     [{**source, **settings}], use_same_settings=False
                 )
-            deadline = time.monotonic() + 60
-            while job.status.value not in ("completed", "failed", "cancelled"):
-                assert time.monotonic() < deadline
-                time.sleep(0.02)
+            _wait_for_load(job)
             assert job.status.value in ("completed", "failed")
             success = job.status.value == "completed"
             assert str(RESPONSE) not in str(job.error)
+            if response:
+                public = job.to_dict()
+                assert "response" in public["error"].lower()
+                assert "mission" in public["error"].lower()
+                assert str(RESPONSE) not in str(public)
+                assert str(OBSERVATION) not in str(public)
         finally:
             manager.shutdown()
 
@@ -150,3 +157,44 @@ def _partial_m82(route, mode, response):
 @pytest.mark.parametrize("response", [True, False], ids=["reject_nustar", "anode"])
 def test_partial_m82_settings(grant_session, route, mode, response):
     grant_session.submit(_partial_m82, route, mode, response).result()
+
+
+def _public_batch_errors():
+    from tests.test_mission_response import RESPONSE, checked_bounds
+
+    raw = reference_events()
+    checked_bounds()
+    state = StateManager()
+    manager = JobManager(state, DataService(state), max_workers=1)
+    try:
+        files = [
+            dict(name=name, file_path=str(OBSERVATION), file_grant=grant(OBSERVATION, "read"))
+            for name in ("m82", "mismatch", "past_end")
+        ]
+        files[1].update(rmf_file=str(RESPONSE), rmf_grant=grant(RESPONSE, "read"))
+        files[2].update(
+            use_partial_loading=True, partial_mode="event_count",
+            event_start_index=len(raw.time), event_count=1,
+        )
+        job = manager.submit_batch_load_job(files, use_same_settings=False)
+        _wait_for_load(job)
+        public = job.to_dict()
+        assert public["status"] == "completed"
+        assert public["result"]["success_count"] == 1
+        failed = {item["name"]: item["error"] for item in public["result"]["failed"]}
+        assert set(failed) == {"mismatch", "past_end"}
+        assert "mission" in failed["mismatch"].lower()
+        assert failed["past_end"] == "The selected file could not be loaded"
+        assert str(RESPONSE) not in str(public)
+        assert str(OBSERVATION) not in str(public)
+        assert not any(file["file_grant"] in str(public) for file in files)
+        assert files[1]["rmf_grant"] not in str(public)
+        assert state.get_event_data("mismatch") is None
+        assert state.get_event_data("past_end") is None
+        np.testing.assert_array_equal(state.get_event_data("m82").time, raw.time)
+    finally:
+        manager.shutdown()
+
+
+def test_rxte_public_batch_errors(grant_session):
+    grant_session.submit(_public_batch_errors).result()

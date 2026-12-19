@@ -17,6 +17,21 @@ import uuid
 _PUBLIC_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$")
 _PUBLIC_DISPLAY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _().-]{0,127}$")
 
+_RESPONSE_ERRORS = {
+    "response_identity_mismatch": "The response belongs to a different mission or instrument. Choose a matching RMF.",
+    "response_channel_mismatch": "The response must cover every selected PI channel. Check the RMF channel bounds.",
+    "invalid_response": "The response could not be verified. Inspect the RMF in General I/O.",
+}
+
+
+def load_error_code(value: Any, fallback: str) -> str:
+    """Keep only recognized service codes, never an input path or reader error."""
+    return value if isinstance(value, str) and value in _RESPONSE_ERRORS else fallback
+
+
+def _public_load_error(value: Any, fallback: str) -> str:
+    return _RESPONSE_ERRORS.get(load_error_code(value, ""), fallback)
+
 
 def _public_name(value: Any) -> str:
     if isinstance(value, str) and _PUBLIC_NAME.fullmatch(value):
@@ -106,7 +121,9 @@ def _public_batch_result(result: Any) -> Dict[str, Any] | None:
                     continue
                 projected = {"name": _public_name(item.get("name"))}
                 if key == "failed":
-                    projected["error"] = "The selected file could not be loaded"
+                    projected["error"] = _public_load_error(
+                        item.get("error"), "The selected file could not be loaded"
+                    )
                 public_items.append(projected)
             public[key] = public_items
     for key in ("success_count", "failure_count", "total_files"):
@@ -230,7 +247,7 @@ class Job:
             "error": (
                 self.error
                 if self.type == JobType.ANALYSIS
-                else "The background job could not be completed"
+                else _public_load_error(self.error, "The background job could not be completed")
             )
             if self.error
             else None,
