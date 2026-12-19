@@ -303,18 +303,28 @@ const ColorDiagramsPage: React.FC = () => {
                 )}
                 <Typography variant="subtitle2">Intensity</Typography>
                 <BandFields label="Band" unit={unit} value={intensity} onChange={setIntensity} />
-                <FormControl size="small" fullWidth>
-                  <InputLabel id="cd-hid-color-label">Hardness-intensity colour</InputLabel>
-                  <Select
-                    labelId="cd-hid-color-label"
+                {color2Enabled ? (
+                  <FormControl size="small" fullWidth>
+                    <InputLabel id="cd-hid-color-label">Hardness-intensity colour</InputLabel>
+                    <Select
+                      labelId="cd-hid-color-label"
+                      label="Hardness-intensity colour"
+                      value={effectiveHid}
+                      onChange={(event) => setHidColor(event.target.value as 'color1' | 'color2')}
+                    >
+                      <MenuItem value="color1">Colour 1</MenuItem>
+                      <MenuItem value="color2">Colour 2</MenuItem>
+                    </Select>
+                  </FormControl>
+                ) : (
+                  <TextField
                     label="Hardness-intensity colour"
-                    value={effectiveHid}
-                    onChange={(event) => setHidColor(event.target.value as 'color1' | 'color2')}
-                  >
-                    <MenuItem value="color1">Colour 1</MenuItem>
-                    <MenuItem value="color2" disabled={!color2Enabled}>Colour 2</MenuItem>
-                  </Select>
-                </FormControl>
+                    value="Colour 1"
+                    size="small"
+                    fullWidth
+                    slotProps={{ input: { readOnly: true } }}
+                  />
+                )}
                 <FormControlLabel
                   control={
                     <Switch
