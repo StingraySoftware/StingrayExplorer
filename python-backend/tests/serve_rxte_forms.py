@@ -236,7 +236,10 @@ async def run():
         from routes.mission_io_routes import (
             convert_pi_to_energy, get_mission_info, identify_mission_source, list_mission_capabilities,
         )
+        from tests.mission_nicer import load_observation as load_nicer
 
+        nicer = load_nicer(state)
+        nicer_capture = json.loads((root / "src/test/nicerMissionIO.json").read_bytes())
         measured = state.get_event_data("m82")
         incomplete = measured.apply_mask(slice(0, 17))
         for field in ("mission", "instr", "mode", "header"):
@@ -269,6 +272,8 @@ async def run():
             dict(pi_values=measured.pi[:3].tolist(), mission_override="XTE",
                  instrument_override="PCA", epoch_mjd=actual_epoch,
                  detector_ids=[int(measured.detector_id[0])]),
+            dict(pi_values=nicer.pi[:3].tolist(), mission_override="NICER",
+                 epoch_mjd=nicer_capture["epoch"]),
         ]
     manager = None
     budget = None

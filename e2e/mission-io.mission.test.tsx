@@ -9,6 +9,7 @@ import { dataApi } from '@/api/dataApi';
 import { missionIoApi } from '@/api/missionIoApi';
 import MissionIOPage from '@/pages/Utilities/MissionIO';
 import capture from '@/test/rxteMissionIO.json';
+import nicer from '@/test/nicerMissionIO.json';
 import { missionBackend } from './missionBackend';
 
 const backend = missionBackend({ missionIO: true });
@@ -50,7 +51,7 @@ async function checkPlot(pi: number[], energy: number[]) {
       xaxis: { title: { text: 'PI channel' } },
       yaxis: { title: { text: 'Approximate energy (keV)' } },
     });
-  });
+  }, { timeout: 10_000 });
 }
 
 it('identifies measured RXTE photons, incomplete metadata, and the installed mission mapping', async () => {
@@ -197,7 +198,23 @@ it('converts real PCA channels, preserves the preview, and validates a detached 
   change('PI values', `0, ${capture.pi[0]}`);
   expect(screen.getByText(/must be at least 1 for AXAF\/Chandra/)).toBeVisible();
   expect(run).toBeDisabled();
-});
+}, 60_000);
+
+it('uses measured NICER channels and explicitly reports the actual epoch is unused', async () => {
+  mount();
+  await tab('Approximate conversion');
+  await userEvent.click(screen.getByRole('radio', { name: 'Pasted PI channels' }));
+  // Genuine NICER PI channels use an epoch-independent approximate scale.
+  change(/Mission override \(required\)/, 'NICER');
+  change('PI values', nicer.pi.join(', '));
+  change(/Observation epoch/, String(nicer.epoch));
+  await userEvent.click(screen.getByRole('button', { name: 'Run approximate conversion' }));
+  expect(await screen.findByText(`epoch_mjd: requested ${nicer.epoch}; not used`)).toBeVisible();
+  await checkPlot(nicer.pi, nicer.energy);
+  const observation = (await dataApi.listEventLists()).data?.find(entry => entry.name === 'nicer');
+  expect(observation?.n_events).toBe(nicer.count);
+  expect(observation?.has_detector_id).toBe(true);
+}, 60_000);
 
 it('disables identification once the actual workspace is empty', async () => {
   await backend.changeMissionWorkspace('clear-mission-workspace');

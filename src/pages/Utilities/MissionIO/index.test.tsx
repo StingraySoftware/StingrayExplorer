@@ -254,26 +254,6 @@ describe('MissionIOPage', () => {
     });
   });
 
-  it('labels a requested non-XTE epoch as unused', async () => {
-    renderWithProviders(<MissionIOPage />);
-    await openTab('Approximate conversion');
-    await userEvent.type(screen.getByLabelText('PI values'), '1, 2, 3');
-    await userEvent.type(screen.getByLabelText(/Mission override \(required\)/), 'nicer');
-    await userEvent.type(screen.getByLabelText(/Observation epoch/), '60000');
-    await userEvent.click(screen.getByRole('button', { name: 'Run approximate conversion' }));
-
-    await waitFor(() =>
-      expect(convertPi).toHaveBeenCalledWith({
-        pi_values: [1, 2, 3],
-        mission_override: 'nicer',
-        epoch_mjd: 60000,
-      })
-    );
-    expect(
-      await screen.findByText('epoch_mjd: requested 60000; not used')
-    ).toBeInTheDocument();
-  });
-
   it('submits a granted FITS path and reports unsupported specialized interpretation', async () => {
     renderWithProviders(<MissionIOPage />);
     await openTab('Specialized interpretation');
