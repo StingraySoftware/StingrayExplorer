@@ -196,17 +196,5 @@
     "name": "FileBrowserDialog secure archive download > keeps a confirmed measured completion when an extra adverse terminal event follows it",
     "message": "",
     "reason": "Genuine extra terminal event after confirmed archive completion unavailable; original assertions retained in FileBrowserDialog.legacy-reference.txt"
-  },
-  {
-    "classname": "src/pages/DataIngestion/FileBrowserDialog.test.tsx",
-    "name": "FileBrowserDialog secure archive download > reports cancellation and invokes the completion callback on a successful same-dialog retry",
-    "message": "",
-    "reason": "Genuine completed retry in the same archive dialog after cancellation unavailable; original assertions retained in FileBrowserDialog.legacy-reference.txt"
-  },
-  {
-    "classname": "src/pages/DataIngestion/FileBrowserDialog.test.tsx",
-    "name": "FileBrowserDialog secure archive download > reports native grant issuance failure without starting a download",
-    "message": "",
-    "reason": "Genuine native save grant issuer rejection while the dialog remains open unavailable; original assertions retained in FileBrowserDialog.legacy-reference.txt"
   }
 ]
