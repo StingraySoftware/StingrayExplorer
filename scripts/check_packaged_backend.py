@@ -230,11 +230,19 @@ def check_backend(executable: Path, output: Path, *, watch_parent=False):
             helper_environment = {"PATH": str(empty_path), "TMPDIR": str(cache)}
             if sys.platform == "win32":
                 system_root = windows_system_root()
+                profile = isolated / "profile"
+                roaming = profile / "AppData" / "Roaming"
+                local = profile / "AppData" / "Local"
+                roaming.mkdir(parents=True)
+                local.mkdir(parents=True)
                 environment.update(
                     SystemRoot=system_root,
                     WINDIR=system_root,
                     TEMP=str(cache),
                     TMP=str(cache),
+                    USERPROFILE=str(profile),
+                    APPDATA=str(roaming),
+                    LOCALAPPDATA=str(local),
                 )
                 helper_environment["SystemRoot"] = system_root
             if sys.platform == "win32" or watch_parent:
