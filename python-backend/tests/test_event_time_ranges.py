@@ -1,7 +1,5 @@
 """Partial event imports must keep paired photon columns and exposure intervals."""
 
-from pathlib import Path
-
 from astropy.io import fits
 import numpy as np
 import pytest
@@ -11,9 +9,6 @@ from services.state_manager import StateManager
 from services.utility_helpers import GrantedReadFile
 from tests import mission_astrosat as crab
 from tests import mission_rxte as m82
-
-
-DATA = Path(__file__).resolve().parents[2] / "files/data"
 
 
 def _read(path, start, stop):
@@ -193,47 +188,62 @@ def test_preview_without_header_bounds_keeps_endpoint_photons(tmp_path, rows):
 
 
 def test_no_gti_mixed_clock_keeps_coincident_photons_across_chunk_boundary(tmp_path):
+    from services.data_service import _fits_time_chunks, _partial_fits_reader
+
     path = tmp_path / "clock.evt"
-    raw = np.arange(65540, dtype=np.int64) * 125
-    raw[65535:] = np.array([750, 0, 750, 1250, 1000])
-    channels = np.arange(len(raw), dtype=np.int32) % 512
-    table = fits.BinTableHDU.from_columns([
-        fits.Column(name="TIME", format="K", unit="us", array=raw),
-        fits.Column(name="PI", format="J", array=channels),
-    ], name="EVENTS")
-    table.header.update(
-        TELESCOP="NICER", INSTRUME="XTI", MJDREFI=58000, MJDREFF=0.0,
-        TIMEUNIT="ms", TIMEZERO=10000, TSTART=10000, TSTOP=19000,
-    )
-    table.writeto(path)
-    result, events = _read(path, 10.00075, 10.00125)
+    raw = crab.crab_events()
+    times = raw.time
+    assert times[987] == times[988] < times[989]
+    # Store residuals in microseconds and keywords in milliseconds, preserving
+    # every observed arrival time including both members of the coincident pair.
+    epoch = int(times[0])
+    with fits.open(crab.OBSERVATION) as hdus:
+        table = hdus[1]
+        table.data["TIME"] = (times - epoch) * 1_000_000
+        table.columns["TIME"].unit = "us"
+        header = table.header
+        header.update(TIMEUNIT="ms", TIMEZERO=epoch * 1000)
+        for key in ("TSTART", "TSTOP", "TIMEDEL"):
+            header[key] *= 1000
+        for key in ("TSTARTI", "TSTARTF", "TSTOPI", "TSTOPF"):
+            del header[key]
+        hdus.writeto(path, checksum=True)
+    with _partial_fits_reader(str(path), data_kind="times") as reader:
+        chunks = list(_fits_time_chunks(reader, len(times), None, chunk_size=988))
+        assert chunks[0][-1] == chunks[1][0]
+        np.testing.assert_array_equal(np.concatenate(chunks), times)
+    low, high = times[[987, 989]]
+    result, events = _read(path, low, high)
     assert result["success"], result
-    times = raw.astype(np.longdouble) / 1_000_000 + 10
-    selected = (times >= 10.00075) & (times < 10.00125)
-    np.testing.assert_array_equal(events.time, times[selected])
-    np.testing.assert_array_equal(events.pi, channels[selected])
-    np.testing.assert_allclose(events.energy, channels[selected] * 0.01, rtol=1e-14)
-    np.testing.assert_array_equal(events.gti, [[10.00075, 10.00125]])
+    for attr in ("time", "energy", "detector_id"):
+        np.testing.assert_array_equal(getattr(events, attr), getattr(raw, attr)[987:989])
+    np.testing.assert_array_equal(events.gti, [[low, high]])
 
 
 def test_no_gti_wide_window_clips_to_the_observation():
-    path = DATA / "monol_testA_calib.evt"
-    response, events = _read(path, 79_999_000, 80_002_000)
+    path = crab.OBSERVATION
+    times, _, _ = crab.checked_rows()
+    header = fits.getheader(path, 1)
+    start, stop = header["TSTART"], header["TSTOP"]
+    response, events = _read(path, start - 1, stop + 1)
     assert response["success"]
-    np.testing.assert_array_equal(events.time, fits.getdata(path, "EVENTS")["TIME"])
-    np.testing.assert_array_equal(events.gti, [[80_000_000, 80_001_025]])
+    np.testing.assert_array_equal(events.time, times)
+    np.testing.assert_array_equal(events.gti, [[start, stop]])
     info = response["data"]["lazy_loading_info"]
-    assert info["actual_range"] == [80_000_000, 80_001_025]
-    assert info["loaded_duration"] == 1025
+    assert info["actual_range"] == [start, stop]
+    assert info["loaded_duration"] == stop - start
+    assert info["total_file_duration"] == np.ptp(times)
+    assert any("assumes continuous" in s for s in response["data"]["gti_warnings"])
 
 
 def test_no_gti_cancel_after_a_time_chunk_leaves_no_events(tmp_path):
     import sys
     from services.data_service import _fits_time_chunks
-    from tests.test_secure_data_boundary import _write_slice_observation
 
-    path = tmp_path / "long.evt"
-    _write_slice_observation(path, with_gti=False, nrows=131073)
+    raw = m82.reference_events()
+    times = raw.time
+    path = tmp_path / "cancel.evt"
+    _wide_m82(path, raw, np.arange(len(times)), include_gtis=False)
     state = StateManager()
     cancelled = False
 
@@ -248,7 +258,7 @@ def test_no_gti_cancel_after_a_time_chunk_leaves_no_events(tmp_path):
         try:
             sys.setprofile(stop_after_chunk)
             response = DataService(state).load_event_list_by_time_range(
-                str(path), "selected", start_time=0, end_time=512,
+                str(path), "selected", start_time=times[0], end_time=times[-1],
                 _file_source=source, _cancellation_check=lambda: cancelled,
             )
         finally:
@@ -261,62 +271,85 @@ def test_no_gti_cancel_after_a_time_chunk_leaves_no_events(tmp_path):
 @pytest.mark.parametrize("relative", [True, False])
 def test_unordered_calibrated_rows_respect_explicit_gtis(tmp_path, relative):
     path = tmp_path / "unordered.evt"
-    with fits.open(DATA / "monol_testA_calib_unsrt.evt") as hdus:
-        gti = fits.BinTableHDU.from_columns([
-            fits.Column(name="START", format="D", array=[80_000_000, 80_000_350]),
-            fits.Column(name="STOP", format="D", array=[80_000_300, 80_001_025]),
-        ], name="GTI")
-        hdus.append(gti)
-        hdus.writeto(path)
-    rows = fits.getdata(path, "EVENTS")
-    start, stop = 80_000_128, 80_000_622
-    response, events = _read(path, 128, 622) if relative else _read(path, start, stop)
+    raw = m82.reference_events()
+    start, stop = raw.gti[0]
+    # Apply two good-time selections within the verified common interval.
+    intervals = [[start, start + 20], [start + 25, stop]]
+    calibrated = tmp_path / "calibrated.fits"
+    _write_m82_with_channels(calibrated, raw)
+    with fits.open(calibrated) as hdus:
+        hdus[1].data = hdus[1].data[::-1].copy()
+        hdu = fits.BinTableHDU.from_columns(hdus[2].columns, header=hdus[2].header, nrows=2)
+        hdu.data["START"], hdu.data["STOP"] = np.asarray(intervals).T
+        hdus[2] = hdu
+        hdus.writeto(path, checksum=True)
+    low, high = start + 8, start + 60
+    response, events = _read(path, 8, 60) if relative else _read(path, low, high)
     assert response["success"], response
-    mask = (rows["TIME"] >= start) & (rows["TIME"] < stop)
-    np.testing.assert_array_equal(events.time, rows["TIME"][mask])
-    np.testing.assert_array_equal(events.energy, rows["ENERGY"][mask])
-    np.testing.assert_array_equal(events.gti, [[start, 80_000_300], [80_000_350, stop]])
-    assert response["data"]["lazy_loading_info"]["total_file_duration"] == 975
+    mask = (raw.time >= low) & (raw.time < high)
+    for attr in ("time", "pi", "energy", "detector_id"):
+        np.testing.assert_array_equal(getattr(events, attr), getattr(raw, attr)[mask][::-1])
+    np.testing.assert_array_equal(events.gti, [[low, start + 20], [start + 25, high]])
+    assert response["data"]["lazy_loading_info"]["total_file_duration"] == stop - start - 5
     assert not any("no gti" in s.lower() for s in response["data"]["gti_warnings"] or [])
 
 
-def test_unordered_row_between_probes_cannot_escape_the_requested_interval(tmp_path):
-    from tests.test_secure_data_boundary import _write_slice_observation
+def _wide_m82(path, raw, order, *, include_gtis=True):
+    """Include the local arrival-time history as an extra vector per photon.
 
+    A wide table crosses both the 1 MiB probe and 32 MiB scan windows using
+    the observed photons only. No replication of events or altered times.
+    """
+    size = 1536
+    context = np.lib.stride_tricks.sliding_window_view(raw.time, size)
+    starts = np.clip(order - size // 2, 0, len(context) - 1)
+    with fits.open(m82.OBSERVATION) as hdus:
+        table = hdus[1]
+        local_time = fits.Column(
+            name="LOCAL_TIMES", format=f"{size}D", unit="s", array=context[starts]
+        )
+        output = fits.BinTableHDU.from_columns(
+            table.columns + fits.ColDefs([local_time]), header=table.header
+        )
+        for name in table.columns.names:
+            output.data[name] = table.data[name][order]
+        assert output.header["NAXIS1"] * len(order) > (32 << 20)
+        hdus[1] = output
+        if not include_gtis:
+            hdus = hdus[:2]
+        hdus.writeto(path, checksum=True)
+
+
+@pytest.mark.parametrize("full_scan", [False, True])
+def test_unordered_photon_between_probes_and_isolated_distant_match(tmp_path, full_scan):
+    from services.data_service import _partial_fits_reader, _unordered_time_probes
+
+    raw = m82.reference_events()
+    order = np.arange(len(raw.time))
+    if full_scan:
+        # Move one matching photon outside the binary search slice. The
+        # remaining local rows still look ordered and inside the interval.
+        order = np.insert(np.delete(order, 977), 2932, 977)
+    else:
+        # Swap two entire records. The fast slice now includes one photon
+        # outside the interval and must be rejected before publication.
+        order[[977, 2932]] = order[[2932, 977]]
     path = tmp_path / "displaced.evt"
-    times = _write_slice_observation(path)
-    with fits.open(path, mode="update") as hdus:
-        times[[35901, 61801]] = times[[61801, 35901]]
-        hdus[1].data["TIME"] = times
-        pi = hdus[1].data["PI"].copy()
-    response, events = _read(path, 128, 160)
-    assert response["success"]
-    selected = (times >= 128) & (times < 160)
-    np.testing.assert_array_equal(events.time, times[selected])
-    np.testing.assert_array_equal(events.pi, pi[selected])
-    np.testing.assert_array_equal(events.gti, [[128, 160]])
-
-
-def test_complete_scan_finds_an_isolated_extra_photon_in_a_distant_block(tmp_path):
-    from tests.test_secure_data_boundary import _write_slice_observation
-
-    path = tmp_path / "hidden.evt"
-    times = _write_slice_observation(path)
-    with fits.open(path, mode="update") as hdus:
-        times[61801] = 146.0
-        hdus[1].data["TIME"] = times
-        pi = hdus[1].data["PI"].copy()
+    _wide_m82(path, raw, order)
+    with _partial_fits_reader(str(path), data_kind="times") as reader:
+        assert not _unordered_time_probes(reader, len(order), None)
+    low, high = raw.time[[800, 1200]]
     state = StateManager()
     with path.open("rb") as stream:
         result = DataService(state).load_event_list_by_time_range(
-            str(path), "selected", start_time=128, end_time=160,
-            _file_source=GrantedReadFile(path, stream, path.stat().st_size), scan_all_times=True,
+            str(path), "selected", start_time=low, end_time=high,
+            _file_source=GrantedReadFile(path, stream, path.stat().st_size), scan_all_times=full_scan,
         )
     assert result["success"], result
     events = state.get_event_data("selected")
-    mask = (times >= 128) & (times < 160)
-    assert mask.sum() == 8193
-    np.testing.assert_array_equal(events.time, times[mask])
-    np.testing.assert_array_equal(events.pi, pi[mask])
-    np.testing.assert_array_equal(events.gti, [[128, 160]])
+    rows = order[(raw.time[order] >= low) & (raw.time[order] < high)]
+    assert len(rows) == 400 and rows[-1] == 977
+    for attr in ("time", "pi", "energy", "detector_id"):
+        np.testing.assert_array_equal(getattr(events, attr), getattr(raw, attr)[rows])
+    np.testing.assert_array_equal(events.gti, [[low, high]])
     assert result["data"]["lazy_loading_info"]["scanned_all_times"] is True
