@@ -424,6 +424,9 @@ def _exported_sampling(hdu, accepted):
             accepted = accepted & data
             saved[key] = accepted
         else:
+            # FITS integer nulls are raw stored codes, not valid measured
+            # fractions after scaling. Apply the same null policy as RATE.
+            data = _bin_values(hdu, key)
             values = data[accepted]
             if (
                 not np.isfinite(values).all()
@@ -447,7 +450,7 @@ def _exported_corrections(hdu, shape):
         data = np.asarray(hdu.data[key])
         if data.shape != shape or data.dtype.kind not in "iuf":
             raise LightcurveFileError(f"Invalid exported {key} column.")
-        corrections[key] = data.copy()
+        corrections[key] = _bin_values(hdu, key).copy()
     return corrections
 
 
@@ -629,6 +632,13 @@ def read_lightcurve_fits(
         # Apply its flags after reading, without rescaling or erasing rows.
         for key, values in {**sampling, **corrections}.items():
             setattr(lightcurve, key, values)
+        for key, values in corrections.items():
+            missing = int(np.count_nonzero(~np.isfinite(values)))
+            if missing:
+                captured.append(
+                    f"Exported {key} has {missing:,} unavailable "
+                    f"{'value' if missing == 1 else 'values'}; these remain missing."
+                )
         accepted = sampling.get("exposure_accepted", accepted)
         excluded = int(np.count_nonzero(~accepted))
         if fractions is not None:

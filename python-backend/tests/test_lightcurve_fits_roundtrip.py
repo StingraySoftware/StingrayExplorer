@@ -10,10 +10,10 @@ from stingray.io import lcurve_from_fits
 from services.curve_exposure import measurement_variance
 from services.curve_transforms import CurveTransformRequest, CurveTransformService, observed_runs
 from services.io_utility_service import IOUtilityService
-from services.lightcurve_files import describe_lightcurve_hdus, read_lightcurve_fits
+from services.lightcurve_files import LightcurveFileError, describe_lightcurve_hdus, read_lightcurve_fits
 from services.lightcurve_service import LightcurveService
 from services.state_manager import StateManager
-from tests.mission_rxte import reference_events
+from tests.mission_rxte import observed_window, reference_events
 from tests.mission_session import grant, grant_session as grant_session
 from tests.test_curve_corrections import baseline_source, dense_baseline, measured_fits
 from tests.test_curve_transforms import apply, install
@@ -317,3 +317,233 @@ def test_quiet_rxte_bins_distinguish_zero_errors_from_missing(tmp_path):
             assert record["error_column"] is None
             assert actual.err_dist == "poisson"
             np.testing.assert_array_equal(actual.counts_err, curve.counts_err)
+
+
+def _integer_null_copy(source, target, key, scale, null_index):
+    """Encode the actual column in exact integer units and declare missing codes."""
+    with fits.open(source) as hdus:
+        table = hdus["DATA"]
+        columns = list(table.columns)
+        index = [name.lower() for name in table.columns.names].index(key)
+        values = np.asarray(table.data[key]).copy()
+        codes = np.rint(values / scale).astype(np.int32)
+        np.testing.assert_array_equal(codes * scale, values)
+        assert values[null_index] > 0
+        columns[index] = fits.Column(
+            name=columns[index].name, format="J", unit=columns[index].unit, array=codes
+        )
+        hdus["DATA"] = fits.BinTableHDU.from_columns(columns, header=table.header)
+        hdus["DATA"].header[f"TSCAL{index + 1}"] = scale
+        hdus["DATA"].header[f"TNULL{index + 1}"] = int(codes[null_index])
+        hdus.writeto(target, checksum=True)
+    with fits.open(target) as hdus:
+        for hdu in hdus:
+            assert hdu.verify_checksum() == hdu.verify_datasum() == 1
+    return values, codes == codes[null_index]
+
+
+@pytest.mark.parametrize("key,scale", [("bg_counts", 0.5), ("bg_ratio", 0.125)])
+def test_exported_missing_background_controls_never_become_measurements(
+    grant_session, tmp_path, key, scale
+):
+    grant_session.submit(_missing_auxiliary, tmp_path, key, scale).result(timeout=60)
+
+
+def _missing_auxiliary(directory, key, scale):
+    state = StateManager()
+    soft = observed_window(pi=(0, 64)).to_lc(0.5)
+    hard = observed_window(pi=(64, 256)).to_lc(0.5)
+    soft.bg_counts = hard.counts.copy()
+    soft.bg_ratio = np.full(hard.counts.shape, 0.25, dtype=float)
+    state.add_lightcurve_data("controls", soft)
+    _export_import(state, "controls", directory)
+    source = directory / "controls.fits"
+    original_bytes = sha256(source.read_bytes()).hexdigest()
+    target = directory / "missing-controls.fits"
+    raw = getattr(soft, key)
+    null_index = int(np.flatnonzero(raw > 0)[0])
+    values, missing = _integer_null_copy(source, target, key, scale, null_index)
+    loaded = LightcurveService(state).load_lightcurve_file(
+        str(target), grant(target, "read"), "missing"
+    )
+    assert loaded["success"], loaded
+    curve = state.get_lightcurve_data("missing")
+    actual = getattr(curve, key)
+    np.testing.assert_array_equal(curve.counts, soft.counts)
+    np.testing.assert_array_equal(curve.time, soft.time)
+    np.testing.assert_array_equal(np.isnan(actual), missing)
+    np.testing.assert_array_equal(actual[~missing], values[~missing])
+    assert any(
+        f"Exported {key} has {missing.sum():,} unavailable" in w
+        for w in loaded["warnings"]
+    )
+    refused = CurveTransformService(state).run(
+        CurveTransformRequest(
+            name="missing",
+            expected_result_id=state.get_lightcurve_identity("missing"),
+            method="subtract_background",
+            output_name="wrong",
+        )
+    )
+    assert not refused["success"] and key in refused["message"]
+    assert state.get_lightcurve_data("wrong") is None
+    assert sha256(source.read_bytes()).hexdigest() == original_bytes
+    if key == "bg_counts":
+        left = int(np.flatnonzero((~missing[:-1]) & (~missing[1:]))[0])
+        apply(
+            state,
+            dict(
+                name="missing",
+                expected_result_id=state.get_lightcurve_identity("missing"),
+            ),
+            "trim",
+            "complete",
+            start=curve.time[left] - 0.25,
+            stop=curve.time[left + 1] + 0.25,
+        )
+        apply(
+            state,
+            dict(
+                name="complete",
+                expected_result_id=state.get_lightcurve_identity("complete"),
+            ),
+            "subtract_background",
+            "net",
+        )
+        net = state.get_lightcurve_data("net")
+        indices = slice(left, left + 2)
+        np.testing.assert_array_equal(
+            net.counts, soft.counts[indices] - 0.25 * hard.counts[indices]
+        )
+        np.testing.assert_allclose(
+            net.counts_err,
+            np.sqrt(soft.counts[indices] + hard.counts[indices] / 16),
+            rtol=2e-15,
+        )
+
+
+@pytest.mark.parametrize("key", ["input_frac_exp", "frac_exp"])
+def test_exported_missing_live_exposure_refuses_accepted_bins(
+    grant_session, tmp_path, key
+):
+    grant_session.submit(_missing_live_fraction, tmp_path, key).result(timeout=60)
+
+
+def _missing_live_fraction(directory, key):
+    state = StateManager()
+    if key == "input_frac_exp":
+        source = directory / "raw.lc"
+        measured_fits(source)
+        loaded = LightcurveService(state).load_lightcurve_file(
+            str(source), grant(source, "read"), "curve"
+        )
+        assert loaded["success"], loaded
+    else:
+        install(state, "curve")
+    _export_import(state, "curve", directory)
+    source = directory / "curve.fits"
+    target = directory / "undefined-live.fits"
+    _integer_null_copy(source, target, key, 1 / 16, 0)
+    with target.open("rb") as stream:
+        try:
+            read_lightcurve_fits(stream)
+        except LightcurveFileError as exc:
+            assert f"Invalid exported {key}" in str(exc)
+        else:
+            raise AssertionError(f"Accepted a missing {key} measurement")
+    failure = LightcurveService(state).load_lightcurve_file(
+        str(target), grant(target, "read"), "missing"
+    )
+    assert not failure["success"] and key in failure["message"]
+    assert state.get_lightcurve_data("missing") is None
+
+
+def test_exported_missing_fraction_on_rejected_grid_cell_stays_missing(
+    grant_session, tmp_path
+):
+    grant_session.submit(_rejected_fraction, tmp_path).result(timeout=60)
+
+
+def _rejected_fraction(directory):
+    source = directory / "rejected.lc"
+    expected, _, _ = measured_fits(source)
+    state = StateManager()
+    loaded = LightcurveService(state).load_lightcurve_file(
+        str(source), grant(source, "read"), "source"
+    )
+    assert loaded["success"], loaded
+    _export_import(state, "source", directory)
+    original = directory / "source.fits"
+    target = directory / "rejected-missing.fits"
+    values, missing = _integer_null_copy(original, target, "input_frac_exp", 1 / 16, 10)
+    assert np.array_equal(missing, ~expected.exposure_accepted)
+    result = LightcurveService(state).load_lightcurve_file(
+        str(target), grant(target, "read"), "missing"
+    )
+    assert result["success"], result
+    curve = state.get_lightcurve_data("missing")
+    np.testing.assert_array_equal(curve.exposure_accepted, expected.exposure_accepted)
+    np.testing.assert_array_equal(curve.counts, expected.counts)
+    np.testing.assert_array_equal(curve.gti, expected.gti)
+    np.testing.assert_array_equal(np.isnan(curve.input_frac_exp), missing)
+    np.testing.assert_array_equal(curve.input_frac_exp[~missing], values[~missing])
+    reread = _export_import(state, "missing", directory)
+    np.testing.assert_array_equal(reread.input_frac_exp, curve.input_frac_exp)
+
+
+@pytest.mark.parametrize("key", ["background_estimate", "background_error"])
+def test_missing_applied_background_keeps_double_subtraction_guard(
+    grant_session, tmp_path, key
+):
+    grant_session.submit(_missing_applied_background, tmp_path, key).result(timeout=60)
+
+
+def _missing_applied_background(directory, key):
+    hard_full = observed_window(pi=(64, 256)).to_lc(1 / 16)
+    # Choose a measured interval containing only zero or one control
+    # photon per bin, so the resulting counts and uncertainties have
+    # exact integer representations in quarter-count units.
+    start = next(
+        i
+        for i in range(len(hard_full.counts) - 8)
+        if np.max(hard_full.counts[i : i + 8]) <= 1
+        and np.any(hard_full.counts[i : i + 8])
+    )
+    interval = ((start / 16, (start + 8) / 16),)
+    soft = observed_window(interval, pi=(0, 64)).to_lc(1 / 16)
+    hard = observed_window(interval, pi=(64, 256)).to_lc(1 / 16)
+    soft.bg_counts = hard.counts.copy()
+    soft.bg_ratio = np.full(hard.counts.shape, 0.25)
+    state = StateManager()
+    state.add_lightcurve_data("source", soft)
+    apply(
+        state,
+        dict(name="source", expected_result_id=state.get_lightcurve_identity("source")),
+        "subtract_background",
+        "net",
+    )
+    corrected = state.get_lightcurve_data("net")
+    np.testing.assert_array_equal(corrected.counts, soft.counts - hard.counts / 4)
+    np.testing.assert_allclose(
+        corrected.counts_err, np.sqrt(soft.counts + hard.counts / 16), rtol=2e-15
+    )
+    _export_import(state, "net", directory)
+    original = directory / "net.fits"
+    target = directory / "missing-net.fits"
+    values, missing = _integer_null_copy(
+        original,
+        target,
+        key,
+        1 / 8,
+        int(np.flatnonzero(getattr(corrected, key) > 0)[0]),
+    )
+    result = LightcurveService(state).load_lightcurve_file(
+        str(target), grant(target, "read"), "missing"
+    )
+    assert result["success"], result
+    curve = state.get_lightcurve_data("missing")
+    np.testing.assert_array_equal(np.isnan(getattr(curve, key)), missing)
+    np.testing.assert_array_equal(getattr(curve, key)[~missing], values[~missing])
+    np.testing.assert_array_equal(curve.counts, corrected.counts)
+    np.testing.assert_array_equal(curve.counts_err, corrected.counts_err)
+    _refuse_repeat(state, "missing", "subtract_background")
