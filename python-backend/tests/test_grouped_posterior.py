@@ -6,7 +6,6 @@ import numpy as np
 import pytest
 import httpx
 from scipy.stats import gamma, invgamma
-from stingray import AveragedPowerspectrum
 
 from services.modeling_service import ModelingService
 from main import create_app
@@ -23,73 +22,13 @@ from services.psd_assessment_math import validate_assessment_inputs
 from services.project_service import ProjectService
 from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
-from tests.mission_rxte import load_observation, reference_events
+from tests.mission_rxte import load_observation
 from tests.mission_session import grant, grant_session as grant_session
-from tests.test_grouped_psd import rebinned
+from tests.mission_grouped_psd import fit_grouped as _fit_grouped, posterior_request as _request, rebinned
 from tests.test_psd_fit_persistence_export import _read_independently
 from tests.test_posterior_persistence_export import _renderer
 from tests.test_posterior_service import wait_job
 from tests.backend_auth import TEST_BACKEND_AUTH_HEADERS, TEST_BACKEND_SESSION_SECRET
-
-
-def _fit_grouped(factor, log):
-    state = StateManager()
-    load_observation(state, "ev1")
-    request = rebinned(state, factor, log)
-    response = ModelingService(state).fit(request)
-    assert response["success"], response
-    fit = state.get_analysis_result("fit")
-    parent = state.get_spectrum_data("parent")
-    child = state.get_spectrum_data("groups")
-    events = reference_events()
-    direct = AveragedPowerspectrum.from_events(
-        events,
-        dt=0.0625,
-        segment_size=8.0,
-        norm="leahy",
-        silent=True,
-    )
-    counts = np.diff(
-        np.searchsorted(events.time, events.gti[0, 0] + np.arange(1537) / 16)
-    )
-    independent = (
-        2
-        * np.sum(abs(np.fft.rfft(counts.reshape(12, 128)))[:, 1:-1] ** 2, axis=0)
-        / counts.sum()
-    )
-    assert parent.m == direct.m == 12
-    for spectrum in (parent, direct):
-        np.testing.assert_array_equal(spectrum.freq, np.arange(1, 64) / 8)
-        np.testing.assert_allclose(spectrum.power, independent, atol=1e-12, rtol=2e-13)
-    membership = np.broadcast_to(child.m / parent.m, child.freq.shape).astype(int)
-    starts = np.cumsum(membership) - membership
-    measured = np.array(
-        [
-            independent[start : start + size].mean()
-            for start, size in zip(starts, membership)
-        ]
-    )
-    indices = fit["input_snapshot"]["frequency_indices"]
-    shapes = membership[indices] * 12
-    np.testing.assert_allclose(fit["power"], measured[indices], rtol=2e-13)
-    assert fit["grouping"]["first_fourier_bin"] == starts[indices[0]] + 1
-    np.testing.assert_array_equal(fit["grouping"]["bin_counts"], membership[indices])
-    return state, fit, shapes
-
-
-def _request(fit, *, steps=800):
-    return dict(
-        fit_name="fit",
-        expected_fit_id=fit["result_id"],
-        output_name="posterior",
-        priors={"noise": {"kind": "log_uniform", "lower": 0.1, "upper": 10.0}},
-        walkers=8,
-        warmup_steps=200,
-        sample_steps=steps,
-        seed=1932,
-        predictive_draws=32,
-        background=False,
-    )
 
 
 @pytest.mark.parametrize("factor,log", [(2, False), (0.2, True)])

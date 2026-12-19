@@ -11,6 +11,7 @@ from services.psd_fit_math import fit_psd
 from services.state_manager import StateManager
 from tests.check_rxte_widths import independent
 from tests.mission_rxte import load_observation, reference_events
+from tests.mission_grouped_psd import noise, rebinned
 
 
 @pytest.fixture
@@ -35,10 +36,6 @@ def grouped(loaded_state):
                                 measured, strict=True):
         np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-12)
     return child.freq, child.power, child.k
-
-
-def noise():
-    return dict(noise=dict(value=2.0, lower=0.01, upper=15.0, fixed=False))
 
 
 def test_grouped_constant_mean_curvature_and_deviance(grouped):
@@ -113,30 +110,6 @@ def test_grouped_shapes_refuse_misaligned_or_nonphysical_counts(grouped, change)
     with pytest.raises(ValueError):
         fit_psd(freq, power, 12, "constant", noise(), bin_counts=damaged,
                 fourier_resolution=.125)
-
-
-def rebinned(state, factor=0.2, log=True):
-    from services.spectrum_service import SpectrumService
-
-    service = SpectrumService(state)
-    assert service.create_averaged_power_spectrum(
-        "ev1", 0.0625, 8, norm="leahy", output_name="parent"
-    )["success"]
-    original = state.get_spectrum_data("parent")
-    result = service.rebin_spectrum("parent", factor, log, "groups")
-    assert result["success"], result
-    child = state.get_spectrum_data("groups")
-    return dict(
-        name="groups",
-        expected_result_id=child.result_identity["result_id"],
-        grouped_parent_id=original.result_identity["result_id"],
-        model="constant",
-        parameters=noise(),
-        output_name="fit",
-        min_freq=0.2,
-        max_freq=7.8,
-        background=False,
-    )
 
 
 @pytest.mark.parametrize(
