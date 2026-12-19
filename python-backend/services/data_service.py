@@ -3013,8 +3013,12 @@ class DataService(BaseService):
                     else file_type_info["details"].get("extension_index", 1) != 1
                 )
                 absolute_clock = bool(offset) and not relative
+                # Preserve the source rows for FITS null masks and energy unit
+                # checks. Stingray's interval filter returns only the events.
                 exact_slice = converted or original_gti is not None and len(original_gti) > 0 and (
                     aligned_gtis is not None or absolute_clock or later_extension
+                    or bool(file_type_info["details"].get("nullable_columns"))
+                    or bool(file_type_info["details"].get("energy_column"))
                     or reader.time_column.upper() != "TIME"
                     or (abs_start - gti_start < 1e-3 and gti_end - abs_end < 1e-3)
                 )

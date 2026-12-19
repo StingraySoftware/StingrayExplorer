@@ -8,11 +8,16 @@ from tests import mission_rxte as m82
 from tests.test_event_time_ranges import _read, _read_rows
 
 
-def _write_observation(path, raw, missing, *, unit="keV", field="ENERGY"):
+def _write_observation(
+    path, raw, missing, *, unit="keV", field="ENERGY", centered=False
+):
     # Re-encode measured PCA energy levels at their tabulated 0.01 keV
     # precision. Declare channel 6 missing only in the field under test.
     with fits.open(m82.OBSERVATION) as hdus:
         original = hdus[1]
+        if centered:
+            original.data["TIME"] = raw.time
+            original.header["TIMEPIXR"] = 0.5
         if missing != "PHA":
             energy = np.rint(raw.energy * 100).astype(np.int32)
             np.testing.assert_allclose(energy / 100, raw.energy, rtol=2e-15)
@@ -50,6 +55,21 @@ def test_missing_scaled_ev_uses_measured_energy_once(tmp_path, field):
     assert loaded.energy_column == field
     assert loaded.energy_input_unit == "eV"
     np.testing.assert_array_equal(loaded.pi, raw.pi[37:128])
+
+
+def test_centered_m82_window_retains_nulls(tmp_path):
+    raw = m82.reference_events()
+    path = tmp_path / "m82-centred.evt"
+    _write_observation(path, raw, "ENERGY", unit="eV", centered=True)
+    response, loaded = _read(path, *raw.time[[123, 601]])
+    assert response["success"], response
+    keep = raw.pi[123:601] != 6
+    np.testing.assert_array_equal(loaded.time, raw.time[123:601])
+    np.testing.assert_array_equal(loaded.pi, raw.pi[123:601])
+    np.testing.assert_array_equal(np.ma.getmaskarray(loaded.energy), ~keep)
+    np.testing.assert_allclose(
+        loaded.energy[keep], raw.energy[123:601][keep], rtol=2e-15
+    )
 
 
 @pytest.mark.parametrize("mode", ["full", "index", "time"])
