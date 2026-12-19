@@ -15,11 +15,11 @@ import json
 import math
 import os
 from collections.abc import Iterable, Mapping, Sized
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from decimal import Decimal, InvalidOperation
 from itertools import islice
 from numbers import Integral, Real
-from typing import Any, BinaryIO, NamedTuple
+from typing import Any, BinaryIO, Generator, NamedTuple
 
 import numpy as np
 from astropy import units as u
@@ -86,6 +86,7 @@ from .utility_helpers import (
     MAX_EXPORT_ROWS,
     MAX_FITS_INSPECT_BYTES,
     MAX_RMF_BYTES,
+    GrantedReadFile,
     bounded_plot_preview,
     duplicate_binary_stream,
     json_safe,
@@ -628,11 +629,50 @@ class ResponseBounds(NamedTuple):
     warnings: list[str]
 
 
+@contextmanager
+def _decoded_rmf_stream(
+    stream: BinaryIO, *, cancellation_check=None,
+) -> Generator[BinaryIO, None, None]:
+    from .data_service import _decoded_event_stream
+
+    validate_file_size(stream, MAX_RMF_BYTES, "RMF file")
+    with _decoded_event_stream(
+        stream, fmt="fits", max_bytes=MAX_RMF_BYTES, label="RMF input",
+        cancellation_check=cancellation_check,
+    ) as decoded:
+        yield decoded
+
+
+@contextmanager
+def _pinned_rmf_stream(granted: GrantedReadFile) -> Generator[BinaryIO, None, None]:
+    """Retain compressed responses once for every reader using the same grant."""
+    from .data_service import _fits_compression, _spooled_copy
+
+    validate_file_size(granted.stream, MAX_RMF_BYTES, "RMF file")
+    if _fits_compression(granted.stream) is None:
+        yield granted.stream
+        return
+    with (
+        _spooled_copy(granted, max_bytes=MAX_RMF_BYTES) as retained,
+        _decoded_rmf_stream(retained) as decoded,
+    ):
+        yield decoded
+
+
 def _load_valid_rmf(
-    stream: BinaryIO, *, require_energy_unit: bool, allow_point_table: bool = False
+    stream: BinaryIO, *, require_energy_unit: bool, allow_point_table: bool = False,
+    cancellation_check=None,
 ) -> ResponseBounds:
     """Load a bounded EBOUNDS table through public Stingray I/O and validate it."""
-    validate_file_size(stream, MAX_RMF_BYTES, "RMF file")
+    with _decoded_rmf_stream(stream, cancellation_check=cancellation_check) as decoded:
+        return _read_rmf_bounds(
+            decoded, require_energy_unit=require_energy_unit, allow_point_table=allow_point_table,
+        )
+
+
+def _read_rmf_bounds(
+    stream: BinaryIO, *, require_energy_unit: bool, allow_point_table: bool,
+) -> ResponseBounds:
     with (
         duplicate_binary_stream(stream) as fits_stream,
         fits.open(
@@ -838,12 +878,19 @@ def _energy_midpoints(e_min: np.ndarray, e_max: np.ndarray) -> np.ndarray:
 
 def _calibrate_pi(
     pi_values: Any,
-    rmf_stream: BinaryIO,
+    granted: GrantedReadFile,
     *,
     maximum: int,
     events: Any = None,
 ) -> tuple[np.ndarray, np.ndarray, str, list[str], str, dict[str, str]]:
     pis = _validate_pi_values(pi_values, maximum=maximum)
+    with _pinned_rmf_stream(granted) as stream:
+        return _calibrate_pi_stream(pis, stream, events=events)
+
+
+def _calibrate_pi_stream(
+    pis: np.ndarray, rmf_stream: BinaryIO, *, events: Any,
+) -> tuple[np.ndarray, np.ndarray, str, list[str], str, dict[str, str]]:
     channels, e_min, e_max, unit, identity, warnings_out = _load_valid_rmf(
         rmf_stream, require_energy_unit=True
     )
@@ -3659,6 +3706,8 @@ class IOUtilityService(BaseService):
         return _object_row_count(obj, object_type, dynamical_budget=self._dynamical_budget)
 
     def inspect_file(self, file_path: str, file_grant: str) -> dict[str, Any]:
+        from .data_service import _decoded_event_stream, _fits_compression, _spooled_copy
+
         try:
             with open_verified_read_grant(file_path, file_grant) as granted:
                 path = granted.path
@@ -3666,16 +3715,17 @@ class IOUtilityService(BaseService):
                     granted.stream, MAX_FITS_INSPECT_BYTES, "Selected file"
                 )
                 suffix = path.suffix.lower()
+                transport_suffixes = {".gz", ".bz2", ".xz"}
                 fits_suffix = (
-                    path.with_suffix("").suffix.lower() if suffix == ".gz" else suffix
+                    path.with_suffix("").suffix.lower() if suffix in transport_suffixes else suffix
                 )
-                if suffix == ".gz" and fits_suffix in FITS_EXTENSIONS:
+                if suffix in transport_suffixes and fits_suffix in FITS_EXTENSIONS:
                     suffix = fits_suffix + suffix
                 granted.stream.seek(0)
                 stream = granted.stream
                 magic = stream.read(30)
                 looks_like_fits = magic.startswith(b"SIMPLE  =")
-                compressed = magic.startswith(b"\x1f\x8b")
+                compressed = _fits_compression(stream) is not None
 
                 base_data: dict[str, Any] = {
                     "path": str(path),
@@ -3706,10 +3756,8 @@ class IOUtilityService(BaseService):
 
                 if compressed:
                     # Reuse ingestion's pinned, size-checked compressed snapshot
-                    # and bounded decoder. Passing the original gzip straight
+                    # and bounded decoder. Passing the original archive straight
                     # to Astropy could otherwise decompress it without a cap.
-                    from .data_service import _decoded_event_stream, _spooled_copy
-
                     with (
                         _spooled_copy(granted, max_bytes=MAX_FITS_INSPECT_BYTES) as retained,
                         _decoded_event_stream(retained, fmt="fits") as decoded,
@@ -3757,9 +3805,10 @@ class IOUtilityService(BaseService):
             with open_verified_read_grant(rmf_path, rmf_grant) as granted:
                 path = granted.path
                 file_size = granted.size_bytes
-                channels, e_min, e_max, unit, identity, warning_messages = _load_valid_rmf(
-                    granted.stream, require_energy_unit=False
-                )
+                with _pinned_rmf_stream(granted) as stream:
+                    channels, e_min, e_max, unit, identity, warning_messages = _load_valid_rmf(
+                        stream, require_energy_unit=False
+                    )
             midpoints = _energy_midpoints(e_min, e_max)
             order = np.argsort(channels)
             sorted_channels = channels[order]
@@ -3843,7 +3892,7 @@ class IOUtilityService(BaseService):
             with open_verified_read_grant(rmf_path, rmf_grant) as granted:
                 path = granted.path
                 pis, energies, unit, warning_messages, digest, identity = _calibrate_pi(
-                    pi_values, granted.stream, maximum=MAX_ARRAY_INPUT
+                    pi_values, granted, maximum=MAX_ARRAY_INPUT
                 )
             rows = [
                 {"index": index, "pi": int(pi), "energy": float(energy)}
@@ -3917,7 +3966,7 @@ class IOUtilityService(BaseService):
                     )
 
                 pis, energies, unit, warning_messages, digest, identity = _calibrate_pi(
-                    source_pi, granted.stream, maximum=MAX_EXPORT_ROWS, events=source
+                    source_pi, granted, maximum=MAX_EXPORT_ROWS, events=source
                 )
             # ``source`` is already a StateManager deep copy.  Only this
             # detached object receives energy/provenance attributes.

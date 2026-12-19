@@ -57,10 +57,11 @@ I/O Functionality
    conversion* writes stored products to files (see below). *Analysis
    projects* saves and reopens ``.srproj`` projects (see :doc:`projects`).
 
-   The file inspector accepts native FITS-family products and gzip-compressed
-   FITS products such as ``.evt.gz`` and ``.fits.gz``. The compressed and
-   decoded streams each obey the 8 GiB scientific input cap. Compressed
-   products are decoded into temporary storage before reading the headers;
+   The file inspector accepts native FITS-family products and FITS products
+   compressed with gzip, bzip2 or xz, for example ``.evt.gz``, ``.fits.bz2``
+   and ``.rmf.xz``. The compressed and decoded streams each obey the
+   8 GiB scientific input cap. Compressed products are decoded into temporary
+   storage before reading the headers;
    scientific table and image arrays are not materialized. The displayed
    file size describes the selected archive.
 
@@ -71,6 +72,9 @@ I/O Functionality
    Click **Inspect RMF**. Lookup searches the full EBOUNDS table, reports
    the number of matches and displays up to 500. Overlaps can yield multiple
    channels. Missing energy units disable energy lookup and conversion.
+   RMF inspection, energy conversion and event import accept the same
+   compression types. Both the selected response archive and the decoded
+   response must fit within the 512 MiB RMF limit.
 
    Select a **Source EventList** to compare its recorded response with the
    inspected one. The SHA-256 fingerprint covers the integer channel numbers

@@ -498,22 +498,60 @@ def _count_outside_gtis(times, gti, ordered, cancellation_check):
     return outside
 
 
+def _fits_compression(stream: BinaryIO) -> str | None:
+    """Recognize the compressed FITS streams supported by the native readers."""
+    _rewind(stream)
+    magic = stream.read(6)
+    _rewind(stream)
+    if magic.startswith(b"\x1f\x8b"):
+        return "gzip"
+    if magic.startswith(b"BZ"):
+        return "bzip2"
+    if magic.startswith(b"\xfd7zXZ\x00"):
+        return "xz"
+    return None
+
+
+@contextmanager
+def _open_fits_compression(
+    stream: BinaryIO, compression: str,
+) -> Generator[BinaryIO, None, None]:
+    """Open one transport encoding for an already retained FITS input."""
+    if compression == "gzip":
+        reader = gzip.GzipFile(fileobj=stream, mode="rb")
+    elif compression == "bzip2":
+        import bz2
+
+        reader = bz2.BZ2File(stream, mode="rb")
+    else:
+        import lzma
+
+        reader = lzma.LZMAFile(stream, mode="rb")
+
+    with reader as compressed:
+        if _fits_compression(compressed) is not None:
+            raise ValueError("Nested compressed FITS archives are unsupported")
+        yield compressed
+
+
 @contextmanager
 def _decoded_event_stream(
     stream: BinaryIO,
     *,
     fmt: str,
     cancellation_check=None,
+    max_bytes: int = MAX_FITS_INSPECT_BYTES,
+    label: str = "event input",
 ) -> Generator[BinaryIO, None, None]:
-    """Decode gzip OGIP input into another capped anonymous spool."""
+    """Decode compressed OGIP input into a capped anonymous spool."""
     _rewind(stream)
-    magic = stream.read(2)
-    _rewind(stream)
-    if fmt not in {"ogip", "fits"} or magic != b"\x1f\x8b":
+    compression = _fits_compression(stream) if fmt in {"ogip", "fits"} else None
+    if compression is None:
         yield stream
         return
 
-    with gzip.GzipFile(fileobj=stream, mode="rb") as compressed:
+    maximum = min(max_bytes, MAX_FITS_INSPECT_BYTES)
+    with _open_fits_compression(stream, compression) as compressed:
         with tempfile.SpooledTemporaryFile(
             max_size=SPOOL_MEMORY_LIMIT, mode="w+b"
         ) as decoded:
@@ -524,9 +562,9 @@ def _decoded_event_stream(
                 if not chunk:
                     break
                 copied += len(chunk)
-                if copied > MAX_FITS_INSPECT_BYTES:
+                if copied > maximum:
                     raise ValueError(
-                        "Decompressed event input exceeds the scientific input cap"
+                        f"Decompressed {label} exceeds the scientific input cap"
                     )
                 decoded.write(chunk)
             decoded.seek(0)
@@ -634,7 +672,8 @@ def _partial_event_source(source: GrantedReadFile, fmt, cancellation_check):
         ):
             # Raw FITS goes directly to the private file. Limit compressed
             # input separately, then decode into the same bounded destination.
-            if stream.read(2) == b"\x1f\x8b":
+            compression = _fits_compression(stream)
+            if compression is not None:
                 retained = decoding.enter_context(
                     _bounded_input_spool(
                         stream,
@@ -645,7 +684,7 @@ def _partial_event_source(source: GrantedReadFile, fmt, cancellation_check):
                     )
                 )
                 stream = decoding.enter_context(
-                    gzip.GzipFile(fileobj=retained, mode="rb")
+                    _open_fits_compression(retained, compression)
                 )
                 retained_digest = None
             path = snapshot.enter_context(
@@ -1944,8 +1983,11 @@ class DataService(BaseService):
         _raise_if_cancelled(cancellation_check)
         try:
             bounds = _load_valid_rmf(
-                stream, require_energy_unit=True, allow_point_table=True
+                stream, require_energy_unit=True, allow_point_table=True,
+                cancellation_check=cancellation_check,
             )
+        except InterruptedError:
+            raise
         except Exception:
             return None, self.create_result(
                 success=False, data=None, error="invalid_response",
