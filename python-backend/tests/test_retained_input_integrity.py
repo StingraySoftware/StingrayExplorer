@@ -7,6 +7,11 @@ import shutil
 import stat
 import sys
 import time
+from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import psutil
 
 from astropy.io import fits
 import pytest
@@ -125,12 +130,47 @@ def test_local_pinned_read_preserves_observed_binary_bytes(tmp_path):
             assert hashlib.file_digest(retained, "sha256").hexdigest() == SHA256
 
 
+def _is_smb_directory(directory):
+    """Use actual mount metadata and device identity before creating a test file."""
+    try:
+        resolved = directory.resolve(strict=True)
+        candidates = [mount for mount in psutil.disk_partitions(all=True)
+                      if resolved.is_relative_to(Path(mount.mountpoint))]
+        if not candidates or not resolved.is_dir():
+            return False
+        mount = max(candidates, key=lambda item: len(Path(item.mountpoint).parts))
+        return mount.fstype == "smbfs" and resolved.stat().st_dev == Path(mount.mountpoint).stat().st_dev
+    except (OSError, ValueError, psutil.Error):
+        return False
+
+
+@contextmanager
+def _smb_test_directory(tmp_path):
+    if _is_smb_directory(tmp_path):
+        # Explicit callers may already have allocated an SMB pytest directory.
+        yield tmp_path
+        return
+    mount = Path("/Volumes/data")
+    parent = mount / "StingrayExplorer"
+    if not mount.is_mount() or parent.is_symlink() or not _is_smb_directory(parent):
+        pytest.skip("Requires an actual Darwin SMB test directory")
+    # The standard local qualification suite keeps its ordinary temporary
+    # files on SSD. Only these two genuine SMB cases use a unique owned NAS
+    # directory, which the context manager removes even when the case fails.
+    with TemporaryDirectory(prefix="stingray-native-smb-tests-", dir=parent) as directory:
+        yield Path(directory)
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="Darwin SMB timestamp regression")
 @pytest.mark.parametrize("mutate", [False, True])
 def test_smb_forward_access_time_with_real_nicer_mapping(tmp_path, mutate):
-    # Run this integration test with --basetemp on an actual mounted SMB
-    # share. Concurrent read-only FITS mappings reproduce the real Darwin
-    # client timestamp anomaly; the filesystem supplies all metadata.
+    with _smb_test_directory(tmp_path) as directory:
+        _exercise_smb_forward_access_time(directory, mutate)
+
+
+def _exercise_smb_forward_access_time(tmp_path, mutate):
+    # Concurrent read-only FITS mappings reproduce the real Darwin client
+    # timestamp anomaly; the filesystem supplies all metadata.
     checked_observation()
     path = tmp_path / "observed.evt"
     with gzip.open(OBSERVATION, "rb") as compressed, path.open("xb") as output:
