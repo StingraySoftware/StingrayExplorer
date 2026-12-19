@@ -22,6 +22,7 @@ import type { Job } from '@/types/job';
 import type { GenerateObservationRequest, InjectionRecoveryRequest, InjectionRecoveryView, ObservationInput, SimulatedObservationView } from '@/types/simulator';
 import ObservationResults from './ObservationResults';
 import PsdSimulation from './PsdSimulation';
+import PulseRecovery from './PulseRecovery';
 import RecoveryResults from './RecoveryResults';
 import { observationInputs, recoveryInputs, RECOVERY_PARAMETERS, simulatorInteger } from './validation';
 import { sameSimulatorRequest, useSimulatorAuthority } from './useSimulatorAuthority';
@@ -211,17 +212,19 @@ function RecoveryWorkbench() {
 
 export default function SimulatorWorkbench() {
   const [selectedTab, setSelectedTab] = useWorkspaceState('Simulator:activeTab', 0);
-  const tab = selectedTab === 1 || selectedTab === 2 ? selectedTab : 0;
-  return <PageTemplate title="Simulator" description="Generate positive-rate observations, test QPO recovery or simulate from a stored power spectrum" category="Simulation" status="ready">
+  const tab = selectedTab === 1 || selectedTab === 2 || selectedTab === 3 ? selectedTab : 0;
+  return <PageTemplate title="Simulator" description="Generate observations from models or spectra and measure QPO or pulse recovery" category="Simulation" status="ready">
     <Stack spacing={3}>
-      <Tabs value={tab} onChange={(_, next: number) => setSelectedTab(next)} aria-label="Simulator workflows">
+      <Tabs variant="scrollable" value={tab} onChange={(_, next: number) => setSelectedTab(next)} aria-label="Simulator workflows">
         <Tab label="Generate observation" id="observation-tab" aria-controls="observation-panel" />
         <Tab label="Injection recovery" id="recovery-tab" aria-controls="recovery-panel" />
         <Tab label="Simulate from PSD" id="psd-tab" aria-controls="psd-panel" />
+        <Tab label="Pulse recovery" id="pulse-tab" aria-controls="pulse-panel" />
       </Tabs>
       {tab === 0 ? <section role="tabpanel" id="observation-panel" aria-labelledby="observation-tab"><ObservationWorkbench /></section>
         : tab === 1 ? <section role="tabpanel" id="recovery-panel" aria-labelledby="recovery-tab"><RecoveryWorkbench /></section>
-          : <section role="tabpanel" id="psd-panel" aria-labelledby="psd-tab"><PsdSimulation /></section>}
+          : tab === 2 ? <section role="tabpanel" id="psd-panel" aria-labelledby="psd-tab"><PsdSimulation /></section>
+            : <section role="tabpanel" id="pulse-panel" aria-labelledby="pulse-tab"><PulseRecovery /></section>}
     </Stack>
   </PageTemplate>;
 }

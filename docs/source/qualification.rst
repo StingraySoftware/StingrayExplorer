@@ -742,6 +742,39 @@ the maximum only to compare with Stingray's relative exposure.
 Allow 10⁻¹⁴ relative error for normalization and rate ratios. The
 quantized input gives no pulsed-fraction confidence limits.
 
+Pulse recovery with recorded photons
+-------------------------------------
+
+Reopen the original RXTE M82 project from the pulsed-fraction example.
+Follow the Rayleigh statistic in the
+`Stingray pulsar search guide <https://docs.stingray.science/en/stable/notebooks/Pulsar/Pulsar%20search%20with%20epoch%20folding%20and%20Z%20squared.html>`_.
+Use `z_n_events <https://docs.stingray.science/en/stable/api.html#stingray.pulse.z_n_events>`_
+with one harmonic for the direct comparison. The guide's accelerated
+binned search uses a different phase approximation. Use all 3,415
+good-time arrivals, with the original TDB clock and first GTI start.
+
+#. In **Simulator → Pulse recovery**, select **m82**. Check that amplitude
+   1.1 blocks the action. Restore 0.25 and choose 1.25 Hz, step 0.0025 Hz,
+   16 steps per side, peak phase 0.125 cycles, 32 trials and seed 1909.
+#. Store as ``m82_recovery``, run and inspect both plots. Expect 11 of
+   32 peaks at 1.25 Hz and the other 21 at 1.2525 Hz. The control has
+   zero central peaks. The conditional 95% intervals are 20.41–51.69%
+   and 0–10.72%. Each pair uses 2,695–2,781 recorded photons.
+#. Export the 33 rows to ECSV. Save a separate project and run from
+   ``python-backend`` with Stingray 2.3.2.
+
+.. code-block:: console
+
+   python -m tests.check_rxte_pulse_recovery recovery-results.srproj m82_recovery.ecsv
+
+Check archived times and GTIs, source identity, frequency in Hz, observed
+powers, trial means, sample deviations, peak counts and metadata. Compare
+with direct Stingray phases and powers and independently sum complex
+phasors from time offsets. Allow absolute error 10⁻¹⁰ for differences in
+trigonometric argument reduction, relative error 10⁻¹⁴ for sample scatter
+and absolute error 10⁻¹⁴ for Wilson bounds. ECSV arrays should agree
+exactly with their archived values.
+
 Independent detector dead-time comparison
 ------------------------------------------
 

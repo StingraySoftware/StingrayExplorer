@@ -5,8 +5,49 @@ The **Simulator** page generates reproducible photon-counting observations and
 measures how a declared PSD fitting/search procedure behaves on synthetic data.
 **Generate observation** and **Injection recovery** share the same window
 and generator conventions. **Simulate from PSD** draws one Gaussian series
-on a stored spectrum's grid. The PSD fits use the likelihood described
+on a stored spectrum's grid. **Pulse recovery** tests a frequency search
+by selecting photons from a recorded event list.
+The PSD fits use the likelihood described
 in :doc:`modeling`. See :doc:`assessment` for posterior-predictive checks.
+
+Recovering an injected pulse
+-----------------------------
+
+Choose **Simulator → Pulse recovery** and select an event list with
+explicit good-time intervals (GTIs). Choose the injected frequency,
+frequency step and number of steps to each side. For example, 16 steps
+at 0.0025 Hz around 1.25 Hz give 33 frequencies spanning 1.21–1.29 Hz.
+Set the amplitude, peak phase in cycles, number of paired trials and
+random seed. Enter a new **Store as** name for export and project reuse,
+then select **Run pulse recovery**.
+
+Time is measured in seconds from the first GTI start. Only arrivals
+in the half-open GTI union participate. Each recorded photon at phase
+:math:`\phi` is kept independently with probability
+
+.. math::
+
+   p = \frac{1 + A\cos(2\pi(\phi-\phi_{\rm peak}))}{1 + A}.
+
+The amplitude :math:`A` ranges from zero (keep every photon) to one.
+This modulates the selection of source and background photons alike.
+The measured pulsed fraction can differ from :math:`A`. For each trial
+the control draws the same number of photons uniformly without replacement
+from all good arrivals. Two child streams of NumPy's SeedSequence drive
+independent PCG64 generators for thinning and controls, in that order.
+
+The upper plot compares the original unbinned Rayleigh power
+:math:`Z^2_1` with each arm's mean. Bars show sample standard deviations
+across trials with at least two retained photons. The lower plot counts
+unique maxima at each frequency. Only an unambiguous maximum at the
+injected frequency counts as recovery. Inspect the adjacent bins to
+distinguish small offsets from distant peaks. Ties and unusable draws
+count as misses. At least two usable trials are required.
+
+The 95% Wilson intervals describe repeated random selections conditional
+on this observation and grid. The window, intrinsic variability and clock
+resolution influence both arms. These intervals do not establish the
+significance of a signal in the original observation.
 
 Simulating from a measured or fitted PSD
 ----------------------------------------
