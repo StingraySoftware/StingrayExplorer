@@ -593,12 +593,14 @@ class TimingService(BaseService):
                     )
             with collect_warnings(scientific_warnings):
                 if averaged:
+                    clock_parameters = {}
                     cs, fft_origin = averaged_event_cross_spectrum(
                         event_list_1,
                         event_list_2,
                         dt=dt,
                         segment_size=segment_size,
                         norm="leahy",
+                        clock_parameters=clock_parameters,
                         silent=True,
                         gti=gti,
                     )
@@ -631,7 +633,7 @@ class TimingService(BaseService):
             )
 
             if averaged:
-                result_data["provenance"]["parameters"]["fft_origin_s"] = fft_origin
+                result_data["provenance"]["parameters"].update(clock_parameters, fft_origin_s=fft_origin)
             else:
                 result_data["provenance"]["parameters"]["analysis_gti"] = (
                     np.asarray(cs.gti, dtype=np.longdouble).astype(str).tolist()
@@ -761,12 +763,14 @@ class TimingService(BaseService):
             event_list_1 = analysis_event_copy(event_list_1)
             event_list_2 = analysis_event_copy(event_list_2)
             with collect_warnings(scientific_warnings):
+                clock_parameters = {}
                 cs, fft_origin = averaged_event_cross_spectrum(
                     event_list_1,
                     event_list_2,
                     dt=dt,
                     segment_size=segment_size,
                     norm="leahy",
+                    clock_parameters=clock_parameters,
                     silent=True,
                     gti=common_gtis(event_list_1, event_list_2),
                 )
@@ -787,7 +791,7 @@ class TimingService(BaseService):
                 segment_size=segment_size,
                 intrinsic_adjust_bias=intrinsic_adjust_bias,
             )
-            result_data["provenance"]["parameters"]["fft_origin_s"] = fft_origin
+            result_data["provenance"]["parameters"].update(clock_parameters, fft_origin_s=fft_origin)
 
             with (
                 self.state.guard_event_source(event_list_1_name, source_ids[0]),

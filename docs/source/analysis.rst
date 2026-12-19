@@ -365,6 +365,9 @@ do not qualify. Stingray accepts segment ends within 10 microseconds
 of a GTI boundary. That tolerance determines segment eligibility and
 does not extend the photon selection. Recheck older results near a
 boundary if the original input retained photons outside good times.
+The same ``fft_gti_guard`` convention as for energy-resolved spectra
+applies if a nominal segment reaches into a later GTI. Both FAD detectors
+use the same guard.
 
 Both corrections can use a local time origin for the Fourier calculation.
 At large mission times, stepping through segments in absolute seconds can
@@ -415,7 +418,9 @@ For event-based **Averaged Cross Spectrum**, averaged **Time Lags** and
 **Coherence**, the FFT uses a common clock for both detectors. To reproduce
 the calculation with Stingray, subtract the recorded ``fft_origin_s`` from
 both sets of arrival times and the common GTIs before segmenting. The offset
-can be zero. The saved spectrum reports its exposure intervals in the
+can be zero. Filter each detector to the common half-open GTIs. If
+``fft_gti_guard`` is present, apply its per-boundary separation to both
+inputs as for the energy-resolved spectra. The saved spectrum reports its exposure intervals in the
 original time coordinates.
 
 On either cross-spectrum page, **Time Lags** or **Coherence**, turn on

@@ -22,6 +22,7 @@ from .analysis_helpers import (
     collect_warnings,
     common_gtis,
     finite_list,
+    isolate_fft_gtis,
     localize_fft_clock,
     overlap_error,
     pair_binning_error,
@@ -318,6 +319,7 @@ class DeadtimeService(BaseService):
                 )
                 if grid_error:
                     return self.create_result(False, message=grid_error, warnings=warning_messages)
+                guard = isolate_fft_gtis(actual_segment_size, warning_messages, event_list)
                 # Match the event FFT's half-open complete segments and its
                 # exclusion of intervals containing fewer than two photons.
                 # This cheap preflight avoids upstream None-result dereferences
@@ -462,6 +464,7 @@ class DeadtimeService(BaseService):
                         "norm": "leahy",
                         "model": "Zhang et al. (1995) non-paralyzable",
                         "fft_origin_s": fft_origin,
+                        **guard,
                     },
                     units=deadtime_units("deadtime_pds_correction", result_data["norm"]),
                 )
@@ -676,6 +679,9 @@ class DeadtimeService(BaseService):
                 )
                 if grid_error:
                     return self.create_result(False, message=grid_error, warnings=warning_messages)
+                guard = isolate_fft_gtis(
+                    segment_size, warning_messages, first_input, second_input
+                )
                 if not _has_fad_segment(first_input, second_input, segment_size):
                     return self.create_result(
                         False,
@@ -784,6 +790,7 @@ class DeadtimeService(BaseService):
                         "smoothing_length": result_data["smoothing_length"],
                         "fad_tolerance": FAD_TOLERANCE,
                         "fft_origin_s": fft_origin,
+                        **guard,
                         # cs holds |cs| of the corrected cross spectrum; cs_real
                         # its real part (the signed cospectrum).
                         "cs_columns": {"cs": "magnitude", "cs_real": "real part"},

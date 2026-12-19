@@ -401,14 +401,32 @@ def isolate_fft_gtis(segment_size, notes, *streams):
     return {"fft_gti_guard": {"before_gti": boundaries.tolist(), "step_s": step}}
 
 
-def averaged_event_cross_spectrum(first, second, gti, dt, segment_size, norm, *, silent=False):
+def averaged_event_cross_spectrum(
+    first, second, gti, dt, segment_size, norm, *, silent=False, clock_parameters=None
+):
     """Run Stingray on two detached, sorted streams with one FFT origin."""
     from stingray import AveragedCrossspectrum
     from stingray.utils import fix_segment_size_to_integer_samples
     from .scientific_compatibility import compatible_event_dt
 
     duration, _ = fix_segment_size_to_integer_samples(segment_size, compatible_event_dt(first, dt))
+    # Restrict both streams before binning. One counter can have valid
+    # photons inside the other counter's gap or at its excluded stop.
+    def screened(source):
+        detached = copy.copy(source)
+        detached.gti = gti.copy()
+        return analysis_event_copy(detached, filter_gtis=True)
+
+    first, second = screened(first), screened(second)
+    if not first.time.size or not second.time.size:
+        raise ValueError("Both inputs need photons in the common good-time intervals")
     origin = localize_fft_clock(gti, duration, first, second)
+    notes = []
+    guard = isolate_fft_gtis(duration, notes, first, second)
+    if clock_parameters is not None:
+        clock_parameters.update(guard)
+    for note in notes:
+        _warnings.warn(note, UserWarning, stacklevel=2)
     spectrum = AveragedCrossspectrum.from_events(
         events1=first,
         events2=second,
@@ -416,9 +434,9 @@ def averaged_event_cross_spectrum(first, second, gti, dt, segment_size, norm, *,
         segment_size=segment_size,
         norm=norm,
         silent=silent,
-        gti=gti if origin == "0" else gti - gti[0, 0],
+        gti=first.gti,
     )
-    if origin != "0":
+    if origin != "0" or guard:
         # Persist the original common exposure, including sparse segments.
         # The local clock is private to the FFT, including the two auto spectra.
         for product in (spectrum, spectrum.pds1, spectrum.pds2):

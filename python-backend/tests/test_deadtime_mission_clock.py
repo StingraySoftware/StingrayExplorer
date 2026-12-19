@@ -25,16 +25,24 @@ def _independent_fractional_fad(a, b, dt, bins, sigma):
     # Inputs have already been screened to the original half-open window.
     segments = int(np.ceil((stop - start + 1e-5) / duration)) - 1
     edges = np.arange(bins + 1) * dt
-    radius = int(4 * sigma + 0.5)
-    kernel = np.exp(-0.5 * (np.arange(-radius, radius + 1) / sigma) ** 2)
-    kernel /= kernel.sum()
-    spectra, differences = [], []
+    rows = []
     for i in range(segments):
         counts = []
         for events in (a, b):
             local = events.time.astype(np.longdouble) - start - i * duration
             values = local[(local >= 0) & (local < duration)]
             counts.append(np.histogram(values, bins=edges)[0])
+        rows.append(counts)
+    return _fractional_fad_from_counts(rows, duration, bins, sigma)
+
+
+def _fractional_fad_from_counts(rows, duration, bins, sigma):
+    """Independent estimator for paired, screened segments in time order."""
+    radius = int(4 * sigma + 0.5)
+    kernel = np.exp(-0.5 * (np.arange(-radius, radius + 1) / sigma) ** 2)
+    kernel /= kernel.sum()
+    spectra, differences = [], []
+    for counts in rows:
         n1, n2 = np.sum(counts, axis=1)
         if min(n1, n2) < 2:
             continue

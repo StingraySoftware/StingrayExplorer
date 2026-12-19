@@ -769,7 +769,9 @@ class SpectrumService(BaseService):
             if band_warning:
                 warnings.append(band_warning)
             with collect_warnings(warnings):
+                clock_parameters = {}
                 cs, fft_origin = averaged_event_cross_spectrum(
+                    clock_parameters=clock_parameters,
                     first=analysis_event_copy(event_list_1),
                     second=analysis_event_copy(event_list_2),
                     dt=dt,
@@ -785,6 +787,7 @@ class SpectrumService(BaseService):
                 {
                     "dt": dt,
                     "fft_origin_s": fft_origin,
+                    **clock_parameters,
                     "segment_size": segment_size,
                     "norm": norm,
                     "output_name": output_name,
