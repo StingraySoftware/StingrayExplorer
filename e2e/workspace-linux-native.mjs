@@ -17,16 +17,17 @@ const { values } = parseArgs({ options: {
   'panel-only': { type: 'boolean' }, 'cross-project': { type: 'string' }, 'cross-evidence': { type: 'string' },
   'figure-panel': { type: 'string' },
   'panel-resume': { type: 'string' },
-  'panel-evidence': { type: 'string' }, 'panel-feedback-only': { type: 'boolean' },
+  'commands-only': { type: 'boolean' }, 'panel-evidence': { type: 'string' },
+  'panel-feedback-only': { type: 'boolean' },
 } });
 assert.ok(process.platform === 'linux' && values.output && values['tools-dir']);
 assert.ok(!values['reopen-only'] || values['existing-evidence'], 'Reopen-only requires verified existing archive evidence');
 assert.ok(!values['panel-only'] || values['existing-evidence'], 'Project controls need verified existing archive evidence');
 assert.equal(Boolean(values['cross-project']), Boolean(values['cross-evidence']), 'Both measured cross project and evidence are required');
-assert.ok([values['reopen-only'], values['panel-only'], values['cross-project'], values['panel-feedback-only']].filter(Boolean).length <= 1, 'Run a single focused native qualification mode');
+assert.ok([values['reopen-only'], values['panel-only'], values['cross-project'], values['commands-only'], values['panel-feedback-only']].filter(Boolean).length <= 1, 'Run a single focused native qualification mode');
 assert.ok(!values['figure-panel'] || (values['cross-project'] && ['magnitude', 'phase'].includes(values['figure-panel'])));
 assert.ok(!values['panel-resume'] || values['panel-only']);
-assert.ok(!values['panel-feedback-only'] || (values['existing-evidence'] && values['panel-evidence']));
+assert.ok(!(values['commands-only'] || values['panel-feedback-only']) || (values['existing-evidence'] && values['panel-evidence']));
 const root = values.root ? resolve(values.root) : resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const output = resolve(values.output);
 await mkdir(output);
@@ -413,6 +414,108 @@ async function exerciseCrossFigures() {
   await checkpoint();
 }
 
+async function exerciseNativeCommands() {
+  const baseline = JSON.parse(await readFile(resolve(values['existing-evidence']), 'utf8'));
+  const checkedPanel = JSON.parse(await readFile(resolve(values['panel-evidence']), 'utf8'));
+  const panelProject = checkedPanel.panelSave;
+  const a = baseline.projects.a;
+  const b = baseline.projects.b;
+  for (const project of [a, b, panelProject]) assert.equal(await digest(project.path), project.sha256);
+  await launch('commands');
+  await responseAfter('/api/projects/open', () => chooseNative(() => menu(['File', 'Open Project...']), panelProject.path));
+  await navigate('/quicklook/power-spectrum', 'Power Spectrum');
+  await checkRestoredPower(panelProject);
+  record('previous verified measured native panel archive reused as actual command workflow input');
+  await checkpoint();
+
+  await chooseNative(() => menu(['File', 'Open Data File...']), source);
+  await page.getByRole('heading', { name: 'Data Ingestion', exact: true }).waitFor();
+  await field('Event list name for ' + basename(source)).waitFor();
+  await menu(['File', 'Export...']);
+  await page.getByRole('heading', { name: 'General I/O Functionality', exact: true }).waitFor();
+  const exportTab = page.getByRole('tab', { name: 'Export / conversion', exact: true });
+  await until(() => exportTab.getAttribute('aria-selected'), value => value === 'true', 'native Export handoff');
+  await menu(['Analysis', 'QuickLook', 'Light Curve']);
+  await page.getByRole('heading', { name: 'Light Curve', exact: true }).waitFor();
+  const sidebar = page.getByRole('button', { name: 'toggle sidebar' });
+  const expanded = await sidebar.getAttribute('aria-expanded');
+  await menu(['View', 'Toggle Sidebar']);
+  await until(() => sidebar.getAttribute('aria-expanded'), value => value !== expanded, 'native sidebar toggle');
+  await menu(['View', 'Toggle Sidebar']);
+  await until(() => sidebar.getAttribute('aria-expanded'), value => value === expanded, 'native sidebar restore');
+  await menu(['Edit', 'Preferences...']);
+  const preferences = page.getByRole('dialog', { name: 'Preferences' });
+  await preferences.waitFor();
+  assert.equal(await preferences.getByRole('switch', { name: 'Dark appearance' }).isChecked(), true);
+  await preferences.getByRole('button', { name: 'Done' }).click();
+  record('actual menu Import chooses measured file, Export handoff, Light Curve navigation, Sidebar and Preferences work');
+  await checkpoint();
+
+  await menu(['Analysis', 'QuickLook', 'Power Spectrum']);
+  await page.getByRole('heading', { name: 'Power Spectrum', exact: true }).waitFor();
+  const draft = '0.125 native guard unsent';
+  await field('Time bin dt (s)').fill(draft);
+  const quitting = page.evaluate(() => window.electronAPI.quitApplication()).catch(() => undefined);
+  const confirmation = page.getByRole('dialog', { name: 'Unsaved analysis work' });
+  await confirmation.waitFor();
+  await menu(['Analysis', 'QuickLook', 'Light Curve']);
+  await until(() => page.evaluate(() => location.hash), hash => hash.includes('/quicklook/light-curve'), 'actual route navigation while native confirmation remains visible');
+  await confirmation.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('heading', { name: 'Light Curve', exact: true }).waitFor();
+  await quitting;
+  assert.equal(ownProcess.exitCode, null);
+  await menu(['Analysis', 'QuickLook', 'Power Spectrum']);
+  await page.getByRole('heading', { name: 'Power Spectrum', exact: true }).waitFor();
+  assert.equal(await field('Time bin dt (s)').inputValue(), draft);
+  record('actual native quit guard remains connected across native menu navigation; Cancel retains dirty draft');
+
+  const secondQuit = page.evaluate(() => window.electronAPI.quitApplication()).catch(() => undefined);
+  await confirmation.waitFor();
+  const occupied = join(output, 'guard-collision.srproj');
+  const blockedResponse = page.waitForResponse(item => new URL(item.url()).pathname === '/api/projects/save' && item.request().method() === 'POST');
+  const held = await holdPost('/api/projects/save', 'Request');
+  try {
+    await chooseNative(() => confirmation.getByRole('button', { name: 'Save project and continue' }).click(), occupied);
+    await held.arrived();
+    await copyFile(a.path, occupied, constants.COPYFILE_EXCL);
+  } finally { await held.release(); }
+  assert.equal((await (await blockedResponse).json()).success, false);
+  await confirmation.getByRole('alert').filter({ hasText: /already exists|saving project/i }).waitFor();
+  assert.equal(ownProcess.exitCode, null);
+  assert.equal(await digest(occupied), a.sha256);
+  await confirmation.getByRole('button', { name: 'Cancel' }).click();
+  await secondQuit;
+  assert.equal(await field('Time bin dt (s)').inputValue(), draft);
+  record('actual native Save and continue backend no-overwrite rejection keeps the destructive action blocked and dirty draft intact');
+  await checkpoint();
+
+  // Reload a second genuinely measured project into a fresh backend. The
+  // recent file name is only a picker hint: the actual chooser approves B.
+  const generation = (await page.evaluate(() => window.electronAPI.getBackendStatus())).generation;
+  const restarting = page.evaluate(() => window.electronAPI.restartPython());
+  await confirmation.waitFor();
+  await confirmation.getByRole('button', { name: 'Discard changes and continue' }).click();
+  await restarting;
+  await until(() => page.evaluate(() => window.electronAPI.getBackendStatus()), status => status.phase === 'ready' && status.generation !== generation, 'fresh actual backend after explicitly discarded private workspace', 120000);
+  await menu(['File', 'Open Recent']);
+  const recents = page.getByRole('dialog', { name: 'Open recent project' });
+  const hint = recents.getByRole('button', { name: panelProject.path, exact: true });
+  await responseAfter('/api/projects/open', () => chooseNative(() => hint.click(), b.path));
+  await checkRestoredPower(b);
+  await menu(['File', 'Open Recent']);
+  await recents.getByRole('button', { name: b.path, exact: true }).waitFor();
+  await recents.getByRole('button', { name: panelProject.path, exact: true }).waitFor();
+  await recents.getByRole('button', { name: 'Clear recent projects' }).click();
+  await recents.getByText('No recent projects.').waitFor();
+  await recents.getByRole('button', { name: 'Cancel' }).click();
+  record('actual Open Recent hint approves only different native chosen project B and actual recent list clears');
+  await checkpoint();
+
+  await quit();
+  for (const project of [a, b, panelProject]) assert.equal(await digest(project.path), project.sha256);
+  await checkpoint();
+}
+
 async function exercisePanelFeedback() {
   const baseline = JSON.parse(await readFile(resolve(values['existing-evidence']), 'utf8'));
   const checkedPanel = JSON.parse(await readFile(resolve(values['panel-evidence']), 'utf8'));
@@ -447,6 +550,8 @@ async function exercisePanelFeedback() {
 try {
   if (values['panel-only']) {
     await exercisePanel();
+  } else if (values['commands-only']) {
+    await exerciseNativeCommands();
   } else if (values['panel-feedback-only']) {
     await exercisePanelFeedback();
   } else if (values['cross-project']) {

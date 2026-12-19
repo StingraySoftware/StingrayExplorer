@@ -127,27 +127,9 @@
   },
   {
     "classname": "src/components/analysis/NativeWorkspaceCommands.test.tsx",
-    "name": "remaining native workspace command qualification > keeps a native action blocked on actual Save and continue backend rejection (real native cancellation and successful acknowledgement verified)",
-    "message": "",
-    "reason": "real native cancellation and successful acknowledgement verified"
-  },
-  {
-    "classname": "src/components/analysis/NativeWorkspaceCommands.test.tsx",
     "name": "remaining native workspace command qualification > keeps dirty work when the real main process rejects or loses an explicit discard response (requires actual main/renderer acknowledgement failure)",
     "message": "",
     "reason": "requires actual main/renderer acknowledgement failure"
-  },
-  {
-    "classname": "src/components/analysis/NativeWorkspaceCommands.test.tsx",
-    "name": "remaining native workspace command qualification > keeps the native destructive-action guard connected when a native menu command changes routes (requires real pending native action)",
-    "message": "",
-    "reason": "requires real pending native action"
-  },
-  {
-    "classname": "src/components/analysis/NativeWorkspaceCommands.test.tsx",
-    "name": "remaining native workspace command qualification > opens native Import and Export, navigates, toggles the sidebar and opens Preferences (requires actual desktop menu and picker interaction)",
-    "message": "",
-    "reason": "requires actual desktop menu and picker interaction"
   },
   {
     "classname": "src/components/analysis/NativeWorkspaceCommands.test.tsx",
@@ -160,12 +142,6 @@
     "name": "remaining native workspace command qualification > requires a new native discard approval after a genuine edit while the destructive-action confirmation is visible (real local open confirmation and main gate individually verified)",
     "message": "",
     "reason": "real local open confirmation and main gate individually verified"
-  },
-  {
-    "classname": "src/components/analysis/NativeWorkspaceCommands.test.tsx",
-    "name": "remaining native workspace command qualification > uses Open Recent only as a chooser hint, accepts a different genuine project selected there, and clears the actual list (native recent chooser cancellation verified)",
-    "message": "",
-    "reason": "native recent chooser cancellation verified"
   },
   {
     "classname": "src/pages/DataIngestion/FileBrowserDialog.test.tsx",
