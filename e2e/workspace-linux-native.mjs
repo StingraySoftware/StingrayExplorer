@@ -2,19 +2,29 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { gunzipSync } from 'node:zlib';
+import { checkPlotDownloads } from './plot-downloads.mjs';
 
 const { values } = parseArgs({ options: {
   root: { type: 'string' }, 'tools-dir': { type: 'string' }, output: { type: 'string' }, 'existing-evidence': { type: 'string' }, 'reopen-only': { type: 'boolean' },
+  'panel-only': { type: 'boolean' }, 'cross-project': { type: 'string' }, 'cross-evidence': { type: 'string' },
+  'figure-panel': { type: 'string' },
+  'panel-resume': { type: 'string' },
 } });
 assert.ok(process.platform === 'linux' && values.output && values['tools-dir']);
 assert.ok(!values['reopen-only'] || values['existing-evidence'], 'Reopen-only requires verified existing archive evidence');
+assert.ok(!values['panel-only'] || values['existing-evidence'], 'Project controls need verified existing archive evidence');
+assert.equal(Boolean(values['cross-project']), Boolean(values['cross-evidence']), 'Both measured cross project and evidence are required');
+assert.ok([values['reopen-only'], values['panel-only'], values['cross-project']].filter(Boolean).length <= 1, 'Run a single focused native qualification mode');
+assert.ok(!values['figure-panel'] || (values['cross-project'] && ['magnitude', 'phase'].includes(values['figure-panel'])));
+assert.ok(!values['panel-resume'] || values['panel-only']);
 const root = values.root ? resolve(values.root) : resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const output = resolve(values.output);
 await mkdir(output);
@@ -148,7 +158,265 @@ async function actualProjectSaveCount(action) {
   finally { page.off('request', track); }
   return requests;
 }
+
+async function openPanel() {
+  await navigate('/utilities/io', 'General I/O Functionality');
+  await page.getByRole('tab', { name: 'Analysis projects' }).click();
+  return page.getByRole('tabpanel', { name: 'Analysis projects' });
+}
+
+async function checkRestoredPower(project) {
+  await page.getByRole('heading', { name: 'Power Spectrum', exact: true }).waitFor();
+  assert.equal(await field('Time bin dt (s)').inputValue(), project.draft);
+  await page.getByText('Result ID: ' + project.result.result_id, { exact: true }).waitFor();
+  const plot = await page.locator('.js-plotly-plot').first().evaluate(graph => graph.data.map(trace => ({ x: Array.from(trace.x ?? []), y: Array.from(trace.y ?? []) })));
+  assert.ok(plot.some(trace => trace.x.length === project.result.freq.length && trace.x.every((v, i) => v === project.result.freq[i]) && trace.y.every((v, i) => v === project.result.power[i])));
+}
+
+// Pause delivery of one actual request or response without rewriting any
+// bytes, headers, status, or scientific result. Never inspect credentials.
+async function holdPost(endpoint, stage) {
+  const session = await page.context().newCDPSession(page);
+  let releasePaused;
+  let resolveArrival;
+  const arrived = new Promise(resolve => {
+    resolveArrival = resolve;
+  });
+  const receive = event => {
+    const resume = () => session.send(stage === 'Response' ? 'Fetch.continueResponse' : 'Fetch.continueRequest', { requestId: event.requestId });
+    // Let the browser's real cross-origin preflight proceed unchanged. Only
+    // the scientific operation itself should wait at the selected boundary.
+    if (event.request.method !== 'POST' || releasePaused) {
+      void resume();
+      return;
+    }
+    assert.equal(new URL(event.request.url).pathname, endpoint);
+    releasePaused = resume;
+    resolveArrival();
+  };
+  session.on('Fetch.requestPaused', receive);
+  await session.send('Fetch.enable', { patterns: [{ urlPattern: '*://127.0.0.1:*' + endpoint, requestStage: stage }] });
+  return {
+    async arrived() {
+      let timeout;
+      try {
+        await Promise.race([arrived, new Promise((_, reject) => { timeout = setTimeout(() => reject(Error('Actual request was not intercepted: ' + endpoint)), 30000); })]);
+      } finally { clearTimeout(timeout); }
+    },
+    async release() {
+      try { await releasePaused?.(); }
+      finally {
+        session.off('Fetch.requestPaused', receive);
+        await session.send('Fetch.disable');
+        await session.detach();
+      }
+    },
+  };
+}
+
+async function exercisePanel() {
+  const prior = JSON.parse(await readFile(resolve(values['existing-evidence']), 'utf8'));
+  assert.equal(prior.source_sha256, evidence.source_sha256);
+  const a = prior.projects.a;
+  assert.equal(await digest(a.path), a.sha256);
+  evidence.originalProject = { sha256: a.sha256, identity: a.result.result_id };
+  await launch('panel');
+  const applicationVersion = await page.evaluate(() => window.electronAPI.getAppVersion());
+  assert.equal(applicationVersion, JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version);
+  evidence.applicationVersion = applicationVersion;
+  let panel;
+  if (values['panel-resume']) {
+    const previous = JSON.parse(await readFile(resolve(values['panel-resume']), 'utf8'));
+    assert.deepEqual(previous.originalProject, evidence.originalProject);
+    assert.ok(previous.events.some(event => event.startsWith('actual ProjectPanel Choose/Reopen restored')));
+    await responseAfter('/api/projects/open', () => chooseNative(() => menu(['File', 'Open Project...']), a.path));
+    await checkRestoredPower(a);
+    record('reused previous verified ProjectPanel Choose/Reopen evidence');
+  } else {
+    panel = await openPanel();
+    const chooseProject = panel.getByRole('button', { name: 'Choose', exact: true });
+    const reopen = panel.getByRole('button', { name: 'Reopen analysis project' });
+    assert.equal(await reopen.isEnabled(), false);
+    await chooseNative(() => chooseProject.click(), a.path);
+    await until(() => panel.getByRole('textbox', { name: 'Analysis project' }).inputValue(), path => path === a.path, 'actual ProjectPanel native chooser result');
+    assert.equal(await reopen.isEnabled(), true);
+    await responseAfter('/api/projects/open', () => reopen.click());
+    await checkRestoredPower(a);
+    record('actual ProjectPanel Choose/Reopen restored independent measured data, original ID and exact QuickLook plots');
+  }
+  await checkpoint();
+
+  // Header and menu save requests share the same actual archive in flight.
+  const draft = '0.125 coalesced unsent';
+  await field('Time bin dt (s)').fill(draft);
+  const coalesced = join(output, 'coalesced.srproj');
+  const response = page.waitForResponse(item => new URL(item.url()).pathname === '/api/projects/save' && item.request().method() === 'POST');
+  const held = await holdPost('/api/projects/save', 'Response');
+  try {
+    const observed = await actualProjectSaveCount(async () => {
+      await chooseNative(() => button('Save analysis project').click(), coalesced);
+      await held.arrived();
+      await until(() => stat(coalesced).catch(() => null), value => !!value?.size, 'actual archive published before acknowledgement');
+      assert.equal(await button('Save analysis project').isEnabled(), false);
+      await menu(['File', 'Save']);
+      await menu(['File', 'Save As...']);
+      await field('Time bin dt (s)').fill('0.125 later unsent');
+    });
+    assert.equal(observed, 1);
+  } finally { await held.release(); }
+  assert.equal((await (await response).json()).success, true);
+  await page.getByText(/changes made while it was saving are still unsaved/i).first().waitFor();
+  assert.equal(await field('Time bin dt (s)').inputValue(), '0.125 later unsent');
+  evidence.coalesced = { path: coalesced, sha256: await digest(coalesced), draft, result: a.result };
+  record('header/menu Save and Save As coalesced into one genuine archive; later native form edit remained dirty');
+  await checkpoint();
+
+  panel = await openPanel();
+  const panelSave = panel.getByRole('button', { name: 'Save analysis project', exact: true });
+  const panelPath = join(output, 'panel-copy.srproj');
+  await responseAfter('/api/projects/save', () => chooseNative(() => panelSave.click(), panelPath));
+  await panel.getByRole('alert').filter({ hasText: 'Project saved' }).waitFor();
+  evidence.panelSave = { path: panelPath, sha256: await digest(panelPath), draft: '0.125 later unsent', result: a.result };
+  await checkpoint();
+
+  // Occupy an approved absent destination with the real old archive after
+  // native selection, immediately before the production save route runs.
+  await navigate('/quicklook/power-spectrum', 'Power Spectrum');
+  await field('Time bin dt (s)').fill('0.125 occupation unsent');
+  panel = await openPanel();
+  const protectedSave = panel.getByRole('button', { name: 'Save analysis project', exact: true });
+  const blocked = join(output, 'occupied-after-selection.srproj');
+  const blockedResponse = page.waitForResponse(item => new URL(item.url()).pathname === '/api/projects/save' && item.request().method() === 'POST');
+  const heldRequest = await holdPost('/api/projects/save', 'Request');
+  try {
+    await chooseNative(() => protectedSave.click(), blocked);
+    await heldRequest.arrived();
+    await copyFile(a.path, blocked, constants.COPYFILE_EXCL);
+  } finally { await heldRequest.release(); }
+  assert.equal((await (await blockedResponse).json()).success, false);
+  await panel.getByRole('alert').filter({ hasText: /already exists|saving project/i }).waitFor();
+  assert.equal(await digest(blocked), a.sha256);
+  record('actual ProjectPanel save writes an archive; late destination occupancy refused without overwriting earlier project');
+  await checkpoint();
+
+  await navigate('/quicklook/power-spectrum', 'Power Spectrum');
+  assert.equal(await field('Time bin dt (s)').inputValue(), '0.125 occupation unsent');
+  const continuationDraft = '0.125 save then quit';
+  await field('Time bin dt (s)').fill(continuationDraft);
+  const quitting = page.evaluate(() => window.electronAPI.quitApplication()).catch(() => undefined);
+  const saveContinue = button('Save project and continue');
+  await saveContinue.waitFor();
+  assert.equal(await actualProjectSaveCount(() => chooseNative(() => saveContinue.click(), null)), 0);
+  await page.getByText('Project save cancelled.').waitFor();
+  assert.equal(ownProcess.exitCode, null);
+  const continuedPath = join(output, 'continue-quit.srproj');
+  await chooseNative(() => saveContinue.click(), continuedPath);
+  await until(() => ownProcess.exitCode, code => code !== null, 'actual save-and-continue native exit', 90000);
+  await quitting;
+  assert.equal(ownProcess.exitCode, 0);
+  cleanExit = true;
+  assert.deepEqual(errors, []);
+  evidence.continued = { path: continuedPath, sha256: await digest(continuedPath), draft: continuationDraft, result: a.result };
+  record('native quit Save and continue stays blocked on chooser Escape and exits only after real acknowledged save');
+  await checkpoint();
+
+  await launch('panel-reopen');
+  await responseAfter('/api/projects/open', () => chooseNative(() => menu(['File', 'Open Project...']), continuedPath));
+  await checkRestoredPower(evidence.continued);
+  // The actual second Electron instance shares this private profile and
+  // hands the project hint to the primary. Fresh native approval is required.
+  const second = spawn(requireProject('electron'), [root, `--user-data-dir=${join(output, 'panel-reopen')}`, '--ozone-platform=x11', coalesced], { stdio: 'ignore' });
+  const closed = once(second, 'exit');
+  await chooseNative(() => Promise.resolve(), null);
+  assert.deepEqual(await closed, [0, null]);
+  await checkRestoredPower(evidence.continued);
+  record('actual second-instance project association hint requires a fresh native chooser; cancel preserves current result');
+  await menu(['File', 'Open Recent']);
+  const recent = page.getByRole('button', { name: continuedPath, exact: true });
+  await recent.waitFor();
+  await chooseNative(() => recent.click(), null);
+  await checkRestoredPower(evidence.continued);
+  record('actual recent project menu requires fresh native selection and cancellation preserves the scientific result');
+
+  // Keep the genuine renderer calculation request in flight. Its eventual
+  // response must equal the already independently verified measured spectrum,
+  // but have a new result identity for the new stored output.
+  await field('Time bin dt (s)').fill('0.125');
+  await field('Store as (optional)').fill('pending-guard-power');
+  const endpoint = '/api/spectrum/power-spectrum';
+  const calculation = page.waitForResponse(item => new URL(item.url()).pathname === endpoint && item.request().method() === 'POST');
+  const pending = await holdPost(endpoint, 'Request');
+  try {
+    await button('Compute').click();
+    await pending.arrived();
+    assert.equal(await actualProjectSaveCount(() => button('Save analysis project').click()), 0);
+    await page.getByText(/Wait for running calculations or imports to finish before saving the project/i).first().waitFor();
+  } finally { await pending.release(); }
+  const fresh = await (await calculation).json();
+  assert.equal(fresh.success, true);
+  assert.deepEqual(fresh.data.freq, a.result.freq);
+  assert.deepEqual(fresh.data.power, a.result.power);
+  assert.notEqual(fresh.data.result_id, a.result.result_id);
+  record('actual unfinished measured calculation refuses project save before native chooser or POST; subsequent scientific result exact');
+  await quit();
+  assert.equal(await digest(a.path), a.sha256);
+  await checkpoint();
+}
+
+async function exerciseCrossFigures() {
+  const cross = resolve(values['cross-project']);
+  const reference = JSON.parse(await readFile(resolve(values['cross-evidence']), 'utf8'));
+  assert.equal(await digest(cross), reference.projectHash);
+  await launch('cross-figures');
+  await responseAfter('/api/projects/open', () => chooseNative(() => menu(['File', 'Open Project...']), cross));
+  await navigate('/quicklook/avg-cross-spectrum', 'Averaged Cross Spectrum');
+  const result = reference.results.averaged.payload.data;
+  const panels = [
+    { stem: 'averaged-cross-magnitude', yTitle: '|C(f)|', y: result.power },
+    { stem: 'averaged-cross-phase', yTitle: 'Phase (rad)', y: result.power_phase },
+  ];
+  for (const [index, panel] of panels.entries()) {
+    if (values['figure-panel'] && !panel.stem.endsWith(values['figure-panel'])) continue;
+    const plot = page.locator('.js-plotly-plot').nth(index);
+    const check = () => plot.evaluate(element => ({
+      x: Array.from(element.data?.[0]?.x ?? []), y: Array.from(element.data?.[0]?.y ?? []),
+      xTitle: element.layout?.xaxis?.title?.text, yTitle: element.layout?.yaxis?.title?.text,
+    }));
+    const displayed = await until(check, value => value.x.length === result.freq.length && value.yTitle === panel.yTitle, panel.stem);
+    assert.deepEqual(displayed.x, result.freq);
+    assert.deepEqual(displayed.y, panel.y);
+    assert.equal(displayed.xTitle, 'Frequency (Hz)');
+    const downloads = await checkPlotDownloads({ electronApp: app, page, output, poll: until }, result.result_id,
+      { plot, stem: panel.stem, yTitle: panel.yTitle, keyboard: true });
+    assert.deepEqual(await check(), displayed);
+    evidence[panel.stem] = { identity: result.result_id, source: reference.sourceHash, sourceArchive: reference.projectHash,
+      xTitle: displayed.xTitle, yTitle: displayed.yTitle, points: displayed.x.length,
+      files: Object.fromEntries(await Promise.all(Object.entries(downloads).map(async ([format, path]) => [format, { path, sha256: await digest(path) }]))) };
+    record('actual keyboard PNG/SVG downloads from ' + panel.stem, evidence[panel.stem]);
+    await checkpoint();
+  }
+  const measuredText = result.freq.map((frequency, index) => `${frequency},${result.power[index]},${result.power_phase[index]}`).join('\n');
+  await page.evaluate(text => { window.electronAPI.copyToClipboard(text); }, measuredText);
+  try {
+    await until(() => page.evaluate(() => window.electronAPI.readFromClipboard()), value => value === measuredText, 'actual native clipboard of measured cross-spectrum', 3000);
+    record('actual trusted Electron clipboard preserved exact measured cross-spectrum measurements');
+  } catch {
+    // Independent Xvfb clipboard qualification can be unavailable on this
+    // runtime. Keep that gap explicit without discarding genuine downloads.
+    evidence.clipboardUnverified = true;
+    record('native Electron clipboard roundtrip unavailable in private Xvfb');
+  }
+  assert.equal(await digest(cross), reference.projectHash);
+  await quit();
+  await checkpoint();
+}
+
 try {
+  if (values['panel-only']) {
+    await exercisePanel();
+  } else if (values['cross-project']) {
+    await exerciseCrossFigures();
+  } else {
   let a;
   if (values['existing-evidence']) {
     const prior = JSON.parse(await readFile(resolve(values['existing-evidence']), 'utf8'));
@@ -219,6 +487,7 @@ try {
   await quit();
   record(values['reopen-only'] ? 'native clean quit after fresh A reopen' : 'native clean quit for both profiles');
   await checkpoint();
+  }
 } finally {
   if (app && !cleanExit) {
     await page?.screenshot({ path: join(output, 'failure.png') }).catch(() => undefined);

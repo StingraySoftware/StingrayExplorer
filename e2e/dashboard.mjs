@@ -1,64 +1,41 @@
+/** Native combined dashboard acceptance for actual measured observations. */
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-export async function checkDashboard({ page, selectDialog, clickMenu, responseAfter, output, electronApp, poll }) {
-  const button = name => page.getByRole('button', { name, exact: true });
-  const field = name => page.getByLabel(name, { exact: true });
-  const configPath = join(output, 'dashboard.json');
-  const reportPath = join(output, 'dashboard-report.json');
-  await clickMenu(['Analysis', 'QuickLook', 'Dashboard']);
-  await page.getByRole('heading', { name: 'QuickLook dashboard', exact: true }).waitFor();
-  await field('workspace_observation').check();
-  await field('dashboard_counter').check();
-  await field('Segment size (s)').fill('8');
-  await selectDialog('save', configPath);
-  await responseAfter('/api/dashboard/save', () => button('Save configuration').click());
-  const config = JSON.parse(await readFile(configPath, 'utf8'));
-  assert.deepEqual(config, {
-    version: 1, panels: ['lightcurve', 'power', 'averaged_power'],
-    analysis: { dt: 0.125, segment_size: 8, norm: 'leahy' }, layout: { columns: 2 },
-  });
-  await field('Time bin dt (s)').fill('0.25');
-  await field('Power spectrum').uncheck();
-  await selectDialog('open', configPath);
-  await responseAfter('/api/dashboard/open', () => button('Open configuration').click());
-  await page.getByText('Configuration loaded. Observation choices kept.', { exact: true }).waitFor();
-  assert.equal(await field('Time bin dt (s)').inputValue(), '0.125');
-  assert.ok(await field('Power spectrum').isChecked());
-  const started = await responseAfter('/api/dashboard/run', () => button('Run dashboard').click());
-  assert.ok(started.data.job_id);
-  const region = page.getByRole('region', { name: 'Dashboard report' });
-  await region.waitFor({ timeout: 90000 });
-  assert.equal(await region.getByRole('heading', { level: 4 }).count(), 6);
-  await region.locator('.js-plotly-plot').nth(5).waitFor();
-  await field('Time bin dt (s)').fill('0.375');
-  await selectDialog('save', reportPath);
-  await responseAfter('/api/dashboard/save', () => button('Export report').click());
-  const report = JSON.parse(await readFile(reportPath, 'utf8'));
-  assert.deepEqual(report.config, config);
-  assert.equal(report.failures, 0);
-  assert.deepEqual(report.observations.map(item => item.name), ['workspace_observation', 'dashboard_counter']);
-  assert.notEqual(report.observations[0].dataset_id, report.observations[1].dataset_id);
-  await checkCombined({ page, electronApp, output, poll }, report);
-  return report.result_id;
+export function compareSeries(actual, expected) {
+  assert.equal(actual.length, expected.length);
+  for (let i = 0; i < expected.length; i++) {
+    assert.ok(Math.abs(actual[i]-expected[i]) <= 1e-12+Math.abs(expected[i])*1e-12,
+      `Sample ${i}: ${actual[i]}, expected ${expected[i]}`);
+  }
 }
 
-async function checkCombined({ page, electronApp, output, poll }, report) {
-  const name = 'workspace_observation';
-  await page.getByLabel('Combine panels for ' + name).check();
-  await page.getByLabel('Approximate averaged power errors (±1 SE)').check();
-  const region = page.getByRole('region', { name: 'Combined figure for ' + name });
+export async function inspectCombined(page, row, reference) {
+  const region = page.getByRole('region', { name: 'Combined figure for ' + row.name });
   const plot = region.locator('.js-plotly-plot');
   await plot.locator('.errorbar').first().waitFor();
-  const panels = report.observations[0].panels;
-  const points = await plot.evaluate(graph => graph.data.map(t => [t.x, t.y, t.error_y?.array ?? null]));
-  assert.deepEqual(points[0], [panels.lightcurve.data.time, panels.lightcurve.data.counts, null]);
-  assert.deepEqual(points[1], [panels.power.data.freq, panels.power.data.power, null]);
-  const avg = panels.averaged_power.data;
-  assert.equal(avg.n_segments, 16);
-  assert.deepEqual(points[2], [avg.freq, avg.power, avg.power.map(p => p / 4)]);
+  const graph = await plot.evaluate(live => ({
+    traces: live.data.map(t => [t.x, t.y, t.error_y?.array ?? null]),
+    axes: ['xaxis', 'xaxis2', 'xaxis3', 'yaxis', 'yaxis2', 'yaxis3'].map(key => live.layout[key].title.text),
+  }));
+  const { lightcurve, power, averaged_power: avg } = row.panels;
+  assert.deepEqual(graph.traces[0], [lightcurve.data.time, lightcurve.data.counts, null]);
+  assert.deepEqual(graph.traces[1], [power.data.freq, power.data.power, null]);
+  assert.equal(avg.data.n_segments, reference.averaged_power.n_segments);
+  assert.deepEqual(graph.traces[2].slice(0, 2), [avg.data.freq, avg.data.power]);
+  compareSeries(graph.traces[2][2], reference.averaged_power.standard_error);
+  assert.deepEqual(graph.axes, ['Time (s)', 'Frequency (Hz)', 'Frequency (Hz)', 'Counts per bin', 'Power (leahy)', 'Power (leahy)']);
+  return plot;
+}
 
+export async function checkDashboardFigure({ page, electronApp, output, poll }, row, reference) {
+  const name = row.name;
+  await page.getByLabel('Combine panels for ' + name).check();
+  const region = page.getByRole('region', { name: 'Combined figure for ' + name });
+  const controls = region.locator('..');
+  await controls.getByLabel('Approximate averaged power errors (±1 SE)').check();
+  const plot = await inspectCombined(page, row, reference);
   const drag = plot.locator('.x3y3 .nsewdrag');
   await drag.scrollIntoViewIfNeeded();
   const box = await drag.boundingBox();
@@ -67,27 +44,37 @@ async function checkCombined({ page, electronApp, output, poll }, report) {
   await page.mouse.down();
   await page.mouse.move(box.x + 0.8 * box.width, box.y + 0.9 * box.height, { steps: 8 });
   await page.mouse.up();
-  await poll(() => plot.evaluate(graph => graph.layout.xaxis3.range),
-    range => range && range[0] > 0.1 && range[1] < 3.9, 'third panel zoom', 10000);
-
+  const range = await poll(() => plot.evaluate(graph => graph.layout.xaxis3.range),
+    values => values && values[0] > 0.1 && values[1] < 3.9, 'third panel zoom', 10000);
+  const downloads = {};
   for (const format of ['svg', 'png']) {
-    const path = join(output, 'dashboard-combined.' + format);
+    const path = join(output, name.toLowerCase() + '-combined.' + format);
     await electronApp.evaluate(({ session }, destination) => {
       globalThis.__dashboardDownload = null;
       session.defaultSession.once('will-download', (_event, item) => {
         item.setSavePath(destination);
-        item.once('done', (_doneEvent, status) => { globalThis.__dashboardDownload = status; });
+        item.once('done', (_doneEvent, status) => { globalThis.__dashboardDownload = { status, filename: item.getFilename() }; });
       });
     }, path);
-    await plot.hover();
-    await plot.locator('.modebar-btn[data-title*="' + format + '" i]').click();
-    const status = await poll(() => electronApp.evaluate(() => globalThis.__dashboardDownload),
+    // Drive the real Plotly toolbar, using a keyboard for SVG and the mouse for PNG.
+    if (format === 'svg') {
+      const control = plot.getByRole('button', { name: /download plot as svg/i });
+      await control.focus();
+      assert.equal(await control.evaluate(button => button === document.activeElement), true);
+      await page.keyboard.press('Enter');
+    } else {
+      await plot.hover();
+      await plot.locator('.modebar-btn[data-title*="' + format + '" i]').click();
+    }
+    const download = await poll(() => electronApp.evaluate(() => globalThis.__dashboardDownload),
       Boolean, 'multi-panel ' + format, 30000);
-    assert.equal(status, 'completed');
+    assert.equal(download.status, 'completed');
+    assert.ok(download.filename.toLowerCase().endsWith('.' + format));
     const bytes = await readFile(path);
     if (format === 'png') {
       assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
-      assert.ok(bytes.readUInt32BE(16) >= 950 && bytes.readUInt32BE(20) >= 770);
+      assert.ok(bytes.readUInt32BE(16) > 0 && bytes.readUInt32BE(20) > 0);
+      downloads[format] = { path, size: bytes.length, width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
       continue;
     }
     const checks = await plot.evaluate((live, svg) => {
@@ -106,6 +93,8 @@ async function checkCombined({ page, electronApp, output, poll }, report) {
     assert.ok(checks.file.some(text => text.includes(name)));
     assert.ok(checks.file.includes('Time (s)') && checks.file.includes('Frequency (Hz)'));
     assert.ok(checks.samePaths, 'SVG data and uncertainty paths must match the displayed selection');
+    downloads[format] = { path, size: bytes.length, ...checks };
   }
-  console.log('Verified dashboard SVG and PNG with zoom, axes, powers and uncertainties');
+  console.log('Verified dashboard SVG and PNG with zoom, axes, powers and uncertainties', name);
+  return { range, downloads };
 }

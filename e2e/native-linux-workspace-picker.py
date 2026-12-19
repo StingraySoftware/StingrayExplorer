@@ -64,10 +64,23 @@ def type_text(value):
 
 
 def match_dialog():
-    tree = subprocess.check_output(['/usr/bin/xwininfo', '-root', '-tree'], text=True)
+    # X11 can destroy a child while xwininfo walks the tree, especially just
+    # as a successful chooser closes. Retrying preserves the actual focus
+    # check without failing on this transient window-enumeration race.
+    listing = subprocess.run(['/usr/bin/xwininfo', '-root', '-tree'],
+                             capture_output=True, text=True, check=False)
+    if listing.returncode != 0:
+        return None
+    tree = listing.stdout
     for line in tree.splitlines():
         match = re.search(r'^\s*(0x[0-9a-f]+)\s+"([^"\n]+)"', line)
-        if match and re.search(r'Select Event List Files|Open (?:analysis project|Scientific|Data|Project|File)|Save (?:analysis project|Stingray|Scientific|Project|As|File|Downloaded File)|Choose Analysis project', match.group(2), re.I):
+        if match and re.search(
+            r'Select Event List Files|Open (?:analysis project|Scientific|Data|Project|File)|'
+            r'Save (?:analysis project|Stingray|Scientific|Project|As|File|Downloaded File)|'
+            r'Choose Analysis project|^Analysis project$|^Export [\w.-]+$|'
+            r'^(?:Open|Save) dashboard configuration$|^Export (?:dashboard report|Python replay)$',
+            match.group(2), re.I,
+        ):
             window_id = int(match.group(1), 16)
             status = subprocess.run(['/usr/bin/xwininfo', '-id', match.group(1)], capture_output=True, text=True, check=False)
             if status.returncode == 0 and re.search(r'Map State:\s+IsViewable', status.stdout):
