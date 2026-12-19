@@ -77,17 +77,20 @@ def _windows(data, duration):
         for start, stop in data["gti"]:
             # Anchor decimal durations to each GTI once. Round each boundary
             # to the observation precision, never add rounded steps repeatedly.
-            origin, finish = Decimal(_decimal(start)), Decimal(_decimal(stop))
+            origin = Decimal(_native_decimal(start))
             dtype = np.result_type(
                 times.dtype, np.asarray(start).dtype, np.float64
             ).type
             left = start
             for index in range(1, 258):
                 target = origin + step * index
-                if target > finish:
+                # Compare the same native edges used to bin arrivals. A
+                # mathematically later target can round exactly to the GTI
+                # stop. A stop even one representable tick earlier is short.
+                right = dtype(str(target))
+                if right > stop:
                     break
-                right = stop if target == finish else dtype(str(target))
-                if right <= left or right > stop:
+                if right <= left:
                     raise ValueError("Window edges exceed clock precision")
                 if len(windows) >= 256:
                     raise ValueError("Choose at most 256 complete windows")
@@ -95,6 +98,8 @@ def _windows(data, duration):
                 offsets = _offsets(times[i:j], _native_decimal(left))
                 windows.append(([_decimal(left), _decimal(right)], offsets))
                 left = right
+                if left == stop:
+                    break
             dropped += int(np.searchsorted(times, stop) - np.searchsorted(times, left))
     if not windows:
         raise ValueError("No complete windows fit inside the GTIs")
@@ -154,7 +159,9 @@ def calculate(payload, emit=None):
             max(4, request.nharm),
         )
         warnings.append(
-            f"Use complete, disjoint windows inside each continuous GTI. Discarded {dropped} photons in partial tails. Windows with fewer than two photons have no statistic."
+            "Use complete, disjoint windows inside each continuous GTI. "
+            f"Discarded {dropped} {'photon' if dropped == 1 else 'photons'} in partial tails. "
+            "Windows with fewer than two photons have no statistic."
         )
     if (
         len(rows) * len(freq) > 65536

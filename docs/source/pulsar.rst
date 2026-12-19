@@ -295,6 +295,9 @@ other search method, spin derivatives, refinement and calibration controls.
 * **Transient pulsations** divides each uninterrupted observing interval
   into complete windows of the chosen duration. The phase origin resets
   at each window start. Windows include their start and exclude their stop.
+  Explorer computes each boundary from the original GTI start and the
+  decimal duration, then rounds once to the time precision of the data.
+  A window ending exactly at the GTI stop after rounding is complete.
   Partial tails are discarded. Windows with fewer than two photons remain
   in the grid with no statistic. Expand **Window times from MJDREF** to
   check the exact bounds of each numbered row.

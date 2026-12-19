@@ -1,27 +1,41 @@
-"""Independent coherent signals, transient boundaries and worker publication."""
+"""RXTE coherent phase cuts, transient boundaries and worker publication."""
+
+from decimal import Decimal, localcontext
 
 import numpy as np
 import pytest
-from stingray import EventList
+from stingray.pulse.pulsar import pulse_phase, z_n_events
 
 from services.state_manager import StateManager
-from tests.test_process_jobs import _client, _wait, app as app
+from tests.mission_rxte import reference_events
+from tests.test_process_jobs import _client, _wait, worker_application
+
+
+@pytest.fixture
+def app():
+    yield from worker_application(StateManager())
 
 
 def install(state, mode="acceleration"):
+    raw = reference_events()
+    origin = raw.gti[0, 0]
+    time = raw.time - origin
     if mode == "acceleration":
-        # 8 Hz and -0.001 Hz/s at epoch 0, solved for emission phase 0.125.
-        phase = np.arange(510) + 0.125
-        time = 2 * phase / (8 + np.sqrt(64 - 0.002 * phase))
-        gti = [[0.0, 64.0]]
+        # Select measured arrivals near phase 0.125. This deliberately
+        # conditions the sample on the grid, so no inference is possible.
+        phase = (8 * time - 0.0005 * time**2) % 1
+        rows = (time >= 0) & (time < 64) & (abs(phase - 0.125) < 0.01)
+        gti = origin + np.array([[0, 64]])
         more = dict(
             acceleration_min=0.0, acceleration_max=74948.1145, acceleration_count=5
         )
     else:
-        time = np.r_[0.0, 1.0, 2.0, 4.0, 5.0, 8 + np.arange(16) / 8, 10.0, 12.0, 12.5]
-        gti = [[0.0, 4.0], [6.0, 12.5]]
+        rows = (raw.pi >= 18) & (raw.pi < 20)
+        gti = origin + 69.375 + np.array([[0, 4], [6, 12.5]])
         more = dict(window_s=2.0)
-    events = EventList(time=time[::-1], gti=gti, dt=0, skip_checks=True)
+    events = raw.apply_mask(np.flatnonzero(rows)[::-1])
+    assert np.all(np.diff(events.time) <= 0) and gti[-1, 1] < raw.gti[0, 1]
+    events.gti = gti
     state.add_event_data("input", events)
     return dict(
         event_list_name="input",
@@ -57,19 +71,27 @@ def test_acceleration_sign_and_all_grid_cells_match_complex_exponentials():
     result = run(state, args)
     assert result["success"], result
     data = result["data"]
-    time = state.get_event_data("input").time
-    expected = []
+    events = state.get_event_data("input")
+    time = np.sort(events.time) - events.gti[0, 0]
+    assert len(time) == 44
+    expected, direct = [], []
     for acceleration in np.linspace(0, 74948.1145, 5):
         for frequency in np.linspace(7.95, 8.05, 5):
+            phases = pulse_phase(time.astype(float), float(frequency),
+                                 -float(frequency) * (float(acceleration) / 299792458))
+            direct.append(z_n_events(phases, 2))
             expected.append(
                 independent(time, frequency, -acceleration * frequency / 299792458)
             )
     np.testing.assert_allclose(data["statistic"], expected, rtol=1e-10, atol=1e-9)
+    np.testing.assert_array_equal(data["statistic"], direct)
     i = data["best_index"]
     assert any("relativistic" in warning for warning in data["warnings"])
     assert i == 12 and data["freq"][i] == 8
     assert data["fdot"][i] == pytest.approx(-0.001)
-    assert data["statistic"][i] == pytest.approx(4 * len(time))
+    # Each selected phasor lies within 0.01 cycles of the nominal phase.
+    lower = sum(np.cos(2 * np.pi * h * 0.01)**2 for h in (1, 2)) * 2 * len(time)
+    assert lower <= data["statistic"][i] <= 4 * len(time)
     assert "p_value" not in data
 
 
@@ -79,20 +101,27 @@ def test_transients_never_bridge_gaps_and_keep_quiet_windows():
     result = run(state, args)
     assert result["success"], result
     data = result["data"]
-    assert data["photons"][::5] == [2, 1, 0, 16, 1]
-    assert np.asarray(data["windows"], float).tolist() == [
-        [0, 2],
-        [2, 4],
-        [6, 8],
-        [8, 10],
-        [10, 12],
-    ]
+    assert data["photons"][::5] == [3, 1, 0, 3, 1]
+    raw = reference_events()
+    t = raw.time[(raw.pi >= 18) & (raw.pi < 20)] - raw.gti[0, 0] - 69.375
+    assert np.count_nonzero((t >= 4) & (t < 6)) == 2
+    assert np.count_nonzero((t >= 12) & (t < 12.5)) == 1
+    assert any("Discarded 1 photon in partial tails" in warning for warning in data["warnings"])
+    windows = np.array([[0, 2], [2, 4], [6, 8], [8, 10], [10, 12]])
+    np.testing.assert_array_equal(np.asarray(data["windows"], float),
+                                  raw.gti[0, 0] + 69.375 + windows)
     assert data["statistic"][5:15] == [None] * 10
+    assert data["statistic"][20:] == [None] * 5
     assert data["best_index"] == 17
-    expected = [
-        independent(np.arange(16) / 8, f, 0) for f in np.linspace(7.95, 8.05, 5)
-    ]
-    np.testing.assert_allclose(data["statistic"][15:20], expected, atol=1e-10)
+    for row in (0, 3):
+        start, stop = windows[row]
+        times = t[(t >= start) & (t < stop)] - start
+        grid = np.linspace(7.95, 8.05, 5)
+        actual = data["statistic"][row * 5:(row + 1) * 5]
+        direct = [z_n_events(pulse_phase(times.astype(float), float(f)), 2) for f in grid]
+        np.testing.assert_array_equal(actual, direct)
+        np.testing.assert_allclose(actual, [independent(times, f, 0) for f in grid],
+                                   rtol=0, atol=1e-10)
 
 
 @pytest.mark.parametrize("case", ["stale", "work", "drift", "duration", "precision"])
@@ -123,7 +152,9 @@ async def test_worker_guards(app, action):
         with state._lock:
             response = ScanService(state).run(request, app.state.job_manager)
             if action == "mutate":
-                state.get_event_data("input").time[0] += 0.125
+                events = state.get_event_data("input")
+                # Reorder intact mission rows while the worker is running.
+                events.apply_mask(np.arange(len(events.time))[::-1], inplace=True)
         assert response["success"], response
         job_id = response["data"]["job_id"]
         if action == "cancel":
@@ -133,16 +164,26 @@ async def test_worker_guards(app, action):
         assert state.get_analysis_result("trial") is None
 
 
-def test_decimal_windows_and_high_epoch_keep_half_open_bins():
+@pytest.mark.parametrize(
+    ("arrival_index", "boundary"),
+    [(13, 1), (13, 2), (21, 3), (20, 1), (20, 2), (20, 3)],
+)
+@pytest.mark.parametrize("shorten", [False, True])
+def test_decimal_windows_and_high_epoch_keep_half_open_bins(boundary, shorten, arrival_index):
     state = StateManager()
     args = install(state, "transient")
-    origin = 300_000_000.0
-    events = EventList(
-        time=origin + np.array([0.0, 0.29, 0.3, 0.5, 0.6, 0.7, 0.9]),
-        dt=0,
-        gti=[[origin, origin + 0.9]],
-        skip_checks=True,
-    )
+    events = reference_events()
+    # Align one recorded photon to each internal edge or the excluded stop.
+    # Work in the native FITS float64 time precision, with one final rounding.
+    arrival = float(events.time[arrival_index])
+    with localcontext() as context:
+        context.prec = 60
+        step = Decimal("0.3")
+        origin = float(Decimal.from_float(arrival) - boundary * step)
+        edges = [float(Decimal.from_float(origin) + i * step) for i in range(4)]
+    assert edges[boundary] == arrival and edges[0] > events.gti[0, 0]
+    stop = np.nextafter(edges[-1], -np.inf) if shorten else edges[-1]
+    events.gti = np.array([[origin, stop]])
     state.add_event_data("input", events)
     result = run(
         state,
@@ -151,4 +192,9 @@ def test_decimal_windows_and_high_epoch_keep_half_open_bins():
         ),
     )
     assert result["success"], result
-    assert result["data"]["photons"][::5] == [2, 2, 2]
+    data = result["data"]
+    rows = 2 if shorten else 3
+    expected = np.diff(np.searchsorted(events.time, edges, side="left"))[:rows]
+    np.testing.assert_array_equal(data["photons"][::5], expected)
+    np.testing.assert_array_equal(np.asarray(data["windows"], float),
+                                  np.column_stack((edges[:-1], edges[1:]))[:rows])

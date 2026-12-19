@@ -2771,9 +2771,11 @@ def test_missing_pulse_limits_stay_missing_on_export(tmp_path, fmt):
 
 
 @pytest.mark.parametrize("fmt", ["ecsv", "fits"])
-def test_transient_scan_export_preserves_original_window_times_and_gaps(service, io_state, tmp_path, fmt):
+def test_transient_scan_export_preserves_original_window_times_and_gaps(tmp_path, fmt):
     from tests.test_pulsar_scan import install, run
 
+    io_state = StateManager()
+    service = IOUtilityService(io_state)
     request = install(io_state, "transient")
     response = run(io_state, request)
     assert response["success"]
