@@ -5,16 +5,17 @@ from copy import deepcopy
 
 import numpy as np
 import pytest
-from stingray import EventList, Lightcurve
+from stingray import EventList
 from stingray.fourier import integrate_power_in_frequency_range, poisson_level
 
 from services.spectrum_service import SpectrumService
 from services.spectrum_products import attach_spectrum_identity
 
+from tests.mission_rxte import observed_window
 from tests.test_spectrum_identity_routes import client_for, scientific_app
 
 LENGTH = 64.0
-N_EVENTS = 20000
+N_EVENTS = 2198  # RXTE PCA M82, all PI, rebased [0,64) s
 MEAN_RATE = N_EVENTS / LENGTH
 
 
@@ -34,8 +35,8 @@ def _stored(state, name):
 
 
 @pytest.fixture()
-def service(loaded_state):
-    return SpectrumService(loaded_state)
+def service(m82_window):
+    return SpectrumService(m82_window)
 
 
 @pytest.fixture()
@@ -49,8 +50,8 @@ def leahy_ps(service):
 
 
 @pytest.mark.parametrize("norm", ["frac", "abs", "none"])
-def test_renormalize_matches_stingray_to_norm(service, loaded_state, leahy_ps, norm):
-    original = _stored(loaded_state, "ps")
+def test_renormalize_matches_stingray_to_norm(service, m82_window, leahy_ps, norm):
+    original = _stored(m82_window, "ps")
     result = service.renormalize_spectrum("ps", norm, output_name=f"ps_{norm}")
     assert result["success"], result
     json.dumps(result, allow_nan=False)
@@ -60,13 +61,13 @@ def test_renormalize_matches_stingray_to_norm(service, loaded_state, leahy_ps, n
     assert data["operation"] == "renormalize_spectrum"
     assert data["parameters"]["from_norm"] == "leahy"
     assert data["provenance"]["parent_result"]["result_id"] == leahy_ps["result_id"]
-    assert _stored(loaded_state, f"ps_{norm}").norm == norm
+    assert _stored(m82_window, f"ps_{norm}").norm == norm
     # The parent spectrum is untouched.
-    assert _stored(loaded_state, "ps").norm == "leahy"
-    np.testing.assert_array_equal(_stored(loaded_state, "ps").power, original.power)
+    assert _stored(m82_window, "ps").norm == "leahy"
+    np.testing.assert_array_equal(_stored(m82_window, "ps").power, original.power)
 
 
-def test_renormalize_averaged_spectrum(service, loaded_state):
+def test_renormalize_averaged_spectrum(service, m82_window):
     created = service.create_averaged_power_spectrum(
         "ev1", dt=0.0625, segment_size=8.0, norm="frac", output_name="aps"
     )
@@ -75,7 +76,7 @@ def test_renormalize_averaged_spectrum(service, loaded_state):
     assert result["success"], result
     assert result["data"]["n_segments"] == 8
     np.testing.assert_allclose(
-        result["data"]["power"], _stored(loaded_state, "aps").to_norm("leahy").power
+        result["data"]["power"], _stored(m82_window, "aps").to_norm("leahy").power
     )
 
 
@@ -96,11 +97,10 @@ def test_renormalize_needs_a_unique_output_name(service, leahy_ps):
 
 @pytest.mark.parametrize("operation", ["rebin", "renormalize", "subtract_noise"])
 def test_derived_spectra_preserve_real_binning_warnings(state_manager, operation):
-    events = _qpo_events()
-    events.dt = 0.3
+    events = observed_window(((0, 2),))
     state_manager.add_event_data("clock", events)
     service = SpectrumService(state_manager)
-    source = service.create_power_spectrum("clock", dt=0.5, output_name="source")
+    source = service.create_power_spectrum("clock", dt=0.001, output_name="source")
     assert source["success"], source
     original_warnings = source["data"]["warnings"].copy()
     assert any("time resolution" in message for message in original_warnings)
@@ -129,11 +129,10 @@ def test_lightcurve_binning_warnings_survive_creation_of_a_spectrum(
 ):
     from services.lightcurve_service import LightcurveService
 
-    events = _qpo_events()
-    events.dt = 0.3
+    events = observed_window(((0, 2),))
     state_manager.add_event_data("clock", events)
     lightcurve = LightcurveService(state_manager).create_lightcurve_from_event_list(
-        "clock", dt=0.5, output_name="clock_lc"
+        "clock", dt=0.001, output_name="clock_lc"
     )
     assert lightcurve["success"], lightcurve
     original_warnings = lightcurve["data"]["warnings"].copy()
@@ -143,7 +142,9 @@ def test_lightcurve_binning_warnings_survive_creation_of_a_spectrum(
     service = SpectrumService(state_manager)
     if averaged:
         response = service.create_averaged_power_spectrum(
-            lightcurve_name="clock_lc", segment_size=6, output_name="ps"
+            lightcurve_name="clock_lc",
+            segment_size=512 * 1049 * 2**-20,
+            output_name="ps",
         )
     else:
         response = service.create_power_spectrum(
@@ -172,8 +173,11 @@ def test_lightcurve_binning_warnings_survive_creation_of_a_spectrum(
 
 
 def test_toolkit_refuses_a_replaced_spectrum_handle(service, leahy_ps):
+    original = leahy_ps["result_id"]
+    service.state.remove_spectrum_data("ps")
+    assert service.create_power_spectrum("ev1", dt=0.125, output_name="ps")["success"]
     result = service.renormalize_spectrum(
-        "ps", "frac", output_name="ps_frac", expected_result_id="not-the-current-id"
+        "ps", "frac", output_name="ps_frac", expected_result_id=original
     )
     assert not result["success"]
     assert "no longer available" in result["message"]
@@ -200,28 +204,46 @@ def test_white_noise_level_is_stingray_poisson_level(service, norm):
 
 
 def test_white_noise_level_describes_white_noise_powers(service):
-    """On pure Poisson data the mean Leahy power is the level, 2."""
+    """Compare measured powers to a separate FFT and the Poisson expectation."""
     created = service.create_averaged_power_spectrum(
         "ev1", dt=0.0625, segment_size=8.0, output_name="aps"
     )
     assert created["success"], created
     level = service.white_noise_level("aps")["data"]["level"]
+    edges = np.arange(1025) / 16
+    counts = np.diff(np.searchsorted(observed_window().time, edges)).reshape(8, 128)
+    assert counts.sum() == N_EVENTS
+    fft = np.fft.rfft(counts, axis=1)[:, 1:-1]
+    measured = 2 * (np.abs(fft) ** 2).mean(axis=0) / counts.sum(axis=1).mean()
+    np.testing.assert_allclose(
+        created["data"]["power"], measured, rtol=1e-12, atol=1e-13
+    )
     assert level == 2.0
     assert np.mean(created["data"]["power"]) == pytest.approx(level, rel=0.05)
 
 
 def test_white_noise_level_needs_poisson_errors(service, state_manager):
-    time = np.arange(0, 64, 0.0625) + 0.03125
-    counts = np.random.default_rng(3).poisson(20.0, time.size).astype(float)
-    lightcurve = Lightcurve(
-        time,
-        counts,
-        err=np.full(time.size, 4.0),
-        dt=0.0625,
-        err_dist="gauss",
-        skip_checks=True,
+    from services.curve_transforms import CurveTransformRequest, CurveTransformService
+
+    # Disjoint PI selections exercise the two-curve variance propagation.
+    # This control band is not an estimate of the astronomical background.
+    for name, band in (("soft", (0, 64)), ("hard", (64, 256))):
+        state_manager.add_lightcurve_data(
+            name, observed_window(pi=band).to_lc(dt=1 / 16)
+        )
+    transform = CurveTransformService(state_manager).run(
+        CurveTransformRequest(
+            name="soft",
+            expected_result_id=state_manager.get_lightcurve_identity("soft"),
+            second_name="hard",
+            second_result_id=state_manager.get_lightcurve_identity("hard"),
+            method="subtract_background",
+            background_scale=0.25,
+            output_name="lc",
+        )
     )
-    state_manager.add_lightcurve_data("lc", lightcurve)
+    assert transform["success"], transform["message"]
+    assert state_manager.get_lightcurve_data("lc").err_dist == "gauss"
     created = service.create_power_spectrum(lightcurve_name="lc", output_name="ps_lc")
     assert created["success"], created
     result = service.white_noise_level("ps_lc")
@@ -234,7 +256,7 @@ def test_white_noise_level_needs_poisson_errors(service, state_manager):
     assert custom["success"], custom
 
 
-def test_subtract_white_noise_derives_a_new_spectrum(service, loaded_state, leahy_ps):
+def test_subtract_white_noise_derives_a_new_spectrum(service, m82_window, leahy_ps):
     result = service.subtract_white_noise("ps", output_name="ps_sub")
     assert result["success"], result
     json.dumps(result, allow_nan=False)
@@ -245,11 +267,11 @@ def test_subtract_white_noise_derives_a_new_spectrum(service, loaded_state, leah
     assert data["parameters"]["level_source"] == "poisson"
     assert data["white_noise_subtracted"] is True
     assert min(data["power"]) < 0
-    np.testing.assert_allclose(_stored(loaded_state, "ps").power, leahy_ps["power"])
+    np.testing.assert_allclose(_stored(m82_window, "ps").power, leahy_ps["power"])
 
 
 def test_subtracted_spectrum_renormalises_without_its_noise(
-    service, loaded_state, leahy_ps
+    service, m82_window, leahy_ps
 ):
     """The unnormalised powers lose the noise too, so to_norm keeps it removed."""
     assert service.subtract_white_noise("ps", output_name="ps_sub")["success"]
@@ -257,7 +279,7 @@ def test_subtracted_spectrum_renormalises_without_its_noise(
         "ps_sub", "frac", output_name="ps_sub_frac"
     )
     assert renormalised["success"], renormalised
-    frac = _stored(loaded_state, "ps").to_norm("frac").power
+    frac = _stored(m82_window, "ps").to_norm("frac").power
     expected = frac - poisson_level("frac", meanrate=MEAN_RATE)
     np.testing.assert_allclose(
         renormalised["data"]["power"], expected, rtol=1e-9, atol=1e-12
@@ -612,7 +634,8 @@ def test_band_rms_custom_noise_needs_a_level(qpo_service):
 # Power spectra only -----------------------------------------------------------
 
 
-def test_toolkit_refuses_cross_and_dynamical_spectra(service):
+def test_toolkit_refuses_cross_and_dynamical_spectra(m82_pair):
+    service = SpectrumService(m82_pair)
     assert service.create_cross_spectrum("ev1", "ev2", dt=0.0625, output_name="cs")[
         "success"
     ]
@@ -768,9 +791,10 @@ async def test_toolkit_routes_validate_requests(path, body):
 
 @pytest.mark.parametrize("averaged", [False, True])
 def test_lightcurve_handoff_requires_original_result(service, state_manager, averaged):
-    time = np.arange(0, 64, 0.0625) + 0.03125
-    counts = np.random.default_rng(77).poisson(20.0, time.size)
-    state_manager.add_lightcurve_data("lc", Lightcurve(time, counts, dt=0.0625))
+    first, second = [
+        observed_window(pi=band).to_lc(dt=1 / 16) for band in ((0, 64), (64, 256))
+    ]
+    state_manager.add_lightcurve_data("lc", first)
     _, original = state_manager.copy_lightcurve_data_with_identity("lc")
     run = (
         service.create_averaged_power_spectrum
@@ -780,7 +804,7 @@ def test_lightcurve_handoff_requires_original_result(service, state_manager, ave
     params = {"lightcurve_name": "lc", **({"segment_size": 8.0} if averaged else {})}
     assert run(**params, expected_lightcurve_id=original)["success"]
     state_manager.remove_lightcurve_data("lc")
-    state_manager.add_lightcurve_data("lc", Lightcurve(time, counts + 1, dt=0.0625))
+    state_manager.add_lightcurve_data("lc", second)
     stale = run(**params, expected_lightcurve_id=original)
     assert not stale["success"] and "no longer available" in stale["message"]
     assert run(**params)["success"]
