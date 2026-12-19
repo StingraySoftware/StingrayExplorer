@@ -43,33 +43,21 @@
   },
   {
     "classname": "src/api/pythonManager.test.ts",
-    "name": "remaining native backend process qualification > cancels a living startup and discards late output from the old actual owned process (requires real startup/termination race)",
-    "message": "",
-    "reason": "requires real startup/termination race"
-  },
-  {
-    "classname": "src/api/pythonManager.test.ts",
-    "name": "remaining native backend process qualification > cancels queued native restart when a later actual stop supersedes it (requires reproducing overlapping owned-process transitions with live backend)",
-    "message": "",
-    "reason": "requires reproducing overlapping owned-process transitions with live backend"
-  },
-  {
-    "classname": "src/api/pythonManager.test.ts",
     "name": "remaining native backend process qualification > coalesces overlapping starts without a console window on Windows (actual Linux start coalescence and process group verified; physical Windows native runtime required)",
     "message": "",
     "reason": "actual Linux start coalescence and process group verified; physical Windows native runtime required"
   },
   {
     "classname": "src/api/pythonManager.test.ts",
-    "name": "remaining native backend process qualification > kills surviving genuine workers after the owned backend root exits first (requires active native worker group and actual root loss)",
+    "name": "remaining native backend process qualification > ignores a genuine buffered old-child announcement after replacement (actual living startup cancellation and fresh recovery verified; requires observable delayed native pipe delivery)",
     "message": "",
-    "reason": "requires active native worker group and actual root loss"
+    "reason": "actual living startup cancellation and fresh recovery verified; requires observable delayed native pipe delivery"
   },
   {
     "classname": "src/api/pythonManager.test.ts",
-    "name": "remaining native backend process qualification > propagates Electron parent lifetime into the actual backend watchdog (requires killing only an isolated native owning parent; frozen watcher and real backend independently verified)",
+    "name": "remaining native backend process qualification > kills surviving genuine workers after the owned backend root exits first (requires active native worker group and actual root loss)",
     "message": "",
-    "reason": "requires killing only an isolated native owning parent; frozen watcher and real backend independently verified"
+    "reason": "requires active native worker group and actual root loss"
   },
   {
     "classname": "src/api/pythonManager.test.ts",
@@ -112,18 +100,6 @@
     "name": "remaining native backend process qualification > retries an actual spawn failure without waiting for a nonexistent process tree (requires genuine native executable error followed by recovery)",
     "message": "",
     "reason": "requires genuine native executable error followed by recovery"
-  },
-  {
-    "classname": "src/api/pythonManager.test.ts",
-    "name": "remaining native backend process qualification > routes a real pre-readiness owned process exit to startup rejection rather than unexpected-ready exit handling (requires controlled actual native startup loss)",
-    "message": "",
-    "reason": "requires controlled actual native startup loss"
-  },
-  {
-    "classname": "src/api/pythonManager.test.ts",
-    "name": "remaining native backend process qualification > shares bounded shutdown and preserves a real replacement process from old timers (requires reproducible native stubborn child shutdown and restart)",
-    "message": "",
-    "reason": "requires reproducible native stubborn child shutdown and restart"
   },
   {
     "classname": "src/api/pythonManager.test.ts",

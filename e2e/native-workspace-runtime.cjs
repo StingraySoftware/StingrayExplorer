@@ -14,11 +14,11 @@ const { watchWorkspaceDocument } = require('./compiled/workspaceDocument.js');
 const { WorkspaceActionGate } = require('./compiled/workspaceActionGate.js');
 const { isTrustedRendererLocation } = require('./compiled/backendSessionPolicy.js');
 const { isAllowedExternalUrl } = require('./compiled/securityPolicy.js');
-const { parseBackendPortAnnouncement, pixiPythonExecutable, PythonManager } = require('./compiled/pythonManager.js');
+const { parseBackendPortAnnouncement, pixiPythonExecutable, PythonManager, PythonStartupCancelledError } = require('./compiled/pythonManager.js');
 
 const scratch = __dirname;
 const mode = process.argv.at(-1);
-assert.ok(['allow', 'deny', 'manager', 'protocol'].includes(mode));
+assert.ok(['allow', 'deny', 'manager', 'protocol', 'manager-races', 'watchdog'].includes(mode));
 // Never use the real desktop clipboard, application profile or crash folder.
 assert.equal(process.platform, 'linux');
 app.setPath('userData', join(scratch, `profile-${mode}`));
@@ -299,11 +299,106 @@ async function verifyManager() {
   }
 }
 
+async function observeStartingChild() {
+  await until(() => pythonChildren().length === 1, 'Actual starting backend child not found', 10000);
+  const [pid] = pythonChildren();
+  assert.equal(manager.getIsRunning(), false);
+  return pid;
+}
+
+async function verifyManagerRaces() {
+  manager = new PythonManager();
+  manager.setLogCallback(() => undefined);
+  const unexpected = [];
+  manager.setUnexpectedExitCallback(info => { unexpected.push(info); });
+  const observation = await fs.realpath(join(scratch, 'observation.evt.gz'));
+  const pending = manager.start();
+  const cancellation = assert.rejects(pending, PythonStartupCancelledError);
+  const first = await observeStartingChild();
+  await manager.stop();
+  await cancellation;
+  assert.deepEqual(pythonChildren(), []);
+  assert.equal(manager.getIsRunning(), false);
+  await manager.start();
+  const [replacement] = pythonChildren();
+  assert.notEqual(replacement, first);
+  assert.equal((await manager.issueFileGrant(observation, 'read')).path, observation);
+  assert.deepEqual(unexpected, []);
+  notes.push('actual living startup cancellation and fresh backend recovery with genuine mission grant');
+
+  const queued = assert.rejects(manager.restart(), PythonStartupCancelledError);
+  await manager.stop();
+  await queued;
+  assert.deepEqual(pythonChildren(), []);
+  assert.equal(manager.getIsRunning(), false);
+  notes.push('actual queued restart superseded by later stop');
+
+  const failing = manager.start();
+  const failure = assert.rejects(failing, /exited before becoming ready|process exited before becoming ready/);
+  const early = await observeStartingChild();
+  process.kill(early, 'SIGKILL');
+  await failure;
+  await manager.stop();
+  assert.deepEqual(unexpected, []);
+  assert.equal(manager.getIsRunning(), false);
+  assert.equal(manager.getPort(), 8765);
+  await manager.start();
+  assert.equal((await manager.issueFileGrant(observation, 'read')).path, observation);
+  notes.push('actual owned child exit before readiness routes to startup rejection, with fresh recovery');
+
+  const [stubborn] = pythonChildren();
+  assert.equal(execFileSync('ps', ['-o', 'pgid=', '-p', String(stubborn)], { encoding: 'utf8' }).trim(), String(stubborn));
+  let stopping;
+  try {
+    // Pause only the actual private backend root. Its graceful signal cannot
+    // run until the production force-kill timer cleans the owned process group.
+    process.kill(stubborn, 'SIGSTOP');
+    const begun = Date.now();
+    stopping = manager.stop();
+    assert.equal(manager.stop(), stopping);
+    const replacing = manager.start();
+    await stopping;
+    assert.ok(Date.now() - begun >= 4500, 'Actual paused root did not exercise the bounded force-kill interval');
+    await replacing;
+    const [fresh] = pythonChildren();
+    assert.notEqual(fresh, stubborn);
+    await new Promise(resolve => setTimeout(resolve, 8500));
+    assert.deepEqual(pythonChildren(), [fresh]);
+    assert.equal(manager.getIsRunning(), true);
+    assert.equal((await manager.issueFileGrant(observation, 'read')).path, observation);
+    notes.push('actual paused owned backend forces bounded shutdown; shared stop and replacement survive old timers');
+  } finally {
+    // Recover only the known private process if failure occurred before the
+    // manager's force-kill path completed.
+    if (pythonChildren().includes(stubborn)) process.kill(stubborn, 'SIGCONT');
+    await manager.stop();
+  }
+  assert.deepEqual(pythonChildren(), []);
+  assert.deepEqual(unexpected, []);
+}
+
+async function waitForOwningParentLoss() {
+  manager = new PythonManager();
+  manager.setLogCallback(() => undefined);
+  await manager.start();
+  const observation = await fs.realpath(join(scratch, 'observation.evt.gz'));
+  assert.equal((await manager.issueFileGrant(observation, 'read')).path, observation);
+  const [pid] = pythonChildren();
+  assert.ok(pid > 0);
+  // The separate supervisor will terminate only this Electron process and
+  // observe the actual backend's parent watchdog. Print no request secrets.
+  console.log(`WATCHDOG_READY:${pid}:${manager.getPort()}`);
+  await new Promise(resolve => setTimeout(resolve, 90000));
+  throw Error('Watchdog supervisor did not terminate the owning native process');
+}
+
 app.whenReady().then(async () => {
   let status = 0;
   try {
     if (mode === 'manager') await verifyManager();
     else if (mode === 'protocol') await verifyLaunchProtocol();
+    else if (mode === 'manager-races') await verifyManagerRaces();
+    else if (mode === 'watchdog') await waitForOwningParentLoss();
     else await verifyDocumentAndIpc();
     console.log(JSON.stringify({ mode, passed: notes, unverified }));
   } catch (error) {

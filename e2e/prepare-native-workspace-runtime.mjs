@@ -31,7 +31,7 @@ const { version } = JSON.parse(await readFile(join(source, 'package.json'), 'utf
 await mkdir(scratch);
 const compiled = join(scratch, 'compiled');
 await mkdir(compiled);
-for (const mode of ['deny', 'allow', 'manager', 'protocol']) {
+for (const mode of ['deny', 'allow', 'manager', 'protocol', 'manager-races', 'watchdog']) {
   await mkdir(join(scratch, `profile-${mode}`), { mode: 0o700 });
   await mkdir(join(scratch, `crashes-${mode}`), { mode: 0o700 });
   await mkdir(join(scratch, `runtime-${mode}`), { mode: 0o700 });
