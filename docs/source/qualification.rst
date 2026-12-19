@@ -431,6 +431,16 @@ not distributed here.
    units, identity, warnings and FITS checksums. It also reads the
    export back through the light curve importer and requires the same
    per-bin errors, counts, time axis, clock and intervals.
+#. In another empty session, load ``gx349_epn.fits`` as ``gx349_check``.
+   The older export has no telescope or instrument on the DATA header.
+   The importer recovers these labels from its metadata. Save as
+   ``gx349-check.srproj``. Export that curve as ``gx349_check.fits``
+   and check that the receipt shows 226 verified rows. Preview this
+   second export and confirm XMM / EPN. Save a final snapshot as
+   ``gx349-verified.srproj``.
+#. Add ``--readback`` to the checker command. It checks all four
+   projects and both exports, including exact array equality, a new
+   result ID and the original export's SHA-256 as the new input.
 
 The GTIs span 10,181.67374241352 s in total. This differs from the
 9,958.76593266509 s header exposure. Neither is the duration of a

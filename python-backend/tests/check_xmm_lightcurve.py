@@ -20,7 +20,7 @@ from services.project_service import decode
 DIGEST = "e7bc86afc3621ba9dc26c3e5e8820fffd7475c2f4910f426c21aa0018ec1baa7"
 
 
-def check(directory):
+def check(directory, *, readback=False):
     source = directory / "PN_source_lightcurve_raw.lc"
     assert sha256(source.read_bytes()).hexdigest() == DIGEST
     with fits.open(source) as hdus:
@@ -92,12 +92,47 @@ def check(directory):
         np.testing.assert_array_equal(getattr(imported, key), values)
     np.testing.assert_array_equal(imported.gti, intervals)
 
-    for name in ("gx349.srproj", "gx349-reopened.srproj"):
+    projects = [
+        (name, "gx349_epn", identity)
+        for name in ("gx349.srproj", "gx349-reopened.srproj")
+    ]
+    if readback:
+        with fits.open(directory / "gx349_check.fits") as saved:
+            for hdu in saved:
+                assert hdu.verify_checksum() == hdu.verify_datasum() == 1
+            header = saved["DATA"].header
+            assert header["TELESCOP"] == "XMM" and header["INSTRUME"] == "EPN"
+            assert header["ERR_DIST"] == "gauss" and header["TIMEDEL"] == 100
+            for table in (saved["DATA"], saved["GTI"]):
+                assert table.header["TIMESYS"] == "TT" and table.header["TIMEREF"] == "LOCAL"
+                assert table.header["MJDREF"] == 50814 and table.header["TIMEUNIT"] == "s"
+            for key, values in expected.items():
+                assert saved["DATA"].columns[key].unit == ("s" if key == "time" else "count")
+                np.testing.assert_array_equal(saved["DATA"].data[key], values)
+            for i, key in enumerate(("START", "STOP")):
+                assert saved["GTI"].columns[key].unit == "s"
+                np.testing.assert_array_equal(saved["GTI"].data[key], intervals[:, i])
+            meta = json.loads(saved["METADATA"].data["JSON"][0])
+            np.testing.assert_array_equal(meta["gti"], intervals)
+            fresh = meta["result_identity"]
+            assert fresh["result_id"] != identity["result_id"]
+            record = fresh["inputs"][0]
+            assert record["sha256"] == sha256((directory / "gx349_epn.fits").read_bytes()).hexdigest()
+            assert record["error_column"] == "COUNTS_ERR" and record["err_dist"] == "gauss"
+            assert record["gti_extension"] == "GTI"
+            assert any("No single GTI" in item for item in fresh["warnings"])
+        projects.extend(
+            (name, "gx349_check", fresh)
+            for name in ("gx349-check.srproj", "gx349-verified.srproj")
+        )
+        print("Readback", fresh["result_id"], record["sha256"])
+
+    for name, key_name, expected_identity in projects:
         with ZipFile(directory / name) as archive:
             manifest = verify(archive, allocating=True)
             state = decode(manifest["state"], arrays=ArrayReader(archive, manifest))
-        curve = state["lightcurve_data"]["gx349_epn"]
-        assert curve.result_identity == identity
+        curve = state["lightcurve_data"][key_name]
+        assert curve.result_identity == expected_identity
         assert (curve.mission, curve.instr, curve.timesys, curve.timeref) == (
             "XMM",
             "EPN",
@@ -126,4 +161,6 @@ def check(directory):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    check(parser.parse_args().directory)
+    parser.add_argument("--readback", action="store_true")
+    args = parser.parse_args()
+    check(args.directory, readback=args.readback)
