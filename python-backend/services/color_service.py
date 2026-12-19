@@ -158,16 +158,22 @@ class ColorService(BaseService):
                 f"and intensities in {'PI channels' if use_pi else 'keV'} need "
                 f"a per-event {what}"
             )
-        if np.ma.is_masked(getattr(event_list, column)):
-            return None, f"Colours require a {column} column without masked rows."
         # Sorted photons inside the GTIs on a detached wrapper: analyze_segments
         # slices with searchsorted, which assumes sorted times.
         working = analysis_event_copy(event_list, filter_gtis=True)
-        if len(working.time) == 0:
+        if working.time is None or len(working.time) == 0:
             return (
                 None,
                 f"EventList '{event_list_name}' contains no photons within its GTIs",
             )
+        values = getattr(working, column)
+        if np.ma.is_masked(values):
+            return None, f"Colours require a {column} column without masked rows within the GTIs."
+        if any(
+            not np.isfinite(values[first : first + 65536]).all()
+            for first in range(0, len(values), 65536)
+        ):
+            return None, f"Colours cannot use non-finite {column} values within the GTIs."
         return (working, dataset_id), None
 
     @staticmethod
