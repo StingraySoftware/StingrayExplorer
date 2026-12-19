@@ -200,7 +200,10 @@ to every option of the upstream API. For example,
   maximum without fitting a template.
   The overlap-and-save routines in the inventory support Stingray's FFT
   convolution. They have no separate controls. Interbinning and FFT
-  search powers remain distinct from the measured event-phase grid.
+  search powers are calculation helpers for the FFT search. The event
+  H-test stores the harmonic sums and chosen order for each frequency.
+  Stingray's cumulative event-harmonic array is an internal step of that
+  statistic. Binned-event and Gaussian-profile statistics are separate.
 * Time filters on event inputs retain one selected observation with its
   full set of good intervals. On stored light curves, trimming retains
   complete accepted bins, joining requires compatible disjoint samples
@@ -211,7 +214,8 @@ to every option of the upstream API. For example,
   curves and checks the original clock, flux and errors on return.
   The optional xarray and Lightkurve workflows use the same verified
   table exchange. Their independent Python environments were exercised
-  with measured RXTE data, as documented there.
+  with measured RXTE data, as documented there. Import of an arbitrary
+  Astropy count table remains a separate planned method.
 * The event partition workflow splits a stored observation by detector, good
   interval or measured time window. Arbitrary nested GTI-list iterators and
   direct partitioning of large FITS files into multiple output files remain
@@ -224,16 +228,41 @@ to every option of the upstream API. For example,
 * The complex covariance in :doc:`science` is a function of frequency
   for a specified pair of inputs. An energy-resolved complex covariance
   spectrum is a distinct calculation and remains listed separately.
+* The baseline offset control in :doc:`utilities` calls the Stingray ALS
+  baseline operation, which uses robust scatter and constant-offset
+  fitting internally. The scientific light-curve transform preserves
+  chronological sampling. Ordering time bins by their measured counts
+  would violate that sampling requirement.
+* The energy-transfer calculation in :doc:`simulator` creates a fresh
+  Stingray Simulator for each specified set of response channels. It
+  records predictions for every channel with the original driver and
+  response parameters. Upstream methods that retrieve or delete channels
+  from a mutable Python Simulator object have no separate controls.
+
+Several other symbols are implementation details of workflows still in
+the inventory, including the Lomb–Scargle Fourier kernels, template-fit
+model derivatives, the mean harmonic-phase minimization objective, and
+the abstract likelihood and posterior classes. The general Gaussian-process
+work remains planned, with its numerical diagnostics to be exposed through
+the renderer as part of that workflow.
 
 Internal helpers include constructors reached through other Stingray
 methods, generic object introspection, exception classes, and file operations
 handled by the desktop permission and publication checks. The ``planned``
 entries retain options without verified routes. Among the current scientific
 boundaries are direct FITS/iterable partitioning and arbitrary time-series
-arithmetic, joint cross-spectrum iterators and additional dynamical cross
+arithmetic, joint cross-spectrum iterators, additional dynamical cross
 diagnostics, Lomb–Scargle cross spectra, energy-resolved complex covariance,
-arbitrary likelihoods and general Gaussian-process models, binned pulsar
-statistic variants and template fitting, and the general spectroscopy API.
+and the logarithmic rebinning of GTI-corrected periodograms. The current
+FAD workflow stores corrected power arrays and diagnostics. Reconstruction
+of typed Stingray periodograms from an arbitrary FAD table remains separate.
+Additional boundaries include standalone FITS GTI-table loading, automatic
+segment-size estimation, arbitrary likelihoods and general Gaussian-process
+models, period-derivative conversion and binary ephemeris file input,
+binned pulsar statistic variants and template fitting, and the general
+spectroscopy API. Generated observations and energy transfer follow the
+methods in :doc:`simulator`; the generic Stingray event and inverse-CDF
+simulation interfaces and additional model shapes have their own entries.
 The newer-release bispectrum and statistical symbols remain separate until
 qualification of the release that provides them. The inventory cannot
 establish release readiness or scientific agreement.
