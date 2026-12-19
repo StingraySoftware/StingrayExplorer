@@ -5,6 +5,13 @@
 This folder contains sample X-ray astronomy event lists and light curves for
 testing and demonstration purposes with StingrayExplorer.
 
+The nine bundled files are byte-for-byte copies of the test data installed
+with Stingray 2.3.2. The upstream MIT license is included in the application's
+licenses/sample-data directory. Upstream license:
+https://github.com/StingraySoftware/stingray/blob/v2.3.2/LICENSE.rst
+The SHA-256 list below binds these copies to the upstream distribution;
+it does not establish independent scientific provenance for test fixtures.
+
 ================================================================================
                               EVENT LIST FILES
 ================================================================================
@@ -57,9 +64,12 @@ nomission.evt (28 KB)
 
 xte_test.evt.gz (11 KB compressed)
 ------------------------------------------------------------------------------
-  Source:       Test data based on RXTE format
-  Mission:      RXTE (Rossi X-ray Timing Explorer)
-  Description:  Small RXTE-format event list for testing
+  Source:       Upstream reduced test fixture with RXTE observation metadata
+  Mission:      RXTE PCA, 4U 1636-53, OBS_ID 93087-01-02-11
+  Observation:  2008-01-13T12:46:40, E_125us_64M_0_1s, TT LOCAL
+  Description:  1,000-row fixture, XTE_SE checksum does not verify. The
+                complete original archive is separate; use the verified
+                M82_ULX excerpt for the bundled measured workflow.
   Usage:        Testing RXTE data loading and processing
   Load with:    EventList.read("xte_test.evt.gz", fmt="hea")
 
@@ -95,8 +105,10 @@ LightCurve_bexvar.fits (416 KB)
 ------------------------------------------------------------------------------
   Type:         Pre-computed light curve
   Format:       FITS
-  Description:  Light curve for testing excess variance (bexvar) calculations
-  Usage:        Testing variability and excess variance spectrum analysis
+  Description:  Upstream excess-variance (bexvar) test fixture
+  Header:       eROSITA MERGED, OBS_ID 300007, 2019-11-03T01:08:06
+  Usage:        Testing variability and excess variance spectrum analysis;
+                independent mission provenance has not been established
   Load with:    Lightcurve.read("LightCurve_bexvar.fits", fmt="ogip")
 
 ================================================================================
@@ -157,3 +169,17 @@ Format parameter for EventList.read():
 ================================================================================
 See the qualification guide for the numerical comparisons and export checks.
 ================================================================================
+
+================================================================================
+                         BUNDLED SAMPLE SHA-256 (Stingray 2.3.2)
+================================================================================
+
+1c7f44af48aff9d0fcda45b0250df6414bf23bde38420e365bd5f78831d1f924  LightCurve_bexvar.fits
+9a741faecbbf108044fc95de8c93bbce45485d0666cfba14d213fd2c42fae9e3  lcurveA.fits
+e78a2ff271b2d4d8e0e380e9614320fcbd5b8dd7c6ae0518e8e3d700237c3f6f  lcurve_new.fits
+a3d6385ab1a3fc51ffe3b06263a4c296d1a9219e8f4aa1ed57eaac3fd18da9d4  monol_testA.evt
+95fea683fd3afe4c5d39b062e3011f125d911439997d018d1c5327cd7d8c6384  monol_testA_calib.evt
+234a576b45730304e4452eecf76e5ac87b50851653dcfab53157b4ef9ee66ec6  monol_testA_calib_unsrt.evt
+f05cccc724486378145793f51abff23b1400fe2d71f8564c5ee2193a680bd089  nomission.evt
+34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d  xte_gx_test.evt.gz
+0b04b9b4b071a3c087e3a677eee8ff8160e91427ebdc93a3393f650e48be4335  xte_test.evt.gz
