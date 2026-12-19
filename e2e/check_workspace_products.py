@@ -1100,6 +1100,72 @@ def check_corrections(directory, archive, manifest, ids, *, require_rxte=False):
     assert manifest["workspace"]["$dict"]["fields"]["$dict"]["QuickLook/LightCurve/transform:iterations"] == "8"
 
 
+def check_rxte_segments(directory, manifest):
+    """Compare the source preview and signed sample variances on either side of the gap."""
+    from stingray import Lightcurve
+    from stingray.utils import excess_variance
+
+    renderer = manifest["renderer"]["$dict"]
+    data = manifest["state"]["$dict"]["analysis_results"]["$dict"]["rxte_runs"]["$dict"]
+    saved = renderer["Light curve segment variability"]["$dict"]
+    receipt = data["provenance"]["$dict"]
+    assert receipt["result_id"] == saved["resultIdentity"]["$dict"]["resultId"]
+    assert receipt["parameters"]["$dict"]["variance_ddof"] == 1
+    assert data["metadata"]["$dict"]["units"]["$dict"] == {
+        "start": "s", "stop": "s", "time": "s", "mean_rate": "ct / s",
+        "mean_rate_error": "ct / s", "sample_rms": "ct / s", "intrinsic_rms": "ct / s",
+        "noise_variance": "ct2 / s2", "excess_variance": "ct2 / s2",
+        "fractional_variability": "",
+    }
+    source = fits.getdata(directory / "raw_signal.fits", extname="RATE")
+    accepted = source["FRACEXP"] >= 0.75
+    rates = source["RATE"] / source["FRACEXP"]
+    errors = source["RATE_ERR"] / source["FRACEXP"]
+    curve = renderer["Light Curve"]["$dict"]["result"]["$dict"]
+    assert curve["name"] == "raw_signal" and curve["n_accepted"] == 31
+    np.testing.assert_array_equal(curve["plot_exposure_accepted"], accepted)
+    np.testing.assert_array_equal(curve["counts"], np.where(accepted, rates, 0))
+    assert curve["count_rate_mean"] == math.fsum(rates[accepted]) / 31
+
+    starts = np.array([0, 16, 24])
+    samples = starts[:, None] + np.arange(8)
+    mean = np.array([math.fsum(row) / 8 for row in rates[samples]])
+    noise = np.array([math.fsum(x*x for x in row) / 8 for row in errors[samples]])
+    sums = np.array([math.fsum((x-m)**2 for x in row) for row, m in zip(rates[samples], mean)])
+    variance = sums / 7
+    excess = variance - noise
+    population = []
+    for group in samples:
+        lc = Lightcurve(
+            # The older Numba time-order check requires native byte order.
+            source["TIME"][group].astype(float), rates[group], err=errors[group], err_dist="gauss",
+            gti=[[group[0], group[-1]+1]], dt=1, mjdref=55183.994348917826,
+        )
+        with np.errstate(invalid="ignore"):
+            population.append(excess_variance(lc, normalization="none")[0])
+    # Stingray uses divisor N for count variance. The desktop segment
+    # estimator uses N-1 for the *signal only*, with identical noise.
+    np.testing.assert_allclose(population, sums / 8 - noise, rtol=1e-13, atol=1e-13)
+    np.testing.assert_allclose(np.asarray(population) + sums / 56, excess, rtol=1e-13, atol=1e-13)
+    for result in (data, saved["result"]["$dict"]):
+        assert result["lightcurve_id"] == manifest["lightcurve_ids"]["raw_signal"]
+        assert result["error_model"] == "gauss" and result["excluded_bins"] == 1
+        assert result["discarded_tail_bins"] == 7 and result["n_segments"] == 3
+        assert result["samples_per_segment"] == result["segment_size"] == 8
+        for key, values in (("start", starts), ("stop", starts+8), ("time", starts+4)):
+            np.testing.assert_array_equal(result[key], values)
+        for key, values in (
+            ("mean_rate", mean), ("mean_rate_error", np.sqrt(noise / 8)),
+            ("sample_rms", np.sqrt(variance)), ("noise_variance", noise),
+            ("excess_variance", excess), ("intrinsic_rms", np.sqrt(excess[:2])),
+            ("fractional_variability", np.sqrt(excess[:2]) / mean[:2]),
+        ):
+            assert len(result[key]) == 3
+            np.testing.assert_allclose(result[key][:len(values)], values, rtol=1e-13, atol=1e-13)
+        assert excess[2] < 0 and result["intrinsic_rms"][2] is result["fractional_variability"][2] is None
+    print("Signed excess, population and sample", np.asarray(population), excess)
+
+
 def check_observation_average(directory, archive, manifest, ids):
     events = fits.getdata(directory / "workspace_observation.evt", extname="EVENTS")
     keep = (events["PI"] >= 200) & (events["PI"] < 600)
@@ -2258,8 +2324,16 @@ if __name__ == "__main__":
     group.add_argument("--crab-project", type=Path, help="Check only the two AstroSat time selections.")
     group.add_argument("--correction-project", type=Path, action="append",
                        help="Check measured RXTE exposure, background and baseline corrections.")
+    group.add_argument("--segment-project", type=Path,
+                       help="Check the correction project after measuring eight-second segments.")
     args = parser.parse_args()
-    if args.rxte_project:
+    if args.segment_project:
+        with ZipFile(args.segment_project) as archive:
+            assert archive.testzip() is None
+            manifest = json.loads(archive.read("manifest.json"))
+            check_corrections(args.directory, archive, manifest, manifest["lightcurve_ids"], require_rxte=True)
+            check_rxte_segments(args.directory, manifest)
+    elif args.rxte_project:
         check_rxte_snapshots(args.directory, args.rxte_project)
     elif args.correction_project:
         first_ids = None

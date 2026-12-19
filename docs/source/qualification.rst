@@ -304,6 +304,24 @@ side of the gap. Allow 10⁻¹⁰ relative and 10⁻⁹ counts absolute for
 solver differences and cancellation near zero. Reported errors omit
 baseline fit uncertainty and detrending correlations.
 
+Reopen the project and view ``raw_signal``. Expect 32 rows, 31 accepted
+bins, a break at 15.5 s and an accepted mean of 16.70 counts/s. Under
+**Segment variability** use 8 s and store as ``rxte_runs``. Save a new
+project and run
+``python e2e/check_workspace_products.py DIRECTORY --segment-project PROJECT.srproj``.
+The three complete segments start at 0, 16 and 24 s. The reader rejects
+one low-exposure bin, and seven trailing bins precede the gap.
+
+Compare `Stingray excess_variance <https://docs.stingray.science/en/stable/api.html#stingray.utils.excess_variance>`_
+with ``normalization="none"`` and the same one-second bins and errors.
+It uses divisor N for the scatter of the counts. The desktop uses
+N − 1 for the sample variance of rates. For these bins add the sum
+of squared deviations divided by 56 to the Stingray value. Leave
+the noise term unchanged. Check all three signed results and their
+axes and units. The last is negative, so its intrinsic rms and
+fractional variability are undefined. Allow 10⁻¹³ relative and absolute
+error for summation and subtraction.
+
 Logarithmic power spectrum bins
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

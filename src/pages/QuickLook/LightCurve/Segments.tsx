@@ -98,9 +98,15 @@ export default function Segments({ name, id, dt, disabled }: { name: string; id:
       {result.lightcurve_id !== id && <Alert severity="warning">
         These measurements belong to a different curve, {result.lightcurve_name} ({result.lightcurve_id}).
       </Alert>}
-      <Typography variant="body2">{result.n_segments} segments of {result.segment_size} s
+      <Typography variant="body2">
+        {result.n_segments} {result.n_segments === 1 ? 'segment' : 'segments'} of {result.segment_size} s
         · {result.samples_per_segment} bins each · {result.error_model === 'gauss' ? 'Gaussian' : 'Poisson'} errors
-        · {result.excluded_bins} bins outside good times · {result.discarded_tail_bins} trailing bins omitted</Typography>
+        · {result.excluded_bins} {result.excluded_bins === 1 ? 'bin' : 'bins'} excluded by GTI or exposure checks
+        · {result.discarded_tail_bins} trailing {result.discarded_tail_bins === 1 ? 'bin' : 'bins'} omitted
+      </Typography>
+      <Typography variant="body2">
+        Sample variance uses N − 1. Excess variance subtracts the mean squared measurement error.
+      </Typography>
       {result.warnings.map((message, index) => <Alert key={index} severity="warning">{message}</Alert>)}
       <TextField select size="small" label="Segment quantity" value={quantity}
         onChange={e => setQuantity(e.target.value as Quantity)}>
