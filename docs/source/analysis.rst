@@ -284,6 +284,13 @@ unfiltered event-based power spectrum can seed a pulsar search around the
 measured frequency in Hz. A cross spectrum passes both event selections and
 the bin width to time lags. An averaged cross spectrum can also seed coherence.
 
+For event-based **Averaged Cross Spectrum**, averaged **Time Lags** and
+**Coherence**, the FFT uses a common clock for both detectors. To reproduce
+the calculation with Stingray, subtract the recorded ``fft_origin_s`` from
+both sets of arrival times and the common GTIs before segmenting. The offset
+can be zero. The saved spectrum reports its exposure intervals in the
+original time coordinates.
+
 On either cross-spectrum page, **Time Lags** or **Coherence**, turn on
 **Use stored light curves** to choose two distinct Poisson light curves.
 Choose the same bin width when creating the curves. **Send to** carries both

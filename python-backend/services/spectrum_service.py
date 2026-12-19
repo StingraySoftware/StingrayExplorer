@@ -12,7 +12,6 @@ from uuid import uuid4
 import numpy as np
 import stingray
 from stingray import (
-    AveragedCrossspectrum,
     AveragedPowerspectrum,
     DynamicalPowerspectrum,
     Powerspectrum,
@@ -36,6 +35,7 @@ from .scientific_compatibility import (
 )
 from .analysis_helpers import (
     analysis_event_copy,
+    averaged_event_cross_spectrum,
     collect_warnings,
     common_gtis,
     event_gtis,
@@ -769,9 +769,9 @@ class SpectrumService(BaseService):
             if band_warning:
                 warnings.append(band_warning)
             with collect_warnings(warnings):
-                cs = AveragedCrossspectrum.from_events(
-                    events1=analysis_event_copy(event_list_1),
-                    events2=analysis_event_copy(event_list_2),
+                cs, fft_origin = averaged_event_cross_spectrum(
+                    first=analysis_event_copy(event_list_1),
+                    second=analysis_event_copy(event_list_2),
                     dt=dt,
                     segment_size=segment_size,
                     norm=norm,
@@ -784,6 +784,7 @@ class SpectrumService(BaseService):
                 [source_1, source_2],
                 {
                     "dt": dt,
+                    "fft_origin_s": fft_origin,
                     "segment_size": segment_size,
                     "norm": norm,
                     "output_name": output_name,

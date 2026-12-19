@@ -31,6 +31,7 @@ from .scientific_compatibility import (
 )
 from .analysis_helpers import (
     analysis_event_copy,
+    averaged_event_cross_spectrum,
     collect_warnings,
     common_gtis,
     continuous_event_lightcurve,
@@ -531,8 +532,6 @@ class TimingService(BaseService):
                     False, message="dt must be a finite positive number of seconds"
                 )
 
-            from stingray import AveragedCrossspectrum
-
             pair = self._event_pair(
                 event_list_1_name,
                 event_list_2_name,
@@ -594,7 +593,7 @@ class TimingService(BaseService):
                     )
             with collect_warnings(scientific_warnings):
                 if averaged:
-                    cs = AveragedCrossspectrum.from_events(
+                    cs, fft_origin = averaged_event_cross_spectrum(
                         event_list_1,
                         event_list_2,
                         dt=dt,
@@ -631,7 +630,9 @@ class TimingService(BaseService):
                 freq_range=freq_range,
             )
 
-            if not averaged:
+            if averaged:
+                result_data["provenance"]["parameters"]["fft_origin_s"] = fft_origin
+            else:
                 result_data["provenance"]["parameters"]["analysis_gti"] = (
                     np.asarray(cs.gti, dtype=np.longdouble).astype(str).tolist()
                 )
@@ -723,8 +724,6 @@ class TimingService(BaseService):
                     success=False, data=None, message=seg_error, error=None
                 )
 
-            from stingray import AveragedCrossspectrum
-
             pair = self._event_pair(
                 event_list_1_name,
                 event_list_2_name,
@@ -762,7 +761,7 @@ class TimingService(BaseService):
             event_list_1 = analysis_event_copy(event_list_1)
             event_list_2 = analysis_event_copy(event_list_2)
             with collect_warnings(scientific_warnings):
-                cs = AveragedCrossspectrum.from_events(
+                cs, fft_origin = averaged_event_cross_spectrum(
                     event_list_1,
                     event_list_2,
                     dt=dt,
@@ -788,6 +787,7 @@ class TimingService(BaseService):
                 segment_size=segment_size,
                 intrinsic_adjust_bias=intrinsic_adjust_bias,
             )
+            result_data["provenance"]["parameters"]["fft_origin_s"] = fft_origin
 
             with (
                 self.state.guard_event_source(event_list_1_name, source_ids[0]),

@@ -330,6 +330,31 @@ def localize_fft_clock(intervals, segment_size, *working_events):
     return str(start)
 
 
+def averaged_event_cross_spectrum(first, second, gti, dt, segment_size, norm, *, silent=False):
+    """Run Stingray on two detached, sorted streams with one FFT origin."""
+    from stingray import AveragedCrossspectrum
+    from stingray.utils import fix_segment_size_to_integer_samples
+    from .scientific_compatibility import compatible_event_dt
+
+    duration, _ = fix_segment_size_to_integer_samples(segment_size, compatible_event_dt(first, dt))
+    origin = localize_fft_clock(gti, duration, first, second)
+    spectrum = AveragedCrossspectrum.from_events(
+        events1=first,
+        events2=second,
+        dt=dt,
+        segment_size=segment_size,
+        norm=norm,
+        silent=silent,
+        gti=gti if origin == "0" else gti - gti[0, 0],
+    )
+    if origin != "0":
+        # Persist the original common exposure, including sparse segments.
+        # The local clock is private to the FFT, including the two auto spectra.
+        for product in (spectrum, spectrum.pds1, spectrum.pds2):
+            product.gti = gti.copy()
+    return spectrum, origin
+
+
 def single_event_cross_spectrum(first, second, gti, dt, norm, warnings):
     """Run Stingray on one common, complete-bin window of sorted photons.
 
