@@ -1,5 +1,6 @@
 {
   "name": "stingray-explorer",
+  "desktopName": "stingray-explorer.desktop",
   "version": "2.0.0",
   "description": "X-ray Timing Analysis Desktop Application - Next Generation Spectral Timing Made Easy",
   "type": "module",
@@ -102,6 +103,7 @@
     },
     "linux": {
       "target": ["AppImage", "deb", "rpm"],
+      "syncDesktopName": true,
       "icon": "resources/icon.png",
       "category": "Science",
       "maintainer": "kartik4321mandar@gmail.com"
