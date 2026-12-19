@@ -1,4 +1,34 @@
 # Desktop workspace acceptance
+## Native power peak to period search
+
+Open `xte_gx_test.evt.gz` in OGIP mode as `m82`. Compute `m82_ps` on
+Power Spectrum with a 0.06250001 s bin and Leahy normalization.
+Show the white-noise level. Find significant powers at 0.01 with
+correction on, then off. Leave the seven single-trial peaks marked
+and save as `single.srproj`. Follow the [epoch folding example](https://docs.stingray.science/en/latest/notebooks/Pulsar/Pulsar%20search%20with%20epoch%20folding%20and%20Z%20squared.html)
+using the highest peak at 44/99 Hz. Choose Search around that peak.
+Keep 101 frequencies, 32 phase bins, no drift, no calibration and the
+first GTI start as epoch. Run the search, fold candidate 1, then open
+the phaseogram and run with 32 time bins. Keep the default result names.
+Save separately as `pulse.srproj`. From `python-backend`, run
+
+```sh
+python -m tests.check_rxte_peak_handoff /path/to/single.srproj /path/to/pulse.srproj
+```
+
+The check compares each trial with `fold_events` and `ef_profile_stat`
+on all 3,415 selected photons, including the last, and with independent
+phase counts and exposure in seconds. Expect grid index 86 at
+0.4480808080808081 Hz. The recorded time resolution and uneven exposure
+preclude interpreting the largest statistic as a detection.
+
+Stingray 2.3.2 `epoch_folding_search` resets phase zero to the first
+photon and drops the terminal photon. With those conventions the
+maximum is at 0.4467676767676768 Hz. Its `phaseogram` uses photon-span
+edges and draws two cycles. The check verifies those conventions
+separately. The app uses one cycle and divides the full GTI into time
+bins. The total phase histogram agrees while 112 cell counts differ
+between those time axes.
 
 For release qualification, start with the [release qualification guide](../docs/source/qualification.rst).
 The qualification runner binds the named native workflow reports, frozen-backend
