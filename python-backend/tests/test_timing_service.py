@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from services.timing_service import TimingService
-from tests.mission_rxte import load_observation, reference_events
+from tests.mission_rxte import load_observation, observed_window, reference_events
 
 
 @pytest.fixture
@@ -13,8 +13,8 @@ def m82(state_manager):
     return state_manager
 
 
-def test_identical_signals_match_finite_average_noise_bias_estimator(loaded_state):
-    svc = TimingService(loaded_state)
+def test_identical_signals_match_finite_average_noise_bias_estimator(m82_pair):
+    svc = TimingService(m82_pair)
     # Verify the estimator independently of the installed object method.
     result = svc.calculate_coherence("ev1", "ev1", dt=0.0625, segment_size=8.0)
     assert result["success"], result
@@ -24,7 +24,7 @@ def test_identical_signals_match_finite_average_noise_bias_estimator(loaded_stat
     # a stream with itself does not justify a unit-coherence golden value.
     from stingray import AveragedCrossspectrum
 
-    events = loaded_state.get_event_data("ev1")
+    events = m82_pair.get_event_data("ev1")
     cross = AveragedCrossspectrum.from_events(
         events, events, dt=0.0625, segment_size=8, norm="leahy", silent=True
     )
@@ -38,8 +38,8 @@ def test_identical_signals_match_finite_average_noise_bias_estimator(loaded_stat
     assert result["data"]["provenance"]["operation"] == "timing_coherence"
 
 
-def test_coherence_includes_uncertainty(loaded_state):
-    svc = TimingService(loaded_state)
+def test_coherence_includes_uncertainty(m82_pair):
+    svc = TimingService(m82_pair)
     result = svc.calculate_coherence("ev1", "ev2", dt=0.0625, segment_size=8.0)
     assert result["success"], result
     data = result["data"]
@@ -48,8 +48,8 @@ def test_coherence_includes_uncertainty(loaded_state):
     assert len(data["coherence_err"]) == len(data["coherence"])
 
 
-def test_time_lags_include_errors_and_serialize(loaded_state):
-    svc = TimingService(loaded_state)
+def test_time_lags_include_errors_and_serialize(m82_pair):
+    svc = TimingService(m82_pair)
     result = svc.calculate_time_lags("ev1", "ev2", dt=0.0625, segment_size=8.0)
     assert result["success"], result
     json.dumps(result, allow_nan=False)
@@ -69,8 +69,8 @@ def test_time_lags_include_errors_and_serialize(loaded_state):
     assert data["provenance"]["operation"] == "timing_time_lags"
 
 
-def test_time_lags_freq_range_filters_all_arrays(loaded_state):
-    svc = TimingService(loaded_state)
+def test_time_lags_freq_range_filters_all_arrays(m82_pair):
+    svc = TimingService(m82_pair)
     full = svc.calculate_time_lags("ev1", "ev2", dt=0.0625, segment_size=8.0)
     sub = svc.calculate_time_lags(
         "ev1", "ev2", dt=0.0625, segment_size=8.0, freq_range=(0.5, 2.0)
@@ -107,86 +107,79 @@ def test_power_colors_serializes(m82):
         assert len(band) == len(data["time"])
 
 
-def test_bispectrum_serializes(loaded_state):
-    svc = TimingService(loaded_state)
+def test_bispectrum_serializes(m82_pair):
+    svc = TimingService(m82_pair)
     result = svc.create_bispectrum("ev1", dt=0.25, maxlag=10)
     assert result["success"], result
     json.dumps(result, allow_nan=False)
     assert "cum3" not in result["data"]
 
 
-def test_time_lag_of_identical_signals_is_zero(loaded_state):
-    svc = TimingService(loaded_state)
+def test_time_lag_of_identical_signals_is_zero(m82_pair):
+    svc = TimingService(m82_pair)
     result = svc.calculate_time_lags("ev1", "ev1", dt=0.0625, segment_size=8.0)
     assert result["success"], result
     lags = np.asarray([v for v in result["data"]["time_lags"] if v is not None])
     assert np.max(np.abs(lags)) < 1e-10
 
 
-def test_tiny_segment_size_rejected_for_coherence(loaded_state):
-    svc = TimingService(loaded_state)
+def test_tiny_segment_size_rejected_for_coherence(m82_pair):
+    svc = TimingService(m82_pair)
     result = svc.calculate_coherence("ev1", "ev2", dt=0.0625, segment_size=0.125)
     assert not result["success"]
     assert "3x dt" in result["message"]
 
 
-def test_coherence_of_independent_signals_is_low(loaded_state):
-    svc = TimingService(loaded_state)
+def test_median_coherence_of_disjoint_pi_bands_is_low(m82_pair):
+    svc = TimingService(m82_pair)
     result = svc.calculate_coherence("ev1", "ev2", dt=0.0625, segment_size=8.0)
     assert result["success"], result
     coh = np.asarray(
         [v for v in result["data"]["coherence"] if v is not None], dtype=float
     )
-    assert np.median(coh) < 0.5  # measured ~0.1 for independent fixtures
+    assert np.median(coh) < 0.5
 
 
-def test_disjoint_event_lists_rejected_for_coherence(loaded_state):
-    rng = np.random.default_rng(8)
-    far = np.sort(rng.uniform(1000.0, 1064.0, 5000))
-    from stingray import EventList
-
-    loaded_state.add_event_data("ev_far", EventList(time=far, gti=[[1000.0, 1064.0]]))
-    svc = TimingService(loaded_state)
+def test_disjoint_event_lists_rejected_for_coherence(m82_pair):
+    m82_pair.add_event_data("ev_far", observed_window(((65, 90),)))
+    svc = TimingService(m82_pair)
     result = svc.calculate_coherence("ev1", "ev_far", dt=0.0625, segment_size=8.0)
     assert not result["success"]
     assert "no overlapping time range" in result["message"]
 
 
-def test_time_lag_sign_convention_for_shifted_signal(loaded_state):
-    # Pin the sign convention the UI will document: ev_shifted = ev1 delayed by 0.1 s.
-    from stingray import EventList
-
-    ev1 = loaded_state.get_event_data("ev1")
-    # Keep the same GTI as ev1 so both light curves share one bin grid; with
-    # gti=[[0.1, 64.1]] the GTI intersection misaligns the grids (0.1 is not a
-    # multiple of dt) and the effective shift becomes 2 bins = 0.125 s.
-    shifted_times = ev1.time + 0.1
-    shifted_times = shifted_times[shifted_times < 64.0]
-    shifted = EventList(time=np.sort(shifted_times), gti=[[0.0, 64.0]])
-    loaded_state.add_event_data("ev_shifted", shifted)
-    svc = TimingService(loaded_state)
+def test_time_lag_sign_convention_for_shifted_signal(m82_pair):
+    # Apply Stingray's time translation to measured arrivals and GTIs.
+    # Start the selected window earlier to retain a shared [0,64) grid.
+    ev1 = m82_pair.get_event_data("ev1")
+    shifted = observed_window(((-0.1, 63.9),), pi=(0, 64)).shift(0.1)
+    np.testing.assert_array_equal(np.asarray(shifted.gti, float), ev1.gti)
+    m82_pair.add_event_data("ev_shifted", shifted)
+    svc = TimingService(m82_pair)
     result = svc.calculate_time_lags(
         "ev1", "ev_shifted", dt=0.0625, segment_size=8.0, freq_range=(0.25, 2.0)
     )
     assert result["success"], result
     lags = np.asarray([v for v in result["data"]["time_lags"] if v is not None])
     median_lag = float(np.median(lags))
-    # Magnitude must recover the 0.1 s shift well below the phase-wrap limit (5 Hz).
-    assert abs(abs(median_lag) - 0.1) < 0.02
-    # Observed: median_lag = -0.095 for channel 2 delayed by 0.1 s → stingray
-    # convention: positive lag means channel 2 (second list) leads channel 1;
-    # a delayed second channel yields negative lags.
+    edges = np.arange(1025) / 16
+    x, y = [
+        np.fft.rfft(np.diff(np.searchsorted(ev.time, edges)).reshape(8, 128), axis=1)[
+            :, 2:17
+        ]
+        for ev in (ev1, shifted)
+    ]
+    frequencies = np.arange(2, 17) / 8
+    independent = np.angle((x.conj() * y).mean(axis=0)) / (2 * np.pi * frequencies)
+    np.testing.assert_allclose(lags, independent, rtol=0, atol=1e-12)
+    assert abs(median_lag + 0.1) < 0.02
 
 
-def test_short_overlap_rejected_for_coherence(loaded_state):
-    # ev1 covers 0–64 s; ev_partial covers 56–120 s → 8 s overlap < 16 s segment.
-    from stingray import EventList
-
-    rng = np.random.default_rng(99)
-    partial_times = np.sort(rng.uniform(56.0, 120.0, 5000))
-    ev_partial = EventList(time=partial_times, gti=[[56.0, 120.0]])
-    loaded_state.add_event_data("ev_partial", ev_partial)
-    svc = TimingService(loaded_state)
+def test_short_overlap_rejected_for_coherence(m82_pair):
+    # The eight shared seconds cannot supply one 16 s segment.
+    ev_partial = observed_window(((56, 90),))
+    m82_pair.add_event_data("ev_partial", ev_partial)
+    svc = TimingService(m82_pair)
     result = svc.calculate_coherence("ev1", "ev_partial", dt=0.0625, segment_size=16.0)
     assert not result["success"]
     assert "shorter than the segment size" in result["message"]
@@ -278,18 +271,13 @@ def test_power_colors_matches_direct_fourier_integration_and_recovers_high_snr_c
     assert not any("frequency gaps" in warning for warning in data["warnings"])
 
 
-def test_aligned_event_timing_ignores_fractional_gti_origin_offsets(loaded_state):
-    from stingray import EventList
-
-    first = loaded_state.get_event_data("ev1")
-    photons = first.time[first.time >= 0.1]
-    loaded_state.add_event_data(
-        "origin0", EventList(time=photons.copy(), gti=[[0, 64]])
-    )
-    loaded_state.add_event_data(
-        "origin_fractional", EventList(time=photons.copy(), gti=[[0.1, 64]])
-    )
-    service = TimingService(loaded_state)
+def test_aligned_event_timing_ignores_fractional_gti_origin_offsets(m82_pair):
+    first = observed_window(((0.1, 64),), pi=(0, 64))
+    full = first.apply_mask(slice(None))
+    full.gti = np.array([[0, 64]])
+    m82_pair.add_event_data("origin0", full)
+    m82_pair.add_event_data("origin_fractional", first)
+    service = TimingService(m82_pair)
     lag = service.calculate_time_lags(
         "origin0", "origin_fractional", dt=0.0625, segment_size=8
     )
@@ -311,23 +299,18 @@ def test_aligned_event_timing_ignores_fractional_gti_origin_offsets(loaded_state
 
 
 def test_shuffled_event_inputs_match_sorted_timing_and_power_colors_without_mutation(
-    loaded_state,
+    m82_pair,
 ):
-    from stingray import EventList
-
-    original = loaded_state.get_event_data("ev1")
-    permutation = np.random.default_rng(946).permutation(len(original.time))
-    shuffled = EventList(
-        time=original.time[permutation],
-        energy=original.energy[permutation],
-        gti=original.gti.copy(),
-        skip_checks=True,
-    )
-    loaded_state.add_event_data("shuffled", shuffled)
+    original = m82_pair.get_event_data("ev1")
+    permutation = np.arange(len(original.time)).reshape(-1, 2)[:, ::-1].ravel()
+    shuffled = original.apply_mask(permutation)
+    shuffled.gti = original.gti.copy()
+    assert np.any(np.diff(shuffled.time) < 0)
+    m82_pair.add_event_data("shuffled", shuffled)
     original_time = shuffled.time.copy()
     original_energy = shuffled.energy.copy()
     original_gti = shuffled.gti.copy()
-    service = TimingService(loaded_state)
+    service = TimingService(m82_pair)
     baseline = service.calculate_time_lags("ev1", "ev2", 0.0625, 8)
     permuted = service.calculate_time_lags("shuffled", "ev2", 0.0625, 8)
     assert baseline["success"] and permuted["success"]
@@ -355,10 +338,19 @@ def test_shuffled_event_inputs_match_sorted_timing_and_power_colors_without_muta
 
 
 @pytest.mark.parametrize("method", ["calculate_time_lags", "calculate_coherence"])
-def test_timing_rejects_incompatible_second_detector_clock(loaded_state, method):
-    second = loaded_state.get_event_data("ev2")
-    second.dt = 0.1
-    result = getattr(TimingService(loaded_state), method)("ev1", "ev2", 0.125, 8)
+def test_timing_rejects_incompatible_second_detector_clock(m82_pair, method):
+    from services.analysis_helpers import pair_binning_error
+    from tests.mission_astrosat import detector_pair
+
+    first = m82_pair.get_event_data("ev1")
+    crab, _ = detector_pair()
+    # Test the two real detector clocks in isolation, without pairing
+    # non-simultaneous observations in a scientific analysis.
+    assert pair_binning_error(first, first, 0.125) is None
+    assert "multiple of both" in pair_binning_error(first, crab, 0.125)
+    result = getattr(TimingService(m82_pair), method)(
+        "ev1", "ev2", 0.125 + first.dt / 2, 8
+    )
     assert not result["success"]
     assert "multiple of both event time resolutions" in result["message"]
 
@@ -377,8 +369,8 @@ def test_power_colors_rejects_changed_event_time_resolution(m82):
 
 
 @pytest.mark.parametrize("method", ["calculate_time_lags", "calculate_coherence"])
-def test_timing_reports_actual_floor_adjusted_segment_duration(loaded_state, method):
-    result = getattr(TimingService(loaded_state), method)("ev1", "ev2", 0.0625, 8.03)
+def test_timing_reports_actual_floor_adjusted_segment_duration(m82_pair, method):
+    result = getattr(TimingService(m82_pair), method)("ev1", "ev2", 0.0625, 8.03)
     assert result["success"], result
     assert result["data"]["dt"] == 0.0625
     assert result["data"]["segment_size"] == 8
@@ -560,47 +552,51 @@ def test_power_colour_hue_and_rms_survive_project_save_and_reopen(
 
 
 @pytest.mark.parametrize("operation", ["calculate_time_lags", "calculate_coherence"])
-def test_cross_spectrum_handoff_rejects_replaced_photons(loaded_state, operation):
-    calculate = getattr(TimingService(loaded_state), operation)
-    ids = tuple(loaded_state.get_event_identity(name) for name in ("ev1", "ev2"))
+def test_cross_spectrum_handoff_rejects_replaced_photons(m82_pair, operation):
+    calculate = getattr(TimingService(m82_pair), operation)
+    ids = tuple(m82_pair.get_event_identity(name) for name in ("ev1", "ev2"))
     request = dict(dt=0.0625, segment_size=8.0, expected_dataset_ids=ids)
     first = calculate("ev1", "ev2", **request)
     assert first["success"], first
     assert first["data"]["provenance"]["input_source"]["dataset_ids"] == list(ids)
-    loaded_state.add_event_data("ev2", loaded_state.get_event_data("ev1"))
+    m82_pair.add_event_data("ev2", m82_pair.get_event_data("ev1"))
     conflict = calculate("ev1", "ev2", **request, output_name="stale")
     assert not conflict["success"]
     assert "replaced" in conflict["message"]
-    assert not loaded_state.has_analysis_result("stale")
+    assert not m82_pair.has_analysis_result("stale")
     assert calculate("ev1", "ev2", dt=0.0625, segment_size=8.0)["success"]
 
 
 @pytest.mark.parametrize("operation", ["calculate_time_lags", "calculate_coherence"])
 @pytest.mark.parametrize("pinned", [False, True])
-def test_timing_rechecks_sources_before_publication(loaded_state, operation, pinned):
+def test_timing_rechecks_sources_before_publication(m82_pair, operation, pinned):
     import sys
 
-    calculate = getattr(TimingService(loaded_state), operation)
-    ids = tuple(loaded_state.get_event_identity(name) for name in ("ev1", "ev2"))
+    calculate = getattr(TimingService(m82_pair), operation)
+    ids = tuple(m82_pair.get_event_identity(name) for name in ("ev1", "ev2"))
 
     def replace_after_capture(frame, event, result):
         if event == "return" and frame.f_code is TimingService._event_pair.__code__:
             assert result is not None
-            loaded_state.add_event_data("ev2", loaded_state.get_event_data("ev1"))
+            m82_pair.add_event_data("ev2", m82_pair.get_event_data("ev1"))
 
     previous = sys.getprofile()
     try:
         sys.setprofile(replace_after_capture)
         response = calculate(
-            "ev1", "ev2", dt=0.0625, segment_size=8.0, output_name="late",
+            "ev1",
+            "ev2",
+            dt=0.0625,
+            segment_size=8.0,
+            output_name="late",
             expected_dataset_ids=ids if pinned else None,
         )
     finally:
         sys.setprofile(previous)
-    assert loaded_state.get_event_identity("ev2") != ids[1]
+    assert m82_pair.get_event_identity("ev2") != ids[1]
     assert not response["success"]
     assert "replaced" in response["message"].lower()
-    assert not loaded_state.has_analysis_result("late")
+    assert not m82_pair.has_analysis_result("late")
 
 
 def test_timing_request_validation_preserves_supported_window_spelling():
@@ -619,19 +615,25 @@ def test_timing_request_validation_preserves_supported_window_spelling():
         CreatePowerSpectrumRequest(**inputs, norm="typo")
 
 
-def test_bispectrum_refuses_an_impossible_grid_before_allocating(loaded_state):
+def test_bispectrum_refuses_an_impossible_grid_before_allocating(m82_pair):
     from services.timing_service import check_bispectrum_allocation
 
-    check_bispectrum_allocation(1024, 5)
+    events = m82_pair.get_event_data("ev1")
+    span = events.gti[0, 1] - events.gti[0, 0]
+    check_bispectrum_allocation(int(span / 0.0625), 5)
     with pytest.raises(ValueError, match="memory"):
-        check_bispectrum_allocation(2**50, 500)
+        check_bispectrum_allocation(int(span / events.dt), 500)
 
 
-def test_completed_timing_job_cannot_publish_after_source_reuse(loaded_state):
-    identity = loaded_state.get_event_identity("ev1")
-    loaded_state.add_event_data("ev1", loaded_state.get_event_data("ev2"))
+def test_completed_timing_job_cannot_publish_after_source_reuse(m82_pair):
+    computed = TimingService(m82_pair).calculate_time_lags(
+        "ev1", "ev2", dt=0.0625, segment_size=8
+    )
+    assert computed["success"], computed["message"]
+    identity = m82_pair.get_event_identity("ev1")
+    m82_pair.add_event_data("ev1", m82_pair.get_event_data("ev2"))
     with pytest.raises(ValueError, match="replaced"):
-        loaded_state.publish_timing_job(
-            "old", {"frequency": [1.0]}, loaded_state.session_id, {"ev1": identity}
+        m82_pair.publish_timing_job(
+            "old", computed["data"], m82_pair.session_id, {"ev1": identity}
         )
-    assert not loaded_state.has_analysis_result("old")
+    assert not m82_pair.has_analysis_result("old")
