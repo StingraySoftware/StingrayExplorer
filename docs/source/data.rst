@@ -205,6 +205,14 @@ count if there are more than eight. Without a source GTI the preview
 labels the interval inferred from the arrival times. Its duration cannot
 establish the instrument's live exposure.
 
+If a file has no GTI, a detector or channel filter, sort or dead-time
+operation leaves the stored GTI absent. The selection record flags an
+inferred duration with ``exposure_inferred``. An explicit time or GTI cut
+retains the selected interval. Its upper limit excludes a photon exactly
+at that limit. To include the final arrival, choose a later stop. Only
+the inferred upper bound used for clipping advances by one representable
+step beyond the last timestamp.
+
 A selection is applied to a private copy of the event list; the loaded data is
 never changed. The result's record stores the exact selection and the event
 counts before and after it, and that record survives saving and reopening a

@@ -14,6 +14,7 @@ import numpy as np
 from stingray.gti import cross_two_gtis
 
 from .analysis_helpers import event_gtis
+from .scientific_compatibility import stored_gti
 from .spectrum_products import _decimal, _plain
 
 # Application metadata that must follow the photons onto the selected copy.
@@ -118,6 +119,12 @@ def selection_mask(events, selection):
             raise EventSelectionError("This EventList has no detector ID column.")
         mask &= np.isin(detectors, selection.detector_ids)
 
+    has_time_cut = selection.time_intervals is not None or selection.gti is not None
+    if has_time_cut and stored_gti(events, fall_back_to_public=True) is None:
+        # A maximum arrival is a photon, not an exclusive GTI boundary.
+        # Extend only the detached inferred bound by one representable step.
+        # Explicit requested and measured stops remain strictly exclusive.
+        gti[-1, 1] = np.nextafter(gti[-1, 1], np.longdouble(np.inf))
     for label, intervals in (
         ("time intervals", selection.time_intervals),
         ("GTI list", selection.gti),
@@ -129,7 +136,7 @@ def selection_mask(events, selection):
             raise EventSelectionError(
                 f"The selected {label} does not overlap the EventList's GTIs."
             )
-    if selection.time_intervals is not None or selection.gti is not None:
+    if has_time_cut:
         mask &= _within(times, gti)
 
     if not np.any(mask):
@@ -148,7 +155,9 @@ def apply_event_selection(events, selection):
 
     events = analysis_energy_kev(events)
     mask, gti = selection_mask(events, selection)
-    selected = events.apply_mask(mask, inplace=False)
+    inferred = stored_gti(events, fall_back_to_public=True) is None
+    # Stingray may cache a computed GTI on the object it reads metadata from.
+    selected = copy(events).apply_mask(mask, inplace=False)
     selected.gti = np.asarray(gti)
     for field in _PRESERVED_FIELDS:
         if hasattr(events, field):
@@ -162,6 +171,7 @@ def apply_event_selection(events, selection):
         "parent_n_events": int(mask.size),
         "n_events": int(np.count_nonzero(mask)),
         "effective_gti": [[_decimal(start), _decimal(stop)] for start, stop in gti],
+        **({"exposure_inferred": True} if inferred else {}),
     }
     return selected
 

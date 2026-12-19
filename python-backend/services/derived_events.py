@@ -184,6 +184,11 @@ class DerivedEventService(BaseService):
                 raise ValueError("Filtering needs a selection with at least one criterion")
             parent, dataset_id = self._capture(event_list_name, expected_dataset_id)
             selected = apply_event_selection(parent, selection)
+            # Keep the analysis span in lineage. A channel or detector cut
+            # cannot establish live exposure when the parent has no GTI.
+            if (stored_gti(parent) is None and selection.time_intervals is None
+                    and selection.gti is None):
+                selected.gti = None
             return self._publish(
                 output_name,
                 selected,
@@ -245,7 +250,9 @@ class DerivedEventService(BaseService):
         try:
             self._check_name(output_name)
             parent, dataset_id = self._capture(event_list_name, expected_dataset_id)
-            ordered = parent.sort(inplace=False)
+            ordered = copy(parent).sort(inplace=False)
+            if stored_gti(parent) is None:
+                ordered.gti = None
             self._keep_metadata(parent, ordered)
             return self._publish(
                 output_name,
@@ -278,12 +285,14 @@ class DerivedEventService(BaseService):
                 raise ValueError(
                     "Dead time needs time-ordered photons; sort the EventList first"
                 )
-            dead = parent.apply_deadtime(
+            dead = copy(parent).apply_deadtime(
                 dead_time,
                 inplace=False,
                 paralyzable=paralyzable,
                 dt_sigma=dt_sigma,
             )
+            if stored_gti(parent) is None:
+                dead.gti = None
             self._keep_metadata(parent, dead)
             return self._publish(
                 output_name,

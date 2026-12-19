@@ -454,3 +454,54 @@ def test_measured_rxte_rms_matches_stingray_and_fourier_sum():
     )
     assert result["success"], result["message"]
     check_rms(result["data"], events)
+
+
+@pytest.mark.parametrize("operation", ["filter", "sort", "deadtime"])
+def test_crab_derived_product_preserves_absent_gtis(operation):
+    from services.derived_events import DerivedEventService
+    from services.scientific_compatibility import stored_gti
+    from tests.mission_astrosat import crab_events
+
+    state = StateManager()
+    events = crab_events()
+    state.add_event_data("crab", events)
+    service = DerivedEventService(state)
+    direct = crab_events()
+    if operation == "filter":
+        selection = EventSelection(detector_ids=[2])
+        result = service.derive_filtered("crab", selection, "child")
+        direct = direct.apply_mask(direct.detector_id == 2, inplace=False)
+    elif operation == "sort":
+        result = service.derive_sorted("crab", "child")
+        direct = direct.sort(inplace=False)
+    else:
+        result = service.derive_deadtime("crab", 0.0001, "child")
+        direct = direct.apply_deadtime(0.0001, inplace=False)
+    assert result["success"], result["message"]
+    child = state.get_event_data("child")
+    for item in (child, decode(encode(child))):
+        for key in ("time", "energy", "detector_id"):
+            np.testing.assert_array_equal(getattr(item, key), getattr(direct, key))
+        assert stored_gti(item) is None
+        if operation == "filter":
+            assert item.event_lineage["parameters"]["selection"]["exposure_inferred"]
+    assert stored_gti(events) is None
+
+
+@pytest.mark.parametrize("cut", ["time_intervals", "gti"])
+def test_crab_inferred_stop_includes_last_arrival_only_if_requested(cut):
+    from services.scientific_compatibility import stored_gti
+    from tests.mission_astrosat import checked_rows, crab_events
+
+    times, energy, ids = checked_rows()
+    for stop in (times[-1] + 0.01, times[-1]):
+        events = crab_events()
+        selection = EventSelection(**{cut: [[times[0], stop]]})
+        selected = apply_event_selection(events, selection)
+        keep = (times >= times[0]) & (times < stop)
+        for key, values in (("time", times), ("energy", energy), ("detector_id", ids)):
+            np.testing.assert_array_equal(getattr(selected, key), values[keep])
+        assert stored_gti(events) is None
+        assert selected.event_selection["exposure_inferred"]
+        assert selected.time[-1] < selected.gti[-1, 1] <= stop
+        assert selected.gti[-1, 1] <= np.nextafter(np.longdouble(times[-1]), np.longdouble(np.inf))

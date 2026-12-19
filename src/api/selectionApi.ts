@@ -24,6 +24,7 @@ export interface AppliedSelection {
   parent_n_events: number;
   n_events: number;
   effective_gti: Array<[string, string]>;
+  exposure_inferred?: boolean;
 }
 
 export interface SelectionPreview {
