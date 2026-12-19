@@ -457,9 +457,31 @@ def binned_gti_mask(time, intervals, dt, *, epsilon=0.001):
     return create_gti_mask(time, intervals, dt=dt, epsilon=epsilon)
 
 
-def compatible_event_lightcurve(events, dt):
-    """Bin events with the instrument-compatible width used on every release."""
-    return events.to_lc(dt=compatible_event_dt(events, dt))
+def compatible_event_lightcurve(events, dt, *, budget=None):
+    """Check the full elapsed grid before binning at the instrument width."""
+    from .analysis_helpers import event_gtis
+    from .job_memory import JobMemoryBudget, MIB
+
+    if not np.isfinite(dt) or dt <= 0:
+        raise ValueError("dt must be a finite positive number of seconds")
+    width = compatible_event_dt(events, dt)
+    if not np.isfinite(width) or width <= 0:
+        raise ValueError("Cannot represent the requested detector bin width")
+    # EventList.to_lc builds the uninterrupted grid before the caller can
+    # select complete bins, omit gaps or decimate the display. On RXTE the
+    # curve path peaked at 65 bytes/bin and the single FFT at 89 bytes/bin
+    # for 262144 bins. Include mask/index arrays and FFT workspace margin.
+    intervals = event_gtis(events)
+    if budget is None:
+        budget = JobMemoryBudget(1).worker_budget_bytes
+    with np.errstate(over="ignore"):
+        bins = np.ceil((intervals[-1, 1] - intervals[0, 0]) / width)
+    if not np.isfinite(bins) or bins > budget // 128:
+        raise ValueError(
+            f"The light curve including gaps exceeds the working memory budget "
+            f"({budget // MIB:,} MiB). Increase dt or select a shorter event time range."
+        )
+    return events.to_lc(dt=width)
 
 
 def align_dynamical_windows(spectrum, curve, requested):

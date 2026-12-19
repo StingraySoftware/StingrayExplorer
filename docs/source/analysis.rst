@@ -472,6 +472,16 @@ points have separate conditional error bars. Name the table to retain
 the frequency grid, reference powers, gaps and both components for export.
 
 Generate a light curve or select an existing one and click **View**.
+
+For ordinary photon counts, Explorer checks the memory needed for the
+whole time grid before creating the light curve. The check uses the
+instrument-compatible bin width. It includes gaps between GTIs, even
+if the final plot omits those bins or shows fewer points. The same
+check applies when power spectra and dynamical previews first bin
+the events. If the grid is too large, increase the bin width or select
+a shorter range of events before binning. For compatible averaged power
+spectra, segment streaming avoids creating the whole light curve.
+
 For a weighted light curve, import an event file with the desired column
 listed in **Advanced Options → Additional Columns**. Enter its name under
 **Event weight column** on the Light Curve page. For example, use
