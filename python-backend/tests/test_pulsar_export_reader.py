@@ -1,6 +1,8 @@
-"""Independent acceptance-reader tests with hand-written public formats."""
+"""Independent acceptance-reader tests with measured mission data and public formats."""
 
 from copy import deepcopy
+from decimal import Decimal
+from functools import lru_cache
 import hashlib
 import importlib.util
 import json
@@ -11,6 +13,12 @@ from astropy.io import fits
 from astropy.table import MaskedColumn, Table
 import numpy as np
 import pytest
+from stingray.pulse.pulsar import ef_profile_stat, pulse_phase
+from tests.mission_nicer import checked_observation as checked_nicer
+from tests.mission_nustar import magnetar_events, observation_path
+from tests.mission_rxte import reference_events as rxte_events
+from tests.mission_session import grant, grant_session as grant_session
+from tests.test_nustar_pulsar_workflow import independent_exposure
 
 
 _PATH = Path(__file__).resolve().parents[2] / "e2e/verify_pulsar_exports.py"
@@ -19,24 +27,66 @@ reader = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(reader)
 
 
+@lru_cache(maxsize=1)
+def _nicer_sample():
+    """Three measured NICER photons in an explicitly selected 2 s interval.
+
+    Rebase by whole days so both binary64 and x87 readers can exactly store
+    the measured offsets. Select three separated, recorded row indices to
+    exercise sparse profiles.
+    """
+    times, _, _, gtis = checked_nicer()
+    offset = np.floor(gtis[0, 0] / 86400) * 86400
+    start = np.ceil(gtis[0, 0])
+    assert start + 2 < gtis[0, 1]
+    chosen = times[(times >= start) & (times < start + 2)][[0, 5, 8]] - offset
+    measured = chosen.astype(np.float64)
+    np.testing.assert_array_equal(measured.astype(chosen.dtype), chosen)
+    gti = np.array([[start - offset, start - offset + 2]], dtype=float)
+    mjdref = str(Decimal("56658.000777592592592593") + int(offset / 86400))
+    return measured, gti, mjdref
+
+
+def _gapped_nicer():
+    times, _, _, gtis = checked_nicer()
+    start = np.ceil(gtis[0, 0])
+    intervals = np.array([[start, start + .5], [start + 1, start + 1.5]])
+    assert intervals[-1, 1] < gtis[0, 1]
+    keep = np.any((times[:, None] >= intervals[:, 0]) & (times[:, None] < intervals[:, 1]), axis=1)
+    return np.asarray(times[keep] - start, dtype=float), np.asarray(intervals - start, dtype=float)
+
+
+def _phaseogram_exposure(gtis, edges, frequency, nbin):
+    rows = []
+    for lo, hi in zip(edges[:-1], edges[1:], strict=True):
+        live = gtis[(gtis[:, 1] > lo) & (gtis[:, 0] < hi)]
+        clipped = np.column_stack((np.maximum(lo, live[:, 0]), np.minimum(hi, live[:, 1])))
+        rows.append(independent_exposure(clipped, frequency, nbin))
+    return np.asarray(rows)
+
+
 def _reference():
+    events, gtis = _gapped_nicer()
+    phase_edges = np.linspace(0, 1, 5)
+    time_edges = np.linspace(0, 1.5, 4)
+    counts = np.histogram2d(events, pulse_phase(events, 1), bins=(time_edges, phase_edges))[0].astype(np.int64)
+    exposure = _phaseogram_exposure(gtis, time_edges, 1, 4)
     table = Table(
         {
             "index": np.arange(3, dtype=np.int64),
-            "count": np.array([[2, 0, 4, 1], [3, 2, 0, 1], [1, 1, 1, 1]], dtype=np.int64),
-            "exposure": np.array([[0.5, 0, 0.5, 0.5], [0.5] * 4, [1.0] * 4]),
+            "count": counts,
+            "exposure": exposure,
         }
     )
     table["count"].unit = u.ct
     table["exposure"].unit = u.s
-    mask = np.zeros((3, 4), dtype=bool)
-    mask[0, 1] = True
+    mask = exposure == 0
     table["rate"] = MaskedColumn(
-        [[4.0, 0, 8.0, 2.0], [6.0, 4.0, 0, 2.0], [1.0] * 4],
+        np.divide(counts, exposure, out=np.zeros_like(exposure), where=~mask),
         mask=mask, unit=u.ct / u.s,
     )
     metadata = {
-        "pulsar": {"reference_time": "300000000.123456789", "warnings": ["Keep gap"]},
+        "pulsar": {"reference_time": "0", "warnings": ["Keep gap"]},
         "result_identity": {"result_id": "pulsar-id", "backend_session_id": "session"},
     }
     return table, metadata
@@ -87,53 +137,80 @@ def test_exact_reader_rejects_lost_cells_missing_exposure_or_provenance(mutation
     elif mutation == "shape":
         changed.replace_column("count", changed["count"][:, :-1])
     elif mutation == "mask":
-        changed["rate"].mask[0, 1] = False
+        row, column = np.argwhere(changed["rate"].mask)[0]
+        changed["rate"].mask[row, column] = False
     elif mutation == "unit":
         changed["exposure"].unit = u.ms
     else:
-        changed_metadata["pulsar"]["reference_time"] = "300000000.12345678"
+        changed_metadata["pulsar"]["reference_time"] = "0.000000001"
     with pytest.raises(AssertionError):
         reader.assert_exact_export(reference, metadata, changed, changed_metadata)
 
 
 def test_direct_exposure_matches_hand_integrated_partial_cycles_with_a_gap():
     # Relative phases: [0,.375] then [.625,1.25], at2cycles/s.
-    actual = reader.direct_exposure([[10, 10.1875], [10.3125, 10.625]], 2, 10, [0, .25, .5, .75, 1])
+    start = float(rxte_events().gti[0, 0])
+    epoch = str(Decimal.from_float(start))
+    actual = reader.direct_exposure([[start, start + .1875], [start + .3125, start + .625]], 2, epoch, [0, .25, .5, .75, 1])
     np.testing.assert_array_equal(actual, [.25, .0625, .0625, .125])
 
 
 def test_direct_exposure_handles_negative_cycles_and_empty_intersections():
-    actual = reader.direct_exposure([[-.25, .25]], 1, 0, [0, .25, .5, .75, 1])
+    start = float(rxte_events().gti[0, 0])
+    epoch = str(Decimal.from_float(start + .25))
+    actual = reader.direct_exposure([[start, start + .5]], 1, epoch, [0, .25, .5, .75, 1])
     np.testing.assert_array_equal(actual, [.25, 0, 0, .25])
     np.testing.assert_array_equal(reader.direct_exposure([], 1, 0, [0, .5, 1]), [0, 0])
 
 
 def test_phase_histogram_and_time_phase_matrix_preserve_boundaries_and_zero_exposure():
-    events = [0, .125, .25, 1, 1.125, 1.25]
+    events, gtis = _gapped_nicer()
     edges, times = [0, .25, .5, .75, 1], [0, .5, 1, 1.5]
     counts = reader.direct_counts(events, 1, 0, edges)
-    np.testing.assert_array_equal(counts, [4, 2, 0, 0])
-    matrix, exposure = reader.direct_phaseogram(events, [[0, .5], [1, 1.5]], 1, 0, edges, times)
-    np.testing.assert_array_equal(matrix, [[2, 1, 0, 0], [0, 0, 0, 0], [2, 1, 0, 0]])
+    phases = pulse_phase(events, 1)
+    np.testing.assert_array_equal(counts, np.histogram(phases, edges)[0])
+    matrix, exposure = reader.direct_phaseogram(events, gtis, 1, 0, edges, times)
+    np.testing.assert_array_equal(matrix, np.histogram2d(events, phases, bins=(times, edges))[0])
+    np.testing.assert_array_equal(matrix[1], 0)
     np.testing.assert_array_equal(exposure, [[.25, .25, 0, 0], [0, 0, 0, 0], [.25, .25, 0, 0]])
+    # Move a display edge onto an unchanged measured photon. The boundary
+    # belongs to the later row, while the observing windows stay unchanged.
+    boundary = events[events >= 1][0]
+    moved = [0, .5, boundary, 1.5]
+    matrix, _ = reader.direct_phaseogram(events, gtis, 1, 0, edges, moved)
+    np.testing.assert_array_equal(matrix, np.histogram2d(events, phases, bins=(moved, edges))[0])
+    assert matrix[1].sum() == 0 and matrix[2].sum() == np.count_nonzero(events >= boundary)
 
 
 def test_phase_subtraction_at_large_epoch_matches_decimal_oracle():
-    events = np.array([300000000.125, 300000000.375, 300000000.625])
-    actual = reader.phase_coordinates(events, 3.125, "300000000.123456789")
-    expected = reader.decimal_phase_coordinates(events, 3.125, "300000000.123456789")
+    events = np.asarray(rxte_events().time[:3], dtype=float)
+    epoch = str(Decimal.from_float(events[0]) - Decimal("0.00123456789"))
+    actual = reader.phase_coordinates(events, 3.125, epoch)
+    expected = reader.decimal_phase_coordinates(events, 3.125, epoch)
     np.testing.assert_allclose(actual, expected, rtol=0, atol=3e-11)
 
 
 def test_independent_z2_event_sum_has_known_coherent_and_uniform_values():
-    assert reader.direct_z2([0, 1, 2, 3], 1, 0, 2) == pytest.approx(16)
-    assert reader.direct_z2([0, .25, .5, .75], 1, 0, 1) == pytest.approx(0, abs=1e-28)
-    assert reader.direct_binned_z2([4, 0, 0, 0], [.125, .375, .625, .875], 2) == pytest.approx(16)
+    events = np.asarray(rxte_events().time, dtype=float)
+    events -= events[0]
+    fine_phases = pulse_phase(events, 2**20)
+    coherent = events[fine_phases == 0][:4]
+    assert len(coherent) == 4
+    assert reader.direct_z2(coherent, 2**20, 0, 2) == pytest.approx(16)
+    quarter_phases = pulse_phase(events, 2**18)
+    uniform = [events[quarter_phases == phase][0] for phase in (0, .25, .5, .75)]
+    assert reader.direct_z2(uniform, 2**18, 0, 1) == pytest.approx(0, abs=1e-28)
+    profile = reader.direct_counts(coherent, 2**20, 0, np.linspace(0, 1, 5))
+    assert reader.direct_binned_z2(profile, [.125, .375, .625, .875], 2) == pytest.approx(16)
 
 
 def test_independent_epoch_folding_statistic_has_hand_calculated_value():
-    assert reader.direct_ef([1, 1, 1, 1]) == 0
-    assert reader.direct_ef([4, 0, 0, 0]) == 12
+    events = np.asarray(rxte_events().time, dtype=float)
+    phases = pulse_phase(events - events[0], 2**18)
+    uniform = np.histogram([phases[phases == phase][0] for phase in (0, .25, .5, .75)], np.linspace(0, 1, 5))[0]
+    aliased = np.histogram(phases[phases == 0][:4], np.linspace(0, 1, 5))[0]
+    assert reader.direct_ef(uniform) == 0
+    assert reader.direct_ef(aliased) == 12
 
 
 @pytest.mark.parametrize("statistic", [2000.0, 10000.0, 1000000.0])
@@ -151,19 +228,18 @@ def test_reader_does_not_import_any_application_scientific_or_format_module():
 
 
 def _source_snapshot():
-    events = np.array([300000000.125, 300000001.125, 300000001.25])
-    gti = np.array([[300000000.0, 300000002.0]])
+    events, gti, mjdref = _nicer_sample()
     def encode(array):
         return {"encoding": "exact-decimal-numeric-array.v1", "dtype": array.dtype.str,
                 "shape": list(array.shape), "decimal": [str(value) for value in array.flat]}
-    metadata = {"mjdref": 58000.125, "timesys": "TT", "timeref": "LOCAL",
-                "ephem": None, "barycentric_correction_applied": False}
+    metadata = {"mjdref": mjdref, "timesys": "TT", "timeref": "LOCAL",
+                "dt": 4e-8, "ephem": None, "barycentric_correction_applied": False}
     fixture = {"event_times": events.tolist(), "gti": gti.tolist(),
                "timing_metadata": metadata,
                "event_times_float64_le_sha256": hashlib.sha256(events.astype("<f8").tobytes()).hexdigest()}
     snapshot = {"identity": {"name": "coherent", "result_id": "id", "backend_session_id": "session"},
                 "time": encode(events), "gti": encode(gti),
-                "metadata": {**metadata, "mjdref": "58000.125"}, "source_digest": "a" * 64}
+                "metadata": metadata.copy(), "source_digest": fixture["event_times_float64_le_sha256"]}
     return snapshot, fixture
 
 
@@ -192,25 +268,48 @@ def test_native_case_is_still_exactly_preserved_between_export_formats():
         reader.assert_exact_export(reference, metadata, reference, changed_metadata)
 
 
-def test_real_dataservice_fits_ingestion_and_native_json_export_match_declared_fixture(tmp_path, monkeypatch):
-    # These are real production ingress/export calls under synthetic temporary
-    # file-grant credentials.  Expected photons and timing declarations come
-    # from the independent fixture, never from an application timing kernel.
+def test_real_dataservice_fits_ingestion_and_native_json_export_match_observation(tmp_path, grant_session):
+    grant_session.submit(_real_source_export, tmp_path).result()
+
+
+def _real_source_export(tmp_path):
+    # Actual FPMA source selection with original TT LOCAL mission time,
+    # real file-grant ingress and independent native JSON readback.
     from services.data_service import DataService
     from services.io_utility_service import IOUtilityService
     from services.pulsar_products import capture_pulsar_source_snapshot, _export_snapshot
     from services.state_manager import StateManager
-    from services.utility_helpers import issue_file_grant
-
-    fixture_path = _PATH.parent / "create_pulsar_fixture.py"
-    spec = importlib.util.spec_from_file_location("independent_pulsar_fixture", fixture_path)
-    fixture_module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(fixture_module)
+    expected = magnetar_events()
+    original = observation_path()
     selected = tmp_path / "coherent.evt"
-    fixture = fixture_module.create_fixture(selected)
-    monkeypatch.setenv("STINGRAY_FILE_GRANT_SECRET", "synthetic-pulsar-reader-grant-secret-with-more-than-32-characters")
+    with fits.open(original) as hdus:
+        rows = hdus["EVENTS"].data
+        radius = 60 / (abs(hdus["EVENTS"].header["TCDLT38"]) * 3600)
+        region = (rows["X"] - 500.5)**2 + (rows["Y"] - 500.5)**2 <= radius**2
+        energy = 1.62 + 0.04 * rows["PI"]
+        gti = hdus["GTI"].data
+        live = np.zeros(len(rows), dtype=bool)
+        for start, stop in zip(gti["START"], gti["STOP"], strict=True):
+            live |= (rows["TIME"] >= start) & (rows["TIME"] < stop)
+        keep = region & (energy >= 3) & (energy < 79) & live
+        np.testing.assert_array_equal(rows["TIME"][keep], expected.time)
+        np.testing.assert_array_equal(rows["PI"][keep], expected.pi)
+        hdus["EVENTS"].data = rows[keep]
+        hdus.writeto(selected, checksum=True)
+    fixture = {
+        "event_times": np.asarray(expected.time, dtype=float).tolist(),
+        "gti": np.asarray(expected.gti, dtype=float).tolist(),
+        "timing_metadata": {
+            "mjdref": str(expected.mjdref), "timesys": "TT", "timeref": "LOCAL",
+            "ephem": None, "barycentric_correction_applied": False,
+        },
+        "event_times_float64_le_sha256": hashlib.sha256(
+            np.asarray(expected.time, dtype="<f8").tobytes()
+        ).hexdigest(),
+        "photons": len(expected.time),
+    }
     state = StateManager()
-    loaded = DataService(state).load_event_list(str(selected), "coherent", fmt="ogip", high_precision=True, file_grant=issue_file_grant(str(selected), access="read").grant)
+    loaded = DataService(state).load_event_list(str(selected), "coherent", fmt="ogip", high_precision=True, file_grant=grant(selected, "read"))
     assert loaded["success"] is True, loaded
     events = state.get_event_data("coherent")
     identity = {"name": "coherent", "result_id": state.get_event_identity("coherent"), "backend_session_id": state.session_id}
@@ -222,7 +321,7 @@ def test_real_dataservice_fits_ingestion_and_native_json_export_match_declared_f
     assert report["event_times_checked"] == fixture["photons"]
     assert snapshot["metadata"]["timesys"] == raw_timesys
     destination = tmp_path / "native-source.json"
-    exported = IOUtilityService(state).export_object("event_list", "coherent", "json", str(destination), issue_file_grant(str(destination), access="write").grant)
+    exported = IOUtilityService(state).export_object("event_list", "coherent", "json", str(destination), grant(destination, "write"))
     assert exported["success"] is True, exported
     native_report = reader.verify_source_export(destination, fixture, identity)
     assert native_report["native_event_times_checked"] == fixture["photons"]
@@ -232,11 +331,11 @@ def test_real_dataservice_fits_ingestion_and_native_json_export_match_declared_f
 def test_source_snapshot_reader_rejects_coherent_source_or_timebase_changes(mutation):
     snapshot, fixture = _source_snapshot()
     if mutation == "event":
-        snapshot["time"]["decimal"][1] = "300000001.25"
+        snapshot["time"]["decimal"][1] = str(Decimal(snapshot["time"]["decimal"][1]) + Decimal("0.001"))
     elif mutation == "gti":
-        snapshot["gti"]["decimal"][1] = "300000003"
+        snapshot["gti"]["decimal"][1] = str(Decimal(snapshot["gti"]["decimal"][1]) + 1)
     elif mutation == "epoch":
-        snapshot["metadata"]["mjdref"] = "58000.126"
+        snapshot["metadata"]["mjdref"] = str(Decimal(snapshot["metadata"]["mjdref"]) + Decimal(".001"))
     elif mutation == "system":
         snapshot["metadata"]["timesys"] = "TDB"
     else:
@@ -246,14 +345,17 @@ def test_source_snapshot_reader_rejects_coherent_source_or_timebase_changes(muta
 
 
 def _hand_product(kind):
-    """Three photons over two complete cycles, written without app helpers."""
+    """Three measured NICER photons over two selected cycles, independent writer."""
     snapshot, fixture = _source_snapshot()
     fixture.update(schema="stingray-explorer.independent-pulsar-fixture.v1", photons=3, frequency=1.0)
-    epoch = "300000000"
+    epoch = str(int(fixture["gti"][0][0]))
+    times = np.asarray(fixture["event_times"]) - int(epoch)
+    intervals = np.asarray(fixture["gti"]) - int(epoch)
+    edges = np.linspace(0, 1, 5)
     effective = {"reference_time": epoch, "nbin": 4}
     inference = {
         "local_p_values": [None], "local_log_p_values": [None],
-        "local_probability_status": ["unavailable_sparse_asymptotic_reference"],
+        "local_probability_status": ["unavailable_quantized_event_times"],
         "global_p_value": None, "independent_trials": None,
         "global_probability_status": "unavailable_without_search_calibration",
         "null_model": "homogeneous_poisson_with_uniform_phase_exposure",
@@ -282,23 +384,28 @@ def _hand_product(kind):
         "inference": inference, "candidates": [],
     }
     if kind == "search":
-        statistics = np.array([11 / 3, 11 / 3, 1.0])
-        counts = np.array([[1, 0, 2, 0], [2, 1, 0, 0], [1, 0, 1, 1]])
+        frequencies = np.array([.5, 1, 1.5])
+        counts = np.array([np.histogram(pulse_phase(times, f), edges)[0] for f in frequencies])
+        statistics = np.array([ef_profile_stat(profile) for profile in counts])
+        windows = np.array([independent_exposure(intervals, f, 4) for f in frequencies])
+        assert int(np.argmax(statistics)) == 1
         for key in ("local_p_values", "local_log_p_values", "local_probability_status"):
             inference[key] = inference[key] * 3
         record["candidates"] = [{"rank": 1, "index": 1, "frequency": 1.0,
-                                 "statistic": 11 / 3, "local_p_value": None,
-                                 "local_probability_status": "unavailable_sparse_asymptotic_reference"}]
+                                 "statistic": float(statistics[1]), "local_p_value": None,
+                                 "local_probability_status": "unavailable_quantized_event_times"}]
         table = Table({"index": np.arange(3), "frequencies": [.5, 1.0, 1.5], "statistics": statistics,
-                       "count_profiles": counts, "exposure_profiles": np.full((3, 4), .5),
+                       "count_profiles": counts, "exposure_profiles": windows,
                        "phase_exposure_uniform": np.ones(3, dtype=np.uint8)})
         for name in ("local_p_values", "local_log_p_values"):
             table[name] = MaskedColumn(np.zeros(3), mask=np.ones(3, dtype=bool))
         auxiliary = {"harmonic_cos_sums": [[], [], []], "harmonic_sin_sums": [[], [], []]}
     else:
-        counts, exposure = np.array([2, 1, 0, 0]), np.full(4, .5)
+        phase = pulse_phase(times, 1)
+        counts = np.histogram(phase, edges)[0]
+        exposure = independent_exposure(intervals, 1, 4)
         rate, error = counts / exposure, np.sqrt(counts) / exposure
-        record["statistic"] = 11 / 3
+        record["statistic"] = float(ef_profile_stat(counts))
         profile = {"phase_edges": [0, .25, .5, .75, 1], "phase_centers": [.125, .375, .625, .875],
                    "counts": counts.tolist(), "exposure": exposure.tolist(),
                    "rate": rate.tolist(), "rate_error": error.tolist(), "valid_exposure": [True] * 4}
@@ -308,8 +415,9 @@ def _hand_product(kind):
                            "valid_exposure": np.ones(4, dtype=np.uint8)})
             auxiliary = {"phase_edges": profile["phase_edges"]}
         else:
-            matrix = np.array([[1, 0, 0, 0], [0, 0, 0, 0], [1, 1, 0, 0], [0, 0, 0, 0]])
-            window = np.array([[.25, .25, 0, 0], [0, 0, .25, .25], [.25, .25, 0, 0], [0, 0, .25, .25]])
+            time_edges = np.linspace(0, 2, 5)
+            matrix = np.histogram2d(times, phase, bins=(time_edges, edges))[0].astype(np.int64)
+            window = _phaseogram_exposure(intervals, time_edges, 1, 4)
             valid = window > 0
             table = Table({"index": np.arange(4), "time_centers": [.25, .75, 1.25, 1.75],
                            "counts_matrix": matrix, "exposure_matrix": window})
@@ -346,7 +454,8 @@ def test_product_oracle_rejects_coherent_but_wrong_physics_or_inference(mutation
     elif mutation == "probability":
         metadata["pulsar_product"]["inference"]["global_p_value"] = .01
     elif mutation == "source":
-        metadata["pulsar_product"]["input_snapshot"]["time"]["decimal"][1] = "300000001.25"
+        snapshot_times = metadata["pulsar_product"]["input_snapshot"]["time"]["decimal"]
+        snapshot_times[1] = str(Decimal(snapshot_times[1]) + Decimal(".001"))
     elif mutation == "candidate":
         metadata["pulsar_product"]["candidates"][0]["frequency"] = .5
     elif mutation == "unit":
