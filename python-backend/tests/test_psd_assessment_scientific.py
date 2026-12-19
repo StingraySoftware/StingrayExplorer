@@ -5,7 +5,9 @@ simplex geometry and binomial counting. They do not use Stingray calibration
 code or assert uniformity of posterior-predictive tail probabilities.
 """
 
+import json
 from copy import deepcopy
+from hashlib import sha256
 from decimal import Decimal, localcontext
 from math import comb, floor
 from functools import lru_cache
@@ -16,7 +18,12 @@ from scipy.optimize import brentq
 from scipy.stats import beta, chi2, gamma
 from stingray import AveragedPowerspectrum
 
-from tests.mission_rxte import reference_events
+from models.event_selection import EventSelection
+from services.modeling_service import eligible_psd
+from services.spectrum_service import SpectrumService
+from services.state_manager import StateManager
+from tests.check_rxte_red_noise import CATALOG
+from tests.mission_rxte import load_observation, reference_events
 
 from services.psd_assessment_math import (
     assess_psd,
@@ -482,7 +489,7 @@ def _fit_record(name, model, parameters, frequency, powers, averages, parent):
     assert result["convergence"]["success"], result["convergence"]
     return build_psd_fit_record(
         name=name,
-        backend_session_id="assessment-scientific-session",
+        backend_session_id=parent["backend_session_id"],
         parent_name="original-spectrum",
         parent_identity=parent,
         request_dict={
@@ -497,21 +504,31 @@ def _fit_record(name, model, parameters, frequency, powers, averages, parent):
         freq=frequency,
         power=powers,
         m=averages,
-        frequency_indices=np.arange(len(frequency)),
+        frequency_indices=np.rint(frequency / np.diff(frequency)[0]).astype(int) - 1,
         norm="leahy",
     )
 
 
-def _alternative_record(null, *, free_search=False, centroid=5.0, width=1.0):
+def _alternative_record(
+    null, *, free_search=False, centroid=5.0, width=1.0, low_frequency=False
+):
     parameters = {
         row["name"]: {key: row[key] for key in ("value", "lower", "upper", "fixed")}
         for row in null["parameters"]
     }
-    parameters.update(
-        lorentzian_amplitude=_parameter(0.0, 0.0, 30.0),
-        lorentzian_frequency=_parameter(centroid, 2.0, 8.0, not free_search),
-        lorentzian_fwhm=_parameter(width, 0.5, 2.0, not free_search),
-    )
+    if low_frequency:
+        df = float(null["freq"][0])
+        parameters.update(
+            lorentzian_amplitude=_parameter(0.0, 0.0, 2000.0),
+            lorentzian_frequency=_parameter(df, df, df, True),
+            lorentzian_fwhm=_parameter(2 * df, 2 * df, 2 * df, True),
+        )
+    else:
+        parameters.update(
+            lorentzian_amplitude=_parameter(0.0, 0.0, 30.0),
+            lorentzian_frequency=_parameter(centroid, 2.0, 8.0, not free_search),
+            lorentzian_fwhm=_parameter(width, 0.5, 2.0, not free_search),
+        )
     return _fit_record(
         "alternative-fit",
         "power_law_lorentzian_constant",
@@ -523,25 +540,33 @@ def _alternative_record(null, *, free_search=False, centroid=5.0, width=1.0):
     )
 
 
-def _real_parent_inputs(powers, *, parameters=None, priors=None):
-    frequency = np.linspace(1.0, 9.0, len(powers))
+def _real_parent_inputs(
+    parent,
+    frequency,
+    powers,
+    averages,
+    *,
+    parameters=None,
+    priors=None,
+    low_frequency=False,
+):
+    upper = 200.0 if low_frequency else 20.0
     parameters = parameters or {
-        "noise": _parameter(2.0, 0.1, 20.0),
+        "noise": _parameter(2.0, 0.1, upper),
         "continuum_amplitude": _parameter(0.0, 0.0, 0.0, True),
         "continuum_index": _parameter(1.0, 1.0, 1.0, True),
     }
-    parent = {
-        "schema": "stingray-explorer.spectrum-result.v1",
-        "result_id": "original-assessment-spectrum",
-        "backend_session_id": "assessment-scientific-session",
-        "warnings": ["Original sampling warning retained"],
-        "provenance": {"operation": "averaged_power_spectrum"},
-    }
     null = _fit_record(
-        "null-fit", "power_law_constant", parameters, frequency, powers, 8, parent
+        "null-fit",
+        "power_law_constant",
+        parameters,
+        frequency,
+        powers,
+        averages,
+        parent,
     )
-    alternative = _alternative_record(null)
-    priors = priors or {"noise": {"kind": "log_uniform", "lower": 0.1, "upper": 20.0}}
+    alternative = _alternative_record(null, low_frequency=low_frequency)
+    priors = priors or {"noise": {"kind": "log_uniform", "lower": 0.1, "upper": upper}}
     controls = {
         "walkers": 8,
         "warmup_steps": 400,
@@ -552,7 +577,7 @@ def _real_parent_inputs(powers, *, parameters=None, priors=None):
     posterior_math = sample_psd_posterior(
         frequency,
         powers,
-        8,
+        averages,
         "power_law_constant",
         null["parameters"],
         priors,
@@ -561,7 +586,7 @@ def _real_parent_inputs(powers, *, parameters=None, priors=None):
     assert posterior_math["diagnostics"]["status"] == "adequate"
     posterior = build_psd_posterior_record(
         name="continuum-posterior",
-        backend_session_id="assessment-scientific-session",
+        backend_session_id=parent["backend_session_id"],
         parent_fit=null,
         request_dict={
             "fit_name": null["name"],
@@ -577,33 +602,79 @@ def _real_parent_inputs(powers, *, parameters=None, priors=None):
 
 @pytest.fixture(scope="module")
 def real_inputs():
-    """Genuine validated fit/posterior products, not claimed synthetic diagnostics."""
-    return _real_parent_inputs(np.full(33, 2.0))
+    """First 32 s of the common RXTE M82 window, 1 to 9 Hz inclusive."""
+    state = StateManager()
+    load_observation(state)
+    events = reference_events()
+    origin = events.gti[0, 0]
+    selection = EventSelection(time_intervals=[(origin, origin + 32)])
+    created = SpectrumService(state).create_averaged_power_spectrum(
+        "m82",
+        dt=1 / 32,
+        segment_size=4,
+        selection=selection,
+        norm="leahy",
+        output_name="original-spectrum",
+    )
+    assert created["success"], created
+    ps = state.get_spectrum_data("original-spectrum")
+    parent, frequency, powers, averages = eligible_psd(ps)
+    counts = np.diff(np.searchsorted(events.time, origin + np.arange(1025) / 32))
+    curve = events.to_lc(dt=1 / 32)[:1024]
+    np.testing.assert_array_equal(curve.counts, counts)
+    direct = AveragedPowerspectrum.from_lightcurve(
+        curve, segment_size=4, norm="leahy", silent=True
+    )
+    reference = (
+        2
+        * np.sum(abs(np.fft.rfft(counts.reshape(8, 128))) ** 2, axis=0)[1:-1]
+        / counts.sum()
+    )
+    assert averages == direct.m == 8
+    for result in (direct, ps):
+        np.testing.assert_array_equal(result.freq, np.fft.rfftfreq(128, 1 / 32)[1:-1])
+        np.testing.assert_allclose(result.power, reference, rtol=2e-13)
+        np.testing.assert_allclose(result.power_err, reference / np.sqrt(8), rtol=2e-13)
+    band = (frequency >= 1) & (frequency <= 9)
+    assert band.sum() == 33
+    return _real_parent_inputs(parent, frequency[band], powers[band], averages)
+
+
+def _cyg_band():
+    """Verified total-count spectrum from tests.check_rxte_red_noise."""
+    data = CATALOG.read_text(encoding="utf-8")
+    assert (
+        sha256(data.encode()).hexdigest()
+        == "e7c5d436911c255ebf810741439599ad4442f7528db1e6c5ae6af87c1e7d1200"
+    )
+    record = json.loads(data)
+    assert record["m"] == 80 and record["norm"] == "leahy"
+    freq = np.asarray(record["freq_hz"])
+    powers = np.asarray(record["power"])
+    np.testing.assert_array_equal(freq, np.fft.rfftfreq(128)[1:-1])
+    np.testing.assert_allclose(record["power_err"], powers / np.sqrt(80), rtol=2e-13)
+    return record["identity"], freq[:33], powers[:33], record["m"]
 
 
 @pytest.fixture(scope="module")
-def injected_inputs():
-    frequency = np.linspace(1.0, 9.0, 33)
-    mean = 2.0 + 12.0 / (1 + 4 * ((frequency - 5.0) / 1.0) ** 2)
-    powers = np.random.default_rng(743819).gamma(8, mean / 8)
-    return _real_parent_inputs(powers)
+def excess_inputs():
+    return _real_parent_inputs(*_cyg_band(), low_frequency=True)
 
 
 @pytest.fixture(scope="module")
 def red_continuum_inputs():
-    frequency = np.linspace(1.0, 9.0, 33)
-    mean = 1.2 + 25.0 * frequency**-1.7
-    powers = np.random.default_rng(743817).gamma(8, mean / 8)
     parameters = {
         "noise": _parameter(1.2, 1.2, 1.2, True),
-        "continuum_amplitude": _parameter(25.0, 1.0, 100.0),
-        "continuum_index": _parameter(1.7, 0.2, 3.0),
+        "continuum_amplitude": _parameter(0.9, 0.001, 100.0),
+        "continuum_index": _parameter(1.1, 0.2, 3.0),
     }
     priors = {
-        "continuum_amplitude": {"kind": "log_uniform", "lower": 1.0, "upper": 100.0},
+        "continuum_amplitude": {"kind": "log_uniform", "lower": 0.001, "upper": 100.0},
         "continuum_index": {"kind": "uniform", "lower": 0.2, "upper": 3.0},
     }
-    return _real_parent_inputs(powers, parameters=parameters, priors=priors)
+    return _real_parent_inputs(
+        *_cyg_band(), parameters=parameters, priors=priors, low_frequency=True
+    )
 
 
 def _same_nested(actual, expected):
@@ -699,7 +770,8 @@ def test_real_refits_replay_every_gamma_draw_and_full_physical_density(real_inpu
         )
         assert trials["highest_outlier_frequency"][index] == frequency[maximum]
     assert generator.bit_generator.state == result["rng"]["power_final_state"]
-    assert "Original sampling warning retained" in result["warnings"]
+    assert any("resolution" in msg for msg in null["warnings"])
+    assert set(null["warnings"]) <= set(result["warnings"])
     assert any("empirical posterior" in item for item in result["limitations"])
     for key in ("lrt", "highest_outlier"):
         summary = result["tail"][key]
@@ -787,11 +859,12 @@ def test_varying_red_continuum_draws_preserve_physical_order_and_full_gamma_repl
     assert generator.bit_generator.state == result["rng"]["power_final_state"]
 
 
-def test_observed_fixed_template_injection_is_detectable_with_finite_mc_precision(
-    injected_inputs,
+def test_observed_low_frequency_excess_is_detectable_with_finite_mc_precision(
+    excess_inputs,
 ):
+    """Cyg X-2 has red noise. Rejecting a flat continuum does not identify a QPO."""
     result = assess_psd(
-        *injected_inputs, simulations=32, seed=59127, starts=1, max_iterations=200
+        *excess_inputs, simulations=32, seed=59127, starts=1, max_iterations=200
     )
     observed = result["observed"]
     null = observed["null_fit"]
@@ -1074,10 +1147,9 @@ def test_cancellation_propagates_before_and_during_the_real_replicated_experimen
 def test_stored_refit_score_is_checked_against_actual_gamma_mle_not_claimed_metadata(
     forgery,
 ):
-    frequency = np.linspace(1.0, 9.0, 17)
-    power = np.full(len(frequency), 2.0)
+    frequency, power = (values[:17] for values in _leahy(8))
     parameters = {
-        "noise": _parameter(1.5, 0.1, 20.0),
+        "noise": _parameter(float(power.mean()), 0.1, 20.0),
         "continuum_amplitude": _parameter(0.0, 0.0, 0.0, True),
         "continuum_index": _parameter(1.0, 1.0, 1.0, True),
     }
