@@ -36,7 +36,7 @@ def allowed_power_requests(state, action):
     if action == "power-spectrum":
         dataset = state.get_event_identity("m82")
         requests = [single_request(dataset, name) for name in (
-            "m82_ps", "m82_norm", "m82_log", "m82_signed", "m82_again", "m82_restart",
+            "m82_ps", "m82_norm", "m82_log", "m82_signed", "m82_again", "m82_restart", "m82_limits",
         )]
         requests.append(single_request(dataset, "m82_ps", "frac"))
         requests.append(single_request(dataset, "m82_again", "frac"))
@@ -72,6 +72,17 @@ def allowed_power_requests(state, action):
         requests.append(dict(**source, output_name="m82_signed_nsub"))
     if action == "white-noise-level" and (source := parent("m82_ps")):
         requests.append(source)
+    if source := parent("m82_limits"):
+        if action == "band-rms":
+            requests.extend([
+                dict(**source, min_freq=8, max_freq=10, noise="custom", noise_level=1.95),
+                dict(**source, min_freq=4, max_freq=6, noise="custom", noise_level=1.95),
+            ])
+        if action == "modulation-upper-limit":
+            requests.extend([
+                dict(**source, min_freq=8, max_freq=10, confidence=.95),
+                dict(**source, min_freq=.25, max_freq=1, confidence=.95),
+            ])
     if action == "significant-powers":
         for name in ("m82_ps", "m82_band"):
             if source := parent(name):

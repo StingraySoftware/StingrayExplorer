@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ApiResponse } from '@/api/client';
+import { analysisFailure } from '@/api/analysisFailure';
 import { captureBackendEpoch, isBackendEpochCurrent } from '@/api/backendEpoch';
 import { beginWorkspaceRequest } from '@/api/workspaceChanges';
 import {
@@ -90,7 +91,7 @@ export function useSpectrumDiagnostic<T extends { name: string; result_id: strin
         return true;
       }
       setAttempt({ ...attemptIdentity, loading: false,
-        error: response.error || response.message || fallbackError });
+        error: analysisFailure(response, fallbackError) });
     } catch (error) {
       if (!isCurrent()) return false;
       setAttempt({ ...attemptIdentity, loading: false,

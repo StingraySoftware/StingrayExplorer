@@ -12,6 +12,7 @@ import {
   subscribeAnalysis,
 } from '@/api/projectResults';
 import { ApiResponse } from '@/api/client';
+import { analysisFailure } from '@/api/analysisFailure';
 import { captureBackendEpoch, isBackendEpochCurrent } from '@/api/backendEpoch';
 import { useBackendContext } from '@/context/BackendContext';
 import { useUIStore } from '@/store/uiStore';
@@ -123,12 +124,7 @@ export function useAnalysisRunner<T>(label: string) {
           type: 'success', title: label, message: response.message || 'Done',
         });
       } else {
-        // ErrorHandler returns a user message alongside a diagnostic string
-        // containing exception type, request context and dataset names.
-        // Other endpoints may put the actionable detail only in error.
-        const message = response.error?.startsWith('Exception:') && response.message
-          ? response.message
-          : response.error || response.message || 'Operation failed';
+        const message = analysisFailure(response);
         const accepted = failAnalysisRequest(request, message, response.warnings ?? []);
         if (accepted && mounted.current) addNotification({ type: 'error', title: label, message });
       }

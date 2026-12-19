@@ -2,14 +2,17 @@
 
 import numpy as np
 import pytest
-from scipy.stats import norm
+from packaging.version import Version
+from scipy.optimize import brentq
+from scipy.stats import ncx2, norm
+import stingray
 from stingray import Powerspectrum, stats
 
 from models.event_selection import EventSelection
 from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
 from tests.mission_rxte import load_observation, reference_events
-from tests.rxte_power_cases import single_request
+from tests.rxte_power_cases import allowed_power_requests, single_request
 
 
 @pytest.mark.parametrize("filtered", [False, True])
@@ -82,3 +85,62 @@ def test_m82_single_trial_and_corrected_peaks(filtered):
             assert row["log_p_value"] == pytest.approx(np.log(prob), abs=log_error)
             sigma = norm.isf(prob)
             assert row["sigma"] == pytest.approx(sigma, abs=log_error * prob / norm.pdf(sigma))
+
+
+def test_m82_single_custom_rms_and_limit():
+    state = StateManager()
+    load_observation(state)
+    service = SpectrumService(state)
+    request = single_request(state.get_event_identity("m82"), "m82_limits")
+    assert service.create_power_spectrum(**request)["success"]
+    events = reference_events()
+    direct = Powerspectrum(events.to_lc(1 / 16), norm="leahy")
+    times = events.time - events.gti[0, 0]
+    counts = np.diff(np.searchsorted(times, np.arange(1585) / 16))
+    photons = counts.sum()
+    powers = 2 * abs(np.fft.rfft(counts)[1:-1]) ** 2 / photons
+    # Match the represented frequency centres used in Stingray comparisons.
+    # In particular, 594 * (1/99) is just above 6 Hz in binary64.
+    frequencies = np.arange(1, 792) * (1 / 99)
+    np.testing.assert_array_equal(frequencies, direct.freq)
+    results = {}
+    for action in ("band-rms", "modulation-upper-limit"):
+        invalid, valid = allowed_power_requests(state, action)
+        run = getattr(service, action.replace("-", "_"))
+        assert not run(**invalid)["success"]
+        reply = run(**valid)
+        assert reply["success"], reply
+        results[action] = reply["data"]
+
+    rms = results["band-rms"]
+    assert rms["band"] == [4, 6] and rms["white_noise_level"] == 1.95
+    chosen = powers[(frequencies >= 4) & (frequencies <= 6)]
+    assert chosen.size == rms["n_bins"] == 198
+    amplitude = np.sqrt((chosen - 1.95).sum() / photons)
+    # Stingray estimates the M=1 uncertainty from complete groups of four
+    # powers, rescaled for the two omitted samples at the end.
+    groups = chosen[:196].reshape(-1, 4).mean(axis=1)
+    error = np.linalg.norm(groups) * (198 / 196) / (photons * amplitude)
+    measured = [rms["rms"], rms["rms_err"]]
+    np.testing.assert_allclose(measured, direct.compute_rms(4, 6, 1.95), rtol=2e-12)
+    np.testing.assert_allclose(measured, [amplitude, error], rtol=2e-12)
+    overlap = np.maximum(0, np.minimum(6, frequencies + 1 / 198) - np.maximum(4, frequencies - 1 / 198))
+    np.testing.assert_allclose(
+        [rms["integrated_power"], rms["integrated_power_err"]],
+        [(powers - 1.95) @ overlap, np.linalg.norm(powers * overlap)], rtol=2e-12,
+    )
+
+    limit = results["modulation-upper-limit"]
+    assert limit["band"] == [.25, 1] and limit["confidence"] == .95
+    peak = np.argmax(np.where((frequencies >= .25) & (frequencies <= 1), powers, -np.inf))
+    assert peak == 43 and limit["peak_frequency"] == frequencies[peak]
+    signal = brentq(lambda p: ncx2.cdf(powers[peak], 2, p) - .05, 0, 100)
+    amp = np.sqrt(2 * signal / photons / .773) / np.sinc(frequencies[peak] / (2 * frequencies[-1]))
+    # Older releases invert the quantile using a different iterative solver.
+    np.testing.assert_allclose(
+        [limit["signal_power_upper_limit"], limit["amplitude_upper_limit"],
+         limit["pulsed_fraction_upper_limit"]],
+        [signal, amp, 2 * amp / (1 + amp)], rtol=2e-8, atol=0,
+    )
+    if Version(stingray.__version__) >= Version("2.3.0"):
+        np.testing.assert_allclose(direct.modulation_upper_limit(fmin=.25, fmax=1, c=.95), amp, rtol=2e-12)

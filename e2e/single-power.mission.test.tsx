@@ -327,6 +327,63 @@ it('keeps the original RXTE plot read-only when another spectrum takes its name'
   await checkReadOnly(data);
 });
 
+it('explains an out-of-range RXTE custom rms band without printing exception context', async () => {
+  const { reopen, data } = await compute('m82_limits');
+  change('From (Hz)', '8');
+  change('To (Hz)', '6');
+  expect(button('Compute rms')).toBeDisabled();
+  change('To (Hz)', '10');
+  await userEvent.click(screen.getByLabelText('Noise'));
+  await userEvent.click(await screen.findByRole('option', { name: 'Subtract a custom level' }));
+  expect(button('Compute rms')).toBeDisabled();
+  change('Noise level', '-1');
+  expect(button('Compute rms')).toBeDisabled();
+  change('Noise level', '1.95');
+  await userEvent.click(button('Compute rms'));
+  const failure = await screen.findByText(/8-10 Hz is outside/);
+  expect(failure).not.toHaveTextContent(/Exception:|ValueError|m82_limits/);
+  change('From (Hz)', '4');
+  change('To (Hz)', '6');
+  await userEvent.click(button('Compute rms'));
+  const rms = await screen.findByLabelText('Band rms result');
+  expect(rms).toHaveTextContent('rms 4–6 Hz: 5.30 ± 8.5 %');
+  expect(rms).toHaveTextContent('RMS uses 198 center-selected bins');
+  expect(rms).toHaveTextContent('noise 1.950');
+  expect(rms).toHaveTextContent(/whole bins whose centers lie in the band/);
+  expect(rms).toHaveTextContent(/only the overlapping parts of boundary bins/);
+  expect(rms).toHaveTextContent('All power spectral bins have M<30.');
+  expect(failure).not.toBeInTheDocument();
+
+  change('Search from (Hz)', '8');
+  change('Search to (Hz)', '6');
+  expect(button('Compute upper limit')).toBeDisabled();
+  change('Search to (Hz)', '10');
+  await userEvent.click(button('Compute upper limit'));
+  const empty = await screen.findByText(/There are no frequency bins in this band/);
+  expect(empty).not.toHaveTextContent(/Exception:|ValueError|m82_limits/);
+  change('Search from (Hz)', '0.25');
+  change('Search to (Hz)', '1');
+  change('Confidence', '1');
+  expect(button('Compute upper limit')).toBeDisabled();
+  change('Confidence', '0.95');
+  await userEvent.click(button('Compute upper limit'));
+  const limit = await screen.findByLabelText('Modulation upper limit result');
+  expect(limit).toHaveTextContent('Amplitude < 0.143, pulsed fraction < 25.0 % (95 % confidence)');
+  expect(limit).toHaveTextContent(/13.4 .* at 0.444444 Hz/);
+  expect(empty).not.toBeInTheDocument();
+  const inputs = Object.entries(savedAnalyses()).filter(([k]) => k.startsWith('__diagnostic__:'))
+    .map(([, item]) => item.resultInputs);
+  const source = { name: data.name, expected_result_id: data.result_id };
+  expect(inputs).toEqual(expect.arrayContaining([
+    { ...source, min_freq: 4, max_freq: 6, noise: 'custom', noise_level: 1.95 },
+    { ...source, min_freq: 0.25, max_freq: 1, confidence: 0.95 },
+  ]));
+  const summary = [rms.textContent, limit.textContent];
+  reopen();
+  expect(screen.getByLabelText('Band rms result').textContent).toBe(summary[0]);
+  expect(screen.getByLabelText('Modulation upper limit result').textContent).toBe(summary[1]);
+});
+
 it('keeps the RXTE plot read-only through a real backend restart on the same port', async () => {
   const { data } = await compute('m82_restart');
   const original = await backend.source.getBackendStatus();
