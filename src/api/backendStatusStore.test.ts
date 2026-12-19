@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { BackendStatusStore } from '../../electron/backendStatus';
 import { backendStateFromStatus } from '@/hooks/useBackendStatus';
+import type { BackendStatus } from '@/types/backendStatus';
 
 describe('BackendStatusStore', () => {
   it('withdraws the port during shutdown without declaring the process dead', () => {
@@ -20,8 +21,8 @@ describe('BackendStatusStore', () => {
   });
 
   it('owns an atomic, monotonically revisioned lifecycle snapshot', () => {
-    const notify = vi.fn();
-    const store = new BackendStatusStore(notify);
+    const observed: BackendStatus[] = [];
+    const store = new BackendStatusStore(next => observed.push(next));
 
     expect(store.getSnapshot()).toEqual({
       revision: 0,
@@ -53,8 +54,8 @@ describe('BackendStatusStore', () => {
       error: 'backend failed',
     });
 
-    expect(notify).toHaveBeenCalledTimes(3);
-    expect(notify).toHaveBeenLastCalledWith(store.getSnapshot());
+    expect(observed).toHaveLength(3);
+    expect(observed.at(-1)).toEqual(store.getSnapshot());
   });
 
   it('does not expose its stored snapshot for external mutation', () => {
