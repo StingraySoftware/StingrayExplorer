@@ -45,6 +45,30 @@ and confirm that a second submission leaves the original intact.
 Closing the test process input stops the listener. Native window and
 package checks remain separate.
 
+## Native colour diagrams
+
+Load the unchanged `xte_gx_test.evt.gz` as `m82` in OGIP mode. Select it in
+QuickLook → Colour Diagrams. Keep the default energy bands, without further
+event selection. Store the default 16 s calculation as `default16`, then use
+2 s for `sparse2`. Enable background processing and run 0.01 s as
+`short10ms`. Wait for the worker to finish. Disable background processing
+and Colour 2, enable one segment per good-time interval and store as
+`ccd run`. Save to a new project with that result still visible.
+
+```sh
+cd python-backend
+python -m tests.check_rxte_colour_forms /path/to/color.srproj
+```
+
+The check compares the stored observation and dataset identity, all four
+sets of bands, segment times, ratios, intensities and uncertainties with
+[Stingray EventList](https://docs.stingray.science/en/stable/_modules/stingray/events.html)
+and independent photon counts. The 10 ms run uses seconds from the first
+GTI start and converts edges back to the observation clock for display.
+Only seven first colours and eleven second colours are finite. None share
+a segment, so the colour-colour diagram has no points. All 466 intensities
+remain available.
+
 ## Manual RXTE first run
 
 Follow [Try the bundled event list](../docs/source/data.rst) in a fresh

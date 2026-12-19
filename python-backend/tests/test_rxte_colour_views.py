@@ -17,8 +17,10 @@ from tests.test_rxte_rms_views import in_good_time
 
 
 def verify(events, request, data):
-    events.dt = 0  # Segment unbinned photons by time, including on 2.2.
     dt = request["segment_size"]
+    origin = events.gti[0, 0] if dt == 0.01 else 0
+    events = events.shift(-origin)
+    events.dt = 0  # Segment unbinned photons by time, including on 2.2.
     start, stop = events.gti[0]
     edges = (
         events.gti[0]
@@ -28,28 +30,42 @@ def verify(events, request, data):
     assert data["band_unit"] == "keV" and not data["use_pi"]
     assert data["hid_color"] == request["hid_color"]
     assert data["segment_size"] == dt
-    assert data["n_segments"] == len(edges) - 1 and not data["n_skipped_segments"]
-    assert data["exposure_used"] == edges[-1] - start
+    kept = np.diff(np.searchsorted(events.time, edges)) > 1
+    assert data["n_segments"] == kept.sum()
+    assert data["n_skipped_segments"] == (~kept).sum()
+    if dt == 0.01:
+        assert kept.sum() == 466
+        assert data["exposure_used"] == pytest.approx(466 * dt, rel=2e-12)
+    else:
+        assert kept.all()
+        assert data["exposure_used"] == edges[-1] - start
     assert data["exposure_total"] == stop - start
 
     def counts(band):
         good = (events.energy >= band[0]) & (events.energy < band[1])
-        return np.diff(np.searchsorted(events.time[good], edges))
+        return np.diff(np.searchsorted(events.time[good], edges))[kept]
 
-    def compare(field, direct, expected):
+    def compare(field, direct, expected, rtol=2e-15):
         actual = np.asarray(data[field], float)
         np.testing.assert_array_equal(actual, np.asarray(direct, float))
-        np.testing.assert_allclose(actual, expected, rtol=2e-15, atol=0)
+        np.testing.assert_allclose(actual, expected, rtol=rtol, atol=0)
 
     total = request["intensity_band"]
     assert data["intensity_band"] == total
     t0, t1, rate, err = events.get_intensity_evolution(total, dt)
-    compare("start", t0, edges[:-1])
-    compare("stop", t1, edges[1:])
-    compare("time", (t0 + t1) / 2, edges[:-1] + np.diff(edges) / 2)
+    compare("start", origin + t0[kept], origin + edges[:-1][kept])
+    compare("stop", origin + t1[kept], origin + edges[1:][kept])
+    compare(
+        "time",
+        origin + (t0[kept] + t1[kept]) / 2,
+        origin + (edges[:-1] + np.diff(edges) / 2)[kept],
+    )
     n = counts(total)
-    compare("intensity", rate, n / np.diff(edges))
-    compare("intensity_error", err, np.sqrt(n) / np.diff(edges))
+    # At 10 ms Stingray divides by stop - start, rounded at up to 99 s.
+    width = dt if dt is not None else stop - start
+    tol = 2e-12 if dt == 0.01 else 2e-15
+    compare("intensity", rate, n / width, tol)
+    compare("intensity_error", err, np.sqrt(n) / width, tol)
     for key in ("color1", "color2"):
         soft = request.get(key + "_soft")
         hard = request.get(key + "_hard")
