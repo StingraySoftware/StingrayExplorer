@@ -973,6 +973,41 @@ def attach_native_observation_identities(
     return validate_simulated_native_outputs(record, lightcurve, events, spectrum)
 
 
+def _validate_native_relative_clock(obj):
+    """The generator's clock is relative, without an absolute time solution."""
+    epoch = getattr(obj, "mjdref", None)
+    if np.ma.is_masked(epoch) or epoch not in (0, None):
+        _fail("native simulated observation reference epoch")
+    for field in ("timesys", "timeref", "ephem"):
+        value = getattr(obj, field, None)
+        if value is not None and (
+            not isinstance(value, str)
+            or value.strip().upper() not in ("", "UNKNOWN", "NONE", "UNDEFINED", "N/A")
+        ):
+            _fail("native simulated observation clock declaration " + field)
+
+
+def _validate_native_poisson_errors(curve):
+    # A Stingray light curve may defer computing its Poisson uncertainties.
+    # Validate any cached arrays without materializing or altering them on
+    # an object held by the project or a concurrent reader.
+    raw = getattr(curve, "_counts_err", None)
+    rate = getattr(curve, "_countrate_err", None)
+    if raw is None and rate is None:
+        return
+    from stingray.utils import poisson_symmetrical_errors
+
+    expected = poisson_symmetrical_errors(curve.counts)
+    for actual, reference, field in (
+        (raw, expected, "native light curve count errors"),
+        (rate, expected / curve.dt, "native light curve count-rate errors"),
+    ):
+        if actual is not None:
+            if np.ma.is_masked(actual):
+                _fail(field)
+            _close(actual, reference, field, rtol=1e-12, atol=0)
+
+
 def validate_simulated_native_outputs(
     record,
     lightcurve=None,
@@ -993,9 +1028,11 @@ def validate_simulated_native_outputs(
             continue
         if descriptor is None:
             _fail("unexpected native " + role)
+        _validate_native_relative_clock(obj)
         if role == "lightcurve":
             if (
                 type(obj) is not stingray.Lightcurve
+                or any(np.ma.is_masked(value) for value in (obj.time, obj.counts, obj.gti))
                 or not np.array_equal(obj.time, np.asarray(record["time"])[mask])
                 or not np.array_equal(obj.counts, np.asarray(record["counts"])[mask])
                 or obj.dt != effective["dt"]
@@ -1007,13 +1044,17 @@ def validate_simulated_native_outputs(
                 )
             ):
                 _fail("native light curve disagrees with full observation")
+            _validate_native_poisson_errors(obj)
         elif role == "events":
             native_times = getattr(obj, "time", None)
             if native_times is None and len(record["events"]) == 0:
                 native_times = np.empty(0, dtype=float)
             if (
                 type(obj) is not stingray.EventList
+                or np.ma.is_masked(native_times)
+                or np.ma.is_masked(obj.gti)
                 or not np.array_equal(native_times, record["events"])
+                or obj.dt != 0
                 or not np.array_equal(obj.gti, record["gti"])
                 or not _equal(
                     getattr(obj, "event_lineage", None), _native_identity(record, role)

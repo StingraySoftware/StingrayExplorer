@@ -11,6 +11,7 @@ import numpy as np
 import psutil
 import pytest
 from astropy.table import Table
+from astropy.stats import poisson_conf_interval
 
 from main import create_app
 from services.data_service import DataService
@@ -271,11 +272,44 @@ def test_native_psd_all_false_error_mask_remains_compatible(generated):
     np.testing.assert_array_equal(actual, expected)
 
 
+@pytest.mark.parametrize(
+    "role,field,value",
+    [
+        ("events", "dt", .1),
+        ("events", "mjdref", 55183.0),
+        ("events", "timesys", "TDB"),
+        ("events", "timeref", "SOLARSYSTEM"),
+        ("lightcurve", "mjdref", 55183.0),
+        ("lightcurve", "counts_err", None),
+        ("lightcurve", "countrate_err", None),
+        ("spectrum", "mjdref", 55183.0),
+    ],
+)
+def test_native_simulation_clock_and_poisson_errors_cannot_change(generated, role, field, value):
+    payload, outcome = deepcopy(generated)
+    target = outcome[role]
+    if value is None:
+        setattr(target, field, getattr(target, field) + 1)
+    else:
+        setattr(target, field, value)
+    state = StateManager()
+    state.session_id = payload["session_id"]
+    with pytest.raises(ValueError):
+        SimulatorService(state)._publish_generation(payload, outcome)
+    assert not state.workspace_status()["has_data"]
+
+
 def _native_psd_project_roundtrip(directory):
     source = StateManager()
     generated = SimulatorService(source).generate(generation_body())
     assert generated["success"], generated
     spectrum = source.get_spectrum_data("reference_psd")
+    curve = source.get_lightcurve_data("reference_lc")
+    lower, upper = poisson_conf_interval(
+        curve.counts, interval="frequentist-confidence", sigma=1
+    )
+    expected_errors = (upper - lower) / 2
+    np.testing.assert_allclose(curve.counts_err, expected_errors, rtol=1e-14)
     # Older archives can carry a mask without withheld cells. The measured
     # uncertainties must remain usable through that representation.
     spectrum.power_err = np.ma.array(spectrum.power_err, mask=False)
@@ -296,6 +330,11 @@ def _native_psd_project_roundtrip(directory):
         assert getattr(reopened, field) == getattr(spectrum, field)
     assert reopened.result_identity == spectrum.result_identity
     assert not np.ma.is_masked(reopened.power_err)
+    restored_curve = restored.get_lightcurve_data("reference_lc")
+    np.testing.assert_allclose(restored_curve.counts_err, expected_errors, rtol=1e-14)
+    restored_events = restored.get_event_data("reference_events")
+    assert restored_curve.mjdref == restored_events.mjdref == 0
+    assert restored_events.dt == 0
     exported = directory / "original-psd.ecsv"
     response = IOUtilityService(restored).export_object(
         "spectrum", "reference_psd", "ecsv", str(exported),
