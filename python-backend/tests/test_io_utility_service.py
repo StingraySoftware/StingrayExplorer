@@ -2165,280 +2165,274 @@ def _analysis_quantity_columns_keep_their_units(tmp_path):
     np.testing.assert_array_equal(payload["columns"]["lag"], measured["time_lags"])
 
 
-def test_analysis_catalog_checks_row_cap_before_table_copy(
-    service, io_state, monkeypatch
-):
-    import services.io_utility_service as module
+def _catalog_rejects_before_copy(state, name, obj, error_text, *, path=None, object_type="analysis_result"):
+    import copy
+    import services.io_utility_service as io_module
 
-    monkeypatch.setattr(module, "MAX_EXPORT_ROWS", 2)
-    oversized = Table({"frequency": [1.0, 2.0, 3.0]})
-    io_state.add_analysis_result("oversized table", oversized)
+    service = IOUtilityService(state)
+    seen = []
 
-    def forbidden_copy(*args, **kwargs):
-        raise AssertionError("catalog must not copy an over-cap table")
+    def observe(frame, event, result):
+        if event != "call":
+            return
+        if frame.f_code is copy.deepcopy.__code__ and frame.f_locals.get("x") is obj:
+            seen.append("snapshot")
+        if frame.f_code is Table.copy.__code__ and frame.f_locals.get("self") is obj:
+            seen.append("table copy")
+        if frame.f_code is io_module._table_for_object.__code__:
+            seen.append("table construction")
 
-    monkeypatch.setattr(oversized, "copy", forbidden_copy)
-    result = service.list_exportable_objects()
-
-    assert result["success"], result
-    entry = next(
-        item for item in result["data"]["objects"] if item["name"] == "oversized table"
-    )
-    assert entry["exportable"] is False
-    assert "export cap is 2" in entry["reason"]
-
-
-@pytest.mark.parametrize(
-    "table,constant,value,error_text",
-    [
-        (
-            Table({"a": [1.0], "b": [2.0], "c": [3.0]}),
-            "MAX_EXPORT_COLUMNS",
-            2,
-            "column cap is 2",
-        ),
-        (
-            Table({"a": [1.0, 2.0], "b": [3.0, 4.0]}),
-            "MAX_EXPORT_CELLS",
-            3,
-            "cell cap is 3",
-        ),
-        (
-            Table({"label": ["x" * 200]}),
-            "MAX_EXPORT_ESTIMATED_BYTES",
-            100,
-            "estimated-size cap",
-        ),
-    ],
-)
-def test_analysis_catalog_checks_shape_and_size_caps_before_table_copy(
-    service, io_state, monkeypatch, table, constant, value, error_text
-):
-    import services.io_utility_service as module
-
-    monkeypatch.setattr(module, constant, value)
-    name = f"capped-{constant}"
-    io_state.add_analysis_result(name, table)
-
-    def forbidden_copy(*args, **kwargs):
-        raise AssertionError("catalog must reject before copying the table")
-
-    monkeypatch.setattr(table, "copy", forbidden_copy)
-    result = service.list_exportable_objects()
-
-    assert result["success"], result
-    entry = next(item for item in result["data"]["objects"] if item["name"] == name)
-    assert entry["exportable"] is False
-    assert error_text in entry["reason"]
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        listed = service.list_exportable_objects()
+        assert listed["success"], listed
+        entry = next(item for item in listed["data"]["objects"] if item["name"] == name)
+        assert not entry["exportable"], entry
+        assert error_text in entry["reason"], entry
+        if path is not None:
+            result = service.export_object(
+                object_type, name, "json", str(path), grant(path, "write"),
+            )
+            assert not result["success"], result
+            assert error_text.replace("export ", "operation ") in result["message"] or error_text in result["message"], result
+            assert not path.exists()
+    finally:
+        sys.setprofile(previous)
+    assert seen == []
 
 
-def test_analysis_size_cap_counts_shared_metadata_each_time(
-    service, io_state, monkeypatch
-):
-    import services.io_utility_service as module
-
-    shared = np.zeros(8, dtype=np.float64)
-    io_state.add_analysis_result(
-        "shared metadata",
-        {"value": [1.0], "metadata": {"first": shared, "second": shared}},
-    )
-    monkeypatch.setattr(module, "MAX_EXPORT_ESTIMATED_BYTES", 100)
-
-    listed = service.list_exportable_objects()
-
-    entry = next(
-        item for item in listed["data"]["objects"] if item["name"] == "shared metadata"
-    )
-    assert entry["exportable"] is False
-    assert "estimated-size cap" in entry["reason"]
+def test_analysis_catalog_checks_row_cap_before_table_copy(grant_session):
+    if not NICER_TUTORIAL.is_file():
+        pytest.skip("Optional verified NICER spectral timing tutorial observation unavailable")
+    grant_session.submit(_analysis_catalog_checks_row_cap).result(timeout=60)
 
 
-def test_analysis_catalog_rejects_cyclic_metadata(service, io_state):
+def _analysis_catalog_checks_row_cap():
+    from services.io_utility_service import MAX_EXPORT_ROWS
+
+    observed = tutorial_rows(MAX_EXPORT_ROWS + 1)
+    oversized = Table({"arrival_time": observed.time}, copy=False)
+    assert len(oversized) == MAX_EXPORT_ROWS + 1
+    state = StateManager()
+    state.add_analysis_result("oversized table", oversized)
+    _catalog_rejects_before_copy(state, "oversized table", oversized, f"export cap is {MAX_EXPORT_ROWS:,}")
+
+
+def measured_header_view(cap):
+    """Repeated references to the genuine FITS header, an intentional encoding-size boundary."""
+    header, _ = measured_fits_hdus()
+    text = np.array([header.header.tostring()])
+    return np.broadcast_to(text, (cap // text.dtype.itemsize + 1,))
+
+
+@pytest.mark.parametrize("kind", ["columns", "cells", "size"])
+def test_analysis_catalog_checks_shape_and_size_caps_before_table_copy(kind, grant_session):
+    grant_session.submit(_analysis_catalog_checks_shape_and_size_caps, kind).result(timeout=60)
+
+
+def _analysis_catalog_checks_shape_and_size_caps(kind):
+    from services.io_utility_service import MAX_EXPORT_COLUMNS, MAX_EXPORT_CELLS, MAX_EXPORT_ESTIMATED_BYTES
+    from tests.mission_nicer import checked_observation
+
+    _, channels, _, _ = checked_observation()
+    if kind == "columns":
+        # Deliberately redundant representations of actual measured channels.
+        table = Table({f"PI_copy_{i}": channels[:2] for i in range(MAX_EXPORT_COLUMNS + 1)}, copy=False)
+        error = f"column cap is {MAX_EXPORT_COLUMNS:,}"
+    elif kind == "cells":
+        count = MAX_EXPORT_CELLS // len(channels) + 1
+        table = Table({f"PI_copy_{i}": channels for i in range(count)}, copy=False)
+        assert len(table) * len(table.colnames) > MAX_EXPORT_CELLS
+        assert np.shares_memory(table["PI_copy_0"], channels)
+        error = f"cell cap is {MAX_EXPORT_CELLS:,}"
+    else:
+        headers = measured_header_view(MAX_EXPORT_ESTIMATED_BYTES)
+        table = Table({"retained_header": headers}, copy=False)
+        assert np.shares_memory(table["retained_header"], headers)
+        error = "estimated-size cap"
+    state = StateManager()
+    state.add_analysis_result("capped table", table)
+    _catalog_rejects_before_copy(state, "capped table", table, error)
+
+
+def test_analysis_size_cap_counts_shared_metadata_each_time(grant_session):
+    grant_session.submit(_analysis_size_cap_counts_shared_metadata).result(timeout=60)
+
+
+def _analysis_size_cap_counts_shared_metadata():
+    from services.io_utility_service import MAX_EXPORT_ESTIMATED_BYTES
+
+    observed = observed_window()
+    shared = measured_header_view(MAX_EXPORT_ESTIMATED_BYTES // 2)
+    assert shared.nbytes < MAX_EXPORT_ESTIMATED_BYTES < shared.nbytes * 2
+    product = {"PI": observed.pi, "metadata": {"first_header": shared, "second_header": shared}}
+    state = StateManager()
+    state.add_analysis_result("shared metadata", product)
+    _catalog_rejects_before_copy(state, "shared metadata", product, "estimated-size cap")
+
+
+def test_analysis_catalog_rejects_cyclic_metadata(grant_session):
+    grant_session.submit(_analysis_catalog_rejects_cyclic_metadata).result(timeout=60)
+
+
+def _analysis_catalog_rejects_cyclic_metadata():
+    observed = observed_window()
     metadata = {}
     metadata["self"] = metadata
-    io_state.add_analysis_result(
-        "cyclic metadata", {"value": [1.0], "metadata": metadata}
-    )
-
-    listed = service.list_exportable_objects()
-
-    entry = next(
-        item for item in listed["data"]["objects"] if item["name"] == "cyclic metadata"
-    )
-    assert entry["exportable"] is False
-    assert "cycle" in entry["reason"]
+    product = {"PI": observed.pi, "metadata": metadata}
+    state = StateManager()
+    state.add_analysis_result("cyclic metadata", product)
+    _catalog_rejects_before_copy(state, "cyclic metadata", product, "cycle")
 
 
-def test_nested_analysis_metadata_size_cap_precedes_deepcopy(
-    service, io_state, tmp_path, monkeypatch
-):
-    import services.io_utility_service as io_module
-    import services.state_manager as state_module
+def test_nested_analysis_metadata_size_cap_precedes_deepcopy(tmp_path, grant_session):
+    grant_session.submit(_nested_analysis_metadata_size_cap, tmp_path).result(timeout=60)
 
-    io_state.add_analysis_result(
-        "large metadata",
-        {"value": [1.0], "metadata": {"blob": np.zeros(64, dtype=np.float64)}},
-    )
-    monkeypatch.setattr(io_module, "MAX_EXPORT_ESTIMATED_BYTES", 100)
 
-    def forbidden_deepcopy(*args, **kwargs):
-        raise AssertionError("metadata size preflight must run before deepcopy")
+def _nested_analysis_metadata_size_cap(tmp_path):
+    import copy
+    from services.io_utility_service import MAX_EXPORT_ESTIMATED_BYTES
 
-    monkeypatch.setattr(state_module.copy, "deepcopy", forbidden_deepcopy)
+    product = {
+        "PI": observed_window().pi,
+        "metadata": {"header": measured_header_view(MAX_EXPORT_ESTIMATED_BYTES)},
+    }
+    state = StateManager()
+    state.add_analysis_result("large metadata", product)
+    seen = []
+
+    def observe(frame, event, result):
+        if event == "call" and frame.f_code is copy.deepcopy.__code__ and frame.f_locals.get("x") is product:
+            seen.append("snapshot")
+
     path = tmp_path / "large-metadata.json"
-    result = service.export_object(
-        "analysis_result",
-        "large metadata",
-        "json",
-        str(path),
-        make_grant(path, "write"),
-    )
-
-    assert result["success"] is False
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        result = IOUtilityService(state).export_object(
+            "analysis_result", "large metadata", "json", str(path), grant(path, "write")
+        )
+    finally:
+        sys.setprofile(previous)
+    assert not result["success"], result
     assert "operation size cap" in result["message"]
-    assert not path.exists()
+    assert seen == [] and not path.exists()
 
 
-def test_analysis_row_cap_runs_before_sequence_array_conversion_or_deepcopy(
-    service, io_state, tmp_path, monkeypatch
-):
+def test_analysis_row_cap_runs_before_sequence_array_conversion_or_deepcopy(tmp_path, grant_session):
+    if not NICER_TUTORIAL.is_file():
+        pytest.skip("Optional verified NICER spectral timing tutorial observation unavailable")
+    grant_session.submit(_analysis_row_cap_precedes_conversion, tmp_path).result(timeout=60)
+
+
+def _analysis_row_cap_precedes_conversion(tmp_path):
+    import copy
     import services.io_utility_service as io_module
-    import services.state_manager as state_module
 
-    oversized = [1.0, 2.0, 3.0]
-    io_state.add_analysis_result("oversized sequence", {"value": oversized})
-    monkeypatch.setattr(io_module, "MAX_EXPORT_ROWS", 2)
-    real_asarray = state_module.np.asarray
+    observed = tutorial_rows(io_module.MAX_EXPORT_ROWS + 1)
+    oversized = observed.pi.tolist()
+    product = {"PI": oversized}
+    state = StateManager()
+    state.add_analysis_result("oversized sequence", product)
+    seen = []
 
-    def guarded_asarray(value, *args, **kwargs):
-        if value is oversized:
-            raise AssertionError(
-                "row preflight must not materialize the Python sequence"
-            )
-        return real_asarray(value, *args, **kwargs)
+    def observe(frame, event, result):
+        if event == "call" and frame.f_code is copy.deepcopy.__code__ and frame.f_locals.get("x") is product:
+            seen.append("snapshot")
+        if event == "call" and frame.f_code is io_module._analysis_column_array.__code__:
+            if frame.f_locals.get("value") is oversized:
+                seen.append("array conversion")
 
-    def forbidden_deepcopy(*args, **kwargs):
-        raise AssertionError("row preflight must run before deepcopy")
-
-    monkeypatch.setattr(state_module.np, "asarray", guarded_asarray)
-    monkeypatch.setattr(state_module.copy, "deepcopy", forbidden_deepcopy)
     path = tmp_path / "oversized-sequence.json"
-
-    result = service.export_object(
-        "analysis_result",
-        "oversized sequence",
-        "json",
-        str(path),
-        make_grant(path, "write"),
-    )
-
-    assert result["success"] is False
-    assert "operation cap is 2" in result["message"]
-    assert not path.exists()
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        result = IOUtilityService(state).export_object(
+            "analysis_result", "oversized sequence", "json", str(path), grant(path, "write")
+        )
+    finally:
+        sys.setprofile(previous)
+    assert not result["success"], result
+    assert f"operation cap is {io_module.MAX_EXPORT_ROWS:,}" in result["message"]
+    assert seen == [] and not path.exists()
 
 
 @pytest.mark.parametrize("object_type", ["event_list", "lightcurve"])
-def test_loaded_object_cell_cap_precedes_deepcopy_and_catalog_table_build(
-    service, io_state, tmp_path, monkeypatch, object_type
-):
-    import services.io_utility_service as io_module
-    import services.state_manager as state_module
+def test_loaded_object_cell_cap_precedes_deepcopy_and_catalog_table_build(tmp_path, object_type, grant_session):
+    grant_session.submit(_loaded_object_cell_cap, tmp_path, object_type).result(timeout=60)
 
+
+def _loaded_object_cell_cap(tmp_path, object_type):
+    from services.io_utility_service import MAX_EXPORT_CELLS
+    from tests.mission_nicer import reference_events as nicer_events
+
+    state = StateManager()
     if object_type == "event_list":
-        obj = EventList(time=np.asarray([1.0]))
-        io_state.add_event_data("wide events", obj)
+        obj = nicer_events()
+        aligned = obj.pi
+        state.add_event_data("wide object", obj)
     else:
-        obj = Lightcurve(time=np.asarray([1.0]), counts=np.asarray([2.0]), dt=1.0)
-        io_state.add_lightcurve_data("wide curve", obj)
-    for index in range(8):
-        setattr(obj, f"extra_{index}", np.asarray([float(index)]))
-    monkeypatch.setattr(io_module, "MAX_EXPORT_CELLS", 5)
-
-    listed = service.list_exportable_objects()
-    name = "wide events" if object_type == "event_list" else "wide curve"
-    entry = next(item for item in listed["data"]["objects"] if item["name"] == name)
-    assert entry["exportable"] is False
-    assert "cell cap is 5" in entry["reason"]
-
-    def forbidden_deepcopy(*args, **kwargs):
-        raise AssertionError("cell preflight must run before deepcopy")
-
-    monkeypatch.setattr(state_module.copy, "deepcopy", forbidden_deepcopy)
-    path = tmp_path / f"{object_type}.json"
-    exported = service.export_object(
-        object_type,
-        name,
-        "json",
-        str(path),
-        make_grant(path, "write"),
+        events = observed_window()
+        obj = events.to_lc(dt=1 / 2048)
+        aligned = obj.counts
+        np.testing.assert_array_equal(aligned, np.histogram(events.time, np.arange(len(aligned) + 1) / 2048)[0])
+        state.add_lightcurve_data("wide object", obj)
+    for index in range(MAX_EXPORT_CELLS // len(aligned) + 1):
+        setattr(obj, f"measured_copy_{index}", aligned)
+    _catalog_rejects_before_copy(
+        state, "wide object", obj, f"cell cap is {MAX_EXPORT_CELLS:,}",
+        path=tmp_path / f"{object_type}.json", object_type=object_type,
     )
-    assert exported["success"] is False
-    assert "operation cell cap is 5" in exported["message"]
-    assert not path.exists()
 
 
-def test_loaded_object_column_cap_precedes_deepcopy(
-    service, io_state, tmp_path, monkeypatch
-):
-    import services.io_utility_service as io_module
-    import services.state_manager as state_module
+def test_loaded_object_column_cap_precedes_deepcopy(tmp_path, grant_session):
+    grant_session.submit(_loaded_object_column_cap, tmp_path).result(timeout=60)
 
-    events = EventList(time=np.asarray([1.0]))
-    for index in range(4):
-        setattr(events, f"custom_{index}", np.asarray([float(index)]))
-    io_state.add_event_data("many columns", events)
-    monkeypatch.setattr(io_module, "MAX_EXPORT_COLUMNS", 2)
 
-    listed = service.list_exportable_objects()
-    entry = next(
-        item for item in listed["data"]["objects"] if item["name"] == "many columns"
+def _loaded_object_column_cap(tmp_path):
+    from services.io_utility_service import MAX_EXPORT_COLUMNS
+
+    events = observed_window()
+    for index in range(MAX_EXPORT_COLUMNS + 1):
+        setattr(events, f"measured_copy_{index}", events.pi)
+    state = StateManager()
+    state.add_event_data("many columns", events)
+    _catalog_rejects_before_copy(
+        state, "many columns", events, f"column cap is {MAX_EXPORT_COLUMNS:,}",
+        path=tmp_path / "many-columns.json", object_type="event_list",
     )
-    assert entry["exportable"] is False
-    assert "column cap is 2" in entry["reason"]
-
-    def forbidden_deepcopy(*args, **kwargs):
-        raise AssertionError("column preflight must run before deepcopy")
-
-    monkeypatch.setattr(state_module.copy, "deepcopy", forbidden_deepcopy)
-    path = tmp_path / "many-columns.json"
-    exported = service.export_object(
-        "event_list",
-        "many columns",
-        "json",
-        str(path),
-        make_grant(path, "write"),
-    )
-    assert exported["success"] is False
-    assert "operation column cap is 2" in exported["message"]
-    assert not path.exists()
 
 
-def test_loaded_time_row_cap_precedes_array_materialization(
-    service, io_state, monkeypatch
-):
+def test_loaded_time_row_cap_precedes_array_materialization(grant_session):
+    if not NICER_TUTORIAL.is_file():
+        pytest.skip("Optional verified NICER spectral timing tutorial observation unavailable")
+    grant_session.submit(_loaded_time_row_cap_precedes_array_materialization).result(timeout=60)
+
+
+def _loaded_time_row_cap_precedes_array_materialization():
     import services.io_utility_service as module
 
-    oversized_time = [1.0, 2.0, 3.0]
-    events = EventList(time=np.asarray([1.0]))
-    events._time = oversized_time
-    io_state.add_event_data("list-backed time", events)
-    monkeypatch.setattr(module, "MAX_EXPORT_ROWS", 2)
-    real_asarray = module.np.asarray
+    events = tutorial_rows(module.MAX_EXPORT_ROWS + 1)
+    events._time = events.time.tolist()
+    state = StateManager()
+    state.add_event_data("list-backed time", events)
+    conversions = []
 
-    def guarded_asarray(value, *args, **kwargs):
-        if value is oversized_time:
-            raise AssertionError("row preflight must precede time-array conversion")
-        return real_asarray(value, *args, **kwargs)
+    def observe(frame, event, result):
+        if event == "c_call" and result is np.asarray and frame.f_code is module._object_row_count.__code__:
+            if frame.f_locals.get("values") is events._time:
+                conversions.append(True)
 
-    monkeypatch.setattr(module.np, "asarray", guarded_asarray)
-
-    listed = service.list_exportable_objects()
-
-    entry = next(
-        item for item in listed["data"]["objects"] if item["name"] == "list-backed time"
-    )
-    assert entry["exportable"] is False
-    assert "operation cap is 2" in entry["reason"]
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        result = IOUtilityService(state).list_exportable_objects()
+    finally:
+        sys.setprofile(previous)
+    entry = next(item for item in result["data"]["objects"] if item["name"] == "list-backed time")
+    assert not entry["exportable"] and f"operation cap is {module.MAX_EXPORT_ROWS:,}" in entry["reason"]
+    assert conversions == []
 
 
 def test_export_refuses_existing_destination_without_changing_it(service, tmp_path):
