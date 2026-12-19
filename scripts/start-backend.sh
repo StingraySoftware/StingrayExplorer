@@ -1,3 +1,3 @@
 #!/bin/bash
-# Start the Python backend server using Pixi
-pixi run start-backend
+# Legacy entry point: Electron starts and owns the backend server.
+exec pixi run start-backend

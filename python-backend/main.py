@@ -289,12 +289,23 @@ def _bounded_validation_errors(exception: RequestValidationError) -> list[dict]:
     return result
 
 
-# Filter to suppress /api/status access logs (polled every 2s, would flood logs)
-class StatusEndpointFilter(logging.Filter):
-    """Filter out /api/status requests from uvicorn access logs."""
+# Polling /api/status every two seconds would flood the access log.
+class AccessLogFilter(logging.Filter):
+    """Keep useful access diagnostics without logging raw query parameters."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        return "/api/status" not in record.getMessage()
+        # Uvicorn's access formatter receives five arguments: client, method,
+        # quoted request path with query string, HTTP version and status.
+        if not isinstance(record.args, tuple) or len(record.args) != 5:
+            return True
+        client, method, target, version, status = record.args
+        if not isinstance(target, str):
+            return True
+        path = target.partition("?")[0]
+        if path == "/api/status":
+            return False
+        record.args = (client, method, path, version, status)
+        return True
 
 
 # Global instances
@@ -629,8 +640,7 @@ app = create_app()
 
 def run():
     """Start the existing server from a source or frozen entry point."""
-    # Suppress /api/status access logs to avoid log flooding during polling
-    logging.getLogger("uvicorn.access").addFilter(StatusEndpointFilter())
+    logging.getLogger("uvicorn.access").addFilter(AccessLogFilter())
 
     # Get port from environment or command line, or find a free one
     requested_port = os.environ.get("PORT") or (

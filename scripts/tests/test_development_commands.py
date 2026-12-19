@@ -1,5 +1,6 @@
 """Exercise the real development commands and their process ownership boundary."""
 
+from http.client import HTTPConnection
 from pathlib import Path
 import queue
 import subprocess
@@ -21,6 +22,17 @@ def command(*args):
         text=True,
         timeout=15,
     )
+
+
+def request(port, method, target):
+    connection = HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        connection.request(method, target)
+        response = connection.getresponse()
+        response.read()
+        return response.status
+    finally:
+        connection.close()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX development launcher")
@@ -88,6 +100,14 @@ def test_only_exact_development_backend_can_be_stopped(tmp_path):
             assert time.monotonic() < deadline and backend.poll() is None, result.stderr
             time.sleep(0.1)
         assert "healthy" in result.stdout
+
+        # The NICER tutorial observation identifier is valid public data. A
+        # request log still has no need to retain it as a raw query value.
+        assert request(port, "GET", "/health?observation=1200120106") == 200
+        assert request(port, "POST", "/health?reference=/api/status") == 405
+        status_response = request(port, "GET", "/api/status?observation=1200120106")
+        other_response = request(port, "GET", "/api/status-extra?observation=1200120106")
+        assert status_response == other_response
         refused = command("stop", unrelated.pid)
         assert refused.returncode != 0
         assert "does not identify" in refused.stderr
@@ -96,6 +116,19 @@ def test_only_exact_development_backend_can_be_stopped(tmp_path):
         assert stopped.returncode == 0, stopped.stdout + stopped.stderr
         assert backend.wait(timeout=15) in (0, -15)
         assert unrelated.poll() is None
+        reader.join(timeout=5)
+        assert not reader.is_alive()
+        captured = []
+        while not lines.empty():
+            captured.append(lines.get_nowait())
+        logs = "".join(captured)
+        assert '"GET /health HTTP/1.1" 200' in logs
+        assert '"POST /health HTTP/1.1" 405' in logs
+        assert f'"GET /api/status-extra HTTP/1.1" {other_response}' in logs
+        assert '"GET /api/status HTTP/' not in logs
+        assert '"GET /api/status?' not in logs
+        assert "1200120106" not in logs
+        assert "reference=/api/status" not in logs
     finally:
         for child in (backend, unrelated):
             if child.poll() is None:

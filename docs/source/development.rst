@@ -51,6 +51,10 @@ Service errors follow three conventions:
 * other service errors return HTTP 200 with ``success: false`` and a message;
 * malformed requests get HTTP 422 from request validation.
 
+Backend access logs retain the HTTP method, request path and response status.
+They omit query strings and routine ``/api/status`` polling to avoid recording
+private selection parameters or flooding the console.
+
 Adding an analysis
 ------------------
 
@@ -72,9 +76,10 @@ Every feature follows the same pattern:
 7. Backend tests use genuine mission observations and independent analytic,
    distributional or numerical references. Agreement with a direct
    library call verifies integration but does not establish the correctness
-   of a shared likelihood or uncertainty convention. Renderer tests use the
-   existing controlled-API pattern; native acceptance retains actual scientific
-   services, workers, project archives and verified export readers.
+   of a shared likelihood or uncertainty convention. Verify scientific
+   renderer workflows through the registered HTTP routes with genuine mission
+   observations. Native acceptance exercises the actual scientific services,
+   workers, project archives and verified export readers.
 
 Every route that reads an event list must accept the optional photon selection,
 or be listed as exempt, with a reason, in the every-route selection test.
