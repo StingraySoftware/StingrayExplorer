@@ -8,7 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from models.pulsar import PulsarRequest
 from .base_service import BaseService
 from .event_calibration import calibration_status
-from .pulsar_clock import clock_warnings
+from .event_selection import analysis_energy_kev
+from .pulsar_clock import clock_warnings, masked_pulsar_column
 from .scientific_compatibility import stored_gti
 from .spectrum_products import input_snapshot
 from .stored_results import output_name_error, publish_record, stored_result_field
@@ -80,7 +81,7 @@ def _check_axis(events, request):
         events.time is None
         or not len(events.time)
         or channels is None
-        or np.ma.isMaskedArray(channels)
+        or masked_pulsar_column(channels)
         or np.shape(channels) != np.shape(events.time)
         or np.asarray(channels).dtype.kind not in "iuf"
         or not np.isfinite(channels).all()
@@ -103,6 +104,8 @@ def calculate(payload, emit=None):
 
     request = BandRequest.model_validate(payload["request"])
     events = payload["events"]
+    if request.axis == "energy":
+        events = analysis_energy_kev(events)
     channels = _check_axis(events, request)
     metadata = {
         k: getattr(events, k, None) for k in ("ephem", "timeref", "timesys", "dt")
@@ -211,9 +214,11 @@ def calculate(payload, emit=None):
 def _parent(events, request):
     from .pulsar_products import _snapshot_digest
 
+    if request.axis == "energy":
+        events = analysis_energy_kev(events)
     values = _check_axis(events, request)
     gti = stored_gti(events)
-    if gti is None or np.ma.isMaskedArray(gti) or np.ma.isMaskedArray(events.time):
+    if gti is None or masked_pulsar_column(gti) or masked_pulsar_column(events.time):
         raise ValueError("Unmasked photon times and explicit GTIs are required")
     parent = input_snapshot(
         request.event_list_name, events, request.expected_event_list_id

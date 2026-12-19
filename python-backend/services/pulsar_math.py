@@ -25,6 +25,7 @@ from stingray.pulse.pulsar import (
 
 from . import pulsar_spin, pulsar_calibration, pulsar_refinement, pulsar_arrivals
 from .analysis_helpers import collect_warnings
+from .pulsar_clock import masked_pulsar_column
 from .psd_fit_math import FitCancelled
 
 PULSAR_LIMITS = {
@@ -254,7 +255,7 @@ def _native_decimal(value):
 
 def prepare_pulsar_data(times, gti, reference_time=None):
     """Detach, validate and explicitly select a half-open observing window."""
-    if np.ma.isMaskedArray(times) or np.ma.isMaskedArray(gti):
+    if masked_pulsar_column(times) or masked_pulsar_column(gti):
         raise ValueError("Pulsar input times and GTIs cannot contain masks")
     if times is None:
         times = np.array([], dtype=float)

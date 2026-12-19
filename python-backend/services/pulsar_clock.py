@@ -2,6 +2,15 @@
 
 from decimal import Decimal, InvalidOperation
 
+import numpy as np
+
+
+def masked_pulsar_column(values):
+    """Reject masked timing inputs before ndarray conversion loses their mask."""
+    # Keep the existing NumPy masked-array restriction. Astropy Masked
+    # arrays expose masked rows without subclassing np.ma.MaskedArray.
+    return np.ma.isMaskedArray(values) or np.ma.is_masked(values)
+
 
 def clock_warnings(source, *, policy="v2"):
     """Report declarations only. Never infer a correction from a clock label."""

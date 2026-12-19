@@ -705,6 +705,43 @@ shift when joining directly. The check compares seconds, keV, PI, detector
 IDs, GTI, clock metadata, parent identities and lineage. No binning,
 normalization or uncertainty estimate applies to this operation.
 
+Pulsed fraction with energy units
+---------------------------------
+
+Use the RXTE M82 observation and GTIs described above. Follow the
+`Stingray folding API <https://docs.stingray.science/en/stable/api.html#stingray.pulse.fold_events>`_
+and `phase exposure API <https://docs.stingray.science/en/stable/api.html#stingray.pulse.phase_exposure>`_.
+In ``python-backend``, prepare a fresh project containing the original
+observation and the same measured photon energies expressed in eV.
+
+.. code-block:: console
+
+   python -m tests.check_rxte_pulse_bands pulse-input.srproj --prepare
+
+#. Open the project. In **Pulsar → Phase Folding** select ``m82_eV``.
+   Leave the epoch blank (first GTI start), use 1 Hz with zero derivatives
+   and eight phase bins. This is a timing comparison only.
+#. Open **Pulsed fraction by band**. Use **Energy (keV)** with edges
+   ``3, 10, 31``. Leave the model confirmation unchecked. Store as
+   ``m82_bands`` and choose **Measure pulsed fractions**.
+#. Expect 726 and 1,072 photons and fractions of 15.897% and 17.647%.
+   There are 103 arrivals outside the GTI and 1,617 good-time arrivals
+   outside these two bands. Check the quantization warning and unavailable
+   bounds. Export ECSV, save a new project and run the comparison.
+
+.. code-block:: console
+
+   python -m tests.check_rxte_pulse_bands pulse-results.srproj m82_bands.ecsv
+
+The checker compares all arrival times, measured energies, GTIs, phase
+centres and profile counts exactly. Use uncorrected Stingray histograms
+and verify their square-root count errors separately. Explorer records
+counts and phase exposures in seconds. Use the complete GTI, including
+the photon-free tail, for both exposure calculations. Normalize by
+the maximum only to compare with Stingray's relative exposure.
+Allow 10⁻¹⁴ relative error for normalization and rate ratios. The
+quantized input gives no pulsed-fraction confidence limits.
+
 Independent detector dead-time comparison
 ------------------------------------------
 

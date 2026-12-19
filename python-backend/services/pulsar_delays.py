@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .analysis_helpers import _reference_value, event_gtis
 from .base_service import BaseService
 from .derived_events import make_lineage, parent_record
+from .pulsar_clock import masked_pulsar_column
 from .scientific_compatibility import stored_gti
 from .spacecraft_orbit import OrbitFile, positions, read_orbit
 from .spectrum_products import _decimal
@@ -155,8 +156,8 @@ def _clock_digest(events):
     intervals = stored_gti(events)
     if (
         intervals is None
-        or np.ma.isMaskedArray(intervals)
-        or np.ma.isMaskedArray(events.time)
+        or masked_pulsar_column(intervals)
+        or masked_pulsar_column(events.time)
     ):
         raise ValueError("Use unmasked photon times and explicit good times")
     return _snapshot_digest(
@@ -178,8 +179,8 @@ def correct(payload, emit=None):
     intervals = stored_gti(events)
     if (
         intervals is None
-        or np.ma.isMaskedArray(intervals)
-        or np.ma.isMaskedArray(events.time)
+        or masked_pulsar_column(intervals)
+        or masked_pulsar_column(events.time)
     ):
         raise ValueError("Use unmasked photon times and explicit good times")
     event_gtis(events)

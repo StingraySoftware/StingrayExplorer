@@ -188,7 +188,11 @@ In **Phase Folding**, select the event list and fill the timing solution
 and phase bins. Open **Pulsed fraction by band**. Choose energy in keV or
 integer PI channels, then enter 2–65 increasing nonnegative edges. Each
 band includes its lower edge and excludes its upper edge. Check the energy
-calibration before interpreting a keV selection.
+calibration before interpreting a keV selection. An energy column
+stored with physical units is converted to keV for selection. The
+project keeps the original units. The selected axis, arrival times
+and GTI edges must have no masked entries. Select complete measurements
+before folding.
 
 **Measure pulsed fractions** uses the current form, including spin
 derivatives, independently of any older fold displayed on the page.

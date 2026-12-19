@@ -25,7 +25,7 @@ import stingray
 
 from .assessment_products import _equal
 from .fit_products import _text
-from .pulsar_clock import clock_warnings
+from .pulsar_clock import clock_warnings, masked_pulsar_column
 from .spin_ephemeris import validate_solution
 from . import pulsar_calibration, pulsar_refinement, pulsar_arrivals
 from .scientific_compatibility import stored_gti
@@ -141,7 +141,7 @@ def _snapshot_digest(snapshot):
 def capture_pulsar_source_snapshot(events, identity):
     """Copy only the declared photons, GTIs and safe timing/selection metadata."""
     time = getattr(events, "time", None)
-    if np.ma.isMaskedArray(time):
+    if masked_pulsar_column(time):
         _fail("masked source photon times")
     if time is None:
         # Stingray represents an observed, valid empty EventList as time=None.
@@ -157,7 +157,7 @@ def capture_pulsar_source_snapshot(events, identity):
     if raw.size > 1_000_000:
         _fail("source photon allocation")
     gti = stored_gti(events)
-    if np.ma.isMaskedArray(gti):
+    if masked_pulsar_column(gti):
         _fail("masked source GTIs")
     if gti is not None:
         gti = np.asarray(gti)
@@ -200,6 +200,8 @@ def validate_pulsar_source_snapshot(snapshot):
         or any(not _text(value) for value in identity.values())
     ):
         _fail("source identity")
+    if masked_pulsar_column(snapshot["time"]) or masked_pulsar_column(snapshot["gti"]):
+        _fail("masked source times or GTIs")
     time = np.asarray(snapshot["time"])
     if time.ndim != 1 or time.size > 1_000_000 or time.dtype.kind not in "fiu":
         _fail("source photon allocation")
