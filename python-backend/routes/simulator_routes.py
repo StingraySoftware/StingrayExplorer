@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Query, Request
 
 from models.simulator import QpoRecoveryRequest, SimulateObservationRequest
 from services.simulator_service import SimulatorService
+from services.psd_simulation import PsdSimulationRequest, PsdSimulationService
 
 router = APIRouter()
 
@@ -39,6 +40,14 @@ async def get_simulated_observation(
     service: SimulatorService = Depends(get_simulator_service),
 ):
     return await asyncio.to_thread(service.get_observation, name, expected_result_id)
+
+
+@router.post("/psd")
+async def simulate_psd(request: PsdSimulationRequest, http_request: Request):
+    state = http_request.app.state
+    return await asyncio.to_thread(
+        PsdSimulationService(state.state_manager).submit, request, state.job_manager
+    )
 
 
 @router.post("/generate")
