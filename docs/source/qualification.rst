@@ -1632,3 +1632,45 @@ new identities, exact values and exported units.
 .. code-block:: console
 
    python -m tests.check_mission_fft --reopened /path/to/fft-units.srproj
+
+Masked weights on RXTE PCA events
+---------------------------------
+
+Follow the weighted sum example in
+`Stingray EventList.to_binned_timeseries <https://docs.stingray.science/en/stable/api.html#stingray.events.EventList.to_binned_timeseries>`_.
+Use the checksum-verified M82 excerpt described above. The weight is a
+dimensionless contrast, (PI − 32) / 4, with PI ≥ 64 excluded. This is a
+derived selection for checking signed sums and missing values. It has
+no interpretation as a calibrated source probability.
+
+From ``python-backend``, give the command an empty directory.
+
+.. code-block:: console
+
+   python -m tests.check_rxte_weights --prepare /path/to/directory
+
+#. In **Data Ingestion**, browse to ``weighted.ecsv``. Keep the name
+   ``weighted``, choose **ASCII ECSV** and load all 3,518 events.
+#. Open **QuickLook Analysis → Light Curve**. Select ``weighted``.
+   Set **Event weight column** to ``pi_contrast`` and **Time bin dt**
+   to 0.25 s. Generate with all photons. Check for a masked-row error
+   and confirm no light curve was published.
+#. Select **PI**, enter 0 and 64 as the lower and upper bounds and
+   check the preview shows 1,828 photons. Generate again with the same
+   output name, ``weighted_lc``. Save the project as ``weights.srproj``.
+#. Rebin by a factor of two. Confirm the label still names
+   ``pi_contrast`` and shows a sum of weights per 0.5 s bin. Use
+   **Save As** to save ``weight-rebin.srproj`` separately.
+#. Run the check below. It verifies the original TDB clock, source ID,
+   mask and weight digest. Only arrivals in complete bins inside the
+   common GTI enter either reference. Compare the 396 bin centres in
+   seconds and the weighted counts exactly against Stingray and NumPy.
+   Compare the square roots of summed squared weights to 2e-14 relative
+   tolerance for floating-point rounding. Zero errors must match exactly.
+   Check the 198 adjacent pairs, parent identity and saved plot arrays.
+   To capture both validated views for the renderer regression, add
+   ``--capture`` and the path of a new JSON file.
+
+.. code-block:: console
+
+   python -m tests.check_rxte_weights --check /path/to/weights.srproj --rebinned /path/to/weight-rebin.srproj
