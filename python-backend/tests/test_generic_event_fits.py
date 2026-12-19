@@ -323,3 +323,63 @@ def _scaled_channels(root, partial):
 @pytest.mark.parametrize("partial", [False, True])
 def test_generic_fits_null_is_in_stored_channel_space(tmp_path, grant_session, partial):
     grant_session.submit(_scaled_channels, tmp_path, partial).result()
+
+
+async def _partial_job(root):
+    import json
+    from contextlib import contextmanager
+
+    from services.lightcurve_service import LightcurveService
+    from services.project_service import ProjectService
+    from tests.check_rxte_generic import check_products
+    from tests.test_process_jobs import _client, _wait, worker_application
+
+    path = root / "m82.fits"
+    _export(StateManager(), path)
+    with fits.open(path) as hdus:
+        history = json.loads(hdus["METADATA"].data["JSON"][0])["event_export_history"]
+    state = StateManager()
+    with contextmanager(worker_application)(state) as app:
+        async with await _client(app) as client:
+            response = await client.post(
+                "/api/jobs/submit-load",
+                json=dict(
+                    name="m82",
+                    file_path=str(path),
+                    file_grant=grant(path, "read"),
+                    fmt="fits",
+                    use_partial_loading=True,
+                    time_origin="gti_start",
+                    time_range_start=2,
+                    time_range_end=18,
+                ),
+            )
+            assert response.status_code == 200 and response.json()["success"]
+            job = await _wait(client, response.json()["data"]["id"])
+            assert job["status"] == "completed", job
+    identity = state.get_event_identity("m82")
+    result = LightcurveService(state).create_lightcurve_from_event_list(
+        "m82", 0.125, "fits_counts", expected_dataset_id=identity
+    )
+    assert result["success"], result["message"]
+    saved = root / "window.srproj"
+    written = ProjectService(state).save(str(saved), grant(saved, "write"), {})
+    assert written["success"], written["message"]
+    restored = StateManager()
+    reopened = ProjectService(restored).reopen(str(saved), grant(saved, "read"))
+    assert reopened["success"], reopened["message"]
+    assert restored.get_event_identity("m82") == identity
+    check_products(
+        identity,
+        restored.get_event_data("m82"),
+        restored.get_lightcurve_data("fits_counts"),
+        result["data"],
+        history,
+        partial=True,
+    )
+
+
+def test_partial_generic_fits_job_and_reopened_lightcurve(tmp_path, grant_session):
+    from tests.mission_session import run_async
+
+    grant_session.submit(run_async, _partial_job, tmp_path).result()

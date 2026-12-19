@@ -1729,3 +1729,17 @@ assigns 99 complete seconds to the curve, excluding the last 0.004354715 s.
 Require exact agreement on 792 centres, 3,415 counts and the Stingray
 errors. Independent one-sigma Poisson limits use gamma quantiles with
 relative tolerance 2 × 10⁻¹⁴ for quantile rounding.
+
+Repeat from a fresh workspace using the same export. In **Advanced Options**,
+select **Partial loading**, **Load by Time Range** and **First GTI start**.
+Enter 2 and 18 seconds and leave the full scan off. Generate the same
+0.125 s curve and save under a different project name.
+
+.. code-block:: console
+
+   python -m tests.check_rxte_generic --check-partial /path/to/window.srproj
+
+The half-open interval selects rows 102 through 685 on the original
+photon clock. Require 584 photons, 128 complete bins, a mean of
+36.5 counts/s and no unbinned remainder. Also verify the selected
+time origin, absolute boundaries, source history and new dataset ID.
