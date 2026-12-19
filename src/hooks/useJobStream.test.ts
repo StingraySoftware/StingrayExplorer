@@ -1,63 +1,35 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { buildCompletionMessage, handleBatchWarnings } from './useJobStream';
+import { useUIStore } from '@/store/uiStore';
+import capture from '@/test/rxteJobView.json';
 import type { Job } from '@/types/job';
 
-const baseJob: Job = {
-  id: 'job-id',
-  type: 'load_event_list',
-  status: 'completed',
-  progress: 1,
-  progress_message: 'Completed',
-  total_items: 1,
-  completed_items: 1,
-  created_at: '2026-08-11T00:00:00Z',
-  started_at: '2026-08-11T00:00:01Z',
-  completed_at: '2026-08-11T00:00:02Z',
-  result: null,
-  error: null,
-  display_name: 'Load events',
-};
+const { m82, close, batch } = capture.jobs as Record<keyof typeof capture.jobs, Job>;
 
 describe('redacted job stream presentation', () => {
-  it('builds completion text from the allowlisted single-result summary', () => {
-    const message = buildCompletionMessage({
-      ...baseJob,
-      result: {
-        event_count: 12_345,
-        time_start: 10,
-        time_end: 15.5,
-        warnings: ['GTI validation reported warnings'],
-      },
-    });
+  afterEach(() => useUIStore.getState().clearNotifications());
 
-    expect(message).toBe('Load events (12,345 events, 5.50s duration, 1 warning)');
+  it('identifies the warning category without reporting a spurious count', () => {
+    expect(buildCompletionMessage(m82)).toBe('Load m82 (3,518 events, 101.71s photon span, GTI warnings)');
+  });
+
+  it('retains the nonzero span of arrivals ten RXTE ticks apart', () => {
+    expect(buildCompletionMessage(close)).toBe(
+      `Load close (2 events, ${10 * 2 ** -20}s photon span, GTI warnings)`,
+    );
   });
 
   it('uses redacted batch names and generic errors without requiring a path', () => {
-    const addNotification = vi.fn();
-    const job: Job = {
-      ...baseJob,
-      type: 'load_batch',
-      display_name: 'Batch load',
-      total_items: 2,
-      result: {
-        successful: [{ name: 'first' }],
-        failed: [
-          { name: 'second', error: 'The selected file could not be loaded' },
-        ],
-        success_count: 1,
-        failure_count: 1,
-        total_files: 2,
-      },
-    };
-
-    expect(buildCompletionMessage(job)).toBe('Batch load (1/2 files loaded)');
-    handleBatchWarnings(job, addNotification);
-    expect(addNotification).toHaveBeenCalledWith({
+    expect(buildCompletionMessage(batch)).toBe(`${batch.display_name} (1/2 files loaded)`);
+    handleBatchWarnings(batch, useUIStore.getState().addNotification);
+    const { notifications, unreadNotificationCount } = useUIStore.getState();
+    expect(unreadNotificationCount).toBe(1);
+    expect(notifications).toHaveLength(1);
+    expect(notifications[0]).toMatchObject({
       type: 'error',
-      title: 'Failed: second',
+      title: 'Failed: past_end',
       message: 'The selected file could not be loaded',
     });
-    expect(JSON.stringify(job)).not.toMatch(/file_path|grant|url|params/);
+    expect(JSON.stringify({ jobs: capture.jobs, notifications })).not.toMatch(/file_path|grant|url|params/);
   });
 });

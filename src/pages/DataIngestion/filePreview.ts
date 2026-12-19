@@ -1,5 +1,6 @@
 import type { FileMetadata } from '@/api/dataApi';
 import type { TimeOrigin } from '@/types/job';
+import { formatSpanSeconds } from '@/utils/numbers';
 import { acceptsPreview, partialKeys } from './partialWindow';
 
 type Timing = Pick<FileMetadata, 'duration' | 'total_events' | 'time_range_from_rows' | 'total_gti_time'> & {
@@ -9,8 +10,8 @@ type Timing = Pick<FileMetadata, 'duration' | 'total_events' | 'time_range_from_
 export function describeFileTiming(metadata: Timing) {
   const hasBounds = metadata.time_range.every((bound) => bound !== null);
   const label = metadata.time_range_from_rows ? 'Endpoint span' : 'Header span';
-  const span = hasBounds ? `${metadata.duration.toFixed(2)} s` : 'unavailable';
-  const goodTime = metadata.total_gti_time == null ? null : `${metadata.total_gti_time.toFixed(6)} s`;
+  const span = hasBounds ? `${formatSpanSeconds(metadata.duration)} s` : 'unavailable';
+  const goodTime = metadata.total_gti_time == null ? null : `${formatSpanSeconds(metadata.total_gti_time, 6)} s`;
   return {
     label, span, goodTime,
     message: `${metadata.total_events.toLocaleString()} events. ${label} ${span}. ` +

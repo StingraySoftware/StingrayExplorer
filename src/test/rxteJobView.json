@@ -1,0 +1,83 @@
+{
+  "observation_sha256": "34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d",
+  "stingray": "2.3.2",
+  "jobs": {
+    "m82": {
+      "id": "65df8c36-9fce-4ba2-bae6-f65b927263cf",
+      "type": "load_event_list",
+      "status": "completed",
+      "progress": 1.0,
+      "progress_message": "Completed",
+      "total_items": 1,
+      "completed_items": 1,
+      "created_at": "2026-12-19T18:41:08.789720+00:00",
+      "started_at": "2026-12-19T18:41:08.789871+00:00",
+      "completed_at": "2026-12-19T18:41:08.898338+00:00",
+      "result": {
+        "event_count": 3518,
+        "time_start": 503797844.97045517,
+        "time_end": 503797946.6809172,
+        "warnings": [
+          "GTI validation reported warnings"
+        ]
+      },
+      "error": null,
+      "partial_count": 0,
+      "display_name": "Load m82"
+    },
+    "close": {
+      "id": "ec7fe52f-ed5d-46a1-9868-53e450582d87",
+      "type": "load_event_list",
+      "status": "completed",
+      "progress": 1.0,
+      "progress_message": "Completed",
+      "total_items": 1,
+      "completed_items": 1,
+      "created_at": "2026-12-19T18:41:08.909854+00:00",
+      "started_at": "2026-12-19T18:41:08.909928+00:00",
+      "completed_at": "2026-12-19T18:41:09.011990+00:00",
+      "result": {
+        "event_count": 2,
+        "time_start": 503797844.97051525,
+        "time_end": 503797844.9705248,
+        "warnings": [
+          "GTI validation reported warnings"
+        ]
+      },
+      "error": null,
+      "partial_count": 0,
+      "display_name": "Load close"
+    },
+    "batch": {
+      "id": "c9428b43-e102-4a67-9083-e57dbbc84d10",
+      "type": "load_batch",
+      "status": "completed",
+      "progress": 1.0,
+      "progress_message": "Completed",
+      "total_items": 2,
+      "completed_items": 2,
+      "created_at": "2026-12-19T18:41:09.035019+00:00",
+      "started_at": "2026-12-19T18:41:09.035090+00:00",
+      "completed_at": "2026-12-19T18:41:09.149479+00:00",
+      "result": {
+        "successful": [
+          {
+            "name": "full"
+          }
+        ],
+        "failed": [
+          {
+            "name": "past_end",
+            "error": "The selected file could not be loaded"
+          }
+        ],
+        "success_count": 1,
+        "failure_count": 1,
+        "total_files": 2
+      },
+      "error": null,
+      "partial_count": 0,
+      "display_name": "Batch load (2 files)"
+    }
+  }
+}

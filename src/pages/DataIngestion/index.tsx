@@ -88,6 +88,7 @@ import { detectFormatFromExtension, selectedDraft, withoutSelected, type PerFile
 import DerivedEventListsPanel, { describeLineage } from '@/components/analysis/DerivedEventListsPanel';
 import type { GrantedFileSelection } from '@/components/utilities/GrantedFileField';
 import { batchFileOverLimit, exceedsEventLimit, exportRowWarning, recommendPartialLoading } from './sizeLimits';
+import { formatSpanSeconds } from '@/utils/numbers';
 import { describeFileTiming, describeRowRequest, previewDefaults, suggestedWindow } from './filePreview';
 import { partialInput, partialKeys, partialWindowError, usePartialInput, type PartialWindow } from './partialWindow';
 import HeasarcBrowserPanel from './HeasarcBrowserPanel';
@@ -1469,7 +1470,7 @@ const DataIngestionPage: React.FC = () => {
   const formatTimeRange = (range: EventListSummary['time_range']): string => {
     if (range[0] === null || range[1] === null) return 'No photon arrivals';
     const duration = range[1] - range[0];
-    return `${duration.toFixed(2)}s`;
+    return `${formatSpanSeconds(duration)}s`;
   };
 
   return (

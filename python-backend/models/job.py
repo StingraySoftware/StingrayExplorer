@@ -286,6 +286,7 @@ class Job:
         self.status = JobStatus.COMPLETED
         self.completed_at = datetime.now(timezone.utc).isoformat()
         self.progress = 1.0
+        self.completed_items = self.total_items
         self.progress_message = "Completed"
         self.result = result
 

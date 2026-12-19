@@ -11,6 +11,7 @@
 import { useEffect, useInsertionEffect, useRef, useCallback } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useJobStore } from '@/store/jobStore';
+import { formatSpanSeconds } from '@/utils/numbers';
 import { useUIStore, NotificationType } from '@/store/uiStore';
 import { useBackendContext } from '@/context/BackendContext';
 import { jobApi } from '@/api/jobApi';
@@ -38,13 +39,22 @@ export function buildCompletionMessage(job: Job): string {
 
   // Add time range if available
   if (typeof result.time_start === 'number' && typeof result.time_end === 'number') {
-    const duration = (result.time_end as number) - (result.time_start as number);
-    parts.push(`${duration.toFixed(2)}s duration`);
+    const duration = result.time_end - result.time_start;
+    parts.push(`${formatSpanSeconds(duration)}s photon span`);
   }
 
-  // Add warnings count if any
-  if (Array.isArray(result.warnings) && result.warnings.length > 0) {
-    parts.push(`${result.warnings.length} warning${result.warnings.length > 1 ? 's' : ''}`);
+  // The job API publishes one safe label per category. A single category
+  // can represent many diagnostics. Never echo arbitrary backend text.
+  if (Array.isArray(result.warnings)) {
+    const labels = result.warnings.map(category => {
+      switch (category) {
+        case 'GTI validation reported warnings': return 'GTI warnings';
+        case 'The scientific reader reported warnings': return 'Reader warnings';
+        case 'Data-quality validation reported issues': return 'Data quality issues';
+        default: return 'Warnings reported';
+      }
+    });
+    parts.push(...new Set(labels));
   }
 
   // For batch jobs, show success/total counts

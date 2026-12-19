@@ -1,5 +1,12 @@
 const DECIMAL_NUMBER_PATTERN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 
+/** Keep short measured intervals distinct from a genuinely zero span. */
+export function formatSpanSeconds(seconds: number, precision = 2): string {
+  return seconds !== 0 && Math.abs(seconds) < 10 ** -precision
+    ? String(seconds)
+    : seconds.toFixed(precision);
+}
+
 /** Whether text uses ordinary decimal/exponent notation (never JS hex, binary, or octal). */
 export function isDecimalNumberText(value: string): boolean {
   const trimmed = value.trim();
