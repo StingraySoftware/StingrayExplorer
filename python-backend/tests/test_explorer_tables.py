@@ -9,25 +9,28 @@ import pytest
 from services import explorer_tables as et
 from services.io_utility_service import IOUtilityService
 from services.state_manager import StateManager
-from tests.test_io_utility_service import (
-    file_grant_secret as file_grant_secret,
-    make_grant,
-)
+from tests.mission_session import grant as make_grant, grant_session as grant_session
 from tests.test_verified_table import document
 
 
 def example():
     table = document()
-    for key, values in {
-        "channel": [2**60 + 19, None],
-        "count": [1, 2],
-        "flag": [True, False],
-        "time": [0.125, -0.0],
-        "mixed": [1, 1.0],
-    }.items():
-        table["columns"][key] = values
-        table["column_units"][key] = "s" if key == "time" else None
-    table["metadata"]["result_id"] = "original"
+    arrivals = table["columns"]["arrival_ns"]
+    edges = table["metadata"]["edges_s"]
+    counts = [sum(value is not None for value in row) for row in arrivals]
+    columns = table["columns"]
+    columns["single_ns"] = [
+        row[0] if count == 1 else None
+        for count, row in zip(counts, arrivals, strict=True)
+    ]
+    columns["count"] = counts
+    columns["single"] = [count == 1 for count in counts]
+    # Signed offsets before the final right edge include negative zero.
+    columns["time"] = [-(edges[-1] - t) for t in edges[1:]]
+    columns["mixed"] = [counts[0], float(counts[1])]
+    table["column_units"].update(
+        single_ns="ns", count="ct", single=None, time="s", mixed="ct"
+    )
     return table
 
 
@@ -40,26 +43,32 @@ def test_pandas_preserves_exact_nullable_integers_nested_values_and_units(tmp_pa
     with pytest.raises(ValueError, match="SHA-256"):
         et.read(path, "0" * 64)
     frame = et.to_pandas(et.read(path, digest.upper()))
-    assert frame["channel"].tolist() == [2**60 + 19, None]
+    assert frame["single_ns"].tolist() == [503797846029726982, None]
     assert frame["count"].sum() == 3
     assert np.signbit(frame["time"][1])
     assert frame.attrs["stingray_explorer"]["table"]["column_units"]["time"] == "s"
     result = et.from_pandas(frame)
     assert json.dumps(result, sort_keys=True) == json.dumps(table, sort_keys=True)
-    frame["values"][0][0] = 100
-    assert table["columns"]["values"][0][0] == 2**60 + 1
+    frame["arrival_ns"][0][0] = frame["arrival_ns"][1][0]
+    assert table["columns"]["arrival_ns"][0][0] == 503797846029726982
     with pytest.raises(ValueError, match="Changed table"):
         et.from_pandas(frame)
 
 
-def test_pandas_changes_require_a_new_record_and_import_as_read_only(tmp_path):
+def test_pandas_changes_require_a_new_record_and_import_as_read_only(
+    tmp_path, grant_session
+):
+    grant_session.submit(_derived_rates, tmp_path).result()
+
+
+def _derived_rates(tmp_path):
     table = example()
     frame = et.to_pandas(table)
     frame["rate"] = frame["count"] / 2
     with pytest.raises(ValueError, match="Changed table"):
         et.from_pandas(frame)
     with pytest.raises(ValueError, match="distinct name"):
-        et.from_pandas(frame, name="array")
+        et.from_pandas(frame, name=table["object_name"])
     derived = et.from_pandas(
         frame,
         name="rates",
@@ -76,7 +85,10 @@ def test_pandas_changes_require_a_new_record_and_import_as_read_only(tmp_path):
         str(path), make_grant(path, "read"), digest, "rates"
     )
     assert result["success"], result
-    assert result["data"]["result_id"] != "original"
+    assert (
+        result["data"]["result_id"]
+        and result["data"]["provenance"]["input_source"]["sha256"] == digest
+    )
     assert et.read(path, digest)["columns"]["rate"] == [0.5, 1.0]
 
 
@@ -86,12 +98,16 @@ def test_pandas_rejects_lost_index_or_altered_identity():
         et.from_pandas(frame.iloc[::-1])
     with pytest.raises(ValueError, match="unique"):
         et.from_pandas(frame[["count", "count"]])
-    frame.attrs["stingray_explorer"]["table"]["metadata"]["result_id"] = "wrong"
+    frame.attrs["stingray_explorer"]["table"]["metadata"]["source_sha256"] = "wrong"
     with pytest.raises(ValueError, match="metadata changed"):
         et.from_pandas(frame)
 
 
-def test_adapter_export_is_bundled_source_only_and_exclusive(tmp_path):
+def test_adapter_export_is_bundled_source_only_and_exclusive(tmp_path, grant_session):
+    grant_session.submit(_adapter, tmp_path).result()
+
+
+def _adapter(tmp_path):
     from pathlib import Path
 
     service = IOUtilityService(StateManager())
@@ -116,12 +132,12 @@ def test_adapter_export_is_bundled_source_only_and_exclusive(tmp_path):
 
 def test_xarray_variable_projection_preserves_cells_and_avoids_name_collisions():
     table = example()
-    table["columns"]["row"] = [5.0, 3.0]
+    table["columns"]["row"] = table["columns"]["count"].copy()
     table["column_units"]["row"] = "ct"
     variables, attrs = et._variables(table)
     assert attrs["row_dimension"] == "_row"
-    assert variables["values"][0] == ["_row", "_row_0_1"]
-    assert variables["values"][1].shape == (2, 2)
+    assert variables["arrival_ns"][0] == ["_row", "_row_0_1"]
+    assert variables["arrival_ns"][1].shape == (2, 2)
     assert variables["count"][1].dtype == np.dtype("int64")
     for key, (dims, values, fields) in variables.items():
         assert dims[0] == "_row"
