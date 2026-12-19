@@ -1369,6 +1369,17 @@ above for Cyg X-2. Check exact equality of the earlier result's
 re-exported arrays, units, data types and metadata values. The order
 of ECSV metadata keys can change when a project reopens.
 
+Native build launcher
+---------------------
+
+Run ``node scripts/check_package_runner.mjs`` on each build host. This
+uses the packager's native npm command offline and checks the available
+scripts against the project manifest. On Windows the packager invokes
+the npm CLI through Node when available, or runs the installed batch
+file through the command interpreter. Record the platform, architecture,
+Node version and renderer command. The renderer build and installed
+application still need separate qualification.
+
 Project paths and local history
 --------------------------------
 

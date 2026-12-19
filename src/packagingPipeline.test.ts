@@ -64,7 +64,11 @@ describe('native packaged beta pipeline', () => {
     expect(package_.build.extraResources).toContainEqual({ from: 'build/notices/', to: 'licenses', filter: ['**/*'] });
     const script = readFileSync('scripts/package.mjs', 'utf8');
     const staging = script.indexOf('stage_notices.py');
-    expect(staging).toBeGreaterThan(script.indexOf("run(npm, ['run', 'build'])"));
+    const launcher = script.indexOf('const [npm, prefix] = npmRunCommand()');
+    const build = script.indexOf("run(npm, [...prefix, 'build'])");
+    expect(launcher).toBeGreaterThan(-1);
+    expect(build).toBeGreaterThan(launcher);
+    expect(staging).toBeGreaterThan(build);
     expect(staging).toBeLessThan(script.indexOf('electron-builder'));
   });
 });

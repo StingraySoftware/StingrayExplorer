@@ -28,6 +28,17 @@ function run(command, arguments_, options = {}) {
   if (result.status !== 0) throw new Error(`${command} failed with exit ${result.status ?? result.signal}`);
 }
 
+export function npmRunCommand() {
+  // Windows cannot spawn a batch file as an executable. Use the same
+  // Node runtime as the packager for the bundled npm entry point.
+  if (process.platform !== 'win32') return ['npm', ['run']];
+  const cli = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  if (existsSync(cli)) return [process.execPath, [cli, 'run']];
+  // Standalone Node installations may only have a PATH-provided shim.
+  // The caller supplies a fixed script name, never packaging arguments.
+  return ['cmd.exe', ['/d', '/s', '/c', 'npm.cmd', 'run']];
+}
+
 export function main(arguments_ = process.argv.slice(2)) {
   const [mode = process.platform, ...flags] = arguments_;
   const backendOnly = mode === 'backend';
@@ -43,8 +54,8 @@ export function main(arguments_ = process.argv.slice(2)) {
   const receipt = JSON.parse(readFileSync(join(root, 'python-backend/dist/stingray-backend/build-receipt.json'), 'utf8'));
   validateBackendReceipt(receipt);
   if (backendOnly) return;
-  const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  run(npm, ['run', 'build']);
+  const [npm, prefix] = npmRunCommand();
+  run(npm, [...prefix, 'build']);
   // Every build carries the Electron, Chromium, Python, native-library and
   // renderer notices, staged from the same runtime that was frozen.
   run(python, [join(root, 'scripts/stage_notices.py'), '--output', join(root, 'build', 'notices')]);
