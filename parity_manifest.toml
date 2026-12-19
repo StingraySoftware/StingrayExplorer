@@ -67,7 +67,7 @@ target_stingray = "2.3.2"
 "stingray.base.reduce_precision_if_extended" = "planned:phase-4"
 
 # stingray.bexvar
-"stingray.bexvar.bexvar" = "planned:phase-7"
+"stingray.bexvar.bexvar" = "workflow:quicklook/light-curve@services.bayesian_variance.calculate"
 
 # stingray.bispectrum
 "stingray.bispectrum.Bispectrum" = "page:quicklook/bispectrum"
@@ -268,7 +268,7 @@ target_stingray = "2.3.2"
 "stingray.lightcurve.Lightcurve" = "page:quicklook/light-curve"
 "stingray.lightcurve.Lightcurve.apply_gtis" = "planned:phase-4"
 "stingray.lightcurve.Lightcurve.baseline" = "workflow:quicklook/light-curve@services.curve_corrections.subtract_baseline"
-"stingray.lightcurve.Lightcurve.bexvar" = "planned:phase-4"
+"stingray.lightcurve.Lightcurve.bexvar" = "workflow:quicklook/light-curve@services.bayesian_variance.calculate"
 "stingray.lightcurve.Lightcurve.check_lightcurve" = "planned:phase-4"
 "stingray.lightcurve.Lightcurve.estimate_segment_size" = "planned:phase-4"
 "stingray.lightcurve.Lightcurve.from_astropy_table" = "planned:phase-8"
@@ -505,11 +505,11 @@ target_stingray = "2.3.2"
 "stingray.spectroscopy.compute_rms" = "planned:phase-7"
 "stingray.spectroscopy.get_mean_phase_difference" = "planned:phase-7"
 "stingray.spectroscopy.get_new_df" = "planned:phase-7"
-"stingray.spectroscopy.get_parameters" = "planned:phase-7"
+"stingray.spectroscopy.get_parameters" = "workflow:quicklook/light-curve@services.harmonic_waveform.calculate"
 "stingray.spectroscopy.get_phase_lag" = "planned:phase-7"
 "stingray.spectroscopy.load_lc_fits" = "planned:phase-7"
 "stingray.spectroscopy.psi_distance" = "planned:phase-7"
-"stingray.spectroscopy.waveform" = "planned:phase-7"
+"stingray.spectroscopy.waveform" = "panel:quicklook/light-curve"
 "stingray.spectroscopy.x_2_function" = "planned:phase-7"
 
 # stingray.stats

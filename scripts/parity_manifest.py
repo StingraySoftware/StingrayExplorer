@@ -153,9 +153,11 @@ def backend_references(installed, backend=BACKEND):
 
     A name imported from the package itself (``from stingray import
     Lightcurve``) resolves to the one function or class defined with that name.
+    Submodules can share a name with a public function, as in bexvar.
     Methods are not included: a call such as ``.rebin(`` cannot be tied to the
     class that defines it without running the code.
     """
+    package = importlib.import_module("stingray")
     reachable = {
         name: kind for name, kind in installed.items() if kind in ("class", "function")
     }
@@ -171,7 +173,11 @@ def backend_references(installed, backend=BACKEND):
                 if prefix in reachable:
                     found.add(prefix)
                     break
-                if end == 2 and len(by_name.get(parts[1], [])) == 1:
+                if (
+                    end == 2
+                    and len(by_name.get(parts[1], [])) == 1
+                    and not inspect.ismodule(getattr(package, parts[1], None))
+                ):
                     found.add(by_name[parts[1]][0])
                     break
     return found

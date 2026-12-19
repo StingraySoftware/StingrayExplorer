@@ -1,5 +1,6 @@
 import BayesianBlocks from './BayesianBlocks';
 import BayesianVariance from './BayesianVariance';
+import HarmonicWaveform from './HarmonicWaveform';
 import Segments from './Segments';
 import Transforms from './Transforms';
 import { plotSeries } from './plotSeries';
@@ -459,6 +460,10 @@ const LightCurvePage: React.FC = () => {
               {result?.name && result.result_id && (
                 <BayesianVariance name={result.name} id={result.result_id}
                   disabled={running || !storedResultAvailable} />
+              )}
+              {result?.name && result.result_id && (
+                <HarmonicWaveform name={result.name} id={result.result_id} dt={result.dt}
+                  bins={result.n_bins} disabled={running || !storedResultAvailable} />
               )}
               {result?.name && result.result_id && (
                 <Transforms name={result.name} id={result.result_id} curves={existingQuery.data}

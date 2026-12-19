@@ -32,6 +32,18 @@ def test_installed_stingray_matches_the_manifest():
     assert len(installed) > 400
 
 
+def test_service_module_import_is_distinct_from_public_sampler():
+    from stingray import bexvar
+
+    installed = parity.public_symbols()
+    sampler = f"{bexvar.__name__}.{bexvar.bexvar.__name__}"
+    assert installed[sampler] == "function"
+    references = parity.backend_references(installed, ROOT / "python-backend/services")
+    assert "stingray.lightcurve.Lightcurve" in references
+    assert "stingray.spectroscopy.waveform" in references
+    assert sampler not in references
+
+
 def test_walker_keys_methods_by_their_defining_class():
     installed = parity.public_symbols()
     assert installed["stingray.powerspectrum.Powerspectrum"] == "class"

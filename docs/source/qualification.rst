@@ -455,3 +455,33 @@ finer log-scatter grid. Require absolute CDF differences below 0.005
 and relative percentile differences within 0.5% to allow for grid
 discretization. See :doc:`science` for the difference between this
 deterministic posterior and samples from the Stingray tutorial.
+
+Harmonic waveform comparison
+-----------------------------
+
+Follow the `Stingray power spectrum tutorial <https://docs.stingray.science/en/stable/notebooks/Powerspectrum/Powerspectrum_tutorial.html>`_
+with the RXTE M82 curve above and fractional rms normalization.
+Use 3,415 photons in the first 792 complete 0.125 s bins. In
+**QuickLook → Light Curve**, view ``m82_lc`` and open **Harmonic
+waveform**. Check that bin 198 disables computation. Choose bin 8,
+keep 64 phase samples and store as ``m82_wave``. Expect frequencies
+8/99 and 16/99 Hz and a mean rate of 34.4949 counts/s. Export ECSV,
+save a fresh project and run the following from ``python-backend``.
+
+.. code-block:: console
+
+   python -m tests.check_rxte_waveform PROJECT.srproj m82_wave.ecsv
+
+The checker compares the saved view, result and ECSV, including units
+and the selected GTI. The rms of each harmonic equals the square root
+of its fractional power times the Fourier resolution. Direct complex
+sums and a time-bin calculation of the rate and its uncertainty must
+agree to relative and absolute tolerances of 1e-12 for roundoff.
+
+The checker also prints the phases from Stingray 2.3.2
+``spectroscopy.get_parameters``. Its nearest-frequency search assumes a
+sorted array, but the negative FFT frequencies follow the positive
+ones. On this observation it reports −0.268990 rad twice from index
+791. Explorer uses positive indices 8 and 16 directly. Their phases
+are −0.419123 and −2.705062 rad. See :doc:`science` for the conversion
+to Stingray's waveform convention.

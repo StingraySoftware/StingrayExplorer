@@ -197,6 +197,38 @@ of these combinations, rate points, mean nodes and scatter nodes must
 stay within two billion. Trim the observation if the fit exceeds a
 limit. Rebinning changes the timescale of the measured scatter.
 
+Harmonic waveform
+-----------------
+
+In **QuickLook → Light Curve**, view a stored curve and expand
+**Harmonic waveform**. Choose the fundamental Fourier bin *k* and
+8 to 512 phase samples. With *N* completely exposed, equally spaced
+bins of duration *dt*, the frequencies are *k* and *2k* divided by
+the duration *N dt*. Both must be strictly below Nyquist. Select a
+continuous interval of 5 to 100,000 bins with integer Poisson counts.
+Gaps, partial bins and harmonics with unresolved phase prevent reconstruction.
+
+The panel reconstructs the mean and two measured Fourier components.
+Phase increases from zero at the first bin centre. For a forward DFT
+coefficient *C*, fractional rms is √2 times its magnitude divided by the total counts,
+and the reported Fourier phase is the argument of *C*. The phase
+difference is (φ₂/2 − φ₁) modulo π. Stingray's ``spectroscopy.waveform``
+subtracts the Fourier phase, so Explorer evaluates it at the negative
+of the displayed angle to follow increasing time.
+
+At phase θ, each count in zero-based time bin *j* contributes
+(1 + 2 cos α + 2 cos 2α) / (*N dt*) to the rate, where
+α = θ − 2π *k j* / *N*. The pointwise variance sums the measured
+counts times the squared weights. This includes covariance between
+the mean and both harmonics. The reconstructed points are correlated.
+Negative rates can arise from truncating the Fourier series and are
+retained. These amplitudes include counting noise. They cannot establish
+a QPO detection or constrain uncertainty in a fitted frequency.
+
+Name the result to export phase in radians, count rate and its Poisson
+error in counts per second. Use ECSV to keep the phase convention,
+source identity, sampling and harmonic measurements with the table.
+
 GTI-corrected periodograms
 ---------------------------
 
