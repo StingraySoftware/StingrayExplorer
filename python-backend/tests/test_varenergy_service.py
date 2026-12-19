@@ -1125,4 +1125,5 @@ def test_null_lag_errors_are_explained(state_manager):
     data = result["data"]
     assert all(v is not None for v in data["spectrum"])
     assert [i for i, error in enumerate(data["spectrum_error"]) if error is None] == [1, 3]
-    assert any("lag uncertainties are undefined" in w for w in data["warnings"])
+    note, = [w for w in data["warnings"] if "lag uncertainties are undefined" in w]
+    assert "disjoint bands" in note and "overlap" not in note

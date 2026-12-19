@@ -663,9 +663,12 @@ measurement. Inspect photon counts and the number of segments.
   count in the bias, and up to 2.2.10 the bias is dropped instead of setting
   g² to zero), so on those releases the application computes the Stingray 2.3
   values from the same inputs; every release gives the same error bars.
-  The lag-energy spectrum uses the same rule for each energy band, so its error
-  bars also agree across releases; a band where the noise bias exceeds the
-  cross power has a null error bar and a warning.
+  The lag-energy spectrum uses this rule for bands disjoint from the
+  reference. When a band overlaps the reference,
+  `Stingray's shared-reference calculation <https://docs.stingray.science/en/stable/_modules/stingray/fourier.html#error_on_averaged_cross_spectrum>`_
+  uses Ingram (2019), equation 19. Its estimated phase variance can be
+  negative even with positive raw coherence. In either case a finite
+  lag remains visible with a warning and a null uncertainty.
 * A single cross spectrum over the one common good-time interval gives lags
   without uncertainties, because Stingray returns none. Event lists whose
   common exposure has gaps must be averaged instead.

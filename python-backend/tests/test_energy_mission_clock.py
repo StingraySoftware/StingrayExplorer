@@ -45,6 +45,8 @@ def _independent(events):
         return np.fft.rfft(hist)[:, 1:10]
 
     ref = transform(events.time)
+    ref_power = np.mean(abs(ref) ** 2)
+    ref_noise = len(events.time) / 40
     excess = 2 * np.mean(abs(ref) ** 2) / DURATION - 2 * len(events.time) / 96
     assert excess > 0
     values = []
@@ -55,6 +57,19 @@ def _independent(events):
         power = 2 * np.mean(abs(subject) ** 2) / DURATION
         rms = np.sqrt(abs(power - 2 * rate) * bandwidth) / rate
         cross = (subject.conj() * ref).mean(axis=0)
+        # Both subjects overlap the full reference. Ingram (2019), eq. 19
+        # can have a negative radicand even with positive raw coherence.
+        subject_power = np.mean(abs(subject) ** 2)
+        subject_noise = len(times) / 40
+        averages = 40 * len(freq)
+        product = subject_power * ref_power
+        bias = (product - (subject_power - subject_noise) * (ref_power - ref_noise)) / averages
+        corrected = abs(cross.mean()) ** 2 - bias
+        assert 0 < corrected / product < 1
+        variance = ref_power / (2 * averages) * (
+            subject_power / corrected - 1 / (ref_power - ref_noise)
+        )
+        assert variance < 0
         lag = np.angle(cross.mean()) / (2 * np.pi * np.average(freq, weights=abs(cross)))
         covariance = abs(2 * cross.mean() / DURATION - 2 * rate) * np.sqrt(bandwidth / excess)
         values.append([len(times), rms, lag, covariance])
@@ -90,5 +105,10 @@ def test_energy_fft_matches_local_m82_clock(state_manager, observation, kind):
         _check(values["spectrum"], expected[panel])
         _check(values["error" if kind == "variable_energy" else "spectrum_error"],
                direct.spectrum_error)
+        if panel == "lag":
+            assert not np.isfinite(direct.spectrum_error).any()
+            note, = [w for w in data["warnings"] if "lag uncertainties are undefined" in w]
+            assert "coherence is zero" not in note
+            assert "overlap" in note and "2 of 2" in note
     stored = state_manager.get_analysis_result(kind)
     assert float(stored["provenance"]["parameters"]["fft_origin_s"]) == origin

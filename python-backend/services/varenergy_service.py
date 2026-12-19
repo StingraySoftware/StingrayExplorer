@@ -537,18 +537,31 @@ class VarEnergyService(BaseService):
             if advice not in warnings:
                 warnings.append(advice)
 
-    def _add_undefined_lag_error_note(
-        self, values, errors, warnings: List[str]
-    ) -> None:
+    def _add_undefined_lag_error_note(self, lag, warnings: List[str]) -> None:
         """Explain null lag error bars next to finite lags."""
-        values = np.asarray(values, dtype=float)
-        undefined = np.isfinite(values) & ~np.isfinite(np.asarray(errors, dtype=float))
+        values = np.asarray(lag.spectrum, dtype=float)
+        undefined = np.isfinite(values) & ~np.isfinite(np.asarray(lag.spectrum_error, dtype=float))
         if undefined.any():
-            warnings.append(
-                f"{int(undefined.sum())} of {values.size} lag uncertainties are "
-                "undefined (the noise bias exceeds the cross power in that band, "
-                "so the coherence is zero); those error bars are null."
+            # LagSpectrum uses Ingram (2019) eq. 19 for overlapping bands,
+            # which can be undefined even with positive raw coherence.
+            bands = np.asarray(lag.energy_intervals)[undefined]
+            low, high = lag.ref_band[0]
+            overlap = (bands[:, 0] < high) & (bands[:, 1] > low)
+            note = (
+                f"{len(bands)} of {values.size} lag uncertainties are undefined. "
+                "The measured lags are retained without those error bars."
             )
+            if overlap.any():
+                note += (
+                    " For bands that overlap the reference, the estimated phase "
+                    "variance can be negative even with positive coherence."
+                )
+            if not overlap.all():
+                note += (
+                    " For disjoint bands, zero noise-corrected coherence can "
+                    "make the phase uncertainty undefined."
+                )
+            warnings.append(note)
 
     def _publish(
         self,
@@ -760,9 +773,7 @@ class VarEnergyService(BaseService):
                     segment_size=float(segment_size),
                 )
             self._add_nan_advice(spectrum.spectrum, warnings, "lag")
-            self._add_undefined_lag_error_note(
-                spectrum.spectrum, spectrum.spectrum_error, warnings
-            )
+            self._add_undefined_lag_error_note(spectrum, warnings)
 
             data = {
                 "energy": finite_list(spectrum.energy),
@@ -1018,9 +1029,7 @@ class VarEnergyService(BaseService):
             mask_legacy_low_count_rms(rms, event_list, float(segment_size), warnings)
             self._add_nan_advice(rms.spectrum, warnings, "rms")
             self._add_nan_advice(lag.spectrum, warnings, "lag")
-            self._add_undefined_lag_error_note(
-                lag.spectrum, lag.spectrum_error, warnings
-            )
+            self._add_undefined_lag_error_note(lag, warnings)
 
             data = {
                 "energy": finite_list(counts.energy),
