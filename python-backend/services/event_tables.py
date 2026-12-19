@@ -105,10 +105,19 @@ class EventTableReader(EventList):
                 "This table contains split precision values. Use the original project for analysis."
             )
         masks = {}
+        # Allow scalar auxiliary measurements (for example event weights),
+        # while keeping timing, detector identity and metadata mandatory
+        # wherever supplied. Include this version's native instance fields.
+        reserved = set(dir(EventList())) | {
+            "time", "gti", "dt", "detector_id", "event_lineage", "energy_origin",
+            "energy_calibration", "result_identity", "time_unit", "energy_unit",
+        }
         for column in ts.itercols():
             if np.ma.is_masked(column):
-                if column.name not in ("energy", "pi"):
-                    raise EventTableError("Only energy and PI channels may be masked.")
+                if column.name in reserved and column.name not in ("energy", "pi"):
+                    raise EventTableError(
+                        "Only energy, PI and additional measurement columns may be masked."
+                    )
                 if column.ndim != 1 or column.dtype.kind not in "iuf":
                     raise EventTableError("Masked channels must be scalar numeric measurements.")
                 masks[column.name] = np.ma.getmaskarray(column).copy()

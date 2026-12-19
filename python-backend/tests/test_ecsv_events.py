@@ -57,7 +57,7 @@ def test_ecsv_uses_column_and_independent_gti_units(tmp_path, grant_session):
 
 
 @pytest.mark.parametrize(
-    "problem", ["mask", "conflict", "unknown", "missing", "not_events"]
+    "problem", ["mask", "detector", "vector", "conflict", "unknown", "missing", "not_events"]
 )
 def test_ecsv_refuses_ambiguous_measurements_without_publication(
     tmp_path, problem, grant_session
@@ -67,6 +67,13 @@ def test_ecsv_refuses_ambiguous_measurements_without_publication(
         table.replace_column(
             "TIME", MaskedColumn(table["TIME"], mask=np.arange(len(table)) == 1)
         )
+    if problem == "detector":
+        table["DETECTOR_ID"] = MaskedColumn(
+            reference_events().detector_id, mask=table["PI"] >= 64
+        )
+    if problem == "vector":
+        pair = np.column_stack((table["PI"], table["ENERGY"]))
+        table["CONTRAST"] = MaskedColumn(pair, mask=pair >= 64)
     if problem == "conflict":
         table.meta["time_unit"] = "s"
     if problem == "unknown":
@@ -249,6 +256,61 @@ def test_rxte_exported_channels_load_with_units_and_masks(tmp_path, grant_sessio
     if fmt == "hdf5":
         pytest.importorskip("h5py")
     grant_session.submit(_channel_round_trip, tmp_path, kind, fmt).result()
+
+
+def _weights_round_trip(tmp_path, fmt):
+    from services.io_utility_service import IOUtilityService
+    from services.project_service import decode, encode
+    from services.weighted_events import WeightedRequest, WeightedService
+
+    raw = reference_events()
+    rejected = raw.pi >= 64
+    raw.pi_contrast = np.ma.array((raw.pi.astype(float) - 32) / 4, mask=rejected)
+    state = StateManager()
+    state.add_event_data("input", raw)
+    path = tmp_path / ("weighted." + fmt)
+    result = IOUtilityService(state).export_object(
+        "event_list", "input", fmt, str(path), grant(path, "write"),
+        expected_result_id=state.get_event_identity("input"),
+    )
+    assert result["success"], result["message"]
+    table = Table.read(path, format="ascii.ecsv" if fmt == "ecsv" else "hdf5")
+    np.testing.assert_array_equal(np.ma.getmaskarray(table["pi_contrast"]), rejected)
+    result = DataService(state).load_event_list(str(path), "read", file_grant=grant(path, "read"))
+    assert result["success"], result["message"]
+    loaded = state.get_event_data("read")
+    for item in (loaded, decode(encode(loaded))):
+        np.testing.assert_array_equal(item.time, raw.time)
+        np.testing.assert_array_equal(item.gti, raw.gti)
+        np.testing.assert_array_equal(np.ma.getmaskarray(item.pi_contrast), rejected)
+        np.testing.assert_array_equal(item.pi_contrast[~rejected], raw.pi_contrast[~rejected])
+
+    args = dict(
+        event_list_name="read", expected_dataset_id=state.get_event_identity("read"),
+        weight_column="pi_contrast", dt=0.25, output_name="curve",
+    )
+    failed = WeightedService(state).run(WeightedRequest(**args))
+    assert not failed["success"] and "masked" in failed["message"]
+    assert not state.get_lightcurve_identity("curve")
+    result = WeightedService(state).run(WeightedRequest(**args, selection={"pi_range": [0, 64]}))
+    assert result["success"], result["message"]
+    curve = state.get_lightcurve_data("curve")
+    start = raw.gti[0, 0]
+    edges = start + np.arange(397) / 4
+    keep = ~rejected & (raw.time >= start) & (raw.time < edges[-1])
+    weight = raw.pi_contrast.data[keep]
+    counts = np.histogram(raw.time[keep], edges, weights=weight)[0]
+    variance = np.histogram(raw.time[keep], edges, weights=weight**2)[0]
+    np.testing.assert_array_equal(curve.time, edges[:-1] + 0.125)
+    np.testing.assert_array_equal(curve.counts, counts)
+    np.testing.assert_allclose(curve.counts_err, np.sqrt(variance), rtol=2e-14)
+
+
+@pytest.mark.parametrize("fmt", ["ecsv", "hdf5"])
+def test_masked_weight_column_round_trip(tmp_path, grant_session, fmt):
+    if fmt == "hdf5":
+        pytest.importorskip("h5py")
+    grant_session.submit(_weights_round_trip, tmp_path, fmt).result(timeout=60)
 
 
 def _read_stingray_hdf5(tmp_path):
