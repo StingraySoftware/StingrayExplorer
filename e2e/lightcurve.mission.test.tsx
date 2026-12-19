@@ -121,6 +121,8 @@ it('keeps the original plot read-only when the real backend restarts on the same
   expect(current.generation).toBeGreaterThan(original.generation);
   expect((await lightcurveApi.listLightcurves()).data).toEqual([]);
   expect(await screen.findByText(/previous backend session and is read-only/)).toBeVisible();
+  expect(screen.getByText(/run the calculation with a new name/i)).toBeVisible();
+  expect(screen.queryByRole('button', { name: /Export result/ })).toBeNull();
   expect(button('Rebin')).toBeDisabled();
   expect(curveSelector()).not.toHaveTextContent('m82_lc');
   expect(savedAnalyses()[label].resultInputs).toEqual(record.resultInputs);

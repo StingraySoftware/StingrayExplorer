@@ -32,6 +32,16 @@ import { useSpectrumDiagnostic } from '@/hooks/useSpectrumDiagnostic';
 
 const POWER_NORMS: PowerNorm[] = ['leahy', 'frac', 'abs', 'none'];
 
+// Measure the space left by the two navigation drawers, not the window.
+// Stack cards below the width needed for both the form and the plot.
+export const spectrumLayout = {
+  containerType: 'inline-size',
+  '@container (min-width: 760px)': {
+    '& > :first-child': { flex: '0 0 clamp(320px, 26%, 420px)' },
+    '& > :last-child': { flex: '1 1 0', minWidth: 0 },
+  },
+} as const;
+
 /** Operations that derive a stored spectrum from another stored spectrum. */
 export const DERIVED_SPECTRUM_OPERATIONS = [
   'rebin_spectrum',
@@ -305,7 +315,9 @@ const PowerSpectrumToolkit: React.FC<PowerSpectrumToolkitProps> = ({
 
       <Divider />
       <Typography variant="subtitle2">Fractional rms in a band</Typography>
-      <Stack direction="row" spacing={1}>
+      <Box role="group" aria-label="Fractional rms band" sx={{
+        display: 'grid', gap: 1, gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 118px), 1fr))',
+      }}>
         <TextField
           label="From (Hz)"
           size="small"
@@ -320,7 +332,7 @@ const PowerSpectrumToolkit: React.FC<PowerSpectrumToolkitProps> = ({
           onChange={(event) => setMaxFreq(event.target.value)}
           error={maxFreq !== '' && !bandValid}
         />
-      </Stack>
+      </Box>
       <FormControl size="small">
         <InputLabel id={key('rms-noise-label')}>Noise</InputLabel>
         <Select

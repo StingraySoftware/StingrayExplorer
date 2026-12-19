@@ -244,7 +244,9 @@ const SpectrumSignificance: React.FC<SpectrumSignificanceProps> = ({
         Upper limit on a sinusoidal modulation, from the highest power in a band (empty for the
         whole spectrum).
       </Typography>
-      <Stack direction="row" spacing={1}>
+      <Box role="group" aria-label="Modulation search band" sx={{
+        display: 'grid', gap: 1, gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 160px), 1fr))',
+      }}>
         <TextField
           label="Search from (Hz)"
           size="small"
@@ -259,7 +261,7 @@ const SpectrumSignificance: React.FC<SpectrumSignificanceProps> = ({
           onChange={(event) => setMaxFreq(event.target.value)}
           error={!bandValid && maxFreq !== ''}
         />
-      </Stack>
+      </Box>
       <TextField
         label="Confidence"
         size="small"

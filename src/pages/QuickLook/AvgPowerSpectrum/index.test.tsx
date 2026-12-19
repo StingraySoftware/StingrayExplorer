@@ -40,6 +40,8 @@ it('restores the measured RXTE spectrum with both clock and segment warnings onc
   openEnergyForm(<AvgPowerSpectrumPage />, catalogue.events);
   for (const warning of measured.warnings) expect(screen.getAllByText(warning)).toHaveLength(1);
   expect(screen.getByText('12 segments')).toBeVisible();
+  expect(screen.getByText(/run the calculation with a new name/i)).toBeVisible();
+  expect(screen.getByText(/match the result ID in General I\/O/i)).toBeVisible();
   expect(screen.getByRole('button', { name: 'Rebin' })).toBeDisabled();
   await waitFor(() => {
     const plot = document.querySelector<HTMLElement & { data: unknown[] }>('.js-plotly-plot');

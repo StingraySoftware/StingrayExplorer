@@ -89,6 +89,12 @@ it('measures RXTE averaged powers, rms and upper limit and keeps all signed powe
   const source = { name: capture.request.output_name, expected_result_id: id };
   const diagnostic = (kind: 'band-rms' | 'modulation-upper-limit') =>
     savedAnalyses()[diagnosticKey(quickLookFields.AvgPowerSpectrum.prefix, kind, source.name, id)];
+  for (const name of ['Fractional rms band', 'Modulation search band']) {
+    const group = screen.getByRole('group', { name });
+    const style = getComputedStyle(group);
+    expect(style.display).toBe('grid');
+    expect(style.gridTemplateColumns).toContain('auto-fit');
+  }
   change('From (Hz)', 1);
   change('To (Hz)', 3);
   await userEvent.click(button('Compute rms'));
@@ -100,6 +106,14 @@ it('measures RXTE averaged powers, rms and upper limit and keeps all signed powe
     result_id: id, rms: expected.rms, rms_err: expected.rms_err, n_bins: 17,
     integrated_power: expected.integrated_power, integrated_power_err: expected.integrated_power_err,
   } });
+  change('Search from (Hz)', 3);
+  change('Search to (Hz)', 1);
+  expect(button('Compute upper limit')).toBeDisabled();
+  change('Search from (Hz)', 1);
+  change('Search to (Hz)', 3);
+  expect(button('Compute upper limit')).toBeEnabled();
+  change('Search from (Hz)', '');
+  change('Search to (Hz)', '');
   await userEvent.click(button('Compute upper limit'));
   expect(await screen.findByText(/Amplitude < 0\.185, pulsed fraction < 31\.3 %/)).toBeVisible();
   expect(screen.getByText(/frac powers were converted to Leahy/)).toBeVisible();

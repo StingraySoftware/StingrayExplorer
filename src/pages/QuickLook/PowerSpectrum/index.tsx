@@ -41,6 +41,7 @@ import SendToMenu from '@/components/analysis/SendToMenu';
 import PowerSpectrumToolkit, {
   isDerivedSpectrumOperation,
   RebinPresets,
+  spectrumLayout,
 } from '@/components/analysis/PowerSpectrumToolkit';
 import SpectrumSignificance, {
   type SignificanceMarkers,
@@ -250,13 +251,8 @@ const PowerSpectrumPage: React.FC = () => {
       category="Frequency Domain"
       status="ready"
     >
-      <Grid container spacing={3}>
-        <Grid
-          size={{
-            xs: 12,
-            md: 4,
-            lg: 3
-          }}>
+      <Grid container spacing={3} sx={spectrumLayout}>
+        <Grid size={12}>
           <Card variant="outlined">
             <CardContent>
               <Stack spacing={2}>
@@ -428,12 +424,7 @@ const PowerSpectrumPage: React.FC = () => {
           </Card>
         </Grid>
 
-        <Grid
-          size={{
-            xs: 12,
-            md: 8,
-            lg: 9
-          }}>
+        <Grid size={12}>
           {fromLightcurve && <GtiPeriodogram name={lightcurveName} id={lightcurveId} norm={norm} />}
           {fromLightcurve && <Multitaper name={lightcurveName} id={lightcurveId} norm={norm} />}
           <Card variant="outlined">
