@@ -439,7 +439,7 @@ try {
     assert.ok(lightcurve.data.warnings.every(warning => result.data.warnings.includes(warning)));
     lombId = result.stored_result.result_id;
     await page.getByText('Result ID: ' + lombId, { exact: true }).waitFor();
-    await page.getByRole('button', { name: 'Export result', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Export result for irregular_power (analysis result)', exact: true }).waitFor();
     await count.fill('123');
     record('Lomb–Scargle job preserves curve identity, binning warnings and the stored result', {
       lomb: { id: lombId, curve: lightcurve.data.result_id },

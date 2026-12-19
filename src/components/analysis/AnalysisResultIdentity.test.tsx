@@ -119,7 +119,7 @@ describe('direct export from the displayed calculation', () => {
       <AnalysisResultIdentity {...display} currentInputs={{ ...inputs, output_name: alternate.request.output_name }} />
       <CurrentPath />
     </>);
-    fireEvent.click(screen.getByRole('button', { name: 'Export result' }));
+    fireEvent.click(screen.getByRole('button', { name: `Export result for ${product.name} (spectrum)` }));
     expect(screen.getByTestId('path')).toHaveTextContent('/utilities/io');
     expect(workspaceSession().fields).toMatchObject({
       'Utilities/IO/index.tsx:objectKey:4': `spectrum:${product.name}:${product.backend_session_id}:${product.result_id}`,
@@ -138,6 +138,6 @@ describe('direct export from the displayed calculation', () => {
         <AnalysisResultIdentity {...display} />
       </WorkspaceViewScope.Provider>
     </>);
-    expect(screen.queryByRole('button', { name: 'Export result' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Export result/ })).toBeNull();
   });
 });

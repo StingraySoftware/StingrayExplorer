@@ -7,6 +7,11 @@ interface ExportSelection {
   result_id?: string | null;
 }
 
+export function exportActionName({ name, object_type }: Pick<ExportSelection, 'name' | 'object_type'>): string {
+  const type = object_type === 'lightcurve' ? 'light curve' : object_type.replaceAll('_', ' ');
+  return `Export result for ${name} (${type})`;
+}
+
 export function getObjectKey(object: ExportSelection): string {
   if (object.object_type === 'event_list' && object.result_id) {
     // The project preserves dataset IDs. A reopened backend has a new session.

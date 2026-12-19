@@ -129,7 +129,7 @@ export async function checkStoredPairs({
   try {
     if (stage === 'original') {
       await openCatalog(page, currentId,
-        () => page.getByRole('button', { name: 'Export result', exact: true }).click());
+        () => page.getByRole('button', { name: 'Export result for workflow_current (spectrum)', exact: true }).click());
       await page.getByRole('heading', { name: 'General I/O Functionality', exact: true }).waitFor();
       await page.getByText('Spectrum result: ' + currentId, { exact: true }).waitFor();
     } else {

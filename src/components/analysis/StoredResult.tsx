@@ -1,7 +1,7 @@
 import React from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router';
-import { selectForExport } from '@/utils/exportSelection';
+import { exportActionName, selectForExport } from '@/utils/exportSelection';
 import { Alert, Button, TextField } from '@mui/material';
 import { resultsApi } from '@/api/resultsApi';
 import { nameError } from '@/utils/derivedName';
@@ -110,10 +110,12 @@ export const StoredResultNotice: React.FC<StoredResultNoticeProps> = ({
       severity="success"
       sx={{ mb: 1 }}
       action={backendAvailable && present.result_id && present.result_id === resultId ? (
-        <Button size="small" color="inherit" onClick={() => {
-          selectForExport({ ...present, object_type: 'analysis_result' });
-          navigate('/utilities/io');
-        }}>
+        <Button size="small" color="inherit"
+          aria-label={exportActionName({ name: storedName, object_type: 'analysis_result' })}
+          onClick={() => {
+            selectForExport({ ...present, object_type: 'analysis_result' });
+            navigate('/utilities/io');
+          }}>
           Export result
         </Button>
       ) : undefined}

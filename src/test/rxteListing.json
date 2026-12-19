@@ -1,0 +1,42 @@
+{
+  "observation_sha256": "34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d",
+  "records": {
+    "current": [
+      {
+        "name": "channels",
+        "kind": "energy_transfer",
+        "result_id": "6699660225c544d69a69857f8f85adad",
+        "backend_session_id": "c7504a20-8015-4ff0-801d-14f658cb04fa",
+        "created_at": "2026-12-19T05:17:40.446753+00:00"
+      }
+    ],
+    "recomputed": [
+      {
+        "name": "channels",
+        "kind": "energy_transfer",
+        "result_id": "bee5400d48e64e20a10da69172461227",
+        "backend_session_id": "c0948eb0-8e4a-427f-a433-f6d10c1c5af5",
+        "created_at": "2026-12-19T05:17:40.497894+00:00"
+      }
+    ],
+    "different": [
+      {
+        "name": "channels",
+        "kind": "harmonic_waveform",
+        "result_id": "90139f33d4fd4efa814616d6607f7464",
+        "backend_session_id": "a9aa8306-d589-47ad-88e7-017426d095a0",
+        "created_at": "2026-12-19T05:17:40.536974+00:00"
+      }
+    ],
+    "legacy": [
+      {
+        "name": "channels",
+        "kind": "bispectrum",
+        "result_id": null,
+        "backend_session_id": null,
+        "created_at": null
+      }
+    ],
+    "empty": []
+  }
+}

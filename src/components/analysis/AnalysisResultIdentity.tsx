@@ -1,7 +1,7 @@
 import { useNavigate } from 'react-router';
 import { WorkspaceViewScope } from '@/api/workspaceSession';
 import type { ExportableObjectType } from '@/api/ioApi';
-import { selectForExport } from '@/utils/exportSelection';
+import { exportActionName, selectForExport } from '@/utils/exportSelection';
 import React from 'react';
 import {
   Accordion,
@@ -63,7 +63,7 @@ function displayValue(value: unknown): string {
 
 function ExportResult({ selection }: { selection: Parameters<typeof selectForExport>[0] }) {
   const navigate = useNavigate();
-  return <Button size="small" sx={{ alignSelf: 'flex-start' }} onClick={() => {
+  return <Button size="small" aria-label={exportActionName(selection)} sx={{ alignSelf: 'flex-start' }} onClick={() => {
     selectForExport(selection);
     navigate('/utilities/io');
   }}>Export result</Button>;
