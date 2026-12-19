@@ -12,6 +12,8 @@ import { apiClient } from './client';
  */
 interface StreamLogEntry {
   type: 'log' | 'heartbeat';
+  /** Optional non-authority ID for deduplicating retained history on reconnect. */
+  id?: string;
   timestamp: string;
   level?: 'info' | 'warn' | 'error' | 'debug';
   source?: 'python';
@@ -34,6 +36,7 @@ class LogStreamClient {
   private maxReconnectAttempts: number = 10;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private isConnecting: boolean = false;
+  private readonly receivedLogIds = new Set<string>();
 
   /**
    * Connect to the log stream SSE endpoint.
@@ -71,6 +74,16 @@ class LogStreamClient {
           });
         }
         if (data.type === 'log' && data.level && data.message) {
+          if (typeof data.id === 'string') {
+            if (this.receivedLogIds.has(data.id)) continue;
+            this.receivedLogIds.add(data.id);
+            // Cover the backend's bounded replay and offline backlog without
+            // retaining identifiers for the whole application session.
+            if (this.receivedLogIds.size > 2000) {
+              const oldest = this.receivedLogIds.values().next().value;
+              if (oldest !== undefined) this.receivedLogIds.delete(oldest);
+            }
+          }
           useLogStore.getState().queueLog({
             level: data.level,
             source: data.source || 'python',

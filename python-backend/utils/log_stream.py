@@ -7,11 +7,13 @@ to connected frontend clients through Server-Sent Events (SSE).
 
 import asyncio
 import logging
-import queue
+import threading
 import warnings
 from collections import deque
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, AsyncGenerator, Callable, Optional
+from uuid import uuid4
 
 # Loggers to skip (reduce noise)
 SKIP_LOGGERS = frozenset({
@@ -22,7 +24,7 @@ SKIP_LOGGERS = frozenset({
 
 class StreamingLogHandler(logging.Handler):
     """
-    Custom logging handler that pushes log records to a queue for SSE streaming.
+    Custom logging handler that publishes records to SSE subscribers.
 
     Maps Python log levels to frontend-compatible levels:
     - DEBUG -> debug
@@ -41,23 +43,15 @@ class StreamingLogHandler(logging.Handler):
 
     def __init__(
         self,
-        log_queue: "queue.Queue[dict[str, Any]]",
         manager: "LogStreamManager",
     ) -> None:
-        """
-        Initialize the handler with a queue for log entries.
-
-        Args:
-            log_queue: Thread-safe queue to push log entries to
-            manager: The LogStreamManager instance for history storage
-        """
+        """Publish records through the manager's synchronized log buffers."""
         super().__init__()
-        self._queue = log_queue
         self._manager = manager
 
     def emit(self, record: logging.LogRecord) -> None:
         """
-        Emit a log record by pushing it to the queue and storing in history.
+        Publish a log record to live buffers and retained history.
 
         Args:
             record: The log record to emit
@@ -83,32 +77,33 @@ class StreamingLogHandler(logging.Handler):
                 "message": message,
             }
 
-            # Store in history for replay to new SSE clients
-            self._manager._add_to_history(log_entry)
-
-            # Non-blocking put (drop if queue is full)
-            try:
-                self._queue.put_nowait(log_entry)
-            except queue.Full:
-                # Queue full, drop oldest entry and try again
-                try:
-                    self._queue.get_nowait()
-                    self._queue.put_nowait(log_entry)
-                except queue.Empty:
-                    pass
+            self._manager._publish(log_entry)
 
         except Exception:
             # Don't let logging errors crash the app
             self.handleError(record)
 
 
+@dataclass(frozen=True)
+class _LogRecord:
+    sequence: int
+    event: dict[str, Any]
+
+
+@dataclass(eq=False)
+class _LogSubscriber:
+    replay: deque[_LogRecord]
+    pending: deque[_LogRecord]
+    closed: bool = False
+
+
 class LogStreamManager:
     """
     Manages log streaming infrastructure for SSE delivery.
 
-    Captures Python logging output and warnings, buffering them in a queue
-    for delivery to connected SSE clients. Supports multiple concurrent
-    connections and handles cleanup on shutdown.
+    Captures Python logging output and warnings into bounded live buffers
+    and retained history. Each SSE reader receives the published stream
+    independently.
     """
 
     def __init__(self, max_queue_size: int = 1000, max_history: int = 100) -> None:
@@ -116,15 +111,19 @@ class LogStreamManager:
         Initialize the log stream manager.
 
         Args:
-            max_queue_size: Maximum number of log entries to buffer
-            max_history: Maximum number of log entries to keep in history for replay
+            max_queue_size: Maximum pending entries per reader or offline backlog
+            max_history: Maximum log entries retained for session-local replay
         """
-        self._queue: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=max_queue_size)
-        self._history: deque[dict[str, Any]] = deque(maxlen=max_history)
+        self._capacity = max_queue_size if max_queue_size > 0 else None
+        self._offline: deque[_LogRecord] = deque(maxlen=self._capacity)
+        self._history: deque[_LogRecord] = deque(maxlen=max_history)
+        self._subscribers: set[_LogSubscriber] = set()
+        self._lock = threading.Lock()
+        self._stream_id = uuid4().hex
+        self._sequence = 0
         self._handler: Optional[StreamingLogHandler] = None
         self._original_showwarning: Optional[Callable[..., None]] = None
         self._installed = False
-        self._active_connections = 0
 
     def install(self, log_level: int = logging.DEBUG) -> None:
         """
@@ -137,7 +136,7 @@ class LogStreamManager:
             return
 
         # Create and configure handler
-        self._handler = StreamingLogHandler(self._queue, self)
+        self._handler = StreamingLogHandler(self)
         self._handler.setLevel(log_level)
 
         # Set formatter
@@ -152,7 +151,8 @@ class LogStreamManager:
         self._original_showwarning = warnings.showwarning
         warnings.showwarning = self._capture_warning
 
-        self._installed = True
+        with self._lock:
+            self._installed = True
         logging.getLogger(__name__).info("Log streaming installed")
 
     def uninstall(self) -> None:
@@ -171,24 +171,35 @@ class LogStreamManager:
             warnings.showwarning = self._original_showwarning
             self._original_showwarning = None
 
-        # Clear the queue
-        while not self._queue.empty():
-            try:
-                self._queue.get_nowait()
-            except queue.Empty:
-                break
-
-        self._installed = False
+        # A stopped capture cannot carry previous-session records into a
+        # later installation. Existing generators finish on their next read.
+        with self._lock:
+            self._installed = False
+            self._offline.clear()
+            self._history.clear()
+            for subscriber in self._subscribers:
+                subscriber.closed = True
+                subscriber.replay.clear()
+                subscriber.pending.clear()
+            self._subscribers.clear()
         logging.getLogger(__name__).info("Log streaming uninstalled")
 
-    def _add_to_history(self, log_entry: dict[str, Any]) -> None:
-        """
-        Add a log entry to the history buffer for replay to new SSE clients.
-
-        Args:
-            log_entry: The log entry to store
-        """
-        self._history.append(log_entry)
+    def _publish(self, log_entry: dict[str, Any]) -> None:
+        """Assign ordered delivery and fan out one event to every subscriber."""
+        with self._lock:
+            if not self._installed:
+                return
+            self._sequence += 1
+            log_entry["id"] = f"{self._stream_id}:{self._sequence}"
+            record = _LogRecord(self._sequence, log_entry)
+            self._history.append(record)
+            if self._subscribers:
+                for subscriber in self._subscribers:
+                    subscriber.pending.append(record)
+            else:
+                # Preserve the larger startup/disconnected backlog while no
+                # reader is active. Each deque drops only its oldest records.
+                self._offline.append(record)
 
     def _capture_warning(
         self,
@@ -225,18 +236,7 @@ class LogStreamManager:
             "message": warning_msg,
         }
 
-        # Store in history for replay to new SSE clients
-        self._add_to_history(log_entry)
-
-        # Push to queue
-        try:
-            self._queue.put_nowait(log_entry)
-        except queue.Full:
-            try:
-                self._queue.get_nowait()
-                self._queue.put_nowait(log_entry)
-            except queue.Empty:
-                pass
+        self._publish(log_entry)
 
         # Also call original handler if it exists (for console output)
         if self._original_showwarning:
@@ -258,55 +258,73 @@ class LogStreamManager:
         Yields:
             Log entry dictionaries ready for JSON serialization
         """
-        # Clear history if this is a new session (no active connections)
-        # This prevents stale logs from previous Electron sessions being replayed
-        if self._active_connections == 0:
-            self._history.clear()
-
-        self._active_connections += 1
-        last_heartbeat = asyncio.get_event_loop().time()
+        # Replay capture and subscriber registration must be atomic with
+        # publishing, so a concurrent logger cannot fall between them.
+        with self._lock:
+            if self._subscribers:
+                replay = deque(self._history)
+            else:
+                # Offline records may overlap retained history or include
+                # earlier undelivered startup records. Merge by sequence once.
+                retained = {record.sequence: record for record in self._history}
+                retained.update((record.sequence, record) for record in self._offline)
+                replay = deque(retained[key] for key in sorted(retained))
+                self._offline.clear()
+            subscriber = _LogSubscriber(replay, deque(maxlen=self._capacity))
+            self._subscribers.add(subscriber)
+        loop = asyncio.get_running_loop()
+        last_heartbeat = loop.time()
 
         try:
-            # Replay history for new connections
-            for log_entry in list(self._history):
-                yield log_entry
-
             while True:
-                # Check for log entries in the queue
-                try:
-                    log_entry = self._queue.get_nowait()
-                    yield log_entry
-                    last_heartbeat = asyncio.get_event_loop().time()
-                except queue.Empty:
-                    # No logs available, check if we need a heartbeat
-                    current_time = asyncio.get_event_loop().time()
-                    if current_time - last_heartbeat >= heartbeat_interval:
-                        yield {
-                            "type": "heartbeat",
-                            "timestamp": datetime.now(timezone.utc).isoformat(),
-                        }
-                        last_heartbeat = current_time
-
-                # Small sleep to yield control and not spin
+                with self._lock:
+                    if subscriber.closed:
+                        return
+                    available = subscriber.replay or subscriber.pending
+                    record = available.popleft() if available else None
+                if record is not None:
+                    yield record.event
+                    last_heartbeat = loop.time()
+                    # Drain bursts promptly without starving other readers.
+                    await asyncio.sleep(0)
+                    continue
+                if loop.time() - last_heartbeat >= heartbeat_interval:
+                    yield {
+                        "type": "heartbeat",
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                    }
+                    last_heartbeat = loop.time()
                 await asyncio.sleep(0.1)
 
         finally:
-            self._active_connections -= 1
+            with self._lock:
+                self._subscribers.discard(subscriber)
+                if not subscriber.closed and not self._subscribers:
+                    # The last reader may leave with unread records. Keep
+                    # their bounded suffix for the next connection.
+                    self._offline.extend(subscriber.replay)
+                    self._offline.extend(subscriber.pending)
 
     @property
     def is_installed(self) -> bool:
         """Check if log streaming is currently installed."""
-        return self._installed
+        with self._lock:
+            return self._installed
 
     @property
     def active_connections(self) -> int:
         """Get the number of active SSE connections."""
-        return self._active_connections
+        with self._lock:
+            return len(self._subscribers)
 
     @property
     def queue_size(self) -> int:
-        """Get the current queue size."""
-        return self._queue.qsize()
+        """Count pending deliveries across active readers or the offline backlog."""
+        with self._lock:
+            return len(self._offline) + sum(
+                len(subscriber.replay) + len(subscriber.pending)
+                for subscriber in self._subscribers
+            )
 
 
 # Global singleton instance

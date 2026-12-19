@@ -29,6 +29,7 @@ async def stream_logs(request: Request) -> StreamingResponse:
         Log event:
         {
             "type": "log",
+            "id": "stream-identifier:sequence",
             "timestamp": "2024-01-15T10:30:00.123Z",
             "level": "warn",
             "source": "python",
@@ -76,7 +77,7 @@ async def get_log_status() -> dict:
         Dictionary with status information:
         - installed: Whether log streaming is active
         - active_connections: Number of connected SSE clients
-        - queue_size: Number of buffered log entries
+        - queue_size: Number of pending log deliveries across readers or the offline backlog
     """
     return {
         "success": True,
