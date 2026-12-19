@@ -37,7 +37,7 @@ const HomePage: React.FC = () => {
   const quickAccessCards: QuickAccessCard[] = [
     {
       title: 'Load Data',
-      description: 'Import FITS, HDF5, or text files for analysis',
+      description: 'Load FITS light curves or FITS, HDF5 and ECSV event lists',
       icon: <UploadFileIcon sx={{ fontSize: 36 }} />,
       path: '/data-ingestion',
       color: '#3b82f6',
@@ -180,7 +180,7 @@ const HomePage: React.FC = () => {
             various types of spectra, and performing advanced timing analysis.
           </Typography>
           <Box sx={{ mt: 3, display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-            {['Stingray 2.0+', 'X-ray Astronomy', 'Time Series Analysis'].map((label) => (
+            {['Spectral Timing', 'X-ray Astronomy', 'Time Series Analysis'].map((label) => (
               <Chip
                 key={label}
                 label={label}
