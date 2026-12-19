@@ -15,6 +15,7 @@ from services import data_service as data
 from services.data_service import DataService
 from services.state_manager import StateManager
 from tests import mission_astrosat as crab
+from tests import mission_nicer as nicer
 from tests import mission_rxte as rxte
 from tests.mission_session import grant, grant_session as grant_session
 
@@ -193,3 +194,60 @@ def test_gzip_ogip_load_is_preserved_without_reopening_selected_path(grant_sessi
 ])
 def test_snapshot_is_released_before_cleanup(grant_session, kind, mode, extra):
     grant_session.submit(_check_import_storage, kind, mode, extra).result()
+
+
+def _check_nicer_partial_column_lifetime(mode):
+    times, channels, detectors, intervals = nicer.checked_observation()
+    source = nicer.OBSERVATION
+    copies = []
+    state = StateManager()
+    service = DataService(state)
+
+    # Astropy preserves externally borrowed ColDefs by copying complete
+    # fields in FITS_rec.__del__, even if the request selected few rows.
+    # Observe the actual ndarray copy calls without replacing Astropy or
+    # the scientific reader. The published data must still detach normally.
+    def observe(frame, event, function):
+        if (
+            event == "c_call"
+            and frame.f_code.co_name == "__del__"
+            and Path(frame.f_code.co_filename).name == "fitsrec.py"
+            and getattr(function, "__name__", None) == "copy"
+        ):
+            array = getattr(function, "__self__", None)
+            if isinstance(array, np.ndarray) and array.ndim and len(array) == len(times):
+                copies.append(str(frame.f_locals["col"].name))
+
+    previous = sys.getprofile()
+    sys.setprofile(observe)
+    try:
+        options = dict(file_grant=grant(source, "read"), additional_columns=["DET_ID"])
+        if mode == "index":
+            selected = slice(123, 254)
+            result = service.load_event_list_by_event_count(
+                str(source), "observed", start_index=123, count=131, **options
+            )
+            expected_gtis = intervals
+        else:
+            start, end = 187470884, 187470948
+            selected = (times >= start) & (times < end)
+            result = service.load_event_list_by_time_range(
+                str(source), "observed", start_time=start, end_time=end,
+                time_origin="absolute", **options,
+            )
+            expected_gtis = np.array([[start, end]])
+    finally:
+        sys.setprofile(previous)
+    assert result["success"], result["message"]
+    observed = state.get_event_data("observed")
+    np.testing.assert_array_equal(observed.time, times[selected])
+    np.testing.assert_array_equal(observed.pi, channels[selected])
+    np.testing.assert_array_equal(observed.detector_id, detectors[selected])
+    np.testing.assert_array_equal(observed.det_id, detectors[selected])
+    np.testing.assert_array_equal(observed.gti, expected_gtis)
+    assert not copies, copies
+
+
+@pytest.mark.parametrize("mode", ["index", "time"])
+def test_nicer_partial_close_does_not_copy_full_columns(grant_session, mode):
+    grant_session.submit(_check_nicer_partial_column_lifetime, mode).result()

@@ -666,12 +666,17 @@ def _partial_fits_reader(source, **options):
         # before it can return any photons, even from a later index slice.
         if reader.data_kind == "events":
             hdu = reader.data_hdu
-            columns = hdu.data.columns if "data" in vars(hdu) else hdu.columns
+            # Retain only the names, not the Astropy FITS_rec's ColDefs.
+            # A borrowed ColDefs outliving the mapped table makes its
+            # destructor preserve the entire column arrays on close.
+            column_names = tuple(
+                (hdu.data.columns if "data" in vars(hdu) else hdu.columns).names
+            )
             # NICER and NuSTAR cleaned events record the actual detector in
             # DET_ID, although the installed Stingray mission mapping can
             # omit that field. Use the normal native detector/GTI path.
-            if reader.mission in {"nicer", "nustar"} and reader.detector_key not in columns.names:
-                detector = next((name for name in columns.names if name.upper() == "DET_ID"), None)
+            if reader.mission in {"nicer", "nustar"} and reader.detector_key not in column_names:
+                detector = next((name for name in column_names if name.upper() == "DET_ID"), None)
                 if detector is not None:
                     reader.detector_key = detector
                     reader._read_gtis(reader.gti_file)
@@ -680,8 +685,8 @@ def _partial_fits_reader(source, **options):
                     reader.preserve_detector_alias = detector_requested
             # Early Stingray readers look for the lower-case literal even
             # when the actual FITS field has a different spelling.
-            if reader.energy_column not in columns.names:
-                for name in columns.names:
+            if reader.energy_column not in column_names:
+                for name in column_names:
                     if name.upper() == "ENERGY":
                         reader.energy_column = name
                         break
