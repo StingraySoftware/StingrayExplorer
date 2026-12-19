@@ -284,6 +284,17 @@ columns, and its bands as metadata. Each stored result gets its own identity, an
 the page says when the stored copy has been removed or another result has
 since been stored under the same name, so the plot is only a snapshot.
 
+For colour diagrams with short segments at large mission times, check
+``segment_origin_s`` in the stored parameters. Subtract this offset from
+the event and GTI times before comparing with Stingray and add it back
+to the segment times. This prevents a rounded time step from accumulating
+across the observation. Older results without this field used the original
+clock. Recompute under a new name to check for boundary changes.
+
+For example, the RXTE M82 data have 9,900 complete 0.01 s segments.
+Only 466 contain the two or more photons required for a colour measurement.
+Individual colours can still be undefined when either band is empty.
+
 On **Dead Time Corrections**, **Show Zhang model** overlays the predicted
 Leahy noise for the non-paralyzable detector. The dashed line marks the
 ideal level of two. Use the same detector dead time, binning, rate and

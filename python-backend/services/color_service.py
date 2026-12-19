@@ -31,12 +31,13 @@ keeps the time of its own segment.
 """
 
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+from warnings import filterwarnings
 
 import numpy as np
 
 from models.event_selection import NonSpectralEventSelection
 
-from .analysis_helpers import analysis_event_copy, collect_warnings, finite_list
+from .analysis_helpers import analysis_event_copy, collect_warnings, finite_list, localize_fft_clock
 from .base_service import BaseService
 from .energy_grid import GTI_EPSILON, segment_grid_error
 from .event_selection import selection_record
@@ -82,8 +83,8 @@ def _kept_segments(times: np.ndarray, starts, stops) -> np.ndarray:
     ``searchsorted`` on the segment edges and skips a segment when
     ``stop - start <= 1``, without removing its edges from the result.
     """
-    first = np.searchsorted(times, np.asarray(starts, dtype=float))
-    last = np.searchsorted(times, np.asarray(stops, dtype=float))
+    first = np.searchsorted(times, starts)
+    last = np.searchsorted(times, stops)
     return (last - first) > 1
 
 
@@ -235,7 +236,7 @@ class ColorService(BaseService):
                     None,
                 )
 
-            gti = np.asarray(event_list.gti, dtype=float)
+            gti = np.asarray(event_list.gti, dtype=np.longdouble)
             durations = gti[:, 1] - gti[:, 0]
             if segment_size is not None and not np.any(
                 durations + GTI_EPSILON >= segment_size
@@ -268,6 +269,12 @@ class ColorService(BaseService):
 
             segmented = time_segmented_events(event_list)
             size = None if segment_size is None else float(segment_size)
+            # analyze_segments steps from the GTI epoch with arange. At high
+            # mission times its rounded step can move photons between windows.
+            # Only translate the working copy. Return absolute times below.
+            origin = "0" if size is None else localize_fft_clock(gti, size, segmented)
+            offset = np.longdouble(origin)
+            gti = segmented.gti
             # When every segment holds at most one photon, analyze_segments
             # returns no results at all and the colour estimators fail while
             # unpacking them; say why before calling Stingray.
@@ -283,8 +290,12 @@ class ColorService(BaseService):
                     _NO_SEGMENT_MESSAGE,
                     None,
                 )
+            del planned_starts, planned_stops
             stingray_messages: List[str] = []
             with collect_warnings(stingray_messages):
+                # Empty intervals are counted explicitly below. Do not retain
+                # a separate warning string per interval per colour and rate.
+                filterwarnings("ignore", message=r"Segment .*has one data point or less")
                 starts, stops, color1, color1_err = segmented.get_color_evolution(
                     [_band_list(color1_soft), _band_list(color1_hard)],
                     segment_size=size,
@@ -315,8 +326,8 @@ class ColorService(BaseService):
                 )
             if n_kept == 0:
                 return self.create_result(False, None, _NO_SEGMENT_MESSAGE, None)
-            starts = np.asarray(starts, dtype=float)[kept]
-            stops = np.asarray(stops, dtype=float)[kept]
+            starts = np.asarray(starts)[kept]
+            stops = np.asarray(stops)[kept]
 
             n_skipped = int(kept.size - n_kept)
             if n_skipped:
@@ -375,9 +386,9 @@ class ColorService(BaseService):
             data: Dict[str, Any] = {
                 "source_event_list_name": event_list_name,
                 "source_dataset_id": dataset_id,
-                "time": finite_list(0.5 * (starts + stops)),
-                "start": finite_list(starts),
-                "stop": finite_list(stops),
+                "time": finite_list(offset + 0.5 * (starts + stops)),
+                "start": finite_list(offset + starts),
+                "stop": finite_list(offset + stops),
                 "color1": finite_list(color1),
                 "color1_error": finite_list(color1_err),
                 "color2": finite_list(color2) if has_color2 else None,
@@ -426,6 +437,7 @@ class ColorService(BaseService):
                         ),
                         "intensity_band": _band_list(intensity_band),
                         "segment_size": size,
+                        "segment_origin_s": origin,
                         "use_pi": bool(use_pi),
                         "hid_color": hid_color,
                         "segmentation": (
