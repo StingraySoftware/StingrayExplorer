@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, screen } from '@testing-library/react';
+import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '@/test/testUtils';
 
@@ -70,6 +70,11 @@ async function chooseEventList() {
   await userEvent.click(await screen.findByText(/obs1/));
 }
 
+// The remaining two cases require a real observation with a positive >=3-sigma
+// detection in all four bands. Keep their coverage until an equivalent measured
+// capture is available. The other form and restore behaviours now use the
+// actual desktop and backend in e2e/power-colors.mission.test.tsx and
+// rxteRestore.test.tsx. The mission-only qualification does not run this file.
 describe('PowerColorsPage', () => {
   beforeEach(() => {
     chartProps.mockClear();
@@ -78,56 +83,6 @@ describe('PowerColorsPage', () => {
       data: result,
       warnings: ['Additional request warning'],
     });
-  });
-
-  it('validates optional storage and sends the exact chosen name', async () => {
-    renderWithProviders(<PowerColorsPage />);
-    await chooseEventList();
-    const field = screen.getByLabelText('Store as (optional)');
-    fireEvent.change(field, { target: { value: '../bad' } });
-    const button = screen.getByRole('button', { name: /Compute/ });
-    expect(button).toBeDisabled();
-    fireEvent.change(field, { target: { value: 'Run 17' } });
-    calculatePowerColors.mockResolvedValueOnce({ success: false, message: 'Name already exists' });
-    await userEvent.click(button);
-    expect(calculatePowerColors).toHaveBeenCalledWith(expect.objectContaining({ output_name: 'Run 17' }));
-    expect(await screen.findByText(/Name already exists/)).toBeInTheDocument();
-  });
-
-  it('uses exact canonical bounds and resolved 512-second defaults', async () => {
-    renderWithProviders(<PowerColorsPage />);
-    await chooseEventList();
-    expect(screen.getByLabelText(/Segment size/)).toHaveValue('512');
-    expect(screen.getByLabelText(/Time bin/)).toHaveValue('0.015625');
-    await userEvent.click(screen.getByRole('button', { name: 'Compute' }));
-    expect(calculatePowerColors).toHaveBeenCalledWith({
-      event_list_name: 'obs1',
-      dt: 1 / 64,
-      segment_size: 512,
-      freq_ranges: bands,
-    });
-    expect(await screen.findByText('Scientific advisory from backend')).toBeInTheDocument();
-    expect(screen.getByText('Additional request warning')).toBeInTheDocument();
-    expect(chartProps.mock.calls.some(([props]) =>
-      props.data?.[0]?.error_x?.array?.[0] === .4
-    )).toBe(true);
-  });
-
-  it('blocks unsupported Nyquist-edge and unresolved lower-band requests', async () => {
-    renderWithProviders(<PowerColorsPage />);
-    await chooseEventList();
-    const dt = screen.getByLabelText(/Time bin/);
-    await userEvent.clear(dt);
-    await userEvent.type(dt, '.03125');
-    expect(screen.getByRole('button', { name: 'Compute' })).toBeDisabled();
-    expect(screen.getByText(/available Fourier support/)).toBeInTheDocument();
-    await userEvent.clear(dt);
-    await userEvent.type(dt, '.015625');
-    const segment = screen.getByLabelText(/Segment size/);
-    await userEvent.clear(segment);
-    await userEvent.type(segment, '64');
-    expect(screen.getByRole('button', { name: 'Compute' })).toBeDisabled();
-    expect(screen.getByText(/Fourier resolution/)).toBeInTheDocument();
   });
 
   it('keeps backend ratios and frozen result bands when inputs are edited', async () => {
@@ -146,29 +101,6 @@ describe('PowerColorsPage', () => {
     expect(diagrams.at(-1).data[0].x).toEqual([4]);
     expect(diagrams.at(-1).data[0].y).toEqual([2]);
     expect(screen.getByText(/A: 0.00390625–0.03125 Hz/)).toBeInTheDocument();
-  });
-
-  it('explains null colours while retaining negative variances on a linear plot', async () => {
-    calculatePowerColors.mockResolvedValue({
-      success: true,
-      data: {
-        ...result,
-        pc1: [null],
-        pc1_err: [null],
-        pc2: [null],
-        pc2_err: [null],
-        valid_segments: [false],
-        power_colors: { ...result.power_colors, A: [-.01] },
-      },
-    });
-    renderWithProviders(<PowerColorsPage />);
-    await chooseEventList();
-    await userEvent.click(screen.getByRole('button', { name: 'Compute' }));
-    expect(await screen.findByText(/No segment has a positive/)).toBeInTheDocument();
-    const varianceChart = chartProps.mock.calls
-      .map(([props]) => props)
-      .find((props) => props.data?.[0]?.y?.[0] === -.01);
-    expect(varianceChart.layout.yaxis.type).toBe('linear');
   });
 
   it('plots backend hue against total rms beside the colour diagram', async () => {
@@ -190,18 +122,4 @@ describe('PowerColorsPage', () => {
     expect(colourDiagram.data[1].y).toEqual([.453724]);
   });
 
-  it('shows hue as unavailable for results stored before hue support', async () => {
-    const legacy: Record<string, unknown> = { ...result };
-    for (const key of [
-      'hue', 'hue_err', 'total_rms', 'total_rms_err', 'hue_center',
-      'total_rms_bands_contiguous',
-    ]) delete legacy[key];
-    calculatePowerColors.mockResolvedValue({ success: true, data: legacy });
-    renderWithProviders(<PowerColorsPage />);
-    await chooseEventList();
-    await userEvent.click(screen.getByRole('button', { name: 'Compute' }));
-    expect(await screen.findByText(/Hue and total rms are unavailable/)).toBeInTheDocument();
-    expect(chartProps.mock.calls.some(([props]) =>
-      props.workspaceKey === 'QuickLook/PowerColors/index.tsx:chart:3')).toBe(false);
-  });
 });

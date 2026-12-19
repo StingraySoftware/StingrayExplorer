@@ -1,0 +1,325 @@
+{
+  "observation_sha256": "34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d",
+  "request": {
+    "event_list_name": "m82",
+    "expected_dataset_id": "25eaae83-ef8d-4e25-b5c2-1421ec0428c4",
+    "dt": 0.015625,
+    "segment_size": 16,
+    "freq_ranges": {
+      "A": [
+        0.0625,
+        0.125
+      ],
+      "B": [
+        0.125,
+        0.25
+      ],
+      "C": [
+        0.25,
+        2
+      ],
+      "D": [
+        2,
+        16
+      ]
+    },
+    "output_name": "M82 colours",
+    "selection": {
+      "pi_range": [
+        0,
+        64
+      ]
+    }
+  },
+  "data": {
+    "name": "M82 colours",
+    "power_colors": {
+      "A": [
+        0.1002192865208738,
+        0.00026707246330358184,
+        0.002788233683272847,
+        0.0056175124651748065,
+        -0.006042393867988108,
+        -0.0049080944541188085
+      ],
+      "B": [
+        0.14573594901547413,
+        0.0007589727682136664,
+        -0.00488641105936799,
+        -0.0015805706622906658,
+        -0.005813154141228493,
+        0.004899660452382613
+      ],
+      "C": [
+        0.48012145152766045,
+        -0.01367474408326343,
+        -0.01668074249278326,
+        -0.042568294613838265,
+        0.03471142802522962,
+        -0.018926112365643205
+      ],
+      "D": [
+        0.7149758973930775,
+        0.11830965982547001,
+        -0.030003654638445006,
+        0.10527860316237926,
+        0.027557827085817724,
+        0.07627242669499588
+      ]
+    },
+    "band_variance_errors": {
+      "A": [
+        0.07739930941467354,
+        0.005567281023869395,
+        0.006194167518205647,
+        0.009447766854933062,
+        0.0006328126016665611,
+        0.0018388190968216707
+      ],
+      "B": [
+        0.09470971399592448,
+        0.010717399867429589,
+        0.004821162057262523,
+        0.009010883217310578,
+        0.005397682122673005,
+        0.016004900542707746
+      ],
+      "C": [
+        0.18554394679544522,
+        0.04386109175003964,
+        0.03986807914994074,
+        0.03789973942927969,
+        0.06024449342408155,
+        0.04618038976583661
+      ],
+      "D": [
+        0.240678408121875,
+        0.15503115894352668,
+        0.12177342291819795,
+        0.16337678277245513,
+        0.1443715746786382,
+        0.14942261603537813
+      ]
+    },
+    "pc1": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ],
+    "pc1_err": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ],
+    "pc2": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ],
+    "pc2_err": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ],
+    "hue": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ],
+    "hue_err": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ],
+    "total_rms": [
+      1.200438496740706,
+      0.32505531986682484,
+      null,
+      0.25835489225370817,
+      0.2245299692732147,
+      0.2394532946685355
+    ],
+    "total_rms_err": [
+      0.1430489063165253,
+      0.24885419001648623,
+      null,
+      0.326468792804269,
+      0.34900022065810893,
+      0.33181913476026254
+    ],
+    "valid_segments": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ],
+    "band_bin_counts": {
+      "A": 2,
+      "B": 3,
+      "C": 29,
+      "D": 225
+    },
+    "time": [
+      503797852.7161176,
+      503797868.7161176,
+      503797884.7161176,
+      503797900.7161176,
+      503797916.7161176,
+      503797932.7161176
+    ],
+    "freq_ranges": {
+      "A": [
+        0.0625,
+        0.125
+      ],
+      "B": [
+        0.125,
+        0.25
+      ],
+      "C": [
+        0.25,
+        2.0
+      ],
+      "D": [
+        2.0,
+        16.0
+      ]
+    },
+    "band_order": [
+      "A",
+      "B",
+      "C",
+      "D"
+    ],
+    "normalization": "frac",
+    "variance_unit": "fractional rms squared",
+    "poisson_power": 0.11136890951276103,
+    "poisson_power_by_segment": [
+      0.14224729625701843,
+      0.10426300461345493,
+      0.0937979446708405,
+      0.10736376311497033,
+      0.11085211642917513,
+      0.10968933199110686
+    ],
+    "segment_count_rates": [
+      22.9375,
+      16.8125,
+      15.125,
+      17.3125,
+      17.875,
+      17.6875
+    ],
+    "common_mean_count_rate": 17.958333333333332,
+    "normalization_reference": "common mean detected count rate across segments with at least two photons",
+    "dt": 0.015625,
+    "segment_size": 16.0,
+    "df": 0.0625,
+    "detection_sigma": 3,
+    "hue_center": [
+      4.5192,
+      0.453724
+    ],
+    "total_rms_bands_contiguous": true,
+    "warnings": [
+      "The input event list has a time resolution of 9.5367431640625e-07. Using a multiple of that as dt (0.015625).",
+      "6 of 6 segments lack a positive >=3 sigma variance detection in all four bands; their power colours are null.",
+      "At least one band has fewer than 30 Fourier bins. Propagated Gaussian errors and the 3 sigma detection screen are approximate; use longer segments or averaged spectra for inference.",
+      "Assumes ideal Poisson counting noise: each segment uses 2 * segment count rate / common mean count rate squared, without background or detector dead-time correction. Per-segment colours are exploratory; the Heil paper averages observation spectra and fits the white-noise level."
+    ],
+    "selection": null,
+    "metadata": {
+      "units": {
+        "time": "s",
+        "power_colors": "(rms/mean)^2",
+        "band_variance_errors": "(rms/mean)^2",
+        "pc1": "1",
+        "pc1_err": "1",
+        "pc2": "1",
+        "pc2_err": "1",
+        "hue": "deg",
+        "hue_err": "deg",
+        "total_rms": "rms/mean",
+        "total_rms_err": "rms/mean"
+      },
+      "power_color_definition": {
+        "pc1": "C/A",
+        "pc2": "B/D"
+      },
+      "hue_definition": "stingray.power_colors.hue_from_power_color(PC1, PC2, center=hue_center), wrapped to [0, 360) degrees: clockwise angle of (log10 PC1, log10 PC2) about the Heil et al. (2015) centre, measured from the -45 degree (upper-left) direction",
+      "hue_uncertainty": "linear propagation of the same periodogram errors through log10 colours and the hue angle, including covariance of bins shared by bands; unreliable near the centre",
+      "total_rms_definition": "sqrt(A + B + C + D variances), null unless the sum is positive; equals the 0.0039-16 Hz rms of Heil et al. (2015) for the canonical contiguous bands",
+      "uncertainty": "observed periodogram P/sqrt(m), m=1; integrated errors and covariance-aware ratio derivatives in quadrature",
+      "validity_policy": "all four band variances positive and >=3 sigma; null ratios preserve time alignment",
+      "measurement": "per-segment exploratory",
+      "poisson_model": "2 * segment_count_rate / common_mean_count_rate**2",
+      "normalization_reference": "common mean detected count rate across retained segments"
+    },
+    "provenance": {
+      "operation": "timing_power_colors",
+      "input_source": {
+        "kind": "event_list",
+        "name": "m82",
+        "dataset_id": "25eaae83-ef8d-4e25-b5c2-1421ec0428c4",
+        "selection": null
+      },
+      "parameters": {
+        "dt": 0.015625,
+        "segment_size": 16.0,
+        "fft_origin_s": "0",
+        "freq_ranges": {
+          "A": [
+            0.0625,
+            0.125
+          ],
+          "B": [
+            0.125,
+            0.25
+          ],
+          "C": [
+            0.25,
+            2.0
+          ],
+          "D": [
+            2.0,
+            16.0
+          ]
+        },
+        "output_name": "M82 colours"
+      },
+      "stingray_version": "2.3.2",
+      "method": "Fourier-bin overlap integration of common-mean fractional-rms density minus per-segment theoretical Poisson noise; hue from stingray.power_colors.hue_from_power_color",
+      "poisson_model": "2 * segment_count_rate / common_mean_count_rate**2",
+      "reference": "https://arxiv.org/html/1405.2024v2",
+      "result_id": "e143a0c0376d4b498caf81cc77d12322",
+      "backend_session_id": "b551d8be-84f5-4148-8862-703ea3cd0aeb",
+      "created_at": "2026-12-19T20:10:13.089677+00:00"
+    }
+  },
+  "warnings": [
+    "The input event list has a time resolution of 9.5367431640625e-07. Using a multiple of that as dt (0.015625).",
+    "6 of 6 segments lack a positive >=3 sigma variance detection in all four bands; their power colours are null.",
+    "At least one band has fewer than 30 Fourier bins. Propagated Gaussian errors and the 3 sigma detection screen are approximate; use longer segments or averaged spectra for inference.",
+    "Assumes ideal Poisson counting noise: each segment uses 2 * segment count rate / common mean count rate squared, without background or detector dead-time correction. Per-segment colours are exploratory; the Heil paper averages observation spectra and fits the white-noise level."
+  ]
+}

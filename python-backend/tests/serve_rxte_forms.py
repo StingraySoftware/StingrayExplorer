@@ -40,7 +40,9 @@ from routes.spectrum_routes import (
     subtract_white_noise,
     white_noise_level,
 )
-from routes.timing_routes import calculate_coherence, calculate_time_lags, create_bispectrum
+from routes.timing_routes import (
+    calculate_coherence, calculate_power_colors, calculate_time_lags, create_bispectrum,
+)
 from routes.varenergy_routes import (
     avg_covariance_spectrum,
     color_evolution,
@@ -176,6 +178,21 @@ async def run():
         variable_energy_spectrum,
         "rxteVariable.json",
     )
+
+    power_colors = "/api/timing/power-colors"
+    power_capture = json.loads((root / "src/test/rxtePowerColors.json").read_bytes())
+    power_request = dict(power_capture["request"], expected_dataset_id=identity)
+    allowed[power_colors] = [
+        power_request,
+        {k: v for k, v in power_request.items() if k != "output_name"},
+        dict(event_list_name="m82", expected_dataset_id=identity, dt=1/64,
+             segment_size=512, freq_ranges={
+                 "A": [1/256, 1/32], "B": [1/32, .25], "C": [.25, 2], "D": [2, 16],
+             }),
+    ]
+    allowed[preview].append(dict(event_list_name="m82", expected_dataset_id=identity,
+                                 selection=dict(pi_range=[0, 64])))
+    app.add_api_route(power_colors, calculate_power_colors, methods=["POST"])
 
     # A test may hold one real response until the page changes. The control
     # channel is the parent process pipe, never a network management route.

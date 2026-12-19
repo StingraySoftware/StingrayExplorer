@@ -104,6 +104,26 @@ ideal Poisson diagnostics and that subtracting a user level of 1.9
 in Leahy units preserves the signed powers. These are numerical
 controls only.
 
+## Power Colors from the M82 PI selection
+
+Use the M82 event list with PI channels [0,64), a 1/64 s time bin,
+16 s segments and bands A=[0.0625,0.125], B=[0.125,0.25],
+C=[0.25,2], D=[2,16] Hz. The six segments are verified using
+the same direct method and independent calculations as
+`tests.check_rxte_power_colors`. All six fail the four-band
+positive 3-sigma detection screen. Keep every signed variance and
+error bar on the linear time plot. The colour and hue diagrams
+explain the absence of valid points. This does not qualify plotting
+positive colours or hue with a high-significance observation.
+
+The real loopback form test checks the default 512 s grid refusal,
+unsupported Fourier bounds, naming, duplicate refusal, immutable
+plotted bands, warnings and unnamed analysis. Regenerate the
+renderer capture from `python-backend` with
+`python -m tests.test_rxte_power_color_view` and direct stdout to a
+fresh JSON file. The offline archive regression retains the measured
+band powers while reading the older schema without hue.
+
 ## Native custom noise across normalizations
 
 In the version before parent tracking (32e6522), compute the same Leahy
