@@ -427,13 +427,13 @@ def mask_legacy_low_count_rms(spectrum, events, segment_size, warning_list):
             )
 
 
-def compatible_event_dt(events, dt):
+def compatible_event_dt(events, dt, *, warn=True):
     """Apply the same instrument-clock rounding on every supported release."""
     resolution = getattr(events, "dt", 0) or 0
     actual = dt
     if np.ndim(resolution) == 0 and np.isfinite(resolution) and resolution > 0:
         actual = float(resolution * max(np.rint(dt / resolution), 1))
-        if not np.isclose(actual, dt, rtol=1e-4):
+        if warn and not np.isclose(actual, dt, rtol=1e-4):
             warnings.warn(
                 f"The input event list has a time resolution of {resolution}. Using a multiple as dt ({actual}).",
                 UserWarning,

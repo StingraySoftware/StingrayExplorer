@@ -128,9 +128,12 @@ For example, the following configuration requests three panels::
 
 The optional ``analysis.selection`` uses the usual half-open ranges,
 for example ``{"pi_range": [200, 400]}``. Configurations are limited to
-64 KiB. Each observation can cover up to 16,384 time bins including
-gaps. Increase the bin width or select a shorter interval for longer
-files. The complete JSON report must fit in 6 MiB.
+64 KiB. Each observation can span up to 16,384 time bins including
+gaps. Explorer checks this limit after rounding the requested bin width
+to a whole number of detector ticks when the resolution is known. The
+configuration keeps your request. Check each panel for the actual width.
+Increase the bin width or select a shorter interval for longer files.
+The complete JSON report must fit in 6 MiB.
 
 **Export report** writes the displayed snapshot with the submitted
 settings, observation IDs, panel results, warnings and failures.

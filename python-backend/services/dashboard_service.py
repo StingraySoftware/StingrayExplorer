@@ -9,6 +9,7 @@ from .analysis_helpers import event_gtis
 from .base_service import BaseService
 from .event_selection import apply_event_selection
 from .lightcurve_service import LightcurveService
+from .scientific_compatibility import compatible_event_dt
 from .spectrum_service import SpectrumService
 from .state_manager import StateManager
 
@@ -43,7 +44,10 @@ def _observation(events, session, item, config, progress):
         selected = apply_event_selection(events, settings.selection)
         intervals = event_gtis(selected)
         span = intervals[-1, 1] - intervals[0, 0]
-        if span / settings.dt > MAX_BINS:
+        # Admission uses the detector grid. Keep the requested width for
+        # each service so its warnings and provenance still describe rounding.
+        width = compatible_event_dt(selected, settings.dt, warn=False)
+        if span / width > MAX_BINS:
             raise ValueError(
                 f"Dashboard limit is {MAX_BINS} time bins including gaps. "
                 "Increase dt or select a shorter interval."

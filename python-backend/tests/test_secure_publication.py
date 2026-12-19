@@ -441,7 +441,11 @@ def _incomplete_cleanup(tmp_path):
     assert receipt["data"]["warnings"][0] in receipt["message"]
 
 
-def test_dashboard_config_roundtrip_no_overwrite_and_invalid_input(tmp_path):
+def test_dashboard_config_roundtrip_no_overwrite_and_invalid_input(tmp_path, grant_session):
+    grant_session.submit(_dashboard_config_roundtrip, tmp_path).result()
+
+
+def _dashboard_config_roundtrip(tmp_path):
     from models.dashboard import DashboardConfig
     from services.dashboard_files import read_config, write_dashboard
     from tests.test_dashboard import CONFIG
@@ -472,30 +476,44 @@ def test_dashboard_config_roundtrip_no_overwrite_and_invalid_input(tmp_path):
             read()
 
 
-def test_dashboard_report_verified_export_and_project_roundtrip(tmp_path):
+def test_dashboard_report_verified_export_and_project_roundtrip(tmp_path, grant_session):
+    grant_session.submit(_dashboard_report_roundtrip, tmp_path).result()
+
+
+def _dashboard_report_roundtrip(tmp_path):
     import json
     from copy import deepcopy
 
     from pydantic import ValidationError
-    from models.dashboard import DashboardReport
+    from models.dashboard import DashboardReport, DashboardRun
     from services.dashboard_files import write_dashboard
-    from services.dashboard_service import dashboard_analysis
+    from services.dashboard_service import DashboardService
+    from services.data_service import DataService
+    from services.job_manager import JobManager
     from services.project_service import ProjectService
     from services.state_manager import StateManager
-    from tests.conftest import make_event_list
+    from tests.mission_rxte import observed_window
     from tests.test_dashboard import CONFIG
+    from tests.test_process_jobs import _wait_for_condition
 
     state = StateManager()
-    events = make_event_list(5, n_events=40000, length=256)
+    events = observed_window()
     state.add_event_data("example", events)
     source = {"name": "example", "dataset_id": state.get_event_identity("example")}
     request = {"config": CONFIG, "observations": [source]}
-    progress = []
-    report = dashboard_analysis(
-        {"events": {"example": events}, "request": request, "session_id": state.session_id},
-        lambda kind, event: progress.append(event),
-    )
-    report["failures"] = 0
+    manager = JobManager(state, DataService(state), max_workers=1)
+    try:
+        submitted = DashboardService(state).submit(manager, DashboardRun(**request))
+        assert submitted["success"], submitted
+        job_id = submitted["data"]["job_id"]
+        job = manager.get_job(job_id)
+        _wait_for_condition(lambda: job.status.value in ("completed", "failed", "cancelled"))
+        assert job.status.value == "completed", job.error
+        report = manager.get_analysis_output(job_id)["response"]["data"]
+        assert report["failures"] == 0
+        assert list(report["observations"][0]["panels"]) == CONFIG["panels"]
+    finally:
+        manager.shutdown()
     destination = tmp_path / "report.json"
     document = DashboardReport.model_validate(report)
     write_dashboard(str(destination), _write_grant(destination), document)
