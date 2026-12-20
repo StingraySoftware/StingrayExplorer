@@ -58,12 +58,29 @@ def _spectrum(averages):
     np.testing.assert_array_equal(curve.counts, counts)
     fft = np.fft.rfft(counts.reshape(averages, bins))
     power = 2 * np.sum(abs(fft) ** 2, axis=0)[1:-1] / counts.sum()
-    np.testing.assert_array_equal(psd.freq, np.fft.rfftfreq(bins, dt)[1:-1])
+    frequency = np.asarray(psd.freq)
+    # The direct FFT grid can retain the native precision of the measured
+    # light curve's bin width. Check every coordinate in that precision,
+    # then use its nearest binary64 value for the model-facing math API.
+    # The independent power and error calculations below still use the
+    # actual measured event counts, never a reconstructed spectrum.
+    native = frequency.dtype.type
+    fundamental = native(1) / (native(bins) * native(curve.dt))
+    expected_frequency = np.arange(1, bins // 2, dtype=frequency.dtype) * fundamental
+    np.testing.assert_array_equal(frequency, expected_frequency)
+    evaluated = frequency.astype(np.float64)
+    # A reciprocal calculated directly in float64 can move a multiplied
+    # frequency by one adjacent float64 value. The exact native proof above
+    # is authoritative; explicitly check this separate NumPy calculation.
+    binary64_grid = np.fft.rfftfreq(bins, dt)[1:-1]
+    assert np.all((evaluated == binary64_grid)
+                  | (evaluated == np.nextafter(binary64_grid, -np.inf))
+                  | (evaluated == np.nextafter(binary64_grid, np.inf)))
     np.testing.assert_allclose(psd.power, power, rtol=0, atol=1e-12)
     np.testing.assert_allclose(
         psd.power_err, power / np.sqrt(averages), rtol=0, atol=1e-12
     )
-    return np.asarray(psd.freq), np.asarray(psd.power, dtype=float)
+    return evaluated, np.asarray(psd.power, dtype=float)
 
 
 def _observed(averages, frequencies=(1, 2, 3, 4, 5, 6)):
