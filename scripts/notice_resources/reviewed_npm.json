@@ -27,8 +27,13 @@
   "array-bounds@1.0.1": {
     "license": "MIT",
     "integrity": "sha512-8wdW3ZGk6UjMPJx/glyEt0sLzzwAE1bhToPsO1W2pbpR2gULyxe3BjSiuJFheP50T/GgODVPz2fuMUmIywt8cQ==",
-    "source": "https://github.com/dy/array-bounds/blob/master/readme.md",
-    "review": "No explicit copyright notice or complete licence text was located in the installed package or a verifiable upstream source for this version. The package metadata declares the licence; the available author field is attribution metadata only."
+    "resource": "upstream/array-bounds-1.0.1-COPYRIGHT.txt",
+    "file": "index.js",
+    "sha256": "788a4f182d7c26494d127cca03dad55bdb90069b7fae753591aff1321afecb0b",
+    "source": "https://raw.githubusercontent.com/dy/array-bounds/master/license",
+    "evidence": "Current upstream package.json identifies 1.0.1; complete upstream index.js matches the locked installed source after whitespace normalization. The upstream copyright line is preserved separately and its complete permission, notice and warranty terms match the local verified standard MIT text word for word. The original published npm package did not carry this notice.",
+    "terms": "MIT-terms.txt",
+    "review": "The current upstream repository provides attribution and terms for this same declared version and matching source. The historical npm publication omitted its notice; the date the upstream license was added and completeness of the historical attribution remain to be reviewed before distribution."
   },
   "array-normalize@1.1.4": {
     "license": "MIT",

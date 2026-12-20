@@ -70,6 +70,10 @@ def test_locked_notice_supplements(tmp_path):
     for path in (runtime / "conda-meta").glob("*.json"):
         record = json.loads(path.read_bytes())
         records[record["name"]] = record
+    credit = "Stingray Explorer is based in part on the work of the FreeType Team (https://freetype.org/)."
+    assert (credit in (output / "THIRD_PARTY_NOTICES.md").read_text()) == bool(
+        {"freetype", "libfreetype", "libfreetype6"}.intersection(records)
+    )
     for name in ("libfreetype", "libfreetype6"):
         record = records.get(name, {})
         parent = records.get("freetype", {})

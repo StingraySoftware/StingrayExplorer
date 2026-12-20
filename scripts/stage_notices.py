@@ -36,6 +36,7 @@ RESOURCE_HASHES = {
     "gcc-16.2.0/COPYING3": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
     "gcc-16.2.0/COPYING.RUNTIME": "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74",
     "upstream/abs-svg-path-0.1.1-LICENSE.txt": "2d5ffdfe09268750ba687a149db8392038772e7f156db3a98b615a7de0cab76e",
+    "upstream/array-bounds-1.0.1-COPYRIGHT.txt": "d262d1a9f1043c31f7695c64166d3e3ca00ab47a5a32b21185e435aac11f0917",
     "upstream/hsluv-0.0.3-COPYRIGHT.txt": "21c1a314a96af8f5e154d5132aa96f8a195fbe7ea5e4d89011b090903ebdb90f",
     "standard/Apache-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "standard/MIT-terms.txt": "f9c4c77baa3828004ee54b8a4f2db2e88ed44a6237a493965bf551fac0fcb62d",
@@ -319,6 +320,9 @@ def write_index(output, components):
         "[NOTICE_PROVENANCE.md](NOTICE_PROVENANCE.md).",
         "",
     ]
+    if any(component["name"].casefold() in {"freetype", "libfreetype", "libfreetype6"}
+           for component in components):
+        lines += ["Stingray Explorer is based in part on the work of the FreeType Team (https://freetype.org/).", ""]
     groups = {}
     for component in components:
         groups.setdefault(component["group"], []).append(component)
