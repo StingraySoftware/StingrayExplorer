@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import platform
 from copy import deepcopy
 from pathlib import Path
 
@@ -10,7 +11,7 @@ import pytest
 from astropy import units as u
 from astropy.io import fits
 from astropy.table import Table
-from stingray import AveragedPowerspectrum, EventList
+from stingray import AveragedPowerspectrum, EventList, __version__ as stingray_version
 from stingray.deadtime.fad import FAD
 from stingray.deadtime.model import non_paralyzable_dead_time_model
 
@@ -29,6 +30,7 @@ from tests.test_deadtime_service import _client
 
 NAS = Path("/Volumes/data/StingrayExplorer/mission-observations/nustar")
 RENDERER_CAPTURE = Path(__file__).parents[2] / "src/test/nustarDeadtime.json"
+RENDERER_CAPTURE_SHA256 = "ab3954b0f0837a9f17619c27831408b115c7238aa705807f18edf95d08183338"
 CASES = {
     "30001023002": {
         "sha256": (
@@ -318,10 +320,83 @@ async def _zhang_reference(state, obs_id, name, selected, case, selection, direc
         )
         np.testing.assert_array_equal(exported[field], data[field])
     if obs_id == "30001023002":
-        captured = json.loads(RENDERER_CAPTURE.read_bytes())["views"]["Dead-time PDS Correction"]["result"]
-        for field in expected:
-            np.testing.assert_allclose(data[field], captured[field], rtol=2e-12, atol=2e-14)
+        _check_zhang_capture(data, expected, params, case)
         _check_zhang_project(state, record, directory)
+
+
+def _check_zhang_capture(data, expected, params, case):
+    """Validate the immutable 2.3.2 arm64 renderer capture on its own ABI."""
+    capture_bytes = RENDERER_CAPTURE.read_bytes()
+    assert hashlib.sha256(capture_bytes).hexdigest() == RENDERER_CAPTURE_SHA256
+    capture = json.loads(capture_bytes)
+    assert capture["observation_id"] == "30001023002"
+    view = capture["views"]["Dead-time PDS Correction"]
+    inputs = view["resultInputs"]
+    assert inputs["operation"] == "pds_correction" and not view["stale"]
+    assert view["resultIdentity"]["backendSessionId"] == (
+        capture["views"]["FAD Correction"]["resultIdentity"]["backendSessionId"]
+    )
+    (source,) = (
+        event for event in capture["events"]
+        if event["dataset_id"] == inputs["expected_dataset_id"]
+    )
+    lineage = source["lineage"]
+    assert source["name"] == inputs["event_list_name"]
+    assert lineage["operation"] == "external_sky_aperture"
+    assert lineage["parameters"]["archive_sha256"] == case["sha256"][0]
+    assert lineage["parameters"]["observation_id"] == capture["observation_id"]
+    assert lineage["parameters"]["radius_arcsec"] == case["radius_arcsec"]
+    producer = lineage["stingray_version"]
+    producers = {
+        event["lineage"]["stingray_version"]
+        for event in capture["events"] if event["lineage"]
+    }
+    assert producers == {producer}
+    for key in (
+        "event_list_name", "selection", "dt", "segment_size", "dead_time",
+        "background_rate", "limit_k", "output_name",
+    ):
+        assert inputs[key] == params[key]
+
+    captured = view["result"]
+    assert captured["n_events"] == data["n_events"]
+    assert captured["n_segments"] == data["n_segments"]
+    assert captured["rate"] == pytest.approx(data["rate"], rel=2e-14)
+    for field, measured in expected.items():
+        values = np.asarray(captured[field])
+        assert values.shape == np.asarray(measured).shape and np.all(np.isfinite(values))
+    independent_fields = ("freq", "power_uncorrected", "power_uncorrected_err")
+    for field in independent_fields:
+        np.testing.assert_allclose(
+            captured[field], expected[field], rtol=2e-12, atol=2e-14
+        )
+    model = np.asarray(captured["power_model"])
+    assert np.all(model > 0)
+    # Check the measured current capture's own normalization and propagated
+    # errors for every release, independently of its binary64 renderer ABI.
+    for raw, corrected in (
+        ("power_uncorrected", "power_corrected"),
+        ("power_uncorrected_err", "power_corrected_err"),
+    ):
+        np.testing.assert_allclose(
+            captured[corrected], 2 * np.asarray(captured[raw]) / model,
+            rtol=2e-12, atol=2e-14,
+        )
+
+    # The d19cda9 capture was produced on M1 (Darwin arm64, binary64 long
+    # double) with the recorded Stingray 2.3.2 lineage. Its model-dependent
+    # last digits differ even at the same release on x87. The complete
+    # installed-release direct numerical comparison above remains required
+    # on every ABI, as do the capture's independent Fourier columns.
+    same_producer = (
+        stingray_version == producer
+        and platform.system() == "Darwin"
+        and platform.machine() == "arm64"
+        and np.finfo(np.longdouble).nmant == np.finfo(np.float64).nmant
+    )
+    fields = expected if same_producer else independent_fields
+    for field in fields:
+        np.testing.assert_allclose(data[field], captured[field], rtol=2e-12, atol=2e-14)
 
 
 def _check_zhang_project(state, record, directory):
