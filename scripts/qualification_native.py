@@ -20,6 +20,14 @@ FRESH_WORKFLOWS = ("assessment", "simulator", "pulsar")
 # their named native desktop controls are still incomplete. The frozen gate
 # independently runs each actual checker, so never repeat it as a native gate.
 NATIVE_REPORT_SOURCES = {
+    "modeling": {
+        "harness_source_sha256": "native-modeling-workflow.mjs",
+        "reader_source_sha256": "check_modeling_exports.py",
+    },
+    "posterior": {
+        "harness_source_sha256": "native-posterior-workflow.mjs",
+        "reader_source_sha256": "check_posterior_exports.py",
+    },
     "assessment": {
         "harness_source_sha256": "assessment-workflow.mjs",
         "native_driver_sha256": "assessment-native-workflow.mjs",
@@ -262,6 +270,39 @@ def verify_product(path, output, extension=None):
     return actual
 
 
+def verify_modeling_readback(readback):
+    copies = readback["exports"]
+    require(
+        readback.get("status") == "passed" and len(copies) == 3
+        and {row["format"] for row in copies} == {"ecsv", "json", "fits"}
+        and len({row["rows"] for row in copies}) == 1
+        and len({row["result_id"] for row in copies}) == 1
+        and len({row["parent_result_id"] for row in copies}) == 1
+        and all(row["rows"] > 0 and row["numeric_columns_exact"] is True
+                and row["metadata_exact"] is True
+                and row["independent_model_and_gamma_likelihood"] is True for row in copies),
+        "Independent Modeling reader did not verify every reopened full-format fit export",
+    )
+
+
+def verify_posterior_readback(readback):
+    draws = readback["retained_draws"]
+    require(
+        readback.get("status") == "passed" and draws == 80_000
+        and readback["retained_steps"] * readback["walkers"] == draws
+        and readback["physical_density_rows_checked"] == draws
+        and readback["predictive_noise_distinguished"] is True,
+        "Independent Posterior reader did not verify every retained draw and predictive noise",
+    )
+    copies = readback["exports"]
+    require(
+        len(copies) == 3 and {row["format"] for row in copies} == {"ecsv", "json", "fits"}
+        and all(row["rows"] == draws and row["full_numeric_columns_exact"] is True
+                and row["complete_metadata_exact"] is True for row in copies),
+        "Independent Posterior reader did not verify every reopened full-format chain export",
+    )
+
+
 def verify_assessment_readback(report):
     readback = next(
         check for check in report["checks"] if check["name"] == REQUIRED_CHECKS["assessment"][-1]
@@ -298,6 +339,14 @@ def verify_exports(name, report, output):
         require(set(exports) == {"ecsv", "json", "fits"}, f"Missing complete export formats for {group}")
         for fmt, path in exports.items():
             verify_product(path, output, f".{fmt}")
+    if name == "modeling":
+        verify_modeling_readback(next(
+            check for check in report["checks"] if check["name"] == REQUIRED_CHECKS["modeling"][-1]
+        ))
+    if name == "posterior":
+        verify_posterior_readback(next(
+            check for check in report["checks"] if check["name"] == REQUIRED_CHECKS["posterior"][-1]
+        ))
     if name == "assessment":
         verify_assessment_readback(report)
     if name == "pulsar":
