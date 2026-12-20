@@ -82,9 +82,11 @@ def _deadtime_grid_error(gti, duration, dt, *, sigma, budget: int) -> Optional[s
 
 def _check_fad_smoothing(sigma: float, warnings: List[str]) -> None:
     """Preflight the same discrete Gaussian that Stingray applies per segment."""
-    # SciPy forms exp(-0.5 / sigma**2 * x**2). The coefficient must be
-    # finite even when the only sampled offset is x=0.
-    if sigma < np.sqrt(0.5 / np.finfo(float).max):
+    # Match SciPy's float multiplication and division. At the theoretical
+    # threshold, sigma squared can round down to a subnormal whose reciprocal
+    # overflows. The Gaussian coefficient must be finite even at offset zero.
+    sigma_squared = sigma * sigma
+    if sigma <= 0 or sigma_squared == 0 or not np.isfinite(0.5 / sigma_squared):
         raise ValueError("FAD smoothing sigma is too small for a finite Gaussian kernel.")
     # Four-sigma truncation on each side. Bound the offset grid, squared
     # offsets, exponent and weights before even converting the radius to int.

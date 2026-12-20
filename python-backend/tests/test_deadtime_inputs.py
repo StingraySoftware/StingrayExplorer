@@ -1,5 +1,9 @@
 """Preserve clock alignment, effective FFT windows and physical model parameters."""
 
+import math
+import sys
+import warnings
+
 import numpy as np
 import pytest
 from pydantic import ValidationError
@@ -124,6 +128,71 @@ def test_fad_default_on_short_segments_has_no_smoothing():
     assert "frequency bin" in warning
     assert warning in state.get_analysis_result("short")["warnings"]
     assert warning in response["warnings"]
+
+
+def test_fad_smoothing_float_boundary_matches_scipy_without_spurious_underflow():
+    state, a, _ = counters()
+    dt = float(20 * a.dt)
+    duration = 24 * dt
+    service = DeadtimeService(state)
+
+    # The ideal lower limit and the next two binary64 widths actually yield
+    # an infinite Gaussian coefficient after SciPy rounds sigma * sigma.
+    widths = [math.sqrt(0.5 / sys.float_info.max)]
+    for _ in range(3):
+        widths.append(math.nextafter(widths[-1], math.inf))
+    assert all(not math.isfinite(0.5 / (width * width)) for width in widths[:-1])
+    first_finite = widths[-1]
+    assert math.isfinite(0.5 / (first_finite * first_finite))
+
+    # Use the measured detector pair and the warning policy that Stingray's
+    # posterior module activates. Do not mask actual SciPy/FAD diagnostics.
+    with np.errstate(under="warn"), warnings.catch_warnings(record=True) as captured:
+        warnings.simplefilter("always")
+        for index, width in enumerate(widths[:-1]):
+            name = f"invalid_{index}"
+            response = service.calculate_fad_correction(
+                "left", "right", dt, duration, smoothing_length=width, output_name=name
+            )
+            assert not response["success"]
+            assert "too small for a finite Gaussian kernel" in response["message"]
+            assert state.get_analysis_result(name) is None
+
+        reference = service.calculate_fad_correction(
+            "left", "right", dt, duration, smoothing_length=0.1
+        )
+        accepted = service.calculate_fad_correction(
+            "left",
+            "right",
+            dt,
+            duration,
+            smoothing_length=first_finite,
+            output_name="finite_boundary",
+        )
+
+    assert not any(
+        item.category is RuntimeWarning
+        and "underflow encountered in scalar divide" in str(item.message)
+        and item.filename.endswith("deadtime_service.py")
+        for item in captured
+    )
+    assert reference["success"] and accepted["success"], (reference, accepted)
+    expected, actual = reference["data"], accepted["data"]
+    assert actual["smoothing_length"] == first_finite
+    assert actual["n_segments"] == expected["n_segments"] == 34
+    for field in ("freq", "pds1", "pds2", "ptot", "cs", "cs_real"):
+        # Both widths give SciPy an exact one-point Gaussian on the actual
+        # measured spectra. All computed arrays must remain identical.
+        np.testing.assert_array_equal(actual[field], expected[field])
+    measured = np.asarray(expected["pds1"])
+    assert np.all(np.isfinite(measured))
+    np.testing.assert_array_equal(gaussian_filter1d(measured, first_finite), measured)
+    for result in (reference, accepted):
+        assert any(
+            "no smoothing occurs" in warning for warning in result["data"]["warnings"]
+        )
+    record = state.get_analysis_result("finite_boundary")
+    assert any("no smoothing occurs" in warning for warning in record["warnings"])
 
 
 @pytest.mark.parametrize(
