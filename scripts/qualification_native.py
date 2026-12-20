@@ -1,6 +1,8 @@
 """Execute and collect the real macOS desktop workflows and separate startup smoke."""
 
+import ctypes
 from datetime import datetime
+import errno
 import json
 import platform
 from pathlib import Path
@@ -73,8 +75,36 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def native_macos_architecture():
+    """Return the native Mac architecture; a translated process cannot qualify it."""
+    machine = platform.machine()
+    require(
+        platform.system() == "Darwin" and machine in {"arm64", "x86_64"},
+        "Qualification requires a native macOS host",
+    )
+    # Apple's host ABI query distinguishes a real Intel process from Rosetta.
+    # The variable is absent on older native Intel macOS versions.
+    translated = ctypes.c_int()
+    size = ctypes.c_size_t(ctypes.sizeof(translated))
+    libc = ctypes.CDLL(None, use_errno=True)
+    status = libc.sysctlbyname(
+        b"sysctl.proc_translated", ctypes.byref(translated), ctypes.byref(size), None, 0
+    )
+    if status != 0:
+        require(
+            ctypes.get_errno() == errno.ENOENT,
+            "Unable to determine Rosetta translation status",
+        )
+    else:
+        require(
+            size.value == ctypes.sizeof(translated) and translated.value == 0,
+            "Rosetta translation cannot qualify native macOS hardware",
+        )
+    return machine
+
+
 def fail_if_unavailable(tools_dir):
-    require(platform.system() == "Darwin", "Native acceptance requires a macOS GUI session")
+    native_macos_architecture()
     require(tools_dir is not None, "Native acceptance requires --tools-dir with Playwright")
     for path in playwright_paths(tools_dir):
         package = path / "package.json"

@@ -14,7 +14,7 @@ from qualification_evidence import (
     process_passed,
     save_json,
 )
-from qualification_native import PLAYWRIGHT_VERSION
+from qualification_native import PLAYWRIGHT_VERSION, native_macos_architecture
 
 
 SCHEMA = "stingray-explorer.qualification-preflight.v1"
@@ -182,16 +182,18 @@ def check_profile(args):
         command("actionlint", args.actionlint or "actionlint", "-version")
     if build:
         system, architecture = platform.system(), platform.machine()
-        supported = (
-            {("Darwin", "arm64")}
-            if local
-            else {("Darwin", "arm64"), ("Linux", "x86_64")}
-        )
-        record(
-            "native-host",
-            (system, architecture) in supported,
-            f"{system} {architecture}",
-        )
+        supported = {("Darwin", "arm64"), ("Darwin", "x86_64")}
+        if not local:
+            supported.update({("Linux", "x86_64"), ("Linux", "aarch64")})
+        native_host = (system, architecture) in supported
+        detail = f"{system} {architecture}"
+        if native_host and system == "Darwin":
+            try:
+                native_macos_architecture()
+            except ValueError as error:
+                native_host = False
+                detail = str(error)
+        record("native-host", native_host, detail)
         command(
             "freezing-runtime",
             args.runtime or args.python,

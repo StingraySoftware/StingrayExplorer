@@ -13,6 +13,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from build_backend import (  # noqa: E402
+    linux_elf_architecture,
     runtime_architecture,
     validate_frozen_architecture,
     windows_pe_architecture,
@@ -29,6 +30,12 @@ def test_actual_executable_matches_the_scientific_process_architecture():
             sysconfig.get_platform()
         ]
         assert windows_pe_architecture(executable) == expected
+    elif sys.platform == "linux":
+        expected = {"linux-x86_64": "x86_64", "linux-aarch64": "aarch64"}[
+            sysconfig.get_platform()
+        ]
+        assert linux_elf_architecture(executable) == expected
+        assert linux_elf_architecture(Path("/bin/true")) == expected
     assert runtime_architecture() == expected
     receipt = {"platform": sys.platform, "architecture": expected}
     validate_frozen_architecture(receipt, executable)
@@ -41,6 +48,15 @@ def test_real_mission_fits_is_not_a_pe_image():
     )
     with pytest.raises(ValueError, match="Invalid DOS executable header"):
         windows_pe_architecture(observed)
+
+
+def test_real_mission_fits_is_not_an_elf_image():
+    observed = ROOT / "files/data/xte_gx_test.evt.gz"
+    assert sha256(observed.read_bytes()).hexdigest() == (
+        "34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d"
+    )
+    with pytest.raises(ValueError, match="Invalid little-endian 64-bit ELF header"):
+        linux_elf_architecture(observed)
 
 
 @pytest.mark.skipif(

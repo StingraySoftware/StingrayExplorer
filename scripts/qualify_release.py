@@ -272,8 +272,9 @@ def main():
         if args.portable_ci and (args.stage != "compatibility" or not args.release or args.coverage != "full"):
             raise ValueError("--portable-ci requires compatibility with a single release and full coverage")
         if args.stage == "full":
-            if platform.system() != "Darwin" or platform.machine() != "arm64":
-                raise ValueError("Full native release qualification requires native macOS arm64")
+            from qualification_native import native_macos_architecture
+
+            native_macos_architecture()
             if args.subset != "full" or args.release:
                 raise ValueError("Full needs every source gate and every supported release")
             args.profile = "local-release"

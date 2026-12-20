@@ -2,7 +2,7 @@
 name = "stingray-explorer"
 description = "Desktop application for X-ray timing analysis using the Stingray library"
 channels = ["conda-forge"]
-platforms = ["linux-64", "osx-64", "osx-arm64", "win-64"]
+platforms = ["linux-64", "osx-64", "osx-arm64", "win-64", "linux-aarch64"]
 
 [tasks]
 # Electron manages the authenticated backend. Use one of these entry points.

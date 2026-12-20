@@ -21,6 +21,7 @@ from build_backend import (
     PUBLIC_CA_STORES,
     bundle_digest,
     is_public_ca_store,
+    linux_elf_architecture,
     source_digest,
 )
 from qualification_evidence import clean_environment, path_identity, process_passed
@@ -103,9 +104,21 @@ def executable_path(value):
 def native_platform():
     system, machine = sys.platform, platform.machine()
     require(
-        (system, machine) in {("darwin", "arm64"), ("linux", "x86_64")},
-        f"Candidate qualification supports macOS arm64 and Linux x64, got {system}/{machine}",
+        (system, machine)
+        in {
+            ("darwin", "arm64"),
+            ("darwin", "x86_64"),
+            ("linux", "x86_64"),
+            ("linux", "aarch64"),
+        },
+        f"Candidate qualification supports native macOS and Linux x64/arm64, got {system}/{machine}",
     )
+    if system == "darwin":
+        from qualification_native import native_macos_architecture
+
+        require(
+            native_macos_architecture() == machine, "Native macOS architecture changed"
+        )
     return system, machine
 
 
@@ -243,7 +256,7 @@ def build_application(args):
         text=True,
         env=clean_environment(npm_environment),
     ).strip()
-    node_architecture = "arm64" if system == "darwin" else "x64"
+    node_architecture = "x64" if architecture == "x86_64" else "arm64"
     host = subprocess.check_output(
         [
             node,
@@ -361,9 +374,14 @@ def build_application(args):
         work
         / "builder-output"
         / (
-            "mac-arm64/Stingray Explorer.app"
+            ("mac" if node_architecture == "x64" else "mac-arm64")
+            + "/Stingray Explorer.app"
             if system == "darwin"
-            else "linux-unpacked"
+            else (
+                "linux-arm64-unpacked"
+                if architecture == "aarch64"
+                else "linux-unpacked"
+            )
         )
     )
     require(built.is_dir(), f"Electron builder did not produce {built}")
@@ -399,6 +417,11 @@ def build_application(args):
             )
         signature = codesign(args.app, work)
     else:
+        for path in (launcher, frozen):
+            require(
+                linux_elf_architecture(path) == architecture,
+                f"Unexpected ELF architecture in {path}",
+            )
         require(
             bundle_digest(backend) == receipt["bundle_sha256"],
             "Embedded Linux backend differs from the raw PyInstaller bundle",
@@ -464,6 +487,28 @@ def verify_application(report_dir):
         receipt["schema"] == "stingray-explorer.frozen-backend.v1",
         "Unexpected backend receipt schema",
     )
+    require(
+        (receipt["platform"], receipt["architecture"])
+        == (system, report["architecture"]),
+        "Embedded backend receipt differs from the native candidate architecture",
+    )
+    for path in (launcher, backend / "stingray-backend"):
+        if system == "darwin":
+            architectures = subprocess.check_output(
+                ["/usr/bin/lipo", "-archs", path],
+                cwd=report_dir,
+                text=True,
+                env=clean_environment(),
+            ).split()
+            require(
+                architectures == [report["architecture"]],
+                f"Unexpected architectures in {path}: {architectures}",
+            )
+        else:
+            require(
+                linux_elf_architecture(path) == report["architecture"],
+                f"Unexpected ELF architecture in {path}",
+            )
     require(
         receipt["source_sha256"] == source_digest() == report["backend_source_sha256"],
         "Frozen backend source differs from current source",
@@ -837,7 +882,13 @@ def run_candidate(run, args):
     def build(attempt_dir):
         work = work_for(run, "candidate-build", attempt_dir)
         app = args.app or work / (
-            "Stingray Explorer.app" if system == "darwin" else "linux-unpacked"
+            "Stingray Explorer.app"
+            if system == "darwin"
+            else (
+                "linux-arm64-unpacked"
+                if architecture == "aarch64"
+                else "linux-unpacked"
+            )
         )
         return [
             args.python,
@@ -872,7 +923,12 @@ def run_candidate(run, args):
     app_report = app_report_for(run, args)
     app = Path(app_report["app"])
     suffix = ".zip" if system == "darwin" else ".tar.gz"
-    target = "macos-arm64" if architecture == "arm64" else "linux-x64"
+    target = {
+        ("darwin", "arm64"): "macos-arm64",
+        ("darwin", "x86_64"): "macos-x64",
+        ("linux", "x86_64"): "linux-x64",
+        ("linux", "aarch64"): "linux-arm64",
+    }[(system, architecture)]
     version = read_json(ROOT / "package.json")["version"]
 
     def archive(attempt_dir):
@@ -932,7 +988,7 @@ def run_portable(run, args):
     app_report = app_report_for(run, args)
     require(
         app_report["platform"] == "darwin",
-        "Portable startup requires native macOS arm64",
+        "Portable startup requires native macOS",
     )
     archive_report = archive_report_for(run, app_report, args)
     extracted = Path(archive_report["extracted_app"])

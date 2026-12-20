@@ -56,10 +56,40 @@ def windows_pe_architecture(executable: Path) -> str:
     return architecture
 
 
+def linux_elf_architecture(executable: Path) -> str:
+    """Read the actual native 64-bit Linux executable machine."""
+    with executable.open("rb") as stream:
+        header = stream.read(64)
+        size = os.fstat(stream.fileno()).st_size
+    if len(header) != 64 or header[:7] != b"\x7fELF\x02\x01\x01":
+        raise ValueError(f"Invalid little-endian 64-bit ELF header: {executable}")
+    image_type, machine, version = struct.unpack_from("<HHI", header, 16)
+    architecture = {62: "x86_64", 183: "aarch64"}.get(machine)
+    if architecture is None:
+        raise ValueError(f"Unsupported Linux ELF machine {machine}: {executable}")
+    program_offset = struct.unpack_from("<Q", header, 32)[0]
+    header_size, program_entry_size, program_count = struct.unpack_from(
+        "<HHH", header, 52
+    )
+    if (
+        image_type not in {2, 3}  # Executable or position-independent executable.
+        or version != 1
+        or header_size != 64
+        or program_entry_size != 56
+        or program_count == 0
+        or program_offset < header_size
+        or program_offset + program_entry_size * program_count > size
+    ):
+        raise ValueError(f"Invalid 64-bit ELF executable headers: {executable}")
+    return architecture
+
+
 def runtime_architecture(executable: Path | None = None) -> str:
     """Identify the scientific process ABI, rather than an emulation host."""
     if sys.platform == "win32":
         return windows_pe_architecture(executable or Path(sys.executable))
+    if sys.platform == "linux":
+        return linux_elf_architecture(executable or Path(sys.executable))
     return platform.machine()
 
 

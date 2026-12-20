@@ -4,6 +4,7 @@ import importlib
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import signal
 import sys
@@ -55,6 +56,27 @@ def execute(run, gate="fixture", code=None, *arguments, watch=()):
         timeout=20,
         watch=watch,
     )
+
+
+def test_native_macos_architecture_uses_actual_host():
+    from qualification_native import native_macos_architecture
+
+    if platform.system() == "Darwin":
+        from qualification_candidate import native_platform
+
+        expected = platform.machine()
+        assert expected in {"arm64", "x86_64"}
+        assert native_macos_architecture() == expected
+        assert native_platform() == ("darwin", expected)
+    else:
+        with pytest.raises(ValueError, match="requires a native macOS host"):
+            native_macos_architecture()
+        if platform.system() == "Linux":
+            from qualification_candidate import native_platform
+
+            expected = platform.machine()
+            assert expected in {"x86_64", "aarch64"}
+            assert native_platform() == ("linux", expected)
 
 
 def test_source_change_during_actual_command_is_visible(run, evidence, checkout):

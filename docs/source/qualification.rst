@@ -4,8 +4,8 @@ Release qualification
 The qualification runner executes the existing test suites, scientific
 checkers and Electron harnesses. It records their results against a source
 snapshot and assembles a manifest for the required checks. The local release
-profile covers a macOS arm64 candidate. The source and CI profiles can run on
-their respective supported hosts.
+profile supports native Apple Silicon and Intel macOS candidates. The source
+and CI profiles can run on their respective supported hosts.
 
 Tools and working directories
 -----------------------------
@@ -19,11 +19,21 @@ before starting qualification. Recreate an invalid prefix explicitly from the
 existing lock and verify its imports before passing it to the runner.
 
 Source checks require Node.js, npm, pytest, Ruff, Sphinx and actionlint. Local
-native qualification additionally requires a macOS arm64 graphical session,
+native qualification additionally requires a native macOS graphical session,
 the native Electron binary, Apple's ``codesign`` and ``ditto`` utilities, and
 Playwright in a separate tool directory. The host scientific interpreter
 supplies fixtures, process monitoring and independent export readers. The
 application launches its embedded backend and uses its bundled runtime.
+
+For Intel macOS, use the existing ``osx-64`` lock on an actual Intel Mac.
+The candidate records the ``x86_64`` Python and native launcher architecture,
+checks both Mach-O launchers and names the archive ``macos-x64``. A running
+x86-64 process translated by Rosetta is rejected by the qualification host
+check. Allow the normal macOS ad-hoc signing operations only with explicit
+signing authorization. The separate Package 10 distribution rehearsal is
+bound to the previously qualified Apple Silicon Package 9 artifact; an Intel
+release requires its own independently audited baseline and final distribution
+acceptance.
 
 The following example runs from the checkout. Put the work and evidence in a
 new directory with enough space for builds, the archive, extraction, profiles
@@ -208,7 +218,23 @@ collects build, archive and frozen-worker evidence on native macOS arm64 and,
 when selected, Linux x64. The local GUI workflow and extracted-app startup are
 separate evidence. A lint check covers the workflow definitions.
 
-The local arm64 candidate uses ad-hoc signing. A public macOS release still
+Native Linux arm64 qualification uses the ``linux-aarch64`` Pixi lock on an
+actual aarch64 Linux host. The candidate and ``ci-frozen`` preflight accept
+this architecture, and the candidate archive name includes ``linux-arm64``.
+The ordinary Linux package command below produces the configured AppImage,
+DEB and RPM artifacts on that native host. Before recording platform
+acceptance, verify the ELF machine and bundled dependency receipts, install
+and remove the packages on their applicable systems, launch the extracted
+application, and compare actual mission workflows and complete reopened
+exports with independent calculations on the same recorded clock and GTIs.
+
+.. code-block:: bash
+
+   pixi install --locked
+   npm ci
+   npm run package:linux -- --arch=arm64
+
+The local macOS candidate uses ad-hoc signing. A public macOS release still
 requires Developer ID signing, notarization, and Gatekeeper acceptance on a
 clean machine. Hosted CI execution, any other claimed platform or architecture
 acceptance, and publication each require separate observed evidence.
