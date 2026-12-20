@@ -23,6 +23,7 @@ from tests.test_simulator_workflow import (
     _assert_recovery_science,
     _independent_observation_replay,
 )
+from tests.test_simulator_stingray_compatibility import measured_count_lightcurve
 
 
 # A genuine x86-64 run of this M82-conditioned recipe independently replayed
@@ -81,8 +82,19 @@ def test_rxte_simulator_renderer_reference():
     assert generated["success"], generated
     record = state.get_analysis_result(request["output_name"])
     _independent_observation_replay(record)
+    # The canonical source counts stay integer. Directly exercise Stingray's
+    # actual working-count representation on those same observed bins to
+    # verify the platform-specific advisory before comparing all warnings.
+    mask = record["observed_mask"]
+    _, advisory = measured_count_lightcurve(
+        record["time"][mask], record["counts"][mask], record["gti"],
+        dt=request["recipe"]["dt"],
+    )
+    expected_observation = deepcopy(capture["observation"])
+    expected_warnings = expected_observation["psd"]["data"]["warnings"]
+    expected_observation["psd"]["data"]["warnings"] = [*advisory, *expected_warnings]
     _assert_captured_view(
-        generated["data"], capture["observation"], OBSERVATION_ROUNDING
+        generated["data"], expected_observation, OBSERVATION_ROUNDING
     )
     recovery = recovery_request(state)
     result = service.recover({**recovery, "background": False})
@@ -115,6 +127,10 @@ def test_simulator_capture_rejects_discrete_and_out_of_bound_changes():
             changed[field][0] += 1e-5
         with pytest.raises(AssertionError):
             _assert_renderer_capture(changed, observed, OBSERVATION_ROUNDING)
+    changed = deepcopy(observed)
+    changed["psd"]["data"]["warnings"].clear()
+    with pytest.raises(AssertionError):
+        _assert_renderer_capture(changed, observed, OBSERVATION_ROUNDING)
     recovered = capture["outcome"]
     changed = deepcopy(recovered)
     changed["trials"]["localized"][0] = not changed["trials"]["localized"][0]

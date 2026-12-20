@@ -7,7 +7,9 @@ itself. These fixtures deliberately contain gaps and discarded observed tails.
 """
 
 from functools import lru_cache
+import os
 import sys
+import warnings
 
 import numpy as np
 import pytest
@@ -92,6 +94,39 @@ def _independent_fourier(counts, members, norm, *, dt=DT, segment_bins=SEGMENT_B
     return raw, raw * factors[norm]
 
 
+WINDOWS_COUNT_FLOAT_WARNING = (
+    "On Windows, the size of an integer is 32 bits. "
+    "To avoid integer overflow, I'm converting the input array to float"
+)
+
+
+def measured_count_lightcurve(times, counts, gtis, *, dt):
+    """Direct Stingray construction with an exact measured-count storage check."""
+    assert counts.dtype == np.dtype(np.int64)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        curve = Lightcurve(
+            times, counts, dt=dt, gti=gtis, input_counts=True,
+            err_dist="poisson", skip_checks=False,
+        )
+    advisory = [
+        str(item.message) for item in caught
+        if str(item.message) == WINDOWS_COUNT_FLOAT_WARNING
+    ]
+    if advisory:
+        # Stingray's Windows constructor deliberately converts integer
+        # counts to binary64. These measured counts are exactly representable;
+        # retain both the integer source and the actual upstream advisory.
+        assert os.name == "nt" and advisory == [WINDOWS_COUNT_FLOAT_WARNING]
+        assert curve.counts.dtype == np.dtype(np.float64)
+        assert np.all((counts >= 0) & (counts <= 2**53))
+        np.testing.assert_array_equal(curve.counts.astype(counts.dtype), counts)
+    else:
+        assert curve.counts.dtype == np.dtype(np.int64)
+    np.testing.assert_array_equal(curve.counts, counts)
+    return curve, advisory
+
+
 @pytest.mark.parametrize("case", CASES)
 @pytest.mark.parametrize("compact_observation", [False, True])
 @pytest.mark.parametrize("norm", NORMALIZATIONS)
@@ -101,14 +136,8 @@ def test_actual_count_psd_matches_independent_complete_segment_fft(
     times, counts, gtis, observed, members = _geometry(case)
     selected = observed if compact_observation else np.ones(len(counts), dtype=bool)
     original_counts = counts.copy()
-    lightcurve = Lightcurve(
-        times[selected],
-        counts[selected],
-        dt=DT,
-        gti=gtis,
-        input_counts=True,
-        err_dist="poisson",
-        skip_checks=False,
+    lightcurve, _ = measured_count_lightcurve(
+        times[selected], counts[selected], gtis, dt=DT
     )
     spectrum = AveragedPowerspectrum.from_lightcurve(
         lightcurve,
@@ -121,7 +150,6 @@ def test_actual_count_psd_matches_independent_complete_segment_fft(
     np.testing.assert_array_equal(counts, original_counts)
     np.testing.assert_array_equal(lightcurve.counts, counts[selected])
     np.testing.assert_array_equal(lightcurve.gti, gtis)
-    assert lightcurve.counts.dtype == np.int64
     assert lightcurve.err_dist == "poisson"
     assert np.ndim(spectrum.m) == 0
     assert spectrum.m == len(members)

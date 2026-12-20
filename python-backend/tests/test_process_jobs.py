@@ -19,6 +19,7 @@ from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
 from tests.backend_auth import TEST_BACKEND_AUTH_HEADERS, TEST_BACKEND_SESSION_SECRET
 from tests.mission_rxte import observed_window
+from tests.test_streamed_spectrum import assert_stream_warnings
 
 TARGETS = "tests.process_job_targets"
 
@@ -585,11 +586,19 @@ async def test_spectrum_worker_matches_direct(app, path, source, named):
         actual, expected = result["data"], direct["data"]
         assert actual["result_id"] != expected["result_id"]
         assert job["result"]["result_id"] == actual["result_id"]
-        for key in ("freq", "power", "inputs", "backend_session_id", "warnings", "operation", "norm"):
+        for key in ("freq", "power", "inputs", "backend_session_id", "operation", "norm"):
             assert actual[key] == expected[key], key
         if source == "stream":
+            events = state.get_event_data("ev").filter_energy_range(
+                body["selection"]["energy_range"]
+            )
+            assert_stream_warnings(
+                expected["warnings"], actual["warnings"], events, body["dt"]
+            )
             assert actual["parameters"]["stream_segments"] is True
             assert "stream_segments" not in expected["parameters"]
+        else:
+            assert actual["warnings"] == expected["warnings"], "warnings"
         if source in ("bands", "pair"):
             assert actual["power_phase"] == expected["power_phase"]
         if source == "bands":

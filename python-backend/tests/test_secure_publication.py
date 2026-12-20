@@ -611,10 +611,13 @@ def _dashboard_report_roundtrip(tmp_path):
         replay(archive, "0" * 64)
     run = subprocess.run(
         [sys.executable, "-I", "-B", script, Path(__file__).resolve().parents[1], archive],
-        cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False,
+        cwd=tmp_path, capture_output=True, timeout=60, check=False,
     )
     assert run.returncode == 0, run.stderr
-    assert "Reproduced 3 panels" in run.stdout
+    # Replay output can include platform-encoded diagnostics. The completion
+    # receipt is ASCII, so check the captured bytes without decoding streams.
+    assert run.stdout is not None, "Replay subprocess stdout was not captured"
+    assert b"Reproduced 3 panels" in run.stdout
 
     damaged = deepcopy(report)
     damaged["observations"][0]["dataset_id"] = "replacement"

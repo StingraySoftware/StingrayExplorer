@@ -1,11 +1,29 @@
 """Segment streaming must reproduce the existing light-curve calculation."""
 
+import warnings
+
 import numpy as np
 import pytest
 from stingray import Lightcurve
 
 from services.spectrum_service import SpectrumService
 from tests.mission_rxte import OBSERVATION, load_observation, reference_events
+
+
+def assert_stream_warnings(full, streamed, events, dt):
+    # A measured Stingray light curve can emit its Windows integer-to-float
+    # conversion advisory. Streamed segments are already floating arrays.
+    conversion_advisory = (
+        "On Windows, the size of an integer is 32 bits. "
+        "To avoid integer overflow, I'm converting the input array to float"
+    )
+    with warnings.catch_warnings(record=True) as captured:
+        warnings.simplefilter("always")
+        events.to_lc(dt)
+    upstream = [str(item.message) for item in captured]
+    assert full.count(conversion_advisory) == int(conversion_advisory in upstream)
+    assert conversion_advisory not in streamed
+    assert streamed == [message for message in full if message != conversion_advisory]
 
 
 @pytest.mark.parametrize("norm", ["leahy", "frac", "abs", "none"])
@@ -32,7 +50,6 @@ def test_stream_matches_stored_spectrum_across_gaps_and_empty_segments(
     assert actual["success"], actual["message"]
     for field in (
         "inputs",
-        "warnings",
         "freq",
         "power",
         "norm",
@@ -41,6 +58,9 @@ def test_stream_matches_stored_spectrum_across_gaps_and_empty_segments(
         "segment_size",
     ):
         assert expected["data"][field] == actual["data"][field], field
+    assert_stream_warnings(
+        expected["data"]["warnings"], actual["data"]["warnings"], events, dt
+    )
     assert actual["data"]["parameters"]["stream_segments"] is True
     assert "stream_segments" not in expected["data"]["parameters"]
     full = state_manager.get_spectrum_data("full")
@@ -212,7 +232,7 @@ def test_stream_preserves_clock_adjustment_and_warnings(state_manager):
     full = service.create_averaged_power_spectrum(**options)
     streamed = service.create_averaged_power_spectrum(**options, stream_segments=True)
     assert full["success"] and streamed["success"]
-    assert full["warnings"] == streamed["warnings"]
+    assert_stream_warnings(full["warnings"], streamed["warnings"], events, options["dt"])
     assert any("time resolution" in w for w in streamed["warnings"])
     assert full["data"]["dt"] == streamed["data"]["dt"] == 1 / 256
     assert full["data"]["power"] == streamed["data"]["power"]

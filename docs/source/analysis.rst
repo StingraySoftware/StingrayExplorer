@@ -721,6 +721,10 @@ effective instrument bin width. A photon chunk can end inside a bin or
 segment. Accumulation continues across chunks, discards incomplete tails
 at each GTI end and skips empty segments. The default calculation and
 stored light curve inputs continue to use ``from_lightcurve``.
+On Windows, Stingray's light curve constructor can report conversion of
+integer photon counts to floating point. Streamed counts are accumulated
+as floating-point arrays and do not trigger this constructor advisory.
+Both calculation paths retain detector-clock warnings.
 
 Select **Run as a cancellable background job** before computing a single or
 averaged power or cross spectrum, a correlation, an energy spectrum, a colour

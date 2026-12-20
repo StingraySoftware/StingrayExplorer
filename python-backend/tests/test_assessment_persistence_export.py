@@ -16,7 +16,7 @@ from astropy import units as u
 import numpy as np
 import pytest
 from scipy.optimize import brentq
-from scipy.stats import binom, gamma
+from scipy.stats import binom, gamma, invgamma
 from stingray import AveragedPowerspectrum
 
 from services.io_utility_service import IOUtilityService
@@ -87,7 +87,10 @@ def _configured(value, lower, upper, *, fixed=False):
 
 
 @lru_cache(maxsize=3)
-def _parent_template(*, bins=17, dt=0.0625, search=False, norm="leahy"):
+def _parent_template(
+    *, bins=17, dt=0.0625, search=False, norm="leahy",
+    warmup_steps=200, sample_steps=2000,
+):
     """Real valid parents created once; every test receives detached copies."""
     state = StateManager()
     load_observation(state, "observation")
@@ -197,8 +200,8 @@ def _parent_template(*, bins=17, dt=0.0625, search=False, norm="leahy"):
                 }
             },
             "walkers": 8,
-            "warmup_steps": 200,
-            "sample_steps": 2000,
+            "warmup_steps": warmup_steps,
+            "sample_steps": sample_steps,
             "seed": 123,
             "predictive_draws": 32,
             "background": False,
@@ -206,7 +209,7 @@ def _parent_template(*, bins=17, dt=0.0625, search=False, norm="leahy"):
     )
     assert sampled["success"], sampled
     posterior = state.get_analysis_result("posterior")
-    assert posterior["diagnostics"]["status"] == "adequate"
+    assert posterior["diagnostics"]["status"] == "adequate", posterior["diagnostics"]
     assert posterior["diagnostics"]["reliable"] is True
     return deepcopy(
         {
@@ -500,10 +503,31 @@ def test_fractional_native_assessment_reopen_and_preserves_exact_export_metadata
 def _fractional_native_assessment_reopen_and_preserves_exact_export_metadata(tmp_path):
     from services.psd_assessment_math import assess_psd
 
-    state = _state_with_parents(norm="frac")
+    # This actual fractional posterior must pass the same mixing and
+    # autocorrelation criteria on every supported numerical ABI. Use a longer
+    # predeclared chain rather than conditioning the test on a lucky short run.
+    state = _state_with_parents(norm="frac", warmup_steps=500, sample_steps=8000)
     null_fit = state.get_analysis_result("null")
     alternative = state.get_analysis_result("alternative")
     posterior = state.get_analysis_result("posterior")
+    # The fixed zero continuum and log-uniform noise prior give an analytic
+    # truncated inverse-Gamma posterior. Check the actual chain independently
+    # of the application sampler summaries, accounting for correlated walks
+    # by averaging indicators in contiguous step batches across all walkers.
+    chain = np.asarray(posterior["chain"])
+    assert chain.shape == (8000, 8, 1)
+    prior = posterior["priors"]["noise"]
+    assert prior["kind"] == "log_uniform"
+    measured = fit_power_for_scipy(null_fit)
+    averages = null_fit["m"]
+    marginal = invgamma(a=len(measured) * averages, scale=averages * measured.sum())
+    low, high = marginal.cdf([prior["lower"], prior["upper"]])
+    quantiles = marginal.ppf(low + np.array([0.1, 0.5, 0.9]) * (high - low))
+    for probability, quantile in zip([0.1, 0.5, 0.9], quantiles):
+        indicators = (chain[:, :, 0] <= quantile).mean(axis=1)
+        batches = indicators.reshape(-1, 200).mean(axis=1)
+        mcse = batches.std(ddof=1) / np.sqrt(len(batches))
+        assert abs(indicators.mean() - probability) < 6 * mcse + 0.02
     math_result = assess_psd(
         null_fit, alternative, posterior, simulations=32, seed=1729,
         max_iterations=1000, starts=1,

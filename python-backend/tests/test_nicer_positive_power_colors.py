@@ -266,9 +266,9 @@ def test_positive_measured_power_colours_capture():
         assert recorded["data"][field] == current["data"][field]
 
     # The unchanged measured capture was produced on binary64 M1. Actual
-    # Ubuntu binary128 qualification measured these last-bit differences only
-    # in the computed JSON numbers, after compare() passed all independent
-    # and direct Stingray checks. Preserve the observed per-field ULP limits.
+    # Ubuntu binary128 and Windows ARM64 binary64 qualification measured these
+    # last-bit JSON differences after compare() passed all independent and
+    # direct Stingray checks. Use the maximum observed per-field ULP distance.
     for field, ulps in (
         ("power_colors", {"A": 1, "B": 0, "C": 1, "D": 2}),
         ("band_variance_errors", {"A": 1, "B": 1, "C": 1, "D": 2}),
@@ -277,7 +277,7 @@ def test_positive_measured_power_colours_capture():
         for band, bound in ulps.items():
             _compare_capture_wire(recorded["data"][field][band], current["data"][field][band], bound)
     for field, bound in {
-        "pc1": 2, "pc1_err": 4, "pc2": 2, "pc2_err": 1,
+        "pc1": 2, "pc1_err": 4, "pc2": 2, "pc2_err": 2,
         "hue": 0, "hue_err": 2, "total_rms": 0, "total_rms_err": 0,
     }.items():
         _compare_capture_wire(recorded["data"][field], current["data"][field], bound)

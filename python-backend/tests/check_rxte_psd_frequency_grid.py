@@ -1,6 +1,7 @@
 """Verify native Fourier coordinates and float64 PSD model evaluation on M82."""
 
 import argparse
+import os
 from copy import deepcopy
 from pathlib import Path
 
@@ -215,6 +216,13 @@ def check_core(*, wide=False):
     return state, fits, posteriors
 
 
+def check_posix_mode(path):
+    # Windows st_mode cannot express a DACL. The real Windows publication
+    # tests separately verify the native private descriptor and file handles.
+    if os.name == "posix":
+        assert path.stat().st_mode & 0o777 == 0o600
+
+
 def check_roundtrip(directory):
     from services.utility_helpers import issue_file_grant
 
@@ -249,13 +257,13 @@ def check_roundtrip(directory):
         np.testing.assert_array_equal(table["power"], after["power"])
         assert table.meta["psd_fit"].get("frequency_grid_encoding") == after.get("frequency_grid_encoding")
         assert table.meta["result_identity"]["result_id"] == before["result_id"]
-        assert path.stat().st_mode & 0o777 == 0o600
+        check_posix_mode(path)
     for name, before in posteriors.items():
         after = restored.get_analysis_result(name)
         validate_psd_posterior(after)
         for key in ("chain", "log_likelihood", "log_prior", "log_posterior", "freq", "power"):
             np.testing.assert_array_equal(before[key], after[key])
-    assert project.stat().st_mode & 0o777 == 0o600
+    check_posix_mode(project)
     print("Verified native source grid, canonical evaluations, fit/chain provenance, real project reopen and three ECSV fit exports.")
 
 

@@ -278,8 +278,8 @@ def _parameter(value, lower, upper, *, fixed=False):
     }
 
 
-def _fit_protocol():
-    return {
+def _fit_protocol(*, iteration_limited=False):
+    protocol = {
         "min_freq": 0.5,
         "max_freq": 3.5,
         "parameters": {
@@ -291,10 +291,19 @@ def _fit_protocol():
             "lorentzian_fwhm": _parameter(0.5, 0.5, 0.5, fixed=True),
         },
     }
+    if iteration_limited:
+        # Explicit measured-rate optimizer stress: the ordinary fixed-centroid
+        # fit is unchanged. Free the resolved peak search and use the minimum
+        # public iteration allowance to exercise real nonconvergence.
+        protocol["parameters"].update(
+            lorentzian_frequency=_parameter(1.5, 0.5, 3.5),
+            lorentzian_fwhm=_parameter(0.5, 0.5, 2.0),
+        )
+    return protocol
 
 
-@lru_cache(maxsize=3)
-def _recovery_template(*, empty_counts=False, bounded=False):
+@lru_cache(maxsize=5)
+def _recovery_template(*, empty_counts=False, bounded=False, iteration_limited=False):
     from services.recovery_math import recover_qpo
 
     recipe = _recipe(colored=False, events=False)
@@ -304,15 +313,15 @@ def _recovery_template(*, empty_counts=False, bounded=False):
         recipe["mean_rate"] = sparse_measured_rate() * 64e-6
     return recover_qpo(
         recipe,
-        _fit_protocol(),
+        _fit_protocol(iteration_limited=iteration_limited),
         injection_rms=[0.2, 0.4],
         calibration_trials=32,
         null_trials=256 if bounded else 32,
         injection_trials=128 if bounded else 32,
         alpha=0.1,
         seed=2909,
-        max_iterations=500,
-        starts=1,
+        max_iterations=20 if iteration_limited else 500,
+        starts=2 if iteration_limited else 1,
     )
 
 
@@ -650,7 +659,7 @@ def _make_generated_state(*, colored=True, events=True, empty_counts=False):
     return state
 
 
-def _recovery_request_for_parent(parent, *, name="recovery"):
+def _recovery_request_for_parent(parent, *, name="recovery", iteration_limited=False):
     return {
         "observation_name": "observation",
         "expected_observation_id": parent["result_id"],
@@ -660,26 +669,27 @@ def _recovery_request_for_parent(parent, *, name="recovery"):
         "injection_trials": 32,
         "injection_rms": [0.2, 0.4],
         "alpha": 0.1,
-        **_fit_protocol(),
+        **_fit_protocol(iteration_limited=iteration_limited),
         "localization_tolerance_hz": 0.5,
         "seed": 2909,
-        "max_iterations": 500,
-        "starts": 1,
+        "max_iterations": 20 if iteration_limited else 500,
+        "starts": 2 if iteration_limited else 1,
     }
 
 
-def _recovery_request(state, *, name="recovery"):
+def _recovery_request(state, *, name="recovery", iteration_limited=False):
     return _recovery_request_for_parent(
-        state.get_analysis_result("observation"), name=name
+        state.get_analysis_result("observation"), name=name,
+        iteration_limited=iteration_limited,
     )
 
 
-@lru_cache(maxsize=2)
-def _direct_recovery_template(*, bounded=False):
+@lru_cache(maxsize=3)
+def _direct_recovery_template(*, bounded=False, iteration_limited=False):
     from services.simulator_products import build_qpo_recovery_record
 
     parent = deepcopy(_direct_observation_template(colored=False, events=False))
-    request = _recovery_request_for_parent(parent)
+    request = _recovery_request_for_parent(parent, iteration_limited=iteration_limited)
     if bounded:
         request.update(null_trials=256, injection_trials=128)
     return build_qpo_recovery_record(
@@ -687,19 +697,23 @@ def _direct_recovery_template(*, bounded=False):
         backend_session_id=StateManager().session_id,
         parent_observation=parent,
         request_dict=request,
-        math_result=deepcopy(_recovery_template(bounded=bounded)),
+        math_result=deepcopy(_recovery_template(
+            empty_counts=False, bounded=bounded, iteration_limited=iteration_limited,
+        )),
     )
 
 
-def _make_recovery_record(state, *, name="recovery", empty_counts=False):
+def _make_recovery_record(state, *, name="recovery", empty_counts=False, iteration_limited=False):
     from services.simulator_products import build_qpo_recovery_record
 
     return build_qpo_recovery_record(
         name=name,
         backend_session_id=state.session_id,
         parent_observation=deepcopy(state.get_analysis_result("observation")),
-        request_dict=_recovery_request(state, name=name),
-        math_result=deepcopy(_recovery_template(empty_counts=empty_counts)),
+        request_dict=_recovery_request(state, name=name, iteration_limited=iteration_limited),
+        math_result=deepcopy(_recovery_template(
+            empty_counts=empty_counts, bounded=False, iteration_limited=iteration_limited,
+        )),
     )
 
 
@@ -713,11 +727,13 @@ def _publish_recovery(state, record, *, session=None):
     )
 
 
-def _make_recovery_state(*, empty_counts=False):
+def _make_recovery_state(*, empty_counts=False, iteration_limited=False):
     state = _make_generated_state(
         colored=False, events=False, empty_counts=empty_counts
     )
-    record = _make_recovery_record(state, empty_counts=empty_counts)
+    record = _make_recovery_record(
+        state, empty_counts=empty_counts, iteration_limited=iteration_limited,
+    )
     assert _publish_recovery(state, record)
     return state
 
@@ -885,23 +901,54 @@ def test_optional_events_do_not_change_the_latent_or_count_realization():
         )
 
 
-@pytest.mark.parametrize("empty_counts", [False, True])
+def _assert_iteration_limited_recovery(record):
+    """Require genuine successful and iteration-limited fits in one product."""
+    trials = record["trials"]
+    assert len(trials["index"]) == 128
+    assert record["protocol"]["max_iterations"] == 20
+    assert record["protocol"]["starts"] == 2
+    assert np.all(trials["generation_success"])
+    assert np.all(trials["psd_success"])
+    assert np.count_nonzero(trials["success"]) >= 2
+    failed = np.flatnonzero(~trials["success"])
+    assert len(failed) > 0
+    assert record["status"] == "incomplete"
+    assert {item["index"] for item in record["failures"]} == set(failed)
+    exhausted = False
+    for failure in record["failures"]:
+        assert failure["stage"] in {"null_fit", "alternative_fit"}
+        stage = failure["stage"].removesuffix("_fit")
+        diagnostic = record["fit_diagnostics"][failure["index"]][stage]
+        assert diagnostic["success"] is False
+        assert diagnostic["message"] == failure["message"]
+        exhausted |= diagnostic["iterations"] == record["protocol"]["max_iterations"]
+    assert exhausted, "An actual optimizer must exhaust the declared iteration budget"
+
+
+@pytest.mark.parametrize(
+    "empty_counts,iteration_limited",
+    [pytest.param(False, False, id="False"), pytest.param(True, False, id="True"),
+     pytest.param(False, True, id="iteration-limited")],
+)
 @pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
 def test_recovery_exports_every_full_trajectory_psd_fit_and_failed_stage(
-    grant_session, tmp_path, empty_counts, format_name
+    grant_session, tmp_path, empty_counts, iteration_limited, format_name
 ):
     grant_session.submit(
         _recovery_exports_every_full_trajectory_psd_fit_and_failed_stage,
         tmp_path,
         empty_counts,
+        iteration_limited,
         format_name,
     ).result()
 
 
 def _recovery_exports_every_full_trajectory_psd_fit_and_failed_stage(
-    tmp_path, empty_counts, format_name
+    tmp_path, empty_counts, iteration_limited, format_name
 ):
-    state = _make_recovery_state(empty_counts=empty_counts)
+    state = _make_recovery_state(
+        empty_counts=empty_counts, iteration_limited=iteration_limited,
+    )
     original = deepcopy(state.get_analysis_result("recovery"))
     _assert_recovery_replay(original)
     destination = tmp_path / f"recovery.{format_name}"
@@ -993,12 +1040,17 @@ def _recovery_exports_every_full_trajectory_psd_fit_and_failed_stage(
         fit_failures = (
             ~original["trials"]["success"] & original["trials"]["psd_success"]
         )
-        assert np.any(fit_failures)
+        assert np.any(original["trials"]["success"])
+        if iteration_limited:
+            _assert_iteration_limited_recovery(original)
+        else:
+            # The ordinary experiment must retain its available threshold,
+            # irrespective of incidental optimizer convergence differences.
+            assert original["threshold"]["status"] == "available"
         assert np.all(original["trials"]["counts"][fit_failures].sum(axis=1) > 0)
         assert np.all(original["trials"]["latent_rate"][fit_failures] > 0)
         assert np.all(original["trials"]["psd_power"][fit_failures] >= 0)
         assert np.all(original["trials"]["null_parameters"][fit_failures] == 0)
-        assert original["threshold"]["status"] == "available"
     _assert_exact_tree(state.get_analysis_result("recovery"), original)
 
 
@@ -1271,7 +1323,10 @@ def test_historical_recovery_view_rejects_impossible_sampled_decisions_and_quali
         validate_qpo_recovery_view,
     )
 
-    view = qpo_recovery_projection(_direct_recovery_template())
+    record = _direct_recovery_template(iteration_limited=change == "completion_label")
+    if change == "completion_label":
+        _assert_iteration_limited_recovery(record)
+    view = qpo_recovery_projection(record)
     trials = view["trials"]
     if change == "false_detection":
         index = next(

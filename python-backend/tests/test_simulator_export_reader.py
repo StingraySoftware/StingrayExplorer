@@ -19,7 +19,10 @@ from services.simulator_math import simulate_observation
 from services.simulator_products import qpo_recovery_table
 from tests.mission_rxte import observed_window
 from tests.rxte_simulator_cases import generation_request
-from tests.test_simulator_persistence_export import _direct_recovery_template, _make_generated_state, _plain, _recovery_template
+from tests.test_simulator_persistence_export import (
+    _assert_iteration_limited_recovery, _direct_recovery_template,
+    _make_generated_state, _plain, _recovery_template,
+)
 
 
 _PATH = Path(__file__).resolve().parents[2] / "e2e/check_simulator_exports.py"
@@ -30,9 +33,10 @@ _SPEC.loader.exec_module(reader)
 
 @lru_cache(maxsize=1)
 def _reference_template():
-    recovery = _direct_recovery_template()
-    # Keep one actual failed fit and two successful rows from the same
-    # recovery record to exercise structured vector and logical columns.
+    recovery = _direct_recovery_template(iteration_limited=True)
+    _assert_iteration_limited_recovery(recovery)
+    # Keep one genuinely iteration-limited fit and two successful rows from
+    # the same recovery record to exercise structured vector and logical columns.
     successful = np.flatnonzero(recovery["trials"]["success"])
     failed = np.flatnonzero(~recovery["trials"]["success"])
     table = qpo_recovery_table(recovery)[[successful[0], failed[0], successful[-1]]]

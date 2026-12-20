@@ -18,6 +18,12 @@ from tests.rxte_correlation_cases import correlation_cases
 from tests.test_process_jobs import _client, worker_application
 
 
+WINDOWS_LIGHTCURVE_ADVISORY = (
+    "On Windows, the size of an integer is 32 bits. "
+    "To avoid integer overflow, I'm converting the input array to float"
+)
+
+
 def verify(events, request, data):
     dt = request["dt"]
     start, stop = events.gti[0]
@@ -158,6 +164,13 @@ async def test_correlation_views():
                 rtol=1e-13,
                 atol=1e-11,
             )
+            if sys.platform == "win32":
+                # The actual Stingray Lightcurve constructor on Windows
+                # emits this extra advisory. Require it before comparing
+                # the remaining warnings to the historical M82 capture.
+                warnings = after["data"]["warnings"]
+                assert warnings.count(WINDOWS_LIGHTCURVE_ADVISORY) == 1
+                warnings.remove(WINDOWS_LIGHTCURVE_ADVISORY)
         elif "peak" in before:
             np.testing.assert_allclose(
                 before.pop("peak"), after.pop("peak"), rtol=1e-13, atol=1e-11
