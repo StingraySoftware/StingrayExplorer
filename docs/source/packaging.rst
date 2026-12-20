@@ -74,7 +74,8 @@ that guest. Native Windows ARM64 qualification requires ARM64 Electron and
 scientific dependencies. Physical Windows x86-64 acceptance remains a
 separate gate.
 
-For Intel macOS, use the native ``osx-64`` environment on an actual Intel Mac
+Intel macOS release qualification is deferred. For future native Intel
+verification, use the retained ``osx-64`` environment on an actual Intel Mac
 and pass ``--arch=x64`` to the macOS command above. The existing
 ``pixi run --locked npm run package:all`` alias builds all configured
 distribution formats for the current native operating system and architecture.

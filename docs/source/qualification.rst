@@ -4,8 +4,10 @@ Release qualification
 The qualification runner executes the existing test suites, scientific
 checkers and Electron harnesses. It records their results against a source
 snapshot and assembles a manifest for the required checks. The local release
-profile supports native Apple Silicon and Intel macOS candidates. The source
-and CI profiles can run on their respective supported hosts.
+profile supports native Apple Silicon candidates. The Intel macOS candidate
+code and locked environment are retained for future native verification, and
+Intel macOS release qualification is deferred. The source and CI profiles
+can run on their respective supported hosts.
 
 Tools and working directories
 -----------------------------
@@ -25,7 +27,8 @@ Playwright in a separate tool directory. The host scientific interpreter
 supplies fixtures, process monitoring and independent export readers. The
 application launches its embedded backend and uses its bundled runtime.
 
-For Intel macOS, use the existing ``osx-64`` lock on an actual Intel Mac.
+Future Intel macOS qualification can use the existing ``osx-64`` lock on an
+actual Intel Mac. Intel macOS is currently unqualified.
 The candidate records the ``x86_64`` Python and native launcher architecture,
 checks both Mach-O launchers and names the archive ``macos-x64``. A running
 x86-64 process translated by Rosetta is rejected by the qualification host
