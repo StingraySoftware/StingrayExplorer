@@ -1,0 +1,15 @@
+{
+  "source": "Stingray2.3.2 official real NuSTAR FPMA DET3 response test.rmf, historical nuAdet3_20100101v002.rmf",
+  "source_response_sha256": "76856fbd8687d1e467fda8c4786ba879b68a1429ffa5bbe8a3bb6054f00c9088",
+  "derived_measured_ebounds_rows": 4096,
+  "native_encoded_rmf_bytes": 92160,
+  "native_encoded_rmf_sha256": "e684ebe8afd29290e4d61c6383024cb3a097093bfba262045d31edc5a546e6bf",
+  "derived_unix_compress_bytes": 39920,
+  "derived_unix_compress_sha256": "6322ed9afde714c0762592e8657238be95d3d6b0dcffa8d54adcf2d9c117ff5c",
+  "observed_channels_and_energy_bounds_exact_original": true,
+  "checksum_and_datasum_valid": true,
+  "compress_executable": "/usr/bin/compress -c",
+  "independent_uncompress": "/usr/bin/uncompress -c",
+  "lossless_byte_equality": true,
+  "measurement_note": "Primary and all original measured EBOUNDS rows; original MATRIX not duplicated for this calibration transport fixture."
+}

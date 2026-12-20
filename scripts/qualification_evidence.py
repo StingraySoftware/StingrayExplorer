@@ -36,7 +36,7 @@ SOURCE_TREES = (
 SOURCE_EXTENSIONS = {
     ".py", ".mjs", ".cjs", ".js", ".ts", ".tsx", ".json", ".toml", ".txt", ".sh", ".yml",
     ".yaml", ".rst", ".md", ".css", ".html", ".spec", ".plist", ".icns", ".ico",
-    ".png", ".svg", ".jpg", ".jpeg", ".webp", ".evt", ".fits", ".gz", ".npz", ".npy",
+    ".png", ".svg", ".jpg", ".jpeg", ".webp", ".evt", ".fits", ".gz", ".z", ".npz", ".npy",
     ".srproj", ".ecsv", ".csv", ".nsh", ".nsi",
 }
 SKIP_DIRS = {

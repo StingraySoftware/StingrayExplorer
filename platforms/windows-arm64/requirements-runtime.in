@@ -2,6 +2,8 @@ stingray>=2.3.2,<2.3.3
 numpy>=2.5.4
 scipy>=1.18.1
 astropy>=8.0.2
+# Explicit production .Z FITS transport used by data_service.
+uncompresspy==0.4.1
 pandas>=3.1.0
 matplotlib>=3.11.2
 tables>=3.11.1

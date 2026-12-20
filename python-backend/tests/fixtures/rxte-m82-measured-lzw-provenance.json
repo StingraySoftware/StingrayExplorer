@@ -1,0 +1,21 @@
+{
+  "mission": "RXTE/PCA",
+  "observation": "M82 genuine existing bundled xte_gx_test.evt.gz",
+  "source_path": "files/data/xte_gx_test.evt.gz",
+  "source_gzip_bytes": 34617,
+  "source_gzip_sha256": "34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d",
+  "decoded_original_fits_bytes": 83520,
+  "decoded_original_fits_sha256": "eacf49b9740968dc591f66e25fea32f9657812f381f3acb6c2ada221f22a3aaf",
+  "derived_unix_compress_bytes": 46404,
+  "derived_unix_compress_sha256": "f1cc3c6a0989b67cc1af0b1d3e4833a3904cad1029ccc8963d953fdad3d28d4a",
+  "encode_invocation": [
+    "/usr/bin/compress",
+    "-c"
+  ],
+  "independent_decode_invocation": [
+    "/usr/bin/uncompress",
+    "-c"
+  ],
+  "lossless_byte_equality": true,
+  "unmodified_observation": true
+}
