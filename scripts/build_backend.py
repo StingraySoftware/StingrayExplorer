@@ -80,6 +80,30 @@ def validate_frozen_architecture(receipt, executable: Path) -> None:
         )
 
 
+def normalize_frozen_bundle_modes(directory: Path) -> None:
+    """Match the public distribution modes for newly generated POSIX files."""
+    if os.name != "posix":
+        return
+    for path in directory.rglob("*"):
+        information = path.lstat()
+        if (
+            not stat.S_ISREG(information.st_mode)
+            or path == directory / "build-receipt.json"
+        ):
+            continue
+        mode = stat.S_IMODE(information.st_mode)
+        if mode & 0o7022 or not mode & stat.S_IRUSR:
+            raise ValueError(f"Unsafe generated frozen file mode {mode:o}: {path}")
+        if mode & 0o111 or mode == 0o644:
+            continue
+        # Electron's resource copy assigns public read permissions to these
+        # nonexecutable files. A restrictive build umask must not produce a
+        # receipt for different permissions. Never chmod a linked source.
+        if information.st_nlink != 1:
+            raise ValueError(f"Cannot normalize a hardlinked frozen file: {path}")
+        path.chmod(0o644, follow_symlinks=False)
+
+
 def is_public_ca_store(path, directory):
     if path.suffix.lower() not in {".pem", ".key"}:
         return False
@@ -288,6 +312,7 @@ def build_backend(
         )
     if runtime_distributions() != expected["runtime_distributions"]:
         raise RuntimeError("Scientific runtime dependencies changed while freezing.")
+    normalize_frozen_bundle_modes(executable.parent)
     validate_frozen_architecture(expected, executable)
     if sys.platform == "darwin":
         from audit_frozen_bundle import audit_macos_bundle
