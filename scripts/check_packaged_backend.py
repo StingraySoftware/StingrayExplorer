@@ -185,6 +185,72 @@ def windows_system_root():
     return buffer.value
 
 
+def start_frozen_parent_watchdog(
+    working, empty_path, cache, environment, *, watch_parent=False
+):
+    """Use the real backend parent watchdog with a private Windows profile."""
+    helper_environment = {"PATH": str(empty_path), "TMPDIR": str(cache)}
+    if sys.platform == "win32":
+        system_root = windows_system_root()
+        profile = working / "profile"
+        roaming = profile / "AppData" / "Roaming"
+        local = profile / "AppData" / "Local"
+        roaming.mkdir(parents=True)
+        local.mkdir(parents=True)
+        environment.update(
+            SystemRoot=system_root,
+            WINDIR=system_root,
+            TEMP=str(cache),
+            TMP=str(cache),
+            USERPROFILE=str(profile),
+            APPDATA=str(roaming),
+            LOCALAPPDATA=str(local),
+        )
+        helper_environment["SystemRoot"] = system_root
+    if sys.platform != "win32" and not watch_parent:
+        return None
+    watched_parent = subprocess.Popen(
+        [sys.executable, "-B", "-c", "import sys; sys.stdin.buffer.read()"],
+        cwd=working,
+        env=helper_environment,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    environment["STINGRAY_PARENT_PID"] = str(watched_parent.pid)
+    return watched_parent
+
+
+def cleanup_windows_frozen_server(process, identities):
+    """Terminate only the failed check's process and captured child identities."""
+    if process.poll() is None:
+        try:
+            children = psutil.Process(process.pid).children(recursive=True)
+        except psutil.NoSuchProcess:
+            children = []
+        for child in children:
+            try:
+                identities.append(process_identity(child))
+            except psutil.NoSuchProcess:
+                pass
+    for identity in identities:
+        try:
+            child = psutil.Process(identity["pid"])
+            if child.create_time() == identity["created_at"]:
+                child.kill()
+        except psutil.NoSuchProcess:
+            pass
+    if process.poll() is None:
+        process.kill()
+        process.wait(timeout=5)
+
+
+def close_frozen_parent_watchdog(watched_parent):
+    if watched_parent is not None and watched_parent.poll() is None:
+        watched_parent.stdin.close()
+        watched_parent.wait(timeout=5)
+
+
 def check_backend(executable: Path, output: Path, *, watch_parent=False):
     if sys.platform not in {"darwin", "linux", "win32"}:
         raise ValueError("Unsupported native packaged-beta smoke platform")
@@ -227,34 +293,9 @@ def check_backend(executable: Path, output: Path, *, watch_parent=False):
 
     try:
         with log.open("w") as stream:
-            helper_environment = {"PATH": str(empty_path), "TMPDIR": str(cache)}
-            if sys.platform == "win32":
-                system_root = windows_system_root()
-                profile = isolated / "profile"
-                roaming = profile / "AppData" / "Roaming"
-                local = profile / "AppData" / "Local"
-                roaming.mkdir(parents=True)
-                local.mkdir(parents=True)
-                environment.update(
-                    SystemRoot=system_root,
-                    WINDIR=system_root,
-                    TEMP=str(cache),
-                    TMP=str(cache),
-                    USERPROFILE=str(profile),
-                    APPDATA=str(roaming),
-                    LOCALAPPDATA=str(local),
-                )
-                helper_environment["SystemRoot"] = system_root
-            if sys.platform == "win32" or watch_parent:
-                watched_parent = subprocess.Popen(
-                    [sys.executable, "-B", "-c", "import sys; sys.stdin.buffer.read()"],
-                    cwd=isolated,
-                    env=helper_environment,
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                environment["STINGRAY_PARENT_PID"] = str(watched_parent.pid)
+            watched_parent = start_frozen_parent_watchdog(
+                isolated, empty_path, cache, environment, watch_parent=watch_parent
+            )
             # Avoid the desktop's default port when this check runs beside
             # independent acceptance. Only our child announces readiness after
             # successfully binding; a competing bind fails closed.
@@ -458,27 +499,18 @@ def check_backend(executable: Path, output: Path, *, watch_parent=False):
         raise
     finally:
         if process is not None:
-            try:
-                identities.extend(
-                    process_identity(child)
-                    for child in psutil.Process(process.pid).children(recursive=True)
-                )
-            except psutil.NoSuchProcess:
-                pass
             if sys.platform == "win32":
-                # Only terminate this check's captured process identities if
-                # a failed assertion prevented the normal watchdog shutdown.
-                for identity in identities:
-                    try:
-                        child = psutil.Process(identity["pid"])
-                        if child.create_time() == identity["created_at"]:
-                            child.kill()
-                    except psutil.NoSuchProcess:
-                        pass
-                if process.poll() is None:
-                    process.kill()
-                    process.wait(timeout=5)
+                cleanup_windows_frozen_server(process, identities)
             else:
+                try:
+                    identities.extend(
+                        process_identity(child)
+                        for child in psutil.Process(process.pid).children(
+                            recursive=True
+                        )
+                    )
+                except psutil.NoSuchProcess:
+                    pass
                 try:
                     os.killpg(process.pid, signal.SIGTERM)
                 except ProcessLookupError:
@@ -493,9 +525,7 @@ def check_backend(executable: Path, output: Path, *, watch_parent=False):
                         os.killpg(process.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
-        if watched_parent is not None and watched_parent.poll() is None:
-            watched_parent.stdin.close()
-            watched_parent.wait(timeout=5)
+        close_frozen_parent_watchdog(watched_parent)
 
 
 def main():

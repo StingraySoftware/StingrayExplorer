@@ -18,6 +18,7 @@ import secrets
 import signal
 import socket
 import subprocess
+import sys
 
 from astropy.io import fits
 from astropy.table import Table
@@ -29,9 +30,12 @@ from scipy.special import gammaln
 
 from build_backend import validate_frozen_architecture
 from check_packaged_backend import (
+    cleanup_windows_frozen_server,
+    close_frozen_parent_watchdog,
     live_owned_children,
     measured_observation,
     process_identity,
+    start_frozen_parent_watchdog,
     stop_frozen_server,
     wait_for,
 )
@@ -65,15 +69,22 @@ def frozen_server(executable, directory, checks):
     identities = []
     log = directory / "backend.log"
     process = None
+    watched_parent = None
     try:
         with log.open("w") as stream:
+            if sys.platform == "win32":
+                cache = directory / "cache"
+                cache.mkdir()
+                watched_parent = start_frozen_parent_watchdog(
+                    working, empty_path, cache, environment
+                )
             process = subprocess.Popen(
                 [str(executable), str(port)],
                 cwd=working,
                 env=environment,
                 stdout=stream,
                 stderr=subprocess.STDOUT,
-                start_new_session=True,
+                start_new_session=sys.platform != "win32",
             )
 
             def announced():
@@ -120,7 +131,9 @@ def frozen_server(executable, directory, checks):
 
                 yield client, grant, capture_children
             capture_children()
-            shutdown = stop_frozen_server(process, executable, identities)
+            shutdown = stop_frozen_server(
+                process, executable, identities, watched_parent
+            )
             checks.append(
                 {
                     "name": f"{directory.name} server and children quit cleanly",
@@ -129,7 +142,9 @@ def frozen_server(executable, directory, checks):
                 }
             )
     finally:
-        if process is not None:
+        if process is not None and sys.platform == "win32":
+            cleanup_windows_frozen_server(process, identities)
+        elif process is not None:
             # The server owns this new process group. It can leave a worker or
             # resource tracker behind even if the server itself exits before
             # the next child census, so clean the group on early failures too.
@@ -159,13 +174,15 @@ def frozen_server(executable, directory, checks):
                         pass
         # Target only captured, still-identical processes if a failed assertion
         # interrupted the normal scientific shutdown path.
-        for identity in identities:
-            try:
-                child = psutil.Process(identity["pid"])
-                if child.create_time() == identity["created_at"]:
-                    child.kill()
-            except psutil.NoSuchProcess:
-                pass
+        if sys.platform != "win32":
+            for identity in identities:
+                try:
+                    child = psutil.Process(identity["pid"])
+                    if child.create_time() == identity["created_at"]:
+                        child.kill()
+                except psutil.NoSuchProcess:
+                    pass
+        close_frozen_parent_watchdog(watched_parent)
 
 
 def post(client, path, body):
@@ -305,8 +322,8 @@ def measured_parent(
 
 
 def check_modeling(executable, output):
-    if os.name != "posix":
-        raise ValueError("The frozen PSD-fit smoke currently certifies POSIX hosts")
+    if os.name != "posix" and sys.platform != "win32":
+        raise ValueError("Unsupported native packaged PSD-fit smoke platform")
     executable = executable.resolve(strict=True)
     receipt = json.loads((executable.parent / "build-receipt.json").read_text())
     validate_frozen_architecture(receipt, executable)

@@ -232,8 +232,8 @@ def native_objects(client, observation):
 
 
 def check_simulator(executable, output):
-    if os.name != "posix":
-        raise ValueError("The frozen simulator smoke currently certifies POSIX hosts")
+    if os.name != "posix" and sys.platform != "win32":
+        raise ValueError("Unsupported native packaged simulator smoke platform")
     executable = executable.resolve(strict=True)
     receipt = json.loads((executable.parent / "build-receipt.json").read_text())
     validate_frozen_architecture(receipt, executable)

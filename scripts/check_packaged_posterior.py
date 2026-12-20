@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import json
 import os
+import sys
 from pathlib import Path
 
 from astropy.io import fits
@@ -275,8 +276,8 @@ def check_compound_oracle(table, metadata, fitted, request):
 
 
 def check_posterior(executable, output):
-    if os.name != "posix":
-        raise ValueError("The frozen posterior smoke currently certifies POSIX hosts")
+    if os.name != "posix" and sys.platform != "win32":
+        raise ValueError("Unsupported native packaged posterior smoke platform")
     executable = executable.resolve(strict=True)
     receipt = json.loads((executable.parent / "build-receipt.json").read_text())
     validate_frozen_architecture(receipt, executable)

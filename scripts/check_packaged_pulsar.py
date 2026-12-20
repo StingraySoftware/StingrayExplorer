@@ -12,6 +12,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import sys
 from pathlib import Path
 
 import httpx
@@ -152,8 +153,8 @@ def verify_epoch_search(reader, product, baseline, fixture, source_oracle, copie
 
 
 def check_pulsar(executable, output, source_path=None):
-    if os.name != "posix":
-        raise ValueError("The frozen Pulsar smoke currently certifies POSIX hosts")
+    if os.name != "posix" and sys.platform != "win32":
+        raise ValueError("Unsupported native packaged Pulsar smoke platform")
     executable = executable.resolve(strict=True)
     receipt = json.loads((executable.parent / "build-receipt.json").read_text())
     validate_frozen_architecture(receipt, executable)

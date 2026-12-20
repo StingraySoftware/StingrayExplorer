@@ -13,6 +13,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import sys
 from pathlib import Path
 
 from astropy import units as u
@@ -131,10 +132,8 @@ def fit_request(spectrum, *, alternative=False):
 
 
 def check_assessment(executable, output):
-    if os.name != "posix":
-        raise ValueError(
-            "The frozen PSD-assessment smoke currently certifies POSIX hosts"
-        )
+    if os.name != "posix" and sys.platform != "win32":
+        raise ValueError("Unsupported native packaged PSD-assessment smoke platform")
     executable = executable.resolve(strict=True)
     receipt = json.loads((executable.parent / "build-receipt.json").read_text())
     validate_frozen_architecture(receipt, executable)
