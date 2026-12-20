@@ -614,3 +614,39 @@ def test_source_only_result_cannot_qualify_as_frozen_even_with_copied_backend_re
     )
     with pytest.raises(ValueError, match=rejection):
         candidate.verify_frozen("core", attempt, app_report)
+
+
+@pytest.mark.parametrize("kind", ["modeling", "posterior", "simulator", "pulsar"])
+def test_frozen_measured_check_count_and_names_match_actual_receipts(evidence, kind):
+    candidate = importlib.import_module("qualification_candidate")
+    fixture = json.loads(
+        Path(__file__).with_name("frozen_check_receipts_67d6ff1.json").read_text()
+    )
+    report = fixture["reports"][kind]
+    assert report["schema"] == candidate.FROZEN_SCHEMAS[kind]
+    checks = candidate._validated_frozen_checks(kind, report)
+    assert checks == report["checks"]
+
+    # Deliberately omit one actual receipt. The previous check count must not
+    # make a partially recorded current run look complete.
+    with pytest.raises(ValueError, match="expected all .* distinct frozen checks"):
+        candidate._validated_frozen_checks(kind, {**report, "checks": checks[:-1]})
+
+    # Corrupt the name of the actual measured-rate check. The simulator also
+    # binds every historical workflow check, so exercise each identity there.
+    indices = (
+        range(len(checks))
+        if kind == "simulator"
+        else [
+            i for i, check in enumerate(checks) if check["name"].startswith("measured ")
+        ]
+    )
+    assert indices
+    for index in indices:
+        changed = [dict(check) for check in checks]
+        changed[index]["name"] += "-changed"
+        with pytest.raises(
+            ValueError,
+            match="missing required named|missing measured RXTE M82|missing measured phase-selection",
+        ):
+            candidate._validated_frozen_checks(kind, {**report, "checks": changed})

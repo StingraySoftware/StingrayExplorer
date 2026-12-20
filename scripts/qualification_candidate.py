@@ -29,17 +29,39 @@ ROOT = Path(__file__).resolve().parents[1]
 HERE = Path(__file__).resolve()
 FROZEN_CHECKS = {
     "core": ("backend", 7, 1),
-    "modeling": ("modeling", 11, 2),
-    "posterior": ("posterior", 14, 2),
+    "modeling": ("modeling", 12, 2),
+    "posterior": ("posterior", 15, 2),
     "assessment": ("assessment", 16, 2),
-    "simulator": ("simulator", 19, 2),
-    "pulsar": ("pulsar", 17, 2),
+    "simulator": ("simulator", 20, 2),
+    "pulsar": ("pulsar", 19, 2),
 }
 APPLICATION_REPORT = "application.json"
 ARCHIVE_REPORT = "archive.json"
 FROZEN_SCHEMAS = {
     kind: f"stingray-explorer.packaged-{checker}-smoke.v1"
     for kind, (checker, _, _) in FROZEN_CHECKS.items()
+}
+SIMULATOR_FROZEN_CHECK_NAMES = {
+    "frozen simulator routes retain authenticated-session protection",
+    "measured RXTE M82 rates condition the declared simulator and faint control",
+    "actual frozen generation atomically publishes native counts, arrivals and averaged PSD",
+    "full frozen observation independently replays all seeded rate, count and event streams",
+    "the generated native PSD remains usable by the ordinary four-free-parameter fitter",
+    "a real frozen recovery retains disjoint calibration, held-out null and injected trial trajectories",
+    "zero-count complete segments preserve counts and warnings without publishing a biased PSD",
+    "failed zero-count trials retain every requested denominator and withhold point decisions",
+    "cancelling the actual frozen recovery publishes no partial replacement",
+    "cancelling actual frozen generation publishes none of its atomic native outputs",
+    "full generated and recovery products save with native outputs and a separate unsent draft",
+    "original server and children quit cleanly",
+    "a fresh frozen server restores exact bounded views, identities and drafts with no jobs",
+    "fresh reopen preserves native light-curve, event and PSD identities",
+    "fresh-reopened observation preserves every full row and independent replay across ECSV, JSON and FITS",
+    "fresh-reopened recovery preserves every full row and independent replay across ECSV, JSON and FITS",
+    "fresh-reopened zero_observation preserves every full row and independent replay across ECSV, JSON and FITS",
+    "fresh-reopened zero_recovery preserves every full row and independent replay across ECSV, JSON and FITS",
+    "reopen and exports submit no scientific work and leave the saved project bytes unchanged",
+    "reopened server and children quit cleanly",
 }
 
 
@@ -945,6 +967,39 @@ def run_portable(run, args):
     )
 
 
+def _validated_frozen_checks(kind, report):
+    _, count, _ = FROZEN_CHECKS[kind]
+    checks = report["checks"]
+    names = {check["name"] for check in checks}
+    require(
+        len(checks) == count
+        and len(names) == count
+        and all(check["status"] == "passed" for check in checks),
+        f"{kind}: expected all {count} distinct frozen checks to pass",
+    )
+    if kind == "simulator":
+        require(
+            names == SIMULATOR_FROZEN_CHECK_NAMES,
+            "simulator: missing required named frozen checks, including measured RXTE M82 rate conditioning",
+        )
+    if kind in {"modeling", "posterior"}:
+        require(
+            "measured RXTE M82 frozen parent and ECSV match direct Stingray and independent FFT"
+            in names,
+            f"{kind}: missing measured RXTE M82 frozen parent verification",
+        )
+    if kind == "pulsar":
+        require(
+            {
+                "measured phase-selection stress preserves a finite underflowed local probability without a detection claim",
+                "measured phase-selection stress remains exact across reopen and all three full export formats",
+            }
+            <= names,
+            "pulsar: missing measured phase-selection stress or reopened export verification",
+        )
+    return checks
+
+
 def verify_frozen(kind, attempt, app_report):
     report_dir = Path(attempt["attempt_dir"])
     app = Path(app_report["app"])
@@ -979,13 +1034,7 @@ def verify_frozen(kind, attempt, app_report):
         f"{kind}: mismatched bundled backend receipt",
     )
     _, count, expected_roots = FROZEN_CHECKS[kind]
-    checks = report["checks"]
-    require(
-        len(checks) == count
-        and len({check["name"] for check in checks}) == count
-        and all(check["status"] == "passed" for check in checks),
-        f"{kind}: expected all {count} distinct frozen checks to pass",
-    )
+    checks = _validated_frozen_checks(kind, report)
     shutdowns = [check["shutdown"] for check in checks if "shutdown" in check]
     require(
         len(shutdowns) == expected_roots, f"{kind}: missing observed backend root exits"

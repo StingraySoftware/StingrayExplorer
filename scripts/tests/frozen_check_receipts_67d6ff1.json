@@ -1,0 +1,301 @@
+{
+  "purpose": "Public check-name and outcome projection of genuine frozen scientific receipts. Full execution and process identity receipts are retained separately; this projection verifies the qualification gate contract only.",
+  "source_revision": "67d6ff1e753d015fbed32dd25e81138c69a418aa",
+  "backend_source_sha256": "9be3fd0730c069d0b841e8f7db27de3b28db22c2baaa30e6bf1726a1ee83ff82",
+  "frozen_executable_sha256": "068e76b100722a92dc2433b58a4edb9b773cf2722720cac0160ec472f42a65c2",
+  "backend_receipt_sha256": "c3867c86bb026b45520ea1a22712a81a44e1407880824c4f9d8b69385c999a6c",
+  "reports": {
+    "modeling": {
+      "report_sha256": "fc7321c82ae1eddace6b1e1748a1b2c2ee14fbd577359fbedc78292581caae76",
+      "schema": "stingray-explorer.packaged-modeling-smoke.v1",
+      "status": "passed",
+      "checks": [
+        {
+          "name": "frozen modeling routes retain authenticated-session protection",
+          "status": "passed"
+        },
+        {
+          "name": "measured RXTE M82 frozen parent and ECSV match direct Stingray and independent FFT",
+          "status": "passed"
+        },
+        {
+          "name": "real frozen fit matches independent constant MLE and normalized Gamma likelihood",
+          "status": "passed"
+        },
+        {
+          "name": "frozen compound preset preserves peak-height Lorentzian and power-law definitions",
+          "status": "passed"
+        },
+        {
+          "name": "cancelled frozen fitting worker publishes no fit result",
+          "status": "passed"
+        },
+        {
+          "name": "frozen fit and renderer snapshot save to a real project",
+          "status": "passed"
+        },
+        {
+          "name": "original server and children quit cleanly",
+          "status": "passed"
+        },
+        {
+          "name": "fresh frozen server reopens exact fit settings, arrays, identity and warnings",
+          "status": "passed"
+        },
+        {
+          "name": "reopened fit ECSV passes independent numeric and identity readback",
+          "status": "passed"
+        },
+        {
+          "name": "reopened fit JSON passes independent numeric and identity readback",
+          "status": "passed"
+        },
+        {
+          "name": "reopened fit FITS passes independent numeric and identity readback",
+          "status": "passed"
+        },
+        {
+          "name": "reopened server and children quit cleanly",
+          "status": "passed"
+        }
+      ]
+    },
+    "posterior": {
+      "report_sha256": "b95c6bc92b17c823c4378a2117cb75acfc6c5c80fcaa98e38098297cf314cc91",
+      "schema": "stingray-explorer.packaged-posterior-smoke.v1",
+      "status": "passed",
+      "checks": [
+        {
+          "name": "posterior routes retain actual authenticated-session protection",
+          "status": "passed"
+        },
+        {
+          "name": "measured RXTE M82 frozen parent and ECSV match direct Stingray and independent FFT",
+          "status": "passed"
+        },
+        {
+          "name": "actual frozen MCMC worker returns a bounded posterior view with immutable parent identities",
+          "status": "passed"
+        },
+        {
+          "name": "full frozen samples match independent physical Gamma densities and inverse-Gamma posterior",
+          "status": "passed"
+        },
+        {
+          "name": "predictive power scatter is distinct from uncertainty in the mean spectrum",
+          "status": "passed"
+        },
+        {
+          "name": "frozen multidimensional sampler preserves mixed priors, fixed components and exact predictive model equations",
+          "status": "passed"
+        },
+        {
+          "name": "cancellation terminates the real frozen sampler and publishes no posterior",
+          "status": "passed"
+        },
+        {
+          "name": "actual posterior product and bounded renderer snapshot save with a separate unsent draft",
+          "status": "passed"
+        },
+        {
+          "name": "original server and children quit cleanly",
+          "status": "passed"
+        },
+        {
+          "name": "fresh frozen server reopens the exact posterior view and draft without resampling",
+          "status": "passed"
+        },
+        {
+          "name": "fresh-reopened full posterior ECSV preserves every sample, density and metadata value",
+          "status": "passed"
+        },
+        {
+          "name": "fresh-reopened full posterior JSON preserves every sample, density and metadata value",
+          "status": "passed"
+        },
+        {
+          "name": "fresh-reopened full posterior FITS preserves every sample, density and metadata value",
+          "status": "passed"
+        },
+        {
+          "name": "fresh project reopen preserves the entire multidimensional posterior and mixed priors",
+          "status": "passed"
+        },
+        {
+          "name": "reopened server and children quit cleanly",
+          "status": "passed"
+        }
+      ]
+    },
+    "simulator": {
+      "report_sha256": "d2ca12c4f6a091f6a6a57518c8ce0a25f1daaa7c27ba3095ec968cddc2112255",
+      "schema": "stingray-explorer.packaged-simulator-smoke.v1",
+      "status": "passed",
+      "checks": [
+        {
+          "name": "frozen simulator routes retain authenticated-session protection",
+          "status": "passed"
+        },
+        {
+          "name": "measured RXTE M82 rates condition the declared simulator and faint control",
+          "status": "passed"
+        },
+        {
+          "name": "actual frozen generation atomically publishes native counts, arrivals and averaged PSD",
+          "status": "passed"
+        },
+        {
+          "name": "full frozen observation independently replays all seeded rate, count and event streams",
+          "status": "passed"
+        },
+        {
+          "name": "the generated native PSD remains usable by the ordinary four-free-parameter fitter",
+          "status": "passed"
+        },
+        {
+          "name": "a real frozen recovery retains disjoint calibration, held-out null and injected trial trajectories",
+          "status": "passed"
+        },
+        {
+          "name": "zero-count complete segments preserve counts and warnings without publishing a biased PSD",
+          "status": "passed"
+        },
+        {
+          "name": "failed zero-count trials retain every requested denominator and withhold point decisions",
+          "status": "passed"
+        },
+        {
+          "name": "cancelling the actual frozen recovery publishes no partial replacement",
+          "status": "passed"
+        },
+        {
+          "name": "cancelling actual frozen generation publishes none of its atomic native outputs",
+          "status": "passed"
+        },
+        {
+          "name": "full generated and recovery products save with native outputs and a separate unsent draft",
+          "status": "passed"
+        },
+        {
+          "name": "original server and children quit cleanly",
+          "status": "passed"
+        },
+        {
+          "name": "a fresh frozen server restores exact bounded views, identities and drafts with no jobs",
+          "status": "passed"
+        },
+        {
+          "name": "fresh reopen preserves native light-curve, event and PSD identities",
+          "status": "passed"
+        },
+        {
+          "name": "fresh-reopened observation preserves every full row and independent replay across ECSV, JSON and FITS",
+          "status": "passed"
+        },
+        {
+          "name": "fresh-reopened recovery preserves every full row and independent replay across ECSV, JSON and FITS",
+          "status": "passed"
+        },
+        {
+          "name": "fresh-reopened zero_observation preserves every full row and independent replay across ECSV, JSON and FITS",
+          "status": "passed"
+        },
+        {
+          "name": "fresh-reopened zero_recovery preserves every full row and independent replay across ECSV, JSON and FITS",
+          "status": "passed"
+        },
+        {
+          "name": "reopen and exports submit no scientific work and leave the saved project bytes unchanged",
+          "status": "passed"
+        },
+        {
+          "name": "reopened server and children quit cleanly",
+          "status": "passed"
+        }
+      ]
+    },
+    "pulsar": {
+      "report_sha256": "5f335cf48873f60d5e2faa6c44b786e916f5fe58755bc8397aad3cd8bf352cd1",
+      "schema": "stingray-explorer.packaged-pulsar-smoke.v1",
+      "status": "passed",
+      "checks": [
+        {
+          "name": "frozen Pulsar routes retain authenticated-session protection",
+          "status": "passed"
+        },
+        {
+          "name": "the selected real NuSTAR FPMA FITS loads as a genuine native EventList",
+          "status": "passed"
+        },
+        {
+          "name": "actual frozen search worker publishes one immutable source-bound product",
+          "status": "passed"
+        },
+        {
+          "name": "actual frozen fold worker publishes one immutable source-bound product",
+          "status": "passed"
+        },
+        {
+          "name": "actual frozen phaseogram worker publishes one immutable source-bound product",
+          "status": "passed"
+        },
+        {
+          "name": "independent phases, raw counts, GTI exposures and unbinned harmonic sums verify all frozen products",
+          "status": "passed"
+        },
+        {
+          "name": "actual frozen epoch-folding search independently preserves all grid-profile statistics",
+          "status": "passed"
+        },
+        {
+          "name": "measured phase-selection stress preserves a finite underflowed local probability without a detection claim",
+          "status": "passed"
+        },
+        {
+          "name": "cancelling an actual frozen search leaves completed products intact",
+          "status": "passed"
+        },
+        {
+          "name": "invalid timing and name collisions cannot overwrite a completed product",
+          "status": "passed"
+        },
+        {
+          "name": "event-frequency-harmonic admission refuses an oversized search before submitting a worker",
+          "status": "passed"
+        },
+        {
+          "name": "all full Pulsar products save alongside independent unsent draft fields",
+          "status": "passed"
+        },
+        {
+          "name": "original server and children quit cleanly",
+          "status": "passed"
+        },
+        {
+          "name": "a fresh frozen server restores exact views, identities and drafts without scientific jobs",
+          "status": "passed"
+        },
+        {
+          "name": "fresh-reopened full search, folding and phaseogram arrays survive ECSV, JSON and FITS independently",
+          "status": "passed"
+        },
+        {
+          "name": "fresh-reopened epoch-folding search retains full statistics across all three export formats",
+          "status": "passed"
+        },
+        {
+          "name": "measured phase-selection stress remains exact across reopen and all three full export formats",
+          "status": "passed"
+        },
+        {
+          "name": "reopen and exports submit zero Pulsar calculations and preserve the saved project bytes",
+          "status": "passed"
+        },
+        {
+          "name": "reopened server and children quit cleanly",
+          "status": "passed"
+        }
+      ]
+    }
+  }
+}
