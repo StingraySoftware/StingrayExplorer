@@ -121,6 +121,7 @@ def test_cancellation_terminates_the_worker_and_its_children():
     assert outcome.status == "cancelled"
     assert _gone(seen["worker_pid"])
     assert _gone(seen["child_pid"])
+    assert _gone(seen["child_process_pid"])
 
 
 def test_memory_cap_kills_a_dense_measured_workload_cleanly():

@@ -9,6 +9,13 @@ import time
 import psutil
 
 
+def _reported_backend(launcher_process, pid, owned):
+    """Use the task's real interpreter PID, which may have a venv launcher."""
+    backend = psutil.Process(pid)
+    assert backend == launcher_process or backend in owned
+    return backend
+
+
 def test_measured_analysis_exits_on_backend_loss(tmp_path):
     report = tmp_path / "natively-computed-preview.json"
     launcher = subprocess.Popen(
@@ -19,6 +26,7 @@ def test_measured_analysis_exits_on_backend_loss(tmp_path):
 from pathlib import Path
 from multiprocessing.process import BaseProcess
 import json
+import os
 import sys
 import threading
 
@@ -48,7 +56,8 @@ def started(data):
     report = Path(sys.argv[1])
     pending = report.with_suffix(".tmp")
     pending.write_text(json.dumps({
-        "worker_pid": pids[0], "n_segments": data["n_segments"],
+        "backend_pid": os.getpid(), "worker_pid": pids[0],
+        "n_segments": data["n_segments"],
         "first_time": data["time"][0],
     }))
     pending.replace(report)
@@ -64,7 +73,7 @@ run_process_job("services.analysis_jobs:dynamical_power_spectrum", payload,
         ],
         cwd=Path(__file__).resolve().parents[1],
     )
-    backend = psutil.Process(launcher.pid)
+    launcher_process = psutil.Process(launcher.pid)
     owned = []
     try:
         deadline = time.monotonic() + 120
@@ -74,18 +83,19 @@ run_process_job("services.analysis_jobs:dynamical_power_spectrum", payload,
             time.sleep(0.05)
         measured = json.loads(report.read_text())
         assert measured["n_segments"] == 16 and measured["first_time"] == 0.5
+        owned = launcher_process.children(recursive=True)
+        backend = _reported_backend(launcher_process, measured["backend_pid"], owned)
         worker = psutil.Process(measured["worker_pid"])
         assert worker.parent() == backend
         assert worker.is_running() and worker.status() != psutil.STATUS_ZOMBIE
-        owned = backend.children(recursive=True)
         assert worker in owned
-        launcher.kill()
+        backend.kill()
         launcher.wait(timeout=10)
-        _, alive = psutil.wait_procs([worker], timeout=10)
-        assert not alive, "the running scientific worker survived backend loss"
+        _, alive = psutil.wait_procs(owned, timeout=10)
+        assert not alive, f"backend-owned processes survived backend loss: {alive}"
     finally:
         if launcher.poll() is None:
-            owned = backend.children(recursive=True)
+            owned = list(dict.fromkeys([*owned, *launcher_process.children(recursive=True)]))
             launcher.kill()
             launcher.wait(timeout=10)
         for process in reversed(owned):
@@ -105,6 +115,7 @@ def test_analysis_exits_with_its_children_on_backend_loss(tmp_path):
             """
 from pathlib import Path
 import json
+import os
 import sys
 
 from services.process_jobs import run_process_job
@@ -112,7 +123,7 @@ from services.process_jobs import run_process_job
 def started(data):
     report = Path(sys.argv[1])
     pending = report.with_suffix(".tmp")
-    pending.write_text(json.dumps(data))
+    pending.write_text(json.dumps({**data, "backend_pid": os.getpid()}))
     pending.replace(report)
 
 run_process_job("tests.process_job_targets:sleeper_with_child", {},
@@ -122,7 +133,7 @@ run_process_job("tests.process_job_targets:sleeper_with_child", {},
         ],
         cwd=Path(__file__).resolve().parents[1],
     )
-    backend = psutil.Process(launcher.pid)
+    launcher_process = psutil.Process(launcher.pid)
     owned = []
     try:
         deadline = time.monotonic() + 120
@@ -131,19 +142,22 @@ run_process_job("tests.process_job_targets:sleeper_with_child", {},
             assert time.monotonic() < deadline, "worker did not report startup"
             time.sleep(0.05)
         pids = json.loads(report.read_text())
+        owned = launcher_process.children(recursive=True)
+        backend = _reported_backend(launcher_process, pids["backend_pid"], owned)
         worker = psutil.Process(pids["worker_pid"])
         child = psutil.Process(pids["child_pid"])
+        child_process = psutil.Process(pids["child_process_pid"])
         assert worker.parent() == backend
         assert child.parent() == worker
-        owned = backend.children(recursive=True)
-        assert worker in owned and child in owned
-        launcher.kill()
+        assert child_process == child or child_process in child.children(recursive=True)
+        assert worker in owned and child in owned and child_process in owned
+        backend.kill()
         launcher.wait(timeout=10)
-        _, alive = psutil.wait_procs([worker, child], timeout=10)
+        _, alive = psutil.wait_procs(owned, timeout=10)
         assert not alive, f"analysis processes survived backend loss: {alive}"
     finally:
         if launcher.poll() is None:
-            owned = backend.children(recursive=True)
+            owned = list(dict.fromkeys([*owned, *launcher_process.children(recursive=True)]))
             launcher.kill()
             launcher.wait(timeout=10)
         for process in reversed(owned):

@@ -14,8 +14,19 @@ def staged(payload, emit):
 
 
 def sleeper_with_child(payload, emit):
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
-    emit("partial", {"worker_pid": os.getpid(), "child_pid": child.pid})
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import os, time; print(os.getpid(), flush=True); time.sleep(120)"],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    # A Windows venv launcher can start a separate Python interpreter. Wait
+    # for the actual child to report its PID before exposing the test tree.
+    with child.stdout:
+        child_process_pid = int(child.stdout.readline())
+    emit("partial", {
+        "worker_pid": os.getpid(), "child_pid": child.pid,
+        "child_process_pid": child_process_pid,
+    })
     time.sleep(120)
 
 
