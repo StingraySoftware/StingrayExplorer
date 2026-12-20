@@ -157,6 +157,13 @@ all extended arrays have exact 64-bit copies remain portable. The reader
 keeps observation clocks, saved time selections, and Fourier grids in their
 original frames and precision when reopening a project.
 
+PSD assessments created with the current application bind their full null posterior
+to a fingerprint of its numerical values, independent of unused Intel 80-bit
+storage padding. An older fingerprint containing those discarded padding bytes
+may be impossible to verify after a project has been saved. Such a project
+continues to fail the scientific parent-integrity check. Older fingerprints
+that still match their original parent are accepted unchanged.
+
 Projects saved before this floating-point record existed keep their original
 reading behaviour, but moving their extended-precision arrays to a machine
 with a different number format is not certified. Re-save such a project with

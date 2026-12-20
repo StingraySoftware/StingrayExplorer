@@ -9,6 +9,7 @@ from copy import deepcopy
 from cProfile import Profile
 from functools import lru_cache
 import json
+import warnings
 import zipfile
 
 from astropy import units as u
@@ -16,6 +17,7 @@ import numpy as np
 import pytest
 from scipy.optimize import brentq
 from scipy.stats import binom, gamma
+from stingray import AveragedPowerspectrum
 
 from services.io_utility_service import IOUtilityService
 from services.modeling_service import ModelingService
@@ -47,7 +49,21 @@ def _assert_exact_tree(actual, expected):
         array = np.asarray(actual)
         assert array.dtype == expected.dtype
         assert array.shape == expected.shape
-        assert array.tobytes() == expected.tobytes()
+        if (
+            expected.dtype.kind == "f"
+            and expected.dtype.itemsize > 8
+            and np.finfo(expected.dtype).nmant == 63
+        ):
+            width = expected.dtype.itemsize
+            meaningful = (
+                slice(0, 10) if expected.dtype.str[0] == "<" else slice(width - 10, width)
+            )
+            np.testing.assert_array_equal(
+                np.ascontiguousarray(array).view(np.uint8).reshape(-1, width)[:, meaningful],
+                np.ascontiguousarray(expected).view(np.uint8).reshape(-1, width)[:, meaningful],
+            )
+        else:
+            assert array.tobytes() == expected.tobytes()
     elif isinstance(expected, dict):
         assert actual.keys() == expected.keys()
         for name, child in expected.items():
@@ -79,9 +95,18 @@ def _parent_template(*, bins=17, dt=0.0625, search=False):
     )
     assert created["success"], created
     spectrum = state.get_spectrum_data("parent")
-    assert any("resolution" in msg for msg in spectrum.result_identity["warnings"])
     assert spectrum.m == 12 and len(spectrum.freq) >= bins
     events = reference_events()
+    with warnings.catch_warnings(record=True) as captured:
+        warnings.simplefilter("always")
+        AveragedPowerspectrum.from_events(
+            events, dt=dt, segment_size=8, norm="leahy", silent=True,
+        )
+    # Earlier Stingray releases did not emit the time-resolution warning for
+    # these exact settings. Preserve the actual upstream diagnostic behavior.
+    assert any("resolution" in msg for msg in spectrum.result_identity["warnings"]) == any(
+        "resolution" in str(item.message) for item in captured
+    )
     edges = events.gti[0, 0] + np.arange(round(96 / dt) + 1) * dt
     counts = np.diff(np.searchsorted(events.time, edges)).reshape(12, -1)
     assert counts.sum() == 3311
@@ -439,6 +464,92 @@ def _project_fresh_reopen_and_export_never_rerun_assessment(tmp_path, format_nam
     table, metadata = _read_independently(destination, format_name)
     assert len(table) == 32
     assert metadata["result_identity"]["result_id"] == original["result_id"]
+
+
+def test_native_posterior_digest_ignores_storage_padding_not_scientific_values(
+    grant_session, tmp_path
+):
+    grant_session.submit(
+        _native_posterior_digest_ignores_storage_padding_not_scientific_values, tmp_path
+    ).result()
+
+
+def _native_posterior_digest_ignores_storage_padding_not_scientific_values(tmp_path):
+    from services.assessment_products import (
+        POSTERIOR_DIGEST_FORMAT,
+        _digest,
+        _posterior_snapshot,
+        validate_assessment_parent_inputs,
+    )
+    from services.project_archive import exact_portable_dtype
+
+    state = _state_with_parents()
+    null_fit = state.get_analysis_result("null")
+    alternative = state.get_analysis_result("alternative")
+    posterior = state.get_analysis_result("posterior")
+    frequency = posterior["freq"]
+    assert exact_portable_dtype(frequency) == np.dtype("float64")
+    native_x87 = frequency.dtype.itemsize > 8 and np.finfo(frequency.dtype).nmant == 63
+    if native_x87:
+        # These are the genuine measured Fourier coordinates; alter only the
+        # ABI's unused padding, not a byte of the numerical input.
+        before = frequency.astype(np.float64)
+        width = frequency.dtype.itemsize
+        padding = (
+            slice(10, width) if frequency.dtype.str[0] == "<" else slice(0, width - 10)
+        )
+        frequency.view(np.uint8).reshape(-1, width)[:, padding] = 0xA5
+        np.testing.assert_array_equal(frequency, before)
+
+    captured = _make_assessment(state)
+    snapshot = captured["input_snapshot"]["null_posterior"]
+    extended = frequency.dtype.itemsize > 8
+    if extended:
+        assert snapshot["scientific_digest_format"] == POSTERIOR_DIGEST_FORMAT
+    else:
+        assert "scientific_digest_format" not in snapshot
+    # Exact portable copies have the same canonical hash, with no numerical
+    # approximation. The original source array and fit dtype remain untouched.
+    portable = {**posterior, "freq": frequency.astype(np.float64)}
+    assert _digest(portable, canonical=True) == snapshot["scientific_digest"]
+    assert _posterior_snapshot(
+        portable, digest_format=snapshot.get("scientific_digest_format")
+    ) == snapshot
+
+    legacy = deepcopy(captured)
+    legacy_snapshot = _posterior_snapshot(posterior, digest_format=None)
+    legacy["input_snapshot"]["null_posterior"] = legacy_snapshot
+    validate_assessment_parent_inputs(legacy, null_fit, alternative, posterior)
+    if native_x87:
+        altered = deepcopy(posterior)
+        altered["freq"].view(np.uint8).reshape(-1, width)[:, padding] = 0
+        np.testing.assert_array_equal(altered["freq"], frequency)
+        assert _digest(altered) != legacy_snapshot["scientific_digest"]
+        assert _digest(altered, canonical=True) == snapshot["scientific_digest"]
+        validate_assessment_parent_inputs(captured, null_fit, alternative, altered)
+        with pytest.raises(
+            ValueError, match="available full posterior scientific snapshot"
+        ):
+            validate_assessment_parent_inputs(legacy, null_fit, alternative, altered)
+        altered["freq"][0] = np.nextafter(frequency[0], np.longdouble(np.inf))
+        assert float(altered["freq"][0]) == float(frequency[0])
+        assert _digest(altered, canonical=True) != snapshot["scientific_digest"]
+    elif not extended:
+        assert snapshot == legacy_snapshot
+
+    assert _publish(state, captured)
+    project = tmp_path / "measured-native-assessment.srproj"
+    saved = ProjectService(state).save(
+        str(project), make_grant(project, "write"), _renderer(captured)
+    )
+    assert saved["success"], saved
+    target = StateManager()
+    reopened = ProjectService(target).reopen(str(project), make_grant(project, "read"))
+    assert reopened["success"], reopened
+    restored = target.get_analysis_result("posterior")
+    _assert_exact_tree(restored, posterior)
+    _assert_exact_tree(target.get_analysis_result("assessment"), captured)
+    assert _posterior_snapshot(restored) == snapshot
 
 
 def test_detached_assessment_copy_requires_immutable_identity(assessment_state):

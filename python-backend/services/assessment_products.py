@@ -35,12 +35,15 @@ from .posterior_products import (
     validate_posterior_fit_input,
     validate_psd_posterior,
 )
+from .project_archive import CHUNK, exact_portable_dtype, floating_format
 from .psd_fit_math import evaluate_model, gamma_log_likelihood
 from .spectrum_products import _plain, _public_lineage, _unit
 
 ASSESSMENT_SCHEMA = "stingray-explorer.psd-assessment.v1"
 ASSESSMENT_VIEW_SCHEMA = "stingray-explorer.psd-assessment-view.v1"
 ASSESSMENT_OPERATION = "modeling_psd_assessment"
+POSTERIOR_DIGEST_FORMAT = "canonical-numeric-v1"
+_AUTO_POSTERIOR_DIGEST = object()
 MAX_ASSESSMENT_TRIALS = 2048
 MAX_ASSESSMENT_BINS = 8192
 MAX_ASSESSMENT_CELLS = 6_000_000
@@ -173,12 +176,43 @@ def _equal(actual, expected):
     return actual == expected
 
 
-def _digest(value):
-    """Stable scientific fingerprint; no arrays or parent objects are cached."""
+def _digest(value, *, canonical=False):
+    """Fingerprint scientific content; canonical parents omit nonnumeric padding."""
     digest = hashlib.sha256()
+
+    def exact_float(item):
+        numerator, denominator = item.as_integer_ratio()
+        digest.update(
+            b"negative-zero;" if numerator == 0 and np.signbit(item) else b"ratio:"
+        )
+        digest.update(f"{numerator}/{denominator};".encode())
+
+    def visit_extended(array):
+        portable = exact_portable_dtype(array)
+        if portable is not None:
+            # Match the archive's exact portable copy, including its dtype.
+            digest.update(b"array" + portable.str.encode() + repr(array.shape).encode())
+            block = max(1, CHUNK // array.dtype.itemsize)
+            for start in range(0, array.size, block):
+                digest.update(array.flat[start : start + block].astype(portable).tobytes())
+            return
+        # A wider value may require its original numerical ABI. Use its exact
+        # binary value and floating format, including signed zero, irrespective
+        # of x87 padding, storage layout or scalar decimal formatting.
+        digest.update(
+            b"extended-array:"
+            + array.dtype.str.encode()
+            + repr(array.shape).encode()
+            + repr(floating_format(array.dtype)).encode()
+        )
+        for item in array.flat:
+            exact_float(item)
 
     def visit(item):
         if isinstance(item, np.ndarray):
+            if canonical and item.dtype.kind == "f" and item.dtype.itemsize > 8:
+                visit_extended(item)
+                return
             digest.update(
                 b"array" + item.dtype.str.encode() + repr(item.shape).encode()
             )
@@ -199,7 +233,13 @@ def _digest(value):
         elif isinstance(item, (int, np.integer)):
             digest.update(b"integer:" + str(int(item)).encode())
         elif isinstance(item, (float, np.floating)):
-            digest.update(b"float:" + float(item).hex().encode())
+            converted = float(item)
+            if canonical and isinstance(item, np.floating) and converted != item:
+                digest.update(b"extended-float:" + item.dtype.str.encode())
+                digest.update(repr(floating_format(item.dtype)).encode())
+                exact_float(item)
+            else:
+                digest.update(b"float:" + converted.hex().encode())
         else:
             digest.update(type(item).__name__.encode() + b":" + repr(item).encode())
 
@@ -269,10 +309,28 @@ def validate_assessment_storage_budget(
     )
 
 
-def _posterior_snapshot(posterior):
+def _requires_canonical_digest(value):
+    # Inspect the representation, not the contents of ordinary large arrays.
+    if isinstance(value, np.ndarray):
+        return value.dtype.kind == "f" and value.dtype.itemsize > 8
+    if isinstance(value, dict):
+        return any(_requires_canonical_digest(item) for item in value.values())
+    if isinstance(value, (tuple, list)):
+        return any(_requires_canonical_digest(item) for item in value)
+    return isinstance(value, np.floating) and float(value) != value
+
+
+def _posterior_snapshot(posterior, *, digest_format=_AUTO_POSTERIOR_DIGEST):
+    if digest_format is _AUTO_POSTERIOR_DIGEST:
+        digest_format = (
+            POSTERIOR_DIGEST_FORMAT if _requires_canonical_digest(posterior) else None
+        )
     return {
         "identity": posterior_identity(posterior),
-        "scientific_digest": _digest(posterior),
+        "scientific_digest": _digest(posterior, canonical=digest_format is not None),
+        **(
+            {"scientific_digest_format": digest_format} if digest_format is not None else {}
+        ),
         "chain_shape": list(np.asarray(posterior["chain"]).shape),
         **{
             key: deepcopy(posterior[key])
@@ -643,6 +701,11 @@ def _validate_snapshot(record):
         or any(c not in "0123456789abcdef" for c in digest)
     ):
         _fail("posterior scientific fingerprint")
+    if (
+        "scientific_digest_format" in posterior
+        and posterior["scientific_digest_format"] != POSTERIOR_DIGEST_FORMAT
+    ):
+        _fail("posterior scientific fingerprint format")
     if posterior.get("parameters") != null_fit["parameters"]:
         _fail("captured posterior parameters")
     free = [row["name"] for row in null_fit["parameters"] if not row["fixed"]]
@@ -1237,8 +1300,13 @@ def validate_assessment_parent_inputs(
             fit, record["input_snapshot"][key]
         ):
             _fail("available " + key + " scientific snapshot")
+    expected_posterior = record["input_snapshot"]["null_posterior"]
     if _parent(null_posterior) != record["null_posterior"] or not _equal(
-        _posterior_snapshot(null_posterior), record["input_snapshot"]["null_posterior"]
+        _posterior_snapshot(
+            null_posterior,
+            digest_format=expected_posterior.get("scientific_digest_format"),
+        ),
+        expected_posterior,
     ):
         _fail("available full posterior scientific snapshot")
     chain = np.asarray(null_posterior["chain"]).reshape(
