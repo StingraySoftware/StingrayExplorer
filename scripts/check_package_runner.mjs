@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { npmRunCommand } from './package.mjs';
+import { nativeTarget, npmRunCommand } from './package.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -26,6 +26,19 @@ assert.match(nativeAssociation, /!define SRPROJECT_CLASS "Stingray project"/);
 assert.match(nativeAssociation, /!macro registerFileAssociations/);
 assert.match(nativeAssociation, /!macro unregisterFileAssociations/);
 assert.match(nativeAssociation, /AssocQueryStringW/);
+// The legacy all-formats command must reach the native target instead of
+// being rejected as an unsupported operating system.
+assert.equal(pkg.scripts['package:all'], 'node scripts/package.mjs all');
+for (const [platform, architecture, expected] of [
+  ['darwin', 'arm64', 'mac'], ['darwin', 'x64', 'mac'],
+  ['linux', 'arm64', 'linux'], ['linux', 'x64', 'linux'],
+  ['win32', 'arm64', 'win'], ['win32', 'x64', 'win'],
+]) {
+  assert.deepEqual(nativeTarget('all', architecture, platform, architecture), { target: expected, architecture });
+}
+assert.throws(() => nativeTarget('all', 'x64', 'linux', 'arm64'), /native build architecture/);
+assert.throws(() => nativeTarget('win', 'arm64', 'linux', 'arm64'), /native platform/);
+assert.throws(() => nativeTarget('all', 'x64', 'freebsd', 'x64'), /native platform/);
 const [command, prefix] = npmRunCommand();
 const available = execFileSync(command, [
   ...prefix, '--json', '--offline', '--no-update-notifier', '--logs-max=0',

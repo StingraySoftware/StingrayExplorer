@@ -2,9 +2,10 @@ Installation
 ============
 
 Stingray Explorer supports source checkouts and a locally built, self-contained
-macOS arm64 beta. The beta includes its Python scientific runtime; running it
-does not require a separate Python, Node.js or Pixi installation. See
-:doc:`packaging` for building and checking it.
+macOS arm64 beta. A packaged application includes its Python scientific
+runtime; running it does not require a separate Python, Node.js or Pixi
+installation. See :doc:`packaging` for the native macOS, Linux and Windows
+build commands and the qualification requirements for each platform.
 
 Developer-signed, notarized installers are not yet published. Local packaged
 acceptance and acceptance on a fresh machine are separate release checks.
@@ -26,27 +27,30 @@ Set up a checkout
    git lfs install
    git clone https://github.com/StingraySoftware/StingrayExplorer.git
    cd StingrayExplorer
-   pixi install
-   npm install
-   npx install-electron
+   pixi install --locked
+   pixi run --locked setup
 
-``npm install`` does not download the Electron binary; ``npx install-electron``
-does.
+The setup task runs ``npm ci`` followed by
+``node node_modules/electron/install.js`` using the locked Node runtime.
+The Electron npm package requires this explicit binary installation. A
+separate ``npm install`` or ``npx install-electron`` is unnecessary.
 
 Start the application
 ---------------------
 
 .. code-block:: bash
 
-   npm run dev
+   pixi run --locked npm run dev
 
 Electron starts the Python service itself, on a free loopback port, with
 credentials created for that launch. Starting the service by hand as a separate
 process is not supported, because it could not share those credentials or the
 file permissions granted through native dialogs.
 
-On Linux systems where Chromium's sandbox cannot start, use
-``npm run dev:linux``.
+For source development on Linux systems where Chromium's sandbox cannot
+start, the existing explicit ``pixi run --locked npm run dev:linux`` command
+uses the development sandbox override. Packaged application qualification
+requires the normal production sandbox.
 
 Sample data
 -----------

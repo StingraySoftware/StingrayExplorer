@@ -8,8 +8,9 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 export function nativeTarget(requested = process.platform, architecture = process.arch, host = process.platform, hostArchitecture = process.arch) {
   const names = { darwin: 'mac', linux: 'linux', win32: 'win' };
-  const target = names[requested] ?? requested;
-  if (target !== names[host]) throw new Error('Scientific binaries must be packaged on their native platform. Build each platform separately.');
+  const nativeName = names[host];
+  const target = requested === 'all' ? nativeName : names[requested] ?? requested;
+  if (!nativeName || target !== nativeName) throw new Error('Scientific binaries must be packaged on their native platform. Build each platform separately.');
   if (architecture !== hostArchitecture) throw new Error('Scientific binaries must match the native build architecture. Cross-architecture packaging is not supported.');
   if (!['arm64', 'x64'].includes(architecture)) throw new Error('Unsupported native architecture.');
   return { target, architecture };
@@ -49,6 +50,10 @@ export function main(arguments_ = process.argv.slice(2)) {
   nativeTarget(process.platform, architecture);
   const target = backendOnly ? null : nativeTarget(mode, architecture);
   if (flags.includes('--unsigned') && target?.target !== 'win') throw new Error('--unsigned is supported only for Windows packaging.');
+  if (mode === 'all') {
+    const formats = flags.includes('--dir') ? 'the unpacked application' : 'all configured formats';
+    console.log(`Building ${formats} for native ${target.target}/${target.architecture}. Use a separate native host for each platform.`);
+  }
   const python = join(root, '.pixi', 'envs', 'default', process.platform === 'win32' ? 'python.exe' : 'bin/python');
   if (!existsSync(python)) throw new Error('The locked scientific runtime is missing. Run pixi install before building.');
   run(python, [join(root, 'scripts/build_backend.py'), ...(flags.includes('--force') ? ['--force'] : [])]);

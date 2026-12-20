@@ -24,11 +24,23 @@ How the parts talk
 
 Electron starts the Python service on a free loopback port and passes it two
 per-launch secrets: a session secret that every request must carry, and a key
-for signing file grants. The renderer never sees a file path chosen in a native
-dialog; it receives a short-lived signed grant and sends that instead.
+for signing file grants. The renderer receives the selected native file path
+and a short-lived signed grant. The backend verifies the grant for that path
+and access mode. The per-launch secrets stay in Electron's main process and
+the scientific backend.
 
-Start the application with ``pixi run dev`` or ``npm run dev``. Electron
-manages the backend process tree and its shutdown. For diagnosis,
+After the locked setup in :doc:`installation`, start the application with
+``pixi run --locked npm run dev``. Electron manages the backend process tree
+and its shutdown. The existing ``pixi run dev`` and ``npm run dev`` commands
+remain available; the Pixi convenience wrapper selects the explicit
+Linux development sandbox override on Linux.
+
+``npm run python:install`` and ``scripts/setup-python.sh`` are legacy tools for
+standalone Python development environments. The Electron desktop app uses
+its checkout's ``.pixi/envs/default`` interpreter, so use the locked Pixi
+setup for desktop development and packaging.
+
+For diagnosis,
 ``pixi run health-check PORT`` checks the port announced in the backend log.
 If an orphaned development backend needs emergency cleanup, use
 ``pixi run kill-backend PID`` with its explicit process ID. The command

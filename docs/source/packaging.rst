@@ -17,7 +17,7 @@ Install the source-checkout requirements in :doc:`installation`, then run:
 
 .. code-block:: bash
 
-   npm run package:mac -- --dir
+   pixi run --locked npm run package:mac -- --dir
 
 The command freezes the locked Pixi scientific runtime, builds the renderer and
 Electron processes, and packages the application. The macOS arm64 application
@@ -28,7 +28,7 @@ The Python backend can be built separately:
 
 .. code-block:: bash
 
-   npm run python:build
+   pixi run --locked npm run python:build
 
 Build tools are pinned in ``python-backend/requirements-build.txt`` and installed
 in a separate tooling directory. They do not replace the scientific runtime.
@@ -49,10 +49,38 @@ resource set. Optional native plugins are probed against the source runtime;
 plugins already unavailable there are omitted and recorded in the receipt.
 Available scientific capabilities and Numba JIT remain enabled.
 
-On Linux, use ``npm run package:linux -- --dir`` on a native Linux build host.
-The same pipeline builds its scientific backend first. A Linux recipe or CI
-configuration does not establish native desktop acceptance. Windows native
-certification remains deferred.
+For native Linux, select the architecture matching the host and locked Pixi
+runtime:
+
+.. code-block:: bash
+
+   # On Linux x86-64
+   pixi run --locked npm run package:linux -- --arch=x64 --dir
+   # On Linux ARM64
+   pixi run --locked npm run package:linux -- --arch=arm64 --dir
+
+Omit ``--dir`` to request the configured AppImage, DEB and RPM packages.
+
+On Windows x86-64, use the same locked native runtime to build private
+unsigned NSIS and portable candidates:
+
+.. code-block:: powershell
+
+   pixi run --locked npm run package:win -- --arch=x64 --unsigned
+
+The Windows AMD64 candidates also run under Windows ARM emulation, which can
+verify Windows operating-system controls and AMD64 application behavior in
+that guest. Native Windows ARM64 qualification requires ARM64 Electron and
+scientific dependencies. Physical Windows x86-64 acceptance remains a
+separate gate.
+
+For Intel macOS, use the native ``osx-64`` environment on an actual Intel Mac
+and pass ``--arch=x64`` to the macOS command above. The existing
+``pixi run --locked npm run package:all`` alias builds all configured
+distribution formats for the current native operating system and architecture.
+Each platform uses the same pipeline to freeze its matching scientific
+backend first. Build commands, CI configuration and emulated application runs do not establish
+native desktop or release acceptance; see :doc:`qualification`.
 
 Worker startup
 --------------

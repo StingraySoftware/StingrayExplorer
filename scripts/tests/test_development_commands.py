@@ -1,12 +1,14 @@
 """Exercise the real development commands and their process ownership boundary."""
 
 from http.client import HTTPConnection
+import json
 from pathlib import Path
 import queue
 import subprocess
 import sys
 import threading
 import time
+import tomllib
 
 import pytest
 
@@ -33,6 +35,17 @@ def request(port, method, target):
         return response.status
     finally:
         connection.close()
+
+
+def test_desktop_setup_installs_locked_npm_and_electron_once():
+    tasks = tomllib.loads((ROOT / "pixi.toml").read_text(encoding="utf-8"))["tasks"]
+    lock = json.loads((ROOT / "package-lock.json").read_text(encoding="utf-8"))
+    electron_installer = lock["packages"]["node_modules/electron"]["bin"]["install-electron"]
+    setup = tasks["setup"]
+    assert setup["cmd"].split(" && ") == [
+        "npm ci", f"node node_modules/electron/{electron_installer}"
+    ]
+    assert not setup.get("depends-on"), "Setup must not install npm dependencies twice"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX development launcher")

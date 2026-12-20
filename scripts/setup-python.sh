@@ -1,5 +1,6 @@
 #!/bin/bash
-# Setup Python environment for Stingray Explorer backend
+# Legacy standalone Python environment for backend development tools.
+# The Electron app uses the checkout's locked Pixi interpreter.
 
 set -e
 
@@ -8,7 +9,8 @@ PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 BACKEND_DIR="$PROJECT_ROOT/python-backend"
 VENV_DIR="$PROJECT_ROOT/.venv"
 
-echo "Setting up Python environment for Stingray Explorer..."
+echo "Setting up legacy standalone Python environment for Stingray Explorer..."
+echo "For desktop development, use pixi install --locked and pixi run --locked setup."
 
 # Check if Python 3 is available
 if ! command -v python3 &> /dev/null; then

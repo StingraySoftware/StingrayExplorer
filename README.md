@@ -38,14 +38,15 @@ You need [Pixi](https://pixi.sh/) and [Git LFS](https://git-lfs.com/).
 git lfs install
 git clone https://github.com/StingraySoftware/StingrayExplorer.git
 cd StingrayExplorer
-pixi install
-npm install
-npx install-electron
-npm run dev
+pixi install --locked
+pixi run --locked setup
+pixi run --locked npm run dev
 ```
 
-Electron starts and authenticates the Python service itself. Running the
-service as a separate process is not supported. Small sample files are in
+The setup task installs npm dependencies from the lockfile and runs the
+installed Electron package's binary installer. Electron starts and
+authenticates the Python service itself. Running the service as a separate
+process is not supported. Small sample files are in
 `files/data/`; see `files/data/DATA_README.txt`.
 
 ## Development checks
@@ -70,7 +71,7 @@ and what continuous integration runs.
 
 Use `scripts/qualify_release.py` to record checks in a fresh work and evidence
 directory. It supports preflight, source-only validation and full native macOS
-arm64 qualification. The full run includes the supported Stingray matrix,
+qualification on the corresponding native host. The full run includes the supported Stingray matrix,
 frozen-backend checks, the named desktop workflows and startup of the extracted
 candidate. The [release qualification guide](docs/source/qualification.rst)
 lists the tools, commands and evidence needed for each scope.
@@ -80,13 +81,14 @@ lists the tools, commands and evidence needed for each scope.
 On a native macOS arm64 build host with the checkout dependencies installed:
 
 ```bash
-npm run package:mac -- --dir
+pixi run --locked npm run package:mac -- --dir
 ```
 
 This freezes the locked scientific runtime before building the app at
 `release/mac-arm64/Stingray Explorer.app`. Each platform and architecture needs
 its own native build. The [packaging guide](docs/source/packaging.rst) describes
-build receipts, frozen workers, runtime isolation, and release boundaries. The
+the Linux and Windows build commands, build receipts, frozen workers, runtime
+isolation, and release boundaries. The
 [acceptance instructions](e2e/README.md) cover the real packaged workflow and
 performance measurements.
 

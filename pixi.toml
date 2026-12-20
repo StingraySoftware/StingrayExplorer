@@ -21,7 +21,7 @@ build-frontend = { cmd = "npm run build", description = "Build the Electron app 
 
 # Install
 install-npm = { cmd = "npm install", description = "Install npm dependencies" }
-setup = { depends-on = ["install-npm"], description = "Setup the project" }
+setup = { cmd = "npm ci && node node_modules/electron/install.js", description = "Install locked npm dependencies and the native Electron binary" }
 
 # Testing
 test = { depends-on = ["test-python"], description = "Run Python backend tests" }

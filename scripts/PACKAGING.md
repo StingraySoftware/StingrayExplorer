@@ -10,17 +10,19 @@ architecture being distributed: a macOS arm64 Python runtime cannot be placed
 inside an x64 or Linux Electron package.
 
 ```sh
-pixi install
-npm ci
-npm run package:mac -- --dir
+pixi install --locked
+pixi run --locked setup
+pixi run --locked npm run package:mac -- --dir
 ```
 
 The native macOS arm64 app is written to
 `release/mac-arm64/Stingray Explorer.app`. Omit `--dir` to also create the
 configured DMG/ZIP targets. On their native hosts, `package:linux` and
 `package:win` use the same pipeline, but they need separate platform acceptance.
-`package:all` refuses cross-platform packaging because the scientific libraries
-must be frozen and verified on each host.
+`package:all` builds all configured distribution formats for the current
+native operating system and architecture. Use a separate matching native
+host for each platform; explicit foreign-platform or architecture requests
+are refused.
 
 These commands create local beta artifacts. macOS uses ad-hoc signing, signing
 identity discovery is disabled, and publication is disabled. They do not create
@@ -30,7 +32,7 @@ are separate operations.
 To rebuild only the frozen backend:
 
 ```sh
-npm run python:build
+pixi run --locked npm run python:build
 ```
 
 The builder runs the exact `.pixi/envs/default` Python and installs the pinned
