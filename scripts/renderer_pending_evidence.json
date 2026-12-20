@@ -31,12 +31,6 @@
   },
   {
     "classname": "src/api/pythonManager.test.ts",
-    "name": "remaining native backend process qualification > kills surviving genuine workers after the owned backend root exits first (requires active native worker group and actual root loss)",
-    "message": "",
-    "reason": "requires active native worker group and actual root loss"
-  },
-  {
-    "classname": "src/api/pythonManager.test.ts",
     "name": "remaining native backend process qualification > rejects an owned backend root exit between actual authenticated readiness and startup completion (requires reproducing the native readiness race)",
     "message": "",
     "reason": "requires reproducing the native readiness race"
@@ -46,12 +40,6 @@
     "name": "remaining native backend process qualification > rejects within bounded deadline when a genuine owned tree cannot terminate (requires safely reproducible real process-tree failure)",
     "message": "",
     "reason": "requires safely reproducible real process-tree failure"
-  },
-  {
-    "classname": "src/api/pythonManager.test.ts",
-    "name": "remaining native backend process qualification > retains and cleans a surviving worker group after unexpected root exit (requires live native owned workers after root termination)",
-    "message": "",
-    "reason": "requires live native owned workers after root termination"
   },
   {
     "classname": "src/api/pythonManager.test.ts",
@@ -88,12 +76,6 @@
     "name": "remaining native workspace command qualification > protects unsaved changes arriving before an actual file association startup handshake (requires a fresh native launch and genuine edit before readiness)",
     "message": "",
     "reason": "requires a fresh native launch and genuine edit before readiness"
-  },
-  {
-    "classname": "src/components/analysis/NativeWorkspaceCommands.test.tsx",
-    "name": "remaining native workspace command qualification > requires a new native discard approval after a genuine edit while the destructive-action confirmation is visible (real local open confirmation and main gate individually verified)",
-    "message": "",
-    "reason": "real local open confirmation and main gate individually verified"
   },
   {
     "classname": "src/pages/DataIngestion/FileBrowserDialog.test.tsx",
