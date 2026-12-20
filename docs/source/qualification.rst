@@ -91,8 +91,11 @@ tooling. Run preflight and source checks with the same explicit settings:
      --output "$qual_run/source"
 
 ``source --subset desktop`` and ``source --subset backend`` run only the
-corresponding check groups. Choose the source profile for the complete source
-suites. The full source profile also requires the measured mission renderer
+corresponding check groups. ``source --subset static`` runs Ruff, strict
+Sphinx, workflow lint and qualification-script regression checks without
+repeating backend or renderer suites. It records those four actual gate
+receipts; the complete source profile still requires every source gate.
+Choose the source profile for the complete source suites. The full source profile also requires the measured mission renderer
 suite using the same scientific and desktop runtimes as its other source
 checks. A skipped observation-derived scenario leaves this gate incomplete.
 It requires the verified mission observations documented in the desktop

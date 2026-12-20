@@ -18,7 +18,8 @@ from qualification_evidence import (
 BACKEND = ("backend-runtime", "backend-full")
 DESKTOP = ("desktop-runtime", "renderer-full", "typescript", "eslint-renderer",
            "eslint-electron", "production-build")
-SOURCE = (*BACKEND, *DESKTOP, "mission-renderer", "ruff", "sphinx-strict", "workflow-lint", "qualification-adversarial")
+STATIC = ("ruff", "sphinx-strict", "workflow-lint", "qualification-adversarial")
+SOURCE = (*BACKEND, *DESKTOP, "mission-renderer", *STATIC)
 FROZEN = tuple(f"frozen-{kind}" for kind in
                ("core", "modeling", "posterior", "assessment", "simulator", "pulsar"))
 NATIVE = tuple(f"native-{kind}" for kind in
@@ -187,7 +188,7 @@ def parser_for_cli():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--workdir", type=Path)
     parser.add_argument("--profile", choices=PROFILE_GATES, default="local-release")
-    parser.add_argument("--subset", choices=("full", "backend", "desktop"), default="full")
+    parser.add_argument("--subset", choices=("full", "backend", "desktop", "static"), default="full")
     parser.add_argument("--python", "--source-python", default=sys.executable)
     parser.add_argument("--runtime", help="Locked scientific Python for freezing")
     parser.add_argument("--node", default="node")
@@ -220,7 +221,7 @@ def execute_stage(stage, run, args):
         getattr(module_for("candidate"), f"run_{stage}")(run, args)
     expected = {
         "preflight": ("preflight",),
-        "source": {"full": SOURCE, "backend": BACKEND, "desktop": DESKTOP}[args.subset],
+        "source": {"full": SOURCE, "backend": BACKEND, "desktop": DESKTOP, "static": STATIC}[args.subset],
         "compatibility": ("compatibility",),
         "candidate": ("candidate-build", "candidate-archive"),
         "frozen": FROZEN,
@@ -259,7 +260,7 @@ def main():
             return int(result["status"] != "passed")
         args.python = resolve_executable(args.python)
         if args.stage in {"full", "source", "candidate", "native", "portable"}:
-            if args.stage != "source" or args.subset != "backend":
+            if args.stage != "source" or args.subset in {"full", "desktop"}:
                 args.node = resolve_executable(args.node)
                 args.npm = resolve_executable(args.npm)
         if args.stage in {"full", "candidate"} or args.runtime:

@@ -24,8 +24,19 @@ def test_measured_renderer_suite_is_required_for_combined_source_qualification()
     assert gate in PROFILE_GATES["local-release"]
     assert gate not in SOURCE_GATES["desktop"]
     assert gate not in SOURCE_GATES["backend"]
+    assert gate not in SOURCE_GATES["static"]
     assert gate not in PROFILE_GATES["ci-desktop"]
     assert GATE_OWNERS[gate] == "source"
+
+
+def test_static_subset_does_not_repeat_backend_or_renderer_suites(tmp_path):
+    from qualify_release import STATIC, parser_for_cli
+
+    assert SOURCE_GATES["static"] == STATIC
+    args = parser_for_cli().parse_args(["source", "--subset", "static", "--output", str(tmp_path)])
+    assert args.subset == "static"
+    assert set(STATIC) <= set(PROFILE_GATES["source"])
+    assert not set(STATIC) & set(SOURCE_GATES["backend"] + SOURCE_GATES["desktop"])
 
 
 def test_mission_renderer_command_targets_entire_actual_suite(tmp_path):

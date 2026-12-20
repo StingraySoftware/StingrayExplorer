@@ -27,6 +27,7 @@ STATIC_GATES = ("ruff", "sphinx-strict", "workflow-lint", "qualification-adversa
 SOURCE_GATES = {
     "backend": BACKEND_GATES,
     "desktop": DESKTOP_GATES,
+    "static": STATIC_GATES,
     "full": (*BACKEND_GATES, *DESKTOP_GATES, "mission-renderer", *STATIC_GATES),
 }
 PRODUCTION_FILES = ("main/main.js", "preload/preload.cjs", "renderer/index.html")
@@ -270,7 +271,7 @@ def _tool_options(gate, root):
 def run_source(run, args, subset):
     """Run the selected source gates. Every command gets its own attempt."""
     selected = SOURCE_GATES[subset]
-    python = resolve_executable(args.python) if "backend-runtime" in selected else None
+    python = resolve_executable(args.python) if subset != "desktop" else None
     node = resolve_executable(args.node) if "desktop-runtime" in selected else None
     backend_watch = (Path(python).resolve(),) if python else ()
     desktop_watch = _node_watch_files(run.root, node) if node else ()
