@@ -131,7 +131,7 @@ def test_fad_default_on_short_segments_has_no_smoothing():
 
 
 def test_fad_smoothing_float_boundary_matches_scipy_without_spurious_underflow():
-    state, a, _ = counters()
+    state, a, b = counters()
     dt = float(20 * a.dt)
     duration = 24 * dt
     service = DeadtimeService(state)
@@ -180,11 +180,47 @@ def test_fad_smoothing_float_boundary_matches_scipy_without_spurious_underflow()
     expected, actual = reference["data"], accepted["data"]
     assert actual["smoothing_length"] == first_finite
     assert actual["n_segments"] == expected["n_segments"] == 34
+    origin = a.gti[0, 0]
+    direct = FAD(
+        _relative(a, origin),
+        _relative(b, origin),
+        duration,
+        dt=dt,
+        norm="frac",
+        smoothing_length=first_finite,
+        strict=False,
+    )
     for field in ("freq", "pds1", "pds2", "ptot", "cs", "cs_real"):
-        # Both widths give SciPy an exact one-point Gaussian on the actual
-        # measured spectra. All computed arrays must remain identical.
-        np.testing.assert_array_equal(actual[field], expected[field])
-    measured = np.asarray(expected["pds1"])
+        # Both widths give SciPy the same one-point Gaussian kernel. On x87,
+        # the measured pair has one exact zero Fourier difference at this
+        # grid, so validate the null mask and every finite value against
+        # direct Stingray rather than assuming every power is finite.
+        assert actual[field] == expected[field]
+        if field == "cs_real":
+            reference_values = np.asarray(direct["cs"].real)
+        elif field == "cs":
+            reference_values = np.abs(direct["cs"])
+        else:
+            reference_values = np.asarray(direct[field])
+        finite = np.isfinite(reference_values)
+        assert finite.any()
+        np.testing.assert_array_equal(
+            [value is None for value in actual[field]], ~finite
+        )
+        np.testing.assert_allclose(
+            np.asarray(actual[field], dtype=float)[finite],
+            reference_values[finite],
+            rtol=2e-12,
+            atol=2e-15,
+        )
+    direct_delta = float(direct.meta["fad_delta"])
+    if math.isfinite(direct_delta):
+        np.testing.assert_allclose(actual["fad_delta"], direct_delta, rtol=2e-12)
+    else:
+        assert actual["fad_delta"] is None
+        assert any("could not be computed" in warning for warning in actual["warnings"])
+        assert any("divide by zero" in warning for warning in actual["warnings"])
+    measured = np.asarray(a.energy)
     assert np.all(np.isfinite(measured))
     np.testing.assert_array_equal(gaussian_filter1d(measured, first_finite), measured)
     for result in (reference, accepted):
