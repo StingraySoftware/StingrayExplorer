@@ -1,6 +1,7 @@
 """Finite conditional normal and Cauchy distributions in physical units."""
 
 from collections.abc import Mapping
+from math import nextafter
 from numbers import Real
 
 import numpy as np
@@ -33,13 +34,18 @@ def validate_shape(prior):
             "The prior location must lie within the bounds and the scale must be positive"
         )
     a, b = (lower - location) / scale, (upper - location) / scale
-    if (
-        not np.isfinite([a, b, upper - lower]).all()
-        or max(abs(a), abs(b)) > 1.0e150
-        or not a < b
-        or scale < 32 * abs(np.spacing(location))
-        or np.nextafter(lower, upper) >= np.nextafter(upper, lower)
-    ):
+    # Spacing at zero is the exact smallest subnormal. Preserve the existing
+    # spacing test (including overflow at the largest finite location) while
+    # avoiding an underflow diagnostic for that representability check.
+    with np.errstate(under="ignore"):
+        unresolved = (
+            not np.isfinite([a, b, upper - lower]).all()
+            or max(abs(a), abs(b)) > 1.0e150
+            or not a < b
+            or scale < 32 * abs(np.spacing(location))
+            or nextafter(lower, upper) >= nextafter(upper, lower)
+        )
+    if unresolved:
         raise ValueError(
             "The bounded prior is unresolved in floating-point coordinates"
         )

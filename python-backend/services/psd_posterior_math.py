@@ -8,6 +8,7 @@ physical parameter coordinates, not confused with emcee's unit-cube target.
 
 from collections.abc import Callable, Mapping
 from copy import deepcopy
+from math import nextafter
 from numbers import Integral, Real
 import warnings
 
@@ -134,10 +135,13 @@ def validate_priors(model, parameters, priors):
         upper = _number(prior["upper"], f"{name} prior upper bound")
         with np.errstate(over="ignore", invalid="ignore"):
             width = upper - lower
+        # These endpoints are Python floats. Check their exact neighbors
+        # without treating an intentional subnormal step from zero as a
+        # NumPy arithmetic underflow.
         if (
             not lower < upper
             or not np.isfinite(width)
-            or np.nextafter(lower, upper) >= np.nextafter(upper, lower)
+            or nextafter(lower, upper) >= nextafter(upper, lower)
         ):
             raise ValueError(f"{name} prior needs a finite representable interval")
         if builder.positive(name) and lower <= 0:

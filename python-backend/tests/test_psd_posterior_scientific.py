@@ -9,11 +9,12 @@ from copy import deepcopy
 from decimal import Decimal, localcontext
 from functools import lru_cache
 import json
+import struct
 
 import numpy as np
 import pytest
 from scipy.integrate import quad
-from scipy.stats import gamma, invgamma
+from scipy.stats import cauchy, gamma, invgamma, norm
 from scipy.optimize import brentq
 from stingray import AveragedPowerspectrum
 
@@ -27,7 +28,7 @@ from services.psd_posterior_math import (
     sampling_limits,
     validate_priors,
 )
-from services.psd_fit_math import FitCancelled
+from services.psd_fit_math import FitCancelled, fit_psd
 from tests.mission_rxte import reference_events
 
 
@@ -121,6 +122,81 @@ def _batch_mcse(values, batches=20):
 
 def _summary_row(result, name):
     return next(row for row in result["summaries"] if row["name"] == name)
+
+
+def test_measured_zero_bound_priors_preserve_exact_support_under_strict_underflow():
+    frequency, power = _continuum_band()
+    model = "power_law_constant"
+    fit = fit_psd(
+        frequency, power, 8, model,
+        {
+            "noise": _parameter(2, 0.1, 10),
+            "continuum_amplitude": _parameter(1, 0, 20),
+            "continuum_index": _parameter(1, 0, 4, fixed=True),
+        },
+        starts=1,
+    )
+    assert fit["convergence"]["success"]
+    parameters = fit["parameters"]
+    names = ["noise", "continuum_amplitude"]
+    priors = {"noise": _prior("uniform", 0.1, 10), names[1]: _prior("uniform", 0, 20)}
+    original_policy = np.geterr().copy()
+    with np.errstate(under="raise"):
+        policy = np.geterr().copy()
+        validated = validate_priors(model, parameters, priors)
+        assert validated == priors
+        unit = np.array([[0., 0.], [0.5, 0.5], [1., 1.]])
+        physical = prior_transform(unit, validated, names)
+        np.testing.assert_allclose(physical, [[0.1, 0], [5.05, 10], [10, 20]], rtol=0, atol=1e-14)
+        np.testing.assert_allclose(inverse_prior_transform(physical, validated, names), unit)
+        np.testing.assert_allclose(log_prior(physical, validated, names), -np.log(9.9) - np.log(20))
+
+        for kind, law in (("truncated_normal", norm), ("truncated_cauchy", cauchy)):
+            bounded = {**priors, names[1]: {
+                "kind": kind, "lower": 0., "upper": 20., "location": 0., "scale": 1.,
+            }}
+            assert validate_priors(model, parameters, bounded) == bounded
+            coordinates = np.array([[0.5, 0.1], [0.5, 0.5], [0.5, 0.9]])
+            actual = prior_transform(coordinates, bounded, names)
+            mass = law.cdf(20.) - law.cdf(0.)
+            expected = law.ppf(law.cdf(0.) + coordinates[:, 1] * mass)
+            np.testing.assert_allclose(actual[:, 1], expected, rtol=2e-13)
+            np.testing.assert_allclose(inverse_prior_transform(actual, bounded, names), coordinates, atol=1e-14)
+            np.testing.assert_allclose(
+                log_prior(actual, bounded, names), law.logpdf(expected) - np.log(mass) - np.log(9.9), atol=1e-13,
+            )
+
+        # Consecutive positive binary64 encodings give an independent count
+        # of representable interior points around the measured fit value.
+        lower = next(row["value"] for row in parameters if row["name"] == names[1])
+        assert lower >= 0
+        bits = struct.unpack(">Q", struct.pack(">d", max(0., lower)))[0]
+        for steps in (1, 2, 3):
+            upper = struct.unpack(">d", struct.pack(">Q", bits + steps))[0]
+            narrow = {**priors, names[1]: _prior("uniform", lower, upper)}
+            if steps < 3:
+                with pytest.raises(ValueError, match="finite representable interval"):
+                    validate_priors(model, parameters, narrow)
+            else:
+                assert validate_priors(model, parameters, narrow) == narrow
+
+        maximum = float(np.finfo(float).max)
+        wide = {**priors, names[1]: _prior("uniform", 0, maximum)}
+        assert validate_priors(model, parameters, wide) == wide
+        unresolved = {**priors, names[1]: {
+            "kind": "truncated_normal", "lower": 0., "upper": maximum,
+            "location": maximum, "scale": maximum,
+        }}
+        # The existing spacing test refuses the largest finite location.
+        with np.errstate(over="ignore"):
+            with pytest.raises(ValueError, match="unresolved in floating-point coordinates"):
+                validate_priors(model, parameters, unresolved)
+        with pytest.raises(ValueError, match="noise prior lower bound must be positive"):
+            validate_priors(model, parameters, {**priors, "noise": _prior("uniform", 0, 10)})
+        with pytest.raises(ValueError, match="log-uniform prior requires positive log support"):
+            validate_priors(model, parameters, {**priors, names[1]: _prior("log_uniform", 0, 20)})
+        assert np.geterr() == policy
+    assert np.geterr() == original_policy
 
 
 @pytest.mark.parametrize("kind", ["uniform", "log_uniform"])
