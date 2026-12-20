@@ -1,6 +1,6 @@
 /** Drive an actual macOS chooser in one isolated Electron process. */
 import { execFile } from 'node:child_process';
-import { basename, dirname } from 'node:path';
+import { basename, dirname, extname } from 'node:path';
 import { promisify } from 'node:util';
 
 const execute = promisify(execFile);
@@ -63,7 +63,13 @@ end run`;
   await pause(500);
   if (actionError) throw actionError;
   try {
-    await execute('/usr/bin/osascript', ['-e', script, String(pid), save ? dirname(file) : file, String(save), basename(file)], { timeout: 25_000 });
+    // NSSavePanel's filtered scientific-format name field may already retain a
+    // hidden suffix. Type the stem for the actual single-extension formats
+    // verified with this native chooser, leaving the panel to append its suffix.
+    const extension = extname(file);
+    const filteredSave = save && ['.srproj', '.ecsv', '.json', '.fits'].includes(extension.toLowerCase());
+    const saveName = filteredSave ? basename(file, extension) : basename(file);
+    await execute('/usr/bin/osascript', ['-e', script, String(pid), save ? dirname(file) : file, String(save), saveName], { timeout: 25_000 });
   } catch (error) {
     throw new Error('Native picker: ' + error.message);
   }
