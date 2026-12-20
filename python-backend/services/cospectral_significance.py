@@ -57,10 +57,15 @@ def log_survival(powers, m, emit=None):
             )
         sample = values[start : start + size]
         x = m * np.abs(sample[:, None])
-        positive = logsumexp(xlogy(i, x) + coefficients - x, axis=1)
-        logs[start : start + size] = np.where(
-            sample < 0, np.log1p(-np.exp(positive)), positive
-        )
+        terms = xlogy(i, x) + coefficients - x
+        negative = sample < 0
+        # Linear exponentials can underflow in SciPy's unscaled fallback
+        # or when the negative-power complement is indistinguishable from one.
+        # The stable positive log tail retains the full finite information.
+        with np.errstate(under="ignore"):
+            sample_logs = logsumexp(terms, axis=1)
+            sample_logs[negative] = np.log1p(-np.exp(sample_logs[negative]))
+        logs[start : start + size] = sample_logs
     logs[values == 0] = -np.log(2)
     if not np.isfinite(logs).all() or np.any(logs > 0):
         raise ValueError("Cospectral probability outside the finite range")

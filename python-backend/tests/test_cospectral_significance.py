@@ -1,7 +1,10 @@
 """Independent distribution, guard and cancellation checks."""
 
+import hashlib
 import json
+from pathlib import Path
 
+import mpmath
 import numpy as np
 import pytest
 from pydantic import ValidationError
@@ -66,6 +69,57 @@ def test_probability_matches_gamma_integral(m):
     )
     if m == 1:
         np.testing.assert_allclose(log_survival(values, m), laplace.logsf(values))
+
+
+@pytest.mark.parametrize("m", [1, 4])
+def test_measured_cospectral_tail_retains_log_probability_with_underflow_checks(m):
+    # The original NICER tutorial's 256 s selection, independently binned
+    # into disjoint PI bands on a 1 s grid. These are numerical probes of
+    # the Poisson formula; this variable source does not establish that null.
+    capture = json.loads(
+        (Path(__file__).parent / "fixtures/nicer_1200120106_cospectral_counts.json").read_text()
+    )
+    assert capture["schema"] == "stingray-explorer.measured-cospectral-counts.v1"
+    assert capture["source"]["obs_id"] == "1200120106"
+    assert capture["pi_bands_half_open"] == [[100, 300], [300, 1000]]
+    assert capture["dt"] == 1
+    counts = np.asarray(capture["counts"], dtype=np.int64)
+    assert counts.shape == (2, 256)
+    np.testing.assert_array_equal(counts.sum(axis=1), capture["count_totals"])
+    assert counts.sum() == capture["selection"]["n_photons"]
+    digests = [hashlib.sha256(row.astype("<i8").tobytes()).hexdigest() for row in counts]
+    assert digests == capture["counts_sha256_little_endian_int64"]
+    a, b = counts.reshape(2, m, -1)
+    x, y = [np.fft.rfft(channel, axis=1)[:, 1:-1] for channel in (a, b)]
+    powers = 2 * np.mean(x.conj() * y, axis=0).real / np.sqrt(
+        a.sum(axis=1).mean() * b.sum(axis=1).mean()
+    )
+    indices = np.unique([np.argmin(powers), np.argmax(powers), len(powers) // 2])
+    selected = powers[indices]
+
+    # Independent arbitrary-precision Gamma integration. Factor exp(level)
+    # out of the survival integral to condition the calculation for tiny tails.
+    expected = []
+    with mpmath.workdps(55):
+        gamma = mpmath.gamma(m)
+        for power in selected:
+            level = m * mpmath.mpf(abs(float(power)))
+            scaled = mpmath.quad(
+                lambda y: mpmath.gammainc(m, level + y, mpmath.inf)
+                * mpmath.exp(level - y) * y ** (m - 1) / gamma**2,
+                [0, mpmath.inf],
+            )
+            log_positive = mpmath.log(scaled) - level
+            log_probability = (
+                mpmath.log1p(-mpmath.exp(log_positive)) if power < 0 else log_positive
+            )
+            expected.append(float(log_probability))
+    with np.errstate(under="raise"):
+        policy = np.geterr()
+        actual = log_survival(selected, m)
+        assert np.geterr() == policy
+    np.testing.assert_allclose(actual, expected, rtol=3e-13, atol=2e-12)
+    assert np.isfinite(actual).all() and actual.min() < -1000
 
 
 def test_survival_extremes_and_limits():

@@ -239,6 +239,36 @@ def test_scaled_tail_quadrature_retains_log_probabilities_after_linear_underflow
     assert reader.chi_square_log_tail(statistic, degrees) == pytest.approx(expected, rel=1e-13, abs=1e-11)
 
 
+def test_measured_scaled_tail_quadrature_is_stable_under_strict_underflow_policy(tmp_path):
+    from stingray.pulse.pulsar import z_n_events
+
+    spec = importlib.util.spec_from_file_location(
+        "fixture_creator", _PATH.with_name("create_pulsar_fixture.py")
+    )
+    creator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(creator)
+    measured = creator.create_fixture(
+        tmp_path / "measured-stress.evt",
+        source=observation_path(),
+        probability_stress=True,
+    )
+    assert measured["photons"] == 790
+    assert len(measured["gti"]) == 45
+    frequency = measured["frequency"]
+    epoch = measured["reference_time"]
+    statistic = reader.direct_z2(measured["event_times"], frequency, epoch, 2)
+    relative = np.asarray(measured["event_times"], dtype=float) - float(epoch)
+    direct = z_n_events(pulse_phase(relative, frequency), 2)
+    np.testing.assert_allclose(statistic, direct, rtol=2e-12)
+    expected = np.log1p(statistic / 2) - statistic / 2
+    assert expected < -1000
+    with np.errstate(under="raise"):
+        policy = np.geterr()
+        actual = reader.chi_square_log_tail(statistic, 4)
+        assert np.geterr() == policy
+    assert actual == pytest.approx(expected, rel=3e-15, abs=2e-10)
+
+
 def test_reader_does_not_import_any_application_scientific_or_format_module():
     tree = ast.parse(_PATH.read_text())
     independent_modules = {

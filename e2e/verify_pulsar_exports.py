@@ -486,10 +486,14 @@ def chi_square_log_tail(statistic, degrees):
         return direct
     shape, lower = degrees / 2, statistic / 2
     assert lower > 0 and np.isfinite(lower)
-    scaled, error = quad(
-        lambda offset: np.exp(-offset + (shape - 1) * np.log1p(offset / lower)),
-        0, np.inf, epsabs=1e-12, epsrel=1e-12,
-    )
+    def scaled_integrand(offset):
+        exponent = -offset + (shape - 1) * np.log1p(offset / lower)
+        # Infinite-domain quadrature probes negligible far-tail contributions.
+        # Their representable zero does not erase the factored log probability.
+        with np.errstate(under="ignore"):
+            return np.exp(exponent)
+
+    scaled, error = quad(scaled_integrand, 0, np.inf, epsabs=1e-12, epsrel=1e-12)
     assert scaled > 0 and error < 1e-9 * scaled
     return float(-lower + (shape - 1) * np.log(lower) - gammaln(shape) + np.log(scaled))
 
