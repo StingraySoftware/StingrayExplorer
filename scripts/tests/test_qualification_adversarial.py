@@ -58,6 +58,22 @@ def execute(run, gate="fixture", code=None, *arguments, watch=()):
     )
 
 
+def test_native_workflow_dispatch_matches_current_real_drivers():
+    from qualification_native import (
+        NATIVE_GATES, PENDING_NATIVE_WORKFLOWS, REQUIRED_CHECKS, WORKFLOWS,
+    )
+
+    for gate in NATIVE_GATES:
+        name = gate.removeprefix("native-")
+        family = name.removesuffix("-fresh")
+        source = (ROOT / "e2e" / f"{WORKFLOWS[family]}-workflow.mjs").read_text()
+        if family in PENDING_NATIVE_WORKFLOWS:
+            assert "runPackagedQualification" in source
+        else:
+            assert "runPackagedQualification" not in source
+            assert all(check in source for check in REQUIRED_CHECKS[name])
+
+
 def test_native_macos_architecture_uses_actual_host():
     from qualification_native import native_macos_architecture
 

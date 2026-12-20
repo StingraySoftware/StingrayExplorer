@@ -16,6 +16,10 @@ WORKFLOWS = {
     "assessment": "assessment", "simulator": "simulator", "pulsar": "pulsar",
 }
 FRESH_WORKFLOWS = ("assessment", "simulator", "pulsar")
+# These wrappers intentionally run measured source or frozen backend checks;
+# their named native desktop controls are still incomplete. The frozen gate
+# independently runs each actual checker, so never repeat it as a native gate.
+PENDING_NATIVE_WORKFLOWS = {"core", "modeling", "posterior", "assessment"}
 NATIVE_GATES = tuple(f"native-{name}" for name in WORKFLOWS) + tuple(
     f"native-{name}-fresh" for name in FRESH_WORKFLOWS
 )
@@ -53,9 +57,9 @@ REQUIRED_CHECKS = {
         "reopened ECSV, JSON and FITS preserve all observation bins, event times and full recovery trajectories with independent stochastic and FFT checks",
     ),
     "pulsar": (
-        "a real frozen worker completes an epoch-folding frequency search",
+        "a real background worker completes an epoch-folding frequency search",
         "the native Phaseogram menu and folded-profile handoff share one source and timing solution while preserving the observing gap",
-        "cancelling a running frozen search preserves the completed search and publishes no partial product",
+        "cancelling an actual running search preserves the completed search and publishes no partial product",
         "clean backend restart and native reopen restore exact read-only results and drafts without scientific recomputation",
         "independent ECSV, JSON and FITS readers verify complete search statistics, phase counts and exposure matrices against original photon times",
     ),
@@ -165,7 +169,7 @@ def checked_report(attempt, output):
     return report
 
 
-def verify_exit(attempt, output, report, app, *, worker_required):
+def verify_exit(attempt, output, report, app, *, worker_required, worker_marker="frozen_worker"):
     process_exit = report.get("process_exit", {})
     require(type(process_exit.get("code")) is int and process_exit == {
         "code": 0, "signal": None, "captured_owned_children_remaining": 0,
@@ -210,7 +214,7 @@ def verify_exit(attempt, output, report, app, *, worker_required):
     require(any(child["executable"] == backend and (child["pid"], child["created"]) in observed for child in children),
             "The qualification runner did not observe the actual bundled backend")
     if worker_required:
-        require(any(child.get("frozen_worker") is True and child["executable"] == backend
+        require(any(child.get(worker_marker) is True and child["executable"] == backend
                     and (child["pid"], child["created"]) in observed for child in children),
                 "No actual frozen scientific worker was independently observed")
     return {"pid": exit_receipt["pid"], "code": 0, "signal": None, "captured_children": len(children),
@@ -256,6 +260,38 @@ def verify_exports(name, report, output):
         require(set(exports) == {"ecsv", "json", "fits"}, f"Missing complete export formats for {group}")
         for fmt, path in exports.items():
             verify_product(path, output, f".{fmt}")
+    if name == "pulsar":
+        readback_path = verify_product(artifacts.get("independentReadback"), output, ".json")
+        readback = load_json(readback_path)
+        verification_check = next(
+            check for check in report["checks"] if check["name"] == REQUIRED_CHECKS["pulsar"][-1]
+        )
+        require(readback.get("status") == "passed" and readback == verification_check.get("independent_readback"),
+                "Independent Pulsar reader result differs from the native workflow")
+        exports = artifacts["productExports"]
+        expected = {(kind, fmt) for kind, copies in exports.items() for fmt in copies}
+        receipts = readback["exports"]
+        observed = {(row["kind"], row["format"]) for row in receipts}
+        require(expected == observed and len(receipts) == len(expected),
+                "Independent Pulsar reader omitted or duplicated an export")
+        for row in receipts:
+            file = Path(exports[row["kind"]][row["format"]])
+            require(row["receipt"] == {"path": str(file), "bytes": file.stat().st_size, "sha256": sha256_file(file)}
+                    and row["full_rows"] > 0, "Independent Pulsar export receipt differs from the actual output")
+    if name == "simulator":
+        verification_check = next(
+            check for check in report["checks"] if check["name"] == REQUIRED_CHECKS["simulator"][-1]
+        )
+        require(verification_check.get("baseline_json_byte_identical") is True,
+                "Simulator native reader did not verify saved full-product continuity")
+        for product in ("observation", "recovery"):
+            readback = verification_check[product]
+            copies = readback["exports"]
+            require(readback.get("status") == "passed" and len(copies) == 3
+                    and {row["format"] for row in copies} == {"ecsv", "json", "fits"}
+                    and all(row["rows"] > 0 and row["full_numeric_columns_exact"] is True
+                            and row["complete_metadata_exact"] is True for row in copies),
+                    f"Independent Simulator reader did not verify every reopened {product} export")
 
 
 def verify_native(gate_id, attempt, run, *, application=None, fresh_inputs=None):
@@ -282,12 +318,26 @@ def verify_native(gate_id, attempt, run, *, application=None, fresh_inputs=None)
     require(len(names) == len(set(names)) and set(REQUIRED_CHECKS[name]) <= set(names),
             f"Missing named check evidence for {gate_id}")
     verify_isolation(checks[0].get("shell", {}), report.get("isolation", {}), output, app)
-    exit_summary = verify_exit(attempt, output, report, app, worker_required=not fresh)
+    exit_summary = verify_exit(
+        attempt, output, report, app, worker_required=not fresh,
+        worker_marker="scientific_worker" if family == "pulsar" else "frozen_worker",
+    )
     asar, executable, _, backend_receipt = app_files(app)
     if family in ("simulator", "pulsar"):
-        require(flag(command, "--app-manifest-sha256") == app_digest and report.get("application_binding") == {
+        binding = {
             "manifest_sha256": app_digest, "asar_sha256": sha256_file(asar), "executable_sha256": sha256_file(executable),
-        }, "Native harness processed the wrong App manifest or executable bytes")
+        }
+        if family == "pulsar":
+            binding["mode"] = "packaged"
+        require(flag(command, "--app-manifest-sha256") == app_digest
+                and report.get("application_binding") == binding,
+                "Native harness processed the wrong App manifest or executable bytes")
+        reader_name = "verify_pulsar_exports.py" if family == "pulsar" else "check_simulator_exports.py"
+        require(report.get("reader_source_sha256") == sha256_file(run.root / "e2e" / reader_name),
+                "Independent reader source differs from the current workflow")
+        if family == "pulsar":
+            require(report.get("fixture_generator_sha256") == sha256_file(run.root / "e2e/create_pulsar_fixture.py"),
+                    "Measured Pulsar fixture preparation source differs from the current workflow")
     if "harness_source_sha256" in report:
         require(report["harness_source_sha256"] == sha256_file(harness), "Native harness version mismatch")
     if fresh:
@@ -389,6 +439,10 @@ def run_native(run, args, *, application=None, additional_inputs=()):
                 print(f"{gate_id}: verified previous successful attempt", flush=True)
                 passed[gate_id] = attempt
                 continue
+        if family in PENDING_NATIVE_WORKFLOWS:
+            print(f"{gate_id}: named native desktop controls remain pending; frozen checks are separate", flush=True)
+            failures.append(gate_id)
+            continue
         print(f"{gate_id}: running", flush=True)
         attempt = execute_native(run, args, gate_id, launch_application, fresh_inputs=previous,
                                  additional_inputs=additional_inputs)
