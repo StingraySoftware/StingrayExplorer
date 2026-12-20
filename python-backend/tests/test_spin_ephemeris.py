@@ -1,7 +1,7 @@
 """Exact epoch conversion and clock binding for explicit spin ephemerides."""
 
 from copy import deepcopy
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from fractions import Fraction
 
 import numpy as np
@@ -18,7 +18,11 @@ from tests.test_pulsar_service import request_body
 
 def trial_solution(state):
     # A user-entered trial model, not an astrophysical timing solution.
-    epoch = Decimal(str(state.get_event_data("photons").mjdref)) + Decimal("1e-15")
+    # Native binary128 shortest decimal epochs can exceed Decimal's default
+    # 28-digit context. Keep all source digits and the intended 86.4 ps step.
+    with localcontext() as context:
+        context.prec = 80
+        epoch = Decimal(str(state.get_event_data("photons").mjdref)) + Decimal("1e-15")
     return f"""UNITS TDB
 TIMEREF SOLARSYSTEM
 EPHEM JPL-DE430

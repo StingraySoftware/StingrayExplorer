@@ -174,16 +174,23 @@ def test_decimal_windows_and_high_epoch_keep_half_open_bins(boundary, shorten, a
     args = install(state, "transient")
     events = reference_events()
     # Align one recorded photon to each internal edge or the excluded stop.
-    # Work in the native FITS float64 time precision, with one final rounding.
-    arrival = float(events.time[arrival_index])
+    # The FITS reader may retain an extended native clock. Round each decimal
+    # edge once at that clock's precision, and shorten by one native ULP.
+    dtype = np.result_type(events.time.dtype, events.gti.dtype, np.float64)
+    arrival = dtype.type(events.time[arrival_index])
+
+    def as_decimal(value):
+        numerator, denominator = value.as_integer_ratio()
+        return Decimal(numerator) / Decimal(denominator)
+
     with localcontext() as context:
-        context.prec = 60
+        context.prec = 180
         step = Decimal("0.3")
-        origin = float(Decimal.from_float(arrival) - boundary * step)
-        edges = [float(Decimal.from_float(origin) + i * step) for i in range(4)]
+        origin = dtype.type(str(as_decimal(arrival) - boundary * step))
+        edges = np.asarray([dtype.type(str(as_decimal(origin) + i * step)) for i in range(4)], dtype=dtype)
     assert edges[boundary] == arrival and edges[0] > events.gti[0, 0]
-    stop = np.nextafter(edges[-1], -np.inf) if shorten else edges[-1]
-    events.gti = np.array([[origin, stop]])
+    stop = np.nextafter(edges[-1], dtype.type(-np.inf)) if shorten else edges[-1]
+    events.gti = np.array([[origin, stop]], dtype=dtype)
     state.add_event_data("input", events)
     result = run(
         state,
@@ -196,5 +203,5 @@ def test_decimal_windows_and_high_epoch_keep_half_open_bins(boundary, shorten, a
     rows = 2 if shorten else 3
     expected = np.diff(np.searchsorted(events.time, edges, side="left"))[:rows]
     np.testing.assert_array_equal(data["photons"][::5], expected)
-    np.testing.assert_array_equal(np.asarray(data["windows"], float),
+    np.testing.assert_array_equal(np.asarray(data["windows"], dtype=dtype),
                                   np.column_stack((edges[:-1], edges[1:]))[:rows])

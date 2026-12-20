@@ -216,7 +216,8 @@ def test_rxte_conditional_kernel(method):
             profile = np.histogram(phase, np.arange(5) / 4)[0]
             expected.append(ef_profile_stat(profile))
         else:
-            expected.append(z_n_events(phase, 2))
+            # Only the already reduced phase enters the compiled kernel.
+            expected.append(z_n_events(phase.astype(np.float64), 2))
     np.testing.assert_allclose(statistics, expected, rtol=0, atol=1e-12)
     inference = result["inference"]
     reference = independent(method)

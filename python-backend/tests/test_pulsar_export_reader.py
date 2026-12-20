@@ -32,20 +32,18 @@ _SPEC.loader.exec_module(reader)
 def _nicer_sample():
     """Three measured NICER photons in an explicitly selected 2 s interval.
 
-    Rebase by whole days so both binary64 and x87 readers can exactly store
-    the measured offsets. Select three separated, recorded row indices to
-    exercise sparse profiles.
+    Rebase by whole days in the observed native clock precision. Select three
+    separated, recorded row indices to exercise sparse profiles and preserve
+    the independent native time values as well as their portable wire view.
     """
     times, _, _, gtis = checked_nicer()
     offset = np.floor(gtis[0, 0] / 86400) * 86400
     start = np.ceil(gtis[0, 0])
     assert start + 2 < gtis[0, 1]
     chosen = times[(times >= start) & (times < start + 2)][[0, 5, 8]] - offset
-    measured = chosen.astype(np.float64)
-    np.testing.assert_array_equal(measured.astype(chosen.dtype), chosen)
-    gti = np.array([[start - offset, start - offset + 2]], dtype=float)
+    gti = np.array([[start - offset, start - offset + 2]], dtype=chosen.dtype)
     mjdref = str(Decimal("56658.000777592592592593") + int(offset / 86400))
-    return measured, gti, mjdref
+    return chosen, gti, mjdref
 
 
 def _gapped_nicer():
@@ -312,7 +310,10 @@ def _source_snapshot():
                 "shape": list(array.shape), "decimal": [str(value) for value in array.flat]}
     metadata = {"mjdref": mjdref, "timesys": "TT", "timeref": "LOCAL",
                 "dt": 4e-8, "ephem": None, "barycentric_correction_applied": False}
-    fixture = {"event_times": events.tolist(), "gti": gti.tolist(),
+    fixture = {"event_times": events.astype(np.float64).tolist(),
+               "gti": gti.astype(np.float64).tolist(),
+               "native_clock": {"significand_bits": np.finfo(events.dtype).nmant + 1,
+                                "time": encode(events), "gti": encode(gti)},
                "timing_metadata": metadata,
                "event_times_float64_le_sha256": hashlib.sha256(events.astype("<f8").tobytes()).hexdigest()}
     snapshot = {"identity": {"name": "coherent", "result_id": "id", "backend_session_id": "session"},
@@ -326,6 +327,27 @@ def test_exact_decimal_snapshot_binds_every_fixture_photon_and_timing_metadata()
     report = reader.verify_source_snapshot(snapshot, fixture)
     assert report["event_times_checked"] == 3
     assert report["gti_intervals_checked"] == 1
+
+
+def test_native_clock_snapshot_rejects_a_native_tick_change():
+    snapshot, fixture = _source_snapshot()
+    observed, _ = _nicer_sample()[:2]
+    value = observed[1]
+    changed = np.nextafter(value, observed.dtype.type(np.inf))
+    if np.float64(changed) != np.float64(value):
+        changed = np.nextafter(value, observed.dtype.type(-np.inf))
+    snapshot["time"]["decimal"][1] = str(changed)
+    if np.finfo(observed.dtype).nmant > np.finfo(np.float64).nmant:
+        assert np.float64(changed) == np.float64(value)
+    with pytest.raises(AssertionError):
+        reader.verify_source_snapshot(snapshot, fixture)
+
+
+def test_native_clock_fixture_rejects_an_incompatible_significand():
+    snapshot, fixture = _source_snapshot()
+    fixture["native_clock"]["significand_bits"] += 1
+    with pytest.raises(AssertionError):
+        reader.verify_source_snapshot(snapshot, fixture)
 
 
 @pytest.mark.parametrize("timesys,timeref", [("tt", "local"), ("TDT", "LOCAL"), ("TT", "Local")])
@@ -362,6 +384,8 @@ def _real_source_export(tmp_path):
     original = observation_path()
     selected = tmp_path / "coherent.evt"
     with fits.open(original) as hdus:
+        header = hdus["EVENTS"].header
+        mjdref_components = {key: header[key] for key in ("MJDREFI", "MJDREFF")}
         rows = hdus["EVENTS"].data
         radius = 60 / (abs(hdus["EVENTS"].header["TCDLT38"]) * 3600)
         region = (rows["X"] - 500.5)**2 + (rows["Y"] - 500.5)**2 <= radius**2
@@ -381,7 +405,8 @@ def _real_source_export(tmp_path):
         "event_pi": np.asarray(expected.pi).tolist(),
         "gti": np.asarray(expected.gti, dtype=float).tolist(),
         "timing_metadata": {
-            "mjdref": str(expected.mjdref), "timesys": "TT", "timeref": "LOCAL",
+            "mjdref": mjdref_components["MJDREFI"] + mjdref_components["MJDREFF"],
+            "mjdref_components": mjdref_components, "timesys": "TT", "timeref": "LOCAL",
             "ephem": None, "barycentric_correction_applied": False, "clockapp": False,
         },
         "event_times_float64_le_sha256": hashlib.sha256(
@@ -452,8 +477,9 @@ def _hand_product(kind):
     snapshot, fixture = _source_snapshot()
     fixture.update(schema="stingray-explorer.independent-pulsar-fixture.v1", photons=3, frequency=1.0)
     epoch = str(int(fixture["gti"][0][0]))
-    times = np.asarray(fixture["event_times"]) - int(epoch)
-    intervals = np.asarray(fixture["gti"]) - int(epoch)
+    native_times, native_gtis = reader.fixture_clock_arrays(fixture)
+    times = native_times - int(epoch)
+    intervals = native_gtis.astype(np.float64) - int(epoch)
     edges = np.linspace(0, 1, 5)
     effective = {"reference_time": epoch, "nbin": 4}
     inference = {

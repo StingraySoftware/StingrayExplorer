@@ -66,8 +66,10 @@ def test_harmonic_search_and_null_select_order_at_every_trial():
     view = result["data"]
     frequencies = np.linspace(1.96, 2.02, 7)
     values, orders = independent(times, frequencies, 5)
+    # Preserve native times for both calculations and convert only the bounded
+    # phases supplied to Stingray's compiled binary64 event statistic.
     native = [
-        htest(pulse_phase(times, f), nmax=5, datatype="events") for f in frequencies
+        htest(pulse_phase(times, f).astype(np.float64), nmax=5, datatype="events") for f in frequencies
     ]
     np.testing.assert_array_equal(view["arrays"]["frequencies"], frequencies)
     np.testing.assert_array_equal(orders, [row[0] for row in native])

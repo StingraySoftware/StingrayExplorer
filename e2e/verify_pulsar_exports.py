@@ -153,16 +153,23 @@ def phase_coordinates(event_times, frequency, reference_time, phase0=0.0):
     return np.asarray(cycles - np.floor(cycles), dtype=np.float64)
 
 
+def _decimal_clock_value(value):
+    if isinstance(value, (int, np.integer)):
+        return Decimal(int(value))
+    numerator, denominator = np.asarray(value)[()].as_integer_ratio()
+    return Decimal(numerator) / Decimal(denominator)
+
+
 def decimal_phase_coordinates(event_times, frequency, reference_time, phase0=0.0):
     """Separate high-precision phase oracle for delicate clock-origin tests."""
     with localcontext() as context:
-        context.prec = 60
+        context.prec = 180
         origin = Decimal(str(reference_time))
         freq = Decimal.from_float(float(frequency))
         offset = Decimal.from_float(float(phase0))
         result = []
         for time in event_times:
-            cycles = (Decimal.from_float(float(time)) - origin) * freq + offset
+            cycles = (_decimal_clock_value(time) - origin) * freq + offset
             result.append(float(cycles % 1 if cycles >= 0 else cycles % 1 + 1) % 1)
     return np.asarray(result)
 
@@ -182,12 +189,12 @@ def direct_phase_indices(event_times, frequency, reference_time, nbin, phase0=0.
     near = np.abs(phases * nbin - np.rint(phases * nbin)) < 1e-8
     if np.any(near):
         with localcontext() as context:
-            context.prec = 60
+            context.prec = 180
             epoch = Decimal(str(reference_time))
             freq = Decimal.from_float(float(frequency))
             offset = Decimal.from_float(float(phase0))
             for index in np.flatnonzero(near):
-                cycles = (Decimal.from_float(float(event_times[index])) - epoch) * freq + offset
+                cycles = (_decimal_clock_value(event_times[index]) - epoch) * freq + offset
                 phase = cycles - cycles.to_integral_value(rounding=ROUND_FLOOR)
                 indices[index] = int((phase * nbin).to_integral_value(rounding=ROUND_FLOOR))
     return indices
@@ -237,7 +244,7 @@ def direct_phaseogram(
     *, time_edges_relative=False,
 ):
     """Time-major count and physical-exposure matrices from raw events/GTIs."""
-    times = np.asarray(event_times, dtype=float)
+    times = np.asarray(event_times)
     indices = direct_phase_indices(times, frequency, reference_time, len(phase_edges) - 1, phase0)
     coordinates = _relative_seconds(times, reference_time) if time_edges_relative else times
     rows = np.searchsorted(time_edges, coordinates, side="right") - 1
@@ -250,7 +257,7 @@ def direct_phaseogram(
     exposure_epoch = 0 if time_edges_relative else reference_time
     for left, right in zip(time_edges[:-1], time_edges[1:], strict=True):
         clipped = [
-            [max(float(start), left), min(float(stop), right)]
+            [max(start, left), min(stop, right)]
             for start, stop in intervals
             if start < right and stop > left
         ]
@@ -340,6 +347,21 @@ def native_snapshot_mjdref(fixture):
     return Decimal(str(np.longdouble(integer) + np.longdouble(fraction)))
 
 
+def fixture_clock_arrays(fixture):
+    """Use independently encoded native clocks when they differ from the wire view."""
+    native = fixture.get("native_clock")
+    if native is None:
+        return fixture["event_times"], fixture["gti"]
+    assert set(native) == {"significand_bits", "time", "gti"}
+    times, gti = (decode_exact_array(native[key]) for key in ("time", "gti"))
+    assert times.dtype.kind == gti.dtype.kind == "f"
+    assert np.finfo(times.dtype).nmant + 1 == native["significand_bits"]
+    assert np.finfo(gti.dtype).nmant + 1 == native["significand_bits"]
+    np.testing.assert_array_equal(times.astype(np.float64), fixture["event_times"])
+    np.testing.assert_array_equal(gti.astype(np.float64), fixture["gti"])
+    return times, gti
+
+
 def verify_source_snapshot(snapshot, fixture):
     """Bind each full product to every independently verified photon."""
     identity = snapshot["identity"]
@@ -347,8 +369,11 @@ def verify_source_snapshot(snapshot, fixture):
     assert all(isinstance(value, str) and value for value in identity.values())
     times = decode_exact_array(snapshot["time"])
     gti = decode_exact_array(snapshot["gti"])
-    np.testing.assert_array_equal(times, fixture["event_times"])
-    np.testing.assert_array_equal(gti, fixture["gti"])
+    expected_times, expected_gti = fixture_clock_arrays(fixture)
+    if "native_clock" in fixture:
+        assert times.dtype == expected_times.dtype and gti.dtype == expected_gti.dtype
+    np.testing.assert_array_equal(times, expected_times)
+    np.testing.assert_array_equal(gti, expected_gti)
     assert times.ndim == 1 and np.all(np.diff(times) >= 0)
     assert gti.ndim == 2 and gti.shape[1] == 2
     observed = np.zeros(len(times), dtype=bool)
@@ -600,7 +625,7 @@ def verify_product(kind, table, metadata, fixture):
     epoch, nbin = settings["reference_time"], settings["nbin"]
     assert isinstance(epoch, str) and Decimal(epoch).is_finite()
     assert isinstance(nbin, int) and 4 <= nbin <= 256
-    times, gti = fixture["event_times"], fixture["gti"]
+    times, gti = fixture_clock_arrays(fixture)
     summary = record["input_summary"]
     assert summary["input_event_count"] == summary["selected_event_count"] == len(times)
     assert summary["excluded_event_count"] == 0

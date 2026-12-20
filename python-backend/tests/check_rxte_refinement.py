@@ -91,7 +91,9 @@ def check_fold(record, times, search, exported):
 
 def compare(record, times):
     grid = np.linspace(1.96, 2.04, 21)
-    direct = [z_n_events(pulse_phase(times, freq), 2) for freq in grid]
+    # Stingray's compiled event statistic accepts binary64 reduced phases;
+    # retain native arrival precision for localization and phase calculation.
+    direct = [z_n_events(pulse_phase(times, freq).astype(np.float64), 2) for freq in grid]
     np.testing.assert_array_equal(record["arrays"]["frequencies"], grid)
     # The unbinned statistic uses all photons. The accelerated z_n_search
     # in the worked example quantizes phases to profile bins.
