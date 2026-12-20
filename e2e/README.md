@@ -655,6 +655,64 @@ status 1 indicates a failed executed check; status 2 means the executed checks
 have finished and complete qualification is still pending. Renderer and
 service checks cannot qualify a native file chooser or project reopen.
 
+### Native stored-result history and renderer recovery
+
+The separate Linux packaged driver `stored-history-native.mjs` uses actual
+GTK Open, Save As and export pickers, a private offline Xvfb/D-Bus session,
+a fresh application profile and an immutable package bound by three hashes.
+It works with existing measured RXTE M82 modeling/assessment products,
+NuSTAR 30001023002 pulsar products and measured-rate M82 simulator products.
+The input projects must be preserved copies with the recorded result IDs,
+creation times, source sessions and archive SHA-256 values.
+
+Use the source `cases.json` and `supplemental-cases.json` retained with the
+2026-12-20 Linux native evidence. Each descriptor identifies its original
+archive through `source_evidence`, an absolute local copy `path`, and the
+sha256, result IDs, creation times and original sessions expected in that
+archive. Copy or extract the listed genuine archived projects to a private
+scratch directory and update only the descriptor paths. An `additionalProject`
+record identifies a separately preserved NuSTAR archive for native additive
+Merge. Keep the original archive bytes and the hashes in the descriptors.
+
+With locked Playwright/Python available, run inside the private offline Linux
+Xvfb and D-Bus session using a short, previously unused output path:
+
+```sh
+node e2e/stored-history-native.mjs --private-xvfb \
+  --package-root /path/to/qualified/linux-unpacked \
+  --tools-dir /path/to/playwright-tools --python /path/to/locked/python \
+  --package-executable-sha256 "$app_sha256" \
+  --package-asar-sha256 "$asar_sha256" \
+  --package-backend-sha256 "$backend_sha256" \
+  --cases /path/to/cases.json --output /tmp/srh1
+```
+
+The first run covers all eight result families and four same-family pairs.
+Repeat with `--supplemental-pairs`, `supplemental-cases.json` and a new output
+path for the remaining four pairs. These runs browse the newer then earlier
+scientific result by identity, export the earlier record, preserve an unrelated
+unsent draft, save and reopen the project in a fresh profile, and compare the
+same recorded views, plots, ECSV data, masks, metadata and units without any
+scientific POST. The independent archive checker compares every scientific
+record and array and detects lost or replaced identities after native Merge.
+An interrupted run with a completed, verified original stage can resume that
+stage's fresh reopen with `--resume-evidence /path/to/prior/output`, a new
+output path, and the same exact package and input descriptors.
+
+Use `--recovery-handoff` with the first descriptor file and a new output path
+for the actual stored measured-rate simulator → Averaged Power Spectrum
+handoff. It checks the immutable light-curve identity, original Leahy
+normalization and segment length, independently derives the FFT powers and
+errors, saves a clean checkpoint, deliberately crashes only the owned
+renderer, and invokes native View → Reload. The replacement renderer must
+show the same measured result arrays and the same backend session, state
+revision and generation before clean quit. Abruptly lost unsaved renderer
+state and interrupted project publication are separate unverified cases.
+
+The historical eight-pair generator is preserved verbatim in
+`stored-results.legacy-reference.txt`; the active shared catalog helper now
+contains only its currently invoked real catalogue admission function.
+
 ### Historical workspace assertions (migration reference)
 
 The following describes the retired harness preserved, byte for byte, in
