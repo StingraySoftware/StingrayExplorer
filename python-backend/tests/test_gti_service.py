@@ -73,6 +73,7 @@ def _observe_calls(*functions):
 
 def test_inspect_reports_all_intervals_and_scientific_summary():
     state, events = _state_with_events()
+    native_epoch = np.longdouble(events.mjdref)
 
     result = GTIService(state).inspect("source")
 
@@ -84,7 +85,10 @@ def test_inspect_reports_all_intervals_and_scientific_summary():
     assert result["data"]["total_exposure_s"] == 8.0
     assert result["data"]["overall_time_span_s"] == 10.0
     assert result["data"]["duty_cycle"] == pytest.approx(0.8)
-    assert result["data"]["mjdref"] == events.mjdref
+    # The inspection result's numeric MJDREF is a JSON float64 projection.
+    # The stored EventList must retain the exact native reference epoch.
+    assert result["data"]["mjdref"] == float(native_epoch)
+    assert state.get_event_data("source").mjdref == events.mjdref == native_epoch
     assert result["data"]["provenance"]["stingray_version"] == stingray.__version__
 
 

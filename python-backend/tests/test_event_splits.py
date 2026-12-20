@@ -184,7 +184,15 @@ def _relative_rxte_slice(state, anchor, stop):
     # Express the observation in elapsed seconds relative to an actual
     # arrival. Apply one common translation to all photons and GTIs.
     raw = reference_events()
-    relative = raw.shift(-raw.time[1600]).shift(anchor)
+    # These decimal controls specifically exercise the binary64 timestamp
+    # grid. The original FITS arrivals and both GTI edges are exactly
+    # representable there, including TIMEPIXR's photon-centering offset.
+    raw_time = np.asarray(raw.time, dtype=np.float64)
+    raw_gti = np.asarray(raw.gti, dtype=np.float64)
+    np.testing.assert_array_equal(raw_time, raw.time)
+    np.testing.assert_array_equal(raw_gti, raw.gti)
+    raw.time, raw.gti = raw_time, raw_gti
+    relative = raw.shift(-float(raw_time[1600])).shift(anchor)
     assert relative.gti[0, 0] < 0 < stop < relative.gti[0, 1]
     events = relative.apply_mask((relative.time >= 0) & (relative.time <= stop))
     events.gti = [[0, stop]]
@@ -218,6 +226,43 @@ def test_decimal_duration_preserves_a_real_tail_and_tied_boundary(anchor, part):
     assert len(response["data"]["products"]) == 10
     assert state.get_event_data(part).time[0] == anchor
     np.testing.assert_array_equal(state.get_event_data("tiny_10").gti, [[0.9, end]])
+
+
+def test_native_clock_split_retains_exact_translated_arrivals():
+    state = StateManager()
+    raw = reference_events()
+    # Translate the genuine measured clock by one native representable step.
+    # The same photon is the boundary on each ABI, including binary128.
+    center = np.longdouble(raw.time[61])
+    offset = np.nextafter(center, np.longdouble(np.inf)) - center
+    raw.high_precision = True
+    translated = raw.shift(offset)
+    expected_time = np.asarray(raw.time, dtype=np.longdouble) + offset
+    np.testing.assert_array_equal(translated.time, expected_time)
+    start = translated.time[61] - STEP
+    edges = start + np.arange(4, dtype=np.longdouble) * STEP
+    assert translated.gti[0, 0] <= edges[0] < edges[-1] <= translated.gti[0, 1]
+    if np.finfo(np.longdouble).nmant > np.finfo(np.float64).nmant:
+        assert np.any(edges != edges.astype(np.float64))
+    keep = (translated.time >= edges[0]) & (translated.time < edges[-1])
+    events = translated.apply_mask(keep, inplace=False)
+    events.gti = edges[[0, -1]].reshape(1, 2)
+    state.add_event_data("measured", events)
+    request = EventSplitRequest(
+        event_list_name="measured", expected_dataset_id=state.get_event_identity("measured"),
+        method="time", duration=STEP, prefix="native",
+    )
+    result = EventSplitService(state).run(request)
+    assert result["success"], result
+    assert len(result["data"]["products"]) == 3
+    assert result["data"]["excluded"] == 0
+    for index, (first, last) in enumerate(zip(edges[:-1], edges[1:], strict=True)):
+        child = state.get_event_data(f"native_{index + 1:02}")
+        selected = (events.time >= first) & (events.time < last)
+        np.testing.assert_array_equal(child.gti, [[first, last]])
+        for name in ("time", "pi", "energy", "detector_id"):
+            np.testing.assert_array_equal(getattr(child, name), getattr(events, name)[selected])
+    assert translated.time[61] in state.get_event_data("native_02").time
 
 
 def test_tied_crab_arrivals_both_follow_the_half_open_boundary():

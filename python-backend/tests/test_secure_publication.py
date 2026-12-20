@@ -756,6 +756,7 @@ def _curve_transforms_project_and_scientific_exports(tmp_path):
     from services.project_service import ProjectService
     from services.state_manager import StateManager
     from tests.test_curve_transforms import apply, install
+    from tests.extended_precision import rebuild_column
 
     state = StateManager()
     args = install(state)
@@ -793,8 +794,11 @@ def _curve_transforms_project_and_scientific_exports(tmp_path):
         table = Table.read(path, format="ascii.ecsv")
         assert table.meta["result_identity"] == original.result_identity
         for key in ("time", "counts", "counts_err", "frac_exp", "bg_counts", "bg_ratio"):
-            np.testing.assert_array_equal(getattr(curve, key), getattr(original, key))
-            np.testing.assert_array_equal(table[key], getattr(original, key))
+            expected = getattr(original, key)
+            np.testing.assert_array_equal(getattr(curve, key), expected)
+            if f"{key}_residual1" in table.colnames:
+                np.testing.assert_array_equal(table[key], np.asarray(expected, dtype=np.float64))
+            np.testing.assert_array_equal(rebuild_column(table, key), expected)
 
 
 @requires_posix_publication

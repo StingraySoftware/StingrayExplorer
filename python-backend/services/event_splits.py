@@ -1,7 +1,7 @@
 """Lossless detector partitions and half-open, exposure-aware time partitions."""
 
 from copy import copy
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import Literal
 
 import numpy as np
@@ -41,6 +41,18 @@ class EventSplitRequest(BaseModel):
         if issue:
             raise ValueError(issue)
         return self
+
+
+def _wider_than_float64(values):
+    """Storage in longdouble does not itself imply a wider measured clock."""
+    if values.dtype.kind == "f" and values.dtype.itemsize <= 8:
+        return False
+    with np.errstate(over="ignore", under="ignore"):
+        for start in range(0, len(values), 65536):
+            native = np.asarray(values[start : start + 65536], dtype=np.longdouble)
+            if np.any(native != native.astype(np.float64)):
+                return True
+    return False
 
 
 def _groups(events, request):
@@ -93,24 +105,33 @@ def _groups(events, request):
         # 0.3 by three in binary64 would create a spurious fourth window at
         # 0.9. Round each edge once to the observation's timestamp precision.
         step = Decimal(str(request.duration))
-        extended = times.dtype.itemsize > 8 or any(
-            np.longdouble(float(bound)) != bound for bound in (first, last)
+        extended = np.finfo(np.longdouble).nmant > np.finfo(np.float64).nmant and (
+            getattr(events, "high_precision", False)
+            or _wider_than_float64(times)
+            or _wider_than_float64(intervals)
         )
         origin = Decimal(str(first if extended else float(first)))
         finish = Decimal(str(last if extended else float(last)))
         edges = [first]
-        for index in range(1, MAX_PARTS + 1):
-            target = origin + step * index
-            if target >= finish:
-                edge = last
-            else:
-                edge = np.longdouble(str(target) if extended else float(target))
-                edge = min(edge, last)
-            if edge <= edges[-1]:
-                raise ValueError("Duration is below the available timestamp precision")
-            edges.append(edge)
-            if edge == last:
-                break
+        # Preserve every decimal place in origin + step * index, including
+        # IEEE binary128's greater than 28 significant digits. The multiplier
+        # is at most two decimal digits and addition can carry one more.
+        exponent = min(origin.as_tuple().exponent, step.as_tuple().exponent)
+        highest = max(origin.adjusted(), step.adjusted() + 2)
+        with localcontext() as context:
+            context.prec = max(context.prec, highest - exponent + 3)
+            for index in range(1, MAX_PARTS + 1):
+                target = origin + step * index
+                if target >= finish:
+                    edge = last
+                else:
+                    edge = np.longdouble(str(target) if extended else float(target))
+                    edge = min(edge, last)
+                if edge <= edges[-1]:
+                    raise ValueError("Duration is below the available timestamp precision")
+                edges.append(edge)
+                if edge == last:
+                    break
         if edges[-1] < last:
             raise ValueError("Choose a longer duration for at most 64 time windows")
         windows = np.column_stack((edges[:-1], edges[1:]))
