@@ -1,11 +1,14 @@
 /** Renderer ingestion races, selection, and exports against actual mission routes. */
-import { act, screen, waitFor, within, cleanup } from '@testing-library/react';
+import { act, screen, waitFor, within, cleanup, render } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
 import { StrictMode, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router';
+import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { existsSync, statSync } from 'node:fs';
 import { basename } from 'node:path';
+import { dataApi } from '@/api/dataApi';
+import GTIPage from '@/pages/Utilities/GTI';
 import DataIngestionPage, { getLastLoadedFiles, mergeGrantedSelections, saveLastLoadedFiles } from '@/pages/DataIngestion';
 import LightcurveFilePanel from '@/pages/DataIngestion/LightcurveFilePanel';
 import { renderWithProviders } from '@/test/testUtils';
@@ -388,6 +391,64 @@ it('correlates actual redacted batch sizes by request order when basenames colli
   expect(screen.getByRole('button', { name: 'Remove file 2, shared.fits' })).toBeEnabled();
   expect(await within(inputs[0].closest('.MuiListItem-root') as HTMLElement).findByText(first)).toBeVisible();
   expect(await within(inputs[1].closest('.MuiListItem-root') as HTMLElement).findByText(second)).toBeVisible();
+});
+
+it('invalidates the real EventList catalogue after deletion and clearing across pages', async () => {
+  await backend.seed('rxte', 'nicer');
+  const original = (await dataApi.listEventLists()).data ?? [];
+  const rxte = original.find(item => item.name === 'rxte');
+  const nicer = original.find(item => item.name === 'nicer');
+  expect(rxte).toMatchObject({ n_events: 3518, dataset_id: expect.any(String) });
+  expect(nicer).toMatchObject({ n_events: 88403, dataset_id: expect.any(String) });
+  // Retain the production query cache across route unmounts. The ordinary
+  // component-test wrapper immediately discards unobserved queries.
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(<QueryClientProvider client={queryClient}><BackendStatusProvider source={backend.source}>
+    <MemoryRouter initialEntries={['/utilities/gti']}>
+      <Link to="/data-ingestion">Open Data Ingestion</Link>
+      <Link to="/utilities/gti">Open GTI workbench</Link>
+      <Routes>
+        <Route path="/data-ingestion" element={<DataIngestionPage />} />
+        <Route path="/utilities/gti" element={<GTIPage />} />
+      </Routes>
+    </MemoryRouter>
+  </BackendStatusProvider></QueryClientProvider>);
+  try {
+    const inspect = () => within(screen.getByRole('tabpanel')).getByRole('button', { name: 'Inspect effective GTIs' });
+    const selector = () => within(screen.getByRole('tabpanel')).getByRole('combobox', { name: 'Event list to inspect' });
+    await screen.findByRole('combobox', { name: 'Event list to inspect' });
+    await waitFor(() => expect(selector()).not.toHaveAttribute('aria-disabled', 'true'));
+    await userEvent.click(selector());
+    await userEvent.click(await screen.findByRole('option', { name: /rxte/ }));
+    await userEvent.click(inspect());
+    await within(screen.getByRole('tabpanel')).findByRole('table', { name: 'Effective GTIs — exact intervals' });
+    expect(await count('/api/utilities/gti/inspect')).toBe(1);
+    await userEvent.click(screen.getByRole('link', { name: 'Open Data Ingestion' }));
+    const row = (await screen.findByText('rxte', { exact: true })).closest('li') as HTMLElement;
+    await userEvent.click(within(row).getByRole('button', { name: 'Delete', exact: true }));
+    await waitFor(() => expect(screen.queryByText('rxte', { exact: true })).toBeNull());
+    expect(screen.getByText('nicer', { exact: true })).toBeVisible();
+    expect((await dataApi.listEventLists()).data).toEqual([nicer]);
+    await userEvent.click(screen.getByRole('link', { name: 'Open GTI workbench' }));
+    await waitFor(() => expect(inspect()).toBeDisabled());
+    expect(selector()).not.toHaveTextContent('rxte');
+    await userEvent.click(selector());
+    expect(screen.queryByRole('option', { name: /rxte/ })).toBeNull();
+    await userEvent.click(await screen.findByRole('option', { name: /nicer/ }));
+    expect(inspect()).toBeEnabled();
+    expect(await count('/api/utilities/gti/inspect')).toBe(1);
+    await userEvent.click(screen.getByRole('link', { name: 'Open Data Ingestion' }));
+    await screen.findByText('nicer', { exact: true });
+    await userEvent.click(screen.getByRole('button', { name: 'Clear All', exact: true }));
+    await screen.findByText(/No event lists loaded yet/);
+    expect((await dataApi.listEventLists()).data).toEqual([]);
+    await userEvent.click(screen.getByRole('link', { name: 'Open GTI workbench' }));
+    await waitFor(() => expect(inspect()).toBeDisabled());
+    expect(within(screen.getByRole('tabpanel')).getByText(/No event lists loaded/)).toBeVisible();
+  } finally {
+    view.unmount();
+    queryClient.clear();
+  }
 });
 
 it('uses actual export capabilities and writes ECSV with a native write grant', async () => {

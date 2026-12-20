@@ -1,6 +1,7 @@
 import { ingestionFields } from '@/api/workbenchFields';
 import { onWorkspaceRestored, useWorkspaceState } from '@/api/workspaceSession';
-import React, { useState, useEffect, useEffectEvent, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useEffectEvent, useCallback, useRef, useContext } from 'react';
+import { QueryClientContext } from '@tanstack/react-query';
 import { useLocation, useNavigate } from 'react-router';
 import {
   Box,
@@ -90,6 +91,7 @@ import ShowChartIcon from '@mui/icons-material/ShowChart';
 import { apiClient } from '@/api/client';
 import { useUIStore } from '@/store/uiStore';
 import { useJobStore } from '@/store/jobStore';
+import { EVENT_LISTS_QUERY_KEY } from '@/hooks/useEventLists';
 import { captureBackendEpoch, isBackendEpochCurrent, subscribeBackendEpoch } from '@/api/backendEpoch';
 
 type AlertSeverity = 'success' | 'error' | 'warning' | 'info';
@@ -229,6 +231,7 @@ export const mergeGrantedSelections = (
 const DataIngestionPage: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
+  const queryClient = useContext(QueryClientContext);
   const mounted = useRef(true);
   const nativeDialogRequest = useRef(0);
   const selectionRevision = useRef(0);
@@ -1192,17 +1195,22 @@ const DataIngestionPage: React.FC = () => {
 
   // Handle deleting an event list
   const handleDeleteEventList = async (name: string, datasetId?: string): Promise<void> => {
+    const epoch = captureBackendEpoch();
     try {
       await apiClient.getPort();
+      if (!isBackendEpochCurrent(epoch)) return;
       const response = await dataApi.deleteEventList(name, datasetId);
+      if (!isBackendEpochCurrent(epoch)) return;
 
       if (response.success) {
         showAlert(`Event List '${name}' deleted`, 'success', 'Data Deleted');
+        void queryClient?.invalidateQueries({ queryKey: EVENT_LISTS_QUERY_KEY });
         await fetchEventLists();
       } else {
         showAlert(response.message || 'Failed to delete Event List', 'error', 'Delete Failed');
       }
     } catch (error) {
+      if (!isBackendEpochCurrent(epoch)) return;
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
       showAlert(`Error: ${errorMessage}`, 'error', 'Delete Error');
     }
@@ -1321,17 +1329,22 @@ const DataIngestionPage: React.FC = () => {
       return;
     }
 
+    const epoch = captureBackendEpoch();
     try {
       await apiClient.getPort();
+      if (!isBackendEpochCurrent(epoch)) return;
       const response = await dataApi.clearAllEventLists();
+      if (!isBackendEpochCurrent(epoch)) return;
 
       if (response.success) {
         showAlert(response.message || 'All event lists cleared', 'success', 'Data Cleared');
+        void queryClient?.invalidateQueries({ queryKey: EVENT_LISTS_QUERY_KEY });
         await fetchEventLists();
       } else {
         showAlert(response.message || 'Failed to clear event lists', 'error', 'Clear Failed');
       }
     } catch (error) {
+      if (!isBackendEpochCurrent(epoch)) return;
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
       showAlert(`Error: ${errorMessage}`, 'error', 'Clear Error');
     }

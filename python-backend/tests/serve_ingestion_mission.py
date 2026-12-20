@@ -18,7 +18,7 @@ from astropy.table import Table
 import uvicorn
 import numpy as np
 
-from routes import data_routes, io_utility_routes, job_routes, lightcurve_routes
+from routes import data_routes, gti_routes, io_utility_routes, job_routes, lightcurve_routes
 from services.data_service import DataService
 from services.job_manager import JobManager
 from services.state_manager import StateManager
@@ -148,6 +148,9 @@ async def run():
     app.state.performance_monitor = None
     routes = (
         ("/api/data/", data_routes.list_event_lists, "GET"),
+        ("/api/data/", data_routes.clear_all_event_lists, "DELETE"),
+        ("/api/data/{name}", data_routes.delete_event_list, "DELETE"),
+        ("/api/utilities/gti/inspect", gti_routes.inspect, "POST"),
         ("/api/data/check-size", data_routes.check_file_size, "POST"),
         ("/api/data/check-batch-size", data_routes.check_batch_file_size, "POST"),
         ("/api/data/metadata", data_routes.get_file_metadata, "POST"),
