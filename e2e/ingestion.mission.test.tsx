@@ -307,19 +307,38 @@ it('does not clear a new selection when an older actual load submission returns'
 it('refreshes real loaded observations on a real job terminal event only once', async () => {
   mount(<LiveJobs><DataIngestionPage /></LiveJobs>);
   await waitFor(() => expect(useJobStore.getState().isConnected).toBe(true));
-  await waitFor(async () => expect(await count(listPath)).toBeGreaterThan(0));
+  expect(await screen.findByText(/No event lists loaded yet/)).toBeVisible();
   const before = await count(listPath);
-  const [file] = await backend.select('rxte');
-  const submitted = await jobApi.submitLoadJob({ file_path: file.path, file_grant: file.grant, name: 'm82-loaded', fmt: 'ogip' });
-  expect(submitted.success).toBe(true);
-  expect(await screen.findByText('m82-loaded', {}, { timeout: 20_000 })).toBeVisible();
-  expect(screen.getByText('3,518 events')).toBeVisible();
-  const job = useJobStore.getState().jobs[submitted.data!.id];
-  expect(job.status).toBe('completed');
-  const after = await count(listPath);
-  expect(after).toBeGreaterThan(before);
-  act(() => { useJobStore.getState().upsertJob({ ...job }); useJobStore.getState().removeJob(job.id); });
-  expect(await count(listPath)).toBe(after);
+  const refresh = await backend.hold(listPath);
+  try {
+    const [file] = await backend.select('rxte');
+    const submitted = await jobApi.submitLoadJob({ file_path: file.path, file_grant: file.grant, name: 'm82-loaded', fmt: 'ogip' });
+    expect(submitted.success).toBe(true);
+    // The local catalogue makes one read on completion. Hold its actual
+    // response before the nonempty catalogue can mount any source selectors.
+    expect(await refresh.received()).toBe(200);
+    expect(await count(listPath)).toBe(before + 1);
+    await act(async () => { await refresh.release(); });
+    expect(await screen.findByText('m82-loaded', {}, { timeout: 20_000 })).toBeVisible();
+    expect(screen.getByText('3,518 events')).toBeVisible();
+    const job = useJobStore.getState().jobs[submitted.data!.id];
+    expect(job.status).toBe('completed');
+
+    // The new derived event panel uses a separate shared query. Its first
+    // read may still be in flight when the catalogue row becomes visible.
+    const selector = await screen.findByRole('combobox', { name: 'Source event list' });
+    await waitFor(() => expect(selector).not.toHaveAttribute('aria-disabled', 'true'));
+    await userEvent.click(selector);
+    expect(await screen.findByRole('option', { name: 'm82-loaded (3,518 events)' })).toBeVisible();
+    await userEvent.keyboard('{Escape}');
+    const after = await count(listPath);
+    expect(after).toBe(before + 2);
+    await act(async () => {
+      useJobStore.getState().upsertJob({ ...job });
+      useJobStore.getState().removeJob(job.id);
+    });
+    expect(await count(listPath)).toBe(after);
+  } finally { await refresh.release(); }
 });
 
 it('persists actual path hints without storing signed read grants', async () => {
