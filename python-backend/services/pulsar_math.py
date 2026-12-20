@@ -426,10 +426,18 @@ def _exposure_fraction(intervals, frequency, nbin, reference=Fraction(0)):
         if end > 1:
             arcs.append((Fraction(0), end - 1))
         for left, right in arcs:
-            for index in range(nbin):
-                width = min(right, edges[index + 1]) - max(left, edges[index])
-                if width > 0:
-                    result[index] += float(width / f)
+            first_bin = int(left * nbin)
+            scaled_right = right * nbin
+            last_bin = (scaled_right.numerator - 1) // scaled_right.denominator
+            if first_bin == last_bin:
+                result[first_bin] += float((right - left) / f)
+            else:
+                # Add the exact boundary intersections and the identical
+                # complete-bin contributions in their original arc order.
+                result[first_bin] += float((edges[first_bin + 1] - left) / f)
+                if first_bin + 1 < last_bin:
+                    result[first_bin + 1 : last_bin] += float(edges[1] / f)
+                result[last_bin] += float((right - edges[last_bin]) / f)
     if not np.isfinite(result).all():
         raise ValueError("Phase exposure is not finitely representable")
     return result

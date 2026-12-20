@@ -6,7 +6,9 @@ epoch in Explorer and Stingray; they are not barycentric spin measurements.
 """
 
 import json
+from fractions import Fraction
 from pathlib import Path
+import sys
 
 import numpy as np
 import pytest
@@ -14,6 +16,7 @@ from scipy.optimize import brentq
 from stingray.pulse.pulsar import ef_profile_stat, phase_exposure, pulse_phase, z_n_events
 
 from services.data_service import DataService
+from services.pulsar_math import _exposure_fraction
 from services.pulsar_service import PulsarService
 from services.state_manager import StateManager
 from services.utility_helpers import GrantedReadFile
@@ -34,6 +37,99 @@ def independent_exposure(intervals, frequency, nbin):
         for lo, hi in parts:
             expected += np.maximum(0, np.minimum(edges[1:], hi) - np.maximum(edges[:-1], lo))
     return np.asarray(expected / frequency, dtype=float)
+
+
+def _all_bin_fraction_exposure(intervals, frequency, nbin, reference):
+    """Independent exact per-bin intersections in the saved result's addition order."""
+    result = np.zeros(nbin)
+    f = Fraction(*frequency.as_integer_ratio())
+    edges = [Fraction(index, nbin) for index in range(nbin + 1)]
+    for start, stop in intervals:
+        start = Fraction(*start.as_integer_ratio())
+        stop = Fraction(*stop.as_integer_ratio())
+        first = (start - reference) * f
+        length = (stop - start) * f
+        whole = length.numerator // length.denominator
+        remainder = length - whole
+        result += float(Fraction(whole, nbin) / f)
+        if remainder:
+            phase = first % 1
+            end = phase + remainder
+            arcs = [(phase, min(end, Fraction(1)))]
+            if end > 1:
+                arcs.append((Fraction(0), end - 1))
+            for left, right in arcs:
+                for index in range(nbin):
+                    width = min(right, edges[index + 1]) - max(left, edges[index])
+                    if width > 0:
+                        result[index] += float(width / f)
+    return result
+
+
+def _fraction_comparisons(calculate):
+    """Count actual rational comparisons without replacing any math function."""
+    count = 0
+    comparisons = {Fraction.__lt__.__code__, Fraction.__gt__.__code__}
+
+    def observe(frame, event, arg):
+        nonlocal count
+        if event == "call" and frame.f_code in comparisons:
+            count += 1
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        result = calculate()
+    finally:
+        sys.setprofile(previous)
+    return result, count
+
+
+def test_exact_phase_exposure_preserves_measured_gtis_and_bounds_fraction_work():
+    events = reference_events("A")
+    intervals = events.gti
+    reference = Fraction(EPOCH)
+    assert len(intervals) == 153
+    for nbin in (4, 17, 64, 256):
+        for frequency in (FREQUENCY, np.nextafter(FREQUENCY, np.inf), 1e-12):
+            expected = _all_bin_fraction_exposure(intervals, frequency, nbin, reference)
+            actual = _exposure_fraction(intervals, frequency, nbin, reference)
+            np.testing.assert_array_equal(actual, expected)
+            np.testing.assert_array_equal(np.signbit(actual), np.signbit(expected))
+
+    # Compare real operation counts, rather than brittle CI wall time. The
+    # full-bin contribution is constant within each actually intersected arc.
+    selected = intervals[:4]
+    actual, optimized = _fraction_comparisons(
+        lambda: _exposure_fraction(selected, FREQUENCY, 256, reference)
+    )
+    expected, all_bins = _fraction_comparisons(
+        lambda: _all_bin_fraction_exposure(selected, FREQUENCY, 256, reference)
+    )
+    np.testing.assert_array_equal(actual, expected)
+    assert optimized < all_bins / 2
+
+
+def test_exact_phase_exposure_retains_internal_edge_behavior_on_measured_times():
+    events = reference_events("A")
+    measured = events.gti[:1]
+    reference = Fraction(EPOCH)
+    # Deliberately use the real endpoints for empty/reversed/zero-width
+    # intervals. Public admission rejects invalid intervals before this helper.
+    for intervals in (measured[:0], measured, measured[:, ::-1], measured[:, [0, 0]]):
+        for frequency in (FREQUENCY, -FREQUENCY, np.nextafter(0.0, 1.0)):
+            try:
+                expected = _all_bin_fraction_exposure(intervals, frequency, 17, reference)
+            except OverflowError:
+                with pytest.raises(OverflowError):
+                    _exposure_fraction(intervals, frequency, 17, reference)
+            else:
+                actual = _exposure_fraction(intervals, frequency, 17, reference)
+                np.testing.assert_array_equal(actual, expected)
+                np.testing.assert_array_equal(np.signbit(actual), np.signbit(expected))
+    np.testing.assert_array_equal(_exposure_fraction(measured[:0], 0.0, 17), np.zeros(17))
+    with pytest.raises(ZeroDivisionError):
+        _exposure_fraction(measured, 0.0, 17, reference)
 
 
 def independent_peak(times, low, high, nharm=2):
