@@ -556,11 +556,18 @@ def _validate_numerical_product(record, kind):
             _fail("valid phase exposure")
         rate = array("rate" + suffix, shape)
         error = array("rate_error" + suffix, shape)
+        # Integral-valued exposure is a valid JSON representation. Rates
+        # and errors still require floating division; keep any native
+        # floating exposure precision when allocating the output.
+        rate_dtype = exposure.dtype if exposure.dtype.kind == "f" else np.float64
         expected_rate = np.divide(
-            counts, exposure, out=np.zeros_like(exposure), where=valid
+            counts, exposure, out=np.zeros_like(exposure, dtype=rate_dtype), where=valid
         )
         expected_error = np.divide(
-            np.sqrt(counts), exposure, out=np.zeros_like(exposure), where=valid
+            np.sqrt(counts),
+            exposure,
+            out=np.zeros_like(exposure, dtype=rate_dtype),
+            where=valid,
         )
         close(rate, expected_rate, "count/exposure rate", atol=0)
         close(error, expected_error, "Poisson descriptive error", atol=0)
@@ -1182,16 +1189,26 @@ def _validate_view_structure(view):
             or np.any((counts > 0) & ~valid)
         ):
             _fail("display count/exposure validity")
+        # The renderer serializes whole-second exposures as integer tokens.
+        rate_dtype = exposure.dtype if exposure.dtype.kind == "f" else np.float64
         close(
             array("rate" + suffix, counts.shape),
-            np.divide(counts, exposure, out=np.zeros_like(exposure), where=valid),
+            np.divide(
+                counts,
+                exposure,
+                out=np.zeros_like(exposure, dtype=rate_dtype),
+                where=valid,
+            ),
             "rate",
             atol=0,
         )
         close(
             array("rate_error" + suffix, counts.shape),
             np.divide(
-                np.sqrt(counts), exposure, out=np.zeros_like(exposure), where=valid
+                np.sqrt(counts),
+                exposure,
+                out=np.zeros_like(exposure, dtype=rate_dtype),
+                where=valid,
             ),
             "descriptive error",
             atol=0,

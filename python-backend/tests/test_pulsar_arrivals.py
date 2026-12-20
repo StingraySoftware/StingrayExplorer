@@ -2,6 +2,8 @@
 
 from copy import deepcopy
 from decimal import Decimal
+import hashlib
+import json
 
 from astropy import units as u
 import numpy as np
@@ -19,7 +21,7 @@ from tests.mission_session import grant, grant_session as grant_session
 from tests.pulsar_export_reference import _assert_complete_export, _read_export
 
 
-def _measured_arrivals(frequency, conditional):
+def _measured_arrivals(frequency, conditional, *, selected_only=False):
     raw = reference_events()
     origin = raw.gti[0, 0]
     seconds = raw.time - origin
@@ -28,8 +30,14 @@ def _measured_arrivals(frequency, conditional):
     keep = (
         ((seconds % 1 >= 0.125) & (seconds % 1 < 0.375)) if conditional else raw.pi < 64
     )
-    source = raw.apply_mask(keep, inplace=False)
     windows = np.array([[0, 16], [32, 48]])
+    if selected_only:
+        # Match the actual native derived-event selection: only photons in
+        # the two declared half-open observed intervals enter the source.
+        keep &= np.logical_or.reduce(
+            [(seconds >= start) & (seconds < stop) for start, stop in windows]
+        )
+    source = raw.apply_mask(keep, inplace=False)
     source.gti = origin + windows
     assert source.gti[-1, 1] < raw.gti[0, 1]
     state = StateManager()
@@ -158,6 +166,134 @@ def test_arrival_export_preserves_masked_rows_and_offsets(
     tmp_path, grant_session, format_name
 ):
     grant_session.submit(_reopen_export, tmp_path, format_name).result()
+
+
+def _native_json_numbers(value):
+    """Preserve actual JS Number values through the JSON wire representation.
+
+    JSON.stringify writes integral finite Numbers as integer tokens, even
+    when the backend originally returned a float (for example 1.0 or 0.0).
+    Keep the observed scientific values, including the zero-exposure mask.
+    """
+
+    def number(token):
+        value = float(token)
+        return int(value) if value.is_integer() and abs(value) < 1e21 else value
+
+    return json.loads(json.dumps(value, allow_nan=False), parse_float=number)
+
+
+def test_complete_measured_arrival_product_accepts_integral_exposure_json():
+    state, _ = _measured_arrivals(0.25, False)
+    record = deepcopy(state.get_analysis_result("arrivals"))
+    for key in ("exposure", "exposure_matrix"):
+        wire = _native_json_numbers(np.asarray(record["arrays"][key]).tolist())
+        assert np.asarray(wire).dtype.kind == "i"
+        np.testing.assert_array_equal(wire, record["arrays"][key])
+        record["arrays"][key] = wire
+    validate_pulsar_product(record)
+
+
+def _save_actual_integral_renderer(tmp_path):
+    from tests.test_pulsar_independent_persistence import (
+        _assert_fold_physics,
+        _exact_tree,
+        _renderer,
+    )
+
+    state, view = _measured_arrivals(0.25, False, selected_only=True)
+    source_id = state.get_event_identity("source")
+    source = state.get_event_data("source")
+    settings = view["settings"]["effective"]
+    assert len(source.time) == view["input_summary"]["selected_event_count"] == 609
+    for name, frequency in (("integral_fold", 0.25), ("fractional_fold", 0.27)):
+        answer = PulsarService(state).fold(
+            dict(
+                event_list_name="source",
+                expected_event_list_id=source_id,
+                reference_time=settings["reference_time"],
+                frequency=frequency,
+                nbin=16,
+                output_name=name,
+            )
+        )
+        assert answer["success"], answer
+        _assert_fold_physics(state.get_analysis_result(name))
+
+    names = ("arrivals", "integral_fold", "fractional_fold")
+    originals = {name: deepcopy(state.get_analysis_result(name)) for name in names}
+    renderer = _renderer(state, names)
+    wire = _native_json_numbers(renderer)
+    assert (
+        np.asarray(wire["arrivals"]["result"]["arrays"]["exposure_matrix"]).dtype.kind
+        == "i"
+    )
+    assert (
+        np.asarray(wire["integral_fold"]["result"]["arrays"]["exposure"]).dtype.kind
+        == "i"
+    )
+    assert (
+        np.asarray(wire["fractional_fold"]["result"]["arrays"]["exposure"]).dtype.kind
+        == "f"
+    )
+    assert wire == renderer
+    workspace = {
+        "version": 1,
+        "fields": {"Pulsar:unsentName": "next_arrival"},
+        "path": "/pulsar/phaseogram",
+    }
+    path = tmp_path / "actual-arrivals.srproj"
+    saved = ProjectService(state).save(str(path), grant(path, "write"), wire, workspace)
+    assert saved["success"], saved
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    restored = StateManager()
+    opened = ProjectService(restored).reopen(str(path), grant(path, "read"))
+    assert opened["success"], opened
+    assert opened["data"]["renderer"] == wire
+    assert opened["data"]["workspace"] == workspace
+    assert restored.get_event_identity("source") == source_id
+    for field in ("time", "pi", "gti"):
+        np.testing.assert_array_equal(
+            getattr(restored.get_event_data("source"), field), getattr(source, field)
+        )
+    for name in names:
+        record = restored.get_analysis_result(name)
+        _exact_tree(record, originals[name])
+        validate_pulsar_view(wire[name]["result"], record)
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
+
+    record = restored.get_analysis_result("arrivals")
+    assert [row["status"] for row in record["arrival_times"]] == [
+        "measured",
+        "no_exposure",
+        "weak_fundamental",
+    ]
+    destination = tmp_path / "actual-arrivals.ecsv"
+    exported = IOUtilityService(restored).export_object(
+        "analysis_result",
+        "arrivals",
+        "ecsv",
+        str(destination),
+        grant(destination, "write"),
+        expected_result_id=record["result_id"],
+    )
+    assert exported["success"], exported
+    table, metadata = _read_export(destination, "ecsv")
+    _assert_complete_export(record, table, metadata)
+    assert metadata["pulsar_product"]["arrival_times"] == record["arrival_times"]
+    for column in ("time_offset", "time_error", "phase", "phase_error", "cycle"):
+        actual = np.ma.asarray(table["toa_" + column])
+        np.testing.assert_array_equal(np.ma.getmaskarray(actual), [False, True, True])
+        np.testing.assert_array_equal(
+            actual.compressed(), [record["arrival_times"][0][column]]
+        )
+    assert table["toa_time_error"].unit == table["toa_time_offset"].unit == u.s
+
+
+def test_native_integral_exposure_renderer_saves_and_reopens_measured_arrivals_and_fold(
+    tmp_path, grant_session
+):
+    grant_session.submit(_save_actual_integral_renderer, tmp_path).result(timeout=60)
 
 
 def test_arrivals_follow_spin_derivatives_at_the_instantaneous_frequency():
