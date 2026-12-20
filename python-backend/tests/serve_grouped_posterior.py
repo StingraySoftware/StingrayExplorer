@@ -18,6 +18,7 @@ from routes.posterior_routes import (
 from services.data_service import DataService
 from services.job_manager import JobManager
 from services.posterior_service import PosteriorService
+from tests.mission_worker_stdio import isolated_worker_standard_input
 from tests.mission_grouped_psd import fit_grouped, posterior_request
 
 
@@ -108,5 +109,5 @@ async def run():
 
 
 if __name__ == "__main__":
-    with redirect_stdout(sys.stderr):
+    with isolated_worker_standard_input(), redirect_stdout(sys.stderr):
         asyncio.run(run())

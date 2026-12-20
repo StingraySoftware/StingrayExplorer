@@ -29,6 +29,7 @@ from services.data_service import DataService
 from services.job_manager import JobManager
 from services.job_memory import JobMemoryBudget
 from services.state_manager import StateManager
+from tests.mission_worker_stdio import isolated_worker_standard_input
 from tests.mission_dashboard import observations, independent_dashboard
 from tests.mission_rxte import observed_window
 from tests.mission_session import _start_session, grant
@@ -265,6 +266,7 @@ async def run(directory):
 
 if __name__ == "__main__":
     with (
+        isolated_worker_standard_input(),
         TemporaryDirectory(prefix="dashboard-renderer-") as temporary,
         redirect_stdout(sys.stderr),
     ):

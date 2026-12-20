@@ -21,6 +21,7 @@ from routes import data_routes, job_routes, mission_io_routes, project_routes, s
 from routes import log_routes
 from services.event_selection import EventSelectionError
 from services.project_service import decode
+from tests.mission_worker_stdio import isolated_worker_standard_input
 from tests.mission_rxte import OBSERVATION, reference_events
 from tests.mission_session import _start_session, grant
 from tests.test_job_stream_delivery import mission_jobs
@@ -378,5 +379,5 @@ async def run(*, renderer_common=False):
 
 
 if __name__ == "__main__":
-    with redirect_stdout(sys.stderr):
+    with isolated_worker_standard_input(), redirect_stdout(sys.stderr):
         asyncio.run(run())

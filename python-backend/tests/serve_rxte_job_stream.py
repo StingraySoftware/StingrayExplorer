@@ -16,6 +16,7 @@ from routes.job_routes import cancel_job, get_job, get_job_partials, get_job_res
 from routes.mission_io_routes import convert_pi_to_energy
 from routes.spectrum_routes import create_dynamical_power_spectrum
 from services.job_manager import MAX_COMPLETED_JOBS, MAX_STREAM_UPDATES
+from tests.mission_worker_stdio import isolated_worker_standard_input
 from tests.mission_rxte import OBSERVATION
 from tests.mission_session import _start_session, grant
 from tests.test_job_stream_delivery import mission_jobs
@@ -338,5 +339,5 @@ async def run():
 
 
 if __name__ == "__main__":
-    with redirect_stdout(sys.stderr):
+    with isolated_worker_standard_input(), redirect_stdout(sys.stderr):
         asyncio.run(run())

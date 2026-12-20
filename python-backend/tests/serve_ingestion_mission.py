@@ -23,6 +23,7 @@ from services.data_service import DataService
 from services.job_manager import JobManager
 from services.state_manager import StateManager
 from tests import mission_nicer, mission_rxte
+from tests.mission_worker_stdio import isolated_worker_standard_input
 from tests.extended_precision import rebuild_column, rebuild_metadata
 from tests.mission_lightcurve_files import (
     PI_BANDS, multiband_rate_file, nicer_bins, nicer_rate_file, selection_fractions,
@@ -389,4 +390,5 @@ async def run():
 
 
 if __name__ == "__main__":
-    asyncio.run(run())
+    with isolated_worker_standard_input():
+        asyncio.run(run())

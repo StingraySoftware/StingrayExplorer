@@ -24,6 +24,7 @@ from services.modeling_service import ModelingService
 from services.posterior_service import PosteriorService
 from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
+from tests.mission_worker_stdio import isolated_worker_standard_input
 from tests.mission_rxte import load_observation, reference_events
 
 
@@ -248,5 +249,5 @@ async def run():
 
 
 if __name__ == "__main__":
-    with redirect_stdout(sys.stderr):
+    with isolated_worker_standard_input(), redirect_stdout(sys.stderr):
         asyncio.run(run())

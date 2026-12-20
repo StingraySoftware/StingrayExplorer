@@ -17,6 +17,7 @@ from services.data_service import DataService
 from services.job_manager import JobManager
 from services.job_memory import JobMemoryBudget
 from services.state_manager import StateManager
+from tests.mission_worker_stdio import isolated_worker_standard_input
 from tests.mission_nicer import load_observation as load_nicer
 from tests.mission_nustar import EPOCH, FREQUENCY, magnetar_events
 
@@ -200,5 +201,5 @@ async def run():
 
 if __name__ == "__main__":
     # Keep stdout exclusively for the port handshake.
-    with redirect_stdout(sys.stderr):
+    with isolated_worker_standard_input(), redirect_stdout(sys.stderr):
         asyncio.run(run())

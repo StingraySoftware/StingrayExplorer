@@ -54,6 +54,7 @@ from routes.varenergy_routes import (
     variable_energy_spectrum,
 )
 from services.state_manager import StateManager
+from tests.mission_worker_stdio import isolated_worker_standard_input
 from tests.mission_rxte import load_observation
 from tests.rxte_bispectrum_cases import bispectrum_cases
 from tests.rxte_correlation_cases import correlation_cases
@@ -615,5 +616,5 @@ async def run():
 
 
 if __name__ == "__main__":
-    with redirect_stdout(sys.stderr):
+    with isolated_worker_standard_input(), redirect_stdout(sys.stderr):
         asyncio.run(run())
