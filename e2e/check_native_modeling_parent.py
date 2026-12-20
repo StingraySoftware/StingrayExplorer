@@ -11,11 +11,12 @@ from scipy.stats import gamma
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "python-backend"))
-from check_packaged_modeling import measured_psd_reference
-from tests.mission_rxte import reference_events, SHA256
 
 
 def main():
+    from check_packaged_modeling import measured_psd_reference
+    from tests.mission_rxte import SHA256, reference_events
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--parent", required=True, type=Path)
     parser.add_argument("--fit", required=True, type=Path)
