@@ -77,8 +77,9 @@ def match_dialog():
         match = re.search(r'^\s*(0x[0-9a-f]+)\s+"([^"\n]+)"', line)
         if not match:
             continue
-        if mode == 'dismiss-backend-error':
-            matches = re.fullmatch(r'Error|Python Backend Error', match.group(2), re.I) and 'stingray-explorer' in line.lower()
+        if mode in ('dismiss-backend-error', 'dismiss-sandbox-error'):
+            title = r'Error|Python Backend Error' if mode == 'dismiss-backend-error' else r'Error|Chromium sandbox unavailable'
+            matches = re.fullmatch(title, match.group(2), re.I) and 'stingray-explorer' in line.lower()
         else:
             matches = re.search(
                 r'Select Event List Files|Open (?:analysis project|Scientific|Data|Project|File)|'
@@ -96,7 +97,7 @@ def match_dialog():
 
 
 mode, *args = sys.argv[1:]
-assert mode in ('select', 'select-held', 'cancel', 'dismiss-backend-error') and len(args) == (0 if mode in ('cancel', 'dismiss-backend-error') else 1)
+assert mode in ('select', 'select-held', 'cancel', 'dismiss-backend-error', 'dismiss-sandbox-error') and len(args) == (0 if mode in ('cancel', 'dismiss-backend-error', 'dismiss-sandbox-error') else 1)
 window = None
 for _ in range(150):
     candidate = match_dialog()
@@ -132,7 +133,7 @@ if mode == 'select-held':
     assert not focus_error and focused.value == window, 'Actual native chooser lost focus while waiting'
     if release == 'CANCEL':
         mode = 'cancel'
-if mode == 'dismiss-backend-error':
+if mode in ('dismiss-backend-error', 'dismiss-sandbox-error'):
     key('Return')
 elif mode == 'cancel':
     key('Escape')

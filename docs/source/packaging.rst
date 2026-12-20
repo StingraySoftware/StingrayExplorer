@@ -61,6 +61,38 @@ runtime:
 
 Omit ``--dir`` to request the configured AppImage, DEB and RPM packages.
 
+Linux packaged applications require Chromium's process sandbox. The installed
+DEB and RPM include an application-specific AppArmor profile for hosts where
+AppArmor restricts unprivileged user namespaces. The AppImage launcher checks
+whether it can create a mapped user namespace. On hosts that restrict this
+operation, the application refuses an unsafe launch before starting the
+scientific backend or rendering the workspace.
+
+On Ubuntu 24.04 and later, an administrator can use the native DEB package or
+configure AppArmor for a verified AppImage extracted into a stable,
+administrator-controlled location. For example, after extracting to
+``/opt/stingray-explorer-appimage``, the profiles for those exact two executables
+can follow `Ubuntu's application-specific profile guidance
+<https://documentation.ubuntu.com/release-notes/24.04/#unprivileged-user-namespace-restrictions>`_:
+
+.. code-block:: text
+
+   abi <abi/4.0>,
+   include <tunables/global>
+   profile stingray-appimage-run /opt/stingray-explorer-appimage/AppRun flags=(unconfined) {
+     userns,
+   }
+   profile stingray-appimage-bin /opt/stingray-explorer-appimage/stingray-explorer flags=(unconfined) {
+     userns,
+   }
+
+Load these profiles using the system AppArmor administration tools, then run
+``/opt/stingray-explorer-appimage/AppRun``. Both paths must point to the verified
+executables. This enables namespace creation for the specific launcher and
+Chromium sandbox while retaining the host's default restriction for other
+programs. A temporary qualification profile can be unloaded after the tested
+application exits.
+
 On Windows x86-64, use the same locked native runtime to build private
 unsigned NSIS and portable candidates:
 

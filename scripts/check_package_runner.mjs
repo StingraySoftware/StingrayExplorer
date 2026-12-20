@@ -11,6 +11,8 @@ const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url),
 // The builder must associate that same class with the installed desktop file.
 assert.equal(pkg.desktopName, `${pkg.name}.desktop`);
 assert.equal(pkg.build.linux.syncDesktopName, true);
+// The legacy AppImage desktop-entry default explicitly disables Chromium sandboxing.
+assert.deepEqual(pkg.build.appImage.executableArgs, []);
 for (const platform of ['mac', 'linux']) {
   assert.ok(pkg.build[platform].fileAssociations.some(({ ext, name, role, mimeType }) =>
     ext === 'srproj' && name === 'Stingray project' && role === 'Editor' &&

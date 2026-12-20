@@ -116,6 +116,9 @@
       "category": "Science",
       "maintainer": "kartik4321mandar@gmail.com"
     },
+    "appImage": {
+      "executableArgs": []
+    },
     "nsis": {
       "include": "resources/installer.nsh",
       "oneClick": false,

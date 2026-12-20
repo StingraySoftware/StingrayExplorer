@@ -471,8 +471,19 @@ ipcMain.handle('workspace:respond', (event, response: WorkspaceActionResponse) =
 // port, so it hands focus to the running window and exits. app.exit skips
 // 'before-quit', whose unsaved-work gate would wait for a renderer that a
 // second instance never starts.
-const primaryInstance = app.requestSingleInstanceLock();
-if (!primaryInstance) {
+const sandboxUnavailable = app.isPackaged && process.platform === 'linux' && app.commandLine.hasSwitch('no-sandbox');
+const primaryInstance = !sandboxUnavailable && app.requestSingleInstanceLock();
+if (sandboxUnavailable) {
+  const title = 'Chromium sandbox unavailable';
+  const message = 'Stingray Explorer requires the Chromium sandbox. Install the native DEB or RPM package, or ask your system administrator to configure the extracted AppImage with application-specific AppArmor user namespace permissions. See the packaging guide.';
+  console.error(`${title}: ${message}`);
+  // Wait only for the native error dialog. Do not admit a second instance,
+  // start a scientific process or create a renderer without the sandbox.
+  void app.whenReady().then(() => {
+    dialog.showErrorBox(title, message);
+    app.exit(1);
+  }).catch(() => app.exit(1));
+} else if (!primaryInstance) {
   app.exit(0);
 } else {
   const requestProject = (file: string): void => {
