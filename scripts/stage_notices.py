@@ -283,7 +283,7 @@ def electron_components(node_modules, output):
 
 
 def sample_data_components(site_packages, output):
-    """Stingray's licence covers the bundled samples, which come from its test data."""
+    """Stage the upstream Stingray project licence alongside the copied test fixtures."""
     dist_infos = sorted(site_packages.glob("stingray-*.dist-info"))
     if not dist_infos:
         raise NoticeError("Stingray is not installed in the runtime, so the sample-data licence is unavailable")
@@ -297,7 +297,7 @@ def sample_data_components(site_packages, output):
     if not files:
         raise NoticeError(f"No licence file in {dist_info}")
     return [{"group": "Sample data", "name": f"{SAMPLE_SOURCE} test data", "version": version,
-             "licence": "MIT (Stingray project licence)", "files": files}]
+             "licence": "MIT (Stingray project licence; sample-data redistribution review pending)", "files": files}]
 
 
 def write_index(output, components):
@@ -310,9 +310,10 @@ def write_index(output, components):
         "licence is in `stingray-explorer/LICENSE`.",
         "",
         "The sample data in the application's `files/data` folder comes from",
-        "the Stingray test suite and is redistributed under the Stingray",
-        "licence in `sample-data/`. `files/data/DATA_README.txt` describes",
-        "each file and its origin.",
+        "the Stingray test suite. Its upstream project licence is included in",
+        "`sample-data/`. `files/data/DATA_README.txt` describes each copy's",
+        "available provenance. Per-file redistribution permissions and",
+        "attribution must be confirmed before public release.",
         "",
         "Entries marked *declared licence only* have no copied notice text.",
         "Their licence is the one the package metadata declares. Supplementary",

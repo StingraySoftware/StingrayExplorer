@@ -84,6 +84,8 @@ def test_stages_every_component_and_indexes_it(layout):
     index = (output / "THIRD_PARTY_NOTICES.md").read_text()
     assert f"| CPython | {python_version} |" in index
     assert f"| Electron and Chromium | {electron_version} |" in index
+    assert "MIT (Stingray project licence; sample-data redistribution review pending)" in index
+    assert "Per-file redistribution permissions and\nattribution must be confirmed before public release." in index
     assert len(result["declared_only"]) == sum("*declared licence only*" in row for row in index.splitlines() if row.startswith("| "))
 
 

@@ -125,7 +125,7 @@ copies these notices into ``Contents/Resources/licenses``:
 * the CPython license and the license files of every conda package in the
   runtime, including the native libraries;
 * the notices of each production renderer dependency in the lockfile;
-* the Stingray license that covers the sample data.
+* the upstream Stingray project license alongside the copied sample data.
 
 ``THIRD_PARTY_NOTICES.md`` indexes each component with its version and
 declared license. ``NOTICE_PROVENANCE.md`` identifies the additional verified
