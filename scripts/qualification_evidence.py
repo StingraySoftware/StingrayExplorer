@@ -20,6 +20,13 @@ SOURCE_FILES = (
     "parity_manifest.toml", "electron.vite.config.ts", "eslint.config.js", "index.html",
     "vitest.config.ts", "tsconfig.json", "tsconfig.node.json", "docs/requirements.txt",
     "docs/Makefile", "docs/make.bat",
+    "platforms/windows-arm64/pixi.toml", "platforms/windows-arm64/pixi.lock",
+    "platforms/windows-arm64/requirements-runtime.in",
+    "platforms/windows-arm64/requirements-binary.lock",
+    "platforms/windows-arm64/requirements-source-build.lock",
+    "platforms/windows-arm64/requirements-freeze-tooling.lock",
+    "platforms/windows-arm64/requirements-dev.lock",
+    "platforms/windows-arm64/sources.json",
 )
 SOURCE_TREES = (
     ".github/workflows", "ci", "docs/source", "e2e", "electron", "src", "scripts",

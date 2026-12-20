@@ -140,6 +140,39 @@ def test_windows_installer_hook_change_invalidates_source_evidence(
     assert original.read_bytes() == content
 
 
+def test_native_windows_workspace_locks_are_bound_to_source_evidence(
+    evidence, checkout, tmp_path
+):
+    workspace = Path("platforms/windows-arm64")
+    names = (
+        "pixi.toml", "pixi.lock", "requirements-runtime.in",
+        "requirements-binary.lock", "requirements-source-build.lock",
+        "requirements-freeze-tooling.lock", "requirements-dev.lock", "sources.json",
+    )
+    (checkout / workspace).mkdir(parents=True, exist_ok=True)
+    for name in names:
+        relative = workspace / name
+        shutil.copy2(ROOT / relative, checkout / relative)
+    before = evidence.QualificationRun(checkout, tmp_path / "native-workspace-evidence")
+    entries = before.metadata["source"]["entries"]
+    assert {name for name in entries if name.startswith(workspace.as_posix() + "/")} == {
+        (workspace / name).as_posix() for name in names
+    }
+    for name in names:
+        relative = workspace / name
+        assert entries[relative.as_posix()] == evidence.file_identity(ROOT / relative)
+    before.require_current()
+
+    relative = workspace / "pixi.lock"
+    owned = checkout / relative
+    original = owned.read_bytes()
+    owned.write_bytes(original + b"\n")
+    assert evidence.snapshot(checkout)["sha256"] != before.metadata["source"]["sha256"]
+    with pytest.raises(ValueError, match=r"platforms/windows-arm64/pixi\.lock"):
+        before.require_current()
+    assert (ROOT / relative).read_bytes() == original
+
+
 @pytest.mark.parametrize(
     "filename", [
         "native-workspace-runtime.cjs", "packaged-native-win32-manager.cjs",
