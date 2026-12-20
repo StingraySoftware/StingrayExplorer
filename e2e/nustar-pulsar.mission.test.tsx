@@ -228,12 +228,21 @@ it.skipIf(!available)('runs genuine NuSTAR search, refined fold and phaseogram t
   await userEvent.click(screen.getByLabelText('Refine strongest peak'));
   await userEvent.click(screen.getByRole('button', { name: runs.search }));
   const search = await result('search');
+  if (search.kind !== 'pulsar_search') throw new Error('Expected measured pulsar search');
+  const { statistics: referenceStatistics, ...exactSearchArrays } = capture.search.arrays;
   expect(search).toMatchObject({
     source_event_list: { name: 'magnetar' },
     input_snapshot: { event_count: capture.provenance.photons },
     settings: { effective: { reference_time: capture.request.reference_time } },
-    arrays: capture.search.arrays,
+    arrays: exactSearchArrays,
     refinement: capture.search.refinement,
+  });
+  // The direct measured Stingray reference allows native differences in
+  // floating-point summation; the frequency grid and flags remain exact.
+  expect(search.arrays.statistics).toHaveLength(referenceStatistics.length);
+  referenceStatistics.forEach((expected, index) => {
+    expect(Math.abs(search.arrays.statistics[index] - expected), `Z² statistic ${index}`)
+      .toBeLessThanOrEqual(2e-10 + 2e-12 * Math.abs(expected));
   });
   const candidateTable = within(await screen.findByRole('table', { name: 'Period search candidates' }));
   expect(candidateTable.getByRole('columnheader', { name: 'Local ln(p)' })).toBeVisible();
@@ -242,7 +251,7 @@ it.skipIf(!available)('runs genuine NuSTAR search, refined fold and phaseogram t
   expect(candidate.getAllByText('Unavailable')).toHaveLength(2);
   expect(candidate.getByText('unavailable_nonuniform_phase_exposure')).toBeVisible();
   await checkPlot('Pulsar search statistic', {
-    x: capture.search.arrays.frequencies, y: capture.search.arrays.statistics,
+    x: capture.search.arrays.frequencies, y: search.arrays.statistics,
   }, {
     xaxis: { title: { text: 'Trial frequency (Hz)' } },
     yaxis: { title: { text: 'Unbinned Z²ₙ statistic' } },
