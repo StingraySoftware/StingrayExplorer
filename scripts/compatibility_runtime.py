@@ -189,7 +189,11 @@ def optional_evidence_capabilities():
     """Probe the actual test inputs and optional reader/encoder installations."""
     fixtures = Path(__file__).resolve().parents[1] / "python-backend/tests/fixtures"
     nas_mount = Path("/Volumes/data")
-    nas = nas_mount / "StingrayExplorer"
+    default_nas = nas_mount / "StingrayExplorer"
+    explicit_root = os.getenv("STINGRAY_TEST_NAS_ROOT")
+    nas = Path(explicit_root).resolve(strict=True) if explicit_root else default_nas
+    if explicit_root and not nas.is_dir():
+        raise ValueError(f"Mission fixture root is not a directory: {nas}")
     observations = nas / "mission-observations"
     nustar = observations / "nustar/30001023002"
     vela = observations / "nustar/10002007001"
@@ -203,23 +207,24 @@ def optional_evidence_capabilities():
     if (
         sys.platform == "darwin"
         and nas_mount.is_mount()
-        and nas.is_dir()
-        and not nas.is_symlink()
+        and default_nas.is_dir()
+        and not default_nas.is_symlink()
     ):
         import psutil
 
         candidates = [
             mount
             for mount in psutil.disk_partitions(all=True)
-            if nas.resolve().is_relative_to(Path(mount.mountpoint))
+            if default_nas.resolve().is_relative_to(Path(mount.mountpoint))
         ]
         if candidates:
             mount = max(candidates, key=lambda item: len(Path(item.mountpoint).parts))
             smb = (
                 mount.fstype == "smbfs"
-                and nas.stat().st_dev == Path(mount.mountpoint).stat().st_dev
+                and default_nas.stat().st_dev == Path(mount.mountpoint).stat().st_dev
             )
     return {
+        **({"mission_fixture_root": str(nas)} if explicit_root else {}),
         "nicer_tutorial": (
             observations / "nicer/1200120106-zenodo-v1/ni1200120106_0mpu7_cl_bary.evt"
         ).is_file(),

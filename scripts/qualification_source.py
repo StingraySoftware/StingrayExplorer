@@ -268,6 +268,17 @@ def _tool_options(gate, root):
     return "-version", ["-no-color", "-shellcheck=", "-pyflakes=", *workflows]
 
 
+def mission_fixture_environment(value=None):
+    """Resolve only the explicit, non-secret test observation root."""
+    value = value if value is not None else os.getenv("STINGRAY_TEST_NAS_ROOT")
+    if not value:
+        return {}
+    path = Path(value).resolve(strict=True)
+    if not path.is_dir():
+        raise ValueError(f"Mission fixture root is not a directory: {path}")
+    return {"STINGRAY_TEST_NAS_ROOT": str(path)}
+
+
 def run_source(run, args, subset):
     """Run the selected source gates. Every command gets its own attempt."""
     selected = SOURCE_GATES[subset]
@@ -284,7 +295,9 @@ def run_source(run, args, subset):
     for directory in (config_directory, cache_directory):
         for package in ("astropy", "astroquery", "lightkurve"):
             (directory / package).mkdir(parents=True, exist_ok=True)
+    fixture_environment = mission_fixture_environment(getattr(args, "mission_fixture_root", None))
     python_cache = {
+        **fixture_environment,
         "MPLCONFIGDIR": str(run.workdir / "source-matplotlib-cache"),
         "NUMBA_CACHE_DIR": str(run.workdir / "source-numba-cache"),
         "XDG_CONFIG_HOME": str(config_directory),
@@ -345,6 +358,7 @@ def run_source(run, args, subset):
             attempt = run.execute(
                 gate,
                 lambda output: _node_command(gate, node, output, run.root),
+                env=fixture_environment if gate == "renderer-full" else None,
                 watch=desktop_watch,
             )
         elif gate == "sphinx-strict":

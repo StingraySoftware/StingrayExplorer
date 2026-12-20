@@ -66,3 +66,56 @@ def test_renderer_pending_registry_names_real_preserved_controls():
         source = (ROOT / record["classname"]).read_text(encoding="utf-8")
         assert record["name"].split(" > ")[-1] in source
         assert record["reason"] in source
+
+
+def test_source_fixture_root_reaches_real_capability_probe(tmp_path):
+    import hashlib
+    import json
+    import shutil
+
+    import pytest
+
+    from qualification_evidence import process_passed, run_process
+    from qualification_source import mission_fixture_environment
+    from qualify_release import parser_for_cli
+
+    configured = mission_fixture_environment().get(
+        "STINGRAY_TEST_NAS_ROOT", "/Volumes/data/StingrayExplorer"
+    )
+    relative = Path("mission-observations/nustar/30001023002/nu30001023002A01_cl.evt.gz")
+    source = Path(configured) / relative
+    if not source.is_file():
+        pytest.skip("Requires verified original NuSTAR 30001023002 FPMA observation")
+    alternate = tmp_path / "actual-observations"
+    copied = alternate / relative
+    copied.parent.mkdir(parents=True)
+    shutil.copyfile(source, copied)
+    with copied.open("rb") as stream:
+        assert hashlib.file_digest(stream, "sha256").hexdigest() == (
+            "16bb367ef24254782b87a1995da1d217be49ad0726f29d54d411467f9948c80a"
+        )
+    args = parser_for_cli().parse_args([
+        "source", "--subset", "backend", "--output", str(tmp_path / "output"),
+        "--mission-fixture-root", str(alternate),
+    ])
+    environment = mission_fixture_environment(args.mission_fixture_root)
+    assert environment == {"STINGRAY_TEST_NAS_ROOT": str(alternate.resolve())}
+    command = [
+        sys.executable, "-B", "-c",
+        "import json,sys; sys.path[:0] = sys.argv[1:]; "
+        "from compatibility_runtime import optional_evidence_capabilities; "
+        "print(json.dumps(optional_evidence_capabilities()))",
+        str(ROOT / "scripts"),
+    ]
+    default_log = tmp_path / "default.log"
+    explicit_log = tmp_path / "explicit.log"
+    for log, overrides in ((default_log, {}), (explicit_log, environment)):
+        result = run_process(command, cwd=tmp_path, log=log, env=overrides, timeout=30)
+        assert process_passed(result), result
+    default = json.loads(default_log.read_text())
+    explicit = json.loads(explicit_log.read_text())
+    assert "mission_fixture_root" not in default
+    assert explicit["mission_fixture_root"] == str(alternate.resolve())
+    assert explicit["nustar_a_nas"] and explicit["nustar_a"]
+    assert not explicit["nicer_tutorial"] and not explicit["vela_pair"]
+    assert explicit["darwin_smb"] == default["darwin_smb"]

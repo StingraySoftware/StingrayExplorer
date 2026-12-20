@@ -204,6 +204,10 @@ def parser_for_cli():
     parser.add_argument("--release")
     parser.add_argument("--matrix-jobs", type=int, default=2)
     parser.add_argument("--allow-git", action="store_true")
+    parser.add_argument(
+        "--mission-fixture-root", type=Path,
+        help="Explicit genuine mission observation/archive root for source tests",
+    )
     parser.add_argument("--tools-dir", type=Path)
     parser.add_argument("--app", type=Path)
     parser.add_argument("--archive", type=Path)
