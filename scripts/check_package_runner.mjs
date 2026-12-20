@@ -25,6 +25,7 @@ const nativeAssociation = readFileSync(new URL('../' + pkg.build.nsis.include, i
 assert.match(nativeAssociation, /!define SRPROJECT_CLASS "Stingray project"/);
 assert.match(nativeAssociation, /!macro registerFileAssociations/);
 assert.match(nativeAssociation, /!macro unregisterFileAssociations/);
+assert.match(nativeAssociation, /AssocQueryStringW/);
 const [command, prefix] = npmRunCommand();
 const available = execFileSync(command, [
   ...prefix, '--json', '--offline', '--no-update-notifier', '--logs-max=0',

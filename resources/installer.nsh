@@ -9,7 +9,7 @@
 !define SRPROJECT_ICON "$INSTDIR\${PRODUCT_FILENAME}.exe,0"
 !define SRPROJECT_OPEN "Open with ${PRODUCT_NAME}"
 
-!macro registerFileAssociations
+!macro SRProjectRegisterOwned
   ; Never replace another application's registration, even in the other
   ; registry scope. An old Stingray uninstall may leave only its extension.
   ClearErrors
@@ -58,6 +58,49 @@
       ${EndIf}
       System::Call 'shell32::SHChangeNotify(i,i,i,i) (0x08000000,0x1000,0,0)'
     ${EndIf}
+  ${EndIf}
+!macroend
+
+; A raw HKCR default is insufficient on Windows when Explorer has retained
+; OpenWith history. Restoring our former ProgID can reactivate that history
+; and override a working foreign handler. Query the effective association
+; before creating any class or OpenWith value. ASSOCSTR_PROGID is 20.
+; ASSOCF_NOTRUNCATE, NOFIXUPS, and INIT_IGNOREUNKNOWN prevent truncation,
+; implicit registry changes, and treating the generic Unknown fallback as
+; a registered handler. A missing association reports 0x80070483.
+!macro registerFileAssociations
+  StrCpy $2 0
+  System::Call 'shlwapi::AssocQueryStringW(i 0x520, i 20, w ".srproj", w "open", w.r0, *i ${NSIS_MAX_STRLEN}) i.r1'
+  ${If} $1 = 0
+    ${If} $0 == "${SRPROJECT_CLASS}"
+      StrCpy $2 1
+    ${EndIf}
+  ${ElseIf} $1 = -2147023741
+    ; An explicitly registered non-Stingray fallback is still user-owned even
+    ; if Windows reports no effective handler. Only claim an absent default
+    ; or the old dangling Stingray default after its previous uninstall.
+    ClearErrors
+    ReadRegStr $0 HKCR ".srproj" ""
+    ${If} ${Errors}
+      ; ReadRegStr can also fail on a non-string value. Fail conservatively
+      ; if any value is present when the effective query reports no handler.
+      ClearErrors
+      EnumRegValue $0 HKCR ".srproj" 0
+      ${If} ${Errors}
+        StrCpy $2 1
+      ${EndIf}
+    ${ElseIf} $0 == "${SRPROJECT_CLASS}"
+      StrCpy $2 1
+    ${EndIf}
+    ClearErrors
+    ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.srproj\UserChoice" "ProgId"
+    ${IfNot} ${Errors}
+    ${AndIf} $0 != "${SRPROJECT_CLASS}"
+      StrCpy $2 0
+    ${EndIf}
+  ${EndIf}
+  ${If} $2 == 1
+    !insertmacro SRProjectRegisterOwned
   ${EndIf}
 !macroend
 
