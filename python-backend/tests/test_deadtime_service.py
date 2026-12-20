@@ -1,5 +1,6 @@
 import copy
 import json
+import warnings
 
 import httpx
 import numpy as np
@@ -41,19 +42,25 @@ def test_pds_correction_recovers_leahy_white_noise(deadtime_state):
     data = result["data"]
     assert data["n_segments"] == 8 and data["n_events"] == len(events.time) == 2029
     assert data["rate"] == 2029 / 64 and data["norm"] == "leahy"
-    # Recent Stingray reports using a multiple of the RXTE clock even
-    # when the requested width already is exactly 8192 ticks.
     assert data["dt"] == dt
-    assert all("time resolution" in w and str(dt) in w for w in data["warnings"])
     assert data["warnings"] == result["warnings"]
 
     counts = np.histogram(events.time, np.arange(8193) * dt)[0].reshape(8, 1024)
     fourier = np.fft.rfft(counts, axis=1)[:, 1:-1]
     expected = 2 * np.sum(np.abs(fourier)**2, axis=0) / counts.sum()
-    direct = AveragedPowerspectrum.from_events(events, dt=dt, segment_size=8.0, norm="leahy")
-    model_input = copy.copy(direct)
-    model_input.dt = float(direct.dt)
-    corrected = model_input.deadtime_correct(dead_time=0.0025, rate=2029 / 64, limit_k=250)
+    with warnings.catch_warnings(record=True) as captured:
+        warnings.simplefilter("always")
+        direct = AveragedPowerspectrum.from_events(events, dt=dt, segment_size=8.0, norm="leahy")
+        model_input = copy.copy(direct)
+        model_input.dt = float(direct.dt)
+        corrected = model_input.deadtime_correct(dead_time=0.0025, rate=2029 / 64, limit_k=250)
+    # Recent Stingray warns about the clock multiple even when the width
+    # is exactly 8192 ticks. On native extended precision it can also warn
+    # that the compiled histogram falls back to NumPy. Require the exact
+    # deduplicated diagnostics of the same installed direct calculation.
+    direct_warnings = list(dict.fromkeys(str(item.message) for item in captured))
+    assert all(str(dt) in item for item in direct_warnings if "time resolution" in item)
+    assert data["warnings"] == direct_warnings
     np.testing.assert_array_equal(data["freq"], np.arange(1, 512) / 8)
     np.testing.assert_allclose(data["power_uncorrected"], expected, rtol=2e-12, atol=2e-14)
     np.testing.assert_allclose(data["power_corrected"], corrected.power, rtol=2e-12, atol=2e-14)
