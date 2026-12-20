@@ -75,8 +75,11 @@ def calculate(payload, emit=None):
             if emit:
                 emit("progress", (i / k, f"Predicting channel {i + 1} of {k}"))
             delay, width = band.delay_bins, band.width_bins
+            # Zero is exact. Only positive delays need the upward rounding
+            # guard for Stingray's integer conversion of start / dt.
+            start = 0.0 if delay == 0 else np.nextafter(delay * dt, np.inf)
             kernel = simple_ir(
-                dt=dt, start=np.nextafter(delay * dt, np.inf),
+                dt=dt, start=start,
                 width=np.nextafter(width * dt, np.inf), intensity=band.intensity,
             )
             if len(kernel) != delay + width or np.count_nonzero(kernel) != width:

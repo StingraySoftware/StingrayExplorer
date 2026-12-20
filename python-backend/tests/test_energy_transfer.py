@@ -44,6 +44,15 @@ async def test_worker(app, action):
     state = app.state.state_manager
     body = dict(**settings(state), background=True)
     async with await _client(app) as client:
+        if action == "complete":
+            # Importing Stingray's posterior module enables NumPy underflow
+            # warnings in the application process, but a new worker starts
+            # with the default policy. Exercise that difference explicitly.
+            with np.errstate(under="warn"):
+                direct = (await client.post(
+                    ENDPOINT, json={**body, "background": False, "output_name": "direct"},
+                )).json()
+            assert direct["success"], direct["message"]
         if action == "change":
             from services.energy_transfer import EnergyTransferRequest, EnergyTransferService
 
@@ -70,6 +79,8 @@ async def test_worker(app, action):
             return
         assert job["status"] == "completed", job
         result = (await client.get(f"/api/jobs/{job_id}/result")).json()
+        assert result["data"] == direct["data"]
+        assert "underflow encountered in nextafter" not in direct["data"]["warnings"]
         record = state.get_analysis_result("channels")
         assert result["stored_result"]["result_id"] == record["provenance"]["result_id"]
         assert result["data"]["prediction"] == record["prediction"]
