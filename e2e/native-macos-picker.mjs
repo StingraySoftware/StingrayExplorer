@@ -17,21 +17,66 @@ end tell
 return false
 end chooserPresent
 
-on enterNativeText(p, expectedText)
+on folderSheetPresent(p)
+tell application "System Events"
+  repeat with w in (get windows of p)
+    if exists sheet 1 of w then
+      if role of sheet 1 of w is "AXSheet" then return true
+    end if
+  end repeat
+end tell
+return false
+end folderSheetPresent
+
+on inFolderSheet(focusedField)
+tell application "System Events"
+  set containingElement to focusedField
+  repeat 12 times
+    try
+      if role of containingElement is "AXSheet" then return true
+      set containingElement to value of attribute "AXParent" of containingElement
+    on error
+      return false
+    end try
+  end repeat
+end tell
+return false
+end inFolderSheet
+
+on enterNativeText(p, expectedText, allowFolderRecovery)
 set fieldDeadline to (current date) + 10
+set recoveredFolderFocus to false
 tell application "System Events"
   repeat
-    if not frontmost of p then error "The isolated native picker lost focus before text entry"
     if not my chooserPresent(p) then error "The isolated native picker closed before text entry"
+    if not frontmost of p then
+      if not allowFolderRecovery or recoveredFolderFocus or not my folderSheetPresent(p) then error "The isolated native picker lost focus before text entry"
+      -- Go To Folder can temporarily transfer desktop focus to its sheet.
+      -- Only reactivate this isolated process while its actual sheet exists.
+      set frontmost of p to true
+      set activationDeadline to (current date) + 3
+      repeat until frontmost of p
+        if not my folderSheetPresent(p) then error "The isolated Go To Folder sheet disappeared during reactivation"
+        if (current date) is greater than activationDeadline then error "The isolated Go To Folder sheet could not regain focus"
+        delay 0.125
+      end repeat
+      if not my folderSheetPresent(p) then error "The isolated Go To Folder sheet disappeared after reactivation"
+      set recoveredFolderFocus to true
+    end if
     set focusedField to value of attribute "AXFocusedUIElement" of p
-    if role of focusedField is "AXTextField" then exit repeat
-    if (current date) is greater than fieldDeadline then error "The isolated native picker text field is not focused"
+    if role of focusedField is "AXTextField" then
+      if not recoveredFolderFocus or my inFolderSheet(focusedField) then exit repeat
+    end if
+    if (current date) is greater than fieldDeadline then error "The isolated native picker text field is not focused in the expected sheet"
     delay 0.25
   end repeat
+  if not frontmost of p or not my chooserPresent(p) then error "The isolated native picker lost focus before setting its text field"
+  if recoveredFolderFocus and (not my folderSheetPresent(p) or not my inFolderSheet(focusedField)) then error "The focused text field is outside the isolated Go To Folder sheet"
   set value of focusedField to expectedText
   delay 0.5
   if (value of focusedField as text) is not expectedText then error "The isolated native picker text differs from the requested value"
 end tell
+return recoveredFolderFocus
 end enterNativeText
 
 on run argv
@@ -58,21 +103,24 @@ tell p
   keystroke "g" using {command down, shift down}
   delay 1.8
 end tell
-my enterNativeText(p, selectedPath)
+set folderFocusRecovered to my enterNativeText(p, selectedPath, true)
 tell p
   if not frontmost then error "The isolated native picker lost focus before confirming a path"
   key code 36
   delay 1.8
   if not frontmost then error "The isolated native picker lost focus before selection"
 end tell
-if saveFile is "true" then my enterNativeText(p, saveName)
+if saveFile is "true" then my enterNativeText(p, saveName, false)
 tell p
   if not frontmost then error "The isolated native picker lost focus before final confirmation"
   key code 36
 end tell
 set closeDeadline to (current date) + 12
 repeat
-  if not my chooserPresent(p) then return true
+  if not my chooserPresent(p) then
+    if folderFocusRecovered then return "reactivated-folder-sheet"
+    return "confirmed"
+  end if
   if (current date) is greater than closeDeadline then exit repeat
   delay 0.2
 end repeat
@@ -101,6 +149,7 @@ end run`;
   const picking = Promise.resolve().then(action).catch(error => { actionError = error; });
   await pause(500);
   if (actionError) throw actionError;
+  let pickerResult;
   try {
     // NSSavePanel's filtered scientific-format name field may already retain a
     // hidden suffix. Type the stem for the actual single-extension formats
@@ -108,7 +157,9 @@ end run`;
     const extension = extname(file);
     const filteredSave = save && ['.srproj', '.ecsv', '.json', '.fits'].includes(extension.toLowerCase());
     const saveName = filteredSave ? basename(file, extension) : basename(file);
-    await execute('/usr/bin/osascript', ['-e', script, String(pid), save ? dirname(file) : file, String(save), saveName], { timeout: 65_000 });
+    const result = await execute('/usr/bin/osascript', ['-e', script, String(pid), save ? dirname(file) : file, String(save), saveName], { timeout: 65_000 });
+    pickerResult = result.stdout.trim();
+    if (!['confirmed', 'reactivated-folder-sheet'].includes(pickerResult)) throw new Error('Native picker did not report confirmation');
   } catch (error) {
     throw new Error('Native picker: ' + error.message);
   }
@@ -121,4 +172,5 @@ end run`;
     clearTimeout(actionTimeout);
   }
   if (actionError) throw actionError;
+  return pickerResult;
 }
