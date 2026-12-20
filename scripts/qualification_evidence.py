@@ -26,6 +26,7 @@ SOURCE_FILES = (
     "platforms/windows-arm64/requirements-source-build.lock",
     "platforms/windows-arm64/requirements-freeze-tooling.lock",
     "platforms/windows-arm64/requirements-dev.lock",
+    "platforms/windows-arm64/requirements-qualification.lock",
     "platforms/windows-arm64/sources.json",
 )
 SOURCE_TREES = (

@@ -131,6 +131,21 @@ and Pixi environment are present, add ``--offline`` to the Pixi run commands
 for offline reuse. Source development uses the same workspace with
 ``npm --prefix "%CD%" run dev``.
 
+For source qualification, use an independent virtual environment based on the
+verified native interpreter. Install the exact development and independent
+scientific oracle wheels into that virtual environment, preserving the sealed
+scientific runtime used by the package:
+
+.. code-block:: bat
+
+   pixi run --manifest-path platforms/windows-arm64/pixi.toml --locked --no-config python -m venv --system-site-packages "%CD%\test-results\windows-arm64-source-python"
+   pixi run --manifest-path platforms/windows-arm64/pixi.toml --locked --no-config "%CD%\test-results\windows-arm64-source-python\Scripts\python.exe" -m pip --isolated install --index-url https://pypi.org/simple --only-binary=:all: --require-hashes --no-deps -r "%CD%\platforms\windows-arm64\requirements-dev.lock" -r "%CD%\platforms\windows-arm64\requirements-qualification.lock"
+   pixi run --manifest-path platforms/windows-arm64/pixi.toml --locked --no-config "%CD%\test-results\windows-arm64-source-python\Scripts\python.exe" -m pip check
+
+The qualification lock provides independent numerical reference dependencies
+for source tests. It does not change the frozen runtime. Use the same real
+mission fixture root when running backend and renderer source qualification.
+
 The native candidate must still pass actual Windows ARM64 desktop scientific
 workflows, native installer and portable lifecycles, saved project reopening,
 exports, cancellation and permission checks before the platform is qualified.

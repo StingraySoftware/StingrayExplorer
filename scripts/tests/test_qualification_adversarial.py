@@ -147,7 +147,8 @@ def test_native_windows_workspace_locks_are_bound_to_source_evidence(
     names = (
         "pixi.toml", "pixi.lock", "requirements-runtime.in",
         "requirements-binary.lock", "requirements-source-build.lock",
-        "requirements-freeze-tooling.lock", "requirements-dev.lock", "sources.json",
+        "requirements-freeze-tooling.lock", "requirements-dev.lock",
+        "requirements-qualification.lock", "sources.json",
     )
     (checkout / workspace).mkdir(parents=True, exist_ok=True)
     for name in names:
