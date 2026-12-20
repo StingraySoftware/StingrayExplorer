@@ -1,0 +1,22 @@
+{
+  "mission": "NASA NICER/XTI",
+  "observation_id": "2300020114",
+  "object": "kap01_Cet",
+  "source_path": "python-backend/tests/fixtures/ni2300020114_0mpu7_cl.evt.gz",
+  "source_gzip_bytes": 2032317,
+  "source_gzip_sha256": "e66f8a675eccb2316c76cfa3cb8220a6d1aab23a4a959310db8271ae72ba3961",
+  "decoded_original_fits_bytes": 3568320,
+  "decoded_original_fits_sha256": "2b65f275f24f1b8f35726b88333ece2946f0141e5b72199495df934006575011",
+  "derived_unix_compress_bytes": 2577639,
+  "derived_unix_compress_sha256": "82f4504accfacf4f92baf69ed36fa090ef3a18cb7c83c2f80a7045992f63f7e1",
+  "encode_invocation": [
+    "/usr/bin/compress",
+    "-c"
+  ],
+  "independent_decode_invocation": [
+    "/usr/bin/uncompress",
+    "-c"
+  ],
+  "lossless_byte_equality": true,
+  "unmodified_observation": true
+}

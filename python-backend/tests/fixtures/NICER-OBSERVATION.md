@@ -19,6 +19,19 @@ contain no restrictive notice. This work uses data provided by the High Energy
 Astrophysics Science Archive Research Center (HEASARC), NASA Goddard Space Flight
 Center. See [HEASARC's usage policy](https://heasarc.gsfc.nasa.gov/docs/heasarc/data_policy.html).
 
+## Lossless UNIX compress transport
+
+The test-only `ni2300020114_0mpu7_cl.evt.Z` is a transport copy of the
+same complete original FITS bytes. The original gzip product and all
+measurements are unchanged. The native M1 Max `/usr/bin/compress -c` produced
+2,577,639 bytes, SHA-256
+`82f4504accfacf4f92baf69ed36fa090ef3a18cb7c83c2f80a7045992f63f7e1`.
+Independent `/usr/bin/uncompress -c` recovered all 3,568,320 original bytes
+exactly (SHA-256
+`2b65f275f24f1b8f35726b88333ece2946f0141e5b72199495df934006575011`).
+See [the exact provenance](nicer-2300020114-measured-lzw-provenance.json).
+The same NASA/HEASARC data policy and acknowledgment above apply.
+
 ## Associated orbit product
 
 The original, unmodified `ni2300020114.orb.gz` (40,712 bytes) accompanies

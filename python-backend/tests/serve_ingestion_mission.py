@@ -94,9 +94,9 @@ def prepare_selection(key, paths):
         with gzip.open(paths["nicer"], "rb") as source, encoders[key.split("-")[-1]](path, "xb") as target:
             shutil.copyfileobj(source, target)
     elif key in {"nicer-zip", "nicer-Z"}:
-        from tests.test_compressed_mission_fits import _lzw_compress, _zip_compress
+        from tests.test_compressed_mission_fits import _lzw_event, _zip_compress
 
-        encoder = _zip_compress if key == "nicer-zip" else _lzw_compress
+        encoder = _zip_compress if key == "nicer-zip" else _lzw_event
         with gzip.open(paths["nicer"], "rb") as source, path.open("xb") as target:
             target.write(encoder(source.read()))
     elif key == "nustar-det3":
@@ -117,6 +117,16 @@ def prepare_selection(key, paths):
         path.parent.mkdir(exist_ok=True)
         shutil.copyfile(original, path)
         assert path.read_bytes() == original.read_bytes()
+    elif key == "response-Z":
+        from tests.test_compressed_mission_fits import _checked_lzw_bytes
+        from tests.test_io_utility_service import actual_response
+        from tests.test_native_lzw_transport import MEASURED_RMF, MEASURED_RMF_SHA256
+
+        # The same checked CALDB EBOUNDS rows are already retained in a
+        # lossless UNIX compress transport with an independent byte receipt.
+        actual_response()
+        with path.open("xb") as target:
+            target.write(_checked_lzw_bytes(MEASURED_RMF, MEASURED_RMF_SHA256))
     elif key.startswith("response-"):
         from tests.test_io_utility_service import measured_response_copy
 
@@ -125,14 +135,8 @@ def prepare_selection(key, paths):
         plain = path.parent / "nuAdet3_20100101v002.rmf"
         if not plain.exists():
             measured_response_copy(plain)
-        if key == "response-Z":
-            from tests.test_compressed_mission_fits import _lzw_compress
-
-            with path.open("xb") as target:
-                target.write(_lzw_compress(plain.read_bytes()))
-        else:
-            with plain.open("rb") as source, encoders[key.split("-")[-1]](path, "xb") as target:
-                shutil.copyfileobj(source, target)
+        with plain.open("rb") as source, encoders[key.split("-")[-1]](path, "xb") as target:
+            shutil.copyfileobj(source, target)
     return path
 
 
@@ -269,7 +273,7 @@ async def run():
         elif action == "supports-lzw":
             from importlib.util import find_spec
 
-            return bool(find_spec("uncompresspy") and shutil.which("compress"))
+            return find_spec("uncompresspy") is not None
         elif action == "reference":
             if value["key"] == "scalar":
                 time, counts, errors, fractions, _ = nicer_bins(fractions=selection_fractions())

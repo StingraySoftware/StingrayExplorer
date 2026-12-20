@@ -642,7 +642,7 @@ it.each(['bz2', 'xz', 'zip'] as const)(
 );
 
 it('opens a genuine NICER .evt.Z through the UNIX compress event filter', async context => {
-  if (!await backend.supportsLzw()) context.skip('The optional UNIX compress encoder or decoder is unavailable');
+  if (!await backend.supportsLzw()) context.skip('The optional UNIX compress decoder is unavailable');
   await exerciseCompressedEvent('Z');
 }, 60_000);
 
@@ -688,6 +688,6 @@ it.skipIf(!nustarAvailable).each(['gz', 'bz2', 'xz'] as const)(
 );
 
 it.skipIf(!nustarAvailable)('selects a genuine NuSTAR response .rmf.Z through the UNIX compress filter', async context => {
-  if (!await backend.supportsLzw()) context.skip('The optional UNIX compress encoder or decoder is unavailable');
+  if (!await backend.supportsLzw()) context.skip('The optional UNIX compress decoder is unavailable');
   await exerciseCompressedResponse('Z');
 }, 60_000);

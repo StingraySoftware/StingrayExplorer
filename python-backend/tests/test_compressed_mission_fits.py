@@ -4,9 +4,7 @@ import bz2
 import gzip
 import io
 import lzma
-import shutil
 import struct
-import subprocess
 import sys
 import zipfile
 from hashlib import sha256
@@ -24,6 +22,12 @@ from tests.mission_nicer import OBSERVATION, checked_observation
 from tests.mission_nustar import observation_path
 from tests.mission_rxte import OBSERVATION as RXTE_OBSERVATION, checked_observation as checked_rxte
 from tests.mission_session import grant, grant_session as grant_session
+from tests.test_native_lzw_transport import (
+    COMPRESSED as RXTE_LZW,
+    COMPRESSED_SHA256 as RXTE_LZW_SHA256,
+    MEASURED_RMF,
+    MEASURED_RMF_SHA256,
+)
 from tests.test_io_utility_service import (
     XRISM_PI,
     XRISM_RMF,
@@ -33,18 +37,36 @@ from tests.test_io_utility_service import (
 )
 
 
+# The existing fixtures are verified against the complete original decoded
+# observation. They only change its compression, so native hosts do not need
+# the operating system UNIX compress encoder to exercise the real decoder.
+NICER_LZW = OBSERVATION.with_suffix(".Z")
+NICER_LZW_SHA256 = "82f4504accfacf4f92baf69ed36fa090ef3a18cb7c83c2f80a7045992f63f7e1"
+LZW_EVENT_FIXTURES = {
+    "2b65f275f24f1b8f35726b88333ece2946f0141e5b72199495df934006575011": (
+        NICER_LZW, NICER_LZW_SHA256,
+    ),
+    "eacf49b9740968dc591f66e25fea32f9657812f381f3acb6c2ada221f22a3aaf": (
+        RXTE_LZW, RXTE_LZW_SHA256,
+    ),
+}
+MEASURED_RMF_DECODED_SHA256 = "e684ebe8afd29290e4d61c6383024cb3a097093bfba262045d31edc5a546e6bf"
+
+
 def _require_lzw():
     pytest.importorskip("uncompresspy")
-    if shutil.which("compress") is None:
-        pytest.skip("UNIX compress encoder unavailable for re-encoding the measured FITS records")
 
 
-def _lzw_compress(data):
-    executable = shutil.which("compress")
-    assert executable is not None
-    result = subprocess.run([executable, "-c"], input=data, capture_output=True, check=True)
-    assert result.stdout.startswith(b"\x1f\x9d")
-    return result.stdout
+def _checked_lzw_bytes(path, expected):
+    compressed = path.read_bytes()
+    assert sha256(compressed).hexdigest() == expected
+    assert compressed.startswith(b"\x1f\x9d") and 9 <= compressed[2] & 0x1f <= 16
+    return compressed
+
+
+def _lzw_event(plain):
+    path, digest = LZW_EVENT_FIXTURES[sha256(plain).hexdigest()]
+    return _checked_lzw_bytes(path, digest)
 
 
 def _zip_compress(data):
@@ -55,13 +77,13 @@ def _zip_compress(data):
 
 
 ENCODERS = {
-    "gzip": gzip.compress, "bzip2": bz2.compress, "xz": lzma.compress, "lzw": _lzw_compress,
+    "gzip": gzip.compress, "bzip2": bz2.compress, "xz": lzma.compress,
 }
 SUFFIXES = {"gzip": ".gz", "bzip2": ".bz2", "xz": ".xz", "lzw": ".Z"}
-EVENT_ENCODERS = {**ENCODERS, "zip": _zip_compress}
+EVENT_ENCODERS = {**ENCODERS, "lzw": _lzw_event, "zip": _zip_compress}
 
 
-@pytest.mark.parametrize("codec", ENCODERS)
+@pytest.mark.parametrize("codec", [*ENCODERS, "lzw"])
 def test_compressed_response_inspection_and_calibration_match_real_bounds(
     tmp_path, codec, grant_session
 ):
@@ -74,9 +96,26 @@ def test_compressed_response_inspection_and_calibration_match_real_bounds(
 def _compressed_response_workflow(tmp_path, codec):
     response, (channels, lower, upper) = actual_response()
     plain = tmp_path / "response.rmf"
-    measured_response_copy(plain)
     compressed = tmp_path / f"response.rmf{SUFFIXES[codec]}"
-    compressed.write_bytes(ENCODERS[codec](plain.read_bytes()))
+    if codec == "lzw":
+        from uncompresspy import LZWFile
+
+        encoded = _checked_lzw_bytes(MEASURED_RMF, MEASURED_RMF_SHA256)
+        # Reproduce the exact independently decoded compact response as the
+        # direct FITS reference. Regenerated FITS checksum comments can differ.
+        with LZWFile(io.BytesIO(encoded), mode="rb", save_checkpoints=False) as reader:
+            decoded = reader.read()
+        assert len(decoded) == 92160
+        assert sha256(decoded).hexdigest() == MEASURED_RMF_DECODED_SHA256
+        plain.write_bytes(decoded)
+        with fits.open(plain) as hdus:
+            assert all(hdu.verify_checksum() == hdu.verify_datasum() == 1 for hdu in hdus)
+            for column, original in zip(("CHANNEL", "E_MIN", "E_MAX"), (channels, lower, upper), strict=True):
+                np.testing.assert_array_equal(hdus["EBOUNDS"].data[column], original)
+        compressed.write_bytes(encoded)
+    else:
+        measured_response_copy(plain)
+        compressed.write_bytes(ENCODERS[codec](plain.read_bytes()))
     # Legacy file extensions can conceal the compression. The magic bytes
     # must choose the same bounded reader in either case.
     disguised = tmp_path / "disguised.rmf"
@@ -441,9 +480,8 @@ def test_lzw_invalid_code_width_rejected_before_decoder(tmp_path, grant_session)
 
 
 def _invalid_lzw_header(tmp_path):
-    response = tmp_path / "actual.rmf"
-    measured_response_copy(response)
-    encoded = bytearray(_lzw_compress(response.read_bytes()))
+    actual_response()
+    encoded = bytearray(_checked_lzw_bytes(MEASURED_RMF, MEASURED_RMF_SHA256))
     assert len(encoded) > 3 and encoded[2] & 0x1f <= 16
     # UNIX compress defines a maximum dictionary code width of 16 bits.
     # This adversarial header must not reach the variable-width decoder.

@@ -738,11 +738,6 @@ def pending_evidence_skips(identity, *, coverage="full"):
         pending += _case_group(
             LZW_CASES, "could not import 'uncompresspy': No module named 'uncompresspy'"
         )
-    elif not caps["compress_encoder"]:
-        pending += _case_group(
-            LZW_CASES,
-            "UNIX compress encoder unavailable for re-encoding the measured FITS records",
-        )
     elif not caps["nustar_a"]:
         pending += _cases(
             "test_compressed_mission_fits",
