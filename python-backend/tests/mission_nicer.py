@@ -12,7 +12,7 @@ OBSERVATION = Path(__file__).parent / "fixtures" / "ni2300020114_0mpu7_cl.evt.gz
 SHA256 = "e66f8a675eccb2316c76cfa3cb8220a6d1aab23a4a959310db8271ae72ba3961"
 
 
-def checked_observation():
+def _checked_observation_clock():
     assert sha256(OBSERVATION.read_bytes()).hexdigest() == SHA256
     with fits.open(OBSERVATION) as hdus:
         assert len(hdus) == 11
@@ -27,25 +27,41 @@ def checked_observation():
         assert header["TIMEZERO"] == gti.header["TIMEZERO"] == -1
         assert header["TIMEPIXR"] == 0 and header["TIMEDEL"] == 4e-8
         assert "TIMEPIXR" not in gti.header and "TIMEDEL" not in gti.header
-        times = events.data["TIME"].astype(np.longdouble) - 1
-        times += np.longdouble("2e-8")
+        raw_times = events.data["TIME"].astype(np.longdouble)
+        event_zero = np.longdouble(header["TIMEZERO"])
+        half_tick = (np.longdouble(0.5) - np.longdouble(header["TIMEPIXR"])) * np.longdouble(
+            header["TIMEDEL"]
+        )
+        # The FITS photon reference offset is the sum of TIMEZERO and the
+        # center correction from the parsed TIMEDEL card. Add it once at the
+        # absolute mission epoch to preserve native extended precision.
+        times = raw_times + (event_zero + half_tick)
+        leading_times = raw_times + event_zero
         channels = events.data["PI"].copy()
         detectors = events.data["DET_ID"].copy()
-        gtis = np.column_stack([gti.data[key] for key in ("START", "STOP")]).astype(np.longdouble)
-        gtis -= 1
+        raw_gtis = np.column_stack([gti.data[key] for key in ("START", "STOP")]).astype(
+            np.longdouble
+        )
+        gti_zero = np.longdouble(gti.header["TIMEZERO"])
+        gtis = raw_gtis + gti_zero
+        centered_gtis = raw_gtis + (gti_zero + half_tick)
     assert len(times) == 88403 and len(gtis) == 85
     assert len(np.unique(detectors)) == 52
     assert channels.min() == 20 and channels.max() == 1499
-    return times, channels, detectors, gtis
+    return times, channels, detectors, gtis, leading_times, centered_gtis
+
+
+def checked_observation():
+    return _checked_observation_clock()[:4]
 
 
 def reference_events():
-    times, channels, detectors, intervals = checked_observation()
+    (times, channels, detectors, intervals, leading_times, centered_gtis) = _checked_observation_clock()
     events = EventList.read(str(OBSERVATION), fmt="ogip", additional_columns=["DET_ID"])
     # Older Stingray readers have no photon-bin centering. Normalize that
     # explicit convention before comparing or using the measured arrivals.
     if not events.dt:
-        np.testing.assert_array_equal(events.time, times - np.longdouble("2e-8"))
+        np.testing.assert_array_equal(events.time, leading_times)
         events.time = times
         events.dt = 4e-8
         events.timezero = -1 + 2e-8
@@ -56,7 +72,7 @@ def reference_events():
     # Upstream releases that apply photon centering to this GTI differ by
     # half a nominal tick (rounded at the observation's absolute time).
     if not np.array_equal(events.gti, intervals):
-        np.testing.assert_array_equal(events.gti, intervals + np.longdouble("2e-8"))
+        np.testing.assert_array_equal(events.gti, centered_gtis)
     events.gti = intervals
     return events
 
