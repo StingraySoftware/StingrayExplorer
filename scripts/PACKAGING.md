@@ -113,5 +113,8 @@ frozen backend receipt. Each architecture's locked runtime must match its
 Electron process. A verified native package still requires actual Windows
 ARM64 installation, portable startup, measured scientific workflows, project
 restoration/export/cancellation, native protection and release acceptance.
+The [native Windows packaged scientific qualification](../e2e/README.md#native-windows-packaged-scientific-qualification)
+describes the strict desktop runner and supporting native lifecycle and
+supplemental mission-data checks.
 ``--unsigned`` creates only local beta artifacts; signing and publishing
 remain separate operations.

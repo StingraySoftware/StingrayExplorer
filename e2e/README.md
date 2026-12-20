@@ -1417,3 +1417,56 @@ the source digest, Plotly arrays and axes, historical restore and clean quit.
 To check just a previously generated native project, pass `--project` with its
 path and use another unused output directory. The test verifies its original
 bytes and shows the saved result without recomputing it.
+
+## Native Windows packaged scientific qualification
+
+Run `scripts/qualification_native_platform.py` from a verified checkout on a
+native Windows host. Use native Node.js, a scientific Python interpreter of the
+same architecture, Playwright installed in a separate tools directory, and an
+available native graphical session. For Windows ARM64, use the dedicated
+scientific runtime described in [the packaging instructions](../scripts/PACKAGING.md).
+
+Preserve the original installer or portable executable, raw frozen backend,
+and the exact unpacked application tree from the build. Record the package
+SHA-256, canonical reference application manifest digest and frozen backend
+receipt SHA-256 from the build audit. Install the package or use its actual
+portable extraction in a separate location. The runner compares that native
+application with the original build and checks the interpreter and executable
+architectures, backend receipt, installed files, source snapshot and measured
+NuSTAR FPMA input (observation 30001023002, `nu30001023002A01_cl.evt.gz`,
+SHA-256 `16bb367ef24254782b87a1995da1d217be49ad0726f29d54d411467f9948c80a`).
+It accepts both `windows-installed` and
+`windows-portable-extracted` modes.
+
+For example, from a native Windows command prompt, supply the absolute paths
+and the previously recorded digests for a new evidence directory:
+
+```bat
+"%QUAL_PYTHON%" -B scripts\qualification_native_platform.py ^
+  --mode windows-installed --app "%QUAL_APP%" ^
+  --reference-app "%QUAL_REFERENCE_APP%" --raw-backend "%QUAL_RAW_BACKEND%" ^
+  --package "%QUAL_PACKAGE%" --package-sha256 "%QUAL_PACKAGE_SHA256%" ^
+  --reference-manifest-sha256 "%QUAL_REFERENCE_MANIFEST_SHA256%" ^
+  --backend-receipt-sha256 "%QUAL_BACKEND_RECEIPT_SHA256%" ^
+  --python "%QUAL_PYTHON%" --node "%QUAL_NODE%" ^
+  --tools-dir "%QUAL_TOOLS%" --output "%QUAL_OUTPUT%" ^
+  --pulsar-fixture-source "%QUAL_NUSTAR_FPMA%"
+```
+
+The nine gates exercise the genuine Core, Modeling, Posterior, Assessment,
+Simulator and Pulsar workflows and independent fresh-profile reopens of
+Assessment, Simulator and Pulsar. The verification includes the captured
+scientific arrays and exports, actual native application and launcher exit
+receipts, and descendant process cleanup. Use `--only-gate` to run a single
+gate or verify its existing successful attempt. `--collect-only` verifies all
+existing gate receipts on the same bound source and package. A fresh-profile
+gate requires its successful main workflow. Keep the original result and
+process receipts when investigating a failure.
+
+The platform qualification also requires separate actual installer and
+portable startup, uninstallation and native state-restoration checks, and
+supplemental measured NICER cross-spectrum and large-file, Vela FAD, and GTI
+inspection and persistence workflows. The Windows-specific E2E drivers in this
+directory provide those measured workflow checks. Preserve their original
+observations and independent readers' receipts alongside the formal native
+summary. Release authorization and public signing remain separate.
