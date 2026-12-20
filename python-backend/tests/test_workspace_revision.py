@@ -1,7 +1,6 @@
 """Unsaved-work guards observe published state, not reads or stale save acks."""
 
 from concurrent.futures import ThreadPoolExecutor
-from copy import deepcopy
 import asyncio
 import json
 import sys
@@ -22,6 +21,7 @@ from services.job_manager import JobManager
 from services.io_utility_service import IOUtilityService
 from services.project_service import ProjectService, decode, encode
 from services.spectrum_service import SpectrumService
+from services.spectrum_products import spectrum_projection
 from services.state_manager import StateManager
 from tests.backend_auth import TEST_BACKEND_AUTH_HEADERS, TEST_BACKEND_SESSION_SECRET
 from tests.mission_rxte import OBSERVATION, observed_window, reference_events
@@ -482,8 +482,15 @@ def test_legacy_analysis_defaults_and_unicode_diagnostic_remain_readable(
 def _legacy_diagnostic(tmp_path):
     source, key, diagnostic = _diagnostic()
     spectrum = source.get_spectrum_data("observation-é")
+    # The renderer has always stored JSON numbers, while the paired backend
+    # spectrum retains its native scientific array (including binary128).
+    # Use the actual service's renderer projection and independently verify
+    # its wire representation before crafting the historical wrapper.
+    wire_power = spectrum_projection(spectrum)["power"]
+    np.testing.assert_array_equal(wire_power, np.asarray(spectrum.power, dtype=np.float64))
+    assert all(type(value) is float for value in wire_power)
     renderer = {
-        "Legacy": {"result": {"power": spectrum.power.tolist()}, "settings": {"dt": 1 / 64}},
+        "Legacy": {"result": {"power": wire_power}, "settings": {"dt": 1 / 64}},
         "Legacy identity": {
             "result": None,
             "resultIdentity": {
@@ -494,7 +501,8 @@ def _legacy_diagnostic(tmp_path):
         },
         key: diagnostic,
     }
-    expected = deepcopy(renderer)
+    expected = json.loads(json.dumps(renderer, allow_nan=False))
+    assert expected == renderer
     path = _renderer_archive(tmp_path, renderer, source=source)
     target = StateManager()
     opened = ProjectService(target).reopen(str(path), grant(path, "read"))
