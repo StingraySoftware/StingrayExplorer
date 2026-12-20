@@ -1267,23 +1267,25 @@ def _check_fits_energy_unit(events, reader, rows, cancellation_check):
 def _fits_measurement_masks(reader, rows, cancellation_check):
     """Follow the actual mission mapping, including PI-derived energies."""
     hdu = reader.data_hdu
-    columns = hdu.data.columns if "data" in vars(hdu) else hdu.columns
+    column_names = tuple(
+        (hdu.data.columns if "data" in vars(hdu) else hdu.columns).names
+    )
     fields = {}
-    if reader.energy_column in columns.names:
+    if reader.energy_column in column_names:
         fields["energy"] = reader.energy_column
-    elif reader.pi_column in columns.names:
+    elif reader.pi_column in column_names:
         fields["pi"] = fields["energy"] = reader.pi_column
     # Stingray assigns requested columns last, including the independent
     # PI column requested alongside a calibrated energy measurement.
     for name in reader.additional_columns or ():
-        if name != reader.detector_key and name in columns.names:
+        if name != reader.detector_key and name in column_names:
             fields[name.lower().replace(".", "_")] = name
 
     # A missing coordinate cannot be represented by an ordinary EventList.
     # Check only the selected rows, before any scaling or mission conversion.
     required = {reader.time_column: "time", reader.detector_key: "detector ID"}
     masks = {}
-    for name in set(fields.values()).union(required.keys() & set(columns.names)):
+    for name in set(fields.values()).union(required.keys() & set(column_names)):
         failure = None
         if name in required:
             failure = EventTableError(

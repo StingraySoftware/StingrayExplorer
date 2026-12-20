@@ -1,5 +1,6 @@
 """FITS snapshots must close before unlink, even with live science arrays."""
 
+from contextlib import contextmanager
 import gzip
 import mmap
 from pathlib import Path
@@ -18,6 +19,34 @@ from tests import mission_astrosat as crab
 from tests import mission_nicer as nicer
 from tests import mission_rxte as rxte
 from tests.mission_session import grant, grant_session as grant_session
+
+
+@contextmanager
+def assert_released_snapshot():
+    """Observe actual private reader handles at the deletion boundary."""
+    snapshots = []
+    open_at_cleanup = []
+
+    def inspect(frame, event, result):
+        if event == "return" and frame.f_code is data._scientific_reader_source.__wrapped__.__code__:
+            if isinstance(result, str):
+                snapshots.append(Path(result).resolve())
+        if event == "call" and frame.f_code is tempfile.TemporaryDirectory.cleanup.__code__:
+            target = Path(frame.f_locals["self"].name).resolve() / "events.evt"
+            if target in snapshots:
+                open_at_cleanup.append(any(
+                    Path(item.path).resolve() == target for item in psutil.Process().open_files()
+                ))
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(inspect)
+        yield
+    finally:
+        sys.setprofile(previous)
+    assert len(snapshots) == 1
+    assert open_at_cleanup == [False], open_at_cleanup
+    assert not snapshots[0].parent.exists()
 
 
 def test_retained_fits_snapshot_preserves_binary_bytes_on_windows():

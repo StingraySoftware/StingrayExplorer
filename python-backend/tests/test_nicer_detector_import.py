@@ -9,6 +9,7 @@ from services.data_service import DataService
 from services.state_manager import StateManager
 from tests.mission_nicer import OBSERVATION, checked_observation
 from tests.mission_session import grant, grant_session as grant_session
+from tests.test_fits_snapshot_lifetime import assert_released_snapshot
 
 
 @pytest.mark.parametrize("selection", ["full", "rows", "time"])
@@ -85,10 +86,12 @@ def _missing_detector(directory, selection):
     state = StateManager()
     service = DataService(state)
     options = dict(file_path=str(path), file_grant=grant(path, "read"), name="invalid")
-    if selection == "full":
-        result = service.load_event_list(**options)
-    else:
-        result = service.load_event_list_by_event_count(**options, start_index=0, count=17)
+    with assert_released_snapshot():
+        if selection == "full":
+            result = service.load_event_list(**options)
+        else:
+            result = service.load_event_list_by_event_count(**options, start_index=0, count=17)
     assert not result["success"]
+    assert result["error"] == "invalid_event_table"
     assert "missing detector ID" in result["message"]
     assert state.get_event_data("invalid") is None

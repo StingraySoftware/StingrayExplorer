@@ -1,14 +1,18 @@
 """Exercise OGIP integer masks without changing photon counts or row order."""
 
+import sys
+
 from astropy.io import fits
 import numpy as np
 import pytest
 
 from services.data_service import DataService
+from services.fits_nulls import check_gti_boundaries, missing_codes
 from services.state_manager import StateManager
 from services.utility_helpers import GrantedReadFile
 from tests import mission_rxte as m82
 from tests.test_event_time_ranges import _read, _read_rows
+from tests.test_fits_snapshot_lifetime import assert_released_snapshot
 
 
 def _write_observation(
@@ -66,7 +70,7 @@ def test_missing_m82_gti_boundary_is_not_exposure(tmp_path, mode):
         hdus.writeto(path, checksum=True)
     state = StateManager()
     service = DataService(state)
-    with path.open("rb") as stream:
+    with assert_released_snapshot(), path.open("rb") as stream:
         source = GrantedReadFile(path, stream, path.stat().st_size)
         if mode == "preview":
             result = service.get_file_metadata(str(path), _file_source=source)
@@ -118,7 +122,7 @@ def test_missing_m82_coordinate_is_not_a_photon(tmp_path, field, mode):
     _missing_coordinate(path, raw, field)
     state = StateManager()
     service = DataService(state)
-    with path.open("rb") as stream:
+    with assert_released_snapshot(), path.open("rb") as stream:
         source = GrantedReadFile(path, stream, path.stat().st_size)
         if mode == "index":
             result = service.load_event_list_by_event_count(
@@ -137,6 +141,39 @@ def test_missing_m82_coordinate_is_not_a_photon(tmp_path, field, mode):
     assert not result["success"]
     assert result["error"] == "invalid_event_table"
     assert ("time" if field == "TIME" else "detector") in result["message"].lower()
+    assert state.get_event_data("selected") is None
+
+
+@pytest.mark.parametrize("validation", ["coordinate", "gti"])
+def test_cancel_fits_validation_releases_snapshot(tmp_path, validation):
+    raw = m82.reference_events()
+    if validation == "coordinate":
+        path = tmp_path / "m82-null.evt"
+        _missing_coordinate(path, raw, "TIME")
+        scan = missing_codes
+    else:
+        path = m82.OBSERVATION
+        scan = check_gti_boundaries
+
+    cancelled = False
+
+    def cancellation_check():
+        nonlocal cancelled
+        # The real cancellation arrives while the selected validator owns
+        # its raw column view, before it can return a measurement.
+        if sys._getframe(1).f_code is scan.__code__:
+            cancelled = True
+        return cancelled
+
+    state = StateManager()
+    with assert_released_snapshot(), path.open("rb") as stream:
+        source = GrantedReadFile(path, stream, path.stat().st_size)
+        result = DataService(state).load_event_list_by_event_count(
+            str(path), "selected", start_index=37, count=91,
+            _file_source=source, _cancellation_check=cancellation_check,
+        )
+    assert cancelled
+    assert not result["success"], result
     assert state.get_event_data("selected") is None
 
 
@@ -239,7 +276,7 @@ def test_nonfinite_m82_gti_boundary_is_not_exposure(tmp_path, mode, field, value
         hdus.writeto(path, checksum=True)
     state = StateManager()
     service = DataService(state)
-    with path.open("rb") as stream:
+    with assert_released_snapshot(), path.open("rb") as stream:
         source = GrantedReadFile(path, stream, path.stat().st_size)
         if mode == "preview":
             result = service.get_file_metadata(str(path), _file_source=source)
