@@ -11,6 +11,7 @@ from hashlib import sha256
 from decimal import Decimal, localcontext
 from math import comb, floor
 from functools import lru_cache
+import warnings
 
 import numpy as np
 import pytest
@@ -549,6 +550,7 @@ def _real_parent_inputs(
     parameters=None,
     priors=None,
     low_frequency=False,
+    sample_steps=4000,
 ):
     upper = 200.0 if low_frequency else 20.0
     parameters = parameters or {
@@ -570,7 +572,7 @@ def _real_parent_inputs(
     controls = {
         "walkers": 8,
         "warmup_steps": 400,
-        "sample_steps": 4000,
+        "sample_steps": sample_steps,
         "seed": 92415,
         "predictive_draws": 32,
     }
@@ -619,11 +621,15 @@ def _m82_band():
     ps = state.get_spectrum_data("original-spectrum")
     parent, frequency, powers, averages = eligible_psd(ps)
     counts = np.diff(np.searchsorted(events.time, origin + np.arange(1025) / 32))
-    curve = events.to_lc(dt=1 / 32)[:1024]
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        curve = events.to_lc(dt=1 / 32)[:1024]
+        direct = AveragedPowerspectrum.from_lightcurve(
+            curve, segment_size=4, norm="leahy", silent=True
+        )
     np.testing.assert_array_equal(curve.counts, counts)
-    direct = AveragedPowerspectrum.from_lightcurve(
-        curve, segment_size=4, norm="leahy", silent=True
-    )
+    expected_warnings = list(dict.fromkeys(str(item.message) for item in caught))
+    assert created["warnings"] == parent["warnings"] == expected_warnings
     reference = (
         2
         * np.sum(abs(np.fft.rfft(counts.reshape(8, 128))) ** 2, axis=0)[1:-1]
@@ -707,8 +713,15 @@ def red_continuum_inputs():
         "continuum_amplitude": {"kind": "log_uniform", "lower": 0.001, "upper": 100.0},
         "continuum_index": {"kind": "uniform", "lower": 0.2, "upper": 3.0},
     }
+    # The measured two-parameter Cyg continuum requires a longer chain on
+    # native x87: 4000 retained steps failed the half-chain autocorrelation
+    # stability diagnostic for amplitude, while 8000 passed both parameters.
     return _real_parent_inputs(
-        *_cyg_band(), parameters=parameters, priors=priors, low_frequency=True
+        *_cyg_band(),
+        parameters=parameters,
+        priors=priors,
+        low_frequency=True,
+        sample_steps=8000,
     )
 
 
@@ -727,6 +740,14 @@ def _same_nested(actual, expected):
             _same_nested(value, reference)
     else:
         assert actual == expected
+
+
+def _replay_frequency(fit):
+    """Use NumPy's binary64 Gamma input only for an exactly representable grid."""
+    native = np.asarray(fit["freq"])
+    frequency = native.astype(np.float64)
+    np.testing.assert_array_equal(frequency.astype(native.dtype), native)
+    return frequency
 
 
 def _explicit_mean(frequency, parameter_values):
@@ -752,8 +773,8 @@ def test_real_refits_replay_every_gamma_draw_and_full_physical_density(real_inpu
     after_state = np.random.get_state()
     _same_nested(after_state, legacy_state)
     _same_nested(real_inputs, before)
-    null, _, posterior = real_inputs
-    frequency, averages = null["freq"], null["m"]
+    null, alternative, posterior = real_inputs
+    frequency, averages = _replay_frequency(null), null["m"]
     trials = result["trials"]
     assert len(trials["index"]) == len(trials["success"]) == 32
     np.testing.assert_array_equal(trials["index"], np.arange(32))
@@ -805,8 +826,10 @@ def test_real_refits_replay_every_gamma_draw_and_full_physical_density(real_inpu
         )
         assert trials["highest_outlier_frequency"][index] == frequency[maximum]
     assert generator.bit_generator.state == result["rng"]["power_final_state"]
-    assert any("resolution" in msg for msg in null["warnings"])
-    assert set(null["warnings"]) <= set(result["warnings"])
+    source_warnings = null["input_snapshot"]["parent_identity"]["warnings"]
+    assert set(source_warnings) <= set(null["warnings"])
+    for parent in (null, alternative, posterior):
+        assert set(parent["warnings"]) <= set(result["warnings"])
     assert any("empirical posterior" in item for item in result["limitations"])
     for key in ("lrt", "highest_outlier"):
         summary = result["tail"][key]
@@ -862,7 +885,7 @@ def test_varying_red_continuum_draws_preserve_physical_order_and_full_gamma_repl
     assert np.ptp(selected[:, 1]) > 0
     generator = np.random.Generator(np.random.PCG64())
     generator.bit_generator.state = result["rng"]["power_initial_state"]
-    frequency, averages = null["freq"], null["m"]
+    frequency, averages = _replay_frequency(null), null["m"]
     for index in range(32):
         amplitude, continuum_index = selected[index]
         generating_mean = 1.2 + amplitude * frequency**-continuum_index
@@ -1006,7 +1029,7 @@ def test_actual_failed_refits_remain_in_the_experiment_and_advance_gamma_rng(
     assert np.all(trials["simulated_parameters"][:, 0] > 0)
     generator = np.random.Generator(np.random.PCG64())
     generator.bit_generator.state = result["rng"]["power_initial_state"]
-    frequency, averages = null["freq"], null["m"]
+    frequency, averages = _replay_frequency(null), null["m"]
     for values in trials["simulated_parameters"]:
         mean = _explicit_mean(frequency, values)
         generator.gamma(averages, mean / averages, size=frequency.shape)
