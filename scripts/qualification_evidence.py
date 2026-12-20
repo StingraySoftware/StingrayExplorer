@@ -26,7 +26,7 @@ SOURCE_TREES = (
     "python-backend", "resources", "assets/images", "files/data",
 )
 SOURCE_EXTENSIONS = {
-    ".py", ".mjs", ".js", ".ts", ".tsx", ".json", ".toml", ".txt", ".sh", ".yml",
+    ".py", ".mjs", ".cjs", ".js", ".ts", ".tsx", ".json", ".toml", ".txt", ".sh", ".yml",
     ".yaml", ".rst", ".md", ".css", ".html", ".spec", ".plist", ".icns", ".ico",
     ".png", ".svg", ".jpg", ".jpeg", ".webp", ".evt", ".fits", ".gz", ".npz", ".npy",
     ".srproj", ".ecsv", ".csv", ".nsh", ".nsi",

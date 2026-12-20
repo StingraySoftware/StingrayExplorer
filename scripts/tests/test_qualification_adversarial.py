@@ -96,6 +96,32 @@ def test_windows_installer_hook_change_invalidates_source_evidence(
     assert original.read_bytes() == content
 
 
+@pytest.mark.parametrize(
+    "filename", ["native-workspace-runtime.cjs", "packaged-native-win32-manager.cjs"]
+)
+def test_native_commonjs_driver_change_invalidates_source_evidence(
+    evidence, checkout, tmp_path, filename
+):
+    relative = Path("e2e") / filename
+    original = ROOT / relative
+    owned = checkout / relative
+    owned.parent.mkdir()
+    shutil.copy2(original, owned)
+    before = evidence.QualificationRun(checkout, tmp_path / "native-evidence")
+    assert before.metadata["source"]["entries"][relative.as_posix()] == evidence.file_identity(
+        original
+    )
+    before.require_current()
+
+    content = owned.read_bytes()
+    owned.write_bytes(content + b"\n")
+    after = evidence.snapshot(checkout)
+    assert after["sha256"] != before.metadata["source"]["sha256"]
+    with pytest.raises(ValueError, match=rf"e2e/{relative.stem}\.cjs"):
+        before.require_current()
+    assert original.read_bytes() == content
+
+
 def test_successful_process_after_source_change_does_not_qualify(
     run, collector, checkout
 ):

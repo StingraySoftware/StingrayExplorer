@@ -19,12 +19,6 @@
   },
   {
     "classname": "src/api/pythonManager.test.ts",
-    "name": "remaining native backend process qualification > coalesces overlapping starts without a console window on Windows (actual Linux start coalescence and process group verified; physical Windows native runtime required)",
-    "message": "",
-    "reason": "actual Linux start coalescence and process group verified; physical Windows native runtime required"
-  },
-  {
-    "classname": "src/api/pythonManager.test.ts",
     "name": "remaining native backend process qualification > ignores a genuine buffered old-child announcement after replacement (actual living startup cancellation and fresh recovery verified; requires observable delayed native pipe delivery)",
     "message": "",
     "reason": "actual living startup cancellation and fresh recovery verified; requires observable delayed native pipe delivery"
