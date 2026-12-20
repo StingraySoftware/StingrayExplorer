@@ -71,7 +71,11 @@ def test_native_workflow_dispatch_matches_current_real_drivers():
             assert "runPackagedQualification" in source
         else:
             source_bindings = NATIVE_REPORT_SOURCES[family]
-            implementation = source_bindings.get("native_driver_sha256", source_bindings["harness_source_sha256"])
+            implementation = (
+                source_bindings.get("native_driver_sha256")
+                or source_bindings.get("core_driver_sha256")
+                or source_bindings["harness_source_sha256"]
+            )
             driver = (ROOT / "e2e" / implementation).read_text()
             assert all(check in driver for check in REQUIRED_CHECKS[name])
 

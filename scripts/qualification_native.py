@@ -20,6 +20,11 @@ FRESH_WORKFLOWS = ("assessment", "simulator", "pulsar")
 # their named native desktop controls are still incomplete. The frozen gate
 # independently runs each actual checker, so never repeat it as a native gate.
 NATIVE_REPORT_SOURCES = {
+    "core": {
+        "harness_source_sha256": "packaged-workflow.mjs",
+        "core_driver_sha256": "core-native-workflow.mjs",
+        "reader_source_sha256": "verify_core_exports.py",
+    },
     "modeling": {
         "harness_source_sha256": "native-modeling-workflow.mjs",
         "reader_source_sha256": "check_modeling_exports.py",
@@ -270,6 +275,34 @@ def verify_product(path, output, extension=None):
     return actual
 
 
+def verify_core_readback(report, readback, source_sha, averaged_sha, dynamical_sha):
+    require(
+        readback.get("status") == "passed" and report.get("independent_readback") == readback
+        and readback["observation"]["input_sha256"] == source_sha
+        and report["settings"]["sourceDigest"] == source_sha,
+        "Independent core reader did not bind the measured source and full exports",
+    )
+    dynamical = readback["dynamical"]
+    full_frequencies, segments = dynamical["full_shape"]
+    require(
+        full_frequencies > 512 and dynamical["rendered_shape"] == [512, segments]
+        and dynamical["exported_cells"] == full_frequencies * segments
+        and dynamical["file_sha256"] == dynamical_sha,
+        "Independent core reader did not retain the full native dynamical grid",
+    )
+    averaged = readback["averaged"]
+    require(averaged["frequencies"] > 0 and averaged["segments"] > 0
+            and averaged["file_sha256"] == averaged_sha,
+            "Independent core reader did not bind the averaged scientific export")
+    checks = {check["name"]: check for check in report["checks"]}
+    require(
+        checks[REQUIRED_CHECKS["core"][0]]["result_id"] == dynamical["result_id"]
+        and checks[REQUIRED_CHECKS["core"][2]]["retained_result_id"] == dynamical["result_id"]
+        and checks[REQUIRED_CHECKS["core"][1]]["replacement"] == averaged["result_id"],
+        "Independent core readback did not match the retained native scientific identities",
+    )
+
+
 def verify_modeling_readback(readback):
     copies = readback["exports"]
     require(
@@ -325,13 +358,30 @@ def verify_assessment_readback(report):
     )
 
 
-def verify_exports(name, report, output):
+def verify_exports(name, report, output, root):
     artifacts = report.get("artifacts", {})
     projects = [verify_product(artifacts.get(key), output, ".srproj") for key in ("project", "projectCopy")]
     require(len(set(projects)) == 2, "Save and Save As must produce distinct projects")
     if name == "core":
-        for key in ("exported", "exportedDynamic"):
-            verify_product(artifacts.get(key), output, ".ecsv")
+        averaged = verify_product(artifacts.get("exported"), output, ".ecsv")
+        dynamical = verify_product(artifacts.get("exportedDynamic"), output, ".ecsv")
+        readback = load_json(verify_product(str(output / "independent-core-readback.json"), output, ".json"))
+        verify_core_readback(
+            report, readback, sha256_file(root / "files/data/xte_gx_test.evt.gz"),
+            sha256_file(averaged), sha256_file(dynamical),
+        )
+        protected = verify_product(artifacts.get("protectedProject"), output, ".srproj")
+        projects.append(protected)
+        require(len(set(projects)) == 3, "Core protected Save must create a distinct project")
+        receipts = report["save_receipts"]
+        require(len(receipts) == 3 and {row["path"] for row in receipts} == {str(path) for path in projects},
+                "Core native save receipts do not identify all three verified projects")
+        for row in receipts:
+            path = Path(row["path"])
+            size = path.stat().st_size
+            require(row["sha256"] == sha256_file(path) and row["receipt"]["bytes"] == size
+                    and row.get("bytes", size) == size,
+                    "Core native save receipt differs from the original project bytes")
     for group in EXPORT_GROUPS.get(name, ()):
         exports = artifacts
         for key in group.split("."):
@@ -411,7 +461,7 @@ def verify_native(gate_id, attempt, run, *, application=None, fresh_inputs=None)
         attempt, output, report, app, worker_required=not fresh,
         worker_marker="scientific_worker" if family == "pulsar" else "frozen_worker",
     )
-    asar, executable, _, backend_receipt = app_files(app)
+    asar, executable, backend, backend_receipt = app_files(app)
     if family in NATIVE_REPORT_SOURCES:
         binding = {
             "manifest_sha256": app_digest, "asar_sha256": sha256_file(asar), "executable_sha256": sha256_file(executable),
@@ -424,6 +474,9 @@ def verify_native(gate_id, attempt, run, *, application=None, fresh_inputs=None)
         for field, filename in NATIVE_REPORT_SOURCES[family].items():
             require(report.get(field) == sha256_file(run.root / "e2e" / filename),
                     f"Native workflow source binding differs: {field}")
+        if family == "core":
+            require(report.get("backend_sha256") == sha256_file(backend),
+                    "Core native workflow used a different bundled backend executable")
         if family == "assessment":
             require(report.get("reader_sources") == {
                 "measured": sha256_file(run.root / "e2e/check_assessment_native_parent.py"),
@@ -445,7 +498,7 @@ def verify_native(gate_id, attempt, run, *, application=None, fresh_inputs=None)
         require("--exercise-unsaved-quit" in command and report.get("protected_quit_exercised") is True,
                 "Fresh profile did not exercise the unsaved-draft quit guard")
     else:
-        verify_exports(family, report, output)
+        verify_exports(family, report, output, run.root)
     return {"kind": "native-fresh-reopen" if fresh else "native-workflow", "workflow": family,
             "architecture": checks[0]["shell"]["architecture"], "checks": len(checks), "check_names": names,
             "application": str(app), "application_manifest_sha256": app_digest,
