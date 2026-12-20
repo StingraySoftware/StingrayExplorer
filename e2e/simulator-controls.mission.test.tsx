@@ -16,6 +16,7 @@ import { RECOVERY_PARAMETERS } from '@/components/simulator/validation';
 import type { InjectionRecoveryView, SimulatedObservationView } from '@/types/simulator';
 import capture from '@/test/rxteSimulator.json';
 import { missionBackend } from './missionBackend';
+import { compareObservationCapture, compareRecoveryCapture } from './simulator-native-capture.mjs';
 
 const backend = missionBackend({ simulatorWorkflows: true });
 
@@ -152,7 +153,21 @@ it('validates simulator controls and generates the measured-rate model through a
   expect(observed.settings.requested).toEqual({
     output_name: generation.output_name, recipe: generation.recipe, seed: generation.seed,
   });
-  expect(observed).toMatchObject(capture.observation);
+  const expectedObservation = structuredClone(capture.observation);
+  if (process.platform === 'win32') {
+    // The native direct Stingray Lightcurve regression independently verifies
+    // this exact advisory and exact integral binary64 working-count values.
+    expectedObservation.psd.data.warnings.unshift(
+      "On Windows, the size of an integer is 32 bits. To avoid integer overflow, I'm converting the input array to float",
+    );
+  }
+  compareObservationCapture(observed, expectedObservation, true);
+  const changedObservation = structuredClone(observed);
+  changedObservation.counts[0] += 1;
+  expect(() => compareObservationCapture(changedObservation, expectedObservation, true)).toThrow();
+  changedObservation.counts[0] = observed.counts[0];
+  changedObservation.psd.data?.warnings.pop();
+  expect(() => compareObservationCapture(changedObservation, expectedObservation, true)).toThrow();
   expect(observed.display.full_record_verified).toBe(true);
   expect(observed.native_outputs.events).not.toBeNull();
   const stored = await simulatorApi.getObservation(observed.name, observed.result_id);
@@ -264,7 +279,16 @@ it('recovers a real stored model with disjoint calibrated, held-out and injectio
     ...Object.fromEntries(Object.entries(settings).filter(([key]) => key !== 'background')),
     observation_name: source?.name, expected_observation_id: source?.result_id,
   });
-  expect(record).toMatchObject(capture.outcome);
+  compareRecoveryCapture(record, capture.outcome, true, { rendererReference: true });
+  const changedRecovery = structuredClone(record);
+  changedRecovery.trials.localized[0] = !record.trials.localized[0];
+  expect(() => compareRecoveryCapture(changedRecovery, capture.outcome, true, { rendererReference: true })).toThrow();
+  changedRecovery.trials.localized[0] = record.trials.localized[0];
+  changedRecovery.trials.fitted_centroid_offset_hz[0] += 1e-4;
+  expect(() => compareRecoveryCapture(changedRecovery, capture.outcome, true, { rendererReference: true })).toThrow();
+  changedRecovery.trials.fitted_centroid_offset_hz[0] = record.trials.fitted_centroid_offset_hz[0];
+  changedRecovery.metrics.heldout_null.interval[0] += 1e-15;
+  expect(() => compareRecoveryCapture(changedRecovery, capture.outcome, true, { rendererReference: true })).toThrow();
   expect(record.display.full_record_verified).toBe(true);
   expect(record.parent_observation.result_id).toBe(source?.result_id);
   const stored = await simulatorApi.getRecovery(record.name, record.result_id);
@@ -300,7 +324,7 @@ it('recovers a real stored model with disjoint calibrated, held-out and injectio
     observation_name: source?.name, expected_observation_id: source?.result_id,
     starts: 1, parameters: { lorentzian_frequency: { ...settings.parameters.lorentzian_frequency, fixed: true } },
   });
-  expect(fixedRecord).toMatchObject(capture.fixed_outcome);
+  compareRecoveryCapture(fixedRecord, capture.fixed_outcome, true, { rendererReference: true });
   expect(screen.getByText('Qualified recovery experiment')).toBeVisible();
   const heldout = screen.getByText('Held-out null false positives').closest('tr');
   if (!heldout) throw new Error('Missing held-out summary row');

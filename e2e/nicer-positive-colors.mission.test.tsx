@@ -17,6 +17,46 @@ const backend = measuredStatisticsBackend('colors');
 beforeAll(async () => { if (available) await backend.start(); });
 afterAll(async () => { if (available) await backend.stop(); publishBackendEpoch(null, true); });
 
+// The historical capture is from M1. Independent NICER science checks on
+// Ubuntu binary128 and Windows ARM64 binary64 measured these exact field-wise
+// JSON distances, also enforced by test_nicer_positive_power_colors.py.
+const bands = ['A', 'B', 'C', 'D'] as const;
+const bandBounds = {
+  power_colors: { A: 1, B: 0, C: 1, D: 2 },
+  band_variance_errors: { A: 1, B: 1, C: 1, D: 2 },
+} as const;
+const scalarBounds = [
+  ['pc1', 2], ['pc1_err', 4], ['pc2', 2], ['pc2_err', 2],
+  ['hue', 0], ['hue_err', 2], ['total_rms', 0], ['total_rms_err', 0],
+] as const;
+
+function expectHistoricalWire(field: string, actual: readonly (number | null)[], expected: readonly (number | null)[], maximum: number) {
+  expect(actual, field).toHaveLength(expected.length);
+  const view = new DataView(new ArrayBuffer(8));
+  const bits = (value: number) => {
+    view.setFloat64(0, value);
+    return view.getBigUint64(0);
+  };
+  for (const [index, reference] of expected.entries()) {
+    const value = actual[index];
+    const item = `${field}[${index}]`;
+    if (reference === null || value === null) {
+      expect(value, item).toBe(reference);
+      continue;
+    }
+    expect(Number.isFinite(reference) && Number.isFinite(value), item).toBe(true);
+    expect(Math.sign(value), item).toBe(Math.sign(reference));
+    if (maximum === 0 || reference === 0 || value === 0) {
+      expect(value, item).toBe(reference);
+      continue;
+    }
+    const left = bits(reference);
+    const right = bits(value);
+    const distance = left >= right ? left - right : right - left;
+    expect(distance, `${item} binary64 ULP distance`).toBeLessThanOrEqual(BigInt(maximum));
+  }
+}
+
 it.skipIf(!available)('runs actual NICER colour measurements and renders the signed bands, ratios and hue with real uncertainties', async () => {
   const source = (await dataApi.listEventLists()).data?.find(item => item.name === capture.request.event_list_name);
   expect(source?.n_events).toBe(capture.source.selection.n_photons);
@@ -37,28 +77,46 @@ it.skipIf(!available)('runs actual NICER colour measurements and renders the sig
   const run = screen.getByRole('button', { name: 'Compute' });
   await waitFor(() => expect(run).toBeEnabled());
   await userEvent.click(run);
-  await waitFor(() => expect(savedAnalyses()['Power Colors']?.result).toMatchObject({
+  await waitFor(() => expect(savedAnalyses()['Power Colors']?.result).toBeTruthy(), { timeout: 45_000 });
+  const record = savedAnalyses()['Power Colors'];
+  const result = record.result as typeof capture.data;
+  expect(result).toMatchObject({
     time: capture.data.time,
     valid_segments: [true, false, true, true],
-    power_colors: capture.data.power_colors,
-    band_variance_errors: capture.data.band_variance_errors,
-    pc1: capture.data.pc1, pc1_err: capture.data.pc1_err,
-    pc2: capture.data.pc2, pc2_err: capture.data.pc2_err,
-    hue: capture.data.hue, hue_err: capture.data.hue_err,
-    total_rms: capture.data.total_rms, total_rms_err: capture.data.total_rms_err,
-  }), { timeout: 45_000 });
-  const record = savedAnalyses()['Power Colors'];
+    band_order: capture.data.band_order,
+    freq_ranges: capture.data.freq_ranges,
+    hue_center: capture.data.hue_center,
+    warnings: capture.data.warnings,
+  });
+  for (const field of ['power_colors', 'band_variance_errors'] as const) {
+    expect(Object.keys(result[field])).toEqual(Object.keys(capture.data[field]));
+    for (const band of bands) {
+      expectHistoricalWire(`${field}.${band}`, result[field][band], capture.data[field][band], bandBounds[field][band]);
+    }
+  }
+  for (const [field, maximum] of scalarBounds) {
+    expectHistoricalWire(field, result[field], capture.data[field], maximum);
+  }
   expect(record.resultInputs).toEqual({ operation: 'power_colors', ...capture.request, expected_dataset_id: source?.dataset_id });
   expect(record.resultIdentity?.resultId).toBeTruthy();
   expect(record.resultIdentity?.resultId).not.toBe(capture.data.provenance.result_id);
+  expect(result.provenance.result_id).toBe(record.resultIdentity?.resultId);
+  expect(result.provenance.input_source.dataset_id).toBe(source?.dataset_id);
   type Plot = HTMLElement & { data: unknown[]; layout: unknown };
   await waitFor(() => {
     const plots = document.querySelectorAll<Plot>('.js-plotly-plot');
     expect(plots).toHaveLength(3);
-    expect(plots[1].data[0]).toMatchObject({ x: capture.data.pc1, y: capture.data.pc2,
-      error_x: { array: capture.data.pc1_err }, error_y: { array: capture.data.pc2_err } });
-    expect(plots[2].data[0]).toMatchObject({ x: capture.data.hue, y: capture.data.total_rms,
-      error_x: { array: capture.data.hue_err }, error_y: { array: capture.data.total_rms_err } });
+    // The plots must still reproduce the live result exactly, including all
+    // measured values, nulls and uncertainties; no ULP comparison at this step.
+    expect(plots[0].data).toHaveLength(bands.length);
+    for (const [index, band] of bands.entries()) {
+      expect(plots[0].data[index]).toMatchObject({ x: result.time, y: result.power_colors[band],
+        error_y: { array: result.band_variance_errors[band] } });
+    }
+    expect(plots[1].data[0]).toMatchObject({ x: result.pc1, y: result.pc2,
+      error_x: { array: result.pc1_err }, error_y: { array: result.pc2_err } });
+    expect(plots[2].data[0]).toMatchObject({ x: result.hue, y: result.total_rms,
+      error_x: { array: result.hue_err }, error_y: { array: result.total_rms_err } });
     expect(plots[2].layout).toMatchObject({ xaxis: { range: [0, 360] } });
   });
   fireEvent.change(screen.getAllByLabelText('f min')[0], { target: { value: '0.08' } });

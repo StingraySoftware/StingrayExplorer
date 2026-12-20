@@ -37,7 +37,7 @@ export function compareObservationCapture(actual, expected, crossAbi = false) {
   return differences;
 }
 
-export function compareRecoveryCapture(actual, expected, crossAbi = false) {
+export function compareRecoveryCapture(actual, expected, crossAbi = false, { rendererReference = false } = {}) {
   const comparable = structuredClone(subset(actual, expected));
   const differences = {};
   if (crossAbi) {
@@ -47,7 +47,10 @@ export function compareRecoveryCapture(actual, expected, crossAbi = false) {
     for (const field of ['null_log_likelihood', 'alternative_log_likelihood']) {
       differences[field] = closeField(comparable.trials, expected.trials, field, `trials.${field}`, 1e-11, 1e-8);
     }
-    differences.lrt = closeField(comparable.trials, expected.trials, 'lrt', 'trials.lrt', 1e-8, 1e-8);
+    // The historical renderer reference uses the stricter Python renderer
+    // acceptance bounds and retains its exact confidence interval values.
+    const scoreRtol = rendererReference ? 1e-9 : 1e-8;
+    differences.lrt = closeField(comparable.trials, expected.trials, 'lrt', 'trials.lrt', scoreRtol, 1e-8);
     // The independently verified Linux search retains identical decisions
     // while the fitted continuous centroid differs by up to 3.97e-8 Hz
     // across architectures. This precision is far finer than the 0.125 Hz
@@ -56,15 +59,17 @@ export function compareRecoveryCapture(actual, expected, crossAbi = false) {
     assert.equal(typeof centroidFixed, 'boolean');
     if (!centroidFixed) differences.centroidOffset = closeField(comparable.trials, expected.trials, 'fitted_centroid_offset_hz',
       'trials.fitted_centroid_offset_hz', 0, 1e-7);
-    differences.threshold = closeField(comparable.threshold, expected.threshold, 'value', 'threshold.value', 1e-8, 1e-8);
-    differences.heldoutInterval = closeField(comparable.metrics.heldout_null, expected.metrics.heldout_null, 'interval', 'held-out interval', 1e-12, 1e-14);
-    differences.injectedIntervals = expected.metrics.injected.map((metric, index) => {
-      const actualMetric = comparable.metrics.injected[index];
-      return {
-        detection: closeField(actualMetric, metric, 'interval', `injection ${index} detection interval`, 1e-12, 1e-14),
-        localized: closeField(actualMetric.localized_recovery, metric.localized_recovery, 'interval', `injection ${index} localization interval`, 1e-12, 1e-14),
-      };
-    });
+    differences.threshold = closeField(comparable.threshold, expected.threshold, 'value', 'threshold.value', scoreRtol, 1e-8);
+    if (!rendererReference) {
+      differences.heldoutInterval = closeField(comparable.metrics.heldout_null, expected.metrics.heldout_null, 'interval', 'held-out interval', 1e-12, 1e-14);
+      differences.injectedIntervals = expected.metrics.injected.map((metric, index) => {
+        const actualMetric = comparable.metrics.injected[index];
+        return {
+          detection: closeField(actualMetric, metric, 'interval', `injection ${index} detection interval`, 1e-12, 1e-14),
+          localized: closeField(actualMetric.localized_recovery, metric.localized_recovery, 'interval', `injection ${index} localization interval`, 1e-12, 1e-14),
+        };
+      });
+    }
   }
   assert.deepEqual(comparable, expected);
   return differences;

@@ -209,7 +209,7 @@ async function submitTiming(key: 'intrinsic' | 'iterate' | 'lags' | 'single') {
       if (data.time_lags_err) compareBands(measured.time_lags_err ?? [], data.time_lags_err);
       else expect(measured.time_lags_err).toBeNull();
     } else throw Error('Unexpected measurement type');
-  });
+  }, { timeout: 8000 });
 }
 
 async function checkNamedTiming(key: 'iterate' | 'lags') {

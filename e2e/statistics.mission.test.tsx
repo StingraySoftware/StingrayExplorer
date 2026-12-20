@@ -36,8 +36,32 @@ async function select(label: string, option: string) {
   await userEvent.click(within(panel()).getByLabelText(label));
   await userEvent.click(await screen.findByRole('option', { name: option }));
 }
+function float64Bits(value: number): bigint {
+  const view = new DataView(new ArrayBuffer(8));
+  view.setFloat64(0, value);
+  return view.getBigUint64(0);
+}
+function expectHistoricalResult(key: keyof typeof cases, actual: unknown) {
+  if (key !== 'confidence') {
+    expect(actual).toMatchObject(cases[key].data);
+    return;
+  }
+  // The actual Windows ARM64 noncentral chi-square quantiles differed by
+  // one binary64 ULP from the recorded measured bounds. The independent
+  // mission statistics oracle still validates both quantiles and all limits.
+  const { lower, upper, ...exact } = cases.confidence.data;
+  expect(actual).toMatchObject(exact);
+  const values = actual as typeof cases.confidence.data;
+  for (const [field, expected] of [['lower', lower], ['upper', upper]] as const) {
+    const value = values[field];
+    expect(Number.isFinite(value) && value > 0, field).toBe(true);
+    const distance = float64Bits(value) - float64Bits(expected);
+    expect(distance >= -1n && distance <= 1n,
+      `${field}: ${value} is ${distance} binary64 ULPs from ${expected}`).toBe(true);
+  }
+}
 async function result(label: string, key: keyof typeof cases) {
-  await waitFor(() => expect(savedAnalyses()[label]?.result).toMatchObject(cases[key].data));
+  await waitFor(() => expectHistoricalResult(key, savedAnalyses()[label]?.result));
 }
 function show(value: string | number) { expect(within(panel()).getAllByText(String(value), { exact: true }).length).toBeGreaterThan(0); }
 async function submit(label: string, analysis: string, key: keyof typeof cases) {
@@ -69,7 +93,7 @@ it('binds every typed operation and API default through the constrained real rou
   for (const [key, pending] of calls) {
     const response = await pending;
     expect(response.success, `${key}: ${response.message}`).toBe(true);
-    expect(response.data).toMatchObject(cases[key].data);
+    expectHistoricalResult(key, response.data);
   }
 });
 
@@ -187,7 +211,8 @@ it('calculates real measured confidence and corrected upper limits, with missing
   field('Confidence', conf.confidence, 0);
   await select('The n powers are', 'Averaged (an averaged spectrum)');
   await submit('Calculate limits', 'Power Confidence Limits', 'confidence');
-  show(cases.confidence.data.lower); show(cases.confidence.data.upper);
+  const actual = savedAnalyses()['Power Confidence Limits'].result as typeof cases.confidence.data;
+  show(actual.lower); show(actual.upper);
   await userEvent.click(button('Upper limits'));
   const upper = cases.upper.request;
   field('Measured power', upper.power);

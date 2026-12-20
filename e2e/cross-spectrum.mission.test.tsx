@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { Link, MemoryRouter, Route, Routes } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { dataApi } from '@/api/dataApi';
-import { spectrumApi } from '@/api/spectrumApi';
+import { spectrumApi, type PowerSpectrumData } from '@/api/spectrumApi';
 import { savedAnalyses } from '@/api/projectResults';
 import { quickLookFields } from '@/api/quickLookFields';
 import { restoreWorkspaceSession, workspaceSession } from '@/api/workspaceSession';
@@ -94,6 +94,27 @@ function chart(index = 0) {
   return document.querySelectorAll<HTMLElement & { data: unknown[]; layout: unknown }>('.js-plotly-plot')[index];
 }
 
+function expectMeasuredCross(result: unknown, data: typeof capture.single | typeof capture.averaged, name: string | null) {
+  expect(result).toMatchObject({ name, freq: data.freq, power: data.power, metadata: data.metadata });
+  const actual = result as PowerSpectrumData;
+  expect(actual.power_phase).toHaveLength(data.power_phase.length);
+  // Match the independently verified historical phase tolerance in
+  // tests/test_rxte_cross_view.py, retaining exact live frequency and magnitude.
+  for (const [index, reference] of data.power_phase.entries()) {
+    const value = actual.power_phase?.[index];
+    if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`Missing finite cross phase at bin ${index}`);
+    expect(Math.abs(value - reference), `cross phase at bin ${index}`).toBeLessThanOrEqual(1e-12 + 2e-13 * Math.abs(reference));
+  }
+  return actual;
+}
+
+async function expectLiveCrossPlots(result: PowerSpectrumData) {
+  await waitFor(() => {
+    expect(chart()?.data[0]).toMatchObject({ x: result.freq, y: result.power });
+    expect(chart(1)?.data[0]).toMatchObject({ x: result.freq, y: result.power_phase });
+  }, { timeout: 10_000 });
+}
+
 for (const kind of ['single', 'averaged'] as const) {
   it(`uses measured ${kind} cross powers and transfers pinned photon bands`, async () => {
     const averaged = kind === 'averaged';
@@ -142,9 +163,7 @@ for (const kind of ['single', 'averaged'] as const) {
       change('Store as (optional)', '');
       expect(compute).toBeEnabled();
       await userEvent.click(compute);
-      await waitFor(() => expect(savedAnalyses()[label]?.result).toMatchObject({
-        name: null, freq: data.freq, power: data.power, power_phase: data.power_phase,
-      }));
+      await waitFor(() => expectMeasuredCross(savedAnalyses()[label]?.result, data, null));
       expect(screen.queryByRole('button', { name: 'Rebin' })).toBeNull();
     }
     change('Store as (optional)', request.output_name);
@@ -153,9 +172,7 @@ for (const kind of ['single', 'averaged'] as const) {
     await waitFor(() => expect(savedAnalyses()[label]?.result).toMatchObject({ name: request.output_name }));
     const record = savedAnalyses()[label];
     expect(record.resultInputs).toEqual({ operation, ...request, expected_dataset_ids: [id, id] });
-    expect(record.result).toMatchObject({ freq: data.freq, power: data.power, power_phase: data.power_phase, metadata: data.metadata });
-    await waitFor(() => expect(chart()?.data[0]).toMatchObject({ x: data.freq, y: data.power }), { timeout: 10_000 });
-    await waitFor(() => expect(chart(1)?.data[0]).toMatchObject({ x: data.freq, y: data.power_phase }), { timeout: 10_000 });
+    await expectLiveCrossPlots(expectMeasuredCross(record.result, data, request.output_name));
     expect.soft(chart()?.layout).toMatchObject({ yaxis: { title: { text: `|C(f)| (${data.metadata.units.power})` } } });
     expect(chart(1)?.layout).toMatchObject({ yaxis: { title: { text: 'Phase (rad)' } } });
     // Naming a derived result is subject to the same exact-name contract.
@@ -183,10 +200,9 @@ for (const kind of ['single', 'averaged'] as const) {
       expect((await spectrumApi.listSpectra()).data?.some(row => row.name === 'm82_cross_pending')).toBe(false);
       change('Store as (optional)', 'm82_cross_complete');
       await userEvent.click(compute);
-      await waitFor(() => expect(savedAnalyses()[label]?.result).toMatchObject({
-        name: 'm82_cross_complete', freq: data.freq, power: data.power, power_phase: data.power_phase, metadata: data.metadata,
-      }), { timeout: 30_000 });
+      const completed = await waitFor(() => expectMeasuredCross(savedAnalyses()[label]?.result, data, 'm82_cross_complete'), { timeout: 30_000 });
       expect(savedAnalyses()[label].resultIdentity).not.toEqual(record.resultIdentity);
+      await expectLiveCrossPlots(completed);
     }
     await userEvent.click(screen.getByRole('button', { name: 'Send to' }));
     await userEvent.click(screen.getByRole('menuitem', { name: 'Time lags' }));
