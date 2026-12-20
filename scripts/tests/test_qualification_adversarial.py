@@ -72,6 +72,30 @@ def test_source_change_during_actual_command_is_visible(run, evidence, checkout)
         run.require_current()
 
 
+def test_windows_installer_hook_change_invalidates_source_evidence(
+    evidence, checkout, tmp_path
+):
+    relative = Path("resources/installer.nsh")
+    original = ROOT / relative
+    owned = checkout / relative
+    owned.parent.mkdir()
+    shutil.copy2(original, owned)
+    before = evidence.QualificationRun(checkout, tmp_path / "installer-evidence")
+    assert before.metadata["source"]["entries"][relative.as_posix()] == evidence.file_identity(
+        original
+    )
+    before.require_current()
+
+    # Change only a task-owned copy of the real installer hook.
+    content = owned.read_bytes()
+    owned.write_bytes(content + b"\n")
+    after = evidence.snapshot(checkout)
+    assert after["sha256"] != before.metadata["source"]["sha256"]
+    with pytest.raises(ValueError, match=r"resources/installer\.nsh"):
+        before.require_current()
+    assert original.read_bytes() == content
+
+
 def test_successful_process_after_source_change_does_not_qualify(
     run, collector, checkout
 ):

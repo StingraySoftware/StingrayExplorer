@@ -29,7 +29,7 @@ SOURCE_EXTENSIONS = {
     ".py", ".mjs", ".js", ".ts", ".tsx", ".json", ".toml", ".txt", ".sh", ".yml",
     ".yaml", ".rst", ".md", ".css", ".html", ".spec", ".plist", ".icns", ".ico",
     ".png", ".svg", ".jpg", ".jpeg", ".webp", ".evt", ".fits", ".gz", ".npz", ".npy",
-    ".srproj", ".ecsv", ".csv",
+    ".srproj", ".ecsv", ".csv", ".nsh", ".nsi",
 }
 SKIP_DIRS = {
     "__pycache__", "build", "dist", "dist-electron", "node_modules", "test-results",

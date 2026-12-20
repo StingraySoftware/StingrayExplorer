@@ -11,8 +11,19 @@ const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url),
 // The builder must associate that same class with the installed desktop file.
 assert.equal(pkg.desktopName, `${pkg.name}.desktop`);
 assert.equal(pkg.build.linux.syncDesktopName, true);
-assert.ok(pkg.build.fileAssociations.some(({ ext, mimeType }) =>
-  ext === 'srproj' && mimeType === 'application/x-stingray-project'));
+for (const platform of ['mac', 'linux']) {
+  assert.ok(pkg.build[platform].fileAssociations.some(({ ext, mimeType }) =>
+    ext === 'srproj' && mimeType === 'application/x-stingray-project'));
+}
+// Windows registers the same ProgID through the NSIS hook. The electron-builder
+// global macro would overwrite existing defaults and leave dangling extensions.
+assert.equal(pkg.build.fileAssociations, undefined);
+assert.equal(pkg.build.win.fileAssociations, undefined);
+assert.equal(pkg.build.nsis.include, 'resources/installer.nsh');
+const nativeAssociation = readFileSync(new URL('../' + pkg.build.nsis.include, import.meta.url), 'utf8');
+assert.match(nativeAssociation, /!define SRPROJECT_CLASS "Stingray project"/);
+assert.match(nativeAssociation, /!macro registerFileAssociations/);
+assert.match(nativeAssociation, /!macro unregisterFileAssociations/);
 const [command, prefix] = npmRunCommand();
 const available = execFileSync(command, [
   ...prefix, '--json', '--offline', '--no-update-notifier', '--logs-max=0',
