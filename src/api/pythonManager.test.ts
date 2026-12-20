@@ -5,9 +5,9 @@ import { describe, it } from 'vitest';
 // qualification is e2e/packaged-linux-workspace-policy.mjs. Earlier exact
 // assertions remain in e2e/python-manager.legacy-reference.txt. The real
 // surviving-worker/root-loss checks run in e2e/packaged-native-worker-group.mjs.
+// The real OS exec failure/recovery runs in e2e/packaged-native-spawn-failure.mjs.
 describe('remaining native backend process qualification', () => {
   it.todo('coalesces overlapping starts without a console window on Windows (actual Linux start coalescence and process group verified; physical Windows native runtime required)');
-  it.todo('retries an actual spawn failure without waiting for a nonexistent process tree (requires genuine native executable error followed by recovery)');
   it.todo('rejects an owned backend root exit between actual authenticated readiness and startup completion (requires reproducing the native readiness race)');
   it.todo('ignores a genuine buffered old-child announcement after replacement (actual living startup cancellation and fresh recovery verified; requires observable delayed native pipe delivery)');
   it.todo('aborts an in-flight actual authenticated probe so its old success cannot authorize a new process (requires genuine delayed response and replacement process; preflight abort verified)');

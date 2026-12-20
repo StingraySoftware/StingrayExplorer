@@ -43,12 +43,6 @@
   },
   {
     "classname": "src/api/pythonManager.test.ts",
-    "name": "remaining native backend process qualification > retries an actual spawn failure without waiting for a nonexistent process tree (requires genuine native executable error followed by recovery)",
-    "message": "",
-    "reason": "requires genuine native executable error followed by recovery"
-  },
-  {
-    "classname": "src/api/pythonManager.test.ts",
     "name": "remaining native backend process qualification > terminates on an actual duplicate backend port announcement (requires naturally reproducible duplicate production startup protocol)",
     "message": "",
     "reason": "requires naturally reproducible duplicate production startup protocol"
@@ -58,12 +52,6 @@
     "name": "remaining native backend process qualification > terminates on an actual malformed zero backend port announcement (requires naturally reproducible invalid production startup protocol; actual parser rejection verified)",
     "message": "",
     "reason": "requires naturally reproducible invalid production startup protocol; actual parser rejection verified"
-  },
-  {
-    "classname": "src/components/analysis/NativeWorkspaceCommands.test.tsx",
-    "name": "remaining native workspace command qualification > fails closed on unavailable ready-backend status and permits clean startup recovery (requires actual native status interruption in the guard, then real startup recovery)",
-    "message": "",
-    "reason": "requires actual native status interruption in the guard, then real startup recovery"
   },
   {
     "classname": "src/components/analysis/NativeWorkspaceCommands.test.tsx",
