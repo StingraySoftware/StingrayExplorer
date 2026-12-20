@@ -12,6 +12,7 @@ applied by this extraction.
 import argparse
 import hashlib
 import json
+from os import getenv
 from pathlib import Path
 
 from astropy.io import fits
@@ -20,8 +21,8 @@ import numpy as np
 OBS_ID = "30001023002"
 SOURCE_NAME = "nu30001023002A01_cl.evt.gz"
 SOURCE = (
-    Path("/Volumes/data/StingrayExplorer/mission-observations/nustar")
-    / OBS_ID
+    Path(getenv("STINGRAY_TEST_NAS_ROOT") or "/Volumes/data/StingrayExplorer")
+    / "mission-observations" / "nustar" / OBS_ID
     / SOURCE_NAME
 )
 SOURCE_SHA256 = "16bb367ef24254782b87a1995da1d217be49ad0726f29d54d411467f9948c80a"

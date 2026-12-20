@@ -217,13 +217,44 @@ def posix_process_rows():
         return None
 
 
-def run_process(command, *, cwd, log, env=None, timeout=1800):
+def windows_process_architecture(pid):
+    """Query the machine and native OS architecture of an actual Windows PID."""
+    import ctypes
+    from ctypes import wintypes
+
+    if os.name != "nt":
+        raise ValueError("Windows process architecture requires a Windows host")
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.IsWow64Process2.argtypes = (
+        wintypes.HANDLE, ctypes.POINTER(wintypes.USHORT), ctypes.POINTER(wintypes.USHORT),
+    )
+    kernel.IsWow64Process2.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel.CloseHandle.restype = wintypes.BOOL
+    handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        process, native = wintypes.USHORT(), wintypes.USHORT()
+        if not kernel.IsWow64Process2(handle, ctypes.byref(process), ctypes.byref(native)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return process.value, native.value
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def run_process(command, *, cwd, log, env=None, timeout=1800, native_windows=False):
     """Wait for the real root process and check observed descendants after exit."""
     import psutil
 
     deadline = time.monotonic() + timeout
     started = utc_now()
     observed = {}
+    native_observations = {}
+    if native_windows and os.name != "nt":
+        raise ValueError("Native Windows process observation requires Windows")
     timed_out = False
     interrupted = False
     leaked = []
@@ -245,7 +276,22 @@ def run_process(command, *, cwd, log, env=None, timeout=1800):
         def capture(pid):
             try:
                 child = psutil.Process(pid)
-                observed[(pid, child.create_time())] = child
+                identity = (pid, child.create_time())
+                observed[identity] = child
+                if native_windows and identity not in native_observations:
+                    try:
+                        executable = child.exe()
+                        parent_pid = child.ppid()
+                        machine, native = windows_process_architecture(pid)
+                        if child.is_running() and psutil.Process(pid).create_time() == identity[1]:
+                            native_observations[identity] = {
+                                "executable": executable,
+                                "parent_pid": parent_pid,
+                                "process_machine": machine,
+                                "native_machine": native,
+                            }
+                    except (OSError, psutil.NoSuchProcess, psutil.AccessDenied):
+                        pass
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 pass
 
@@ -336,7 +382,9 @@ def run_process(command, *, cwd, log, env=None, timeout=1800):
 
     return dict(exit_code=exit_code, started_at=started, finished_at=utc_now(),
                 timed_out=timed_out, interrupted=interrupted, pid=process.pid,
-                observed_children=[{"pid": pid, "created": created} for pid, created in sorted(observed)],
+                observed_children=[{"pid": pid, "created": created,
+                                    **native_observations.get((pid, created), {})}
+                                   for pid, created in sorted(observed)],
                 leaked_children=leaked, surviving_children=surviving)
 
 
@@ -440,7 +488,8 @@ class QualificationRun:
             raise ValueError(f"Changed or missing attempt outputs for {gate_id}/{path.name}")
         return receipt
 
-    def execute(self, gate_id, build, *, cwd=None, timeout=1800, env=None, watch=()):
+    def execute(self, gate_id, build, *, cwd=None, timeout=1800, env=None, watch=(),
+                native_windows=False):
         self.require_current()
         gate_dir = self._gate_dir(gate_id)
         gate_dir.mkdir(parents=True, exist_ok=True)
@@ -465,7 +514,8 @@ class QualificationRun:
                               timed_out=False, interrupted=False, leaked_children=[],
                               surviving_children=[], observed_children=[], pid=None, setup_error=str(error))
             else:
-                result = run_process(command, cwd=location, log=log, env=env, timeout=timeout)
+                result = run_process(command, cwd=location, log=log, env=env, timeout=timeout,
+                                     native_windows=native_windows)
             watched_after = {}
             for path in watched_before:
                 try:

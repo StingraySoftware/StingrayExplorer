@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { nativeMacosPicker } from './native-macos-picker.mjs';
+import { nativeWin32Picker, win32Bundle, win32Isolation, inspectWin32Processes, sameWin32Path, resolveWin32ApplicationIdentity, watchWin32ApplicationExit } from './native-win32-picker.mjs';
 import { monitorFinalQuit, monitorQuitDialogs, recordApplicationProcesses, watchApplicationExit } from './native_evidence.mjs';
 import { replaceSpectrumWithPendingDiagnostic } from './workspace_observations.mjs';
 import { startProcessMetrics } from './process_metrics.mjs';
@@ -19,11 +20,19 @@ const { values } = parseArgs({ options: {
   app: { type: 'string' }, python: { type: 'string' }, 'tools-dir': { type: 'string' },
   output: { type: 'string' }, root: { type: 'string' }, 'app-manifest-sha256': { type: 'string' },
   'disconnect-inspector-on-quit': { type: 'boolean', default: false },
+  'package-executable-sha256': { type: 'string' }, 'package-asar-sha256': { type: 'string' }, 'package-backend-sha256': { type: 'string' },
 } });
-assert.ok(values.app, 'Pass the actual packaged macOS app or Linux executable');
+assert.ok(values.app, 'Pass the actual packaged macOS app, Linux executable or Windows application');
 if (values['app-manifest-sha256']) assert.match(values['app-manifest-sha256'], /^[a-f0-9]{64}$/);
 const linux = process.platform === 'linux';
-assert.ok(linux || process.platform === 'darwin', 'Native core acceptance requires a graphical macOS or private Linux session');
+const windows = process.platform === 'win32';
+assert.ok(linux || windows || process.platform === 'darwin', 'Native core acceptance requires a graphical macOS, Windows or private Linux session');
+if (windows) {
+  assert.equal(process.arch, 'arm64', 'Windows ARM64 qualification requires native Node');
+  assert.ok(values.python, 'Pass the actual locked native Windows ARM64 Python');
+  for (const key of ['package-executable-sha256', 'package-asar-sha256', 'package-backend-sha256']) assert.match(values[key] ?? '', /^[a-f0-9]{64}$/);
+}
+const samePath = windows ? sameWin32Path : (left, right) => left === right;
 const here = dirname(fileURLToPath(import.meta.url));
 const root = values.root ? resolve(values.root) : resolve(here, '..');
 const harness = join(here, 'packaged-workflow.mjs');
@@ -32,14 +41,15 @@ const reader = join(here, 'verify_core_exports.py');
 const python = values.python ? resolve(values.python) : join(root, '.pixi/envs/default/bin/python');
 const requireTools = createRequire(join(values['tools-dir'] ? resolve(values['tools-dir']) : root, 'package.json'));
 const { _electron: electron } = requireTools('playwright');
-const bundle = linux ? dirname(await realpath(resolve(values.app))) : await realpath(resolve(values.app));
-const executable = linux ? await realpath(resolve(values.app)) : await (async () => {
+const windowsBundle = windows ? await win32Bundle(values.app) : null;
+const bundle = windows ? windowsBundle.bundle : (linux ? dirname(await realpath(resolve(values.app))) : await realpath(resolve(values.app)));
+const executable = windows ? windowsBundle.executable : (linux ? await realpath(resolve(values.app)) : await (async () => {
   const names = await readdir(join(bundle, 'Contents/MacOS'));
   assert.equal(names.length, 1);
   return join(bundle, 'Contents/MacOS', names[0]);
-})();
-const asar = join(bundle, linux ? 'resources/app.asar' : 'Contents/Resources/app.asar');
-const backend = join(bundle, linux ? 'resources/python-backend/stingray-backend' : 'Contents/Resources/python-backend/stingray-backend');
+})());
+const asar = windows ? windowsBundle.asar : join(bundle, linux ? 'resources/app.asar' : 'Contents/Resources/app.asar');
+const backend = windows ? windowsBundle.backend : join(bundle, linux ? 'resources/python-backend/stingray-backend' : 'Contents/Resources/python-backend/stingray-backend');
 const output = await realpath(await (async () => {
   const path = values.output ? resolve(values.output) : await mkdtemp(join(tmpdir(), 'sr-core.'));
   await mkdir(path, { recursive: true });
@@ -52,6 +62,7 @@ const profile = join(output, 'chromium-profile');
 const temporary = join(output, 'isolated-tmp');
 const linuxDirs = Object.fromEntries(['config', 'cache', 'data'].map(key => [key, join(output, `isolated-${key}`)]));
 await Promise.all([cwd, toolPath, profile, temporary, ...(linux ? Object.values(linuxDirs) : [])].map(path => mkdir(path)));
+const windowsEnv = windows ? await win32Isolation(python, output) : {};
 const source = join(root, 'files/data/xte_gx_test.evt.gz');
 const sourceDigest = '34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d';
 const paths = {
@@ -69,11 +80,19 @@ const bindings = { asar_sha256: await digest(asar), executable_sha256: await dig
   ...(values['app-manifest-sha256'] ? { manifest_sha256: values['app-manifest-sha256'] } : {}) };
 const harnessSha = await digest(harness), driverSha = await digest(driver), readerSha = await digest(reader);
 const backendSha = await digest(backend);
+const windows_picker_sources = windows ? Object.fromEntries(await Promise.all(['native-win32-picker.mjs', 'native-win32-picker.py'].map(async name => [name, await digest(join(here, name))]))) : {};
+if (windows) {
+  assert.equal(bindings.executable_sha256, values['package-executable-sha256']);
+  assert.equal(bindings.asar_sha256, values['package-asar-sha256']);
+  assert.equal(backendSha, values['package-backend-sha256']);
+}
+const windows_native_processes = [], windows_native_pickers = [];
 const checks = [], timings = {}, rendererErrors = [], owned = [], requestPaths = [], saveReceipts = [];
 const settings = { source, sourceDigest, source_name: 'core_m82', dynamic: { dt: 1 / 256, segment: 8, norm: 'leahy' },
   cancellation: { dt: 1 / 16384, segment: 8 }, lightcurve: { dt: .06250001, pi: [0, 64] }, averaged: { segment: 8 } };
 const jobs = new Map(), diagnostics = [];
 let app, page, child, metrics, memoryReport, getExit, lifecycle, finishDialogs;
+let windowsApplication, windowsApplicationWatcher, windowsApplicationExit;
 let quitRequested = false, succeeded = false;
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const execute = promisify(execFile);
@@ -149,6 +168,11 @@ end run`;
   await Promise.all([action(), execute('/usr/bin/osascript', ['-e', script, String(child.pid)], { timeout: 20_000 })]);
 }
 async function chooser(kind, path, action) {
+  if (windows) {
+    const receipt = await nativeWin32Picker(python, windowsApplication.pid, path, action, kind === 'save');
+    windows_native_pickers.push(receipt);
+    return;
+  }
   if (!linux) return path ? nativeMacosPicker(child.pid, path, action, kind === 'save') : macCancel(action);
   const input = spawn('/usr/bin/python3', [join(here, 'native-linux-workspace-picker.py'), path ? 'select' : 'cancel', ...(path ? [path] : [])], { stdio: 'inherit' });
   try { await Promise.all([action(), once(input, 'exit').then(([code]) => assert.equal(code, 0, 'Actual native GTK chooser'))]); }
@@ -161,16 +185,25 @@ async function responseAfter(endpoint, action) {
   assert.equal(payload.success, true, `${endpoint}: ${payload.message}`);
   return payload;
 }
-function children() {
+function children(rootPid = child.pid) {
+  const expectedCreated = windowsApplication && (rootPid === windowsApplication.pid
+    ? windowsApplication.created : windowsApplication.launcher.created);
   return JSON.parse(execFileSync(python, ['-B', '-c', `
 import json, psutil, sys
 rows=[]
-for p in psutil.Process(int(sys.argv[1])).children(recursive=True):
+root = psutil.Process(int(sys.argv[1]))
+if sys.argv[2]:
+    assert root.create_time() == float(sys.argv[2]), 'Owned application or launcher PID was reused'
+for p in root.children(recursive=True):
     try:
         rows.append(dict(pid=p.pid, created=p.create_time(), executable=p.exe(), frozen_worker="--multiprocessing-fork" in p.cmdline()))
     except (psutil.NoSuchProcess, psutil.AccessDenied): pass
 print(json.dumps(rows))
-`, String(child.pid)], { encoding: 'utf8' }));
+`, String(rootPid), expectedCreated ? String(expectedCreated) : ''], { encoding: 'utf8', windowsHide: windows }));
+}
+function captureOwned() {
+  owned.push(...children());
+  if (windowsApplication && windowsApplication.pid !== child.pid) owned.push(...children(windowsApplication.pid));
 }
 function liveChildren(items) {
   return JSON.parse(execFileSync(python, ['-B', '-c', `
@@ -182,7 +215,42 @@ for item in json.load(sys.stdin):
         if p.create_time()==item['created'] and p.status()!=psutil.STATUS_ZOMBIE: remaining.append(item['pid'])
     except psutil.NoSuchProcess: pass
 print(json.dumps(remaining))
-`], { input: JSON.stringify(items), encoding: 'utf8' }));
+`], { input: JSON.stringify(items), encoding: 'utf8', windowsHide: windows }));
+}
+function recordWindowsProcesses(role, identities) {
+  if (!windows) return;
+  const known = new Set(windows_native_processes.map(item => `${item.pid}:${item.created}`));
+  const fresh = identities.filter(item => !known.has(`${item.pid}:${item.created}`));
+  if (!fresh.length) return;
+  const observation = inspectWin32Processes(python, fresh);
+  assert.equal(observation.length, fresh.length);
+  for (const item of observation) {
+    assert.equal(item.process_machine, 0, 'Actual owned process must be native, not emulated');
+    assert.equal(item.native_machine, 0xaa64, 'Actual owned process native machine must be ARM64');
+    windows_native_processes.push({ role, ...item });
+  }
+}
+async function recordWindowsApplication() {
+  if (!windows) return;
+  windowsApplication = await resolveWin32ApplicationIdentity(app, child.pid, python, executable);
+  windows_native_processes.push({ role: 'application', ...windowsApplication });
+  // When the Playwright child is a launcher, its actual Electron and any
+  // intermediate owned ancestors must also be tracked through cleanup.
+  if (windowsApplication.pid !== child.pid) {
+    const { pid, created, executable } = windowsApplication;
+    owned.push({ pid, created, executable, frozen_worker: false });
+    for (const identity of windowsApplication.ancestry) {
+      if (identity.pid !== child.pid) owned.push({ ...identity, frozen_worker: false });
+    }
+  }
+  windowsApplicationWatcher = await watchWin32ApplicationExit(windowsApplication, python, output);
+}
+async function recordWindowsBackend() {
+  if (!windows) return;
+  const observed = await poll(() => children(windowsApplication.pid).filter(item => !item.frozen_worker && samePath(item.executable, backend)),
+    items => items.length > 0, 'actual native bundled backend process', 30_000);
+  owned.push(...observed);
+  recordWindowsProcesses('backend', observed);
 }
 function job(id) {
   const item = jobs.get(id);
@@ -190,8 +258,15 @@ function job(id) {
   return item;
 }
 async function workers(id) {
-  return poll(() => { job(id); const items = children(); owned.push(...items); return items.filter(item => item.frozen_worker && item.executable === backend); },
+  const observed = await poll(() => {
+    job(id); const items = children(windowsApplication?.pid ?? child.pid);
+    owned.push(...items);
+    if (windowsApplication && windowsApplication.pid !== child.pid) owned.push(...children());
+    return items.filter(item => item.frozen_worker && samePath(item.executable, backend));
+  },
     items => items.length > 0, 'actual frozen worker', 45_000);
+  recordWindowsProcesses('worker', observed);
+  return observed;
 }
 async function projectFinished() {
   await poll(() => button('Save analysis project').isEnabled(), Boolean, 'actual project operation acknowledgement');
@@ -236,14 +311,15 @@ async function verifyResult(data, { heatmap = false } = {}) {
 }
 try {
   app = await electron.launch({ executablePath: executable, cwd, args: [`--user-data-dir=${profile}`, ...(linux ? ['--ozone-platform=x11'] : [])],
-    ...(linux ? { chromiumSandbox: true } : {}), timeout: 180_000,
-    env: { PATH: toolPath, TMPDIR: temporary, LANG: 'en_US.UTF-8', NODE_ENV: 'development', ELECTRON_RENDERER_URL: 'http://127.0.0.1:1/must-not-be-used',
+    ...(linux || windows ? { chromiumSandbox: true } : {}), timeout: 180_000,
+    env: { ...windowsEnv, PATH: toolPath, TMPDIR: temporary, LANG: 'en_US.UTF-8', NODE_ENV: 'development', ELECTRON_RENDERER_URL: 'http://127.0.0.1:1/must-not-be-used',
       ...(linux ? { DISPLAY: process.env.DISPLAY, XAUTHORITY: process.env.XAUTHORITY, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
         XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR, XDG_CONFIG_HOME: linuxDirs.config, XDG_CACHE_HOME: linuxDirs.cache, XDG_DATA_HOME: linuxDirs.data } : {}) },
   });
   child = app.process(); getExit = watchApplicationExit(child, output);
+  if (windows) await recordWindowsApplication();
   lifecycle = await monitorFinalQuit(app, output, values['disconnect-inspector-on-quit']);
-  metrics = await startProcessMetrics({ pid: child.pid, python, intervalMs: 100 });
+  metrics = await startProcessMetrics({ pid: windowsApplication?.pid ?? child.pid, python, intervalMs: 100 });
   page = await app.firstWindow(); page.setDefaultTimeout(60_000);
   finishDialogs = monitorQuitDialogs(page, lifecycle.markers, () => quitRequested);
   page.on('pageerror', error => rendererErrors.push(error.message));
@@ -267,11 +343,15 @@ try {
   let generation = (await poll(status, item => item.phase === 'ready', 'actual packaged backend readiness', 240_000)).generation;
   const shell = await app.evaluate(({ app }) => ({ isPackaged: app.isPackaged, appPath: app.getAppPath(), executable: process.execPath,
     cwd: process.cwd(), userData: app.getPath('userData'), sessionData: app.getPath('sessionData'), architecture: process.arch }));
-  assert.equal(shell.isPackaged, true); assert.equal(shell.appPath, asar); assert.equal(shell.executable, executable);
-  assert.equal(shell.cwd, cwd); assert.equal(shell.userData, profile); assert.equal(shell.sessionData, profile);
+  assert.equal(shell.isPackaged, true); assert.ok(samePath(shell.appPath, asar)); assert.ok(samePath(shell.executable, executable));
+  assert.ok(samePath(shell.cwd, cwd)); assert.ok(samePath(shell.userData, profile)); assert.ok(samePath(shell.sessionData, profile));
   assert.equal(shell.architecture, process.arch); assert.ok(page.url().startsWith('file://'));
   assert.equal(await page.evaluate(() => window.electronAPI.isDev()), false);
-  owned.push(...children()); assert.ok(owned.some(item => item.executable === backend));
+  if (windows) assert.equal(await app.evaluate(({ app }) => app.commandLine.hasSwitch('no-sandbox')), false);
+  captureOwned();
+  const backendChildren = windows ? children(windowsApplication.pid) : owned;
+  assert.ok(backendChildren.some(item => samePath(item.executable, backend)));
+  await recordWindowsBackend();
   record('self-contained packaged app starts from isolated cwd and developer-free PATH', { shell, generation, renderer_url: page.url() });
 
   await chooser('open', source, () => menu(['File', 'Open Data File...']));
@@ -375,13 +455,14 @@ try {
   record('packaged Save and Save As preserve an existing project byte-for-byte', { original_sha256: originalArchive, copy_sha256: copyArchive, save_receipts: saveReceipts });
 
   const beforeReopen = scientificPosts();
-  owned.push(...children());
+  captureOwned();
   await button('Restart Python backend').click();
   const restarted = await poll(async () => {
     if (await guard().isVisible()) throw Error('A saved workspace unexpectedly requires approval');
     return status();
   }, item => item.phase === 'ready' && item.generation > generation, 'clean saved restart', 240_000);
   generation = restarted.generation;
+  await recordWindowsBackend();
   const opened = await openProject(paths.projectCopy);
   resultRecord(opened.data.renderer, dynamic); resultRecord(opened.data.renderer, current);
   await heading('Averaged Power Spectrum').waitFor(); await verifyResult(current);
@@ -405,12 +486,13 @@ try {
   assert.equal(await field('Segment size (s)').inputValue(), draft); await verifyResult(current);
   record('packaged reload, restart and save-picker cancellation preserve unsaved work', { draft, result_id: current.result_id, generation });
 
-  owned.push(...children());
+  captureOwned();
   await button('Restart Python backend').click();
   const protectedSave = await responseAfter('/api/projects/save', () => chooser('save', paths.protectedProject, () => guard().getByRole('button', { name: 'Save project and continue', exact: true }).click()));
   saveReceipts.push({ path: paths.protectedProject, sha256: await digest(paths.protectedProject), receipt: protectedSave.data });
   const protectedRestart = await poll(status, item => item.phase === 'ready' && item.generation > generation, 'protected save and actual restart', 240_000);
   generation = protectedRestart.generation;
+  await recordWindowsBackend();
   const reopened = await openProject(paths.protectedProject);
   resultRecord(reopened.data.renderer, current); resultRecord(reopened.data.renderer, dynamic);
   await heading('Averaged Power Spectrum').waitFor(); await verifyResult(current);
@@ -424,18 +506,19 @@ try {
   await timed('dynamic_export_ms', () => exportProduct(paths.exportedDynamic, 'core_dynamic', dynamic.result_id));
   await timed('average_export_ms', () => exportProduct(paths.exported, 'core_current', current.result_id));
   const readback = JSON.parse(execFileSync(python, ['-B', reader, '--source', source, '--baseline', baselinePath,
-    '--dynamical', paths.exportedDynamic, '--averaged', paths.exported], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }));
+    '--dynamical', paths.exportedDynamic, '--averaged', paths.exported], { encoding: 'utf8', windowsHide: windows, maxBuffer: 8 * 1024 * 1024 }));
   await writeFile(join(output, 'independent-core-readback.json'), JSON.stringify(readback, null, 2), { flag: 'wx' });
   assert.equal(readback.status, 'passed'); assert.equal(readback.dynamical.exported_cells, 1023 * 12);
   record('reopened dynamical export retains every scientific cell beyond the bounded display projection', readback.dynamical);
   record('packaged scientific export passes independent Astropy, Stingray and FFT power, error, axis and identity readback', readback.averaged);
   await navigate('/quicklook/avg-power-spectrum', 'Averaged Power Spectrum'); await verifyResult(current);
   await field('Segment size (s)').fill('32 unsent quit');
-  owned.push(...children()); quitRequested = true;
+  captureOwned(); quitRequested = true;
   await app.evaluate(({ app }) => app.quit());
   await guard().getByRole('button', { name: 'Discard changes and continue', exact: true }).click();
   await poll(() => ({ code: child.exitCode, signal: child.signalCode }), item => item.code !== null || item.signal !== null, 'normal packaged application exit', 60_000);
   assert.equal(child.exitCode, 0); assert.equal(child.signalCode, null);
+  if (windowsApplicationWatcher) windowsApplicationExit = await windowsApplicationWatcher.wait();
   await poll(() => liveChildren(owned), remaining => remaining.length === 0, 'captured owned descendants exit', 20_000);
   const rootExit = getExit(); assert.ok(rootExit);
   const dialogs = await finishDialogs(); assert.deepEqual(rendererErrors, []);
@@ -443,6 +526,13 @@ try {
   const inventory = recordApplicationProcesses(python, output, rootExit, owned);
   assert.equal(await digest(source), sourceDigest); assert.equal(await digest(asar), bindings.asar_sha256);
   assert.equal(await digest(executable), bindings.executable_sha256); assert.equal(await digest(backend), backendSha);
+  if (windows) {
+    assert.equal(windows_native_processes.filter(item => item.role === 'application').length, 1);
+    assert.ok(windows_native_processes.filter(item => item.role === 'backend').length >= 3, 'Initial and both restarted actual Windows backends');
+    assert.ok(windows_native_processes.filter(item => item.role === 'worker').length >= 2, 'Actual completed and cancelled Windows workers');
+    assert.ok(windows_native_pickers.some(item => item.action === 'cancel'), 'Actual native Windows cancellation receipt');
+    for (const [name, sha] of Object.entries(windows_picker_sources)) assert.equal(await digest(join(here, name)), sha);
+  }
   assert.equal(await digest(harness), harnessSha); assert.equal(await digest(driver), driverSha); assert.equal(await digest(reader), readerSha);
   record('packaged quit exits successfully and removes every captured owned child');
   succeeded = true;
@@ -454,19 +544,24 @@ try {
     process_exit: { code: 0, signal: null, captured_owned_children_remaining: 0 }, process_inventory: inventory,
     root_exit_receipt: rootExit, javascript_dialogs: dialogs, lifecycle_markers: lifecycle.markers,
     debugger_drain_observed: lifecycle.debuggerDrainObserved, independent_readback: readback,
+    ...(windows ? { windows_native_processes, windows_native_pickers, windows_picker_sources, windows_application_exit: windowsApplicationExit } : {}),
   }, null, 2), { flag: 'wx' });
 } catch (error) {
   if (page && !page.isClosed()) await page.screenshot({ path: join(output, 'failure.png'), fullPage: true }).catch(() => {});
   await writeFile(join(output, 'result.json'), JSON.stringify({ schema: 'stingray-explorer.packaged-workflow.v1', status: 'failed', checks,
-    error: String(error), rendererErrors, timings_ms: timings, application_binding: bindings, harness_source_sha256: harnessSha, core_driver_sha256: driverSha }, null, 2), { flag: 'wx' });
+    error: String(error), rendererErrors, timings_ms: timings, application_binding: bindings, harness_source_sha256: harnessSha, core_driver_sha256: driverSha,
+    ...(windows ? { windows_native_processes, windows_native_pickers, windows_picker_sources, windows_application_exit: windowsApplicationExit } : {}) }, null, 2), { flag: 'wx' });
   throw error;
 } finally {
   await metrics?.stop().catch(() => {});
-  if (app && !succeeded) {
-    try { owned.push(...children()); } catch { /* The root may already have exited. */ }
-    await app.evaluate(({ app }) => app.exit(1)).catch(() => {});
-    if (child.exitCode === null && child.signalCode === null) child.kill();
-    if (owned.length) execFileSync(python, ['-B', '-c', `
+  try {
+    if (app && !succeeded) {
+      for (const pid of new Set([child.pid, windowsApplication?.pid ?? child.pid])) {
+        try { owned.push(...children(pid)); } catch { /* This owned root may already have exited. */ }
+      }
+      await app.evaluate(({ app }) => app.exit(1)).catch(() => {});
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      if (owned.length) execFileSync(python, ['-B', '-c', `
 import json, psutil, sys
 owned=[]
 for item in json.load(sys.stdin):
@@ -479,6 +574,7 @@ for p in alive:
     try: p.kill()
     except psutil.NoSuchProcess: pass
 psutil.wait_procs(alive,timeout=3)
-`], { input: JSON.stringify(owned), stdio: ['pipe', 'ignore', 'ignore'] });
-  }
+`], { input: JSON.stringify(owned), windowsHide: windows, stdio: ['pipe', 'ignore', 'ignore'] });
+    }
+  } finally { await windowsApplicationWatcher?.stop(); }
 }

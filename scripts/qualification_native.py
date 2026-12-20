@@ -4,13 +4,18 @@ import ctypes
 from datetime import datetime
 import errno
 import json
+import os
 import platform
-from pathlib import Path
+import sys
+from pathlib import Path, PureWindowsPath
 
-from qualification_evidence import load_json, path_identity, process_passed, sha256_file
+from qualification_evidence import (
+    load_json, path_identity, process_passed, sha256_file, windows_process_architecture,
+)
 
 
 PLAYWRIGHT_VERSION = "1.65.1"
+WINDOWS_PULSAR_SOURCE_SHA256 = "16bb367ef24254782b87a1995da1d217be49ad0726f29d54d411467f9948c80a"
 WORKFLOWS = {
     "core": "packaged", "modeling": "modeling", "posterior": "posterior",
     "assessment": "assessment", "simulator": "simulator", "pulsar": "pulsar",
@@ -136,8 +141,23 @@ def native_macos_architecture():
     return machine
 
 
-def fail_if_unavailable(tools_dir):
-    native_macos_architecture()
+def native_layout_architecture(layout):
+    if layout == "macos":
+        return native_macos_architecture()
+    from build_backend import runtime_architecture
+
+    if layout == "windows":
+        require(sys.platform == "win32", "Windows qualification requires an actual Windows host")
+        machine, native = windows_process_architecture(os.getpid())
+        architecture = {0x8664: "AMD64", 0xAA64: "ARM64"}.get(native)
+        require(machine == 0 and architecture is not None and runtime_architecture() == architecture,
+                "Windows qualification requires an untranslated native 64-bit interpreter")
+        return architecture
+    raise ValueError(f"Unsupported native qualification layout: {layout}")
+
+
+def fail_if_unavailable(tools_dir, *, layout="macos"):
+    native_layout_architecture(layout)
     require(tools_dir is not None, "Native acceptance requires --tools-dir with Playwright")
     for path in playwright_paths(tools_dir):
         package = path / "package.json"
@@ -150,7 +170,17 @@ def playwright_paths(tools_dir):
     return tuple(Path(tools_dir) / "node_modules" / item for item in ("playwright", "playwright-core"))
 
 
-def app_files(app):
+def app_files(app, *, layout="macos"):
+    if layout == "windows":
+        resources = app / "resources"
+        executable = app / "Stingray Explorer.exe"
+        backend = resources / "python-backend/stingray-backend.exe"
+        asar = resources / "app.asar"
+        paths = (asar, executable, backend, backend.with_name("build-receipt.json"))
+        require(all(path.is_file() and path.resolve(strict=True) == path and not path.is_symlink() for path in paths),
+                f"Invalid actual {layout} package layout")
+        return paths
+    require(layout == "macos", "Unknown native application layout")
     asar = app / "Contents/Resources/app.asar"
     backend = app / "Contents/Resources/python-backend/stingray-backend"
     executables = sorted((app / "Contents/MacOS").iterdir())
@@ -184,6 +214,10 @@ def verify_watched(attempt, paths):
                 f"Missing or stale native input binding for {path}")
 
 
+def windows_helper_inputs(root):
+    return tuple(root / "e2e" / name for name in ("native-win32-picker.mjs", "native-win32-picker.py"))
+
+
 def automation_inputs(command):
     playwright = playwright_paths(Path(flag(command, "--tools-dir")))
     for path in playwright:
@@ -198,7 +232,7 @@ def checked_report(attempt, output):
     return report
 
 
-def verify_exit(attempt, output, report, app, *, worker_required, worker_marker="frozen_worker"):
+def verify_exit(attempt, output, report, app, *, worker_required, worker_marker="frozen_worker", layout="macos"):
     process_exit = report.get("process_exit", {})
     require(type(process_exit.get("code")) is int and process_exit == {
         "code": 0, "signal": None, "captured_owned_children_remaining": 0,
@@ -209,7 +243,8 @@ def verify_exit(attempt, output, report, app, *, worker_required, worker_marker=
             and exit_receipt["code"] == 0 and exit_receipt.get("signal", "missing") is None,
             "Electron process-exit receipt does not match the workflow report")
     require(any(item["pid"] == exit_receipt["pid"] for item in attempt["observed_children"]),
-            "The qualification runner did not independently observe the reported Electron PID")
+            "The qualification runner did not independently observe the reported Playwright launcher PID"
+            if layout == "windows" else "The qualification runner did not independently observe the reported Electron PID")
     start = datetime.fromisoformat(attempt["started_at"]).timestamp() * 1000
     stop = datetime.fromisoformat(attempt["finished_at"]).timestamp() * 1000
     require(start <= exit_receipt.get("at_epoch_ms", 0) <= stop,
@@ -235,24 +270,254 @@ def verify_exit(attempt, output, report, app, *, worker_required, worker_marker=
     require(isinstance(children, list) and children, "No native process descendants were captured")
     require(all(type(child.get("pid")) is int and child["pid"] > 0 and
                 type(child.get("created")) in (int, float) and 0 < child["created"] * 1000 <= exit_receipt["at_epoch_ms"]
-                and Path(child.get("executable", "")).is_relative_to(app)
                 and ".." not in Path(child.get("executable", "")).parts for child in children),
             "Native descendant inventory includes invalid identities or an executable outside the App")
+    verified_ancestors = {}
+    if layout == "windows":
+        application_exit = load_json(output / "windows-application-exit.json")
+        require(application_exit == report.get("windows_application_exit")
+                and type(application_exit.get("code")) is int and application_exit["code"] == 0
+                and application_exit.get("signal", "missing") is None
+                and type(application_exit.get("at_epoch_ms")) is int
+                and final_times[1] <= application_exit["at_epoch_ms"] <= stop,
+                "Actual native Electron exit does not match the workflow or normal lifecycle")
+        verified_ancestors = verify_windows_processes(attempt, report, app, exit_receipt, application_exit, children,
+                                                       worker_required=worker_required, worker_marker=worker_marker)
+    for child in children:
+        executable = Path(child.get("executable", ""))
+        ancestor_path = verified_ancestors.get((child["pid"], child["created"]))
+        require(executable == ancestor_path if ancestor_path is not None else executable.is_relative_to(app),
+                "Native descendant inventory includes an executable outside the App or verified native process ancestry or console host"
+                if layout == "windows" else "Native descendant inventory includes invalid identities or an executable outside the App")
     observed = {(item["pid"], item["created"]) for item in attempt["observed_children"]}
-    backend = str(app_files(app)[2])
-    require(any(child["executable"] == backend and (child["pid"], child["created"]) in observed for child in children),
+    backend = app_files(app, layout=layout)[2]
+    def bundled(child):
+        return (Path(child["executable"]) == backend if layout == "windows"
+                else child["executable"] == str(backend))
+    require(any(bundled(child) and (child["pid"], child["created"]) in observed for child in children),
             "The qualification runner did not observe the actual bundled backend")
     if worker_required:
-        require(any(child.get(worker_marker) is True and child["executable"] == backend
+        require(any(child.get(worker_marker) is True and bundled(child)
                     and (child["pid"], child["created"]) in observed for child in children),
                 "No actual frozen scientific worker was independently observed")
-    return {"pid": exit_receipt["pid"], "code": 0, "signal": None, "captured_children": len(children),
-            "captured_owned_children_remaining": 0}
+    summary = {"pid": exit_receipt["pid"], "code": 0, "signal": None, "captured_children": len(children),
+               "captured_owned_children_remaining": 0}
+    if layout == "windows":
+        summary.update(launcher_pid=exit_receipt["pid"], application_pid=application_exit["pid"],
+                       windows_application_exit=application_exit)
+    return summary
 
 
-def verify_isolation(shell, isolation, output, app):
-    asar, executable, *_ = app_files(app)
-    expected_architecture = {"aarch64": "arm64", "x86_64": "x64"}.get(platform.machine(), platform.machine())
+def windows_process_identity(row):
+    require(isinstance(row, dict) and type(row.get("pid")) is int and row["pid"] > 0
+            and type(row.get("created")) in (int, float) and row["created"] > 0
+            and isinstance(row.get("executable"), str) and PureWindowsPath(row["executable"]).is_absolute()
+            and ".." not in PureWindowsPath(row["executable"]).parts,
+            "Invalid actual Windows process identity")
+    return row["pid"], row["created"]
+
+
+def verify_windows_application_binding(row, observed, captured, exit_receipt, application_exit, native_machine):
+    """Bind the actual Electron process and every launcher edge to the independent census."""
+    identity = windows_process_identity(row)
+    require(windows_process_identity(application_exit) == identity
+            and PureWindowsPath(application_exit["executable"]) == PureWindowsPath(row["executable"])
+            and type(application_exit.get("process_machine")) is int and application_exit["process_machine"] == 0
+            and type(application_exit.get("native_machine")) is int and application_exit["native_machine"] == native_machine
+            and identity[1] * 1000 <= application_exit["at_epoch_ms"],
+            "Actual Electron native exit identity differs from independently observed application")
+    launcher = row.get("launcher")
+    launcher_identity = windows_process_identity(launcher)
+    require(launcher_identity[0] == exit_receipt["pid"]
+            and launcher_identity[1] * 1000 <= exit_receipt["at_epoch_ms"],
+            "The original Playwright launcher does not match its independently bound exit PID")
+    ancestry = row.get("ancestry")
+    require(isinstance(ancestry, list), "Missing actual Electron launcher ancestry")
+    if launcher_identity == identity:
+        require(not ancestry and PureWindowsPath(launcher["executable"]) == PureWindowsPath(row["executable"]),
+                "Direct Electron launch has a different launcher or unexpected ancestor")
+        return {}
+    child = captured.get(identity, {})
+    require(PureWindowsPath(child.get("executable", "")) == PureWindowsPath(row["executable"]),
+            "Actual Electron was not captured as an owned descendant of the distinct launcher")
+    require(ancestry and ancestry[-1] == launcher,
+            "Actual Electron ancestry does not end at its Playwright launcher")
+    seen = {identity[0]}
+    verified_ancestors = {}
+    for ancestor in ancestry:
+        ancestor_identity = windows_process_identity(ancestor)
+        actual = observed.get(ancestor_identity, {})
+        require(ancestor_identity[0] not in seen and ancestor_identity[1] <= identity[1]
+                and PureWindowsPath(actual.get("executable", "")) == PureWindowsPath(ancestor["executable"])
+                and type(actual.get("process_machine")) is int and actual["process_machine"] == 0
+                and type(actual.get("native_machine")) is int and actual["native_machine"] == native_machine
+                and type(observed[identity].get("parent_pid")) is int
+                and observed[identity]["parent_pid"] == ancestor_identity[0],
+                "Electron launcher ancestry differs from the independently observed native process tree")
+        seen.add(ancestor_identity[0])
+        verified_ancestors[ancestor_identity] = PureWindowsPath(actual["executable"])
+        identity = ancestor_identity
+    return verified_ancestors
+
+
+def windows_application_binding(report, row):
+    """Reconcile the two actual native report layouts without substituting identities."""
+    if "windows_application_identity" not in report:
+        return row
+    binding = report["windows_application_identity"]
+    core = ("pid", "created", "executable", "process_machine", "native_machine")
+    require(isinstance(binding, dict) and set(binding) == {*core, "launcher", "ancestry"}
+            and all(key in row and type(binding[key]) is type(row[key]) and binding[key] == row[key]
+                    for key in core),
+            "Separate Windows application identity differs from its native process receipt")
+    if "launcher" in row or "ancestry" in row:
+        require(all(key in row and row[key] == binding[key] for key in ("launcher", "ancestry")),
+                "Windows application receipt contains conflicting launcher ancestry")
+    return binding
+
+
+def native_windows_console_host():
+    """Resolve Windows' own native console host from the OS system directory."""
+    require(sys.platform == "win32", "Console host identity requires an actual Windows host")
+    system_directory = ctypes.create_unicode_buffer(32768)
+    get_system_directory = ctypes.WinDLL("kernel32", use_last_error=True).GetSystemDirectoryW
+    get_system_directory.argtypes = [ctypes.POINTER(ctypes.c_wchar), ctypes.c_uint]
+    get_system_directory.restype = ctypes.c_uint
+    size = get_system_directory(system_directory, len(system_directory))
+    require(0 < size < len(system_directory), "Could not resolve the native Windows system directory")
+    directory = Path(system_directory.value)
+    path = directory / "conhost.exe"
+    require(directory.is_absolute() and ".." not in directory.parts
+            and directory.resolve(strict=True) == directory and path.is_file()
+            and path.resolve(strict=True) == path and not path.is_symlink(),
+            "Invalid actual Windows system console host path")
+    return PureWindowsPath(path)
+
+
+def verify_windows_console_hosts(attempt, report, children, observed, captured, application_exit, backend,
+                                 console_host, native_machine, worker_marker):
+    """Bind captured OS console hosts only to a verified direct bundled backend parent."""
+    approved = {}
+    app_identity = windows_process_identity(application_exit)
+    app_created = app_identity[1]
+    backends = [row for row in report["windows_native_processes"] if row["role"] == "backend"]
+    for child in children:
+        if PureWindowsPath(child["executable"]) != console_host:
+            continue
+        identity = windows_process_identity(child)
+        actual = observed.get(identity, {})
+        parent_pid = actual.get("parent_pid")
+        parents = [row for row in backends if row["pid"] == parent_pid]
+        require(process_passed(attempt) and report["process_inventory"]["captured"] == children
+                and report["process_inventory"]["remaining"] == []
+                and type(application_exit.get("code")) is int and application_exit["code"] == 0
+                and child.get(worker_marker) is False and len(parents) == 1
+                and type(parent_pid) is int and parent_pid > 0
+                and sum(key[0] == parent_pid for key in observed) == 1
+                and sum(key[0] == app_identity[0] for key in observed) == 1
+                and PureWindowsPath(actual.get("executable", "")) == console_host
+                and type(actual.get("process_machine")) is int and actual["process_machine"] == 0
+                and type(actual.get("native_machine")) is int and actual["native_machine"] == native_machine,
+                "OS console host lacks a unique independently observed native bundled-backend parent or clean exit")
+        parent_identity = windows_process_identity(parents[0])
+        parent = observed.get(parent_identity, {})
+        parent_child = captured.get(parent_identity, {})
+        require(len({identity[0], parent_pid, app_identity[0]}) == 3
+                and app_created <= parent_identity[1] <= identity[1]
+                and identity[1] * 1000 <= application_exit["at_epoch_ms"]
+                and PureWindowsPath(parents[0]["executable"]) == backend
+                and PureWindowsPath(parent_child.get("executable", "")) == backend
+                and PureWindowsPath(parent.get("executable", "")) == backend
+                and parent_child.get(worker_marker) is False
+                and type(parent.get("parent_pid")) is int and parent["parent_pid"] == app_identity[0]
+                and type(parent.get("process_machine")) is int and parent["process_machine"] == 0
+                and type(parent.get("native_machine")) is int and parent["native_machine"] == native_machine,
+                "OS console host does not belong to the independently observed Electron/backend process tree")
+        approved[identity] = console_host
+    return approved
+
+
+def verify_windows_processes(attempt, report, app, exit_receipt, application_exit, children, *, worker_required, worker_marker):
+    _, application, backend, _ = app_files(app, layout="windows")
+    native_machine = {"ARM64": 0xAA64, "AMD64": 0x8664}[native_layout_architecture("windows")]
+    console_host = native_windows_console_host()
+    return verify_windows_process_records(attempt, report, PureWindowsPath(application), PureWindowsPath(backend),
+                                          console_host, native_machine, exit_receipt, application_exit, children,
+                                          worker_required=worker_required, worker_marker=worker_marker)
+
+
+def verify_windows_process_records(attempt, report, application, backend, console_host, native_machine,
+                                   exit_receipt, application_exit, children, *, worker_required, worker_marker):
+    records = report.get("windows_native_processes")
+    require(isinstance(records, list) and records, "Missing actual Win32 native process receipts")
+    observed = {(row["pid"], row["created"]): row for row in attempt["observed_children"]}
+    captured = {(row["pid"], row["created"]): row for row in children}
+    identities = set()
+    roles = []
+    verified_ancestors = {}
+    for row in records:
+        role = row.get("role")
+        identity = (row.get("pid"), row.get("created"))
+        require(role in {"application", "backend", "worker"}
+                and type(identity[0]) is int and identity[0] > 0
+                and type(identity[1]) in (int, float) and identity[1] > 0
+                and identity not in identities,
+                "Invalid or repeated native Win32 process identity")
+        identities.add(identity)
+        roles.append(role)
+        actual = observed.get(identity, {})
+        expected = application if role == "application" else backend
+        require(type(row.get("process_machine")) is int and type(row.get("native_machine")) is int
+                and row.get("process_machine") == actual.get("process_machine") == 0
+                and row.get("native_machine") == actual.get("native_machine") == native_machine
+                and PureWindowsPath(row.get("executable", "")) == PureWindowsPath(actual.get("executable", "")) == expected,
+                "Win32 process receipt differs from independent native ABI/path observation")
+        if role == "application":
+            verified_ancestors = verify_windows_application_binding(windows_application_binding(report, row), observed,
+                                                                    captured, exit_receipt, application_exit, native_machine)
+        else:
+            child = captured.get(identity, {})
+            require(PureWindowsPath(child.get("executable", "")) == backend
+                    and (role != "worker" or child.get(worker_marker) is True),
+                    "Win32 backend or scientific worker receipt differs from captured descendants")
+    require(roles.count("application") == 1 and "backend" in roles
+            and (not worker_required or "worker" in roles),
+            "Incomplete actual Windows root/backend/scientific worker receipts")
+    approved_hosts = verify_windows_console_hosts(attempt, report, children, observed, captured, application_exit,
+                                                 backend, console_host, native_machine, worker_marker)
+    require(not (verified_ancestors.keys() & approved_hosts.keys()), "Ambiguous native process ancestry")
+    return {**verified_ancestors, **approved_hosts}
+
+
+def verify_windows_pickers(report, root, *, family):
+    require(report.get("windows_picker_sources") == {
+        path.name: sha256_file(path) for path in windows_helper_inputs(root)
+    }, "Native Windows picker helper identity changed")
+    records = report.get("windows_native_pickers")
+    require(isinstance(records, list) and records, "Missing actual owned Win32 file picker receipts")
+    application = next(row for row in report["windows_native_processes"] if row["role"] == "application")
+    for row in records:
+        action = row.get("action")
+        path = row.get("path")
+        require(type(row.get("dialog_hwnd")) is int and row["dialog_hwnd"] > 0
+                and type(row.get("owner_hwnd")) is int and row["owner_hwnd"] > 0
+                and row["dialog_hwnd"] != row["owner_hwnd"]
+                and (row.get("pid"), row.get("created")) == (application["pid"], application["created"])
+                and type(row.get("session")) is int and row["session"] > 0
+                and row.get("class") == "#32770" and isinstance(row.get("title"), str) and row["title"].strip()
+                and row.get("closed") is True and (
+                    (action == "cancel" and path is None) or
+                    (action == "select" and isinstance(path, str) and Path(path).is_absolute()
+                     and ".." not in Path(path).parts)
+                ), "Invalid or unresolved actual native Windows picker receipt")
+    if family == "core":
+        require(any(row["action"] == "cancel" for row in records), "Native Windows save-picker cancellation is missing")
+
+
+def verify_isolation(shell, isolation, output, app, *, layout="macos"):
+    asar, executable, *_ = app_files(app, layout=layout)
+    machine = platform.machine() if layout == "macos" else native_layout_architecture(layout)
+    expected_architecture = {"aarch64": "arm64", "x86_64": "x64", "ARM64": "arm64", "AMD64": "x64"}.get(machine, machine)
     require(shell.get("isPackaged") is True and shell.get("architecture") == expected_architecture
             and shell.get("appPath") == str(asar) and shell.get("executable") == str(executable),
             "Runtime renderer/executable identity does not match the expected native App")
@@ -458,12 +723,16 @@ def verify_exports(name, report, output, root):
                     f"Independent Simulator reader did not verify every reopened {product} export")
 
 
-def verify_native(gate_id, attempt, run, *, application=None, fresh_inputs=None):
+def verify_native(gate_id, attempt, run, *, application=None, fresh_inputs=None, layout="macos"):
     require(gate_id in NATIVE_GATES, f"Unknown native gate {gate_id}")
     name = gate_id.removeprefix("native-")
     family = name.removesuffix("-fresh")
     fresh = name != family
     require(fresh_inputs is None or fresh, "External project inputs require a fresh reopen gate")
+    if layout != "macos":
+        source = run.metadata["source"]["sha256"]
+        require(application is not None and attempt.get("source_before") == attempt.get("source_after") == source,
+                "Native gate source identity changed or has no explicit package binding")
     app, app_digest = application or qualification_application(run, None)
     output = Path(attempt["attempt_dir"]) / "workflow"
     report = checked_report(attempt, output)
@@ -475,24 +744,38 @@ def verify_native(gate_id, attempt, run, *, application=None, fresh_inputs=None)
     suffix = f"{family}-fresh-reopen" if fresh else f"{WORKFLOWS[family]}-workflow"
     require(report.get("schema") == f"stingray-explorer.{suffix}.v1", "Native report has the wrong workflow schema")
     verify_watched(attempt, (app, *automation_inputs(command)))
+    if layout == "windows":
+        verify_watched(attempt, windows_helper_inputs(run.root))
     checks = report.get("checks")
     require(isinstance(checks, list) and checks and all(check.get("status") == "passed" for check in checks),
             "Missing or failed native workflow checks")
     names = [check.get("name") for check in checks]
     require(len(names) == len(set(names)) and set(REQUIRED_CHECKS[name]) <= set(names),
             f"Missing named check evidence for {gate_id}")
-    verify_isolation(checks[0].get("shell", {}), report.get("isolation", {}), output, app)
+    verify_isolation(checks[0].get("shell", {}), report.get("isolation", {}), output, app, layout=layout)
     exit_summary = verify_exit(
         attempt, output, report, app, worker_required=not fresh,
-        worker_marker="scientific_worker" if family == "pulsar" else "frozen_worker",
+        worker_marker="scientific_worker" if family == "pulsar" else "frozen_worker", layout=layout,
     )
-    asar, executable, backend, backend_receipt = app_files(app)
+    if layout == "windows":
+        verify_windows_pickers(report, run.root, family=family)
+    asar, executable, backend, backend_receipt = app_files(app, layout=layout)
     if family in NATIVE_REPORT_SOURCES:
         binding = {
             "manifest_sha256": app_digest, "asar_sha256": sha256_file(asar), "executable_sha256": sha256_file(executable),
         }
         if family == "pulsar":
             binding["mode"] = "packaged"
+        if layout == "windows":
+            for option, path in zip(("--package-executable-sha256", "--package-asar-sha256",
+                                     "--package-backend-sha256"), (executable, asar, backend), strict=True):
+                require(flag(command, option) == sha256_file(path), f"Native Windows argument differs: {option}")
+            backend_sha = sha256_file(backend)
+            if family in {"modeling", "posterior"}:
+                binding.update(backend_sha256=backend_sha, backend_receipt_sha256=sha256_file(backend_receipt))
+            else:
+                field = "windows_backend_sha256" if family == "pulsar" else "backend_sha256"
+                require(report.get(field) == backend_sha, "Windows native report used a different bundled backend")
         require(flag(command, "--app-manifest-sha256") == app_digest
                 and report.get("application_binding") == binding,
                 "Native harness processed the wrong App manifest or executable bytes")
@@ -509,6 +792,18 @@ def verify_native(gate_id, attempt, run, *, application=None, fresh_inputs=None)
             }, "Measured parent and independent trial reader source bindings differ")
     elif "harness_source_sha256" in report:
         require(report["harness_source_sha256"] == sha256_file(harness), "Native harness version mismatch")
+    if layout == "windows" and family == "pulsar" and not fresh:
+        mission_source = Path(flag(command, "--fixture-source"))
+        require(mission_source.is_absolute() and mission_source.resolve(strict=True) == mission_source
+                and sha256_file(mission_source) == WINDOWS_PULSAR_SOURCE_SHA256,
+                "Native Windows Pulsar source differs from the original measured FPMA observation")
+        verify_watched(attempt, (mission_source,))
+        provenance = report.get("fixture", {}).get("source", {})
+        require(provenance.get("sha256") == WINDOWS_PULSAR_SOURCE_SHA256
+                and provenance.get("mission") == "NuSTAR" and provenance.get("instrument") == "FPMA"
+                and provenance.get("observation_id") == "30001023002"
+                and provenance.get("archive_hdu_checksums_verified") == 7,
+                "Native Windows Pulsar report did not bind the measured original mission observation")
     if fresh:
         if fresh_inputs is None:
             prior = run.latest(f"native-{family}")
@@ -558,7 +853,7 @@ def qualification_application(run, args):
 
 
 def execute_native(run, args, gate_id, application, *, fresh_inputs=(), additional_inputs=(),
-                   receipt_gate=None):
+                   receipt_gate=None, layout="macos"):
     name = gate_id.removeprefix("native-")
     family = name.removesuffix("-fresh")
     require(bool(fresh_inputs) == (name != family), "Fresh reopen requires explicit previous inputs")
@@ -566,23 +861,39 @@ def execute_native(run, args, gate_id, application, *, fresh_inputs=(), addition
     harness = run.root / "e2e" / f"{WORKFLOWS[family]}-workflow.mjs"
     watch = (app, *playwright_paths(args.tools_dir), Path(args.node).resolve(),
              Path(args.python).resolve(), *fresh_inputs, *additional_inputs)
+    if layout == "windows":
+        watch += windows_helper_inputs(run.root)
     arguments = ["--app", app, "--tools-dir", args.tools_dir, "--python", args.python,
                  "--disconnect-inspector-on-quit"]
     if family in NATIVE_REPORT_SOURCES:
         arguments += ["--app-manifest-sha256", digest]
+    if layout == "windows":
+        asar, executable, backend, _ = app_files(app, layout=layout)
+        arguments += ["--package-executable-sha256", sha256_file(executable),
+                      "--package-asar-sha256", sha256_file(asar),
+                      "--package-backend-sha256", sha256_file(backend)]
+        if family == "pulsar" and name == family:
+            mission_source = Path(args.pulsar_fixture_source)
+            require(mission_source.is_absolute() and mission_source.resolve(strict=True) == mission_source
+                    and sha256_file(mission_source) == WINDOWS_PULSAR_SOURCE_SHA256,
+                    "Pass the verified original NuSTAR FPMA observation for native Windows Pulsar")
+            arguments += ["--fixture-source", mission_source]
+            watch += (mission_source,)
     if fresh_inputs:
         project, summary, draft = fresh_inputs
         arguments += ["--reopen-project", project, "--expected-summary", summary,
                       "--expected-draft", draft, "--exercise-unsaved-quit"]
+    options = {"native_windows": True} if layout == "windows" else {}
     return run.execute(
         receipt_gate or gate_id,
         lambda path: [args.node, harness, *arguments, "--output", path / "workflow"],
-        cwd=run.workdir, watch=watch, timeout=2400,
+        cwd=run.workdir, watch=watch, timeout=2400, **options,
     )
 
 
-def run_native(run, args, *, application=None, additional_inputs=()):
-    fail_if_unavailable(args.tools_dir)
+def run_native(run, args, *, application=None, additional_inputs=(), layout="macos"):
+    fail_if_unavailable(args.tools_dir, layout=layout)
+    require(layout == "macos" or application is not None, "Native platform requires explicit package binding")
     launch_application = application or qualification_application(run, args)
     failures = []
     passed = {}
@@ -600,7 +911,7 @@ def run_native(run, args, *, application=None, additional_inputs=()):
         attempt = run.latest(gate_id)
         if attempt and process_passed(attempt):
             try:
-                verify_native(gate_id, attempt, run, application=application)
+                verify_native(gate_id, attempt, run, application=application, layout=layout)
                 verify_watched(attempt, additional_inputs)
             except (OSError, ValueError) as error:
                 print(f"{gate_id}: retrying after evidence verification: {error}", flush=True)
@@ -614,10 +925,10 @@ def run_native(run, args, *, application=None, additional_inputs=()):
             continue
         print(f"{gate_id}: running", flush=True)
         attempt = execute_native(run, args, gate_id, launch_application, fresh_inputs=previous,
-                                 additional_inputs=additional_inputs)
+                                 additional_inputs=additional_inputs, layout=layout)
         print(f"{gate_id}: exit {attempt['exit_code']} ({attempt['attempt_dir']})", flush=True)
         try:
-            verify_native(gate_id, attempt, run, application=application)
+            verify_native(gate_id, attempt, run, application=application, layout=layout)
             verify_watched(attempt, additional_inputs)
         except (OSError, ValueError, KeyError, TypeError) as error:
             print(f"{gate_id}: {error}", flush=True)

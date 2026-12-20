@@ -1,6 +1,6 @@
 /** Native picker and measured mission input shared by PSD desktop workflows. */
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
@@ -10,9 +10,15 @@ import { gunzipSync } from 'node:zlib';
 import { nativeMacosPicker } from './native-macos-picker.mjs';
 
 export const linux = process.platform === 'linux';
+export const windows = process.platform === 'win32';
+export const win32 = windows ? await import('./native-win32-picker.mjs') : null;
 export const sha256 = value => createHash('sha256').update(value).digest('hex');
 
-export async function nativePicker(pid, path, action, save = false) {
+export async function nativePicker(pid, path, action, save = false, python) {
+  if (windows) {
+    assert.ok(python, 'Windows native picker requires the explicit host Python');
+    return win32.nativeWin32Picker(python, pid, path, action, save);
+  }
   if (!linux) return nativeMacosPicker(pid, path, action, save);
   const helper = join(dirname(fileURLToPath(import.meta.url)), 'native-linux-workspace-picker.py');
   const selection = spawn('/usr/bin/python3', [helper, 'select', path], { stdio: 'inherit' });
@@ -24,10 +30,13 @@ export async function loadMeasuredObservation({ page, navigate, clickMenu, picke
   const sourceSha256 = sha256(compressed);
   assert.equal(sourceSha256, '34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d');
   const decoded = gunzipSync(compressed);
-  const filename = linux ? 'm82.evt' : 'xte_gx_test.evt.gz';
+  // Choose the losslessly decoded FITS file on GTK and Win32, where the
+  // platform chooser may filter compressed mission extensions.
+  const decodedFile = linux || windows;
+  const filename = decodedFile ? 'm82.evt' : 'xte_gx_test.evt.gz';
   const path = join(output, filename);
-  await writeFile(path, linux ? decoded : compressed, { flag: 'wx' });
-  if (linux) {
+  await writeFile(path, decodedFile ? decoded : compressed, { flag: 'wx' });
+  if (decodedFile) {
     await navigate('/data-ingestion', 'Data Ingestion');
     await picker(path, () => page.getByRole('button', { name: 'Browse Files', exact: true }).click());
   } else {
@@ -50,11 +59,33 @@ export async function loadMeasuredObservation({ page, navigate, clickMenu, picke
 }
 
 export async function verifyNativeParent({ python, root, output, spectrum, fit, family }) {
-  const { execFileSync } = await import('node:child_process');
   const parentPath = join(output, 'measured-parent.json');
   const fitPath = join(output, 'measured-constant-fit.json');
   await writeFile(parentPath, JSON.stringify(spectrum));
   await writeFile(fitPath, JSON.stringify(fit));
   return JSON.parse(execFileSync(python, [join(root, 'e2e/check_native_modeling_parent.py'),
     '--parent', parentPath, '--fit', fitPath, '--family', family], { encoding: 'utf8' }));
+}
+
+/** Inspect only processes belonging to the actual packaged Windows workflow. */
+export async function proveWindowsModelingProcesses(python, packagePaths, children) {
+  assert.ok(windows && win32, 'Windows process evidence requires Win32');
+  const candidates = [];
+  for (const child of children) {
+    if (child.frozen_worker) {
+      assert.ok(win32.sameWin32Path(child.executable, packagePaths.backend), 'Scientific worker is not the selected frozen backend');
+      candidates.push({ ...child, role: 'worker' });
+    } else if (win32.sameWin32Path(child.executable, packagePaths.backend)) {
+      candidates.push({ ...child, role: 'backend' });
+    }
+  }
+  const observed = await win32.inspectWin32Processes(python, candidates.map(({ pid, created, executable }) => ({ pid, created, executable })));
+  assert.equal(observed.length, candidates.length);
+  return candidates.map(candidate => {
+    const identity = observed.find(item => item.pid === candidate.pid && item.created === candidate.created);
+    assert.ok(identity && win32.sameWin32Path(identity.executable, candidate.executable), 'Windows machine receipt changed process identity');
+    assert.equal(identity.process_machine, 0, 'An emulated scientific or application executable cannot qualify Windows ARM64');
+    assert.equal(identity.native_machine, 0xaa64, 'Expected a native Windows ARM64 process');
+    return { ...identity, role: candidate.role };
+  });
 }

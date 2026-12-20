@@ -15,7 +15,10 @@ assert.ok(values.output, 'Pass an unused output directory');
 assert.equal(process.platform, 'darwin');
 const root = values.root ? resolve(values.root) : resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const output = resolve(values.output);
-const source = resolve(values.source ?? '/Volumes/data/StingrayExplorer/mission-observations/nicer/1200120106-zenodo-v1/ni1200120106_0mpu7_cl_bary.evt');
+const source = resolve(values.source ?? join(
+  process.env.STINGRAY_TEST_NAS_ROOT || '/Volumes/data/StingrayExplorer',
+  'mission-observations', 'nicer', '1200120106-zenodo-v1', 'ni1200120106_0mpu7_cl_bary.evt',
+));
 const original = await stat(source, { bigint: true });
 assert.equal(original.size, 4_364_369_280n);
 await mkdir(output);
