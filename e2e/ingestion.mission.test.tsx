@@ -22,8 +22,9 @@ import { lightcurveApi } from '@/api/lightcurveApi';
 import { ioApi } from '@/api/ioApi';
 import type { GrantedFileSelection } from '@/components/utilities/GrantedFileField';
 import { ingestionBackend, type SelectionKey } from './ingestionBackend';
+import { NICER_TUTORIAL, NUSTAR_FPMA } from './missionPaths';
 
-const largeSource = '/Volumes/data/StingrayExplorer/mission-observations/nicer/1200120106-zenodo-v1/ni1200120106_0mpu7_cl_bary.evt';
+const largeSource = NICER_TUTORIAL;
 const largeAvailable = existsSync(largeSource);
 const backend = ingestionBackend(largeAvailable ? largeSource : undefined);
 const sizePath = '/api/data/check-size';
@@ -35,7 +36,7 @@ const nicerName = 'ni2300020114_0mpu7_cl.evt.gz';
 const rxteName = 'xte_gx_test.evt.gz';
 const nustarArchive = 'nu30001023002A01_cl.evt.gz';
 const nustarAvailable = existsSync(`python-backend/tests/fixtures/${nustarArchive}`) ||
-  existsSync(`/Volumes/data/StingrayExplorer/mission-observations/nustar/30001023002/${nustarArchive}`);
+  existsSync(NUSTAR_FPMA);
 
 function deferred<T>() {
   let resolve!: (value: T) => void;

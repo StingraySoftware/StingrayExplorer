@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from tests.extended_precision import rebuild_column, rebuild_metadata
+from tests.mission_nustar import observation_path
+from tests.mission_paths import NICER_TUTORIAL
 from tests.mission_rxte import observed_window, reference_events, load_observation
 from tests.mission_session import grant, grant_session as grant_session
 
@@ -369,20 +371,13 @@ def _hdf5_event_list_round_trip_preserves_all_fields_and_provenance(tmp_path):
     assert table.meta["event_lineage"] == source.event_lineage
 
 
-NUSTAR_FPMA = Path(
-    "/Volumes/data/StingrayExplorer/mission-observations/nustar/30001023002/"
-    "nu30001023002A01_cl.evt.gz"
-)
-
-
 def test_hdf5_nustar_detector_response_provenance(tmp_path, grant_session):
     installed_h5py()
-    if not NUSTAR_FPMA.is_file():
-        pytest.skip("Optional verified HEASARC NuSTAR 30001023002 FPMA observation unavailable")
-    grant_session.submit(_nustar_detector_response, tmp_path).result(timeout=60)
+    observation = observation_path("A")
+    grant_session.submit(_nustar_detector_response, tmp_path, observation).result(timeout=60)
 
 
-def _nustar_detector_response(tmp_path):
+def _nustar_detector_response(tmp_path, observation):
     from hashlib import sha256
 
     from astropy.io import fits
@@ -393,10 +388,10 @@ def _nustar_detector_response(tmp_path):
     # Explicitly selected, historical detector-matched CALDB response (2010
     # v002). This tests PI-to-EBOUNDS conversion and export, not an
     # observation-specific spectral response or a revised NuSTAR calibration.
-    assert sha256(NUSTAR_FPMA.read_bytes()).hexdigest() == (
+    assert sha256(observation.read_bytes()).hexdigest() == (
         "16bb367ef24254782b87a1995da1d217be49ad0726f29d54d411467f9948c80a"
     )
-    with fits.open(NUSTAR_FPMA) as opened:
+    with fits.open(observation) as opened:
         events = opened["EVENTS"]
         assert events.header["OBS_ID"] == "30001023002"
         assert events.header["INSTRUME"] == "FPMA"
@@ -414,7 +409,7 @@ def _nustar_detector_response(tmp_path):
 
     state = StateManager()
     loaded = DataService(state).load_event_list(
-        str(NUSTAR_FPMA), "nustar", file_grant=grant(NUSTAR_FPMA, "read"),
+        str(observation), "nustar", file_grant=grant(observation, "read"),
     )
     assert loaded["success"], loaded["message"]
     original = state.get_event_data("nustar")
@@ -1424,12 +1419,6 @@ def _hdf5_requires_exact_extension_and_refuses_existing_destination(tmp_path):
     )
     assert existing_result["success"] is False
     assert existing.read_bytes() == b"sentinel"
-
-
-NICER_TUTORIAL = Path(
-    "/Volumes/data/StingrayExplorer/mission-observations/nicer/1200120106-zenodo-v1/"
-    "ni1200120106_0mpu7_cl_bary.evt"
-)
 
 
 def test_hdf5_caps_run_before_copy_and_table_construction(tmp_path, grant_session):

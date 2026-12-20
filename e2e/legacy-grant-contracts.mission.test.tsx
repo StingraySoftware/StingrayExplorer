@@ -8,11 +8,12 @@ import type { Job } from '@/types/job';
 import type { ApiResponse } from '@/api/client';
 import type { GrantedFileSelection } from '@/components/utilities/GrantedFileField';
 import { ingestionBackend } from './ingestionBackend';
+import { NUSTAR_FPMA } from './missionPaths';
 
 const backend = ingestionBackend();
 const nustarArchive = 'nu30001023002A01_cl.evt.gz';
 const nustarAvailable = existsSync(`python-backend/tests/fixtures/${nustarArchive}`) ||
-  existsSync(`/Volumes/data/StingrayExplorer/mission-observations/nustar/30001023002/${nustarArchive}`);
+  existsSync(NUSTAR_FPMA);
 const remote = `https://heasarc.gsfc.nasa.gov/FTP/nustar/data/obs/00/3/30001023002/event_cl/${nustarArchive}`;
 
 function granted(selection: GrantedFileSelection) {

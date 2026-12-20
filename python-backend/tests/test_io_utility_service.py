@@ -33,6 +33,7 @@ from services.state_manager import StateManager
 from tests.extended_precision import rebuild_column, rebuild_metadata
 from tests.file_grants import sign_grant, rename_pinned
 from tests.mission_rxte import observed_window, reference_events
+from tests.mission_paths import MISSION_OBSERVATIONS, NICER_TUTORIAL
 from tests.mission_session import grant, grant_session as grant_session, run_async
 from stingray import EventList, Lightcurve, Powerspectrum, AveragedCrossspectrum
 from stingray.io import pi_to_energy
@@ -1502,12 +1503,6 @@ def _convert_pi_rejects_invalid_arrays(values, error_text):
     assert error_text in result["message"]
 
 
-NICER_TUTORIAL = Path(
-    "/Volumes/data/StingrayExplorer/mission-observations/nicer/1200120106-zenodo-v1/"
-    "ni1200120106_0mpu7_cl_bary.evt"
-)
-
-
 def tutorial_rows(count):
     """Read only the required native rows of the independently verified tutorial FITS."""
     record = json.loads(NICER_TUTORIAL.with_name("provenance.json").read_text())
@@ -1802,9 +1797,7 @@ def _uint64_channel_cannot_alias_int64_max_without_warning(tmp_path):
     assert caught == []
 
 
-XRISM_OBSERVATION = Path(
-    "/Volumes/data/StingrayExplorer/mission-observations/xrism/201114010-jaxa-rev3"
-)
+XRISM_OBSERVATION = MISSION_OBSERVATIONS / "xrism" / "201114010-jaxa-rev3"
 XRISM_RMF = XRISM_OBSERVATION / "xa201114010rsl_p0px1000.rmf"
 XRISM_PI = XRISM_OBSERVATION / "xa201114010rsl_p0px1000_src.pi.gz"
 

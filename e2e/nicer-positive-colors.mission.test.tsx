@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { NICER_TUTORIAL } from './missionPaths';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -12,7 +13,7 @@ import PowerColorsPage from '@/pages/QuickLook/PowerColors';
 import capture from '@/test/nicerPositivePowerColors.json';
 import { measuredStatisticsBackend } from './measuredStatisticsBackend';
 
-const available = existsSync('/Volumes/data/StingrayExplorer/mission-observations/nicer/1200120106-zenodo-v1/ni1200120106_0mpu7_cl_bary.evt');
+const available = existsSync(NICER_TUTORIAL);
 const backend = measuredStatisticsBackend('colors');
 beforeAll(async () => { if (available) await backend.start(); });
 afterAll(async () => { if (available) await backend.stop(); publishBackendEpoch(null, true); });

@@ -14,6 +14,8 @@ import pytest
 from astropy.io import fits
 from stingray import EventList
 
+from tests.mission_paths import MISSION_OBSERVATIONS
+
 
 OBS_ID = "30001023002"
 EPOCH = "133623621"
@@ -26,7 +28,7 @@ SHA256 = {
 ROWS = {"A": 47410, "B": 44943}
 SELECTED = {"A": 12637, "B": 11958}
 SOURCE = "https://heasarc.gsfc.nasa.gov/FTP/nustar/data/obs/00/3/30001023002/event_cl"
-NAS = Path("/Volumes/data/StingrayExplorer/mission-observations/nustar") / OBS_ID
+NAS = MISSION_OBSERVATIONS / "nustar" / OBS_ID
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 

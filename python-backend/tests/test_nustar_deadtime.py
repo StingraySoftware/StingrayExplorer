@@ -23,12 +23,13 @@ from services.io_utility_service import IOUtilityService
 from services.project_service import ProjectService
 from services.state_manager import StateManager
 from tests.mission_nustar import observation_path
+from tests.mission_paths import MISSION_OBSERVATIONS
 from tests.mission_session import grant, grant_session as grant_session, run_async
 from tests.test_deadtime_mission_clock import _fractional_fad_from_counts
 from tests.test_deadtime_service import _client
 
 
-NAS = Path("/Volumes/data/StingrayExplorer/mission-observations/nustar")
+NAS = MISSION_OBSERVATIONS / "nustar"
 RENDERER_CAPTURE = Path(__file__).parents[2] / "src/test/nustarDeadtime.json"
 RENDERER_CAPTURE_SHA256 = "ab3954b0f0837a9f17619c27831408b115c7238aa705807f18edf95d08183338"
 CASES = {

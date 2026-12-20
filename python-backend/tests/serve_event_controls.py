@@ -29,10 +29,11 @@ from services.data_service import DataService
 from services.event_selection import EventSelectionError
 from services.state_manager import StateManager
 from services.utility_helpers import GrantedReadFile
+from tests.mission_paths import MISSION_OBSERVATIONS
 from tests.mission_rxte import load_observation
 
 
-NUPATH = Path("/Volumes/data/StingrayExplorer/mission-observations/nustar/30001023002")
+NUPATH = MISSION_OBSERVATIONS / "nustar" / "30001023002"
 FIXTURES = Path(__file__).with_name("fixtures")
 NUSHA = {
     "A": "16bb367ef24254782b87a1995da1d217be49ad0726f29d54d411467f9948c80a",

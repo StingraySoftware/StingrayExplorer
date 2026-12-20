@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { NUSTAR_FPMA } from './missionPaths';
 import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -20,7 +21,7 @@ import { matchesReturnedPulsarProduct } from '@/pages/Pulsar/usePulsarAuthority'
 import historical from '@/test/nustarPulsarUnderflow.json';
 import { nustarPulsarBackend } from './nustarPulsarBackend';
 
-const available = existsSync('/Volumes/data/StingrayExplorer/mission-observations/nustar/30001023002/nu30001023002A01_cl.evt.gz')
+const available = existsSync(NUSTAR_FPMA)
   || existsSync('python-backend/tests/fixtures/nu30001023002A01_cl.evt.gz');
 const backend = nustarPulsarBackend(true);
 const operations = ['search', 'fold', 'phaseogram'] as const;

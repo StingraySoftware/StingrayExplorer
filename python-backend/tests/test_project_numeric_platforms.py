@@ -14,6 +14,7 @@ from services import project_archive
 from services.project_archive import ArrayReader, ArrayWriter, SCHEMA, verify
 from services.project_service import ProjectService, encode, decode
 from services.state_manager import StateManager
+from tests.mission_paths import NAS_ROOT
 from tests.mission_rxte import SHA256, reference_events
 from tests.mission_session import grant, grant_session as grant_session
 
@@ -155,10 +156,10 @@ def test_unrepresentable_extended_value_fails_before_allocation():
 def test_native_rxte_workspace_requires_exact_numeric_abi(
     name, digest, spectra, grant_session
 ):
-    path = Path(
-        "/Volumes/data/StingrayExplorer/validation-evidence/"
-        "q7-linux-workspace-98e12ac-2026-12-20/native-ui2"
-    ) / f"project-{name}.srproj"
+    path = (
+        NAS_ROOT / "validation-evidence" / "q7-linux-workspace-98e12ac-2026-12-20"
+        / "native-ui2" / f"project-{name}.srproj"
+    )
     if not path.is_file():
         # Portable qualification may stage the identical native Electron
         # project into a private checkout. The exact archived digest is still

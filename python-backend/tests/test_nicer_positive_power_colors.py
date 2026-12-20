@@ -22,10 +22,9 @@ from stingray.power_colors import hue_from_power_color
 from services.state_manager import StateManager
 from services.timing_service import TimingService
 from tests.check_nicer_psd import load_reference
+from tests.mission_paths import NICER_TUTORIAL
 
-SOURCE = Path(
-    "/Volumes/data/StingrayExplorer/mission-observations/nicer/1200120106-zenodo-v1/ni1200120106_0mpu7_cl_bary.evt"
-)
+SOURCE = NICER_TUTORIAL
 DT = 1 / 64
 DURATION = 64
 BANDS = {"A": (0.0625, 0.5), "B": (0.5, 2), "C": (2, 6), "D": (6, 16)}
