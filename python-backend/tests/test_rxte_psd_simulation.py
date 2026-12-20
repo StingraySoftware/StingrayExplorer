@@ -12,7 +12,7 @@ from services.io_utility_service import _export_table_for_object
 from services.project_service import decode, encode
 from tests.check_rxte_psd_simulation import compare
 from tests.test_process_jobs import _client, _wait, worker_application
-from tests.mission_rxte import reference_events
+from tests.mission_rxte import load_observation, reference_events
 from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
 from services.modeling_service import ModelingService
@@ -83,6 +83,84 @@ async def test_m82_simulation(app, mode):
         state.get_spectrum_data(parent["name"]), state.get_analysis_result("m82_fit"),
         restored, Table.read(stream.getvalue(), format="ascii.ecsv"),
     )
+
+
+@pytest.mark.asyncio
+async def test_measured_fractional_native_power_simulation(app):
+    await _fractional_native_power_simulation(app, "measured")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["fit", "power_law"])
+async def test_fractional_native_simulation_nonmeasured_lineage(app, mode):
+    await _fractional_native_power_simulation(app, mode)
+
+
+async def _fractional_native_power_simulation(app, mode):
+    from stingray.simulator.simulator import Simulator
+    from services.modeling_service import power_evaluation_encoding
+    from services.psd_simulation import PsdSimulationRequest, capture
+
+    state = app.state.state_manager
+    load_observation(state, "m82_events")
+    created = SpectrumService(state).create_averaged_power_spectrum(
+        "m82_events", dt=0.0625, segment_size=8.0, norm="frac", output_name="m82_frac"
+    )
+    assert created["success"], created
+    parent = state.get_spectrum_data("m82_frac")
+    identity = dict(name="m82_frac", expected_result_id=parent.result_identity["result_id"])
+    controls = {}
+    if mode == "fit":
+        controls = fit(state, identity)
+    elif mode == "power_law":
+        controls = {"index": 1.0}
+    request = PsdSimulationRequest(
+        **identity, **controls, mode=mode, seed=1909, rms=0.4, output_name="m82_tk_frac",
+    )
+    source = capture(state, request)
+    encoding = power_evaluation_encoding(parent)
+    assert source["observed_power"].dtype == parent.power.dtype
+    np.testing.assert_array_equal(source["observed_power"], parent.power)
+    expected_shape = np.zeros(64)
+    if mode == "measured":
+        assert source["lineage"].get("power_evaluation_encoding") == encoding
+        expected_shape[:-1] = parent.power.astype(np.float64)
+    else:
+        assert "power_evaluation_encoding" not in source["lineage"]
+        if mode == "fit":
+            record = state.get_analysis_result("m82_fit")
+            lineage = source["lineage"]["fit"]
+            assert lineage["result_id"] == record["result_id"]
+            assert lineage["settings"]["effective"].get("power_evaluation_encoding") == record.get("power_evaluation_encoding")
+            expected_shape[record["input_snapshot"]["frequency_indices"]] = record["parameters"][0]["value"]
+        else:
+            assert "fit" not in source["lineage"]
+            expected_shape[:-1] = np.fft.rfftfreq(128, 0.0625)[1:-1] ** -request.index
+    expected_shape /= expected_shape.max()
+    np.testing.assert_array_equal(source["shape"], expected_shape)
+    async with await _client(app) as client:
+        response = await client.post(ENDPOINT, json=request.model_dump())
+        assert response.status_code == 200 and response.json()["success"], response.text
+        job = await _wait(client, response.json()["data"]["job_id"])
+        assert job["status"] == "completed", job
+    outcome = state.get_analysis_result("m82_tk_frac")
+    lineage = outcome["provenance"]["input_source"]
+    assert lineage.get("power_evaluation_encoding") == (encoding if mode == "measured" else None)
+    if mode == "fit":
+        assert lineage["fit"] == source["lineage"]["fit"]
+    if mode != "measured":
+        assert not any("measured simulation shape" in warning for warning in outcome["warnings"])
+    np.testing.assert_array_equal(outcome["shape"][:len(expected_shape)], expected_shape)
+    simulator = Simulator(dt=.0625, N=128, mean=source["mean"], rms=.4, random_state=1909,
+                          red_noise=1, poisson=False)
+    before = np.random.get_state()
+    try:
+        np.random.seed(1909)
+        direct = simulator.simulate(expected_shape)
+    finally:
+        np.random.set_state(before)
+    np.testing.assert_array_equal(outcome["time"], direct.time)
+    np.testing.assert_array_equal(outcome["counts"], direct.counts)
 
 
 @pytest.mark.asyncio

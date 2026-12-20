@@ -17,10 +17,13 @@ FOCUSED_TESTS = (
     "test_psd_fit_scientific.py",
     "test_modeling_service.py",
     "test_psd_fit_persistence_export.py",
+    "test_marked_fit_project.py",
+    "test_native_grouped_psd.py",
     "test_modeling_workflow.py",
     "test_posterior_service.py",
     "test_posterior_auth_identity.py",
     "test_posterior_persistence_export.py",
+    "test_grouped_posterior.py::test_fractional_native_grouped_posterior_preserves_power_and_membership",
     "test_posterior_workflow.py::test_authenticated_posterior_save_fresh_reopen_and_verified_exports[constant-log_uniform]",
     "test_posterior_workflow.py::test_real_compound_posterior_exports_preserve_frequency_and_index_units",
     "test_assessment_service.py",
@@ -32,6 +35,8 @@ FOCUSED_TESTS = (
     "test_simulator_service.py",
     "test_simulator_auth_identity.py",
     "test_simulator_persistence_export.py",
+    "test_rxte_psd_simulation.py::test_measured_fractional_native_power_simulation",
+    "test_rxte_psd_simulation.py::test_fractional_native_simulation_nonmeasured_lineage",
     "test_simulator_workflow.py::test_authenticated_simulator_save_fresh_reopen_and_verified_exports",
     "test_simulator_workflow.py::test_sparse_realizations_keep_failed_trials_and_unknown_outcomes",
     *PULSAR_TESTS,
@@ -130,6 +135,16 @@ def _cases(module, message, names):
     ]
 
 
+MARKED_FIT_PROJECT_CASES = (
+    "test_marked_renderer_without_canonical_fit_retains_only_display_authority",
+    "test_marked_renderer_disagreement_refuses_save_and_checksum_valid_reopen[missing_marker]",
+    "test_marked_renderer_disagreement_refuses_save_and_checksum_valid_reopen[rounding_bound]",
+    "test_marked_renderer_disagreement_refuses_save_and_checksum_valid_reopen[completion_time]",
+    "test_marked_fit_refuses_changed_native_parent_before_publication",
+    "test_native_fit_missing_power_declaration_refuses_save_and_reopen",
+)
+
+
 def _precision_skips(identity, coverage):
     expected = []
     no_extra_precision = identity["longdouble_mantissa"] <= identity["float64_mantissa"]
@@ -185,6 +200,17 @@ def _precision_skips(identity, coverage):
                         "metadata_unit",
                     )
                 ),
+            )
+    if coverage != "pulsar":
+        if no_extra_precision:
+            marked_fit_reason = "Requires native wider-than-float64 measured PSD powers"
+        elif identity["marked_fit_power_probe"]["nonportable_values"] == 0:
+            marked_fit_reason = "Measured PSD powers are already exactly representable in float64 on this runtime"
+        else:
+            marked_fit_reason = None
+        if marked_fit_reason:
+            expected += _cases(
+                "test_marked_fit_project", marked_fit_reason, MARKED_FIT_PROJECT_CASES
             )
     # The project codec now exchanges captured x87 arrays on all platforms.
     return expected

@@ -12,13 +12,21 @@ import warnings
 import httpx
 import numpy as np
 import pytest
-from stingray import AveragedPowerspectrum
+from scipy.stats import gamma
+from stingray import AveragedPowerspectrum, Powerspectrum
 
 from main import create_app
 from services.psd_fit_math import parameter_definitions
+from services.psd_groups import group_power_evaluation_encoding, verify_source
 from services.data_service import DataService
 from services.job_manager import JobManager
-from services.modeling_service import ModelingService, compute_psd_fit, eligible_psd
+from services.lightcurve_service import LightcurveService
+from services.fit_products import (
+    POWER_EVALUATION_ROUNDING_WARNING, claims_psd_fit, psd_fit_projection, validate_psd_fit,
+)
+from services.modeling_service import (
+    ModelingService, compute_psd_fit, eligible_psd, power_evaluation_encoding,
+)
 from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
 from tests.backend_auth import TEST_BACKEND_AUTH_HEADERS, TEST_BACKEND_SESSION_SECRET
@@ -248,6 +256,315 @@ def test_precision_loss_is_explicit_and_original_source_unchanged(state):
     assert "represented exactly" in entry["reason"]
     assert not ModelingService(state).fit(body(state))["success"]
     np.testing.assert_array_equal(parent.power, snapshot)
+
+
+@pytest.mark.parametrize("derivation", ["original", "renormalized"])
+def test_measured_fractional_powers_preserve_native_normalization_and_fit_identity(
+    derivation,
+):
+    state = StateManager()
+    load_observation(state, "ev")
+    service = SpectrumService(state)
+    norm = "frac" if derivation == "original" else "leahy"
+    name = "parent" if derivation == "original" else "leahy"
+    assert service.create_averaged_power_spectrum(
+        "ev",
+        dt=0.0625,
+        segment_size=8,
+        norm=norm,
+        output_name=name,
+    )["success"]
+    events = reference_events()
+    with warnings.catch_warnings(record=True) as captured:
+        warnings.simplefilter("always")
+        direct = AveragedPowerspectrum.from_events(
+            events,
+            dt=0.0625,
+            segment_size=8,
+            norm=norm,
+            silent=True,
+        )
+        if derivation == "renormalized":
+            previous_id = state.get_spectrum_data(name).result_identity["result_id"]
+            response = service.renormalize_spectrum(name, "frac", "parent", previous_id)
+            assert response["success"], response
+            direct = direct.to_norm("frac")
+    source = state.get_spectrum_data("parent")
+    for key in ("freq", "power", "power_err", "unnorm_power"):
+        np.testing.assert_array_equal(getattr(source, key), getattr(direct, key))
+    resolution_warnings = list(
+        dict.fromkeys(
+            str(item.message) for item in captured if "resolution" in str(item.message)
+        )
+    )
+    assert [
+        message
+        for message in source.result_identity["warnings"]
+        if "resolution" in message
+    ] == resolution_warnings
+    assert source.m == direct.m == 12
+    # Independently bin actual photons on the original common GTI, then FFT
+    # the complete 8-s segments before applying the measured mean normalization.
+    edges = events.gti[0, 0] + np.arange(12 * 128 + 1, dtype=np.longdouble) / 16
+    counts = np.histogram(events.time, bins=edges)[0].reshape(12, 128)
+    assert counts.sum() == 3311
+    raw = (np.abs(np.fft.rfft(counts, axis=1)) ** 2).mean(axis=0)[1:-1]
+    np.testing.assert_allclose(source.unnorm_power, raw, rtol=3e-13, atol=1e-10)
+    np.testing.assert_allclose(
+        source.power, raw * (2 * 0.0625 / (counts.mean() ** 2 * 128)), rtol=3e-13
+    )
+
+    noise = float(source.power[:3].mean())
+    response = ModelingService(state).fit(
+        body(
+            state,
+            parameters={
+                "noise": {
+                    "value": noise,
+                    "lower": noise / 100,
+                    "upper": noise * 100,
+                    "fixed": False,
+                }
+            },
+            starts=1,
+            min_freq=float(source.freq[0]),
+            max_freq=float(source.freq[2]),
+        )
+    )
+    assert response["success"], response
+    fit = state.get_analysis_result("fit")
+    np.testing.assert_array_equal(fit["power"], source.power[:3])
+    assert fit["power"].dtype == source.power.dtype
+    np.testing.assert_allclose(fit["model_power"], noise, rtol=2e-13)
+    encoding = fit.get("power_evaluation_encoding")
+    assert encoding == power_evaluation_encoding(source, slice(0, 3))
+    validate_psd_fit(fit)
+    projection = psd_fit_projection(fit)
+    validate_psd_fit(projection, projection=True)
+    native = not np.array_equal(fit["power"], fit["power"].astype(np.float64))
+    if native:
+        assert encoding["normalization"] == "frac"
+        assert encoding["normalization_proof"] == (
+            "original_common_mean_factor_first"
+            if derivation == "original"
+            else "renormalized_array_first"
+        )
+        assert POWER_EVALUATION_ROUNDING_WARNING in fit["warnings"]
+        with pytest.raises(ValueError):
+            validate_psd_fit(projection)
+        undeclared = deepcopy(fit)
+        undeclared.pop("power_evaluation_encoding")
+        undeclared["settings"]["effective"].pop("power_evaluation_encoding")
+        undeclared["provenance"]["parameters"].pop("power_evaluation_encoding")
+        undeclared["warnings"].remove(POWER_EVALUATION_ROUNDING_WARNING)
+        with pytest.raises(ValueError, match="Missing PSD power evaluation encoding"):
+            validate_psd_fit(undeclared)
+        assert claims_psd_fit({"power_evaluation_encoding": encoding})
+        mislabeled = deepcopy(fit)
+        other_proof = (
+            "renormalized_array_first"
+            if derivation == "original"
+            else "original_common_mean_factor_first"
+        )
+        for declaration in (
+            mislabeled,
+            mislabeled["settings"]["effective"],
+            mislabeled["provenance"]["parameters"],
+        ):
+            declaration["power_evaluation_encoding"]["normalization_proof"] = (
+                other_proof
+            )
+        with pytest.raises(ValueError, match="source lineage"):
+            validate_psd_fit(mislabeled)
+    else:
+        assert encoding is None
+        assert POWER_EVALUATION_ROUNDING_WARNING not in fit["warnings"]
+    state._check_fit_bins(source, fit)
+    previous = source.power[0]
+    source.power[0] = np.nextafter(previous, source.power.dtype.type(np.inf))
+    if native:
+        assert float(source.power[0]) == float(previous)
+        with pytest.raises(ValueError, match="represented exactly"):
+            eligible_psd(source)
+    with pytest.raises(ValueError, match="represented exactly|changed"):
+        state._check_fit_bins(source, fit)
+    assert fit["power"][0] == previous
+    source.power[0] = previous
+    state._check_fit_bins(source, fit)
+
+
+@pytest.mark.parametrize("norm", ["frac", "abs"])
+@pytest.mark.parametrize("averaged", [False, True])
+def test_measured_stored_poisson_lightcurve_native_powers_can_be_fitted(norm, averaged):
+    state = StateManager()
+    load_observation(state, "ev")
+    created = LightcurveService(state).create_lightcurve_from_event_list(
+        "ev", 0.0625, "curve"
+    )
+    assert created["success"], created
+    curve = state.get_lightcurve_data("curve")
+    observed = reference_events()
+    edges = (
+        observed.gti[0, 0] + np.arange(len(curve.counts) + 1, dtype=np.longdouble) / 16
+    )
+    counts = np.histogram(observed.time, bins=edges)[0]
+    np.testing.assert_array_equal(curve.counts, counts)
+    np.testing.assert_array_equal(curve.time, edges[:-1] + np.longdouble(0.03125))
+    service = SpectrumService(state)
+    if averaged:
+        created = service.create_averaged_power_spectrum(
+            lightcurve_name="curve",
+            segment_size=8,
+            norm=norm,
+            output_name="parent",
+        )
+        direct = AveragedPowerspectrum.from_lightcurve(
+            curve, segment_size=8, norm=norm, silent=True
+        )
+        n, m = 128, 12
+    else:
+        created = service.create_power_spectrum(
+            lightcurve_name="curve",
+            norm=norm,
+            output_name="parent",
+        )
+        direct = Powerspectrum(curve, norm=norm)
+        n, m = len(counts), 1
+    assert created["success"], created
+    parent = state.get_spectrum_data("parent")
+    assert parent.m == direct.m == m
+    for key in ("freq", "power", "power_err", "unnorm_power"):
+        np.testing.assert_array_equal(getattr(parent, key), getattr(direct, key))
+    binned = counts[: n * m].reshape(m, n)
+    raw = (np.abs(np.fft.rfft(binned, axis=1)) ** 2).mean(axis=0)[1:-1]
+    np.testing.assert_allclose(parent.unnorm_power, raw, rtol=3e-13, atol=1e-10)
+    factor = 2 * 0.0625 / (binned.mean() ** 2 * n) if norm == "frac" else 2 / n / 0.0625
+    np.testing.assert_allclose(parent.power, raw * factor, rtol=3e-13, atol=1e-12)
+    _, model_frequency, _, _ = eligible_psd(parent)
+    noise = float(parent.power[:3].mean())
+    response = ModelingService(state).fit(
+        body(
+            state,
+            parameters={
+                "noise": {
+                    "value": noise,
+                    "lower": noise / 100,
+                    "upper": noise * 100,
+                    "fixed": False,
+                }
+            },
+            starts=1,
+            min_freq=float(model_frequency[0]),
+            max_freq=float(model_frequency[2]),
+        )
+    )
+    assert response["success"], response
+    fit = state.get_analysis_result("fit")
+    np.testing.assert_array_equal(fit["power"], parent.power[:3])
+    assert fit["power"].dtype == parent.power.dtype
+    np.testing.assert_allclose(fit["model_power"], noise, rtol=2e-13)
+    assert fit.get("power_evaluation_encoding") == power_evaluation_encoding(
+        parent, slice(0, 3)
+    )
+    validate_psd_fit(fit)
+    state._check_fit_bins(parent, fit)
+    source = parent.result_identity["inputs"][0]
+    assert source["kind"] == "lightcurve" and source["name"] == "curve"
+    assert source["result_id"] == curve.result_identity["result_id"]
+    assert source["lineage"]["operation"] == "lightcurve_from_event_list"
+    if not np.array_equal(parent.power, parent.power.astype(np.float64)):
+        original = source["lineage"]["operation"]
+        source["lineage"]["operation"] = "rebin_lightcurve"
+        with pytest.raises(ValueError, match="represented exactly"):
+            eligible_psd(parent)
+        source["lineage"]["operation"] = original
+        state._check_fit_bins(parent, fit)
+
+
+@pytest.mark.parametrize("log", [False, True])
+def test_measured_fractional_grouped_gamma_fit_preserves_verified_native_powers(log):
+    state = StateManager()
+    load_observation(state, "ev")
+    service = SpectrumService(state)
+    created = service.create_averaged_power_spectrum(
+        "ev",
+        dt=0.0625,
+        segment_size=8,
+        norm="frac",
+        output_name="parent",
+    )
+    assert created["success"], created
+    factor = 0.13 if log else 2
+    grouped = service.rebin_spectrum("parent", factor, log, "groups")
+    assert grouped["success"], grouped
+    original = state.get_spectrum_data("parent")
+    source = state.get_spectrum_data("groups")
+    _, frequency, power, temporal, counts, _, original_id, proof = verify_source(
+        state,
+        source,
+        with_power_encoding=True,
+    )
+    starts = np.cumsum(counts) - counts
+    if log:
+        reference = (
+            np.bincount(
+                np.repeat(np.arange(len(counts)), counts),
+                weights=original.power[: sum(counts)].astype(float),
+            )
+            / counts
+        )
+    else:
+        reference = np.add.reduceat(original.power[: sum(counts)], starts) / counts
+    np.testing.assert_allclose(power, reference, rtol=2e-12, atol=0)
+    effective = temporal * counts[:4]
+    observed = power[:4].astype(np.float64)
+    noise = np.average(observed, weights=effective)
+    response = ModelingService(state).fit(
+        body(
+            state,
+            name="groups",
+            expected_result_id=source.result_identity["result_id"],
+            grouped_parent_id=original_id,
+            parameters={
+                "noise": {
+                    "value": noise,
+                    "lower": noise / 100,
+                    "upper": noise * 100,
+                    "fixed": False,
+                }
+            },
+            starts=1,
+            min_freq=float(frequency[0]),
+            max_freq=float(frequency[3]),
+        )
+    )
+    assert response["success"], response
+    fit = state.get_analysis_result("fit")
+    np.testing.assert_array_equal(fit["power"], source.power[:4])
+    assert fit["power"].dtype == source.power.dtype
+    np.testing.assert_array_equal(fit["grouping"]["bin_counts"], counts[:4])
+    np.testing.assert_allclose(fit["model_power"], noise, rtol=2e-13)
+    likelihood = gamma.logpdf(observed, effective, scale=noise / effective).sum()
+    assert fit["statistics"]["log_likelihood"] == pytest.approx(likelihood, abs=1e-10)
+    encoding = fit.get("power_evaluation_encoding")
+    assert encoding == group_power_evaluation_encoding(source, proof, slice(0, 4))
+    if encoding:
+        assert encoding["normalization_proof"] == "grouped_linear_native_exact"
+        assert not log
+        with pytest.raises(ValueError):
+            validate_psd_fit(psd_fit_projection(fit))
+    validate_psd_fit(fit)
+    validate_psd_fit(psd_fit_projection(fit), projection=True)
+    state._check_fit_bins(source, fit)
+    state._check_fit_bins(source, fit, source_lookup={"parent": original}.get)
+    if encoding:
+        previous = source.power[0]
+        source.power[0] = np.nextafter(previous, source.power.dtype.type(np.inf))
+        assert float(source.power[0]) == float(previous)
+        with pytest.raises(ValueError, match="Native"):
+            state._check_fit_bins(source, fit)
+        source.power[0] = previous
+        state._check_fit_bins(source, fit)
 
 
 def test_integer_powers_beyond_float64_exactness_are_refused_on_every_platform(state):

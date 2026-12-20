@@ -8,6 +8,7 @@ from pathlib import Path
 import platform
 import shutil
 import sys
+import warnings
 
 
 WHEEL_INDEX = "https://pypi.org/simple"
@@ -257,6 +258,53 @@ def optional_evidence_capabilities():
     }
 
 
+def marked_fit_power_probe():
+    """Measure whether this native release's M82 powers need fit projection."""
+    import numpy as np
+
+    if np.finfo(np.longdouble).nmant <= np.finfo(np.float64).nmant:
+        return None  # The host itself has no wider-than-float64 real dtype.
+    from stingray import AveragedPowerspectrum
+    from tests.mission_rxte import SHA256, reference_events
+
+    # Same original M82 bytes/GTIs and public scientific operation used by
+    # the marked-fit project controls. An actual older producer may return
+    # plain float64 powers on an otherwise wider native ABI.
+    with warnings.catch_warnings(record=True):
+        warnings.simplefilter("always")
+        events = reference_events()
+        spectrum = AveragedPowerspectrum.from_lightcurve(
+            events.to_lc(dt=1 / 16),
+            segment_size=8,
+            norm="frac",
+            silent=True,
+        )
+    powers = np.asarray(spectrum.power)
+    if (
+        spectrum.m != 12
+        or not np.array_equal(spectrum.freq, np.arange(1, 64) / 8)
+        or powers.shape != (63,)
+        or powers.dtype.kind != "f"
+        or not np.isfinite(powers[:5]).all()
+    ):
+        raise ValueError(
+            "Measured M82 marked-fit probe returned an unexpected scientific grid"
+        )
+    selected = powers[:5]
+    projected = selected.astype(np.float64).astype(selected.dtype)
+    if not np.isfinite(projected).all():
+        raise ValueError(
+            "Measured M82 marked-fit probe exceeded the finite float64 range"
+        )
+    return {
+        "source_sha256": SHA256,
+        "power_dtype": str(selected.dtype),
+        "selected_power_count": int(selected.size),
+        "nonportable_values": int(np.count_nonzero(selected != projected)),
+        "averages": int(spectrum.m),
+    }
+
+
 def runtime_identity(expected, target):
     import astropy
     import emcee
@@ -336,6 +384,7 @@ def runtime_identity(expected, target):
         "git_available": shutil.which("git") is not None,
         "longdouble_mantissa": int(numpy.finfo(numpy.longdouble).nmant),
         "float64_mantissa": int(numpy.finfo(numpy.float64).nmant),
+        "marked_fit_power_probe": marked_fit_power_probe(),
         "longdouble_itemsize": int(numpy.dtype(numpy.longdouble).itemsize),
         "clongdouble_itemsize": int(numpy.dtype(numpy.clongdouble).itemsize),
         "context_aware_warnings_available": hasattr(

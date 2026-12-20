@@ -1269,9 +1269,13 @@ class StateManager:
                 return detached
             return copy.deepcopy(result) if result is not None else None
 
-    def _check_fit_bins(self, spectrum, fit):
+    def _check_fit_bins(self, spectrum, fit, *, source_lookup=None):
         from .psd_groups import require_unmasked_spectrum
-        from .modeling_service import frequency_grid_encoding, optimizer_frequency_grid
+        from .modeling_service import (
+            frequency_grid_encoding,
+            optimizer_frequency_grid,
+            power_evaluation_encoding,
+        )
 
         # array_equal can compare the hidden backing values of masked bins.
         require_unmasked_spectrum(spectrum)
@@ -1279,12 +1283,13 @@ class StateManager:
         selected = slice(int(indices[0]), int(indices[-1]) + 1)
         averaging = spectrum.m
         if "grouping" in fit:
-            from .psd_groups import verify_source
+            from .psd_groups import group_power_evaluation_encoding, verify_source
 
             parent_id = fit["settings"]["requested"]["grouped_parent_id"]
-            _, frequency, _, averaging, counts, resolution, _ = verify_source(
-                self, spectrum, parent_id
+            _, frequency, _, averaging, counts, resolution, _, group_proof = verify_source(
+                self, spectrum, parent_id, with_power_encoding=True, source_lookup=source_lookup
             )
+            expected_power_encoding = group_power_evaluation_encoding(spectrum, group_proof, selected)
             if (
                 resolution != fit["grouping"]["fourier_resolution"]
                 or counts[selected].tolist() != fit["grouping"]["bin_counts"]
@@ -1292,12 +1297,14 @@ class StateManager:
                 raise ValueError("The Fourier group membership changed during fitting")
         else:
             frequency = optimizer_frequency_grid(spectrum)
+            expected_power_encoding = power_evaluation_encoding(spectrum, selected)
         if (
             spectrum.norm != fit["norm"]
             or not np.array_equal(averaging, fit["m"])
             or frequency_grid_encoding(spectrum.freq, frequency, grouped="grouping" in fit)
             != fit.get("frequency_grid_encoding")
             or not np.array_equal(frequency[selected], fit["freq"])
+            or expected_power_encoding != fit.get("power_evaluation_encoding")
             or not np.array_equal(spectrum.power[selected], fit["power"])
         ):
             raise ValueError("The parent spectrum bins changed during analysis")
@@ -1439,7 +1446,9 @@ class StateManager:
             validate_assessment_parent_inputs,
             validate_psd_assessment,
         )
-        from .modeling_service import eligible_psd, frequency_grid_encoding
+        from .modeling_service import (
+            eligible_psd, frequency_grid_encoding, power_evaluation_encoding
+        )
 
         validate_psd_assessment(record)
         with self._lock:
@@ -1490,6 +1499,9 @@ class StateManager:
                 or np.any(indices < 0)
                 or np.any(indices >= len(frequency))
                 or frequency_grid_encoding(source.freq, frequency) != parents[0].get("frequency_grid_encoding")
+                or power_evaluation_encoding(source, slice(int(indices[0]), int(indices[-1]) + 1))
+                != parents[0].get("power_evaluation_encoding")
+                or parents[0].get("power_evaluation_encoding") != parents[1].get("power_evaluation_encoding")
                 or not np.array_equal(frequency[indices], record["freq"])
                 or not np.array_equal(power[indices], record["power"])
                 or averaging != record["m"]

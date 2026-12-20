@@ -29,7 +29,8 @@ from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
 from tests.mission_rxte import load_observation, reference_events
 from tests.mission_session import grant as make_grant, grant_session as grant_session
-from tests.test_psd_fit_persistence_export import _read_independently
+from tests.test_psd_fit_persistence_export import _read_independently, fit_power_for_scipy
+from tests.test_posterior_persistence_export import reconstruct_export_metadata
 
 
 def _plain(value):
@@ -86,12 +87,12 @@ def _configured(value, lower, upper, *, fixed=False):
 
 
 @lru_cache(maxsize=3)
-def _parent_template(*, bins=17, dt=0.0625, search=False):
+def _parent_template(*, bins=17, dt=0.0625, search=False, norm="leahy"):
     """Real valid parents created once; every test receives detached copies."""
     state = StateManager()
     load_observation(state, "observation")
     created = SpectrumService(state).create_averaged_power_spectrum(
-        "observation", dt, 8, norm="leahy", output_name="parent"
+        "observation", dt, 8, norm=norm, output_name="parent"
     )
     assert created["success"], created
     spectrum = state.get_spectrum_data("parent")
@@ -99,18 +100,28 @@ def _parent_template(*, bins=17, dt=0.0625, search=False):
     events = reference_events()
     with warnings.catch_warnings(record=True) as captured:
         warnings.simplefilter("always")
-        AveragedPowerspectrum.from_events(
-            events, dt=dt, segment_size=8, norm="leahy", silent=True,
+        curve = events.to_lc(dt=dt)
+        direct = AveragedPowerspectrum.from_lightcurve(
+            curve, segment_size=8, norm=norm, silent=True
         )
-    # Earlier Stingray releases did not emit the time-resolution warning for
-    # these exact settings. Preserve the actual upstream diagnostic behavior.
-    assert any("resolution" in msg for msg in spectrum.result_identity["warnings"]) == any(
-        "resolution" in str(item.message) for item in captured
+    # Earlier Stingray releases may emit no advisory for an exact detector
+    # width. Preserve the actual upstream warnings and their exact lineage.
+    expected_warnings = list(dict.fromkeys(str(item.message) for item in captured))
+    assert (
+        created["warnings"] == spectrum.result_identity["warnings"] == expected_warnings
     )
+    assert spectrum.m == direct.m
+    for field in ("freq", "power", "power_err", "gti"):
+        np.testing.assert_array_equal(getattr(spectrum, field), getattr(direct, field))
     edges = events.gti[0, 0] + np.arange(round(96 / dt) + 1) * dt
     counts = np.diff(np.searchsorted(events.time, edges)).reshape(12, -1)
     assert counts.sum() == 3311
     expected = 2 * np.sum(abs(np.fft.rfft(counts)) ** 2, axis=0) / counts.sum()
+    if norm == "frac":
+        # Fractional rms squared per Hz, from the same common mean and FFTs.
+        expected = expected * dt / counts.mean()
+    else:
+        assert norm == "leahy"
     np.testing.assert_array_equal(
         spectrum.freq, np.fft.rfftfreq(counts.shape[1], dt)[1:-1]
     )
@@ -168,6 +179,11 @@ def _parent_template(*, bins=17, dt=0.0625, search=False):
     )
     assert fitted["success"], fitted
     alternative_fit = state.get_analysis_result("alternative")
+    for fit in (null_fit, alternative_fit):
+        assert (
+            fit["input_snapshot"]["parent_identity"]["warnings"] == expected_warnings
+        )
+        assert set(expected_warnings) <= set(fit["warnings"])
     sampled = PosteriorService(state).sample(
         {
             "fit_name": "null",
@@ -387,8 +403,19 @@ def _full_trial_export_preserves_numeric_rows_and_all_metadata(tmp_path, format_
             for name in ("null", "alternative", "posterior")
         ),
     ):
-        assert parent["warnings"]
         assert set(parent["warnings"]) <= set(metadata["psd_assessment"]["warnings"])
+    assert any(
+        "QPO" in note
+        for note in assessment_state.get_analysis_result("alternative")["warnings"]
+    )
+    assert any(
+        "conditional" in note
+        for note in assessment_state.get_analysis_result("posterior")["warnings"]
+    )
+    assert any(
+        "conditional posterior-predictive" in note
+        for note in metadata["psd_assessment"]["warnings"]
+    )
     assert table["success"].dtype.kind == "b"
     for name in ("index", "posterior_draw_index"):
         assert table[name].dtype.kind in "iu"
@@ -464,6 +491,74 @@ def _project_fresh_reopen_and_export_never_rerun_assessment(tmp_path, format_nam
     table, metadata = _read_independently(destination, format_name)
     assert len(table) == 32
     assert metadata["result_identity"]["result_id"] == original["result_id"]
+
+
+def test_fractional_native_assessment_reopen_and_preserves_exact_export_metadata(grant_session, tmp_path):
+    grant_session.submit(_fractional_native_assessment_reopen_and_preserves_exact_export_metadata, tmp_path).result()
+
+
+def _fractional_native_assessment_reopen_and_preserves_exact_export_metadata(tmp_path):
+    from services.psd_assessment_math import assess_psd
+
+    state = _state_with_parents(norm="frac")
+    null_fit = state.get_analysis_result("null")
+    alternative = state.get_analysis_result("alternative")
+    posterior = state.get_analysis_result("posterior")
+    math_result = assess_psd(
+        null_fit, alternative, posterior, simulations=32, seed=1729,
+        max_iterations=1000, starts=1,
+    )
+    captured = _make_assessment(state, math_result=math_result)
+    assert _publish(state, captured)
+    original = state.get_analysis_result("assessment")
+    encoding = null_fit.get("power_evaluation_encoding")
+    from services.fit_comparison import calculate as compare_fits
+
+    comparison = compare_fits({"fits": (null_fit, alternative)})
+    difference = gamma.logpdf(
+        fit_power_for_scipy(alternative), alternative["m"],
+        scale=np.asarray(alternative["model_power"]) / alternative["m"],
+    ).sum() - gamma.logpdf(
+        fit_power_for_scipy(null_fit), null_fit["m"],
+        scale=np.asarray(null_fit["model_power"]) / null_fit["m"],
+    ).sum()
+    np.testing.assert_allclose(comparison["delta_log_likelihood"][1], difference, rtol=2e-13, atol=1e-12)
+    assert comparison["fits"]["1"].get("power_evaluation_encoding") == encoding
+    np.testing.assert_array_equal(posterior["power"], null_fit["power"])
+    assert posterior["settings"]["effective"].get("power_evaluation_encoding") == encoding
+    for product in (alternative, *original["observed"].values()):
+        if isinstance(product, dict) and "power" in product:
+            np.testing.assert_array_equal(product["power"], null_fit["power"])
+            assert product.get("power_evaluation_encoding") == encoding
+    for key in ("null_fit", "alternative_fit"):
+        observed = original["observed"][key]
+        expected = gamma.logpdf(
+            fit_power_for_scipy(observed), observed["m"],
+            scale=np.asarray(observed["model_power"]) / observed["m"],
+        ).sum()
+        np.testing.assert_allclose(observed["statistics"]["log_likelihood"], expected, rtol=2e-13, atol=1e-12)
+    project = tmp_path / "fractional-assessment.srproj"
+    renderer = _renderer(original)
+    saved = ProjectService(state).save(str(project), make_grant(project, "write"), renderer)
+    assert saved["success"], saved
+    target = StateManager()
+    reopened = ProjectService(target).reopen(str(project), make_grant(project, "read"))
+    assert reopened["success"], reopened
+    assert reopened["data"]["renderer"] == renderer
+    _assert_exact_tree(target.get_analysis_result("assessment"), original)
+    for format_name in ("ecsv", "json", "fits"):
+        destination = tmp_path / f"fractional-assessment.{format_name}"
+        exported = _export(target, destination, format_name)
+        assert exported["success"], exported
+        table, metadata = _read_independently(destination, format_name)
+        assert len(table) == 32
+        payload = reconstruct_export_metadata(metadata)["psd_assessment"]
+        assert payload == {name: _plain(value) for name, value in original.items() if name != "trials"}
+        if encoding is not None:
+            paths = [entry["path"] for entry in metadata["extended_precision"]["metadata"]]
+            assert ["psd_assessment", "power"] in paths
+            assert ["psd_assessment", "input_snapshot", "null_fit", "power"] in paths
+            assert ["psd_assessment", "observed", "alternative_fit", "power"] in paths
 
 
 def test_native_posterior_digest_ignores_storage_padding_not_scientific_values(

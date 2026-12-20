@@ -7,6 +7,7 @@ import math
 import json
 import zipfile
 from datetime import datetime, timezone
+from numbers import Real
 
 from astropy import units as u
 from astropy.io import fits
@@ -392,7 +393,7 @@ def _validate_renderer_fits(renderer):
         result = wrapper.get("result")
         if not claims_psd_fit(result):
             continue
-        validate_psd_fit(result)
+        validate_psd_fit(result, projection=True)
         identity = wrapper.get("resultIdentity")
         if identity is not None:
             if not isinstance(identity, dict) or any(
@@ -408,6 +409,122 @@ def _validate_renderer_fits(renderer):
     _validate_renderer_posteriors(renderer)
     _validate_renderer_simulators(renderer)
     _validate_renderer_pulsars(renderer)
+
+
+def _validate_marked_fit_source(fit, spectrum, identity, spectra, state_manager):
+    if "grouping" in fit:
+        original = fit["input_snapshot"]["parent_identity"]["provenance"]["parent_result"]
+        if identity.get("provenance", {}).get("parent_result") != original:
+            raise ValueError("Saved PSD fit grouped source lineage disagrees with its identity")
+        original_identity = getattr(spectra.get(original["name"]), "result_identity", {})
+        if original_identity.get("result_id") != original["result_id"]:
+            # A historical grouped fit can outlive its original spectrum.
+            # Preserve the measured archived group values without conferring
+            # authority to run a new grouping/likelihood against a missing root.
+            from .modeling_service import frequency_grid_encoding
+            from .psd_groups import geometry, require_unmasked_spectrum
+            from .spectrum_binning import frequency_bin_widths
+            from .spectrum_products import _public_lineage
+
+            require_unmasked_spectrum(spectrum)
+            indices = np.asarray(fit["input_snapshot"]["frequency_indices"])
+            selected = slice(int(indices[0]), int(indices[-1]) + 1)
+            frequency = np.asarray(spectrum.freq)
+            power = np.asarray(spectrum.power)
+            grouping = fit["grouping"]
+            resolution = grouping["fourier_resolution"]
+            parameters = identity["provenance"].get("parameters") or {}
+            factor = parameters.get("rebin_factor")
+            widths = frequency_bin_widths(spectrum) / resolution
+            message = "The archived grouped spectrum bins disagree with the PSD fit"
+            if (
+                _public_lineage(identity) != fit["input_snapshot"]["parent_identity"]
+                or parameters.get("log") is not False
+                or frequency.ndim != 1
+                or power.shape != frequency.shape
+                or selected.stop > len(frequency)
+                or spectrum.norm != fit["norm"]
+                or not isinstance(factor, Real)
+                or isinstance(factor, (bool, np.bool_))
+                or not np.isfinite(factor)
+                or not 1 <= factor <= 2**53 - 1
+                or factor != int(factor)
+                or not np.allclose(widths, factor, rtol=0, atol=1e-7)
+                or not np.all(np.broadcast_to(spectrum.m, frequency.shape) == fit["m"] * factor)
+                or power[selected].dtype != np.asarray(fit["power"]).dtype
+                or not np.array_equal(power[selected], fit["power"])
+            ):
+                raise ValueError(message)
+            counts = np.full(frequency.shape, int(factor), dtype=np.int64)
+            evaluated = frequency.astype(np.float64)
+            encoding = frequency_grid_encoding(frequency, evaluated, grouped=True)
+            if encoding is not None:
+                # The original Fourier centers can still be reconstructed from
+                # the retained grouped spectrum's FFT geometry, in native precision.
+                native = frequency.dtype.type
+                if not 4 <= spectrum.n <= 2**53 - 1 or spectrum.n != int(spectrum.n) or spectrum.dt <= 0:
+                    raise ValueError(message)
+                fundamental = native(1) / (native(spectrum.n) * native(spectrum.dt))
+                width = fundamental * int(factor)
+                center = (fundamental - 0.5 * fundamental) + 0.5 * width
+                expected = np.arange(len(frequency)) * width + center
+                if (
+                    float(fundamental) != resolution
+                    or spectrum.df != width
+                    or not np.array_equal(frequency, expected)
+                ):
+                    raise ValueError(message)
+            if (
+                encoding != fit.get("frequency_grid_encoding")
+                or not np.array_equal(evaluated[selected], fit["freq"])
+                or geometry(evaluated, fit["m"], counts, resolution)["first_fourier_bin"] != 1
+                or geometry(evaluated[selected], fit["m"], counts[selected], resolution) != grouping
+            ):
+                raise ValueError(message)
+            return
+        if original_identity.get("backend_session_id") != original["backend_session_id"]:
+            raise ValueError("Saved PSD fit original spectrum session disagrees with its identity")
+    # The same check used during fit publication verifies the detached
+    # archive's supplied spectra before any of them enter the live state.
+    state_manager._check_fit_bins(spectrum, fit, source_lookup=spectra.get)
+
+
+def _validate_available_fits(renderer, analyses, spectra, state_manager):
+    """Keep marked renderer projections bound to their exact native fit."""
+    from .fit_products import claims_psd_fit, psd_fit_projection, validate_psd_fit
+
+    marker = "power_evaluation_encoding"
+    available = {}
+    for name, fit in analyses.items():
+        if not claims_psd_fit(fit):
+            continue
+        validate_psd_fit(fit)
+        if fit["name"] != name:
+            raise ValueError("Invalid saved PSD fit store name")
+        previous = available.get(fit["result_id"])
+        if previous is not None and (marker in fit or marker in previous):
+            raise ValueError("Duplicate marked PSD fit identity")
+        available[fit["result_id"]] = fit
+        if marker not in fit:
+            continue
+        parent = fit["parent"]
+        spectrum = spectra.get(parent["name"])
+        identity = getattr(spectrum, "result_identity", {})
+        if identity.get("result_id") == parent["result_id"]:
+            if identity.get("backend_session_id") != parent["backend_session_id"]:
+                raise ValueError("Saved PSD fit source session disagrees with its identity")
+            _validate_marked_fit_source(fit, spectrum, identity, spectra, state_manager)
+
+    for wrapper in renderer.values():
+        if not isinstance(wrapper, dict):
+            continue
+        view = wrapper.get("result")
+        if not isinstance(view, dict) or not isinstance(view.get("result_id"), str):
+            continue
+        canonical = available.get(view["result_id"])
+        if canonical is not None and (marker in view or marker in canonical):
+            if view != psd_fit_projection(canonical):
+                raise ValueError("Saved PSD fit renderer view differs from its canonical result")
 
 
 def _validate_renderer_posteriors(renderer, analyses=None, spectra=None):
@@ -723,6 +840,12 @@ class ProjectService(BaseService):
                         # Serialize under the state lock: deletion must not clear
                         # source arrays during this coherent streaming snapshot.
                         with self.state._lock:
+                            _validate_available_fits(
+                                renderer,
+                                self.state._analysis_results,
+                                self.state._spectrum_data,
+                                self.state,
+                            )
                             _validate_renderer_posteriors(
                                 renderer,
                                 self.state._analysis_results,
@@ -914,7 +1037,6 @@ class ProjectService(BaseService):
                                 array.ndim != 0 and array.shape != frequency.shape
                             ):
                                 raise ValueError("Invalid saved spectrum column")
-            from .fit_products import claims_psd_fit, validate_psd_fit
             from .posterior_products import claims_psd_posterior, validate_psd_posterior
             from .assessment_products import (
                 claims_psd_assessment,
@@ -930,10 +1052,6 @@ class ProjectService(BaseService):
             for name, obj in state["analysis_results"].items():
                 if verified_table.claims(obj):
                     verified_table.verify(obj, name)
-                if claims_psd_fit(obj):
-                    validate_psd_fit(obj)
-                    if obj["name"] != name:
-                        raise ValueError("Invalid saved PSD fit store name")
                 if claims_psd_posterior(obj):
                     validate_psd_posterior(obj)
                     if obj["name"] != name:
@@ -946,6 +1064,9 @@ class ProjectService(BaseService):
                     validate_simulator_product(obj)
                     if obj["name"] != name:
                         raise ValueError("Invalid saved simulator product store name")
+            _validate_available_fits(
+                renderer, state["analysis_results"], state["spectrum_data"], self.state
+            )
             _validate_renderer_posteriors(
                 renderer, state["analysis_results"], state["spectrum_data"]
             )

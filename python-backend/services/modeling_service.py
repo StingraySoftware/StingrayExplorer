@@ -3,6 +3,8 @@
 from copy import deepcopy
 
 import numpy as np
+from packaging.version import InvalidVersion, Version
+import stingray
 from stingray import AveragedPowerspectrum, Powerspectrum
 
 from models.modeling import MODEL_PARAMETERS, PsdFitRequest
@@ -11,8 +13,10 @@ from services.base_service import BaseService
 from services.fit_products import (
     MAX_FIT_BINS,
     build_psd_fit_record,
+    power_rounding_bounds,
     psd_fit_projection,
 )
+from services.project_compatibility import SUPPORTED
 from services.psd_fit_math import fit_psd
 from services.spectrum_binning import frequency_bin_widths, rebin_history
 from services.spectrum_products import spectrum_identity
@@ -109,6 +113,226 @@ def _reject_correction_flags(metadata):
                 )
 
 
+def _identified_poisson_power_source(inputs, input_source, dt):
+    """Recognize event photons or their directly binned, unchanged light curve."""
+    if (
+        not isinstance(inputs, list)
+        or len(inputs) != 1
+        or not isinstance(inputs[0], dict)
+        or not isinstance(input_source, dict)
+        or input_source.get("names") != [inputs[0].get("name")]
+    ):
+        return False
+    source = inputs[0]
+    if input_source.get("kind") == "event_lists":
+        return bool(source.get("dataset_id"))
+    # No imported, corrected, rebinned, interpolated, or weighted light curve
+    # can claim the wider normalization exception from lineage alone.
+    if (
+        input_source.get("kind") != "lightcurve"
+        or source.get("kind") != "lightcurve"
+        or not source.get("result_id")
+        or source.get("dt") != dt
+    ):
+        return False
+    lineage = source.get("lineage")
+    if (
+        not isinstance(lineage, dict)
+        or lineage.get("operation") != "lightcurve_from_event_list"
+    ):
+        return False
+    events = lineage.get("inputs")
+    settings = lineage.get("parameters")
+    if (
+        not isinstance(settings, dict)
+        or settings.get("output_name") != source.get("name")
+        or settings.get("dt") != dt
+        or not isinstance(events, list)
+        or len(events) != 1
+        or not isinstance(events[0], dict)
+        or not events[0].get("dataset_id")
+    ):
+        return False
+    selection = settings.get("gti_selection")
+    if (
+        not isinstance(selection, dict)
+        or selection.get("input_event_list") != events[0].get("name")
+        or selection.get("bin_policy") != "retain_complete_original_grid_bins"
+    ):
+        return False
+    for item in (source, lineage, settings):
+        _reject_correction_flags(item)
+    return True
+
+
+def power_evaluation_encoding(spectrum, selected=None):
+    """Prove native normalized powers before allowing nearest-float64 model input.
+
+    Original source samples and fitted powers remain unchanged. The wider
+    normalization comes from applying Stingray's common-mean factor to its
+    float64 raw FFT powers. No arbitrary extended power or unsupported
+    derivation may use this exception to the exact input rule.
+    """
+    psd_groups.require_unmasked_spectrum(spectrum)
+    source = np.asarray(spectrum.power)
+    try:
+        _require_float64_exact(source, "powers")
+        return None
+    except ValueError as loss:
+        if (
+            source.dtype.kind != "f"
+            or np.finfo(source.dtype).nmant <= np.finfo(np.float64).nmant
+        ):
+            raise
+        _reject_correction_flags(spectrum)
+        identity = spectrum_identity(spectrum)
+        provenance = identity.get("provenance")
+        parameters = identity.get("parameters")
+        operation = identity.get("operation")
+        norm = spectrum.norm
+        inputs = identity.get("inputs")
+        if (
+            type(spectrum) not in (Powerspectrum, AveragedPowerspectrum)
+            or norm not in ("frac", "abs")
+            or spectrum.err_dist != "poisson"
+            or not isinstance(provenance, dict)
+            or not isinstance(parameters, dict)
+            or provenance.get("operation") != operation
+            or provenance.get("parameters") != parameters
+            or parameters.get("norm") != norm
+            or getattr(spectrum, "use_common_mean", None) not in (True, None)
+            or getattr(spectrum, "background_flux", None) not in (0, None)
+            or getattr(spectrum, "variance", None) is not None
+            or getattr(spectrum, "power_type", None) not in ("all", None)
+            or rebin_history(spectrum)
+        ):
+            raise loss
+        # A single recorded to_norm conversion has a different operation order
+        # from initial common-mean averaging. Verify only these exact producers.
+        original = provenance
+        proof = "original_common_mean_factor_first"
+        if operation == "renormalize_spectrum":
+            original = provenance.get("parent_provenance")
+            parent = provenance.get("parent_result")
+            proof = "renormalized_array_first"
+            if (
+                not isinstance(original, dict)
+                or not isinstance(parent, dict)
+                or not parent.get("result_id")
+                or not parent.get("backend_session_id")
+                or parent["result_id"] == identity["result_id"]
+                or not isinstance(original.get("parameters"), dict)
+                or parent.get("name") != original["parameters"].get("output_name")
+                or parameters.get("from_norm") != original["parameters"].get("norm")
+                or parameters.get("from_norm") == norm
+            ):
+                raise loss
+        original_parameters = original.get("parameters")
+        input_source = original.get("input_source")
+        root_operation = original.get("operation")
+        if (
+            root_operation not in ("power_spectrum", "averaged_power_spectrum")
+            or original.get("parent_provenance") is not None
+            or not isinstance(original_parameters, dict)
+            or original.get("original_parameters") != original_parameters
+            or provenance.get("original_parameters") != original_parameters
+            or original_parameters.get("norm") not in ("leahy", "none", "frac", "abs")
+            or provenance.get("input_source") != input_source
+            or not _identified_poisson_power_source(
+                inputs, input_source, original_parameters.get("dt")
+            )
+        ):
+            raise loss
+        for producer in (provenance, original):
+            version = producer.get("stingray_version")
+            versions = producer.get("versions")
+            try:
+                supported = (
+                    Version(version) in SUPPORTED
+                    and Version(stingray.__version__) in SUPPORTED
+                    and isinstance(versions, dict)
+                    and versions.get("stingray") == version
+                )
+            except (TypeError, InvalidVersion):
+                supported = False
+            if not supported:
+                raise loss
+        for item in (provenance, parameters, original, original_parameters):
+            _reject_correction_flags(item)
+            if item.get("use_common_mean", True) is not True or item.get(
+                "background_flux", 0
+            ) not in (0, None):
+                raise loss
+        raw = np.asarray(getattr(spectrum, "unnorm_power", None))
+        n, dt, photons, mean, m = (
+            np.asarray(getattr(spectrum, key, None))
+            for key in ("n", "dt", "nphots", "mean", "m")
+        )
+        if (
+            np.ma.isMaskedArray(getattr(spectrum, "unnorm_power", None))
+            or raw.dtype != np.dtype(np.float64)
+            or raw.shape != source.shape
+            or not np.isfinite(raw).all()
+            or np.any(raw <= 0)
+            or any(
+                value.ndim != 0
+                or value.dtype.kind not in "fiu"
+                or not np.isfinite(value)
+                or value <= 0
+                for value in (n, dt, photons, mean, m)
+            )
+            or dt.dtype != source.dtype
+            or n.dtype.kind not in "iu"
+            or n < 4
+            or photons.dtype != np.dtype(np.float64)
+            or mean.dtype != np.dtype(np.float64)
+            or mean != photons / n
+            or m != int(m)
+            or parameters.get("dt") != float(dt)
+            or original_parameters.get("dt") != float(dt)
+            or root_operation == "averaged_power_spectrum"
+            and (
+                original_parameters.get("segment_size") != float(n * dt)
+                or original_parameters.get("n_segments") != int(m)
+                or parameters.get("segment_size") != float(n * dt)
+                or parameters.get("n_segments") != int(m)
+            )
+            or root_operation == "power_spectrum"
+            and m != 1
+        ):
+            raise loss
+        # Match the actual producer's operation order: the common-mean
+        # average multiplies its float64 raw FFT by the native factor, while
+        # one to_norm conversion applies the same formula array-first.
+        n, dt, mean = n[()], dt[()], mean[()]
+        if proof == "renormalized_array_first":
+            if norm == "frac":
+                expected = raw * 2.0 * dt / (mean**2 * n)
+            else:
+                expected = raw * 2.0 / n / dt
+        else:
+            factor = 2.0 * dt / (mean**2 * n) if norm == "frac" else 2.0 / n / dt
+            expected = raw * factor
+        if expected.dtype != source.dtype or not np.array_equal(expected, source):
+            raise loss
+        try:
+            power_rounding_bounds(source)
+            bounds = power_rounding_bounds(
+                source if selected is None else source[selected]
+            )
+        except ValueError:
+            raise loss
+        if bounds is None:
+            return None
+        return {
+            "normalization": norm,
+            "source_precision_bits": np.finfo(source.dtype).nmant + 1,
+            "model_power_dtype": "float64",
+            "normalization_proof": proof,
+            **bounds,
+        }
+
+
 def eligible_psd(spectrum):
     """Validate original scalar-averaged Poisson powers without changing them.
 
@@ -170,7 +394,7 @@ def eligible_psd(spectrum):
         raise ValueError("PSD fitting does not support masked frequency or power bins")
     frequency = optimizer_frequency_grid(spectrum)
     power = np.asarray(spectrum.power)
-    _require_float64_exact(power, "powers")
+    power_evaluation_encoding(spectrum)
     if (
         frequency.ndim != 1
         or power.shape != frequency.shape
@@ -314,6 +538,7 @@ def compute_psd_fit(payload, emit=None):
         frequency_indices=payload["frequency_indices"],
         norm=payload["norm"],
         frequency_encoding=payload.get("frequency_grid_encoding"),
+        power_encoding=payload.get("power_evaluation_encoding"),
     )
     if emit is not None:
         emit("progress", (0.95, "Preparing the immutable fit result"))
@@ -396,9 +621,9 @@ class ModelingService(BaseService):
                 raise ValueError("The selected spectrum is no longer available")
             grouping = {}
             if request.grouped_parent_id is not None:
-                identity, frequency, power, averages, counts, resolution, _ = (
+                identity, frequency, power, averages, counts, resolution, _, group_proof = (
                     psd_groups.verify_source(
-                        self.state, spectrum, request.grouped_parent_id
+                        self.state, spectrum, request.grouped_parent_id, with_power_encoding=True
                     )
                 )
             else:
@@ -430,6 +655,11 @@ class ModelingService(BaseService):
                 "frequency_grid_encoding": frequency_grid_encoding(
                     spectrum.freq, frequency, grouped=request.grouped_parent_id is not None
                 ),
+                "power_evaluation_encoding": (
+                    power_evaluation_encoding(spectrum, slice(start, stop))
+                    if request.grouped_parent_id is None
+                    else psd_groups.group_power_evaluation_encoding(spectrum, group_proof, slice(start, stop))
+                ),
             }
 
     def _publish(self, payload, outcome):
@@ -448,6 +678,7 @@ class ModelingService(BaseService):
             or record["norm"] != payload["norm"]
             or record["m"] != payload["m"]
             or record.get("frequency_grid_encoding") != payload.get("frequency_grid_encoding")
+            or record.get("power_evaluation_encoding") != payload.get("power_evaluation_encoding")
             or not np.array_equal(
                 record["input_snapshot"]["frequency_indices"],
                 payload["frequency_indices"],

@@ -3,13 +3,16 @@
 from cProfile import Profile
 
 from copy import deepcopy
+from functools import lru_cache
 import json
+import warnings
 import zipfile
 
 import numpy as np
 import pytest
 from astropy import units as u
 from scipy.stats import gamma
+from stingray import AveragedPowerspectrum
 
 from services import posterior_products
 from services.io_utility_service import IOUtilityService
@@ -22,11 +25,14 @@ from services.project_archive import verify
 from services.project_service import ProjectService, encode
 from services.result_registry import kind_of
 from services.state_manager import StateManager
+from tests.mission_rxte import reference_events
 from tests.mission_session import grant as make_grant, grant_session as grant_session
 from tests.test_psd_fit_persistence_export import (
+    _assert_numeric_array_equal,
     _make_fitted_state,
     _observation,
     _read_independently,
+    fit_power_for_scipy,
     loaded_state as loaded_state,
 )
 from tests.test_posterior_service import body as sample_request
@@ -48,10 +54,7 @@ def _plain(value):
 
 def _assert_exact_tree(actual, expected):
     if isinstance(expected, np.ndarray):
-        received = np.asarray(actual)
-        assert received.dtype == expected.dtype
-        assert received.shape == expected.shape
-        assert received.tobytes() == expected.tobytes()
+        _assert_numeric_array_equal(actual, expected)
     elif isinstance(expected, dict):
         assert actual.keys() == expected.keys()
         for key, item in expected.items():
@@ -62,6 +65,34 @@ def _assert_exact_tree(actual, expected):
             _assert_exact_tree(received, original)
     else:
         assert actual == expected
+
+
+def reconstruct_export_metadata(metadata):
+    """Independently sum declared binary64 metadata residuals in native precision."""
+    restored = deepcopy(metadata)
+    for entry in metadata.get("extended_precision", {}).get("metadata", []):
+        *parents, field = entry["path"]
+        target = restored
+        for key in parents:
+            target = target[key]
+        value = np.asarray(target[field], dtype=np.longdouble)
+        for residual in entry["residuals"]:
+            value = value + np.asarray(residual, dtype=np.longdouble)
+        target[field] = value.tolist() if value.ndim else value[()]
+    return restored
+
+
+@lru_cache(maxsize=4)
+def _direct_export_parent(norm):
+    """The aligned measured M82 spectrum and actual upstream warning list."""
+    events = reference_events()
+    with warnings.catch_warnings(record=True) as captured:
+        warnings.simplefilter("always")
+        curve = events.to_lc(dt=0.0625)
+        direct = AveragedPowerspectrum.from_lightcurve(
+            curve, segment_size=8, norm=norm, silent=True
+        )
+    return direct, list(dict.fromkeys(str(item.message) for item in captured))
 
 
 def _make_posterior_state(
@@ -94,7 +125,7 @@ def _make_posterior_state(
     assert values.shape == (300, 4)
     averages = fit["m"]
     ll = gamma.logpdf(
-        fit["power"][None, None, :], averages, scale=values[:, :, None] / averages
+        fit_power_for_scipy(fit)[None, None, :], averages, scale=values[:, :, None] / averages
     ).sum(axis=-1)
     lp = -np.log(values) - np.log(np.log(upper / lower))
     for key, expected in (
@@ -219,7 +250,7 @@ def _full_posterior_samples_export_exact_values_and_metadata(
     for name in ("log_likelihood", "log_prior", "log_posterior"):
         np.testing.assert_array_equal(table[name], original[name].ravel())
         assert table[name].unit in (None, u.dimensionless_unscaled)
-    payload = metadata["psd_posterior"]
+    payload = reconstruct_export_metadata(metadata)["psd_posterior"]
     expected = {
         key: _plain(value)
         for key, value in original.items()
@@ -228,13 +259,29 @@ def _full_posterior_samples_export_exact_values_and_metadata(
     assert payload == expected
     assert metadata["result_identity"]["result_id"] == original["result_id"]
     assert payload["parent_fit"]["result_id"] != payload["source_spectrum"]["result_id"]
-    warnings = state.get_analysis_result("fit")["warnings"]
-    assert warnings and set(warnings).issubset(payload["warnings"])
+    fit = state.get_analysis_result("fit")
+    if fit.get("power_evaluation_encoding") is not None:
+        assert any(
+            row["path"] == ["psd_posterior", "power"]
+            for row in metadata["extended_precision"]["metadata"]
+        )
+        np.testing.assert_array_equal(np.asarray(payload["power"], dtype=np.longdouble), original["power"])
+    parent = state.get_spectrum_data("parent")
+    direct, expected_warnings = _direct_export_parent(norm)
+    assert parent.m == direct.m == 12
+    assert parent.norm == direct.norm == norm
+    for field in ("freq", "power", "power_err", "gti"):
+        np.testing.assert_array_equal(getattr(parent, field), getattr(direct, field))
+    assert parent.result_identity["warnings"] == expected_warnings
+    assert fit["input_snapshot"]["parent_identity"]["warnings"] == expected_warnings
+    assert set(expected_warnings) <= set(fit["warnings"])
+    assert payload["input_snapshot"]["fit_identity"]["warnings"] == fit["warnings"]
+    assert set(fit["warnings"]).issubset(payload["warnings"])
     assert any("conditional" in msg for msg in payload["warnings"])
     # Independent physical-density oracle also catches wrong column ordering.
     expected_likelihood = np.sum(
         gamma.logpdf(
-            original["power"][None, :],
+            fit_power_for_scipy(fit)[None, :],
             original["m"],
             scale=np.asarray(table["param_noise"])[:, None] / original["m"],
         ),
@@ -255,6 +302,49 @@ def test_read_only_project_reopen_preserves_full_chain_and_bounded_view(
         tmp_path,
         format_name,
     ).result()
+
+
+def test_fractional_native_posterior_preserves_power_and_exact_export_metadata(grant_session, tmp_path):
+    grant_session.submit(_fractional_native_posterior_preserves_power_and_exact_export_metadata, tmp_path).result()
+
+
+def _fractional_native_posterior_preserves_power_and_exact_export_metadata(tmp_path):
+    from services.posterior_products import validate_posterior_fit_input
+
+    state = _make_posterior_state(_observation(), norm="frac")
+    fit = state.get_analysis_result("fit")
+    parent = state.get_spectrum_data("parent")
+    original = state.get_analysis_result("posterior")
+    indices = fit["input_snapshot"]["frequency_indices"]
+    _assert_numeric_array_equal(fit["power"], parent.power[indices])
+    _assert_numeric_array_equal(original["power"], fit["power"])
+    encoding = fit.get("power_evaluation_encoding")
+    assert original["settings"]["effective"].get("power_evaluation_encoding") == encoding
+    renderer = _renderer(original)
+    project = tmp_path / "fractional-posterior.srproj"
+    saved = ProjectService(state).save(str(project), make_grant(project, "write"), renderer)
+    assert saved["success"], saved
+    target = StateManager()
+    reopened = ProjectService(target).reopen(str(project), make_grant(project, "read"))
+    assert reopened["success"], reopened
+    assert reopened["data"]["renderer"] == renderer
+    restored = target.get_analysis_result("posterior")
+    _assert_exact_tree(restored, original)
+    validate_posterior_fit_input(restored, target.get_analysis_result("fit"))
+    path = tmp_path / "fractional-posterior.ecsv"
+    receipt = _export(target, path, "ecsv")
+    assert receipt["success"], receipt
+    table, metadata = _read_independently(path, "ecsv")
+    assert len(table) == original["chain"].shape[0] * original["chain"].shape[1]
+    payload = reconstruct_export_metadata(metadata)["psd_posterior"]
+    np.testing.assert_array_equal(np.asarray(payload["power"], dtype=original["power"].dtype), original["power"])
+    if encoding is not None:
+        assert any(entry["path"] == ["psd_posterior", "power"] for entry in metadata["extended_precision"]["metadata"])
+        assert payload["settings"]["effective"]["power_evaluation_encoding"] == encoding
+        damaged = deepcopy(restored)
+        damaged["power"][0] = np.nextafter(damaged["power"][0], np.longdouble(np.inf))
+        with pytest.raises(ValueError):
+            validate_posterior_fit_input(damaged, target.get_analysis_result("fit"))
 
 
 def _read_only_project_reopen_preserves_full_chain_and_bounded_view(

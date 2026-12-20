@@ -28,16 +28,18 @@ from .fit_products import (
     _number,
     _text,
     build_psd_fit_record,
+    validate_power_evaluation_encoding,
     validate_psd_fit,
 )
 from .posterior_products import (
+    _parent_power_encoding,
     posterior_identity,
     validate_posterior_fit_input,
     validate_psd_posterior,
 )
 from .project_archive import CHUNK, exact_portable_dtype, floating_format
 from .psd_fit_math import evaluate_model, gamma_log_likelihood
-from .spectrum_products import _plain, _public_lineage, _unit
+from .spectrum_products import _export_metadata, _plain, _public_lineage, _unit
 
 ASSESSMENT_SCHEMA = "stingray-explorer.psd-assessment.v1"
 ASSESSMENT_VIEW_SCHEMA = "stingray-explorer.psd-assessment-view.v1"
@@ -359,6 +361,8 @@ def _same_input(null_fit, alternative_fit):
     for key in ("freq", "power"):
         if not _equal(null_fit[key], alternative_fit[key]):
             _fail("matching comparison numerical inputs")
+    if null_fit.get("power_evaluation_encoding") != alternative_fit.get("power_evaluation_encoding"):
+        _fail("matching comparison normalized power evaluation")
     if not _equal(null_fit["input_snapshot"], alternative_fit["input_snapshot"]):
         _fail("matching comparison source snapshots")
 
@@ -694,6 +698,13 @@ def _validate_snapshot(record):
         or identity.get("source_spectrum") != record["source_spectrum"]
     ):
         _fail("captured posterior parents")
+    posterior_settings = identity.get("settings", {})
+    posterior_effective = posterior_settings.get("effective", {}) if isinstance(posterior_settings, dict) else None
+    if (
+        not isinstance(posterior_effective, dict)
+        or posterior_effective.get("power_evaluation_encoding") != null_fit.get("power_evaluation_encoding")
+    ):
+        _fail("captured posterior normalized power evaluation")
     digest = posterior.get("scientific_digest")
     if (
         not isinstance(digest, str)
@@ -917,6 +928,7 @@ def validate_psd_assessment(record):
             or fit["norm"] != record["norm"]
             or fit["parent"] != record["source_spectrum"]
             or fit["convergence"]["success"] is not True
+            or fit.get("power_evaluation_encoding") != source.get("power_evaluation_encoding")
         ):
             _fail("observed refit identity or convergence")
         for array_key in ("freq", "power"):
@@ -930,9 +942,12 @@ def validate_psd_assessment(record):
                 _fail("observed refit parameter constraints")
     null_mean = np.asarray(observed["null_fit"]["model_power"])
     alternative_mean = np.asarray(observed["alternative_fit"]["model_power"])
+    from .psd_assessment_math import evaluated_observed_power
+
+    evaluated_power = evaluated_observed_power(null_fit)
     null_config, alternative_config = _validate_refits(
         frequency,
-        record["power"],
+        evaluated_power,
         record["m"],
         null_fit,
         alternative_fit,
@@ -952,7 +967,7 @@ def validate_psd_assessment(record):
             _fail("observed refit declared starting values")
     _close(
         observed.get("lrt"),
-        _lrt_v1(record["power"], null_mean, alternative_mean, record["m"]),
+        _lrt_v1(evaluated_power, null_mean, alternative_mean, record["m"]),
         "observed likelihood ratio",
         rtol=1e-9,
         atol=1e-8,
@@ -960,7 +975,7 @@ def validate_psd_assessment(record):
     normalized = (
         2
         * np.longdouble(record["m"])
-        * np.asarray(record["power"], dtype=np.longdouble)
+        * np.asarray(evaluated_power, dtype=np.longdouble)
         / null_mean.astype(np.longdouble)
     )
     peak = int(np.argmax(normalized))
@@ -1064,6 +1079,8 @@ def validate_psd_assessment(record):
         "norm": record["norm"],
         "m": record["m"],
         "n_bins": len(frequency),
+        **({"power_evaluation_encoding": null_fit["power_evaluation_encoding"]}
+           if "power_evaluation_encoding" in null_fit else {}),
     }:
         _fail("effective simulation controls")
     _validate_protocol(record, null_fit, alternative_fit)
@@ -1083,6 +1100,10 @@ def validate_psd_assessment(record):
         or not isinstance(provenance.get("versions"), dict)
     ):
         _fail("provenance")
+    encoding = null_fit.get("power_evaluation_encoding")
+    if _parent_power_encoding(provenance) != encoding:
+        _fail("normalized power evaluation provenance")
+    validate_power_evaluation_encoding(record["power"], encoding, record["warnings"])
     if any(
         not _text(provenance["versions"].get(key))
         for key in ("python", "stingray", "numpy", "scipy", "astropy")
@@ -1189,10 +1210,14 @@ def build_psd_assessment_record(
         ("alternative_fit", alternative_fit),
     ):
         fit_math = record["observed"][key]
+        refit_name = name + ":" + key + "_refit"
+        if "power_evaluation_encoding" in parent_fit:
+            suffix = "_" + key + "_refit"
+            refit_name = name[:64 - len(suffix)] + suffix
         fit_request = {
             "name": parent_fit["parent"]["name"],
             "expected_result_id": parent_fit["parent"]["result_id"],
-            "output_name": name + ":" + key + "_refit",
+            "output_name": refit_name,
             "model": parent_fit["model"],
             "parameters": {
                 row["name"]: {
@@ -1220,6 +1245,7 @@ def build_psd_assessment_record(
             m=record["m"],
             frequency_indices=parent_fit["input_snapshot"]["frequency_indices"],
             norm=record["norm"],
+            power_encoding=parent_fit.get("power_evaluation_encoding"),
         )
     record["settings"] = {
         "requested": _public_lineage(deepcopy(request_dict)),
@@ -1232,6 +1258,8 @@ def build_psd_assessment_record(
             "n_bins": len(record["freq"]),
         },
     }
+    if "power_evaluation_encoding" in null_fit:
+        record["settings"]["effective"]["power_evaluation_encoding"] = deepcopy(null_fit["power_evaluation_encoding"])
     record["warnings"] = list(
         dict.fromkeys(
             [
@@ -1330,7 +1358,7 @@ def validate_assessment_parent_inputs(
 
 def validate_assessment_source_input(record, spectrum):
     """Bind an available matching-ID source; historical absence is caller policy."""
-    from .modeling_service import eligible_psd, frequency_grid_encoding
+    from .modeling_service import eligible_psd, frequency_grid_encoding, power_evaluation_encoding
 
     identity, frequency, power, averages = eligible_psd(spectrum)
     if (
@@ -1345,6 +1373,8 @@ def validate_assessment_source_input(record, spectrum):
         np.any(indices < 0)
         or np.any(indices >= len(frequency))
         or frequency_grid_encoding(spectrum.freq, frequency) != record["input_snapshot"]["null_fit"].get("frequency_grid_encoding")
+        or power_evaluation_encoding(spectrum, selected=slice(int(indices[0]), int(indices[-1]) + 1))
+        != record["input_snapshot"]["null_fit"].get("power_evaluation_encoding")
         or not _equal(frequency[indices], record["freq"])
         or not _equal(power[indices], record["power"])
         or averages != record["m"]
@@ -1635,6 +1665,17 @@ def validate_psd_assessment_view(view, canonical=None):
         or not view["limitations"]
     ):
         _fail("display qualification")
+    encoding = observed["null_fit"].get("power_evaluation_encoding")
+    settings = view.get("settings", {})
+    effective = settings.get("effective", {}) if isinstance(settings, dict) else None
+    if (
+        not isinstance(effective, dict)
+        or observed["alternative_fit"].get("power_evaluation_encoding") != encoding
+        or effective.get("power_evaluation_encoding") != encoding
+        or _parent_power_encoding(view.get("provenance")) != encoding
+    ):
+        _fail("display normalized power evaluation lineage")
+    validate_power_evaluation_encoding(view["power"], encoding, view["warnings"], projection=True)
     if canonical is not None:
         expected = psd_assessment_projection(canonical)
         comparable = deepcopy(view)
@@ -1669,7 +1710,7 @@ def assessment_table(record, *, schema_only=False):
                 else _unit(record["norm"])
             )
             parameter_columns[key][name] = label
-    table.meta["psd_assessment"] = _plain(deepcopy(_metadata(record)))
+    table.meta["psd_assessment"] = _export_metadata(deepcopy(_metadata(record)))
     table.meta["result_identity"] = _plain(assessment_identity(record))
     table.meta["parameter_columns"] = parameter_columns
     table.meta["trial_column_convention"] = (

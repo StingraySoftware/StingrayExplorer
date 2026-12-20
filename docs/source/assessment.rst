@@ -46,6 +46,10 @@ Choose a stored null fit, an alternative fit and an adequate full posterior
 belonging to that exact null fit. Their immutable identities, source spectrum,
 actual fitted frequency bins, powers, normalization and temporal averaging must
 agree. Display previews alone cannot authorize a calculation.
+If the parents record verified nearest-float64 power evaluation, both fits
+must have the same encoding and exact native observed powers. The observed
+refits and posterior-predictive calculations reuse the recorded evaluation
+convention, and the native values and proof remain in the saved result.
 
 Both fits must use the same bounds and fixed/free choices for their shared
 continuum parameters. Shared fixed values must agree. For this first protocol,

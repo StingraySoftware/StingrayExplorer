@@ -9,6 +9,12 @@ group's original Fourier count. Both the grouped spectrum and its original
 parent must remain available when sampling. Fixed parameters keep
 their recorded values. At least one parameter must be free.
 
+The saved fit's native observed powers and verified power evaluation
+encoding are retained throughout sampling and export. Where the fit records
+nearest-float64 model evaluation, the posterior uses those same evaluation
+values and preserves the exact native observed powers in its scientific
+record. A renderer preview does not authorize sampling or full-chain export.
+
 Select the stored fit, declare a prior for every free parameter, choose the
 sampling controls and run the sampler. Selecting a fit records its immutable
 identity and the identity of its source spectrum. Changing that selection or

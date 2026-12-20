@@ -28,7 +28,17 @@ is not replaced by an assumed averaging factor.
 
 The supported normalizations are Leahy, fractional rms, absolute rms and
 unnormalized powers. The optimizer uses float64 arithmetic. Observed powers
-must be exactly representable in float64. On platforms with wider native
+normally must be exactly representable in float64. On wider native platforms,
+the backend can also verify the original common-mean normalization of a
+Poisson event spectrum or its directly binned, unchanged light curve against
+the stored raw Fourier powers. A recorded single renormalization is verified
+using its own operation order. When that exact verification succeeds, the
+model uses the nearest positive normal float64 powers, and the fit retains
+the original native powers, normalization proof, precision and conservative
+absolute and relative rounding bounds. A scientific warning records this
+evaluation convention. Other nonrepresentable powers are refused.
+
+On platforms with wider native
 floating-point coordinates, the backend can verify an original uniform
 Fourier grid exactly from its native bin width and Fourier length. It can
 also verify the exact native centers of a whole-number linear rebin of that
@@ -54,6 +64,13 @@ For a logarithmic rebin, the saved factor determines each successive
 edge. Every original frequency must appear in exactly one group, including
 the last frequency. A mismatch between these edges and the stored groups
 prevents a new fit. Previously stored fits retain their original bins.
+When a native normalized source has wider powers, the backend also verifies
+the complete original normalization, exact group membership and replayed
+group values. A linear group with fractional shared-bin weights is ineligible
+for this native precision evaluation. Stingray's logarithmic rebinning uses
+float64 input ordinates in its bin statistics. Its actual group memberships
+and float64 grouped values are checked against the native source, preserving
+that recorded upstream convention.
 Fractional
 linear factors share powers across groups and are refused. Rebinning twice
 or renormalizing after grouping is outside this model.

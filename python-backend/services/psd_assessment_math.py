@@ -101,6 +101,20 @@ def _positive_vector(value, label):
     return cast
 
 
+def evaluated_observed_power(record):
+    """Use the declared float64 model evaluation without altering raw powers."""
+    from .fit_products import validate_power_evaluation_encoding
+
+    raw = record.get("power")
+    encoding = record.get("power_evaluation_encoding")
+    if encoding is not None:
+        validate_power_evaluation_encoding(raw, encoding, record.get("warnings", []))
+        if encoding.get("normalization") != record.get("norm"):
+            raise ValueError("The normalized power evaluation disagrees with the fit")
+        raw = np.asarray(raw, dtype=float)
+    return _positive_vector(raw, "Observed powers")
+
+
 def _identity(value, label):
     if not isinstance(value, Mapping) or any(
         not isinstance(value.get(key), str) or not value[key].strip()
@@ -198,7 +212,9 @@ def validate_assessment_inputs(null_fit, alternative_fit, posterior):
             f"PSD assessment is limited to {MAX_ASSESSMENT_BINS} fitted bins; create a fit over a smaller declared frequency band without silently rebinning or dropping bins"
         )
     frequency = _positive_vector(null_fit.get("freq"), "Frequency bins")
-    power = _positive_vector(null_fit.get("power"), "Observed powers")
+    raw_power = np.asarray(null_fit.get("power"))
+    power = evaluated_observed_power(null_fit)
+    encoding = null_fit.get("power_evaluation_encoding")
     if (
         frequency.size < 3
         or frequency.shape != power.shape
@@ -225,7 +241,9 @@ def validate_assessment_inputs(null_fit, alternative_fit, posterior):
             fit.get("m") != m
             or fit.get("norm") != norm
             or not np.array_equal(fit.get("freq"), frequency)
-            or not np.array_equal(fit.get("power"), power)
+            or not np.array_equal(fit.get("power"), raw_power)
+            or fit.get("power_evaluation_encoding") != encoding
+            or (encoding is not None and np.asarray(fit.get("power")).dtype != raw_power.dtype)
         ):
             raise ValueError(
                 "Both fits must use identical observations, fitted bins, normalization and averaging"
@@ -277,7 +295,9 @@ def validate_assessment_inputs(null_fit, alternative_fit, posterior):
         or posterior.get("norm") != norm
         or posterior.get("m") != m
         or not np.array_equal(posterior.get("freq"), frequency)
-        or not np.array_equal(posterior.get("power"), power)
+        or not np.array_equal(posterior.get("power"), raw_power)
+        or posterior.get("settings", {}).get("effective", {}).get("power_evaluation_encoding") != encoding
+        or (encoding is not None and np.asarray(posterior.get("power")).dtype != raw_power.dtype)
     ):
         raise ValueError(
             "The continuum posterior must belong to the exact selected fit and observations"

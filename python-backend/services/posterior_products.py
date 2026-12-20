@@ -29,9 +29,10 @@ from .fit_products import (
     _number,
     _text,
     fit_identity,
+    validate_power_evaluation_encoding,
     validate_psd_fit,
 )
-from .spectrum_products import _plain, _public_lineage, _unit
+from .spectrum_products import _export_metadata, _plain, _public_lineage, _unit
 
 POSTERIOR_SCHEMA = "stingray-explorer.psd-posterior.v1"
 POSTERIOR_VIEW_SCHEMA = "stingray-explorer.psd-posterior-view.v1"
@@ -145,6 +146,12 @@ def _metadata(record):
     return {
         key: value for key, value in record.items() if key not in {"chain", *_DENSITIES}
     }
+
+
+def _parent_power_encoding(provenance):
+    parent = provenance.get("parent_provenance") if isinstance(provenance, dict) else None
+    parameters = parent.get("parameters") if isinstance(parent, dict) else None
+    return parameters.get("power_evaluation_encoding") if isinstance(parameters, dict) else None
 
 
 def _metadata_budget(value):
@@ -802,6 +809,16 @@ def validate_psd_posterior(record):
         or not isinstance(provenance.get("versions"), dict)
     ):
         _fail("provenance")
+    encoding = effective.get("power_evaluation_encoding")
+    validate_power_evaluation_encoding(record["power"], encoding, record["warnings"])
+    fit_effective = fit_settings.get("effective")
+    fit_encoding = fit_effective.get("power_evaluation_encoding") if isinstance(fit_effective, dict) else None
+    if (
+        fit_encoding != encoding
+        or _parent_power_encoding(provenance) != encoding
+        or (encoding is not None and encoding.get("normalization") != record["norm"])
+    ):
+        _fail("normalized power evaluation lineage")
     _metadata_budget(_metadata(record))
     key = _digest(record)
     with _VALIDATED_LOCK:
@@ -880,6 +897,10 @@ def build_psd_posterior_record(
             fourier_resolution=grouping["fourier_resolution"],
             group_range=[min(grouping["bin_counts"]), max(grouping["bin_counts"])],
         )
+    if "power_evaluation_encoding" in parent_fit:
+        record["settings"]["effective"]["power_evaluation_encoding"] = deepcopy(
+            parent_fit["power_evaluation_encoding"]
+        )
     record["input_snapshot"] = {
         "fit_identity": fit_identity(parent_fit),
         "source_identity": deepcopy(spectrum),
@@ -950,6 +971,8 @@ def validate_posterior_fit_input(record, parent_fit):
         _fail("available parent snapshot")
     if record.get("grouping") != parent_fit.get("grouping"):
         _fail("available parent grouping geometry")
+    if record["settings"]["effective"].get("power_evaluation_encoding") != parent_fit.get("power_evaluation_encoding"):
+        _fail("available parent normalized power evaluation")
     return record
 
 
@@ -1258,6 +1281,15 @@ def validate_psd_posterior_view(view, canonical=None):
         or not isinstance(provenance.get("versions"), dict)
     ):
         _fail("display provenance")
+    encoding = settings["effective"].get("power_evaluation_encoding")
+    validate_power_evaluation_encoding(
+        view["power"], encoding, view["warnings"], projection=True
+    )
+    if (
+        _parent_power_encoding(provenance) != encoding
+        or (encoding is not None and encoding.get("normalization") != view["norm"])
+    ):
+        _fail("display normalized power evaluation lineage")
     if any(key in view for key in ("chain", *_DENSITIES)):
         _fail("unbounded full chain in display")
     _metadata_budget(view)
@@ -1294,7 +1326,7 @@ def posterior_table(record, *, schema_only=False):
         table[key] = np.array(np.asarray(record[key]).reshape(-1)[:stop], copy=True)
     for key in ("step", "walker", *_DENSITIES):
         table[key].unit = u.dimensionless_unscaled
-    table.meta["psd_posterior"] = _plain(deepcopy(_metadata(record)))
+    table.meta["psd_posterior"] = _export_metadata(deepcopy(_metadata(record)))
     table.meta["result_identity"] = _plain(posterior_identity(record))
     table.meta["parameter_columns"] = {
         name: f"param_{name}" for name in record["parameter_order"]

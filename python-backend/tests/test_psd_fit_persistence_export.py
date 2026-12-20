@@ -12,6 +12,7 @@ from astropy.table import Table
 from scipy.stats import gamma
 
 from services.io_utility_service import IOUtilityService
+from services.fit_products import validate_power_evaluation_encoding
 from services.project_archive import verify
 from services.project_service import ProjectService, encode
 from services.result_registry import kind_of
@@ -32,6 +33,18 @@ def _observation():
 @pytest.fixture
 def loaded_state():
     return _observation()
+
+
+def fit_power_for_scipy(record):
+    """Independent SciPy Gamma inputs, retaining the exact stored power array."""
+    native = np.asarray(record["power"])
+    evaluated = native.astype(np.float64)
+    encoding = record.get("power_evaluation_encoding")
+    if encoding is None:
+        np.testing.assert_array_equal(evaluated.astype(native.dtype), native)
+    else:
+        validate_power_evaluation_encoding(native, encoding, record["warnings"])
+    return evaluated
 
 
 def _make_fitted_state(
@@ -73,8 +86,9 @@ def _make_fitted_state(
     np.testing.assert_array_equal(record["power"], power)
     expected = max(noise, row["lower"])
     np.testing.assert_allclose(record["model_power"], expected, rtol=2e-13)
-    ll = gamma.logpdf(power, parent.m, scale=expected / parent.m).sum()
-    saturated = gamma.logpdf(power, parent.m, scale=power / parent.m).sum()
+    model_power_input = fit_power_for_scipy(record)
+    ll = gamma.logpdf(model_power_input, parent.m, scale=expected / parent.m).sum()
+    saturated = gamma.logpdf(model_power_input, parent.m, scale=model_power_input / parent.m).sum()
     assert record["statistics"]["log_likelihood"] == pytest.approx(ll, abs=1e-12, rel=0)
     assert record["statistics"]["saturated_deviance"] == pytest.approx(
         2 * (saturated - ll), abs=1e-12, rel=0
@@ -256,6 +270,52 @@ def _fit_export_preserves_original_curves_and_parameter_metadata(tmp_path, forma
         assert metadata[key] == original[key]
     assert metadata["warnings"] == original["warnings"]
     assert set(warnings).issubset(metadata["warnings"])
+
+
+@pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])
+def test_measured_fractional_fit_export_preserves_original_native_power(
+    grant_session, tmp_path, format_name
+):
+    grant_session.submit(
+        _measured_fractional_fit_export, tmp_path, format_name
+    ).result()
+
+
+def _measured_fractional_fit_export(tmp_path, format_name):
+    state = _make_fitted_state(_observation(), norm="frac")
+    record = state.get_analysis_result("fit")
+    original = deepcopy(record)
+    path = tmp_path / f"fractional-fit.{format_name}"
+    response = _export(state, path, format_name)
+    assert response["success"], response
+    assert response["data"]["verified"]
+    assert response["data"]["verification"]["semantic_round_trip"]
+    assert response["data"]["result_id"] == original["result_id"]
+    table, metadata = _read_independently(path, format_name)
+    encoding = original.get("power_evaluation_encoding")
+    assert metadata.get("power_evaluation_encoding") == encoding
+    assert metadata["psd_fit"].get("power_evaluation_encoding") == encoding
+    assert metadata["warnings"] == original["warnings"]
+    np.testing.assert_array_equal(table["power"], fit_power_for_scipy(original))
+    if encoding:
+        native = original["power"]
+        residual = metadata["extended_precision"]["columns"]["power"]
+        assert residual["source_mantissa_bits"] == encoding["source_precision_bits"]
+        assert residual["parts"][:2] == ["power", "power_residual1"]
+        rebuilt = sum(
+            np.asarray(table[part], dtype=native.dtype) for part in residual["parts"]
+        )
+        np.testing.assert_array_equal(rebuilt, native)
+        assert all(
+            table[part].unit == table["power"].unit for part in residual["parts"]
+        )
+    else:
+        assert "power_residual1" not in table.colnames
+        np.testing.assert_array_equal(table["power"], original["power"])
+    for key in ("freq", "model_power", "ratio"):
+        np.testing.assert_array_equal(table[key], original[key])
+    assert metadata["result_identity"]["result_id"] == original["result_id"]
+    _assert_numeric_record_equal(record, original)
 
 
 @pytest.mark.parametrize("format_name", ["ecsv", "json", "fits"])

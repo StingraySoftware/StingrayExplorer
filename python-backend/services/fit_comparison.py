@@ -104,6 +104,7 @@ def calculate(payload, emit=None):
         or left["norm"] != right["norm"]
         or left["m"] != right["m"]
         or left.get("grouping") != right.get("grouping")
+        or left.get("power_evaluation_encoding") != right.get("power_evaluation_encoding")
         or left["settings"]["requested"].get("grouped_parent_id")
         != right["settings"]["requested"].get("grouped_parent_id")
         or not np.array_equal(
@@ -171,7 +172,10 @@ def calculate(payload, emit=None):
                     "parameters",
                     "parameter_convention",
                 )
-            }
+            } | (
+                {"power_evaluation_encoding": fit["power_evaluation_encoding"]}
+                if "power_evaluation_encoding" in fit else {}
+            )
             for i, fit in enumerate((left, right), 1)
         },
         warnings=warnings,

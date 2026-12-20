@@ -20,6 +20,7 @@ import stingray
 
 from .analysis_helpers import event_gtis
 from .event_calibration import channel_range
+from .project_archive import exact_portable_dtype
 from .spectrum_binning import frequency_bin_widths, rebin_history, require_spectrum_columns
 
 
@@ -54,6 +55,22 @@ def _export_scalar(value):
         isinstance(value, np.floating)
         and value.dtype.itemsize > 8
         and np.isfinite(value)
+    ):
+        return value
+    return _plain(value)
+
+
+def _export_metadata(value):
+    """Keep extended numeric metadata intact until the table residual codec."""
+    if isinstance(value, dict):
+        return {str(key): _export_metadata(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_export_metadata(item) for item in value]
+    if (
+        isinstance(value, (np.ndarray, np.floating))
+        and value.dtype.kind == "f"
+        and value.dtype.itemsize > 8
+        and exact_portable_dtype(np.asarray(value)) is None
     ):
         return value
     return _plain(value)

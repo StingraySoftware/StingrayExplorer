@@ -104,13 +104,195 @@ def _verify_log_membership(freq, counts, resolution, factor):
             width, edge = following - edge, following
 
 
-def verify_source(state, spectrum, expected_original=None):
+def _exact_rebin_fields(stored, replay):
+    """Compare native numerical arrays, including the unnormalized powers."""
+    for field in ("freq", "power", "unnorm_power", "power_err", "unnorm_power_err", "df", "m", "k"):
+        left = getattr(stored, field, None)
+        right = getattr(replay, field, None)
+        require_unmasked(left, right)
+        if left is None and right is None:
+            continue
+        actual = np.asarray(left)
+        expected = np.asarray(right)
+        if actual.dtype != expected.dtype or not np.array_equal(actual, expected):
+            raise ValueError(f"Native PSD group {field} differs from its original rebin")
+
+
+def _native_linear_replay(original, factor, *, producer_error_method=None):
+    from .spectrum_binning import rebin_linear_spectrum, repair_legacy_power_errors
+
+    replay = original.rebin(f=factor)
+    width = original.df
+    grid = np.asarray(original.freq)
+    group_size = int(factor)
+    complete = len(grid) // group_size
+    if len(replay.freq) != complete:
+        # The production rebin retries on Fourier indices if the physical
+        # grid loses a complete group to edge rounding. Only that exact
+        # retry can authorize the corresponding stored native result.
+        replay = rebin_linear_spectrum(original, factor, [])
+        grid = np.arange(1, len(grid) + 1, dtype=float)
+        width = 1.
+    edges = np.hstack([grid, grid[-1] + width])
+    step = factor * width
+    actual_boundaries = np.arange(edges[0], edges[-1] + step, step)[:complete + 1]
+    expected_boundaries = edges[np.arange(complete + 1) * group_size]
+    if (
+        not np.all(np.diff(edges) > 0)
+        or len(replay.freq) != complete
+        or not np.array_equal(actual_boundaries, expected_boundaries)
+    ):
+        raise ValueError("Native linear PSD groups must have exact whole-bin boundaries")
+    # At exactly aligned edges Stingray's accumulation is the sum of
+    # the complete interior bins followed by the last bin, divided by
+    # the integer count. Reconstruct in the original numerical dtype.
+    fraction_dtype = np.result_type(edges.dtype, actual_boundaries.dtype)
+    for field in ("power", "unnorm_power"):
+        values = np.asarray(getattr(original, field))
+        groups = values[:complete * group_size].reshape(complete, group_size)
+        accumulated = groups[:, :-1].sum(axis=1)
+        accumulated += groups[:, -1] * fraction_dtype.type(1)
+        expected = accumulated / group_size
+        if not np.array_equal(getattr(replay, field), expected):
+            raise ValueError(f"Native linear PSD group {field} differs from its whole-bin mean")
+    if producer_error_method is None:
+        repair_legacy_power_errors(original, replay, factor)
+    else:
+        # Cross-version replay must compare the uncertainty calculation
+        # recorded in the archive. Legacy corrected linear rebinning uses
+        # hypot.reduce; upstream standard-error propagation sums squares.
+        # The latter accumulates in the original error dtype, with the
+        # last complete bin multiplied in the native edge dtype first.
+        for field in ("power_err", "unnorm_power_err"):
+            values = np.asarray(getattr(original, field, None))
+            if (
+                values.shape != np.shape(original.power)
+                or values.dtype.kind != "f"
+                or not np.isfinite(values).all()
+                or np.any(values < 0)
+            ):
+                raise ValueError(f"Invalid native grouped PSD source {field}")
+            groups = values[:complete * group_size].reshape(complete, group_size)
+            if producer_error_method == "weighted_quadrature":
+                expected = np.hypot.reduce(groups, axis=1) / group_size
+            elif producer_error_method == "upstream_quadrature":
+                variance = (groups[:, :-1] ** 2).sum(axis=1)
+                variance += (groups[:, -1] * fraction_dtype.type(1)) ** 2
+                expected = np.sqrt(variance) / group_size
+            else:
+                raise ValueError("Unknown native linear PSD uncertainty producer")
+            if not np.isfinite(expected).all():
+                raise ValueError(f"Native grouped PSD {field} exceeds working precision")
+            # This detached replay is used only for the exact comparison;
+            # the saved spectrum and its uncertainties stay unchanged.
+            setattr(replay, field, expected)
+    return replay
+
+
+def _native_log_replay(original, factor, counts):
+    """Verify the native log edges and the actual double-precision binning."""
+    x = np.asarray(original.freq)
+    width = original.df
+    base = x[0] * 0.5
+    edges = [base, base + width]
+    for _ in range(1, len(counts)):
+        following = edges[-1] + width * (1.0 + factor)
+        width = following - edges[-1]
+        edges.append(following)
+    edges = np.asarray(edges)
+    cast_edges = edges.astype(np.float64)
+    cast_x = x.astype(np.float64)
+    if (
+        int(counts.sum()) != len(x)
+        or not np.isfinite(edges).all()
+        or not np.isfinite(cast_edges).all()
+        or not np.all(np.diff(edges) > 0)
+        or not np.all(np.diff(cast_edges) > 0)
+        or edges[-2] > x[-1] or edges[-1] <= x[-1]
+        or cast_edges[-1] <= cast_x[-1]
+    ):
+        raise ValueError("Invalid native logarithmic PSD group boundaries")
+    members = np.repeat(np.arange(len(counts)), counts)
+    # Stingray's rebin_data_log casts the sample coordinates and powers to
+    # double for scipy.stats.binned_statistic. Require identical membership
+    # on the native and actual double grids before accepting the result.
+    if (
+        not np.array_equal(np.searchsorted(edges, x, side="right") - 1, members)
+        or not np.array_equal(np.searchsorted(cast_edges, cast_x, side="right") - 1, members)
+    ):
+        raise ValueError("Native logarithmic PSD group membership changes after casting")
+    replay = original.rebin_log(factor)
+    for field in ("freq", "power", "unnorm_power"):
+        values = np.asarray(getattr(original, field), dtype=np.float64)
+        expected = np.bincount(members, weights=values, minlength=len(counts)) / counts
+        actual = np.asarray(getattr(replay, field))
+        if actual.dtype != np.dtype(np.float64) or not np.array_equal(actual, expected):
+            raise ValueError(f"Native logarithmic PSD group {field} differs from its double-precision mean")
+    return replay
+
+
+def _verify_native_rebin(original, spectrum, root, identity, params, counts, factor):
+    """Only a canonical wider source and an exactly replayed group qualify."""
+    import stingray
+    from packaging.version import InvalidVersion, Version
+    from .project_compatibility import SUPPORTED
+
+    provenance = identity["provenance"]
+    versions = provenance.get("versions")
+    producer_version = provenance.get("stingray_version")
+    try:
+        supported = Version(producer_version) in SUPPORTED and Version(stingray.__version__) in SUPPORTED
+    except (TypeError, InvalidVersion):
+        supported = False
+    if (
+        identity.get("operation") != "rebin_spectrum"
+        or identity.get("parameters") != params
+        or identity.get("inputs") != root.get("inputs")
+        or provenance.get("parent_provenance") != root.get("provenance")
+        or provenance.get("input_source") != root["provenance"].get("input_source")
+        or provenance.get("original_parameters") != root["provenance"].get("original_parameters")
+        or not supported
+        or not isinstance(versions, dict)
+        or versions.get("stingray") != producer_version
+        or params.get("norm") != original.norm
+    ):
+        raise ValueError("Native grouped PSD requires the recorded original producer and matching rebin lineage")
+    for product in (original, spectrum):
+        require_unmasked(*(getattr(product, field, None) for field in (
+            "unnorm_power", "power_err", "unnorm_power_err",
+        )))
+    if params["log"]:
+        if "linear_error_propagation" in params:
+            raise ValueError("Invalid native logarithmic PSD uncertainty producer")
+        replay = _native_log_replay(original, factor, counts)
+    else:
+        method = params.get("linear_error_propagation")
+        if "linear_error_propagation" in params and method != "weighted_quadrature":
+            raise ValueError("Unknown native linear PSD uncertainty producer")
+        cross_version = Version(producer_version) != Version(stingray.__version__)
+        producer_error_method = (method or "upstream_quadrature") if cross_version else None
+        replay = _native_linear_replay(original, factor, producer_error_method=producer_error_method)
+    _exact_rebin_fields(spectrum, replay)
+
+
+def group_power_evaluation_encoding(spectrum, proof, selected):
+    """Use a verified group proof with the selected original native powers."""
+    if proof is None:
+        return None
+    from .fit_products import power_rounding_bounds
+
+    bounds = power_rounding_bounds(np.asarray(spectrum.power)[selected])
+    return {**proof, **bounds} if bounds is not None else None
+
+
+def verify_source(state, spectrum, expected_original=None, *, with_power_encoding=False, source_lookup=None):
     """Reconstruct every group against the identified unrebinned spectrum."""
     from .modeling_service import (
         eligible_psd,
         frequency_grid_encoding,
         _reject_correction_flags,
         _require_float64_exact,
+        power_evaluation_encoding,
     )
     from .spectrum_binning import frequency_bin_widths
     from .spectrum_products import spectrum_identity
@@ -130,10 +312,20 @@ def verify_source(state, spectrum, expected_original=None):
         and parent["result_id"] != expected_original
     ):
         raise ValueError("Select a single rebin of an identified original PSD")
-    original = state.get_spectrum_data(parent["name"])
+    lookup = state.get_spectrum_data if source_lookup is None else source_lookup
+    original = lookup(parent["name"])
     if original is None:
         raise ValueError("The original spectrum is no longer available")
     root, freq, power, temporal = eligible_psd(original)
+    # Wider source powers must already satisfy the canonical original
+    # normalization proof. Portable sources retain their historical path.
+    native_source = False
+    try:
+        _require_float64_exact(power, "original grouped source powers")
+    except ValueError:
+        if power_evaluation_encoding(original) is None:
+            raise
+        native_source = True
     if any(
         root.get(key) != parent.get(key) for key in ("result_id", "backend_session_id")
     ):
@@ -151,7 +343,10 @@ def verify_source(state, spectrum, expected_original=None):
         _reject_correction_flags(value)
     resolution = float(original.df)
     require_unmasked_spectrum(spectrum)
-    for values in (spectrum.power, spectrum.m, spectrum.k):
+    if np.ma.isMaskedArray(spectrum.power):
+        raise ValueError("Grouped spectra cannot contain masked data")
+    required_exact = (spectrum.m, spectrum.k) if native_source else (spectrum.power, spectrum.m, spectrum.k)
+    for values in required_exact:
         if np.ma.isMaskedArray(values):
             raise ValueError("Grouped spectra cannot contain masked data")
         _require_float64_exact(np.asarray(values), "group values")
@@ -161,6 +356,8 @@ def verify_source(state, spectrum, expected_original=None):
         frequency.ndim != 1
         or len(frequency) < 3
         or frequency.shape != observed.shape
+        or observed.dtype.kind not in "fiu"
+        or not np.isfinite(observed).all()
         or np.any(observed <= 0)
     ):
         raise ValueError("Select at least three positive grouped PSD powers")
@@ -196,7 +393,8 @@ def verify_source(state, spectrum, expected_original=None):
             if len(freq) % int(factor) or len(counts) != expected:
                 raise ValueError("Missing or unexpected complete linear PSD groups")
     elif params.get("log") is True:
-        _verify_log_membership(freq, counts, resolution, factor)
+        if not native_source:
+            _verify_log_membership(freq, counts, resolution, factor)
     else:
         raise ValueError("The rebin convention is missing")
     if not np.allclose(widths, counts, rtol=0, atol=1.0e-7) or not np.array_equal(
@@ -242,10 +440,31 @@ def verify_source(state, spectrum, expected_original=None):
         )
     ):
         raise ValueError("The original PSD is missing Fourier bins")
-    independent = np.add.reduceat(power[:end].astype(float), starts) / counts
-    if not np.allclose(independent, observed, rtol=2e-12, atol=0):
-        raise ValueError("Rebinned powers differ from the original group means")
-    return (
+    proof = None
+    if native_source:
+        _verify_native_rebin(original, spectrum, root, identity, params, counts, factor)
+        try:
+            _require_float64_exact(observed, "group values")
+        except ValueError:
+            from .fit_products import power_rounding_bounds
+
+            if params["log"] or observed.dtype != np.asarray(original.power).dtype:
+                raise
+            bounds = power_rounding_bounds(observed)
+            if bounds is None:
+                raise
+            proof = {
+                "normalization": spectrum.norm,
+                "source_precision_bits": np.finfo(observed.dtype).nmant + 1,
+                "model_power_dtype": "float64",
+                "normalization_proof": "grouped_linear_native_exact",
+                **bounds,
+            }
+    else:
+        independent = np.add.reduceat(power[:end].astype(float), starts) / counts
+        if not np.allclose(independent, observed, rtol=2e-12, atol=0):
+            raise ValueError("Rebinned powers differ from the original group means")
+    verified = (
         identity,
         frequency,
         observed,
@@ -254,3 +473,4 @@ def verify_source(state, spectrum, expected_original=None):
         resolution,
         parent["result_id"],
     )
+    return (*verified, proof) if with_power_encoding else verified

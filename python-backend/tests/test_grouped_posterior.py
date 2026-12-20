@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 import httpx
 from scipy.stats import gamma, invgamma
+from stingray import AveragedPowerspectrum
 
 from services.modeling_service import ModelingService
 from main import create_app
@@ -22,11 +23,11 @@ from services.psd_assessment_math import validate_assessment_inputs
 from services.project_service import ProjectService
 from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
-from tests.mission_rxte import load_observation
+from tests.mission_rxte import load_observation, reference_events
 from tests.mission_session import grant, grant_session as grant_session
 from tests.mission_grouped_psd import fit_grouped as _fit_grouped, posterior_request as _request, rebinned
-from tests.test_psd_fit_persistence_export import _read_independently
-from tests.test_posterior_persistence_export import _renderer
+from tests.test_psd_fit_persistence_export import _read_independently, fit_power_for_scipy
+from tests.test_posterior_persistence_export import _renderer, reconstruct_export_metadata
 from tests.test_posterior_service import wait_job
 from tests.backend_auth import TEST_BACKEND_AUTH_HEADERS, TEST_BACKEND_SESSION_SECRET
 
@@ -184,6 +185,97 @@ def _project_roundtrip(directory, factor, log, fmt):
     np.testing.assert_allclose(
         table["log_likelihood"], expected, rtol=2e-13, atol=2e-11
     )
+
+
+@pytest.mark.parametrize("factor,log,fmt", [(2, False, "json"), (0.2, True, "ecsv")])
+def test_fractional_native_grouped_posterior_preserves_power_and_membership(
+    grant_session, tmp_path, factor, log, fmt
+):
+    grant_session.submit(_fractional_grouped_roundtrip, tmp_path, factor, log, fmt).result(timeout=60)
+
+
+def _fractional_grouped_roundtrip(directory, factor, log, fmt):
+    state = StateManager()
+    load_observation(state, "ev1")
+    service = SpectrumService(state)
+    created = service.create_averaged_power_spectrum(
+        "ev1", 0.0625, 8, norm="frac", output_name="parent"
+    )
+    assert created["success"], created
+    parent = state.get_spectrum_data("parent")
+    rebinned_result = service.rebin_spectrum("parent", factor, log, "groups")
+    assert rebinned_result["success"], rebinned_result
+    child = state.get_spectrum_data("groups")
+
+    direct_parent = AveragedPowerspectrum.from_lightcurve(
+        reference_events().to_lc(dt=0.0625), segment_size=8, norm="frac", silent=True,
+    )
+    np.testing.assert_array_equal(parent.power, direct_parent.power)
+    direct = direct_parent.rebin_log(factor) if log else direct_parent.rebin(f=factor)
+    np.testing.assert_array_equal(child.freq, direct.freq)
+    np.testing.assert_array_equal(child.power, direct.power)
+    mean = float(np.mean(child.power))
+    result = ModelingService(state).fit({
+        "name": "groups",
+        "expected_result_id": child.result_identity["result_id"],
+        "grouped_parent_id": parent.result_identity["result_id"],
+        "output_name": "fit",
+        "model": "constant",
+        "parameters": {"noise": {
+            "value": mean, "fixed": False, "lower": mean / 10, "upper": mean * 10,
+        }},
+        "min_freq": 0.2,
+        "max_freq": 7.8,
+        "background": False,
+    })
+    assert result["success"], result
+    fit = state.get_analysis_result("fit")
+    indices = fit["input_snapshot"]["frequency_indices"]
+    np.testing.assert_array_equal(fit["power"], child.power[indices])
+    selected = np.asarray(child.power)[indices]
+    encoding = fit.get("power_evaluation_encoding")
+    if np.array_equal(selected.astype(np.float64).astype(selected.dtype), selected):
+        assert encoding is None
+    else:
+        assert encoding["normalization_proof"] == "grouped_linear_native_exact"
+        assert encoding["normalization"] == "frac"
+    shapes = np.asarray(fit["grouping"]["bin_counts"]) * fit["m"]
+    request = _request(fit, steps=100)
+    request["priors"] = {"noise": {"kind": "log_uniform", "lower": mean / 2, "upper": mean * 2}}
+    sampled = PosteriorService(state).sample(request)
+    assert sampled["success"], sampled
+    original = state.get_analysis_result("posterior")
+    assert original["settings"]["effective"].get("power_evaluation_encoding") == encoding
+    np.testing.assert_array_equal(original["power"], fit["power"])
+    expected = gamma.logpdf(
+        fit_power_for_scipy(fit), shapes, scale=original["chain"] / shapes,
+    ).sum(axis=-1)
+    np.testing.assert_allclose(original["log_likelihood"], expected, rtol=2e-13, atol=2e-11)
+
+    renderer = _renderer(original)
+    project = directory / "fractional-grouped.srproj"
+    saved = ProjectService(state).save(str(project), grant(project, "write"), renderer)
+    assert saved["success"], saved
+    restored = StateManager()
+    opened = ProjectService(restored).reopen(str(project), grant(project, "read"))
+    assert opened["success"], opened
+    assert opened["data"]["renderer"] == renderer
+    record = restored.get_analysis_result("posterior")
+    np.testing.assert_array_equal(record["power"], original["power"])
+    np.testing.assert_array_equal(record["chain"], original["chain"])
+    assert record["grouping"] == original["grouping"]
+    path = directory / ("fractional-grouped." + fmt)
+    result = IOUtilityService(restored).export_object(
+        "analysis_result", "posterior", fmt, str(path), grant(path, "write"),
+        expected_result_id=record["result_id"],
+    )
+    assert result["success"], result
+    table, metadata = _read_independently(path, fmt)
+    payload = reconstruct_export_metadata(metadata)["psd_posterior"]
+    np.testing.assert_array_equal(np.asarray(payload["power"], dtype=original["power"].dtype), original["power"])
+    assert payload["grouping"] == original["grouping"]
+    assert payload["settings"]["effective"].get("power_evaluation_encoding") == encoding
+    np.testing.assert_array_equal(table["log_likelihood"], original["log_likelihood"].ravel())
 
 
 def test_grouped_posterior_projection_keeps_groups_aligned_with_sampled_frequencies():

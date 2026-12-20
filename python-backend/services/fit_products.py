@@ -29,6 +29,15 @@ FOURIER_GRID_ROUNDING_WARNING = (
     "The source Fourier frequency coordinates retain their native precision; "
     "the fitted model uses their nearest float64 centers."
 )
+POWER_EVALUATION_ROUNDING_WARNING = (
+    "The source normalized powers retain their native precision; the fitted model uses "
+    "their nearest float64 values after verifying the original normalization."
+)
+POWER_NORMALIZATION_PROOFS = {
+    "original_common_mean_factor_first",
+    "renormalized_array_first",
+    "grouped_linear_native_exact",
+}
 PARAMETER_CONVENTION = {
     "frequency_evaluation": "Mean model evaluated at original Fourier-bin centers; no finite-window convolution or frequency-bin integration",
     "power_law": "A * (frequency / 1 Hz) ** (-index)",
@@ -55,6 +64,7 @@ def claims_psd_fit(value):
     return isinstance(value, dict) and (
         str(value.get("schema", "")).startswith("stingray-explorer.psd-fit")
         or value.get("kind") == "psd_fit"
+        or "power_evaluation_encoding" in value
         or (
             isinstance(value.get("provenance"), dict)
             and value["provenance"].get("operation") == FIT_OPERATION
@@ -342,7 +352,118 @@ def _validate_uncertainty(uncertainty, parameters, convergence):
         raise ValueError("Saved PSD fit covariance is not positive definite") from error
 
 
-def validate_psd_fit(record):
+def power_rounding_bounds(power):
+    """Quantify actual nearest-float64 rounding of an unmasked native vector.
+
+    This is only a numerical representation check, not source authorization.
+    The spectrum service's canonical producer proof is verified separately.
+    """
+    psd_groups.require_unmasked(power)
+    native = np.asarray(power)
+    f64 = np.finfo(np.float64)
+    if (
+        native.ndim != 1
+        or not native.size
+        or native.dtype.kind != "f"
+        or np.finfo(native.dtype).nmant <= f64.nmant
+        or not np.isfinite(native).all()
+        or np.any(native < f64.tiny)
+        or np.any(native > f64.max)
+    ):
+        raise ValueError(
+            "Native PSD powers must be positive finite normal float64-scale values"
+        )
+    converted = native.astype(np.float64)
+    restored = converted.astype(native.dtype)
+    if not np.isfinite(converted).all() or np.any(converted < f64.tiny):
+        raise ValueError(
+            "Native PSD powers have no finite normal float64 representation"
+        )
+    error = np.abs(native - restored)
+    maximum = np.max(error)
+    if maximum == 0:
+        return None
+    relative = np.max(error / native)
+    if relative > f64.eps / 2:
+        raise ValueError("Native PSD powers exceed nearest-float64 rounding error")
+    # Outward rounding makes these stored float64 diagnostics conservative,
+    # including a positive native absolute error below float64's subnormal scale.
+    with np.errstate(under="ignore"):
+        return {
+            "max_absolute_rounding_error": float(np.nextafter(float(maximum), np.inf)),
+            "max_relative_rounding_error": float(np.nextafter(float(relative), np.inf)),
+        }
+
+
+def validate_power_evaluation_encoding(power, encoding, warnings, projection=False):
+    """Validate the model-power declaration without discarding the native array."""
+    if encoding is None:
+        if POWER_EVALUATION_ROUNDING_WARNING in warnings:
+            raise ValueError("Missing PSD power evaluation encoding")
+        psd_groups.require_unmasked(power)
+        values = np.asarray(power)
+        if values.dtype.kind not in "fiu" or not np.isfinite(values).all():
+            raise ValueError("Invalid PSD power evaluation values")
+        with np.errstate(over="ignore", invalid="ignore", under="ignore"):
+            evaluated = values.astype(np.float64)
+            restored = evaluated.astype(values.dtype)
+        if not np.isfinite(evaluated).all() or not np.array_equal(values, restored):
+            raise ValueError(
+                "Missing PSD power evaluation encoding for nonrepresentable native values"
+            )
+        return
+    fields = {
+        "normalization",
+        "source_precision_bits",
+        "model_power_dtype",
+        "normalization_proof",
+        "max_absolute_rounding_error",
+        "max_relative_rounding_error",
+    }
+    if (
+        not isinstance(encoding, dict)
+        or set(encoding) != fields
+        or encoding.get("normalization") not in ("frac", "abs")
+        or not _integer(encoding.get("source_precision_bits"), 54)
+        or encoding["source_precision_bits"] > 113
+        or encoding.get("model_power_dtype") != "float64"
+        or encoding.get("normalization_proof") not in tuple(POWER_NORMALIZATION_PROOFS)
+        or POWER_EVALUATION_ROUNDING_WARNING not in warnings
+        or any(
+            not _number(encoding[key]) or encoding[key] <= 0
+            for key in ("max_absolute_rounding_error", "max_relative_rounding_error")
+        )
+        or encoding["max_relative_rounding_error"]
+        > np.nextafter(np.finfo(np.float64).eps / 2, np.inf)
+    ):
+        raise ValueError("Invalid PSD power evaluation encoding")
+    psd_groups.require_unmasked(power)
+    values = np.asarray(power)
+    if projection:
+        # Renderer JSON carries model-facing float64 values only. It cannot
+        # supply the canonical source proof or authorize scientific publication.
+        if (
+            values.dtype != np.dtype(np.float64)
+            or not np.isfinite(values).all()
+            or np.any(values < np.finfo(np.float64).tiny)
+        ):
+            raise ValueError("Invalid rendered PSD power evaluation values")
+        return
+    if (
+        values.dtype.kind != "f"
+        or np.finfo(values.dtype).nmant + 1 != encoding["source_precision_bits"]
+    ):
+        raise ValueError(
+            "Native PSD power evaluation requires the original numeric array"
+        )
+    bounds = power_rounding_bounds(values)
+    if bounds is None or any(bounds[key] != encoding[key] for key in bounds):
+        raise ValueError(
+            "PSD power evaluation rounding bounds disagree with the native powers"
+        )
+
+
+def validate_psd_fit(record, *, projection=False):
     """Reject incomplete, inconsistent or future records before publication."""
     if not isinstance(record, dict) or record.get("schema") != FIT_SCHEMA:
         raise ValueError("Invalid saved PSD fit schema")
@@ -591,12 +712,37 @@ def validate_psd_fit(record):
             raise ValueError("Invalid saved PSD fit Fourier grid evaluation encoding")
     elif "frequency_grid_encoding" in record or FOURIER_GRID_ROUNDING_WARNING in warnings:
         raise ValueError("Missing PSD fit Fourier grid evaluation encoding")
+    power_encoding = record.get("power_evaluation_encoding")
+    validate_power_evaluation_encoding(power, power_encoding, warnings, projection=projection)
+    if power_encoding is not None:
+        proof = power_encoding["normalization_proof"]
+        source_lineage = _mapping(saved_parent.get("provenance"), "parent power lineage")
+        operations = {
+            "original_common_mean_factor_first": ("power_spectrum", "averaged_power_spectrum"),
+            "renormalized_array_first": ("renormalize_spectrum",),
+            "grouped_linear_native_exact": ("rebin_spectrum",),
+        }
+        if (
+            power_encoding["normalization"] != record["norm"]
+            or (proof == "grouped_linear_native_exact") != ("grouping" in record)
+            or source_lineage.get("operation") not in operations[proof]
+            or (proof == "grouped_linear_native_exact"
+                and (source_lineage.get("parameters") or {}).get("log") is not False)
+        ):
+            raise ValueError("PSD power evaluation disagrees with the fit normalization or source lineage")
+    elif "power_evaluation_encoding" in record:
+        raise ValueError("Missing PSD power evaluation encoding")
     provenance = _mapping(record.get("provenance"), "provenance")
     if (
         provenance.get("operation") != FIT_OPERATION
         or provenance.get("parent_result") != parent
     ):
         raise ValueError("Invalid saved PSD fit provenance")
+    if power_encoding is None and (
+        "power_evaluation_encoding" in settings["effective"]
+        or "power_evaluation_encoding" in (provenance.get("parameters") or {})
+    ):
+        raise ValueError("Missing PSD power evaluation encoding from the fit record")
     if ("grouping" in record) != ("grouped_parent_id" in settings["requested"]):
         raise ValueError("Saved PSD grouping disagrees with the fit request")
     if "grouping" in record:
@@ -612,7 +758,7 @@ def validate_psd_fit(record):
             or (encoding is not None and (lineage.get("parameters") or {}).get("log") is not False)
         ):
             raise ValueError("Invalid original spectrum for grouped likelihood")
-    if model in builder.MODELS or "grouping" in record or encoding is not None:
+    if model in builder.MODELS or "grouping" in record or encoding is not None or power_encoding is not None:
         from models.modeling import PsdFitRequest
 
         request = PsdFitRequest.model_validate(settings["requested"])
@@ -654,6 +800,8 @@ def _effective_settings(record, norm, m, indices):
         "m": float(m),
         **({"frequency_grid_encoding": deepcopy(record["frequency_grid_encoding"])}
            if "frequency_grid_encoding" in record else {}),
+        **({"power_evaluation_encoding": deepcopy(record["power_evaluation_encoding"])}
+           if "power_evaluation_encoding" in record else {}),
         **(
             {
                 "averaging": "temporal m times fourier_bins",
@@ -692,12 +840,16 @@ def build_psd_fit_record(
     frequency_indices,
     norm=None,
     frequency_encoding=None,
+    power_encoding=None,
 ):
     """Stamp a detached record without changing the parent or optimizer output."""
     record = deepcopy(math_result)
     if frequency_encoding is not None:
         record["frequency_grid_encoding"] = deepcopy(frequency_encoding)
         record["warnings"] = [*record.get("warnings", []), FOURIER_GRID_ROUNDING_WARNING]
+    if power_encoding is not None:
+        record["power_evaluation_encoding"] = deepcopy(power_encoding)
+        record["warnings"] = [*record.get("warnings", []), POWER_EVALUATION_ROUNDING_WARNING]
     for key, value in (
         ("freq", freq),
         ("power", power),

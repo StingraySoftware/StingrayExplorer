@@ -6,7 +6,7 @@ import numpy as np
 
 from models.posterior import PsdSampleRequest
 from services.base_service import BaseService
-from services.modeling_service import eligible_psd, frequency_grid_encoding
+from services.modeling_service import eligible_psd, frequency_grid_encoding, power_evaluation_encoding
 from services import psd_groups
 
 MAX_TOTAL_DRAWS = 250_000
@@ -124,8 +124,8 @@ class PosteriorService(BaseService):
             raise ValueError("The fit's original power spectrum is no longer available")
         if "grouping" in fit:
             original = fit["settings"]["requested"]["grouped_parent_id"]
-            identity, frequencies, powers, averages, counts, resolution, _ = (
-                psd_groups.verify_source(self.state, spectrum, original)
+            identity, frequencies, powers, averages, counts, resolution, _, group_proof = (
+                psd_groups.verify_source(self.state, spectrum, original, with_power_encoding=True)
             )
         else:
             identity, frequencies, powers, averages = eligible_psd(spectrum)
@@ -137,6 +137,10 @@ class PosteriorService(BaseService):
             or np.any(indices >= len(frequencies))
             or frequency_grid_encoding(spectrum.freq, frequencies, grouped="grouping" in fit)
             != fit.get("frequency_grid_encoding")
+            or (
+                psd_groups.group_power_evaluation_encoding(spectrum, group_proof, indices)
+                if "grouping" in fit else power_evaluation_encoding(spectrum, selected=indices)
+            ) != fit.get("power_evaluation_encoding")
             or not np.array_equal(frequencies[indices], fit["freq"])
             or not np.array_equal(powers[indices], fit["power"])
             or averages != fit["m"]

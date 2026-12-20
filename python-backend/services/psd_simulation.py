@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .base_service import BaseService
 from .fit_products import fit_identity
-from .modeling_service import eligible_psd, frequency_grid_encoding
+from .modeling_service import eligible_psd, frequency_grid_encoding, power_evaluation_encoding
 from .pulsar_products import _snapshot_digest
 from .spectrum_products import _public_lineage
 from .stored_results import output_name_error, publish_record, stored_result_field
@@ -85,7 +85,14 @@ def capture(state, request):
         warnings.extend(fit["warnings"])
         warnings.append("Power outside the fitted bins is zero. Fit uncertainty is not sampled.")
     elif request.mode == "measured":
-        shape[:-1] = power
+        power_encoding = power_evaluation_encoding(spectrum)
+        if power_encoding is not None:
+            lineage["power_evaluation_encoding"] = power_encoding
+            warnings.append(
+                "The source normalized powers retain their native precision; "
+                "the measured simulation shape uses their nearest float64 values after verifying the original normalization."
+            )
+        shape[:-1] = np.asarray(power, dtype=float)
     else:
         shape[:-1] = grid[:-1] ** (-request.index)
     peak = float(np.max(shape))
