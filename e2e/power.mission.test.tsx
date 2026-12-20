@@ -4,9 +4,9 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { dataApi } from '@/api/dataApi';
-import { diagnosticKey } from '@/api/diagnosticResults';
+import { diagnosticKey, type DiagnosticResult } from '@/api/diagnosticResults';
 import { quickLookFields } from '@/api/quickLookFields';
-import { spectrumApi } from '@/api/spectrumApi';
+import { spectrumApi, type BandRmsData, type PowerSpectrumData } from '@/api/spectrumApi';
 import { savedAnalyses } from '@/api/projectResults';
 import { publishBackendEpoch } from '@/api/backendEpoch';
 import { BackendStatusProvider } from '@/context/BackendContext';
@@ -27,20 +27,34 @@ const button = (name: string) => screen.getByRole('button', { name });
 const change = (label: string, value: string | number) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value: String(value) } });
 
+// tests.test_rxte_power_view compares each of these measured quantities
+// with independent FFT and Stingray results using this same tolerance.
+function expectMeasuredNumber(value: number | null, reference: number, description: string) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`Missing measured ${description}`);
+  expect(Math.abs(value - reference), description)
+    .toBeLessThanOrEqual(1e-14 + 2e-12 * Math.abs(reference));
+}
+
 async function verifyPlot(child: boolean) {
   const measured = child ? capture['subtract-white-noise'] : capture.averaged;
-  expect(savedAnalyses()[label].result).toMatchObject({
+  const actual = savedAnalyses()[label].result as PowerSpectrumData;
+  expect(actual).toMatchObject({
     name: measured.name, dt: measured.dt, segment_size: measured.segment_size,
-    freq: measured.freq, power: measured.power, metadata: measured.metadata,
+    freq: measured.freq, metadata: measured.metadata,
     n_segments: 12, norm: 'frac', white_noise_subtracted: child,
   });
+  // Match the independently measured Stingray/FFT reference within its
+  // documented floating-point tolerance, retaining every signed power.
+  expect(actual.power).toHaveLength(measured.power.length);
+  measured.power.forEach((value, index) => expectMeasuredNumber(actual.power[index], value, `Power bin ${index}`));
+  expect(actual.power.map(value => value === null ? null : Math.sign(value))).toEqual(measured.power.map(Math.sign));
   expect(screen.getByText('12 segments')).toBeVisible();
   for (const warning of measured.warnings) expect(screen.getAllByText(warning)).toHaveLength(1);
   await waitFor(() => {
     const plot = document.querySelector<HTMLElement & {
       data: unknown[]; layout: unknown;
     }>('.js-plotly-plot');
-    expect(plot?.data[0]).toMatchObject({ x: measured.freq, y: measured.power });
+    expect(plot?.data[0]).toMatchObject({ x: measured.freq, y: actual.power });
     expect(plot?.layout).toMatchObject({
       xaxis: { title: { text: 'Frequency (Hz)' }, type: 'log' },
       yaxis: { title: { text: 'Power (1 / Hz)' }, type: child ? 'linear' : 'log' },
@@ -102,10 +116,11 @@ it('measures RXTE averaged powers, rms and upper limit and keeps all signed powe
   const rms = diagnostic('band-rms');
   expect(rms.resultInputs).toEqual({ ...source, min_freq: 1, max_freq: 3, noise: 'poisson' });
   const expected = capture['band-rms'];
-  expect(rms.result).toMatchObject({ data: {
-    result_id: id, rms: expected.rms, rms_err: expected.rms_err, n_bins: 17,
-    integrated_power: expected.integrated_power, integrated_power_err: expected.integrated_power_err,
-  } });
+  expect(rms.result).toMatchObject({ data: { result_id: id, n_bins: 17 } });
+  const actualRms = (rms.result as DiagnosticResult<BandRmsData>).data;
+  for (const key of ['rms', 'rms_err', 'integrated_power', 'integrated_power_err'] as const) {
+    expectMeasuredNumber(actualRms[key], expected[key], key);
+  }
   change('Search from (Hz)', 3);
   change('Search to (Hz)', 1);
   expect(button('Compute upper limit')).toBeDisabled();
