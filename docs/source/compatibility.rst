@@ -187,6 +187,17 @@ Windows source installs need the Microsoft Visual C++ v14 runtime, which the
 scientific extension wheels use; without it NumExpr and PyTables may fail to
 import.
 
+Future upstream diagnostics
+---------------------------
+
+The manual Cross-platform compatibility workflow has an optional upstream
+preview diagnostic. It installs the current Stingray development revision
+in its own job against the existing scientific constraints, reports the
+actual resolved upstream commit and version, and checks the live API inventory
+and a focused measured timing subset. It does not change the supported release
+matrix or project compatibility policy. Diagnostic failures are non-blocking;
+new versions need their own scientific and project qualification before support.
+
 Reading the API inventory
 -------------------------
 

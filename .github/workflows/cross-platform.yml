@@ -10,6 +10,10 @@ on:
         description: Include the full Windows backend matrix, desktop build and project exchange
         type: boolean
         default: false
+      include_upstream_preview:
+        description: Check the current upstream Stingray development revision (diagnostic only)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -105,6 +109,40 @@ jobs:
           name: backend-${{ matrix.os }}-${{ matrix.stingray }}
           path: ${{ runner.temp }}/stingray-backend-qualification/
           if-no-files-found: error
+
+  upstream-preview:
+    name: Upstream Stingray development diagnostic
+    if: github.event_name == 'workflow_dispatch' && inputs.include_upstream_preview
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      MPLBACKEND: Agg
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          lfs: true
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Install current upstream Stingray with the existing scientific constraints
+        id: upstream-install
+        shell: bash
+        run: |
+          sed -E '/^stingray([^A-Za-z0-9_.-]|$)/d' python-backend/requirements.txt > "$RUNNER_TEMP/backend-requirements.txt"
+          python -m pip install -r "$RUNNER_TEMP/backend-requirements.txt" -r ci/test-requirements.txt -c ci/scientific-constraints.txt 'stingray @ git+https://github.com/StingraySoftware/stingray.git'
+          python -c 'from importlib.metadata import distribution; import json; d = distribution("stingray"); print("Stingray", d.version, "upstream commit", json.loads(d.read_text("direct_url.json"))["vcs_info"]["commit_id"])'
+      - name: Compare live upstream API inventory
+        run: python scripts/parity_manifest.py
+      - name: Check direct measured timing regressions even when inventory has changed
+        if: always() && steps.upstream-install.outcome == 'success'
+        working-directory: python-backend
+        run: >-
+          python -m pytest -q
+          tests/test_timing_service.py::test_identical_signals_match_finite_average_noise_bias_estimator
+          tests/test_timing_service.py::test_time_lags_include_errors_and_serialize
+          tests/test_scientific_compatibility.py::test_cached_deadtime_series_matches_upstream_without_reducing_model_order
 
   desktop:
     name: Renderer and build / ${{ matrix.os }}
