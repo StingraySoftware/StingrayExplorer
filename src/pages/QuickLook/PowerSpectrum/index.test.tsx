@@ -2,6 +2,7 @@ import { screen, waitFor } from '@testing-library/react';
 import { expect, it } from 'vitest';
 import { restoreAnalyses, savedAnalyses } from '@/api/projectResults';
 import { openEnergyForm } from '@/test/rxteEnergyForms';
+import { renderedPlot } from '@/test/plotlyGraph';
 import capture from '@/test/rxteLogPower.json';
 import catalogue from '@/test/rxteLightcurve.json';
 import PowerSpectrumPage from './index';
@@ -23,15 +24,19 @@ it.each([
     resultIdentity: null, warnings: capture.warnings, stale: true,
   } });
   const original = savedAnalyses()[label];
-  openEnergyForm(<PowerSpectrumPage />, catalogue.events);
+  const { container } = openEnergyForm(<PowerSpectrumPage />, catalogue.events);
   expect(screen.getByText('Variable frequency bin widths')).toBeVisible();
   expect(screen.getByText(/Further rebinning would lose frequency weights/)).toBeVisible();
   expect(screen.getByRole('button', { name: 'Rebin' })).toBeDisabled();
   for (const warning of columns.warnings) expect(screen.getAllByText(warning)).toHaveLength(1);
+  const plot = await renderedPlot(container);
   await waitFor(() => {
-    const plot = document.querySelector<HTMLElement & { data: unknown[] }>('.js-plotly-plot');
-    expect(plot?.data[0]).toMatchObject({ x: columns.freq, y: columns.power });
-    expect(plot?.querySelector('.scatterlayer .js-line')).toBeInTheDocument();
-  });
+    expect(plot.data[0]).toMatchObject({ x: columns.freq, y: columns.power });
+    expect(plot.layout).toMatchObject({
+      xaxis: { title: { text: 'Frequency (Hz)' }, type: 'log' },
+      yaxis: { title: { text: 'Power' }, type: 'log' },
+    });
+    expect(plot.querySelector('.scatterlayer .js-line')).toBeInTheDocument();
+  }, { timeout: 3000 });
   expect(savedAnalyses()[label]).toEqual(original);
-});
+}, 20_000);

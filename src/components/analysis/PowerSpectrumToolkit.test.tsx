@@ -1,7 +1,8 @@
-import { screen, waitFor } from '@testing-library/react';
+import { screen } from '@testing-library/react';
 import { expect, it } from 'vitest';
 import { savedDiagnostics } from '@/api/diagnosticResults';
 import { reopenAveragedPower } from '@/test/rxtePowerForms';
+import { renderedPlot } from '@/test/plotlyGraph';
 import capture from '@/test/rxtePower.json';
 import { spectra } from '@/test/rxteSpectrumViews.json';
 import { isDerivedSpectrumOperation } from './PowerSpectrumToolkit';
@@ -28,14 +29,16 @@ it('keeps the RXTE rms, uncertainty and warning with the original averaged spect
   expect(result).toHaveTextContent('RMS uses 17 center-selected bins');
   expect(result).toHaveTextContent('All power spectral bins have M<30.');
   expect(screen.getByRole('button', { name: 'Compute rms' })).toBeDisabled();
-  openChild();
+  const { container } = openChild();
   expect(screen.queryByLabelText('Band rms result')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Subtract white noise' })).toBeNull();
   expect(screen.getByLabelText('Noise')).toHaveTextContent('None (already subtracted)');
-  await waitFor(() => {
-    const plot = document.querySelector<HTMLElement & { data: { y: number[] }[] }>('.js-plotly-plot');
-    expect(plot?.data[0].y).toEqual(capture['subtract-white-noise'].power);
-    expect(plot?.data[0].y.filter(p => p < 0)).toHaveLength(29);
-  });
+  // The replacement view mounts a real lazy Plotly graph asynchronously.
+  const plot = await renderedPlot(container);
+  const trace = plot.data[0] as { x: number[]; y: number[] };
+  expect(trace.x).toEqual(capture['subtract-white-noise'].freq);
+  expect(trace.y).toEqual(capture['subtract-white-noise'].power);
+  expect(trace.y.filter(p => p < 0)).toHaveLength(29);
+  expect(plot.layout.yaxis?.type).toBe('linear');
   expect(savedDiagnostics()).toEqual(original);
-});
+}, 20_000);
