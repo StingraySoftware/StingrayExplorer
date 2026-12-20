@@ -20,7 +20,7 @@ from services.state_manager import StateManager
 from services.modeling_service import ModelingService
 from tests.mission_rxte import load_observation
 from tests.mission_session import grant as make_grant, grant_session as grant_session
-from tests.test_modeling_service import body
+from tests.test_modeling_service import assert_m82_spectrum_reference, body
 
 
 def _observation():
@@ -150,21 +150,42 @@ def _read_independently(path, format_name):
         return table, json.loads(hdul["METADATA"].data["JSON"][0])
 
 
+def _assert_numeric_array_equal(actual, expected):
+    received, original = np.asarray(actual), np.asarray(expected)
+    assert received.dtype == original.dtype
+    assert received.shape == original.shape
+    np.testing.assert_array_equal(received, original)
+    if (
+        original.dtype.kind == "f"
+        and original.dtype.itemsize > 8
+        and np.finfo(original.dtype).nmant == 63
+    ):
+        # Native x87 stores an 80-bit payload in a larger storage slot. The
+        # project archive intentionally zeroes unused bytes, not numerical bits.
+        width = original.dtype.itemsize
+        meaningful = (
+            slice(0, 10) if original.dtype.str[0] == "<" else slice(width - 10, width)
+        )
+        np.testing.assert_array_equal(
+            np.ascontiguousarray(received).view(np.uint8).reshape(-1, width)[:, meaningful],
+            np.ascontiguousarray(original).view(np.uint8).reshape(-1, width)[:, meaningful],
+        )
+    else:
+        assert received.tobytes() == original.tobytes()
+
+
 def _assert_numeric_record_equal(actual, expected):
     for key in ("freq", "power", "model_power", "ratio"):
-        np.testing.assert_array_equal(actual[key], expected[key])
-        assert np.asarray(actual[key]).dtype == np.asarray(expected[key]).dtype
-        assert np.asarray(actual[key]).tobytes() == np.asarray(expected[key]).tobytes()
+        _assert_numeric_array_equal(actual[key], expected[key])
     assert actual["components"].keys() == expected["components"].keys()
     for name in expected["components"]:
-        received = np.asarray(actual["components"][name])
-        original = np.asarray(expected["components"][name])
-        assert received.dtype == original.dtype
-        assert received.tobytes() == original.tobytes()
-    received_indices = np.asarray(actual["input_snapshot"]["frequency_indices"])
-    original_indices = np.asarray(expected["input_snapshot"]["frequency_indices"])
-    assert received_indices.dtype == original_indices.dtype
-    assert received_indices.tobytes() == original_indices.tobytes()
+        _assert_numeric_array_equal(
+            actual["components"][name], expected["components"][name]
+        )
+    _assert_numeric_array_equal(
+        actual["input_snapshot"]["frequency_indices"],
+        expected["input_snapshot"]["frequency_indices"],
+    )
     assert (
         actual["input_snapshot"]["parent_identity"]
         == expected["input_snapshot"]["parent_identity"]
@@ -199,8 +220,8 @@ def _fit_export_preserves_original_curves_and_parameter_metadata(tmp_path, forma
     fitted_state = _make_fitted_state(_observation())
     original = deepcopy(fitted_state.get_analysis_result("fit"))
     parent = fitted_state.get_spectrum_data("parent")
+    assert_m82_spectrum_reference(parent, dt=0.0625)
     warnings = parent.result_identity["warnings"].copy()
-    assert any("resolution" in warning for warning in warnings)
     parent.result_identity["warnings"].clear()
     path = tmp_path / f"fit.{format_name}"
     exported = _export(fitted_state, path, format_name)

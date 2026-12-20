@@ -23,6 +23,7 @@ from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
 from tests.backend_auth import TEST_BACKEND_AUTH_HEADERS, TEST_BACKEND_SESSION_SECRET
 from tests.mission_rxte import load_observation
+from tests.test_modeling_service import assert_m82_spectrum_reference
 
 
 @pytest.fixture
@@ -34,7 +35,7 @@ def state():
     )
     assert response["success"], response
     parent = current.get_spectrum_data("spectrum")
-    assert any("resolution" in warning for warning in parent.result_identity["warnings"])
+    assert_m82_spectrum_reference(parent, dt=0.125)
     fitted = ModelingService(current).fit(
         {
             "name": "spectrum",

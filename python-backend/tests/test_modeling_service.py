@@ -3,9 +3,11 @@
 import asyncio
 from copy import deepcopy
 from decimal import Decimal
+from functools import lru_cache
 import json
 import time
 from uuid import uuid4
+import warnings
 
 import httpx
 import numpy as np
@@ -67,19 +69,38 @@ def client_for(app, *, authenticated=True):
     )
 
 
+@lru_cache(maxsize=4)
+def _direct_m82_spectrum(dt, segment_size):
+    with warnings.catch_warnings(record=True) as captured:
+        warnings.simplefilter("always")
+        direct = AveragedPowerspectrum.from_events(
+            reference_events(), dt=dt, segment_size=segment_size, norm="leahy", silent=True
+        )
+    return direct, list(dict.fromkeys(
+        str(item.message) for item in captured if "resolution" in str(item.message)
+    ))
+
+
+def assert_m82_spectrum_reference(spectrum, *, dt, segment_size=8.0):
+    # Older Stingray releases did not emit the time-resolution warning for
+    # an already aligned dt. Compare the actual upstream diagnostic on the
+    # same measured photons and verify the arrays and uncertainties as well.
+    direct, expected_warnings = _direct_m82_spectrum(dt, segment_size)
+    actual_warnings = [
+        msg for msg in spectrum.result_identity["warnings"] if "resolution" in msg
+    ]
+    assert actual_warnings == expected_warnings
+    assert spectrum.m == direct.m == 12
+    for field in ("freq", "power", "power_err"):
+        np.testing.assert_array_equal(getattr(spectrum, field), getattr(direct, field))
+
+
 def test_mean_mle_uses_requested_original_bins_and_preserves_parent(state):
     original = state.get_spectrum_data("parent")
     power = original.power.copy()
     identity = deepcopy(original.result_identity)
-    # Use the actual clock-resolution warning and the original GTIs.
-    assert any("resolution" in msg for msg in identity["warnings"])
+    assert_m82_spectrum_reference(original, dt=0.125)
     events = reference_events()
-    direct = AveragedPowerspectrum.from_events(
-        events, dt=0.125, segment_size=8., norm="leahy", silent=True
-    )
-    assert original.m == direct.m == 12
-    for field in ("freq", "power", "power_err"):
-        np.testing.assert_array_equal(getattr(original, field), getattr(direct, field))
     edges = events.gti[0, 0] + np.arange(12 * 64 + 1) / 8
     counts = np.diff(np.searchsorted(events.time, edges)).reshape(12, 64)
     phases = 2j * np.pi * np.outer(np.arange(64) / 8, original.freq)
