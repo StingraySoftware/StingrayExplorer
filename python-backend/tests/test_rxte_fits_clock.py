@@ -29,8 +29,14 @@ def _scan(path, offset, gti_offset, unit):
     )
     assert result["success"], result
     expected = state.get_spectrum_data("full")
+    lightcurve = raw.to_lc(dt)
+    # The native instrument-compatible width is exactly this dyadic request.
+    # Pass its native representation to the iterable FFT as the production
+    # streamed path does; a bare Python float calculates narrower frequencies.
+    native_dt = lightcurve.dt
+    assert native_dt == dt
     direct = AveragedPowerspectrum.from_lightcurve(
-        raw.to_lc(dt), segment_size=length, norm="leahy", silent=True
+        lightcurve, segment_size=length, norm="leahy", silent=True
     )
     with data._open_granted_source(str(path), grant(path, "read"), None) as source:
         with data._partial_event_source(source, "ogip", None) as snapshot:
@@ -42,9 +48,9 @@ def _scan(path, offset, gti_offset, unit):
                 chunks = data._fits_time_chunks(
                     reader, len(raw.time), None, chunk_size=71, window_bytes=4096
                 )
-                counts = list(segment_counts(chunks, gtis, dt, length))
+                counts = list(segment_counts(chunks, gtis, native_dt, length))
                 actual = AveragedPowerspectrum.from_lc_iterable(
-                    iter(counts), dt, segment_size=length, norm="leahy", silent=True
+                    iter(counts), native_dt, segment_size=length, norm="leahy", silent=True
                 )
             assert first.closed
     assert not Path(snapshot).exists()

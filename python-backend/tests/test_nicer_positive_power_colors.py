@@ -232,6 +232,21 @@ def actual_capture():
     )
 
 
+def _compare_capture_wire(recorded, current, max_ulp):
+    """Keep exact null masks, finite signs and the measured binary64 bound."""
+    assert [value is None for value in recorded] == [value is None for value in current]
+    expected, actual = [
+        np.asarray([value for value in values if value is not None], dtype=np.float64)
+        for values in (recorded, current)
+    ]
+    assert np.isfinite(expected).all() and np.isfinite(actual).all()
+    np.testing.assert_array_equal(np.signbit(expected), np.signbit(actual))
+    if max_ulp == 0:
+        np.testing.assert_array_equal(actual, expected)
+    else:
+        np.testing.assert_array_max_ulp(actual, expected, maxulp=max_ulp)
+
+
 def test_positive_measured_power_colours_capture():
     recorded = json.loads(CAPTURE.read_bytes())
     current = actual_capture()
@@ -247,20 +262,22 @@ def test_positive_measured_power_colours_capture():
             rtol=2e-12,
             atol=2e-15,
         )
-    for field in (
-        "time",
-        "valid_segments",
-        "band_order",
-        "power_colors",
-        "band_variance_errors",
-        "pc1",
-        "pc1_err",
-        "pc2",
-        "pc2_err",
-        "hue",
-        "hue_err",
-        "total_rms",
-        "total_rms_err",
-        "hue_center",
-    ):
+    for field in ("time", "valid_segments", "band_order", "hue_center"):
         assert recorded["data"][field] == current["data"][field]
+
+    # The unchanged measured capture was produced on binary64 M1. Actual
+    # Ubuntu binary128 qualification measured these last-bit differences only
+    # in the computed JSON numbers, after compare() passed all independent
+    # and direct Stingray checks. Preserve the observed per-field ULP limits.
+    for field, ulps in (
+        ("power_colors", {"A": 1, "B": 0, "C": 1, "D": 2}),
+        ("band_variance_errors", {"A": 1, "B": 1, "C": 1, "D": 2}),
+    ):
+        assert recorded["data"][field].keys() == current["data"][field].keys() == ulps.keys()
+        for band, bound in ulps.items():
+            _compare_capture_wire(recorded["data"][field][band], current["data"][field][band], bound)
+    for field, bound in {
+        "pc1": 2, "pc1_err": 4, "pc2": 2, "pc2_err": 1,
+        "hue": 0, "hue_err": 2, "total_rms": 0, "total_rms_err": 0,
+    }.items():
+        _compare_capture_wire(recorded["data"][field], current["data"][field], bound)

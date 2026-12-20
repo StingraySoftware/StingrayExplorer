@@ -5,6 +5,7 @@ import pytest
 from stingray.varenergyspectrum import CovarianceSpectrum, LagSpectrum, RmsSpectrum
 
 from services.varenergy_service import VarEnergyService
+from tests.clock_oracles import expected_fft_origin
 from tests.mission_rxte import reference_events
 
 DT = 0.0005
@@ -111,4 +112,6 @@ def test_energy_fft_matches_local_m82_clock(state_manager, observation, kind):
             assert "coherence is zero" not in note
             assert "overlap" in note and "2 of 2" in note
     stored = state_manager.get_analysis_result(kind)
-    assert float(stored["provenance"]["parameters"]["fft_origin_s"]) == origin
+    params = stored["provenance"]["parameters"]
+    expected_origin = expected_fft_origin(events.gti + origin, params["segment_size"])
+    assert np.longdouble(params["fft_origin_s"]) == expected_origin

@@ -77,10 +77,13 @@ def powers():
         (log, rebinned),
         (converted, rebinned.to_norm("frac")),
     ):
-        np.testing.assert_array_equal(result["freq"], direct.freq)
+        # Compare the public projection to the direct native frequencies rounded once.
+        np.testing.assert_array_equal(result["freq"], np.asarray(direct.freq, dtype=float))
         np.testing.assert_allclose(
             result["power"], direct.power, rtol=1e-12, atol=1e-15
         )
+    for name, direct in (("power", full), ("log", rebinned), ("frac", rebinned.to_norm("frac"))):
+        np.testing.assert_array_equal(state.get_spectrum_data(name).freq, direct.freq)
     return state, dict(
         base=base, selected=selected, curve=curve, log=log, converted=converted
     )

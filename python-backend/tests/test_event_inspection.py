@@ -40,8 +40,11 @@ def test_inspection_counts_half_open_gtis_once(view):
     counts = [np.count_nonzero((times >= a) & (times < b)) for a, b in bounds]
     widths = bounds[:, 1] - bounds[:, 0]
     assert [row["events"] for row in rows] == counts == [1, 4, 2]
-    np.testing.assert_array_equal([row["rate"] for row in rows], np.asarray(counts) / widths)
-    assert data["total_gti_time"] == widths.sum()
+    # Counts and interval arithmetic stay native; public rates are binary64.
+    np.testing.assert_array_equal(
+        [row["rate"] for row in rows], np.asarray(np.asarray(counts) / widths, dtype=float)
+    )
+    assert data["total_gti_time"] == float(widths.sum())
     assert data["mean_count_rate"] == float(len(times) / np.ptp(times))
     assert data["good_time_count_rate"] == float(7 / widths.sum())
     np.testing.assert_array_equal(observations.time, times)
@@ -181,8 +184,12 @@ def test_empty_mask_does_not_hide_observations(view):
     i = np.argmax(np.diff(times))
     low, high = times[i] + 0.01, times[i + 1] - 0.01
     assert high > low
+    # Manual GTI inputs are binary64 wire endpoints, including on wider hosts.
+    requested = np.asarray([[low, high]], dtype=float)
+    assert times[i] < requested[0, 0] < requested[0, 1] < times[i + 1]
     saved = GTIService(state).save_masked("input", [[low, high]], "quiet")
     assert saved["success"], saved
+    np.testing.assert_array_equal(stored_gti(state.get_event_data("quiet")), requested)
     service = DataService(state)
     listing = view == "list_event_lists"
     result = service.list_event_lists() if listing else getattr(service, view)("quiet")
@@ -197,7 +204,7 @@ def test_empty_mask_does_not_hide_observations(view):
         assert data.get("energy_range") is None
         assert data.get("pi_range") is None
         assert data["good_time_count_rate"] == 0
-        assert data["total_gti_time"] == high - low
+        assert data["total_gti_time"] == float(requested[0, 1] - requested[0, 0])
     assert data["n_events"] == 0
     assert data["time_range"] == [None, None]
     assert data["dataset_id"] == saved["data"]["destination_dataset_id"]

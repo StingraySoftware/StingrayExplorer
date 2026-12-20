@@ -13,6 +13,7 @@ from services.power_color_helpers import (
 )
 from services.state_manager import StateManager
 from services.timing_service import TimingService
+from tests.clock_oracles import expected_fft_origin
 from tests.mission_rxte import load_observation
 from tests.test_rxte_fft_boundaries import observation, separated
 
@@ -146,7 +147,8 @@ def test_crab_power_colour_sparse_times_return_to_mission_epoch():
                 rtol=2e-12,
                 atol=2e-15,
             )
-    assert float(data["provenance"]["parameters"]["fft_origin_s"]) == origin
+    expected_origin = expected_fft_origin(events.gti, length)
+    assert np.longdouble(data["provenance"]["parameters"]["fft_origin_s"]) == expected_origin
     assert events.gti[0, 0] == origin
 
 

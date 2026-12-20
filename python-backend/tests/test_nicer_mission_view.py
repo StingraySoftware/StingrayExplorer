@@ -72,16 +72,23 @@ def _nicer_guide_window():
     expected = raw.time[(raw.time >= start) & (raw.time < stop)]
     local = EventList(time=expected - start, gti=[[0, 64]], dt=raw.dt)
     dt, duration = 1 / 16, 16
-    edges = np.arange(1025) * dt
+    # The original NICER TIMEDEL is a parsed binary64 keyword. Multiplying
+    # its exact native value by the requested integer tick count can retain
+    # additional precision on wider hosts. Derive the actual grid once.
+    ticks = round(dt / local.dt)
+    assert ticks == 1_562_500
+    native_dt = local.dt * ticks
+    edges = np.arange(1025) * native_dt
     counts = np.diff(np.searchsorted(local.time, edges))
     blocks = counts.reshape(4, 256)
     np.testing.assert_array_equal(blocks.sum(axis=1), [238, 202, 261, 256])
     assert counts.sum() == len(local.time) == 957
-    frequency = np.fft.rfftfreq(256, dt)[1:-1]
+    frequency = np.fft.rfftfreq(256, native_dt)[1:-1]
     powers = 2 * np.sum(np.abs(np.fft.rfft(blocks)[:, 1:-1])**2, axis=0) / counts.sum()
     direct = AveragedPowerspectrum.from_events(
         local, dt=dt, segment_size=duration, norm="leahy", silent=True,
     )
+    assert direct.dt == native_dt
     np.testing.assert_array_equal(direct.freq, frequency)
     np.testing.assert_allclose(direct.power, powers, rtol=2e-13, atol=1e-13)
     np.testing.assert_allclose(direct.power_err, powers / 2, rtol=2e-13, atol=1e-13)
@@ -99,6 +106,7 @@ def _nicer_guide_window():
     )
     assert result["success"], result["message"]
     spectrum = state.get_spectrum_data("guide")
+    assert spectrum.dt == native_dt
     np.testing.assert_array_equal(spectrum.freq, frequency)
     np.testing.assert_allclose(spectrum.power, powers, rtol=2e-13, atol=1e-13)
     np.testing.assert_allclose(spectrum.power_err, powers / 2, rtol=2e-13, atol=1e-13)

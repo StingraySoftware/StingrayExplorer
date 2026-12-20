@@ -36,7 +36,7 @@ def verify(record):
     rows = info["per_gti_rates"]
     assert [row["events"] for row in rows] == list(counts) == [1, 3]
     np.testing.assert_array_equal([row["duration"] for row in rows], widths)
-    np.testing.assert_array_equal([row["rate"] for row in rows], counts / widths)
+    np.testing.assert_array_equal([row["rate"] for row in rows], np.asarray(counts / widths, dtype=float))
 
 
 async def capture():

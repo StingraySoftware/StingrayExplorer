@@ -7,6 +7,7 @@ import pytest
 
 from services.color_service import ColorService
 from services.state_manager import StateManager
+from tests.clock_oracles import expected_fft_origin
 from tests.mission_rxte import load_observation, reference_events
 
 
@@ -87,7 +88,8 @@ def test_rxte_colour_segments_match_elapsed_photon_clock():
         rtol=1e-14,
     )
     record = state.get_analysis_result("hr")
-    assert float(record["provenance"]["parameters"]["segment_origin_s"]) == origin
+    expected_origin = expected_fft_origin(raw.gti, dt)
+    assert np.longdouble(record["provenance"]["parameters"]["segment_origin_s"]) == expected_origin
     np.testing.assert_array_equal(original.time, raw.time)
     np.testing.assert_array_equal(original.gti, raw.gti)
     assert original.dt == raw.dt
