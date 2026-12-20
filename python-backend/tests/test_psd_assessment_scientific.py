@@ -74,12 +74,32 @@ def _leahy(averages):
     # Empty segments contribute neither photons nor squared amplitudes.
     fft = np.fft.rfft(counts.reshape(-1, bins))
     reference = 2 * np.sum(abs(fft) ** 2, axis=0)[1:-1] / counts.sum()
-    np.testing.assert_array_equal(direct.freq, np.fft.rfftfreq(bins, dt)[1:-1])
+    # The direct FFT can retain the native clock's extended precision. Verify
+    # the complete original grid in that precision before constructing the
+    # float64 evaluation coordinates used by the statistical kernels below.
+    frequency = np.asarray(direct.freq)
+    native = frequency.dtype.type
+    assert direct.n == bins and direct.dt == dt
+    fundamental = native(1) / (native(bins) * native(dt))
+    expected_native = np.arange(1, bins // 2, dtype=frequency.dtype) * fundamental
+    np.testing.assert_array_equal(frequency, expected_native)
+    assert direct.df == fundamental
+    evaluated_frequency = frequency.astype(np.float64)
+    numpy_frequency = np.fft.rfftfreq(bins, dt)[1:-1]
+    if np.finfo(frequency.dtype).nmant <= np.finfo(np.float64).nmant:
+        np.testing.assert_array_equal(evaluated_frequency, numpy_frequency)
+    else:
+        # For these exact binary bin widths and segment durations (96, 12,
+        # or 1/16 s), NumPy's float64 reciprocal followed by multiplication
+        # can differ by one adjacent float64 value from the rounded native
+        # Fourier center. The native-grid equality above remains exact.
+        assert np.all(evaluated_frequency >= np.nextafter(numpy_frequency, -np.inf))
+        assert np.all(evaluated_frequency <= np.nextafter(numpy_frequency, np.inf))
     np.testing.assert_allclose(direct.power, reference, rtol=0, atol=1e-12)
     np.testing.assert_allclose(
         direct.power_err, reference / np.sqrt(averages), rtol=0, atol=1e-12
     )
-    return np.asarray(direct.freq), np.asarray(direct.power, dtype=float)
+    return evaluated_frequency, np.asarray(direct.power, dtype=np.float64)
 
 
 def _maximum_cdf(value, averages, bins):
