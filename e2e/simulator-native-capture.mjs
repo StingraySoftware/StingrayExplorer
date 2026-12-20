@@ -48,6 +48,14 @@ export function compareRecoveryCapture(actual, expected, crossAbi = false) {
       differences[field] = closeField(comparable.trials, expected.trials, field, `trials.${field}`, 1e-11, 1e-8);
     }
     differences.lrt = closeField(comparable.trials, expected.trials, 'lrt', 'trials.lrt', 1e-8, 1e-8);
+    // The independently verified Linux search retains identical decisions
+    // while the fitted continuous centroid differs by up to 3.97e-8 Hz
+    // across architectures. This precision is far finer than the 0.125 Hz
+    // Fourier grid and 0.5 Hz localization rule, which stays exact below.
+    const centroidFixed = actual.settings.requested.parameters.lorentzian_frequency.fixed;
+    assert.equal(typeof centroidFixed, 'boolean');
+    if (!centroidFixed) differences.centroidOffset = closeField(comparable.trials, expected.trials, 'fitted_centroid_offset_hz',
+      'trials.fitted_centroid_offset_hz', 0, 1e-7);
     differences.threshold = closeField(comparable.threshold, expected.threshold, 'value', 'threshold.value', 1e-8, 1e-8);
     differences.heldoutInterval = closeField(comparable.metrics.heldout_null, expected.metrics.heldout_null, 'interval', 'held-out interval', 1e-12, 1e-14);
     differences.injectedIntervals = expected.metrics.injected.map((metric, index) => {
