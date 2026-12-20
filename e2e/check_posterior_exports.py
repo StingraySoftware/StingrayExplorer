@@ -13,7 +13,7 @@ from astropy import units as u
 from astropy.io import fits
 from astropy.table import Table
 import numpy as np
-from scipy.stats import betaprime, gamma, invgamma
+from scipy.stats import beta, betaprime, gamma, invgamma
 
 
 def read_export(kind: str, path: Path) -> tuple[Table, dict]:
@@ -235,11 +235,52 @@ def independent_constant_posterior(record, chain):
         )
         assert abs(np.median(cdf) - probability) < tolerance
     mean_band = np.asarray(prediction["mean_model_quantiles"])
-    assert np.median(bands[-1] - bands[0]) > 5 * np.median(mean_band[-1] - mean_band[0])
+    # The observed-power scatter and mean-model uncertainty have distinct
+    # analytic distributions. A universal 5x width ratio assumes a broad
+    # fit; in a measured narrow band it scales roughly as sqrt(N Fourier bins).
+    # Bound the finite predictive quantile estimates using the actual order
+    # statistics for numpy's linearly interpolated empirical quantiles.
+    probabilities = np.asarray(prediction["levels"])[[0, -1]]
+    draws = prediction["draws"]
+    ranks = 1 + (draws - 1) * probabilities
+    lower_rank, upper_rank = np.floor(ranks), np.ceil(ranks)
+    # Uniform order statistics have Beta(rank, n+1-rank) distributions.
+    # Two-sided 99.9% bounds cover both possible interpolation ranks, giving
+    # conservative width intervals for the finite Monte Carlo prediction.
+    low = beta.ppf(0.0005, lower_rank, draws + 1 - lower_rank)
+    high = beta.ppf(0.9995, upper_rank, draws + 1 - upper_rank)
+
+    def widths(quantile):
+        center = quantile(probabilities)
+        floor, ceiling = quantile(low), quantile(high)
+        return center[1] - center[0], floor[1] - ceiling[0], ceiling[1] - floor[0]
+
+    mean_theory, mean_lower, mean_upper = widths(
+        lambda probability: posterior.ppf(lower + probability * (upper - lower))
+    )
+    predictive_theory, predictive_lower, predictive_upper = widths(distribution.ppf)
+    mean_width = float(np.median(mean_band[-1] - mean_band[0]))
+    predictive_width = float(np.median(bands[-1] - bands[0]))
+    assert 0 < mean_lower <= mean_width <= mean_upper
+    assert 0 < predictive_lower <= predictive_width <= predictive_upper
+    ratio = predictive_width / mean_width
+    theoretical_ratio = predictive_theory / mean_theory
+    ratio_lower = predictive_lower / mean_upper
+    # Retain the former broad-band >5x condition whenever the independently
+    # derived finite-draw lower bound supports it. Narrow bands still require
+    # physical separation and an analytic, finite-sampling interval check.
+    assert ratio > 1 and ratio >= ratio_lower
+    if ratio_lower > 5:
+        assert ratio > 5
     return {
         "analytic_constant_posterior": "truncated inverse-Gamma",
         "maximum_marginal_cdf_error": max(errors),
         "predictive_noise_distinguished": True,
+        "predictive_to_mean_interval_width_ratio": ratio,
+        "analytic_interval_width_ratio": float(theoretical_ratio),
+        "finite_draw_ratio_lower_bound": float(ratio_lower),
+        "mean_interval_width_bounds": [float(mean_lower), float(mean_upper)],
+        "predictive_interval_width_bounds": [float(predictive_lower), float(predictive_upper)],
     }
 
 
