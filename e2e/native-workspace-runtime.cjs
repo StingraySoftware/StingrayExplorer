@@ -18,7 +18,7 @@ const { parseBackendPortAnnouncement, pixiPythonExecutable, PythonManager, Pytho
 
 const scratch = __dirname;
 const mode = process.argv.at(-1);
-assert.ok(['allow', 'deny', 'manager', 'protocol', 'manager-races', 'watchdog'].includes(mode));
+assert.ok(['allow', 'deny', 'manager', 'protocol', 'manager-races', 'manager-ready-exit', 'watchdog'].includes(mode));
 // Never use the real desktop clipboard, application profile or crash folder.
 assert.equal(process.platform, 'linux');
 app.setPath('userData', join(scratch, `profile-${mode}`));
@@ -377,6 +377,52 @@ async function verifyManagerRaces() {
   assert.deepEqual(unexpected, []);
 }
 
+/** Verify readiness publication across a real owned child exit. */
+async function verifyReadyExit() {
+  manager = new PythonManager();
+  const observation = await fs.realpath(join(scratch, 'observation.evt.gz'));
+  const exited = [];
+  manager.setUnexpectedExitCallback(info => { exited.push(info); });
+  let terminated = false;
+  manager.setLogCallback((_level, message) => {
+    if (terminated || !message.startsWith('Python backend is ready!')) return;
+    const [pid] = pythonChildren();
+    assert.ok(pid > 0);
+    // Stop the actual child after its authenticated status response, before
+    // this synchronous notification returns to the startup promise.
+    process.kill(pid, 'SIGTERM');
+    const deadline = Date.now() + 10000;
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    while (Date.now() < deadline) {
+      let state;
+      try {
+        state = execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).trim();
+      } catch (error) {
+        if (error.status !== 1) throw error;
+        state = '';
+      }
+      if (!state || state.startsWith('Z')) {
+        terminated = true;
+        break;
+      }
+      Atomics.wait(pause, 0, 0, 20);
+    }
+  });
+  await assert.rejects(manager.start(), /process exited before becoming ready/);
+  assert.ok(terminated, 'Actual owned child did not exit during readiness notification');
+  await manager.stop();
+  assert.equal(manager.getIsRunning(), false);
+  assert.deepEqual(pythonChildren(), []);
+  assert.deepEqual(exited, []);
+  manager.setLogCallback(() => undefined);
+  await manager.start();
+  assert.equal(manager.getIsRunning(), true);
+  assert.equal((await manager.issueFileGrant(observation, 'read')).path, observation);
+  await manager.stop();
+  assert.deepEqual(pythonChildren(), []);
+  notes.push('actual child exit during authenticated readiness notification rejects startup and permits genuine fresh recovery');
+}
+
 async function waitForOwningParentLoss() {
   manager = new PythonManager();
   manager.setLogCallback(() => undefined);
@@ -398,6 +444,7 @@ app.whenReady().then(async () => {
     if (mode === 'manager') await verifyManager();
     else if (mode === 'protocol') await verifyLaunchProtocol();
     else if (mode === 'manager-races') await verifyManagerRaces();
+    else if (mode === 'manager-ready-exit') await verifyReadyExit();
     else if (mode === 'watchdog') await waitForOwningParentLoss();
     else await verifyDocumentAndIpc();
     console.log(JSON.stringify({ mode, passed: notes, unverified }));

@@ -9,8 +9,8 @@ import { describe, it } from 'vitest';
 // Actual Win32 overlapping-start and hidden-console control is exercised by
 // e2e/prepare-packaged-win32-manager.mjs with the native observer. Physical x64
 // release qualification remains separate from the verified Windows ARM64 guest.
+// Native manager-ready-exit also verifies root loss during readiness notification.
 describe('remaining native backend process qualification', () => {
-  it.todo('rejects an owned backend root exit between actual authenticated readiness and startup completion (requires reproducing the native readiness race)');
   it.todo('ignores a genuine buffered old-child announcement after replacement (actual living startup cancellation and fresh recovery verified; requires observable delayed native pipe delivery)');
   it.todo('aborts an in-flight actual authenticated probe so its old success cannot authorize a new process (requires genuine delayed response and replacement process; preflight abort verified)');
   it.todo('rejects within bounded deadline when a genuine owned tree cannot terminate (requires safely reproducible real process-tree failure)');

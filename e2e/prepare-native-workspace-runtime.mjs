@@ -5,8 +5,9 @@
  *   XDG_RUNTIME_DIR=SCRATCH/runtime-deny xvfb-run -a dbus-run-session -- \
  *     SOURCE/node_modules/electron/dist/electron --ozone-platform=x11 SCRATCH deny
  * Repeat in the isolated runtime-allow and runtime-manager directories with
- * mode allow and manager, respectively. Manager needs an unused loopback
- * port 8765 for the hostile-listener admission check. Remove this private
+ * mode allow and manager, respectively. Run mode manager-ready-exit with its
+ * private runtime directory for the readiness-notification lifecycle check.
+ * Manager needs an unused loopback port 8765 for the hostile-listener admission check. Remove this private
  * scratch after every process has exited. No physical display or global
  * user clipboard is used by this test.
  */
@@ -31,7 +32,7 @@ const { version } = JSON.parse(await readFile(join(source, 'package.json'), 'utf
 await mkdir(scratch);
 const compiled = join(scratch, 'compiled');
 await mkdir(compiled);
-for (const mode of ['deny', 'allow', 'manager', 'protocol', 'manager-races', 'watchdog']) {
+for (const mode of ['deny', 'allow', 'manager', 'protocol', 'manager-races', 'manager-ready-exit', 'watchdog']) {
   await mkdir(join(scratch, `profile-${mode}`), { mode: 0o700 });
   await mkdir(join(scratch, `crashes-${mode}`), { mode: 0o700 });
   await mkdir(join(scratch, `runtime-${mode}`), { mode: 0o700 });

@@ -533,7 +533,19 @@ export class PythonManager {
           if (this.process !== child) throw new Error('Python backend process exited before becoming ready');
           const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
           this.sendLog('info', `Python backend is ready! (took ${elapsed}s)`);
-          return;
+          // Log delivery is synchronous and may run other lifecycle callbacks.
+          // Require a fresh authenticated response after notification before
+          // publishing readiness. A child can exit before Node has dispatched
+          // its process event; an old successful probe must not authorize it.
+          this.assertStartupActive(signal);
+          if (this.process === child && this.announcedPort === announcedPort &&
+              await this.checkAuthenticatedReady(announcedPort, signal)) {
+            this.assertStartupActive(signal);
+            if (this.process !== child || this.announcedPort !== announcedPort) {
+              throw new Error('Python backend process exited before becoming ready');
+            }
+            return;
+          }
         }
       } catch {
         // Ignore errors, keep trying

@@ -19,12 +19,6 @@
   },
   {
     "classname": "src/api/pythonManager.test.ts",
-    "name": "remaining native backend process qualification > rejects an owned backend root exit between actual authenticated readiness and startup completion (requires reproducing the native readiness race)",
-    "message": "",
-    "reason": "requires reproducing the native readiness race"
-  },
-  {
-    "classname": "src/api/pythonManager.test.ts",
     "name": "remaining native backend process qualification > rejects within bounded deadline when a genuine owned tree cannot terminate (requires safely reproducible real process-tree failure)",
     "message": "",
     "reason": "requires safely reproducible real process-tree failure"
