@@ -331,7 +331,9 @@ def test_significant_powers_find_the_measured_energy_selected_peaks(state_manage
     assert data["n_significant"] == len(indices) == 2
     best = data["rows"][0]
     assert best["index"] == int(indices[np.argmin(p_values)])
-    assert best["frequency"] == spectrum.freq[best["index"]]
+    # The public overlay scalar is binary64; the index still selects
+    # the exact stored native Fourier frequency.
+    assert best["frequency"] == float(spectrum.freq[best["index"]])
     assert data["n_trials"] == spectrum.power.size == 791
     assert data["p_value_scope"] == "post-trial"
     by_index = dict(zip(indices.astype(int), p_values))

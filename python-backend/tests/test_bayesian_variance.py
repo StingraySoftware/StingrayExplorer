@@ -112,7 +112,10 @@ def test_tenth_exposure_excluded_from_origin():
         skip_checks=True,
     )
     curve.frac_exp = np.diff(clipped) / 30
-    assert curve.frac_exp[0] == 0.1
+    # The exact observed fraction is one tenth in the native array dtype.
+    # A Python literal is binary64, even on a binary128 clock ABI.
+    native = curve.frac_exp.dtype.type
+    assert curve.frac_exp[0] == native(1) / native(10)
     data = _inputs(curve)
     np.testing.assert_array_equal(data["retained"], [1, 2])
     assert np.longdouble(data["origin"]) == curve.time[1]

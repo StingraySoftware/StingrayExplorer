@@ -38,8 +38,12 @@ def test_m82_single_trial_and_corrected_peaks(filtered):
     assert saved["n_freq"] == 791
     independent = np.diff(np.searchsorted(times - events.gti[0, 0], np.arange(1585) / 16))
     direct = Powerspectrum(events.to_lc(1 / 16), norm="leahy")
-    np.testing.assert_array_equal(saved["freq"], direct.freq)
-    np.testing.assert_array_equal(saved["power"], direct.power)
+    # The stored native product must match direct Stingray exactly;
+    # the renderer payload is the declared binary64 representation.
+    np.testing.assert_array_equal(product.freq, direct.freq)
+    np.testing.assert_array_equal(product.power, direct.power)
+    np.testing.assert_array_equal(saved["freq"], np.asarray(direct.freq, dtype=float))
+    np.testing.assert_array_equal(saved["power"], np.asarray(direct.power, dtype=float))
     np.testing.assert_array_equal(product.power_err, direct.power_err)
     freq = np.fft.rfftfreq(1584, 1 / 16)[1:-1]
     power = 2 * abs(np.fft.rfft(independent)[1:-1]) ** 2 / independent.sum()
@@ -71,12 +75,14 @@ def test_m82_single_trial_and_corrected_peaks(filtered):
         if not filtered:
             assert len(indices) == (0 if correct else 7)
         for row, i in zip(data["rows"], indices, strict=True):
-            assert row["index"] == i and row["frequency"] == direct.freq[i]
-            assert row["power"] == row["leahy_power"] == direct.power[i]
-            assert row["p_value"] == p[index == i][0]
-            direct_log = stats.pds_logprobability(direct.power[i], ntrial=trials)
-            assert row["log_p_value"] == direct_log
-            assert row["sigma"] == stats.equivalent_gaussian_Nsigma_from_logp(direct_log)
+            assert row["index"] == i and row["frequency"] == float(direct.freq[i])
+            assert row["power"] == row["leahy_power"] == float(direct.power[i])
+            assert row["p_value"] == float(p[index == i][0])
+            # This statistical helper consumes the public binary64 Leahy
+            # power; the independent FFT probability is also checked below.
+            direct_log = stats.pds_logprobability(float(direct.power[i]), ntrial=trials)
+            assert row["log_p_value"] == float(direct_log)
+            assert row["sigma"] == float(stats.equivalent_gaussian_Nsigma_from_logp(direct_log))
             # Stingray raises (1 - survival) to the trial count. Half a unit
             # of roundoff there can grow by up to n in the final probability.
             prob = probabilities[i]
@@ -100,9 +106,10 @@ def test_m82_single_custom_rms_and_limit():
     counts = np.diff(np.searchsorted(times, np.arange(1585) / 16))
     photons = counts.sum()
     powers = 2 * abs(np.fft.rfft(counts)[1:-1]) ** 2 / photons
-    # Match the represented frequency centres used in Stingray comparisons.
-    # In particular, 594 * (1/99) is just above 6 Hz in binary64.
-    frequencies = np.arange(1, 792) * (1 / 99)
+    # Match the native represented Fourier grid independently. A clock-
+    # ABI may represent the centers at the requested band edge differently.
+    native = direct.freq.dtype.type
+    frequencies = np.arange(1, 792) * (native(1) / native(99))
     np.testing.assert_array_equal(frequencies, direct.freq)
     results = {}
     for action in ("band-rms", "modulation-upper-limit"):
@@ -134,7 +141,7 @@ def test_m82_single_custom_rms_and_limit():
     limit = results["modulation-upper-limit"]
     assert limit["band"] == [.25, 1] and limit["confidence"] == .95
     peak = np.argmax(np.where((frequencies >= .25) & (frequencies <= 1), powers, -np.inf))
-    assert peak == 43 and limit["peak_frequency"] == frequencies[peak]
+    assert peak == 43 and limit["peak_frequency"] == float(frequencies[peak])
     signal = brentq(lambda p: ncx2.cdf(powers[peak], 2, p) - .05, 0, 100)
     amp = np.sqrt(2 * signal / photons / .773) / np.sinc(frequencies[peak] / (2 * frequencies[-1]))
     # Older releases invert the quantile using a different iterative solver.
@@ -166,9 +173,11 @@ def test_m82_weak_bin_limit():
     phasors = np.exp(-2j * np.pi * ((643 * np.arange(len(counts))) % len(counts)) / len(counts))
     power = 2 * abs(counts @ phasors) ** 2 / photons
     direct = Powerspectrum(events.to_lc(1 / 16), norm="leahy")
-    np.testing.assert_array_equal(direct.freq[(direct.freq >= 6.493) & (direct.freq <= 6.497)],
-                                  [result["peak_frequency"]])
-    assert result["peak_frequency"] == direct.freq[642]
+    np.testing.assert_array_equal(
+        np.asarray(direct.freq[(direct.freq >= 6.493) & (direct.freq <= 6.497)], dtype=float),
+        [result["peak_frequency"]],
+    )
+    assert result["peak_frequency"] == float(direct.freq[642])
     np.testing.assert_allclose([result["peak_leahy_power"], direct.power[642]], power, rtol=2e-13)
     signal = brentq(lambda p: ncx2.cdf(power, 2, p) - .05, 0, 100)
     amplitude = np.sqrt(2 * signal / photons / .773) / np.sinc(643 / 791 / 2)

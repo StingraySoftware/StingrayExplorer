@@ -87,10 +87,12 @@ async def test_fixed_tapers(app, norm):
         curve, NW=3, norm=norm, adaptive=False, jackknife=True, low_bias=True
     )
     for key in ("freq", "power", "power_err", "eigvals"):
-        np.testing.assert_array_equal(data[key], getattr(direct, key))
-    np.testing.assert_array_equal(data["log_power_variance"], direct.jk_var_deg_freedom)
+        # Every public multitaper column is explicitly binary64; the
+        # independent native estimator below checks the unrounded math.
+        np.testing.assert_array_equal(data[key], np.asarray(getattr(direct, key), dtype=float))
+    np.testing.assert_array_equal(data["log_power_variance"], np.asarray(direct.jk_var_deg_freedom, dtype=float))
     freq, power, variance, eigen = independent(curve, 3, norm)
-    np.testing.assert_array_equal(data["freq"], freq)
+    np.testing.assert_array_equal(data["freq"], np.asarray(freq, dtype=float))
     np.testing.assert_allclose(data["eigvals"], eigen, rtol=1e-13)
     np.testing.assert_allclose(data["power"], power, rtol=1e-11, atol=1e-12)
     np.testing.assert_allclose(
@@ -136,19 +138,20 @@ async def test_adaptive_worker_record_and_ecsv(app, factor):
     params = table.meta["provenance"]["parameters"]
     assert params["rebin_factor"] == factor
     assert params["dropped_frequency_bins"] == len(direct.freq) % factor
-    assert params["native_df"] == direct.df
+    assert params["native_df"] == float(direct.df)
     if factor != 1:
         assert params["rebin_method"] == "mean"
         direct = direct.rebin(f=factor, method="mean")
-    assert params["df"] == direct.df == table.meta["df"]
+    assert params["df"] == float(direct.df) == table.meta["df"]
     for key, ref in (
         ("freq", direct.freq),
         ("power", direct.power),
         ("power_err", direct.power_err),
         ("log_power_variance", direct.jk_var_deg_freedom),
     ):
-        np.testing.assert_array_equal(restored[key], ref)
-        np.testing.assert_array_equal(table[key], ref)
+        expected = np.asarray(ref, dtype=float)
+        np.testing.assert_array_equal(restored[key], expected)
+        np.testing.assert_array_equal(table[key], expected)
     assert len(table) == 395 // factor
     assert len(record["eigvals"]) == 7
     assert table["freq"].unit == "Hz"
@@ -235,9 +238,18 @@ def test_implicit_interval_odd_grid_leaves_source_untouched():
     assert response["success"], response
     assert stored_gti(curve) is None
     assert any("odd" in item for item in response["warnings"])
-    direct = Multitaper(observed[:127], norm="leahy")
-    np.testing.assert_array_equal(response["data"]["freq"], direct.freq)
-    np.testing.assert_array_equal(response["data"]["power"], direct.power)
+    # Use the same explicit bin-width representation as the submitted
+    # Lightcurve. A slice of observed inherits the mission-native dt dtype
+    # and its FFT grid can round differently before the public projection.
+    reference = Lightcurve(
+        observed.time[:127], observed.counts[:127], dt=curve.dt,
+        mjdref=observed.mjdref, skip_checks=True,
+    )
+    direct = Multitaper(reference, norm="leahy")
+    expected_freq = np.fft.rfftfreq(127, float(curve.dt))[1:-1]
+    np.testing.assert_array_equal(direct.freq, expected_freq)
+    np.testing.assert_array_equal(response["data"]["freq"], np.asarray(direct.freq, dtype=float))
+    np.testing.assert_array_equal(response["data"]["power"], np.asarray(direct.power, dtype=float))
 
 
 @pytest.mark.asyncio
@@ -258,8 +270,8 @@ async def test_rxte_rebin_complete_groups(app, samples, factor):
 
     assert data["rebin_factor"] == factor
     assert data["dropped_frequency_bins"] == remainder
-    assert data["df"] == raw.df * factor
-    assert data["half_bandwidth_hz"] == 3 / (samples * curve.dt)
+    assert data["df"] == float(raw.df * factor)
+    assert data["half_bandwidth_hz"] == float(3 / (samples * curve.dt))
     np.testing.assert_allclose(data["eigvals"], eigen, rtol=1e-13)
     np.testing.assert_allclose(data["freq"], groups(freq).mean(axis=1), rtol=1e-14)
     np.testing.assert_allclose(data["power"], groups(power).mean(axis=1), rtol=1e-11, atol=1e-12)
@@ -274,8 +286,8 @@ async def test_rxte_rebin_complete_groups(app, samples, factor):
     if len(direct.freq) == count:
         assert data["rebin_grid"] == "Hz"
         for key in ("freq", "power", "power_err"):
-            np.testing.assert_array_equal(data[key], getattr(direct, key))
-        np.testing.assert_array_equal(data["log_power_variance"], direct.jk_var_deg_freedom)
+            np.testing.assert_array_equal(data[key], np.asarray(getattr(direct, key), dtype=float))
+        np.testing.assert_array_equal(data["log_power_variance"], np.asarray(direct.jk_var_deg_freedom, dtype=float))
     else:
         assert data["rebin_grid"] == "fourier_index"
         assert any("rounding" in warning for warning in data["warnings"])

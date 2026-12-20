@@ -33,7 +33,9 @@ def independent(record, counts, dt):
     phi = np.angle(x)
     mean = counts.mean() / dt
     direct = spectroscopy.waveform(-2 * np.pi * phase, mean, *rms, *phi)
-    assert record["frequency_hz"] == k / (n * dt)
+    # The public waveform frequency is a binary64 scalar. Retain the
+    # direct native calculation of the harmonic basis and covariance.
+    assert record["frequency_hz"] == float(k / (n * dt))
     np.testing.assert_allclose(
         [
             record[key]

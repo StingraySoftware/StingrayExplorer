@@ -148,7 +148,9 @@ def test_dynamical_times_match_the_actual_nonempty_fft_windows(requested, bins):
     )
     assert response["success"], response
     result = response["data"]
-    assert result["parameters"]["requested_dt"] == requested_dt
+    # A public analysis request/parameter is a binary64 scalar, even
+    # when its independently selected native photon clock is wider.
+    assert result["parameters"]["requested_dt"] == float(requested_dt)
     assert result["dt"] == dt
     assert result["requested_segment_size"] == requested
     assert result["segment_size"] == bins * dt
@@ -165,10 +167,14 @@ def test_dynamical_times_match_the_actual_nonempty_fft_windows(requested, bins):
         * abs(np.fft.fft(blocks, axis=1)[:, 1 : (bins + 1) // 2]) ** 2
         / blocks.sum(axis=1).mean()
     )
+    stored = state.get_spectrum_data("dynamic")
+    # Independently build the native FFT centers before the public binary64
+    # projection. For odd lengths the two arithmetic precisions can differ.
+    native = stored.freq.dtype.type
+    frequency = np.arange(1, (bins + 1) // 2) * (native(1) / (native(bins) * native(dt)))
+    np.testing.assert_array_equal(stored.freq, frequency)
     for product in (result, _preview(events, requested_dt, requested, "leahy")):
-        np.testing.assert_array_equal(
-            product["freq"], np.fft.fftfreq(bins, dt)[1 : (bins + 1) // 2]
-        )
+        np.testing.assert_array_equal(product["freq"], np.asarray(frequency, dtype=float))
         np.testing.assert_array_equal(
             product["time"], origin + (np.array(starts) + bins / 2) * dt
         )

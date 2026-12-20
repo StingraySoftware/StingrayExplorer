@@ -51,7 +51,10 @@ def test_uneven_rectangular_groups_use_all_original_cells_once(measured_dynamic)
     ):
         np.testing.assert_array_equal(
             metadata[key],
-            [[axis[i], axis[j - 1]] for i, j in zip(indices, indices[1:])],
+            # The display metadata explicitly serializes the original
+            # endpoints to binary64; the measured source is not changed.
+            [[float(axis[i]), float(axis[j - 1])]
+             for i, j in zip(indices, indices[1:])],
         )
     np.testing.assert_allclose(
         result["freq"],

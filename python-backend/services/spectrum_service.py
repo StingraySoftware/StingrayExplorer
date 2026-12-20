@@ -1413,10 +1413,13 @@ class SpectrumService(BaseService):
                 raise ValueError(
                     "The lower frequency must be below the upper frequency"
                 )
-            freq = np.asarray(spectrum.freq, dtype=float)
+            # Match Stingray's actual center-selected bin membership. A
+            # binary64 display coordinate can round a native frequency
+            # just outside the requested band onto its boundary.
+            freq = np.asarray(spectrum.freq)
             widths = frequency_bin_widths(spectrum)
-            low_edge = float(freq[0] - widths[0] / 2)
-            high_edge = float(freq[-1] + widths[-1] / 2)
+            low_edge = freq[0] - widths[0] / 2
+            high_edge = freq[-1] + widths[-1] / 2
             if min_freq < low_edge or max_freq > high_edge:
                 raise ValueError(
                     f"The band {min_freq:g}-{max_freq:g} Hz is outside the "

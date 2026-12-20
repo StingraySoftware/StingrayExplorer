@@ -210,7 +210,11 @@ def test_rebin_resolves_mission_epoch_roundoff_without_bridging_gap():
     np.testing.assert_allclose(
         result["power"], [powers[:2].mean(), powers[3:].mean()], rtol=1e-14
     )
-    np.testing.assert_array_equal(result["time"], [times[:2].mean(), times[3:].mean()])
+    # The diagnostic table returns binary64 group centers; keep the
+    # independent native mission-window means before that public rounding.
+    np.testing.assert_array_equal(
+        result["time"], [float(times[:2].mean()), float(times[3:].mean())]
+    )
     assert result["df"] == 2 / (5 * dt)
     assert result["window_duration"] == pytest.approx(10 * dt)
 

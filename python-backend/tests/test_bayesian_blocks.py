@@ -83,7 +83,9 @@ async def test_exhaustive_blocks(app, kind):
         high = chi2.isf(norm.sf(1), 2 * n + 2) / 2
         assert data["counts"][row] == n
         assert data["exposure"][row] == duration
-        assert data["rate"][row] == n / duration
+        # The table's public rate is binary64. The measured exposure and
+        # independent Poisson partition above retain native clock precision.
+        assert data["rate"][row] == float(n / duration)
         assert data["rate_low"][row] == pytest.approx(low / duration, rel=1e-12)
         assert data["rate_high"][row] == pytest.approx(high / duration, rel=1e-12)
         assert data["start"][row] == (i - 0.5) * curve.dt

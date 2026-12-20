@@ -76,7 +76,13 @@ def capture_odd_grid():
     assert np.all(counts.sum(axis=1) > 0)
     expected = 2 * abs(np.fft.rfft(counts, axis=1)[:, 1:-1]) ** 2 / counts.sum(axis=1).mean()
     np.testing.assert_array_equal(stored.freq, direct.freq)
-    np.testing.assert_array_equal(stored.freq, np.fft.rfftfreq(samples, dt)[1:-1])
+    # The separate native direct Stingray check above is exact. The
+    # NumPy binary64 FFT grid has one rounded step; compare its independent
+    # arithmetic to the native-precision grid within one binary64 epsilon.
+    np.testing.assert_allclose(
+        stored.freq, np.fft.rfftfreq(samples, dt)[1:-1],
+        rtol=np.finfo(float).eps, atol=0,
+    )
     np.testing.assert_array_equal(stored.time, (np.arange(windows) + .5) * duration)
     np.testing.assert_array_equal(stored.time, direct.time)
     np.testing.assert_allclose(stored.dyn_ps, direct.dyn_ps, rtol=2e-12, atol=1e-13)
@@ -103,8 +109,15 @@ def test_rxte_dynamical_odd_grid_capture():
                           "src/test/rxteDynamicalOdd.json").read_bytes())
     for key in ("observation_sha256", "intervals", "photons_per_window"):
         assert json.loads(json.dumps(captured[key])) == fixture[key]
-    for key in ("freq", "time", "shape"):
+    for key in ("time", "shape"):
         np.testing.assert_array_equal(captured["legacy"][key], fixture["legacy"][key])
+    # The historical capture was generated with a binary64 FFT step, and
+    # its exact stored coordinates stay unchanged. A wider native FFT step
+    # rounded into the public array today can differ by one binary64 ULP.
+    samples = round(captured["request"]["segment_size"] / captured["request"]["dt"])
+    historical_freq = np.fft.rfftfreq(samples, captured["request"]["dt"])[1:-1]
+    np.testing.assert_array_equal(fixture["legacy"]["freq"], historical_freq)
+    np.testing.assert_array_max_ulp(captured["legacy"]["freq"], historical_freq, maxulp=1)
     np.testing.assert_allclose(captured["legacy"]["dyn_ps"], fixture["legacy"]["dyn_ps"],
                                rtol=2e-12, atol=1e-13)
 
