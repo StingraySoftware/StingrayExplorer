@@ -32,11 +32,27 @@
       ClearErrors
       ReadRegStr $0 HKCR ".srproj" ""
       ${If} ${Errors}
-        WriteRegStr SHELL_CONTEXT "${SRPROJECT_EXTENSION}" "" "${SRPROJECT_CLASS}"
-        WriteRegDWORD SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" SrprojDefaultOwned 1
+        ; A non-string default can also make ReadRegStr fail. Enumerate the
+        ; values so only a genuinely absent unnamed value can be claimed.
+        StrCpy $1 0
+        ${Do}
+          ClearErrors
+          EnumRegValue $0 HKCR ".srproj" $1
+          ${If} ${Errors}
+            WriteRegStr SHELL_CONTEXT "${SRPROJECT_EXTENSION}" "" "${SRPROJECT_CLASS}"
+            WriteRegDWORD SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" SrprojDefaultOwned 1
+            ${ExitDo}
+          ${EndIf}
+          ${If} $0 == ""
+            ${ExitDo}
+          ${EndIf}
+          IntOp $1 $1 + 1
+        ${Loop}
       ${ElseIf} $0 == "${SRPROJECT_CLASS}"
+        ClearErrors
         ReadRegStr $1 SHELL_CONTEXT "${SRPROJECT_EXTENSION}" ""
-        ${If} $1 == "${SRPROJECT_CLASS}"
+        ${IfNot} ${Errors}
+        ${AndIf} $1 == "${SRPROJECT_CLASS}"
           WriteRegDWORD SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" SrprojDefaultOwned 1
         ${EndIf}
       ${EndIf}
@@ -45,13 +61,25 @@
   ${EndIf}
 !macroend
 
+; Older NSIS versions check only for subkeys with /ifempty. Explicitly
+; protect any remaining values, including the unnamed default.
+!macro SRProjectDeleteEmptyKey KEY
+  ClearErrors
+  EnumRegValue $0 SHELL_CONTEXT "${KEY}" 0
+  ${If} ${Errors}
+    DeleteRegKey /ifempty SHELL_CONTEXT "${KEY}"
+  ${EndIf}
+!macroend
+
 ; Delete an individual string only if it still contains the value we installed.
 !macro SRProjectDeleteOwnedString KEY VALUE
+  ClearErrors
   ReadRegStr $0 SHELL_CONTEXT "${KEY}" ""
-  ${If} $0 == "${VALUE}"
+  ${IfNot} ${Errors}
+  ${AndIf} $0 == "${VALUE}"
     DeleteRegValue SHELL_CONTEXT "${KEY}" ""
   ${EndIf}
-  DeleteRegKey /ifempty SHELL_CONTEXT "${KEY}"
+  !insertmacro SRProjectDeleteEmptyKey "${KEY}"
 !macroend
 
 !macro unregisterFileAssociations
@@ -64,8 +92,8 @@
         !insertmacro SRProjectDeleteOwnedString "${SRPROJECT_EXTENSION}" "${SRPROJECT_CLASS}"
       ${EndIf}
       DeleteRegValue SHELL_CONTEXT "${SRPROJECT_EXTENSION}\OpenWithProgids" "${SRPROJECT_CLASS}"
-      DeleteRegKey /ifempty SHELL_CONTEXT "${SRPROJECT_EXTENSION}\OpenWithProgids"
-      DeleteRegKey /ifempty SHELL_CONTEXT "${SRPROJECT_EXTENSION}"
+      !insertmacro SRProjectDeleteEmptyKey "${SRPROJECT_EXTENSION}\OpenWithProgids"
+      !insertmacro SRProjectDeleteEmptyKey "${SRPROJECT_EXTENSION}"
       !insertmacro SRProjectDeleteOwnedString "${SRPROJECT_CLASS_KEY}\shell\open\command" "${SRPROJECT_COMMAND}"
       !insertmacro SRProjectDeleteOwnedString "${SRPROJECT_CLASS_KEY}\shell\open" "${SRPROJECT_OPEN}"
       !insertmacro SRProjectDeleteOwnedString "${SRPROJECT_CLASS_KEY}\shell" "open"
