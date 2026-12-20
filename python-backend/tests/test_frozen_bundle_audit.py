@@ -2,7 +2,7 @@
 
 import importlib.util
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import sys
 
 import pytest
@@ -65,6 +65,11 @@ def test_loader_executable_and_inherited_rpaths_resolve_inside_bundle(tmp_path):
     inherited = audit.resolve_rpath(
         "@loader_path/_internal", executable, executable, tmp_path
     )
+    system_rpath = audit.resolve_rpath(
+        "/System/Library/Frameworks", module, executable, tmp_path
+    )
+    assert system_rpath == PurePosixPath("/System/Library/Frameworks")
+    assert audit.is_system_path(system_rpath)
     assert (
         audit.resolve_dependency(
             "@loader_path/../science.dylib", module, executable, tmp_path, ()
@@ -79,7 +84,8 @@ def test_loader_executable_and_inherited_rpaths_resolve_inside_bundle(tmp_path):
     )
     assert (
         audit.resolve_dependency(
-            "@rpath/science.dylib", module, executable, tmp_path, (inherited,)
+            "@rpath/science.dylib", module, executable, tmp_path,
+            (system_rpath, inherited),
         )
         == target
     )
@@ -147,3 +153,5 @@ def test_system_frameworks_do_not_require_shared_cache_files_on_disk(tmp_path):
     assert not audit.is_system_path("/System/LibraryElsewhere/host.dylib")
     assert not audit.is_system_path("/usr/lib/../../opt/homebrew/lib/host.dylib")
     assert not audit.is_system_path("/System/Library/../../Users/build/host.dylib")
+    assert not audit.is_system_path(r"C:\System\Library\host.dylib")
+    assert not audit.is_system_path(r"\System\Library\host.dylib")

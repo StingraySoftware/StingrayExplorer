@@ -81,3 +81,54 @@ def test_ci_runs_the_hygiene_check():
     )
 
     assert "python scripts/check_repository_hygiene.py" in workflow
+
+
+def test_qualification_guard_allows_real_python_and_refuses_git():
+    # Install the same guard in a disposable process so ordinary test runs do
+    # not permanently prohibit Git for other tests in this module.
+    code = """
+import os
+import shutil
+import subprocess
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from conftest import _refuse_git
+sys.addaudithook(_refuse_git)
+
+child = subprocess.run(
+    [sys.executable, '-c', 'print("qualification child")'],
+    check=True, capture_output=True, text=True, timeout=30,
+)
+assert child.stdout.strip() == 'qualification child'
+
+def assert_git_refused(command, **kwargs):
+    try:
+        subprocess.run(command, check=True, capture_output=True, timeout=30, **kwargs)
+    except PermissionError as error:
+        assert str(error) == 'Git is disabled for this qualification run', str(error)
+    else:
+        raise AssertionError('The qualification guard allowed a direct Git subprocess')
+
+assert_git_refused(['git', '--version'])
+assert_git_refused(['GIT.EXE', '--version'])
+assert_git_refused(['git', '--version'], executable='git')
+git = shutil.which('git')
+if git:
+    assert_git_refused([git, '--version'])
+    if os.name == 'nt':
+        assert_git_refused(f'"{git}" --version')
+
+if os.name == 'nt':
+    # A quoted Windows executable with a separate argument containing spaces.
+    quoted = subprocess.run(
+        f'"{sys.executable}" -c "import sys; print(sys.argv[1])" "argument with spaces"',
+        check=True, capture_output=True, text=True, timeout=30,
+    )
+    assert quoted.stdout.strip() == 'argument with spaces'
+"""
+    completed = subprocess.run(
+        [sys.executable, "-B", "-c", code, str(Path(__file__).parent)],
+        capture_output=True, text=True, timeout=120,
+    )
+    assert completed.returncode == 0, f"stdout={completed.stdout!r} stderr={completed.stderr!r}"

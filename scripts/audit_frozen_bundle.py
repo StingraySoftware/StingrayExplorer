@@ -6,7 +6,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import platform
 import posixpath
 import re
@@ -32,7 +32,7 @@ DEPENDENCY_COMMANDS = {
     "LC_LOAD_UPWARD_DYLIB",
     "LC_LAZY_LOAD_DYLIB",
 }
-SYSTEM_ROOTS = (Path("/usr/lib"), Path("/System/Library"))
+SYSTEM_ROOTS = (PurePosixPath("/usr/lib"), PurePosixPath("/System/Library"))
 
 
 @dataclass(frozen=True)
@@ -64,7 +64,9 @@ def parse_load_commands(text):
 
 
 def is_system_path(path):
-    path = Path(posixpath.normpath(str(path)))
+    # Mach-O install names always use POSIX syntax, even when the lexical
+    # dependency audit is exercised on another host.
+    path = PurePosixPath(posixpath.normpath(str(path)))
     return path.is_absolute() and any(
         path.is_relative_to(root) for root in SYSTEM_ROOTS
     )
@@ -86,7 +88,8 @@ def resolve_rpath(value, image, executable, bundle):
     elif value == "@executable_path" or value.startswith("@executable_path/"):
         path = executable.parent / value.removeprefix("@executable_path").lstrip("/")
     elif is_system_path(value):
-        return Path(value)
+        # Shared-cache paths are install-name metadata, not disk lookups.
+        return PurePosixPath(value)
     else:
         # Even an absolute path inside today's bundle would break relocation.
         raise ValueError(f"Non-relocatable or unsupported Mach-O RPATH: {value}")
