@@ -19,9 +19,11 @@ const MAX_SELECTED_PATH_LENGTH = 4096;
 const MAX_FILE_GRANT_REQUEST_BYTES = 16 * 1024;
 export const DEFAULT_BACKEND_PORT = 8765;
 
-export function pixiPythonExecutable(appPath: string, platform: NodeJS.Platform): string {
+export function pixiPythonExecutable(appPath: string, platform: NodeJS.Platform, architecture?: NodeJS.Architecture): string {
   const paths = platform === 'win32' ? path.win32 : path.posix;
-  const environment = paths.join(appPath, '.pixi', 'envs', 'default');
+  const workspace = platform === 'win32' && architecture === 'arm64'
+    ? paths.join(appPath, 'platforms', 'windows-arm64') : appPath;
+  const environment = paths.join(workspace, '.pixi', 'envs', 'default');
   return platform === 'win32'
     ? paths.join(environment, 'python.exe')
     : paths.join(environment, 'bin', 'python');
@@ -473,7 +475,7 @@ export class PythonManager {
       // Development: run main.py from python-backend directory
       // The cwd is set to python-backend in the spawn call
       // Use only the checkout's configured Pixi interpreter.
-      const pixiPython = pixiPythonExecutable(app.getAppPath(), process.platform);
+      const pixiPython = pixiPythonExecutable(app.getAppPath(), process.platform, process.arch);
       return {
         pythonPath: pixiPython,
         args: ['main.py'],

@@ -1,0 +1,20 @@
+{
+  "hdf5": {
+    "version": "2.2.0",
+    "filename": "hdf5-2.2.0.tar.gz",
+    "url": "https://github.com/HDFGroup/hdf5/releases/download/2.2.0/hdf5-2.2.0.tar.gz",
+    "sha256": "1a1ab8209b35586fbc1aa279ba76d102130b95badcb20ca329587219112d8c16"
+  },
+  "pyerfa": {
+    "version": "2.0.1.5",
+    "filename": "pyerfa-2.0.1.5.tar.gz",
+    "url": "https://files.pythonhosted.org/packages/71/39/63cc8291b0cf324ae710df41527faf7d331bce573899199d926b3e492260/pyerfa-2.0.1.5.tar.gz",
+    "sha256": "17d6b24fe4846c65d5e7d8c362dcb08199dc63b30a236aedd73875cc83e1f6c0"
+  },
+  "tables": {
+    "version": "3.11.1",
+    "filename": "tables-3.11.1.tar.gz",
+    "url": "https://files.pythonhosted.org/packages/cc/a3/d213ebe7376d48055bd55a29cd9f99061afa0dcece608f94a5025d797b0a/tables-3.11.1.tar.gz",
+    "sha256": "78abcf413091bc7c1e4e8c10fbbb438d1ac0b5a87436c5b972c3e8253871b6fb"
+  }
+}

@@ -108,6 +108,10 @@ def validate_frozen_architecture(receipt, executable: Path) -> None:
             f"{receipt.get('platform')}/{receipt.get('architecture')}, "
             f"launcher reports {actual}"
         )
+    if sys.platform == "win32" and expected == "ARM64":
+        from windows_arm64_runtime import validate_native_frozen_images
+
+        validate_native_frozen_images(executable.parent)
 
 
 def normalize_frozen_bundle_modes(directory: Path) -> None:
@@ -166,6 +170,10 @@ def backend_sources():
             path.relative_to(BACKEND).parts
         )
     )
+    if sys.platform == "win32" and runtime_architecture() == "ARM64":
+        from windows_arm64_runtime import declared_inputs
+
+        sources.extend(path for path in declared_inputs() if path not in sources)
     return sorted(sources)
 
 
@@ -228,6 +236,15 @@ def build_backend(
         / ("stingray-backend.exe" if sys.platform == "win32" else "stingray-backend")
     )
     receipt_path = executable.parent / "build-receipt.json"
+    native_runtime_sha256 = None
+    if sys.platform == "win32" and runtime_architecture() == "ARM64":
+        from windows_arm64_runtime import FREEZE_TOOLS, verify_native_runtime
+
+        native_runtime_sha256 = verify_native_runtime()
+        if tools_directory.resolve() != FREEZE_TOOLS.resolve(strict=True):
+            raise ValueError(
+                "Use the verified native Windows ARM64 freeze-tool directory"
+            )
     digest = source_digest()
     versions = {
         name: importlib.metadata.version(name)
@@ -270,6 +287,8 @@ def build_backend(
     }
     if sys.platform == "win32":
         expected["host_architecture"] = platform.machine()
+    if native_runtime_sha256 is not None:
+        expected["windows_arm64_runtime_sha256"] = native_runtime_sha256
     if not force and executable.is_file() and receipt_path.is_file():
         existing = json.loads(receipt_path.read_text())
         if all(existing.get(key) == value for key, value in expected.items()):
@@ -297,6 +316,10 @@ def build_backend(
         check=False,
     )
     if tool_probe.returncode or json.loads(tool_probe.stdout) != pinned_tools:
+        if native_runtime_sha256 is not None:
+            raise RuntimeError(
+                "The verified native Windows ARM64 freeze tools changed during setup"
+            )
         subprocess.run(
             [
                 sys.executable,
@@ -342,6 +365,13 @@ def build_backend(
         )
     if runtime_distributions() != expected["runtime_distributions"]:
         raise RuntimeError("Scientific runtime dependencies changed while freezing.")
+    if (
+        native_runtime_sha256 is not None
+        and verify_native_runtime() != native_runtime_sha256
+    ):
+        raise RuntimeError(
+            "Native Windows ARM64 runtime provenance changed while freezing."
+        )
     normalize_frozen_bundle_modes(executable.parent)
     validate_frozen_architecture(expected, executable)
     if sys.platform == "darwin":
