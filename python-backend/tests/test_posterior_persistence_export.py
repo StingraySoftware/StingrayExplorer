@@ -931,6 +931,14 @@ def _component_sampling_seven_free_parameters_and_export(tmp_path):
     sampled = sampler.sample(request)
     assert sampled["success"], sampled
     record = loaded_state.get_analysis_result("posterior")
+    fitted = loaded_state.get_analysis_result("fit")
+    parent = loaded_state.get_spectrum_data("parent")
+    indices = fitted["input_snapshot"]["frequency_indices"]
+    _assert_numeric_array_equal(fitted["power"], parent.power[indices])
+    _assert_numeric_array_equal(record["power"], fitted["power"])
+    encoding = fitted.get("power_evaluation_encoding")
+    assert record["settings"]["effective"].get("power_evaluation_encoding") == encoding
+    evaluated_power = fit_power_for_scipy(fitted)
     project = tmp_path / "posterior.srproj"
     saved = ProjectService(loaded_state).save(
         str(project), make_grant(project, "write"), {}
@@ -939,14 +947,20 @@ def _component_sampling_seven_free_parameters_and_export(tmp_path):
     restored = StateManager()
     opened = ProjectService(restored).reopen(str(project), make_grant(project, "read"))
     assert opened["success"], opened
-    np.testing.assert_array_equal(
-        restored.get_analysis_result("posterior")["chain"], record["chain"]
-    )
+    restored_record = restored.get_analysis_result("posterior")
+    np.testing.assert_array_equal(restored_record["chain"], record["chain"])
+    _assert_numeric_array_equal(restored_record["power"], record["power"])
     path = tmp_path / "chain.ecsv"
     exported = _export(restored, path, "ecsv")
     assert exported["success"], exported
     table, metadata = _read_independently(path, "ecsv")
     assert metadata["psd_posterior"]["model"] == model
+    payload = reconstruct_export_metadata(metadata)["psd_posterior"]
+    np.testing.assert_array_equal(np.asarray(payload["power"], dtype=record["power"].dtype), record["power"])
+    assert payload["settings"]["effective"].get("power_evaluation_encoding") == encoding
+    if encoding is not None:
+        assert any(entry["path"] == ["psd_posterior", "power"]
+                   for entry in metadata["extended_precision"]["metadata"])
     assert len(table) == 640
     for i, key in enumerate(record["parameter_order"]):
         col = table["param_" + key]
@@ -959,7 +973,7 @@ def _component_sampling_seven_free_parameters_and_export(tmp_path):
         values = {**truth(model), **{key: row["param_" + key] for key in free}}
         mean = oracle(record["freq"], model, values)
         loglike = gamma.logpdf(
-            record["power"], record["m"], scale=mean / record["m"]
+            evaluated_power, record["m"], scale=mean / record["m"]
         ).sum()
         assert row["log_likelihood"] == pytest.approx(loglike, rel=2e-13)
         assert row["log_prior"] == pytest.approx(-7 * np.log(9.99))

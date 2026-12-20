@@ -281,17 +281,8 @@ def test_measured_fractional_fit_export_preserves_original_native_power(
     ).result()
 
 
-def _measured_fractional_fit_export(tmp_path, format_name):
-    state = _make_fitted_state(_observation(), norm="frac")
-    record = state.get_analysis_result("fit")
-    original = deepcopy(record)
-    path = tmp_path / f"fractional-fit.{format_name}"
-    response = _export(state, path, format_name)
-    assert response["success"], response
-    assert response["data"]["verified"]
-    assert response["data"]["verification"]["semantic_round_trip"]
-    assert response["data"]["result_id"] == original["result_id"]
-    table, metadata = _read_independently(path, format_name)
+def _assert_fit_export_observed_power_exact(table, metadata, original):
+    """Verify native measured ordinates, including lossless float64 residual parts."""
     encoding = original.get("power_evaluation_encoding")
     assert metadata.get("power_evaluation_encoding") == encoding
     assert metadata["psd_fit"].get("power_evaluation_encoding") == encoding
@@ -312,6 +303,20 @@ def _measured_fractional_fit_export(tmp_path, format_name):
     else:
         assert "power_residual1" not in table.colnames
         np.testing.assert_array_equal(table["power"], original["power"])
+
+
+def _measured_fractional_fit_export(tmp_path, format_name):
+    state = _make_fitted_state(_observation(), norm="frac")
+    record = state.get_analysis_result("fit")
+    original = deepcopy(record)
+    path = tmp_path / f"fractional-fit.{format_name}"
+    response = _export(state, path, format_name)
+    assert response["success"], response
+    assert response["data"]["verified"]
+    assert response["data"]["verification"]["semantic_round_trip"]
+    assert response["data"]["result_id"] == original["result_id"]
+    table, metadata = _read_independently(path, format_name)
+    _assert_fit_export_observed_power_exact(table, metadata, original)
     for key in ("freq", "model_power", "ratio"):
         np.testing.assert_array_equal(table[key], original[key])
     assert metadata["result_identity"]["result_id"] == original["result_id"]
@@ -500,16 +505,20 @@ def _psd_fit_export_keeps_original_normalization_units(
     destination = tmp_path / f"{norm}-fit.{format_name}"
     exported = _export(state, destination, format_name)
     assert exported["success"], exported
+    assert exported["data"]["verified"]
+    assert exported["data"]["verification"]["semantic_round_trip"]
+    assert exported["data"]["result_id"] == original["result_id"]
     table, metadata = _read_independently(destination, format_name)
     assert metadata["norm"] == norm
     assert table["freq"].unit == u.Hz
-    for column in ("power", "model_power", "component_noise"):
+    _assert_fit_export_observed_power_exact(table, metadata, original)
+    assert metadata["result_identity"]["result_id"] == original["result_id"]
+    assert (table["power"].unit or u.dimensionless_unscaled) == expected_unit
+    for column, values in (
+        ("model_power", original["model_power"]),
+        ("component_noise", original["components"]["noise"]),
+    ):
         assert (table[column].unit or u.dimensionless_unscaled) == expected_unit
-        values = (
-            original["components"]["noise"]
-            if column == "component_noise"
-            else original[column]
-        )
         np.testing.assert_array_equal(table[column], values)
     for column in ("ratio", "m"):
         assert table[column].unit in (None, u.dimensionless_unscaled)
