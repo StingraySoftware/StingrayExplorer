@@ -95,8 +95,12 @@ def test_window_capabilities_remain_derivable_without_installed_source(tmp_path)
     source.unlink()  # only this disposable copy; retain the real compiled code
     script = """
 import inspect, json, sys
+from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from stingray.utils import create_window
+sys.path.insert(1, sys.argv[2])
+from stingray import utils
+assert Path(utils.__file__).resolve() == (Path(sys.argv[1]) / 'stingray' / 'utils.pyc').resolve()
+create_window = utils.create_window
 try:
     inspect.getsource(create_window)
 except (OSError, TypeError):
@@ -107,7 +111,13 @@ from services.misc_service import MiscService
 from services.state_manager import StateManager
 print(json.dumps(MiscService(StateManager()).capabilities()))
 """
-    child = subprocess.run([sys.executable, "-B", "-c", script, str(tmp_path)], capture_output=True, text=True, timeout=90)
+    backend = Path(__file__).resolve().parents[1]
+    child = subprocess.run(
+        [sys.executable, "-B", "-c", script, str(tmp_path), str(backend)],
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
     assert child.returncode == 0, child.stderr
     result = json.loads(child.stdout.splitlines()[-1])
     assert result["success"]
