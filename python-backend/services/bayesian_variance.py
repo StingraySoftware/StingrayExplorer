@@ -100,9 +100,12 @@ def _inputs(curve):
 
 
 def _cumulative(log_density, grid):
-    cumulative = cumulative_trapezoid(
-        np.exp(log_density - log_density.max()), grid, initial=0
-    )
+    # The shifted density peaks at one. Underflow in its remote tails
+    # or their trapezoid areas is negligible on this fixed log grid.
+    with np.errstate(under="ignore"):
+        cumulative = cumulative_trapezoid(
+            np.exp(log_density - log_density.max()), grid, initial=0
+        )
     if not np.isfinite(cumulative[-1]) or cumulative[-1] <= 0:
         raise ValueError("The posterior cannot be normalized")
     return cumulative / cumulative[-1]
@@ -122,12 +125,17 @@ def _integrate(grid, pdfs, repeats, emit):
                 "progress",
                 (0.4 + 0.55 * i / len(LOG_SIGMA), "Integrating over mean rate"),
             )
-        kernel = np.exp(-0.5 * distance / sigma**2) / (np.sqrt(2 * np.pi) * sigma)
+        # With scatter bounded below by 0.01 dex, underflow in the
+        # Gaussian tails is far below the likelihood floor of 1e-100.
+        with np.errstate(under="ignore"):
+            kernel = np.exp(-0.5 * distance / sigma**2) / (np.sqrt(2 * np.pi) * sigma)
         probability = np.einsum("ij,kj->ik", kernel, pdfs) / len(grid)
         loglike = np.log(probability + 1e-100) @ repeats
         loglike[[0, -1]] -= np.log(2)
-        fine[i] = logsumexp(loglike)
-        coarse[i] = logsumexp(loglike[::2])
+        # Stable log-summation can also exponentiate negligible tails.
+        with np.errstate(under="ignore"):
+            fine[i] = logsumexp(loglike)
+            coarse[i] = logsumexp(loglike[::2])
     cdf = _cumulative(fine, LOG_SIGMA)
     change = max(
         np.max(abs(cdf - _cumulative(coarse, LOG_SIGMA))),

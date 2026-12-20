@@ -1,5 +1,7 @@
 """Bexvar regression checks through the service, process, grant and project paths."""
 
+import warnings
+
 from astropy.table import Table
 import numpy as np
 import pytest
@@ -36,7 +38,11 @@ def fit_and_export(root):
         expected_result_id=state.get_lightcurve_identity("m82_lc"),
         output_name="m82_variance",
     )
-    fit = VarianceService(state).run(request)
+    # Stingray's modeling module can enable NumPy underflow warnings in
+    # the application. The same measured posterior must still normalize.
+    with np.errstate(under="warn"), warnings.catch_warnings():
+        warnings.filterwarnings("error", message="underflow encountered in", category=RuntimeWarning)
+        fit = VarianceService(state).run(request)
     assert fit["success"], fit["message"]
     record = state.get_analysis_result("m82_variance")
     assert record["lightcurve_id"] == request.expected_result_id
