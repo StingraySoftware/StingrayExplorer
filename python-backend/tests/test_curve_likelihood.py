@@ -63,9 +63,24 @@ def test_rate_and_density_use_actual_live_time_once(adjusted):
     assert data["mean_error"] == pytest.approx(np.sqrt(raw[idx].sum()) / exposure.sum())
     np.testing.assert_array_equal(data["bin_index"], idx)
     np.testing.assert_array_equal(data["exposure"], exposure)
-    np.testing.assert_allclose(
-        data["log_density"], poisson.logpmf(raw[idx], rate * exposure)
-    )
+    # The observed live-time fractions are exact binary intervals. SciPy's
+    # Poisson logpmf has no native binary128 xlogy loop, so evaluate its
+    # reference on the same portable model inputs after proving exposure
+    # conversion is exact. Independently evaluate the density in native
+    # precision from the measured counts and their log-factorials.
+    portable_exposure = exposure.astype(np.float64)
+    np.testing.assert_array_equal(portable_exposure.astype(exposure.dtype), exposure)
+    counts = raw[idx]
+    expected = rate * exposure
+    log_factorials = np.asarray([
+        np.log(np.arange(1, count + 1, dtype=np.longdouble)).sum()
+        for count in counts
+    ], dtype=np.longdouble)
+    independent = counts * np.log(expected) - expected - log_factorials
+    scipy_reference = poisson.logpmf(counts, float(rate) * portable_exposure)
+    np.testing.assert_allclose(scipy_reference, independent, rtol=2e-13, atol=2e-13)
+    np.testing.assert_allclose(data["log_density"], independent, rtol=2e-13, atol=2e-13)
+    assert data["log_likelihood"] == pytest.approx(float(independent.sum()), rel=2e-13, abs=2e-13)
     assert data["log_likelihood"] == pytest.approx(sum(data["log_density"]))
 
 

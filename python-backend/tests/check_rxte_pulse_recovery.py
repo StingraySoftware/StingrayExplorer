@@ -18,7 +18,14 @@ from tests.mission_rxte import reference_events
 
 
 def _scores(times, grid):
-    direct = [z_n_events(pulse_phase(times, float(f)), 1) for f in grid]
+    # The measured GTI-relative offsets are exact binary64 values even on
+    # extended-precision hosts. Match the application's Stingray phase input
+    # after proving conversion is lossless; Numba's z_n_events array signature
+    # cannot consume binary128 phases. The independent complex sum retains
+    # every native input bit, without sharing this direct-API conversion.
+    portable = times.astype(np.float64)
+    np.testing.assert_array_equal(portable.astype(times.dtype), times)
+    direct = [z_n_events(pulse_phase(portable, float(f)), 1) for f in grid]
     # No library folding or phase reduction in the reference calculation.
     sums = np.exp(2j * np.pi * np.outer(grid, times)).sum(axis=1)
     independent = 2 * abs(sums)**2 / len(times)

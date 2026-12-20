@@ -52,7 +52,15 @@ def check_response(source, result, runs, delay=80, width=40, height=0.1):
 def check_relativistic(source, product):
     """Check the tutorial preset at 1/8 s against explicit two-peak weights."""
     assert source.dt == product.dt == 0.125
-    sim = Simulator(dt=source.dt, N=len(source.time), mean=source.meancounts, rms=0)
+    # The service evaluates the documented tutorial kernel on a float64
+    # grid and driver. Prove these particular measured inputs are exactly
+    # representable before using the identical direct Stingray API, even
+    # when the source's native time representation has 113 significant bits.
+    dt = float(source.dt)
+    assert np.longdouble(dt) == source.dt
+    driver = np.asarray(source.counts, dtype=np.float64)
+    np.testing.assert_array_equal(driver.astype(source.counts.dtype), source.counts)
+    sim = Simulator(dt=dt, N=len(source.time), mean=float(driver.mean()), rms=0)
     kernel = sim.relativistic_ir(t1=3, t2=4, t3=10, p1=1, p2=1.4, rise=0.6, decay=0.1)
     # Stingray includes both endpoints on each exponential grid and
     # appends the first peak separately, so the support has 81 samples.
@@ -60,7 +68,7 @@ def check_relativistic(source, product):
     tail = [np.exp(-0.1 * (i * 48 / 47)) for i in range(48)]
     weights = np.array([0] * 24 + [1] + rise + tail)
     np.testing.assert_allclose(kernel, weights, rtol=2e-14)
-    direct = sim.simulate(source.counts, kernel, "full")
+    direct = sim.simulate(driver, kernel, "full")
     expected = direct.counts[80:len(source.time)]
     samples = source.counts[np.arange(80, len(source.time))[:, None] - np.arange(81)]
     np.testing.assert_array_equal(product.time, source.time[80:])
@@ -78,7 +86,8 @@ def check_relativistic(source, product):
     assert params["response_parameters"] == dict(
         t1=3, t2=4, t3=10, p1=1, p2=1.4, rise=0.6, decay=0.1
     )
-    assert params["response_gain"] == np.sum(kernel)
+    assert params["response_gain"] == float(np.sum(kernel))
+    np.testing.assert_allclose(params["response_gain"], np.sum(weights, dtype=np.longdouble), rtol=2e-14)
     assert "delay_bins" not in params
     return weights
 
