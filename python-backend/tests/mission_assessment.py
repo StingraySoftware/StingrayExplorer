@@ -1,9 +1,14 @@
 """Measured M82 fit parents shared by native and live assessment regressions."""
 
+import warnings
+
+import numpy as np
+from stingray import AveragedPowerspectrum
+
 from services.modeling_service import ModelingService
 from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
-from tests.mission_rxte import load_observation
+from tests.mission_rxte import load_observation, reference_events
 
 
 def assessment_fits():
@@ -14,7 +19,22 @@ def assessment_fits():
     )
     assert created["success"], created
     source = state.get_spectrum_data("spectrum")
-    assert any("resolution" in msg for msg in source.result_identity["warnings"])
+    # The detector-aligned dt is exact. Older Stingray versions may emit no
+    # resolution advisory; use the installed version's actual direct result.
+    raw = reference_events()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        curve = raw.to_lc(dt=0.125)
+        direct = AveragedPowerspectrum.from_lightcurve(
+            curve, segment_size=8, norm="leahy", silent=True
+        )
+    expected_warnings = list(dict.fromkeys(str(item.message) for item in caught))
+    assert (
+        created["warnings"] == source.result_identity["warnings"] == expected_warnings
+    )
+    for key in ("freq", "power", "power_err", "gti"):
+        np.testing.assert_array_equal(getattr(source, key), getattr(direct, key))
+    assert source.m == direct.m == 12
     common = {
         "noise": {"value": 2.0, "lower": 0.01, "upper": 100.0, "fixed": False},
         "continuum_amplitude": {
@@ -73,5 +93,10 @@ def assessment_fits():
         }
     )
     assert alternative["success"], alternative
+    for name in ("null_fit", "alternative_fit"):
+        record = state.get_analysis_result(name)
+        assert (
+            record["input_snapshot"]["parent_identity"]["warnings"] == expected_warnings
+        )
+        assert set(expected_warnings) <= set(record["warnings"])
     return state
-

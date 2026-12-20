@@ -210,7 +210,7 @@ async def test_catalog_preserves_scientific_inputs_and_reports_matching_posterio
             assert entry["parent"] == originals[name]["parent"]
             assert entry["parameters"] == originals[name]["parameters"]
             assert entry["n_bins"] == len(originals[name]["freq"])
-            assert any("resolution" in msg for msg in entry["warnings"])
+            assert entry["warnings"] == originals[name]["warnings"]
         posterior = catalog["data"]["posteriors"]
         assert len(posterior) == 1
         assert posterior[0]["eligible"] and posterior[0]["reason"] is None
@@ -292,27 +292,28 @@ async def test_refusal_preserves_known_warnings_without_leaking_replaced_identit
     app = _app_with_inputs(canonical_inputs)
     state = app.state.state_manager
     request = _stored_request(state)
-    inherited = next(msg for msg in state.get_spectrum_data("spectrum").result_identity["warnings"]
-                     if "resolution" in msg)
-    alternative_warning = next(msg for msg in state.get_analysis_result("alternative_fit")["warnings"]
-                               if "QPO" in msg)
+    inherited = state.get_spectrum_data("spectrum").result_identity["warnings"]
+    null_warnings = state.get_analysis_result("null_fit")["warnings"]
+    alternative_warnings = state.get_analysis_result("alternative_fit")["warnings"]
+    posterior_warnings = state.get_analysis_result("null_posterior")["warnings"]
+    assert set(inherited) <= set(null_warnings) & set(alternative_warnings)
+    known_warnings = list(dict.fromkeys([*null_warnings, *alternative_warnings, *posterior_warnings]))
+    stale_warnings = list(dict.fromkeys([*null_warnings, *posterior_warnings]))
+    alternative_warning = next(msg for msg in alternative_warnings if "QPO" in msg)
+    assert alternative_warning not in stale_warnings
     assert state.remove_spectrum_data("spectrum")
     before = state.workspace_status()
     async with client_for(app) as client:
         known = await _refused(client, "/api/modeling/assess", request)
-        assert inherited in known.json().get(
-            "warnings", []
-        )
+        assert known.json().get("warnings", []) == known_warnings
         assert alternative_warning in known.json().get("warnings", [])
         stale = await _refused(
             client,
             "/api/modeling/assess",
             {**request, "expected_alternative_fit_id": str(uuid4())},
         )
+        assert stale.json().get("warnings", []) == stale_warnings
         assert alternative_warning not in stale.json().get("warnings", [])
-        assert inherited in stale.json().get(
-            "warnings", []
-        )
         all_stale = await _refused(
             client,
             "/api/modeling/assess",
