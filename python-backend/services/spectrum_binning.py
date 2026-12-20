@@ -107,7 +107,74 @@ def _restore_hz(child, parent, expected):
             _restore_hz(getattr(child, field), auto, expected)
 
 
-def rebin_linear_spectrum(spectrum, factor, warnings):
+NATIVE_LINEAR_INDEX_GEOMETRY = "fourier_index"
+
+
+def linear_group_edges(grid, width, factor, complete):
+    """The native source and Stingray's actual candidate linear boundaries."""
+    edges = np.hstack([grid, grid[-1] + width])
+    step = factor * width
+    actual = np.arange(edges[0], edges[-1] + step, step)[:complete + 1]
+    expected = edges[np.arange(complete + 1) * int(factor)]
+    return edges, actual, expected
+
+
+def native_index_centers(first, resolution, factor, length):
+    """Reconstruct Stingray's integer-grid midpoint conversion exactly."""
+    centers = np.arange(length, dtype=float) * int(factor) + (int(factor) + 1) / 2
+    return first + (centers - 1.) * resolution
+
+
+def native_linear_index_required(spectrum, factor, physical):
+    """Authorize new index rebin only for proven original wider PSDs.
+
+    This is distinct from the existing group-count correction: Stingray may
+    return the correct count while its rounded edges spill fractional powers
+    between groups. Model likelihoods require genuinely disjoint Fourier bins.
+    """
+    if not float(factor).is_integer() or factor < 1:
+        return False
+    grid = np.asarray(spectrum.freq)
+    power_dtype = np.asarray(spectrum.power).dtype
+    complete = len(grid) // int(factor)
+    if (
+        grid.dtype.kind != "f"
+        or power_dtype.kind != "f"
+        or np.finfo(grid.dtype).nmant <= np.finfo(np.float64).nmant
+        or np.finfo(power_dtype).nmant <= np.finfo(np.float64).nmant
+        or len(physical.freq) != complete
+        or not complete
+    ):
+        return False
+    edges, actual, expected = linear_group_edges(grid, spectrum.df, factor, complete)
+    if not np.all(np.diff(edges) > 0) or np.array_equal(actual, expected):
+        return False
+    # The wider normalization and original positive Fourier grid must both
+    # pass the existing strict scientific identity/evaluation proofs.
+    from .modeling_service import (
+        eligible_psd, frequency_grid_encoding, power_evaluation_encoding,
+    )
+
+    try:
+        _, evaluated, _, _ = eligible_psd(spectrum)
+        return (
+            frequency_grid_encoding(grid, evaluated) is not None
+            and power_evaluation_encoding(spectrum) is not None
+        )
+    except ValueError:
+        return False
+
+
+def indexed_linear_rebin(spectrum, factor, expected):
+    """Run Stingray on exact whole Fourier indices and restore native Hz."""
+    grid = np.arange(1, len(spectrum.freq) + 1, dtype=float)
+    indexed = _indexed_spectrum(spectrum, grid)
+    result = indexed.rebin(f=factor)
+    _restore_hz(result, spectrum, expected)
+    return result
+
+
+def rebin_linear_spectrum(spectrum, factor, warnings, *, settings=None):
     """Use Stingray, preserving full integer groups at rounded endpoints."""
     # The first positional argument is spacing in Hz, not a factor.
     result = spectrum.rebin(f=factor)
@@ -115,14 +182,15 @@ def rebin_linear_spectrum(spectrum, factor, warnings):
         return result
     expected = len(spectrum.freq) // int(factor)
     if len(result.freq) == expected:
-        return result
+        if settings is None or not native_linear_index_required(spectrum, factor, result):
+            return result
+        # Preserve the old unmarked path for archival replay. Only a new
+        # producer records that the native physical edges needed correction.
+        settings["linear_bin_geometry"] = NATIVE_LINEAR_INDEX_GEOMETRY
     # In rebin_data a duration ratio of e.g. 8.999999999999998 can
     # discard the entire ninth group. On a regular grid, translation
     # and scaling to bin indices preserve exactly the same membership.
-    grid = np.arange(1, len(spectrum.freq) + 1, dtype=float)
-    indexed = _indexed_spectrum(spectrum, grid)
-    result = indexed.rebin(f=factor)
-    _restore_hz(result, spectrum, expected)
+    result = indexed_linear_rebin(spectrum, factor, expected)
     warnings.append(
         "Corrected frequency edge rounding by running Stingray on Fourier "
         "bin indices and restoring the grouped frequencies in Hz."

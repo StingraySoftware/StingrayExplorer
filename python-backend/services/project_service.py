@@ -423,7 +423,9 @@ def _validate_marked_fit_source(fit, spectrum, identity, spectra, state_manager)
             # authority to run a new grouping/likelihood against a missing root.
             from .modeling_service import frequency_grid_encoding
             from .psd_groups import geometry, require_unmasked_spectrum
-            from .spectrum_binning import frequency_bin_widths
+            from .spectrum_binning import (
+                frequency_bin_widths, native_index_centers, NATIVE_LINEAR_INDEX_GEOMETRY,
+            )
             from .spectrum_products import _public_lineage
 
             require_unmasked_spectrum(spectrum)
@@ -435,11 +437,14 @@ def _validate_marked_fit_source(fit, spectrum, identity, spectra, state_manager)
             resolution = grouping["fourier_resolution"]
             parameters = identity["provenance"].get("parameters") or {}
             factor = parameters.get("rebin_factor")
+            indexed_geometry = "linear_bin_geometry" in parameters
             widths = frequency_bin_widths(spectrum) / resolution
             message = "The archived grouped spectrum bins disagree with the PSD fit"
             if (
                 _public_lineage(identity) != fit["input_snapshot"]["parent_identity"]
                 or parameters.get("log") is not False
+                or indexed_geometry
+                and parameters["linear_bin_geometry"] != NATIVE_LINEAR_INDEX_GEOMETRY
                 or frequency.ndim != 1
                 or power.shape != frequency.shape
                 or selected.stop > len(frequency)
@@ -458,7 +463,7 @@ def _validate_marked_fit_source(fit, spectrum, identity, spectra, state_manager)
             counts = np.full(frequency.shape, int(factor), dtype=np.int64)
             evaluated = frequency.astype(np.float64)
             encoding = frequency_grid_encoding(frequency, evaluated, grouped=True)
-            if encoding is not None:
+            if encoding is not None or indexed_geometry:
                 # The original Fourier centers can still be reconstructed from
                 # the retained grouped spectrum's FFT geometry, in native precision.
                 native = frequency.dtype.type
@@ -466,8 +471,11 @@ def _validate_marked_fit_source(fit, spectrum, identity, spectra, state_manager)
                     raise ValueError(message)
                 fundamental = native(1) / (native(spectrum.n) * native(spectrum.dt))
                 width = fundamental * int(factor)
-                center = (fundamental - 0.5 * fundamental) + 0.5 * width
-                expected = np.arange(len(frequency)) * width + center
+                if indexed_geometry:
+                    expected = native_index_centers(fundamental, fundamental, factor, len(frequency))
+                else:
+                    center = (fundamental - 0.5 * fundamental) + 0.5 * width
+                    expected = np.arange(len(frequency)) * width + center
                 if (
                     float(fundamental) != resolution
                     or spectrum.df != width

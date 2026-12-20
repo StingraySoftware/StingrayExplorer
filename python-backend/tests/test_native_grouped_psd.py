@@ -1,6 +1,6 @@
 """Exact group proofs on measured RXTE M82 native fractional spectra."""
 
-from copy import deepcopy
+from copy import copy, deepcopy
 
 import numpy as np
 import pytest
@@ -8,6 +8,7 @@ from stingray import AveragedPowerspectrum
 
 from services.fit_products import power_rounding_bounds
 from services.psd_groups import _native_linear_replay, group_power_evaluation_encoding, verify_source
+from services.spectrum_binning import rebin_linear_spectrum, repair_legacy_power_errors
 from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
 from tests.mission_rxte import load_observation, reference_events
@@ -28,6 +29,7 @@ def measured_groups(dt, segment, factor, log=False):
     direct = AveragedPowerspectrum.from_events(
         reference_events(), dt=dt, segment_size=segment, norm="frac", silent=True,
     )
+    np.testing.assert_array_equal(original.freq, direct.freq)
     np.testing.assert_array_equal(original.power, direct.power)
     np.testing.assert_array_equal(original.unnorm_power, direct.unnorm_power)
     return state, original, groups
@@ -37,7 +39,9 @@ def is_wider(values):
     return not np.array_equal(values, values.astype(np.float64).astype(values.dtype))
 
 
-@pytest.mark.parametrize("dt,segment,factor", [(1/16, 8, 2), (1/16, 8, 4), (1/8, 4.75, 4)])
+@pytest.mark.parametrize("dt,segment,factor", [
+    (1/16, 8, 2), (1/16, 8, 4), (1/8, 4.75, 4), (0.1, 6, 2),
+])
 def test_exact_native_linear_groups_and_selected_power_proof(dt, segment, factor):
     state, original, groups = measured_groups(dt, segment, factor)
     identity = original.result_identity["result_id"]
@@ -48,7 +52,26 @@ def test_exact_native_linear_groups_and_selected_power_proof(dt, segment, factor
     np.testing.assert_array_equal(counts, np.full(len(power), factor))
     np.testing.assert_array_equal(power, groups.power)
     np.testing.assert_array_equal(frequency, groups.freq.astype(frequency.dtype))
-    direct = original.rebin(f=factor)
+    params = groups.result_identity["provenance"]["parameters"]
+    indexed = params.get("linear_bin_geometry") == "fourier_index"
+    physical = original.rebin(f=factor)
+    if indexed:
+        grid = np.asarray(original.freq)
+        edges = np.append(grid, grid[-1] + original.df)
+        physical_edges = np.arange(edges[0], edges[-1] + factor * original.df, factor * original.df)
+        assert len(physical.freq) == len(power)
+        assert not np.array_equal(physical_edges[:len(power)+1], edges[np.arange(len(power)+1)*factor])
+        # Independent actual Stingray reference on exact integer indices.
+        index_view = copy(original)
+        index_view.freq = np.arange(1, len(grid)+1, dtype=float)
+        index_view.df = 1.
+        direct = index_view.rebin(f=factor)
+        expected_centers = grid[0] + (direct.freq - 1.) * original.df
+        np.testing.assert_array_equal(groups.freq, expected_centers)
+        raw = np.asarray(original.unnorm_power)[:len(power)*factor].reshape(-1, factor)
+        np.testing.assert_array_equal(groups.unnorm_power, raw.mean(axis=1))
+    else:
+        direct = physical
     np.testing.assert_array_equal(groups.power, direct.power)
     np.testing.assert_array_equal(groups.unnorm_power, direct.unnorm_power)
     independent = original.power[:len(power)*factor].reshape(-1, factor).mean(axis=1)
@@ -57,9 +80,17 @@ def test_exact_native_linear_groups_and_selected_power_proof(dt, segment, factor
         method = groups.result_identity["provenance"]["parameters"].get(
             "linear_error_propagation", "upstream_quadrature"
         )
-        reconstructed = _native_linear_replay(original, factor, producer_error_method=method)
+        reconstructed = _native_linear_replay(
+            original, factor, producer_error_method=method, indexed_geometry=indexed,
+        )
         for field in ("power_err", "unnorm_power_err"):
-            np.testing.assert_array_equal(getattr(reconstructed, field), getattr(groups, field))
+            actual_errors = np.asarray(getattr(groups, field))
+            np.testing.assert_array_equal(getattr(reconstructed, field), actual_errors)
+            if indexed:
+                source_errors = np.asarray(getattr(original, field))[:len(power)*factor]
+                independent_errors = np.hypot.reduce(source_errors.reshape(-1, factor), axis=1) / factor
+                np.testing.assert_allclose(actual_errors, independent_errors,
+                                           rtol=2*np.finfo(actual_errors.dtype).eps, atol=0)
         assert proof["normalization_proof"] == "grouped_linear_native_exact"
         assert proof["normalization"] == "frac"
         assert proof["source_precision_bits"] == np.finfo(power.dtype).nmant + 1
@@ -83,11 +114,39 @@ def test_exact_native_linear_groups_and_selected_power_proof(dt, segment, factor
 def test_wider_native_groups_reject_rounded_shared_linear_edges():
     state, original, groups = measured_groups(1/8, 4.75, 2)
     if is_wider(original.power):
-        with pytest.raises(ValueError, match="exact whole-bin boundaries"):
-            verify_source(state, groups, with_power_encoding=True)
+        producer = groups.result_identity["parameters"]
+        if producer.get("linear_bin_geometry") == "fourier_index":
+            # This actual new producer can be fitted because its groups do
+            # not share powers. Replay of a historical unmarked direct
+            # Stingray producer must still refuse the unaligned geometry.
+            assert verify_source(state, groups, with_power_encoding=True)[-1]
+            warnings = []
+            legacy = rebin_linear_spectrum(original, 2, warnings)
+            params = dict(rebin_factor=2, log=False, output_name="legacy", norm=original.norm)
+            if repair_legacy_power_errors(original, legacy, 2):
+                params["linear_error_propagation"] = "weighted_quadrature"
+            identity = original.result_identity
+            # The historical service's unchanged physical-grid path and real
+            # publication of the measured source produce an unmarked result.
+            SpectrumService(state)._complete(
+                legacy, "legacy", "rebin_spectrum", identity["inputs"], params,
+                warnings, parent=(identity, "parent"), pinned=True,
+            )
+            historical = state.get_spectrum_data("legacy")
+            np.testing.assert_array_equal(historical.power, original.rebin(f=2).power)
+            with pytest.raises(ValueError, match="exact whole-bin boundaries"):
+                verify_source(state, historical, with_power_encoding=True)
+            damaged = deepcopy(groups)
+            del damaged.result_identity["parameters"]["linear_bin_geometry"]
+            damaged.result_identity["provenance"]["parameters"].pop("linear_bin_geometry", None)
+            with pytest.raises(ValueError):
+                verify_source(state, damaged, with_power_encoding=True)
+        else:
+            with pytest.raises(ValueError, match="exact whole-bin boundaries"):
+                verify_source(state, groups, with_power_encoding=True)
     else:
         # Preserve the historical portable grouped likelihood outside the
-        # new wider-power extension, on platforms where this source is f64.
+        # wider-power extension, on platforms where this source is f64.
         assert verify_source(state, groups, with_power_encoding=True)[-1] is None
 
 

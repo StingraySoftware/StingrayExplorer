@@ -118,25 +118,31 @@ def _exact_rebin_fields(stored, replay):
             raise ValueError(f"Native PSD group {field} differs from its original rebin")
 
 
-def _native_linear_replay(original, factor, *, producer_error_method=None):
-    from .spectrum_binning import rebin_linear_spectrum, repair_legacy_power_errors
+def _native_linear_replay(original, factor, *, producer_error_method=None, indexed_geometry=False):
+    from .spectrum_binning import (
+        indexed_linear_rebin, linear_group_edges, native_linear_index_required,
+        rebin_linear_spectrum, repair_legacy_power_errors,
+    )
 
     replay = original.rebin(f=factor)
     width = original.df
     grid = np.asarray(original.freq)
     group_size = int(factor)
     complete = len(grid) // group_size
-    if len(replay.freq) != complete:
+    if indexed_geometry:
+        if not native_linear_index_required(original, factor, replay):
+            raise ValueError("Invalid native Fourier-index PSD group producer")
+        replay = indexed_linear_rebin(original, factor, complete)
+        grid = np.arange(1, len(grid) + 1, dtype=float)
+        width = 1.
+    elif len(replay.freq) != complete:
         # The production rebin retries on Fourier indices if the physical
         # grid loses a complete group to edge rounding. Only that exact
         # retry can authorize the corresponding stored native result.
         replay = rebin_linear_spectrum(original, factor, [])
         grid = np.arange(1, len(grid) + 1, dtype=float)
         width = 1.
-    edges = np.hstack([grid, grid[-1] + width])
-    step = factor * width
-    actual_boundaries = np.arange(edges[0], edges[-1] + step, step)[:complete + 1]
-    expected_boundaries = edges[np.arange(complete + 1) * group_size]
+    edges, actual_boundaries, expected_boundaries = linear_group_edges(grid, width, factor, complete)
     if (
         not np.all(np.diff(edges) > 0)
         or len(replay.freq) != complete
@@ -271,7 +277,10 @@ def _verify_native_rebin(original, spectrum, root, identity, params, counts, fac
             raise ValueError("Unknown native linear PSD uncertainty producer")
         cross_version = Version(producer_version) != Version(stingray.__version__)
         producer_error_method = (method or "upstream_quadrature") if cross_version else None
-        replay = _native_linear_replay(original, factor, producer_error_method=producer_error_method)
+        replay = _native_linear_replay(
+            original, factor, producer_error_method=producer_error_method,
+            indexed_geometry="linear_bin_geometry" in params,
+        )
     _exact_rebin_fields(spectrum, replay)
 
 
@@ -294,7 +303,7 @@ def verify_source(state, spectrum, expected_original=None, *, with_power_encodin
         _require_float64_exact,
         power_evaluation_encoding,
     )
-    from .spectrum_binning import frequency_bin_widths
+    from .spectrum_binning import frequency_bin_widths, native_index_centers, NATIVE_LINEAR_INDEX_GEOMETRY
     from .spectrum_products import spectrum_identity
 
     identity = spectrum_identity(spectrum)
@@ -339,6 +348,15 @@ def verify_source(state, spectrum, expected_original=None, *, with_power_encodin
     ):
         raise ValueError("Grouped PSD metadata disagree with the original spectrum")
     params = provenance.get("parameters") or {}
+    indexed_geometry = "linear_bin_geometry" in params
+    declared_geometry = (identity.get("parameters") or {}).get("linear_bin_geometry")
+    if (indexed_geometry or declared_geometry is not None) and (
+        not native_source
+        or params.get("log") is not False
+        or params.get("linear_bin_geometry") != NATIVE_LINEAR_INDEX_GEOMETRY
+        or declared_geometry != NATIVE_LINEAR_INDEX_GEOMETRY
+    ):
+        raise ValueError("Invalid native Fourier-index PSD group producer")
     for value in (spectrum, provenance, params):
         _reject_correction_flags(value)
     resolution = float(original.df)
@@ -419,7 +437,14 @@ def verify_source(state, spectrum, expected_original=None, *, with_power_encodin
         native_resolution = original_frequency.dtype.type(original.df)
         group_width = native_resolution * int(factor)
         first_center = (original_frequency[0] - 0.5 * native_resolution) + 0.5 * group_width
-        expected = np.arange(len(frequency)) * group_width + first_center
+        if indexed_geometry:
+            # The indexed producer calculates the exact whole-bin centers
+            # before converting back to the original native frequency units.
+            expected = native_index_centers(
+                original_frequency[0], native_resolution, factor, len(frequency)
+            )
+        else:
+            expected = np.arange(len(frequency)) * group_width + first_center
         if spectrum.df != group_width or not np.array_equal(frequency, expected):
             raise loss
         frequency = frequency.astype(np.float64)

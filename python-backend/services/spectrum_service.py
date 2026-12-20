@@ -1163,7 +1163,9 @@ class SpectrumService(BaseService):
                 if log:
                     rebinned = spectrum.rebin_log(rebin_factor)
                 else:
-                    rebinned = rebin_linear_spectrum(spectrum, rebin_factor, warnings)
+                    rebinned = rebin_linear_spectrum(
+                        spectrum, rebin_factor, warnings, settings=error_settings
+                    )
                     if repair_legacy_power_errors(spectrum, rebinned, rebin_factor):
                         error_settings["linear_error_propagation"] = "weighted_quadrature"
                         warnings.append(

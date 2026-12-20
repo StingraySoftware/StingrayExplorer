@@ -195,6 +195,23 @@ def _grouped_roundtrip(tmp_path, *, dt=0.0625, segment=8):
     assert recreated.get_spectrum_data("parent").result_identity == original.result_identity
     np.testing.assert_array_equal(recreated.get_analysis_result("fit")["power"], fit["power"])
     assert recreated.get_analysis_result("fit")["power"].dtype == fit["power"].dtype
+    if dt == 0.1:
+        # Verify the native group source and fitted arrays survive actual
+        # grant-bound archive and export, including extended residuals.
+        reopened_groups = recreated.get_spectrum_data("groups")
+        assert reopened_groups.result_identity == groups.result_identity
+        for field in ("freq", "power", "unnorm_power", "power_err", "unnorm_power_err"):
+            np.testing.assert_array_equal(getattr(reopened_groups, field), getattr(groups, field))
+        export = tmp_path / "reopened-native-group-fit.ecsv"
+        exported = IOUtilityService(recreated).export_object(
+            "analysis_result", "fit", "ecsv", str(export), grant(export, "write"), fit["result_id"],
+        )
+        assert exported["success"], exported
+        table = Table.read(export, format="ascii.ecsv")
+        for field in ("freq", "power", "model_power", "ratio"):
+            np.testing.assert_array_equal(rebuild_column(table, field), fit[field])
+        assert table.meta[MARKER] == fit[MARKER]
+        assert table.meta["frequency_grid_encoding"] == fit["frequency_grid_encoding"]
 
     assert state.remove_spectrum_data("parent")
     historical = tmp_path / "historical.srproj"
