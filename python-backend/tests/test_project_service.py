@@ -50,24 +50,28 @@ def _round_trip(tmp_path):
         str(path), grant(path, "write"), renderer, workspace
     )
     assert saved["success"], saved
+    archived = path.read_bytes()
     target = StateManager()
     opened = ProjectService(state_manager=target).reopen(str(path), grant(path, "read"))
     assert opened["success"], opened
     assert opened["data"]["renderer"] == renderer
     assert opened["data"]["workspace"] == workspace
-    assert target.get_event_identity("a") == state.get_event_identity("a")
-    np.testing.assert_array_equal(
-        target.get_event_data("a").time, state.get_event_data("a").time
-    )
-    assert target.get_event_data("a").mjdref == state.get_event_data("a").mjdref
+    for name in ("a", "b"):
+        assert target.get_event_identity(name) == state.get_event_identity(name)
+        for field in ("time", "gti", "pi", "energy", "detector_id", "mjdref", "timesys", "timeref"):
+            np.testing.assert_array_equal(
+                getattr(target.get_event_data(name), field),
+                getattr(state.get_event_data(name), field),
+            )
     old, new = state.get_spectrum_data("cross"), target.get_spectrum_data("cross")
-    np.testing.assert_array_equal(old.power, new.power)
+    for field in ("freq", "power", "power_err", "unnorm_power", "unnorm_power_err"):
+        np.testing.assert_array_equal(getattr(old, field), getattr(new, field))
     assert old.result_identity == new.result_identity
     start = bands[0].gti[0, 0]
     direct = Crossspectrum.from_events(
         *bands, dt=0.125, norm="leahy", gti=np.array([[start, start + 99]])
     )
-    for field in ("freq", "power", "power_err", "unnorm_power"):
+    for field in ("freq", "power", "power_err", "unnorm_power", "unnorm_power_err"):
         np.testing.assert_array_equal(getattr(new, field), getattr(direct, field))
     edges = bands[0].gti[0, 0] + np.arange(793) / 8
     a, b = [np.diff(np.searchsorted(band.time, edges)) for band in bands]
@@ -84,17 +88,42 @@ def _round_trip(tmp_path):
     assert rebinned["success"], rebinned
     output = target.get_spectrum_data("derived")
     reference = direct.rebin(f=2)
-    for field in ("freq", "power", "power_err"):
+    for field in ("freq", "power", "unnorm_power"):
         np.testing.assert_array_equal(getattr(output, field), getattr(reference, field))
     np.testing.assert_allclose(
         output.power, power[:394].reshape(-1, 2).mean(axis=1), atol=1e-12, rtol=1e-12
     )
+    # Stingray's direct linear rebin squares complex uncertainties together.
+    # The explorer instead groups the independent real and imaginary standard
+    # errors by component, as recorded with the derived result.
+    assert len(output.freq) == 197
+    for field in ("power_err", "unnorm_power_err"):
+        parent = getattr(direct, field)
+        measured = getattr(output, field)
+        for component in ("real", "imag"):
+            pairs = getattr(parent, component)[:394].reshape(-1, 2)
+            expected = np.sqrt(np.sum(pairs**2, axis=1)) / 2
+            np.testing.assert_allclose(
+                getattr(measured, component), expected, atol=1e-13, rtol=2e-13
+            )
+        np.testing.assert_array_equal(
+            getattr(target.get_spectrum_data("cross"), field), parent
+        )
+    assert output.result_identity["parameters"]["complex_error_propagation"] == "component_quadrature"
+    assert output.result_identity["provenance"]["parent_result"]["result_id"] == (
+        new.result_identity["result_id"]
+    )
+    assert (
+        "Real and imaginary errors are propagated separately in quadrature "
+        "assuming independent input frequency bins."
+    ) in rebinned["warnings"]
     assert not ProjectService(state_manager=target).reopen(
         str(path), grant(path, "read")
     )["success"]
     assert not ProjectService(state_manager=state).save(
         str(path), grant(path, "write"), renderer
     )["success"]
+    assert path.read_bytes() == archived
 
 
 @pytest.mark.parametrize(
