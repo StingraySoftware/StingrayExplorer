@@ -1,33 +1,45 @@
-/** Native source Electron acceptance for the measured-rate M82 Cox workflow. */
+/** Native source and packaged Linux acceptance for the measured-rate M82 Cox workflow. */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { networkInterfaces } from 'node:os';
+import { gunzipSync } from 'node:zlib';
 import { nativeMacosPicker } from './native-macos-picker.mjs';
 import { recordApplicationProcesses, watchApplicationExit } from './native_evidence.mjs';
+import { compareObservationCapture, compareRecoveryCapture } from './simulator-native-capture.mjs';
 
 const { values } = parseArgs({ options: {
   root: { type: 'string' }, 'tools-dir': { type: 'string' }, output: { type: 'string' },
   python: { type: 'string' }, 'quit-control': { type: 'boolean', default: false },
+  'package-root': { type: 'string' }, 'package-executable-sha256': { type: 'string' },
+  'package-asar-sha256': { type: 'string' }, 'package-backend-sha256': { type: 'string' },
+  'private-xvfb': { type: 'boolean' },
 } });
 assert.ok(values.output, 'Pass an unused output directory');
+const packaged = Boolean(values['package-root']);
+const linux = process.platform === 'linux';
+assert.ok(linux || process.platform === 'darwin', 'Native picker requires macOS or Linux');
+assert.ok(!packaged || linux, 'This packaged acceptance mode requires an immutable Linux application');
+if (linux) {
+  assert.ok(values['private-xvfb'] && values['tools-dir'], 'Run Linux native acceptance on a private Xvfb/D-Bus display');
+  assert.ok(Object.values(networkInterfaces()).flat().every(address => address.internal), 'Run Linux native acceptance in the private offline network namespace');
+}
 const root = values.root ? resolve(values.root) : resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const output = resolve(values.output);
 await mkdir(output);
 const requireProject = createRequire(join(root, 'package.json'));
 const requireTools = values['tools-dir'] ? createRequire(join(resolve(values['tools-dir']), 'package.json')) : requireProject;
 const { _electron: electron } = requireTools('playwright');
-const { preview } = await import(pathToFileURL(requireProject.resolve('vite')).href);
-const server = await preview({
-  configFile: false, envDir: false, root,
-  build: { outDir: join(root, 'dist') }, preview: { host: 'localhost', port: 5173, strictPort: true }, logLevel: 'warn',
-});
 const python = values.python ? resolve(values.python) : join(root, '.pixi/envs/dev/bin/python');
 const source = join(root, 'files/data/xte_gx_test.evt.gz');
+const importSource = linux ? join(output, 'm82.evt') : source;
+const picker = join(dirname(fileURLToPath(import.meta.url)), 'native-linux-workspace-picker.py');
 const reference = JSON.parse(await readFile(join(root, 'src/test/rxteSimulator.json')));
 const sourceName = 'actual_m82_cox';
 const project = join(output, 'measured-cox.srproj');
@@ -37,8 +49,38 @@ const observationJSON = join(output, 'observation.json');
 const observationECSV = join(output, 'observation.ecsv');
 const spectrumJSON = join(output, 'generated-psd.json');
 const recoveryJSON = join(output, 'recovery.json');
+const reopenedObservationECSV = join(output, 'reopened-observation.ecsv');
+const reopenedSpectrumJSON = join(output, 'reopened-generated-psd.json');
 const recoveryECSV = join(output, 'reopened-recovery.ecsv');
 const sha = async path => createHash('sha256').update(await readFile(path)).digest('hex');
+const packageRoot = packaged ? await realpath(resolve(values['package-root'])) : null;
+const executable = packaged ? join(packageRoot, 'stingray-explorer') : requireProject('electron');
+const appAsar = packaged ? join(packageRoot, 'resources/app.asar') : null;
+const frozenBackend = packaged ? join(packageRoot, 'resources/python-backend/stingray-backend') : null;
+const packageBinding = packaged ? {
+  executable_sha256: await sha(executable),
+  asar_sha256: await sha(appAsar),
+  backend_sha256: await sha(frozenBackend),
+} : null;
+if (packaged) {
+  assert.deepEqual(packageBinding, {
+    executable_sha256: values['package-executable-sha256'],
+    asar_sha256: values['package-asar-sha256'],
+    backend_sha256: values['package-backend-sha256'],
+  }, 'Packaged simulator input must match the verified immutable artifact');
+}
+if (linux) {
+  assert.equal(await sha(source), '34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d');
+  await writeFile(importSource, gunzipSync(await readFile(source)), { flag: 'wx' });
+}
+let server;
+if (!packaged) {
+  const { preview } = await import(pathToFileURL(requireProject.resolve('vite')).href);
+  server = await preview({
+    configFile: false, envDir: false, root,
+    build: { outDir: join(root, 'dist') }, preview: { host: 'localhost', port: 5173, strictPort: true }, logLevel: 'warn',
+  });
+}
 const checks = [];
 const rendererErrors = [];
 let app, page, child, exitReceipt, evidenceDirectory;
@@ -72,6 +114,15 @@ async function menu(labels) {
     item.click();
   }, labels);
 }
+async function chooseNative(path, action, save = false) {
+  if (!linux) return nativeMacosPicker(child.pid, path, action, save);
+  const input = spawn('/usr/bin/python3', [picker, 'select', path], { stdio: 'inherit' });
+  try {
+    await Promise.all([action(), once(input, 'exit').then(([code]) => assert.equal(code, 0, 'Actual GTK chooser selection'))]);
+  } finally {
+    if (input.exitCode === null && input.signalCode === null) input.kill();
+  }
+}
 async function choose(label, item) {
   await page.getByRole('combobox', { name: label, exact: true }).click();
   await page.getByRole('option', { name: item }).click();
@@ -94,6 +145,12 @@ async function scientificWorker(endpoint, action) {
   const finished = page.waitForResponse(item => /^\/api\/jobs\/[^/]+\/result$/.test(new URL(item.url()).pathname) && item.request().method() === 'GET', { timeout: 240_000 });
   const started = await responseAfter(endpoint, action);
   assert.match(started.data.job_id, /^[a-f0-9-]+$/);
+  if (packaged && endpoint.endsWith('/recover')) {
+    const active = await until(() => children(), descendants => descendants.filter(item => item.executable === frozenBackend).length > 1,
+      'actual frozen simulator recovery worker', 45_000);
+    ownedProcesses.push(...active);
+    record('packaged recovery worker uses bundled executable', { jobId: started.data.job_id, workers: active.filter(item => item.executable === frozenBackend).length });
+  }
   const response = await finished;
   assert.equal(new URL(response.url()).pathname, `/api/jobs/${started.data.job_id}/result`);
   const payload = await response.json();
@@ -106,7 +163,13 @@ function children() {
   return JSON.parse(execFileSync(python, ['-B', '-c', `
 import json, psutil, sys
 parent = psutil.Process(int(sys.argv[1]))
-print(json.dumps([{'pid': p.pid, 'created': p.create_time()} for p in parent.children(recursive=True)]))
+descendants = []
+for p in parent.children(recursive=True):
+    try:
+        descendants.append({'pid': p.pid, 'created': p.create_time(), 'executable': p.exe()})
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        pass
+print(json.dumps(descendants))
 `, String(child.pid)], { encoding: 'utf8' }));
 }
 function existingChildren() {
@@ -146,18 +209,47 @@ for proc in pending:
 async function launch(profile) {
   evidenceDirectory = join(output, profile + '-evidence');
   await mkdir(evidenceDirectory);
-  app = await electron.launch({
-    executablePath: requireProject('electron'), cwd: root,
-    args: [root, `--user-data-dir=${join(output, profile)}`], timeout: 120_000,
-  });
+  const profilePath = join(output, profile);
+  const workingDirectory = packaged ? join(output, profile + '-cwd') : root;
+  const launchOptions = {
+    executablePath: executable, cwd: workingDirectory,
+    args: [...(packaged ? [] : [root]), `--user-data-dir=${profilePath}`, ...(linux ? ['--ozone-platform=x11'] : [])],
+    ...(linux ? { chromiumSandbox: true } : {}), timeout: 120_000,
+  };
+  if (packaged) {
+    const emptyPath = join(output, profile + '-empty-path');
+    const temporaryDirectory = join(output, profile + '-tmp');
+    const configDirectory = join(output, profile + '-config');
+    const cacheDirectory = join(output, profile + '-cache');
+    const dataDirectory = join(output, profile + '-data');
+    await Promise.all([workingDirectory, emptyPath, temporaryDirectory, configDirectory, cacheDirectory, dataDirectory].map(path => mkdir(path)));
+    // The isolated app must select its bundled runtime even with misleading
+    // development flags. Only private display/bus addresses are forwarded.
+    launchOptions.env = { PATH: emptyPath, TMPDIR: temporaryDirectory, LANG: 'en_US.UTF-8', NODE_ENV: 'development',
+      ELECTRON_RENDERER_URL: 'http://127.0.0.1:1/must-not-be-used', DISPLAY: process.env.DISPLAY,
+      XAUTHORITY: process.env.XAUTHORITY, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+      XDG_CONFIG_HOME: configDirectory, XDG_CACHE_HOME: cacheDirectory, XDG_DATA_HOME: dataDirectory };
+  }
+  app = await electron.launch(launchOptions);
   child = app.process();
   exitReceipt = watchApplicationExit(child, evidenceDirectory);
   page = await app.firstWindow();
   page.setDefaultTimeout(60_000);
   page.on('pageerror', error => rendererErrors.push(String(error)));
-  await page.waitForURL(url => url.origin === 'http://localhost:5173');
+  await page.waitForURL(url => packaged ? url.protocol === 'file:' : url.origin === 'http://localhost:5173');
   const ready = await until(() => page.evaluate(() => window.electronAPI.getBackendStatus()), status => status.phase === 'ready', 'actual authenticated backend', 240_000);
   ownedProcesses = children();
+  if (packaged) {
+    const shell = await app.evaluate(({ app }) => ({
+      isPackaged: app.isPackaged, appPath: app.getAppPath(), executable: process.execPath, architecture: process.arch,
+      cwd: process.cwd(), userData: app.getPath('userData'), sessionData: app.getPath('sessionData'), sandboxDisabled: app.commandLine.hasSwitch('no-sandbox'),
+    }));
+    assert.deepEqual(shell, { isPackaged: true, appPath: appAsar, executable, architecture: process.arch,
+      cwd: workingDirectory, userData: profilePath, sessionData: profilePath, sandboxDisabled: false });
+    assert.equal(await page.evaluate(() => window.electronAPI.isDev()), false);
+    assert.ok(ownedProcesses.some(item => item.executable === frozenBackend), 'Packaged backend must run from the verified application directory');
+    record('actual packaged renderer, isolated production runtime and bundled backend', { shell, packageBinding });
+  }
   record('native Electron and backend ready', { generation: ready.generation });
 }
 async function quit() {
@@ -190,9 +282,6 @@ async function quit() {
   app = undefined;
   return { receipt, discardRequested };
 }
-function subset(actual, expected) {
-  assert.deepEqual(Object.fromEntries(Object.keys(expected).map(key => [key, actual[key]])), expected);
-}
 async function missionProvenance() {
   const digest = await sha(source);
   assert.equal(digest, '34fe9cbfe71bf89b5bec24e93adc113557c3a09349e90f51476beb8a24bfbf6d');
@@ -213,7 +302,7 @@ print(json.dumps({'photons':len(measured.time), 'exposure':28.0,
   assert.equal(direct.photons, 951);
   assert.equal(direct.rate, reference.generation.recipe.mean_rate);
   assert.equal(direct.timesys.toLowerCase(), 'tdb');
-  return { datasetId: null, sha256: digest, ...direct };
+  return { datasetId: null, sha256: digest, ...(linux ? { decodedSha256: await sha(importSource) } : {}), ...direct };
 }
 async function importObservation() {
   const provenance = await missionProvenance();
@@ -226,7 +315,7 @@ async function importObservation() {
   };
   page.on('response', observeResponse);
   try {
-    try { await nativeMacosPicker(child.pid, source, () => menu(['File', 'Open Data File...'])); }
+    try { await chooseNative(importSource, () => menu(['File', 'Open Data File...'])); }
     catch (error) {
       // The helper verifies foreground ownership before invoking the action.
       // An OS focus refusal leaves the native form available independently.
@@ -238,7 +327,7 @@ async function importObservation() {
       record('independently measured M82 rate for manual model recipe', provenance);
       return provenance;
     }
-    await field('Event list name for ' + basename(source)).fill(sourceName);
+    await field('Event list name for ' + basename(importSource)).fill(sourceName);
     await button('Load Event List').click();
     const item = await until(() => imported, item => Boolean(item?.dataset_id), 'actual imported M82 event catalogue', 180_000);
     assert.equal(item.n_events, 3518);
@@ -323,7 +412,7 @@ async function exportProduct(product, destination, format, rows) {
   await tab('Export / conversion').waitFor();
   await choose('Loaded object', new RegExp(`^${product.name}(?: |$)`));
   await choose('Format', format);
-  await nativeMacosPicker(child.pid, destination, () => button('Choose destination').click(), true);
+  await chooseNative(destination, () => button('Choose destination').click(), true);
   const receipt = await responseAfter('/api/utilities/io/export', () => button('Export').click());
   assert.equal(receipt.data.verified, true);
   assert.equal(receipt.data.result_id, product.result_id);
@@ -338,7 +427,7 @@ async function readback(baseline, summary, reopened, related) {
   assert.equal(report.status, 'passed');
   return report;
 }
-function directPsd() {
+function directPsd(spectrumPath = spectrumJSON) {
   return JSON.parse(execFileSync(python, ['-B', '-c', `
 import json, sys, numpy as np, stingray
 from astropy import units as u
@@ -362,7 +451,7 @@ assert u.Unit(spectrum['power'].unit or '') == u.dimensionless_unscaled
 assert u.Unit(spectrum['power_err'].unit or '') == u.dimensionless_unscaled
 assert spectrum_metadata['result_identity']['result_id'] == record['native_outputs']['spectrum']['result_id']
 print(json.dumps({'stingray':stingray.__version__, 'normalization':'leahy', 'segments':int(reference.m), 'bins':len(reference.freq), 'max_absolute_difference':errors}))
-`, join(root, 'e2e'), observationJSON, spectrumJSON], { encoding: 'utf8', timeout: 120_000 }));
+`, join(root, 'e2e'), observationJSON, spectrumPath], { encoding: 'utf8', timeout: 120_000 }));
 }
 function directSummary() {
   return JSON.parse(execFileSync(python, ['-B', '-c', `
@@ -430,7 +519,7 @@ async function quitControl() {
   assert.equal(await sha(source), mission.sha256);
   assert.equal((await readdir(output)).some(name => /\.(?:srproj|ecsv|fits)$/i.test(name)), false);
   assert.deepEqual(rendererErrors, []);
-  await writeFile(join(output, 'result.json'), JSON.stringify({ status: 'quit-control-passed', checks,
+    await writeFile(join(output, 'result.json'), JSON.stringify({ status: 'quit-control-passed', checks, packageBinding,
     mission, draft: { outputName: 'unsent_native_cox_draft', recipe: reference.generation.recipe },
     mutationPosts, receipt,
   }, null, 2), { flag: 'wx' });
@@ -447,9 +536,10 @@ try {
     await region('Simulated observation result').getByText('Result ID: ' + observation.result_id, { exact: true }).waitFor();
     assert.deepEqual(observation.settings.requested, { output_name: reference.generation.output_name, recipe: reference.generation.recipe, seed: reference.generation.seed });
     assert.equal(observation.provenance.versions.stingray, mission.stingray);
-    subset(observation, reference.observation);
-    await verifyObservationPlot(observation);
     await writeFile(observationSummary, JSON.stringify(observation), { flag: 'wx' });
+    const observationDifferences = compareObservationCapture(observation, reference.observation, linux);
+    record('native observation reference numerical comparison', observationDifferences);
+    await verifyObservationPlot(observation);
     await page.screenshot({ path: join(output, 'native-observation.png') });
     record('actual measured-rate Cox worker and native plots', { resultId: observation.result_id, counts: observation.diagnostics.realized_observed_counts, psdId: observation.native_outputs.spectrum.result_id });
     await configureRecovery();
@@ -458,16 +548,17 @@ try {
     const { background, ...requestedRecovery } = reference.recovery;
     assert.equal(background, true);
     assert.deepEqual(recovery.settings.requested, { ...requestedRecovery, observation_name: observation.name, expected_observation_id: observation.result_id });
-    subset(recovery, reference.outcome);
     assert.equal(recovery.parent_observation.result_id, observation.result_id);
-    await verifyRecoveryPlot(recovery);
     await writeFile(recoverySummary, JSON.stringify(recovery), { flag: 'wx' });
+    const recoveryDifferences = compareRecoveryCapture(recovery, reference.outcome, linux);
+    record('native recovery reference numerical comparison', recoveryDifferences);
+    await verifyRecoveryPlot(recovery);
     await page.screenshot({ path: join(output, 'native-recovery.png') });
     record('actual native disjoint recovery and plot arrays', { resultId: recovery.result_id, threshold: recovery.threshold.value, metrics: recovery.metrics });
     const context = {
       guides: ['https://docs.stingray.science/en/stable/notebooks/Simulator/Simulator%20Tutorial.html', 'https://docs.stingray.science/en/stable/notebooks/Powerspectrum/Powerspectrum_tutorial.html'],
       interpretation: 'The measured rate conditions the declared Cox generator; recovery fractions characterize the stated model and search protocol.',
-      source: mission, generation: reference.generation, recovery: reference.recovery,
+      source: mission, generation: reference.generation, recovery: reference.recovery, packageBinding,
     };
     if (pickerBlocker) {
       // Continue the science in the genuine native form. Its user-entered
@@ -488,16 +579,24 @@ try {
       await exportProduct(observation.native_outputs.spectrum, spectrumJSON, 'JSON', 63);
       await exportProduct(recovery, recoveryJSON, 'JSON', 128);
       await navigateSimulator(); await tab('Injection recovery').click();
-      await responseAfter('/api/projects/save', () => nativeMacosPicker(child.pid, project, () => menu(['File', 'Save']), true));
+      const recoveryDraft = { name: 'unsent_next_recovery', seed: String(reference.recovery.seed + 1) };
+      await field('Store recovery as').fill(recoveryDraft.name);
+      await field('Recovery seed').fill(recoveryDraft.seed);
+      await region('Injection recovery result').getByText('Result ID: ' + recovery.result_id, { exact: true }).waitFor();
+      await responseAfter('/api/projects/save', () => chooseNative(project, () => menu(['File', 'Save']), true));
       assert.ok((await stat(project)).size > 0);
+      await until(() => button('Save analysis project').isEnabled(), Boolean, 'actual project save completion');
       const digest = await sha(project);
+      await writeFile(join(output, 'saved-project.json'), JSON.stringify({ sha256: digest, source: mission, recoveryDraft, packageBinding,
+        observationId: observation.result_id, recoveryId: recovery.result_id, spectrumId: observation.native_outputs.spectrum.result_id }, null, 2), { flag: 'wx' });
+      record('actual native project saved with separate unsubmitted recovery draft', { sha256: digest, recoveryDraft });
       await quit();
       await launch('fresh-profile');
       const scientificPosts = [];
       page.on('request', request => {
         if (request.method() === 'POST' && ['/api/simulator/generate', '/api/simulator/recover'].includes(new URL(request.url()).pathname)) scientificPosts.push(new URL(request.url()).pathname);
       });
-      const reopened = await responseAfter('/api/projects/open', async () => nativeMacosPicker(child.pid, await realpath(project), () => menu(['File', 'Open Project...'])));
+      const reopened = await responseAfter('/api/projects/open', async () => chooseNative(await realpath(project), () => menu(['File', 'Open Project...'])));
       await navigateSimulator();
       for (const [label, result, name] of [['Generate observation', observation, 'Simulated observation result'], ['Injection recovery', recovery, 'Injection recovery result']]) {
         await tab(label).click();
@@ -505,26 +604,36 @@ try {
         await region(name).getByText(/Read-only/).waitFor();
         const archived = Object.values(reopened.data.renderer).find(item => item.result?.result_id === result.result_id);
         assert.deepEqual(archived.result, result);
+        if (result === observation) await verifyObservationPlot(result);
       }
       await verifyRecoveryPlot(recovery);
+      assert.equal(await field('Store recovery as').inputValue(), recoveryDraft.name);
+      assert.equal(await field('Recovery seed').inputValue(), recoveryDraft.seed);
+      record('actual native fresh reopen restores observation, recovery and unsent draft without recomputation', { observationId: observation.result_id, recoveryId: recovery.result_id, recoveryDraft });
+      await exportProduct(observation, reopenedObservationECSV, 'ECSV', 512);
+      await exportProduct(observation.native_outputs.spectrum, reopenedSpectrumJSON, 'JSON', 63);
       await exportProduct(recovery, recoveryECSV, 'ECSV', 128);
       assert.deepEqual(scientificPosts, []);
       assert.equal(await sha(project), digest);
       assert.equal(await sha(source), mission.sha256);
+      if (linux) assert.equal(await sha(importSource), mission.decodedSha256);
       await quit();
       const observationReport = await readback(observationJSON, observationSummary, observationECSV, { spectrum: spectrumJSON });
+      const reopenedObservationReport = await readback(observationJSON, observationSummary, reopenedObservationECSV, { spectrum: reopenedSpectrumJSON });
       const recoveryReport = await readback(recoveryJSON, recoverySummary, recoveryECSV, { observation: observationJSON });
       const spectrumReport = directPsd();
-      record('independent scientific readback and matching direct Stingray errors', { observationReport, recoveryReport, spectrumReport });
+      const reopenedSpectrumReport = directPsd(reopenedSpectrumJSON);
+      record('independent original and reopened scientific readback and matching direct Stingray errors', { observationReport, reopenedObservationReport, recoveryReport, spectrumReport, reopenedSpectrumReport });
+      if (packaged) assert.deepEqual(packageBinding, { executable_sha256: await sha(executable), asar_sha256: await sha(appAsar), backend_sha256: await sha(frozenBackend) });
       assert.deepEqual(rendererErrors, []);
       await writeFile(join(output, 'result.json'), JSON.stringify({ status: 'passed', checks,
-        ...context, project_sha256: digest,
+        ...context, project_sha256: digest, recoveryDraft, scientificPosts,
       }, null, 2), { flag: 'wx' });
     }
   }
 } catch (error) {
   if (page && !page.isClosed()) await page.screenshot({ path: join(output, 'failure.png') }).catch(() => {});
-  await writeFile(join(output, 'result.json'), JSON.stringify({ status: 'failed', checks, error: String(error), rendererErrors }, null, 2));
+  await writeFile(join(output, 'result.json'), JSON.stringify({ status: 'failed', checks, packageBinding, error: String(error), rendererErrors }, null, 2));
   throw error;
 } finally {
   if (app) {
@@ -532,5 +641,5 @@ try {
     await app.evaluate(({ app }) => { app.exit(1); }).catch(() => {});
     terminateOwned();
   }
-  await server.close();
+  await server?.close();
 }
