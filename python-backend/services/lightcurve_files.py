@@ -25,12 +25,13 @@ from functools import lru_cache
 import numpy as np
 import stingray
 from astropy.io import fits
+from astropy.table import Table
 from stingray import Lightcurve
 from stingray.gti import create_gti_from_condition
 from stingray.io import lcurve_from_fits
 
 from .fits_nulls import check_gti_boundaries, missing_codes
-from .lightcurve_fits_metadata import legacy_curve_cards
+from .lightcurve_fits_metadata import legacy_curve_cards, read_explorer_metadata
 
 RATE_COLUMNS = ("RATE", "RATE1", "COUNTS")
 ERROR_COLUMNS = {
@@ -407,7 +408,73 @@ def _is_explorer_curve(hdul, hdu, column):
     )
 
 
-def _exported_sampling(hdu, accepted):
+def _restore_exported_precision(hdul, rate_hdu, gti_extension):
+    """Restore the exporter’s exact float64 parts, or refuse a lossy import."""
+    from .event_precision import EventTableError, restore_event_precision
+
+    metadata = read_explorer_metadata(hdul)
+    gti_hdu = hdul[gti_extension] if gti_extension else None
+    data_names = _column_names(rate_hdu)
+    gti_names = _column_names(gti_hdu) if gti_hdu is not None else set()
+    residuals = {name for name in data_names | gti_names
+                 if name.endswith(("_RESIDUAL1", "_RESIDUAL2"))}
+    if not metadata or "extended_precision" not in metadata:
+        if residuals:
+            raise LightcurveFileError("The exported light curve is missing split precision metadata.")
+        return {}, {}
+
+    schema = metadata["extended_precision"]
+    try:
+        table = Table(rate_hdu.data, copy=False)
+        for column in rate_hdu.columns:
+            if column.unit:
+                table[column.name].unit = column.unit
+        table.meta = deepcopy(metadata)
+        restore_event_precision(table)
+        names = {name.lower(): name for name in table.colnames}
+        values = {name.lower(): np.asarray(table[names[name.lower()]])
+                  for name in schema["columns"]}
+        declared = {part.upper() for record in schema["columns"].values()
+                    for part in record["parts"][1:]}
+        records = {tuple(record["path"]): record for record in schema["metadata"]}
+        if (data_names & residuals) != declared:
+            raise LightcurveFileError("Unexpected split precision data columns.")
+        restored = {}
+        for key in ("mjdref", "dt"):
+            if (key,) not in records:
+                continue
+            card = "MJDREF" if key == "mjdref" else "TIMEDEL"
+            if rate_hdu.header.get(card) != metadata[key]:
+                raise LightcurveFileError(f"Split precision {key} disagrees with the FITS header.")
+            if key == "mjdref" and gti_hdu is not None:
+                if gti_hdu.header.get(card) != metadata[key]:
+                    raise LightcurveFileError("Split precision MJDREF disagrees with the FITS GTI header.")
+            restored[key] = table.meta[key]
+        if ("gti",) in records:
+            if gti_hdu is None:
+                raise LightcurveFileError("The split precision light curve has no GTI table.")
+            parts = [metadata["gti"], *records[("gti",)]["residuals"]]
+            expected_names = set()
+            for index, part in enumerate(parts):
+                for i, key in enumerate(("START", "STOP")):
+                    name = f"{key}_residual{index}" if index else key
+                    expected_names.add(name.upper())
+                    if (name.upper() not in gti_names or gti_hdu.columns[name].unit != "s"
+                            or not np.array_equal(gti_hdu.data[name], np.asarray(part)[:, i])):
+                        raise LightcurveFileError("Split precision GTI parts disagree with the FITS table.")
+            if (gti_names & residuals) != (expected_names - {"START", "STOP"}):
+                raise LightcurveFileError("Unexpected split precision GTI columns.")
+            restored["gti"] = table.meta["gti"]
+        elif gti_names & residuals:
+            raise LightcurveFileError("The GTI split precision metadata is missing.")
+    except (EventTableError, KeyError, TypeError, IndexError, ValueError) as error:
+        if isinstance(error, LightcurveFileError):
+            raise
+        raise LightcurveFileError(f"Cannot restore the exported light curve split precision: {error}") from error
+    return values, restored
+
+
+def _exported_sampling(hdu, accepted, split):
     """Recover Explorer grid flags separately from raw or applied live times."""
     names = _column_names(hdu)
     if "FRACEXP" in names or {"FRAC_EXP", "INPUT_FRAC_EXP"} <= names:
@@ -426,7 +493,7 @@ def _exported_sampling(hdu, accepted):
         else:
             # FITS integer nulls are raw stored codes, not valid measured
             # fractions after scaling. Apply the same null policy as RATE.
-            data = _bin_values(hdu, key)
+            data = split[key] if key in split else _bin_values(hdu, key)
             values = data[accepted]
             if (
                 not np.isfinite(values).all()
@@ -438,7 +505,7 @@ def _exported_sampling(hdu, accepted):
     return saved
 
 
-def _exported_corrections(hdu, shape):
+def _exported_corrections(hdu, shape, split):
     """Retain measured controls and the columns guarding repeated corrections."""
     names = _column_names(hdu)
     if ("BACKGROUND_ESTIMATE" in names) != ("BACKGROUND_ERROR" in names):
@@ -450,7 +517,7 @@ def _exported_corrections(hdu, shape):
         data = np.asarray(hdu.data[key])
         if data.shape != shape or data.dtype.kind not in "iuf":
             raise LightcurveFileError(f"Invalid exported {key} column.")
-        corrections[key] = _bin_values(hdu, key).copy()
+        corrections[key] = (split[key] if key in split else _bin_values(hdu, key)).copy()
     return corrections
 
 
@@ -514,8 +581,6 @@ def read_lightcurve_fits(
             rate_hdu, column, band, fracexp_limit
         )
         exported = _is_explorer_curve(hdul, rate_hdu, column)
-        sampling = _exported_sampling(rate_hdu, accepted) if exported else {}
-        corrections = _exported_corrections(rate_hdu, accepted.shape) if exported else {}
         reference = _time_table_reference(header)
         gti_extension = _gti_extension(hdul, rate_hdu, reference)
         if gti_extension:
@@ -523,6 +588,9 @@ def read_lightcurve_fits(
             padded = _preserve_row_width(gti_hdu) or padded
             if isinstance(gti_hdu, fits.BinTableHDU) and {"START", "STOP"} <= _column_names(gti_hdu):
                 check_gti_boundaries(gti_hdu, LightcurveFileError)
+        split, restored = _restore_exported_precision(hdul, rate_hdu, gti_extension) if exported else ({}, {})
+        sampling = _exported_sampling(rate_hdu, accepted, split) if exported else {}
+        corrections = _exported_corrections(rate_hdu, accepted.shape, split) if exported else {}
         bounds = _referenced_intervals(hdul[reference]) if reference else None
         timeunit = str(header.get("TIMEUNIT", "")).strip().lower() or None
         has_epoch = _header_number(header, "MJDREF") is not None
@@ -575,6 +643,17 @@ def read_lightcurve_fits(
                 or not all(np.array_equal(fields["gti"][:, i], column) for i, column in enumerate(bounds))
             ):
                 raise LightcurveFileError("The reader did not preserve the referenced GTI table.")
+            if "time" in split:
+                if not np.array_equal(fields["time"], rate_hdu.data["TIME"]):
+                    raise LightcurveFileError("Split precision TIME conflicts with the FITS clock.")
+                fields["time"] = split["time"].copy()
+            if "counts" in split:
+                fields["counts"] = split["counts"].copy()
+            for key, value in restored.items():
+                if key != "mjdref" or mjdref is None:
+                    fields[key] = value
+                    if key == "mjdref":
+                        epoch_source = "exported_split_precision"
             timepixr, center_offset = _center_time_bins(fields, header, gti_extension)
             errors = fields.pop("err")
             if error_column is None:
@@ -587,6 +666,8 @@ def read_lightcurve_fits(
                 errors[accepted] = alternate[accepted] * scale
                 if fractions is not None:
                     errors[accepted] /= fractions[accepted]
+            if error_column and error_column.lower() in split:
+                errors = split[error_column.lower()].copy()
             if not accepted.all():
                 fields["counts"][~accepted] = 0
                 if errors is not None:
@@ -595,8 +676,11 @@ def read_lightcurve_fits(
                 raise LightcurveFileError("Accepted bin uncertainties must be finite and nonnegative")
             time_precision = None
             if not lightcurve_accepts_longdouble():
-                fields["time"] = np.asarray(fields["time"], dtype=np.float64)
-                fields["gti"] = np.asarray(fields["gti"], dtype=np.float64)
+                for key in ("time", "gti"):
+                    narrowed = np.asarray(fields[key], dtype=np.float64)
+                    if (key in split or key in restored) and not np.array_equal(narrowed, fields[key]):
+                        raise LightcurveFileError("Installed Stingray cannot retain the exported split precision clock.")
+                    fields[key] = narrowed
                 time_precision = "float64"
             model = "gauss" if errors is not None else "poisson"
             if exported:
@@ -616,6 +700,13 @@ def read_lightcurve_fits(
                 err_dist=model,
                 skip_checks=False,
             )
+            for key in ("time", "counts", "gti", "dt", "mjdref"):
+                if key in split or key in restored:
+                    if not np.array_equal(getattr(lightcurve, key), fields[key]):
+                        raise LightcurveFileError(f"Installed Stingray cannot retain the split precision {key}.")
+            if model == "gauss" and error_column and error_column.lower() in split:
+                if not np.array_equal(lightcurve.counts_err, errors):
+                    raise LightcurveFileError("Installed Stingray cannot retain the split precision uncertainties.")
         captured.extend(
             str(item.message)
             for item in caught
@@ -688,6 +779,13 @@ def read_lightcurve_fits(
         }
         if exported:
             provenance["err_dist"] = model
+        if split or restored:
+            provenance["split_precision_columns"] = sorted(split.keys() & (
+                {"time", "counts", "counts_err", "error"} | sampling.keys() | corrections.keys()
+            ))
+            provenance["split_precision_metadata"] = sorted(
+                key for key in restored if key != "mjdref" or mjdref is None
+            )
         if sampling:
             provenance["exported_sampling_columns"] = sorted(sampling)
         if corrections:

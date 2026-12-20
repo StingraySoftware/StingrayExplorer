@@ -30,6 +30,7 @@ from routes.io_utility_routes import (
 )
 from services.io_utility_service import IOUtilityService
 from services.state_manager import StateManager
+from tests.extended_precision import rebuild_column, rebuild_metadata
 from tests.file_grants import sign_grant, rename_pinned
 from tests.mission_rxte import observed_window, reference_events
 from tests.mission_session import grant, grant_session as grant_session, run_async
@@ -3365,14 +3366,22 @@ def _export_preserves_active_curve_clock(tmp_path, fmt):
                 assert hdu.header["TIMESYS"].upper() == "TDB"
                 assert hdu.header["TIMEREF"].upper() == "SOLARSYSTEM"
                 assert hdu.header["PLEPHEM"].upper() == "DE430"
-                assert hdu.header["MJDREFI"] + hdu.header["MJDREFF"] == curve.mjdref
+                # The conventional FITS cards expose the rounded epoch; the
+                # JSON residual record carries the exact native value.
+                assert hdu.header["MJDREF"] == float(curve.mjdref)
+                assert hdu.header["MJDREFI"] + hdu.header["MJDREFF"] == float(curve.mjdref)
+            for i, key in enumerate(("START", "STOP")):
+                data = hdus["GTI"].data
+                np.testing.assert_array_equal(
+                    rebuild_column({n: data[n] for n in data.names}, key), curve.gti[:, i]
+                )
     assert meta["timesys"] == curve.timesys
     assert meta["timeref"] == curve.timeref
     assert meta["ephem"] == curve.ephem
     assert "TT" in meta["header"]
-    assert meta["mjdref"] == curve.mjdref
+    assert rebuild_metadata(meta, "mjdref") == curve.mjdref
     assert curve.header["TIMESYS"] == "TT"
-    np.testing.assert_array_equal(meta["gti"], curve.gti)
+    np.testing.assert_array_equal(rebuild_metadata(meta, "gti"), curve.gti)
 
 
 def test_export_does_not_invent_clock_when_missing(tmp_path, grant_session):
@@ -3552,7 +3561,16 @@ def _corrected_event_times_keep_active_clock(tmp_path, fmt):
                 assert hdu.header["TIMESYS"] == "tdb"
                 assert hdu.header["TIMEREF"] == "source"
                 assert hdu.header["PLEPHEM"] == "erfa-epv00"
-            np.testing.assert_array_equal(hdus[1].data["TIME"], expected.time)
+            data = hdus[1].data
+            np.testing.assert_array_equal(
+                rebuild_column({n: data[n] for n in data.names}, "time"), expected.time
+            )
+            np.testing.assert_array_equal(rebuild_metadata(meta, "gti"), expected.gti)
+            for i, key in enumerate(("START", "STOP")):
+                data = hdus["GTI"].data
+                np.testing.assert_array_equal(
+                    rebuild_column({n: data[n] for n in data.names}, key), expected.gti[:, i]
+                )
     parent = meta["event_lineage"]["parents"][0]
     assert parent["dataset_id"] == first["data"]["dataset_id"]
     assert parent["lineage"]["parents"][0]["dataset_id"] == parent_id
@@ -3673,7 +3691,9 @@ def measured_spacecraft_inputs():
         assert header["TELESCOP"] == "NICER" and header["INSTRUME"] == "XTI"
         assert header["RADECSYS"] == "FK5" and header["EQUINOX"] == 2000.0
         assert header["TIMESYS"] == "TT" and header["TIMEREF"] == "LOCAL"
-        assert header["MJDREFI"] + header["MJDREFF"] == events.mjdref
+        # Independently add the same parsed FITS split values at the native
+        # precision used for the genuine photon observation.
+        assert np.longdouble(header["MJDREFI"]) + np.longdouble(header["MJDREFF"]) == events.mjdref
         assert header["TIMEZERO"] == 0 and not header["CLOCKAPP"]
         assert all(orbit.columns[key].unit == "m" for key in ("X", "Y", "Z"))
         assert all("J2000 ECI" in header.comments[f"TTYPE{i}"] for i in (2, 3, 4))

@@ -77,9 +77,14 @@ def check_spectrum(state, name):
         / np.sqrt(totals[0] * totals[-1])
     )
     stored = state.get_spectrum_data(name)
+    np.testing.assert_array_equal(stored.freq, direct.freq)
     for ps in (stored, direct):
         assert ps.m == m and ps.norm == "leahy"
-        np.testing.assert_array_equal(ps.freq, np.fft.rfftfreq(n, 1 / 16)[1:-1])
+        # Independent rational frequency grid with native rounding. The
+        # FFT uses a rounded reciprocal multiplied by integer bin indices;
+        # direct division may differ by one final native ULP.
+        frequency = np.arange(1, n // 2, dtype=ps.freq.dtype) / (n / 16)
+        assert np.all(np.abs(ps.freq - frequency) <= np.spacing(frequency))
         np.testing.assert_allclose(ps.power, expected, rtol=2e-13, atol=2e-13)
     np.testing.assert_allclose(
         stored.power_err, direct.power_err, rtol=2e-13, atol=2e-13

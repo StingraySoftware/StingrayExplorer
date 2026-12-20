@@ -538,7 +538,7 @@ def _hdf5_lightcurve_round_trip_keeps_scientific_arrays(tmp_path):
     source = representative_state.get_lightcurve_data("curve complete")
     for field in ("time", "counts", "bg_counts", "bg_ratio", "frac_exp", "bin_lo", "bin_hi"):
         np.testing.assert_array_equal(rebuild_column(table, field), getattr(source, field))
-    np.testing.assert_array_equal(table["custom_flux"], source.custom_flux.value)
+    np.testing.assert_array_equal(rebuild_column(table, "custom_flux"), source.custom_flux.value)
     assert table["custom_flux"].unit == u.erg / u.s
     np.testing.assert_array_equal(table["custom_quality"].mask, source.custom_quality.mask)
     np.testing.assert_array_equal(table["custom_quality"].compressed(), source.custom_quality.compressed())
@@ -560,8 +560,8 @@ def _hdf5_lightcurve_round_trip_keeps_scientific_arrays(tmp_path):
     assert table.meta["input_counts"] is True
     assert table.meta["low_memory"] is False
     assert table.meta["notes"] == ""
-    assert table.meta["tstart"] == source.tstart
-    assert table.meta["tseg"] == source.tseg
+    assert rebuild_metadata(table.meta, "tstart") == source.tstart
+    assert rebuild_metadata(table.meta, "tseg") == source.tseg
     assert table.meta["lightcurve_provenance"] == source.lightcurve_provenance
 
 

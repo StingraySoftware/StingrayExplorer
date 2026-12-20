@@ -48,9 +48,23 @@ def test_ecsv_uses_column_and_independent_gti_units(tmp_path, grant_session):
     assert result["success"], result
     original = reference_events()
     np.testing.assert_array_equal(event.time, np.asarray(table["TIME"]) / 1000)
-    # Converting absolute TDB seconds to milliseconds can cost one float64 ULP.
-    np.testing.assert_array_max_ulp(event.time, original.time, maxulp=1)
-    for key in ("energy", "pi", "gti", "dt", "mjdref", "timesys", "timeref", "ephem"):
+    # Re-encoding absolute TDB seconds in milliseconds can cost one native
+    # ULP. NumPy's assert_array_max_ulp only supports binary16/32/64.
+    assert np.all(np.abs(event.time - original.time) <= np.spacing(original.time))
+    # Astropy ECSV metadata serializes a list of GTI numbers in its own
+    # scalar representation, unlike the explicitly typed photon column.
+    # Check the measured original's conversion to that representation and
+    # the exact native conversion of the actual persisted microsecond GTIs.
+    wire = Table.read(tmp_path / "input.ecsv", format="ascii.ecsv")
+    gti_us = np.asarray(wire.meta["gti"])
+    np.testing.assert_array_equal(
+        gti_us, np.asarray(original.gti * 1_000_000, dtype=gti_us.dtype)
+    )
+    np.testing.assert_array_equal(
+        event.gti, gti_us.astype(np.longdouble) / 1_000_000
+    )
+    assert event.mjdref == table.meta["mjdref"] == float(original.mjdref)
+    for key in ("energy", "pi", "dt", "timesys", "timeref", "ephem"):
         np.testing.assert_array_equal(getattr(event, key), getattr(original, key))
     assert event.gti_time_unit == event.dt_unit == event.time_unit == "s"
     assert event.energy_unit == "keV"

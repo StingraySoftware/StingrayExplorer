@@ -245,6 +245,26 @@ def _background(directory):
     ):
         np.testing.assert_allclose(getattr(net, key), values, rtol=1e-14, atol=1e-14)
         np.testing.assert_array_equal(getattr(net, key), getattr(state.get_lightcurve_data("net"), key))
+    source = state.get_lightcurve_data("net")
+    for key in ("time", "gti", "dt", "mjdref"):
+        np.testing.assert_array_equal(getattr(net, key), getattr(source, key))
+
+    # When the actual native background calculation produces split parts,
+    # tamper with a measured residual. A partial import must fail instead
+    # of silently dropping uncertainty precision and publishing a dataset.
+    with fits.open(directory / "net.fits") as saved:
+        table = saved["DATA"]
+        if "counts_err_residual1" in table.columns.names:
+            index = table.columns.names.index("counts_err_residual1") + 1
+            table.header[f"TUNIT{index}"] = "s"
+            bad = directory / "net-inconsistent-residual.fits"
+            saved.writeto(bad, checksum=True)
+            result = LightcurveService(state).load_lightcurve_file(
+                str(bad), grant(bad, "read"), "malformed"
+            )
+            assert not result["success"], result
+            assert "split precision" in result["message"].lower()
+            assert state.get_lightcurve_data("malformed") is None
 
 
 def test_inspecting_errors_keeps_poisson_model(grant_session, tmp_path):

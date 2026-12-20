@@ -9,8 +9,10 @@ from astropy import units as u
 from astropy.table import Table
 
 if __package__:
+    from .extended_precision import rebuild_column, rebuild_metadata
     from .mission_rxte import reference_events
 else:
+    from extended_precision import rebuild_column, rebuild_metadata
     from mission_rxte import reference_events
 
 
@@ -36,10 +38,21 @@ def check(event_file, curve_file):
         # keeps it from the photon list when constructing the stored curve.
         for key in ("mission", "instr"):
             assert getattr(product, key) == table.meta[key] == getattr(photons, key)
+        split = table.meta.get("extended_precision", {})
+        split_columns = split.get("columns", {})
+        split_metadata = {tuple(record["path"]) for record in split.get("metadata", [])}
         for key in ("time", "gti", "dt", "mjdref", *fields):
-            np.testing.assert_array_equal(
-                getattr(product, key), getattr(reference, key)
-            )
+            expected = getattr(reference, key)
+            if key in split_columns or (key,) in split_metadata:
+                # HENDRICS reads the ordinary portable base. The Explorer
+                # residuals independently restore the full source value.
+                base = table[key] if key in split_columns else table.meta[key]
+                rebuilt = (rebuild_column(table, key) if key in split_columns
+                           else rebuild_metadata(table.meta, key))
+                np.testing.assert_array_equal(getattr(product, key), base)
+                np.testing.assert_array_equal(rebuilt, expected)
+            else:
+                np.testing.assert_array_equal(getattr(product, key), expected)
         dropped = []
         for key in ("timesys", "timeref", "ephem"):
             assert table.meta[key] == getattr(photons, key)
@@ -59,7 +72,7 @@ def check(event_file, curve_file):
             dropped.append(key)
         else:
             assert getattr(product, key) == table.meta[key]
-        print(len(table), "rows exact. Recover from ECSV metadata", dropped)
+        print(len(table), "rows verified. Recover from ECSV metadata", dropped)
 
 
 if __name__ == "__main__":

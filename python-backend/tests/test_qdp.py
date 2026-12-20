@@ -11,6 +11,7 @@ from services.io_utility_service import IOUtilityService
 from services.spectral_exchange import verify_qdp
 from services.state_manager import StateManager
 from services.varenergy_service import VarEnergyService
+from tests.extended_precision import rebuild_column
 from tests.mission_rxte import load_observation
 from tests.mission_session import grant, grant_session as grant_session
 from tests.mission_spectra import (
@@ -65,6 +66,16 @@ def _components(tmp_path, name):
             recovered["col3_err"], np.asarray(ps.power_err.imag, dtype=float)
         )
     meta = auxiliary(path)
+    values = {**meta["columns"], "freq": recovered["col1"]}
+    pairs = [("power_real", "power_err_real"), ("power_imag", "power_err_imag")] if "cross" in name else [("power", "power_err")]
+    expected = {"freq": ps.freq}
+    for i, (power, error) in enumerate(pairs, 2):
+        values[power] = recovered[f"col{i}"]
+        values[error] = recovered[f"col{i}_err"]
+        expected[power] = ps.power.imag if i == 3 else ps.power.real
+        expected[error] = ps.power_err.imag if i == 3 else ps.power_err.real
+    for field, exact in expected.items():
+        np.testing.assert_array_equal(rebuild_column(values, field), exact)
     assert meta["metadata"]["result_identity"]["result_id"] == item["result_id"]
     assert meta["column_units"]["freq"] == "Hz"
     assert meta["columns"]["n_averaged"] == [ps.m] * len(ps.freq)
