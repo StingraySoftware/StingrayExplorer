@@ -127,7 +127,8 @@ def create_fixture(
             f"Original source: {SOURCE_NAME}; no clock correction applied."
         )
         fits.HDUList([primary, events, gti]).writeto(destination, checksum=True)
-        mjdref = header["MJDREFI"] + header["MJDREFF"]
+        mjdref_components = {key: header[key] for key in ("MJDREFI", "MJDREFF")}
+        mjdref = mjdref_components["MJDREFI"] + mjdref_components["MJDREFF"]
     times = np.asarray(selected["TIME"], dtype=np.float64)
     channels = np.asarray(selected["PI"])
     with fits.open(destination) as exported:
@@ -176,6 +177,7 @@ def create_fixture(
         "clock_warning": "TT LOCAL satellite clock, CLOCKAPP=False. No barycentric correction applied. Local algorithm comparisons only.",
         "timing_metadata": {
             "mjdref": mjdref,
+            "mjdref_components": mjdref_components,
             "timesys": "TT",
             "timeref": "LOCAL",
             "ephem": None,

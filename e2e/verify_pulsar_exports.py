@@ -312,6 +312,34 @@ def decode_exact_array(encoded):
     return array
 
 
+def native_snapshot_mjdref(fixture):
+    """Independently reconstruct the native precision of split FITS MJDREF."""
+    metadata = fixture["timing_metadata"]
+    components = metadata.get("mjdref_components")
+    # Existing measured receipts did not record the split values. Recover them
+    # from their exact, checksummed FITS selection when it is still available.
+    if components is None and fixture.get("schema") == MEASURED_SCHEMA:
+        source = fixture.get("fits_path")
+        if source and Path(source).is_file():
+            selection = Path(source)
+            assert file_receipt(selection)["sha256"] == fixture["fits_sha256"]
+            with fits.open(selection, memmap=True) as hdus:
+                header = hdus["EVENTS"].header
+                components = {key: header[key] for key in ("MJDREFI", "MJDREFF")}
+    if components is None:
+        return Decimal(str(metadata["mjdref"]))
+    assert set(components) == {"MJDREFI", "MJDREFF"}
+    integer = components["MJDREFI"]
+    fraction = components["MJDREFF"]
+    # FITS integer and fractional cards are read as Python numeric values. The
+    # portable export sums them in binary64, while the scientific snapshot
+    # preserves the native extended-precision sum used for timing.
+    assert isinstance(integer, int) and not isinstance(integer, bool)
+    assert isinstance(fraction, float) and np.isfinite(fraction)
+    assert Decimal(str(integer + fraction)) == Decimal(str(metadata["mjdref"]))
+    return Decimal(str(np.longdouble(integer) + np.longdouble(fraction)))
+
+
 def verify_source_snapshot(snapshot, fixture):
     """Bind each full product to every independently verified photon."""
     identity = snapshot["identity"]
@@ -330,7 +358,7 @@ def verify_source_snapshot(snapshot, fixture):
     assert observed.all(), "Independent fixture has an out-of-GTI photon"
     expected_metadata = fixture["timing_metadata"]
     actual_metadata = snapshot["metadata"]
-    assert Decimal(actual_metadata["mjdref"]) == Decimal(str(expected_metadata["mjdref"]))
+    assert Decimal(actual_metadata["mjdref"]) == native_snapshot_mjdref(fixture)
     for key in ("timesys", "timeref", "ephem"):
         assert semantic_timing_value(key, actual_metadata.get(key)) == semantic_timing_value(key, expected_metadata.get(key)), key
     assert expected_metadata["barycentric_correction_applied"] is False
