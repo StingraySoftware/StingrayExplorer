@@ -19,6 +19,16 @@ const MAX_SELECTED_PATH_LENGTH = 4096;
 const MAX_FILE_GRANT_REQUEST_BYTES = 16 * 1024;
 export const DEFAULT_BACKEND_PORT = 8765;
 
+function windowsTaskkillExecutable(): string {
+  // The packaged app can run with an empty tool PATH. Use the Windows
+  // system executable directly, including installations on other drives.
+  const systemRoot = process.env.SystemRoot || process.env.WINDIR;
+  if (!systemRoot || !/^[a-z]:[\\/]/i.test(systemRoot) || !path.win32.isAbsolute(systemRoot)) {
+    throw new Error('The absolute Windows system directory is unavailable');
+  }
+  return path.win32.join(systemRoot, 'System32', 'taskkill.exe');
+}
+
 export function pixiPythonExecutable(appPath: string, platform: NodeJS.Platform, architecture?: NodeJS.Architecture): string {
   const paths = platform === 'win32' ? path.win32 : path.posix;
   const workspace = platform === 'win32' && architecture === 'arm64'
@@ -420,21 +430,28 @@ export class PythonManager {
           } else if (process.platform === 'win32' && pid !== undefined) {
             // Node maps SIGTERM to immediate root termination on Windows.
             // taskkill /T retains the tree relationship while stopping workers.
+            const taskkill = windowsTaskkillExecutable();
             taskkillPending += 1;
-            const killer = spawn('taskkill', ['/pid', String(pid), '/t', ...(force ? ['/f'] : [])], {
+            const killer = spawn(taskkill, ['/pid', String(pid), '/t', ...(force ? ['/f'] : [])], {
               windowsHide: true, stdio: 'ignore',
             });
             let completed = false;
-            const timeout = setTimeout(() => { killer.kill(); complete(); }, 2000);
-            const complete = () => {
+            const timeout = setTimeout(() => {
+              killer.kill();
+              complete('Windows backend process tree stop helper timed out');
+            }, 2000);
+            const complete = (failure?: string) => {
               if (completed) return;
               completed = true;
               clearTimeout(timeout);
               taskkillPending -= 1;
+              if (failure) this.sendLog('warn', failure);
               checkStopped();
             };
-            killer.once('exit', complete);
-            killer.once('error', complete);
+            killer.once('exit', (code, signal) => complete(code === 0 ? undefined :
+              `Windows backend process tree stop helper exited with code ${code}, signal ${signal}`));
+            killer.once('error', (error: NodeJS.ErrnoException) => complete(
+              `Windows backend process tree stop helper failed to launch (${error.code ?? 'unknown'})`));
           } else {
             proc.kill(force ? 'SIGKILL' : 'SIGTERM');
           }
