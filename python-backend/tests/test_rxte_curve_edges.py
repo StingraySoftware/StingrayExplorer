@@ -73,6 +73,13 @@ def test_cut_just_after_a_photon_excludes_the_whole_partial_bin(state_manager, k
             np.testing.assert_array_equal(
                 getattr(selected, field), getattr(direct, field)
             )
+        assert np.asarray(selected.dt).dtype == np.asarray(direct.dt).dtype
+        native_frequency = np.arange(1, 32, dtype=np.asarray(a.dt).dtype) * (1.0 / (63 * a.dt))
+        np.testing.assert_array_equal(selected.freq, native_frequency)
+        np.testing.assert_array_equal(response["data"]["freq"], np.asarray(native_frequency, dtype=float))
+        np.testing.assert_array_equal(
+            np.asarray(response["data"]["parameters"]["analysis_gti"], dtype=np.longdouble), direct.gti
+        )
         other = np.diff(np.searchsorted(hard.time, t + np.arange(1, 65) * dt))
         x, y = [np.fft.rfft(v)[1:] for v in (counts[1:], other)]
         expected = 2 * x.conj() * y / np.sqrt(counts[1:].sum() * other.sum())

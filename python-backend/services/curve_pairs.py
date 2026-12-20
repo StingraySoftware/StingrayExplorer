@@ -189,12 +189,17 @@ def aligned_cross(curves, request, warnings):
         return dynamical_cross.calculate(
             centres, (a[ia], b[ib]), starts, stops, n, dt, request.norm, warnings
         )
+    # Match the stored carrier precision for the Fourier calculation. Keep
+    # ordinary widths at binary64, while an extended native width retains its
+    # exact representation for the frequency axis and derived quantities.
+    width = np.asarray(first.dt)
+    fft_dt = width.astype(np.result_type(width.dtype, np.float64)).item()
     with collect_warnings(warnings):
         pair = [
             Lightcurve(
                 centres.copy(),
                 counts,
-                dt=float(dt),
+                dt=fft_dt,
                 gti=gti.copy(),
                 mjdref=first.mjdref,
                 skip_checks=True,

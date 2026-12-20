@@ -66,7 +66,9 @@ def test_pair_matches_independent_common_grid(operation):
     bins = 16 if averaged else 120
     x, y = [values[samples].reshape(-1, bins) for values in (a, b)]
     first, second = [np.fft.rfft(values, axis=1)[:, 1:-1] for values in (x, y)]
-    freq = np.fft.rfftfreq(bins, 0.125)[1:-1]
+    width = state.get_lightcurve_data("soft").dt
+    native_freq = np.fft.rfftfreq(bins, width)[1:-1]
+    freq = np.asarray(native_freq, dtype=float)
     expected = (
         2
         * np.mean(first.conj() * second, axis=0)
@@ -77,6 +79,7 @@ def test_pair_matches_independent_common_grid(operation):
     assert state.get_lightcurve_data("soft").time[0] == checked_observation()[0, 0] + 0.0625
     if operation.endswith("spectrum"):
         stored = state.get_spectrum_data("pair")
+        np.testing.assert_array_equal(stored.freq, native_freq)
         np.testing.assert_allclose(stored.power, expected, rtol=1e-12, atol=1e-12)
         assert [item["result_id"] for item in result["inputs"]] == args[
             "expected_lightcurve_ids"
@@ -102,6 +105,24 @@ def test_pair_matches_independent_common_grid(operation):
         raw = np.maximum(abs(expected) ** 2 - (2 * p + 2 * q - 4) / len(x), 0) / (p * q)
         np.testing.assert_allclose(result["coherence"], raw, atol=1e-12)
         assert result["n_segments"] == len(x)
+
+
+def test_pair_preserves_binary64_carrier_frequency():
+    state = StateManager()
+    args, _, _ = install(state, gap=False)
+    for name in args["lightcurve_names"]:
+        curve = state.get_lightcurve_data(name)
+        # Same measured RXTE bins, explicitly stored with an ordinary width.
+        curve.dt = float(curve.dt)
+    result = CurvePairService(state).run(CurvePairRequest(
+        **args, operation="cross_spectrum", output_name="binary64",
+    ))
+    assert result["success"], result
+    stored = state.get_spectrum_data("binary64")
+    expected = np.fft.rfftfreq(120, 0.125)[1:-1]
+    assert stored.freq.dtype == expected.dtype
+    np.testing.assert_array_equal(stored.freq, expected)
+    np.testing.assert_array_equal(result["data"]["freq"], expected)
 
 
 @pytest.mark.parametrize(
@@ -137,12 +158,13 @@ def test_pair_refuses_unsafe_alignment(issue):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "operation", ["averaged_cross_spectrum", "time_lags", "coherence"]
+    "operation", ["cross_spectrum", "averaged_cross_spectrum", "time_lags", "coherence"]
 )
 async def test_curve_worker_records_ordered_pair(app, operation):
     state = app.state.state_manager
-    args, _, _ = install(state)
-    body = {**args, "operation": operation, "segment_size": 2.0}
+    averaged = operation != "cross_spectrum"
+    args, _, _ = install(state, gap=averaged)
+    body = {**args, "operation": operation, "segment_size": 2.0 if averaged else None}
     endpoint = "/api/spectrum/lightcurve-pair"
     async with await _client(app) as client:
         direct = (await client.post(endpoint, json=body)).json()
@@ -160,9 +182,16 @@ async def test_curve_worker_records_ordered_pair(app, operation):
             "time_lags": "phase_lags",
             "coherence": "coherence",
             "averaged_cross_spectrum": "power_phase",
+            "cross_spectrum": "power_phase",
         }[operation]
         for field in ("freq", key, "warnings"):
             assert result["data"][field] == direct["data"][field]
+        if operation.endswith("spectrum"):
+            stored = state.get_spectrum_data("stored")
+            width = state.get_lightcurve_data("soft").dt
+            native_freq = np.fft.rfftfreq(16 if averaged else 120, width)[1:-1]
+            np.testing.assert_array_equal(stored.freq, native_freq)
+            np.testing.assert_array_equal(result["data"]["freq"], np.asarray(native_freq, dtype=float))
         duplicate = (
             await client.post(endpoint, json={**body, "output_name": "stored"})
         ).json()
