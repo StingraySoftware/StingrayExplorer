@@ -423,6 +423,31 @@ def verify_exports(name, report, output, root):
         )
         require(verification_check.get("baseline_json_byte_identical") is True,
                 "Simulator native reader did not verify saved full-product continuity")
+        continuity = verification_check["observation"]["native_event_export_continuity"]
+        require(continuity["native_export_history_available"] is True
+                and continuity["source_values_exact"] is True,
+                "Simulator native events did not preserve source values and prior export history")
+        event_receipts = verification_check["native_event_export_receipts"]
+        for role, artifact_group, field in (("original", "relatedBaseline", "reference"),
+                                            ("restored", "related", "restored")):
+            path = verify_product(artifacts[artifact_group]["events"], output, ".json")
+            require(continuity[field] == {"path": str(path), "bytes": path.stat().st_size,
+                                          "sha256": sha256_file(path)},
+                    "Simulator native event continuity receipt differs from the exported file")
+            identity = event_receipts[role]["identity"]
+            native_history = load_json(path)["metadata"]["event_export_history"]
+            require(set(identity) == {"name", "result_id", "backend_session_id"}
+                    and all(isinstance(value, str) and value for value in identity.values())
+                    and native_history[-1] == identity
+                    and identity["backend_session_id"] == continuity[f"{role}_export_session_id"],
+                    "Simulator event export history differs from the live export receipt")
+        first, second = (event_receipts[role] for role in ("original", "restored"))
+        require(first["identity"]["name"] == second["identity"]["name"]
+                and first["identity"]["result_id"] == second["identity"]["result_id"]
+                and first["identity"]["backend_session_id"] != second["identity"]["backend_session_id"]
+                and type(first["generation"]) is int and type(second["generation"]) is int
+                and second["generation"] > first["generation"],
+                "Simulator native event receipts do not identify two real backend generations")
         for product in ("observation", "recovery"):
             readback = verification_check[product]
             copies = readback["exports"]

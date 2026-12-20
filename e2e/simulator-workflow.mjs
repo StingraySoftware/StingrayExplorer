@@ -438,9 +438,10 @@ async function exportProduct(format, destination, product, { eventDataset = fals
   if (eventDataset) {
     assert.equal(response.data.object_type, 'event_list');
     assert.equal(response.data.object_name, product.name);
-    // Event-list receipts use dataset lineage rather than result_identity.
-    // The independent reader binds exported event_lineage.dataset_identity
-    // and every event time to this full observation's recorded descriptor.
+    // The original dataset lineage is stable, while the newest history entry
+    // identifies the actual authenticated backend that performed this export.
+    const native = JSON.parse(await readFile(destination, 'utf8'));
+    assert.deepEqual(native.metadata.event_export_history.at(-1), response.data.result_identity);
   } else assert.equal(response.data.result_id, product.result_id);
   assert.equal(response.data.verified, true);
   return response;
@@ -823,7 +824,10 @@ try {
       spectrum: join(output, 'reopened-native-generated-psd.json'), analysis_spectrum: join(output, 'reopened-native-original-psd.json'), fit: fittedPath,
     };
     await exportProduct('json', relatedBaseline.lightcurve, observation.native_outputs.lightcurve);
-    await exportProduct('json', relatedBaseline.events, observation.native_outputs.events, { eventDataset: true });
+    const originalEventStatus = await backendStatus();
+    assert.equal(originalEventStatus.phase, 'ready');
+    const originalEventExport = await exportProduct('json', relatedBaseline.events, observation.native_outputs.events, { eventDataset: true });
+    assert.deepEqual(originalEventExport.data.result_identity, observation.native_outputs.events);
     await exportProduct('json', relatedBaseline.spectrum, observation.native_outputs.spectrum);
     await exportProduct('json', relatedBaseline.analysis_spectrum, spectrum);
     record('pre-save complete JSON exports bind both Simulator products to their native counts, events, original spectrum and fitted result');
@@ -899,19 +903,30 @@ try {
       for (const [format, destination] of Object.entries(paths)) await timed(`${kind}_${format}_export_ms`, () => exportProduct(format, destination, product));
     }
     await exportProduct('json', related.lightcurve, observation.native_outputs.lightcurve);
-    await exportProduct('json', related.events, observation.native_outputs.events, { eventDataset: true });
+    const restoredEventStatus = await backendStatus();
+    assert.equal(restoredEventStatus.phase, 'ready');
+    assert.ok(restoredEventStatus.generation > originalEventStatus.generation);
+    const restoredEventExport = await exportProduct('json', related.events, observation.native_outputs.events, { eventDataset: true });
+    const restoredEventIdentity = restoredEventExport.data.result_identity;
+    assert.equal(restoredEventIdentity.name, observation.native_outputs.events.name);
+    assert.equal(restoredEventIdentity.result_id, observation.native_outputs.events.result_id);
+    assert.notEqual(restoredEventIdentity.backend_session_id, originalEventExport.data.result_identity.backend_session_id);
     await exportProduct('json', related.spectrum, observation.native_outputs.spectrum);
     await exportProduct('json', related.analysis_spectrum, spectrum);
-    for (const role of ['lightcurve', 'events', 'spectrum', 'analysis_spectrum']) {
+    for (const role of ['lightcurve', 'spectrum', 'analysis_spectrum']) {
       assert.equal(await readFile(related[role], 'utf8'), await readFile(relatedBaseline[role], 'utf8'), `The restored native ${role} must preserve exact export bytes`);
     }
-    const observationReadback = await independentReadback({ baseline: observationBaseline, summary: observationSummaryPath, paths: observationExports, related });
+    const observationReadback = await independentReadback({ baseline: observationBaseline, summary: observationSummaryPath, paths: observationExports, related: { ...related, event_baseline: relatedBaseline.events } });
     const recoveryReadback = await independentReadback({ baseline: recoveryBaseline, summary: recoverySummaryPath, paths: recoveryExports, related: { observation: observationBaseline } });
     assert.equal(await readFile(observationExports.json, 'utf8'), await readFile(observationBaseline, 'utf8'));
     assert.equal(await readFile(recoveryExports.json, 'utf8'), await readFile(recoveryBaseline, 'utf8'));
     assertNoScientificPostsSince(beforeOpen, 'after_all_complete_exports_and_independent_readback');
     record('reopened ECSV, JSON and FITS preserve all observation bins, event times and full recovery trajectories with independent stochastic and FFT checks', {
       observation: observationReadback, recovery: recoveryReadback, baseline_json_byte_identical: true,
+      native_event_export_receipts: {
+        original: { identity: originalEventExport.data.result_identity, generation: originalEventStatus.generation },
+        restored: { identity: restoredEventIdentity, generation: restoredEventStatus.generation },
+      },
     });
     await clickMenu(['Analysis', 'Simulator']);
     await selectSimulatorTab('Injection recovery');

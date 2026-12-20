@@ -940,6 +940,19 @@ def verify_related_observation(record, arrays, paths):
             assert lineage["source_observation"] == parent
             np.testing.assert_array_equal(table["time"], record["events"])
             report["native_event_times_checked"] = len(table)
+            if "event_baseline" in paths:
+                from verify_pulsar_exports import assert_source_export_continuity, file_receipt
+
+                continuity = assert_source_export_continuity(
+                    paths["event_baseline"], paths[role], identity
+                )
+                assert continuity["native_export_history_available"] is True
+                assert continuity["original_export_session_id"] != continuity["restored_export_session_id"]
+                report["native_event_export_continuity"] = {
+                    **continuity,
+                    "reference": file_receipt(paths["event_baseline"]),
+                    "restored": file_receipt(paths[role]),
+                }
         else:
             captured = metadata["result_identity"]
             assert captured["result_id"] == identity["result_id"]
