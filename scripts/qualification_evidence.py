@@ -109,7 +109,7 @@ def path_entry(path):
         return {"kind": "directory", "mode": stat.S_IMODE(mode)}
     if stat.S_ISREG(mode):
         if (
-            path.name.startswith(".env") or not _public_name(path.name.lstrip("."))
+            path.name.casefold().startswith(".env") or not _public_name(path.name.lstrip("."))
             or path.suffix.lower() in {".pem", ".key", ".p12", ".pfx"}
         ):
             return {"kind": "restricted-file", "mode": stat.S_IMODE(mode), "bytes": path.stat().st_size}
