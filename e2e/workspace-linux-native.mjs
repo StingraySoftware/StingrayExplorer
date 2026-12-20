@@ -2,12 +2,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { copyFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { copyFile, link, mkdir, readFile, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
+import { constants, watch } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { gunzipSync } from 'node:zlib';
 import { checkPlotDownloads } from './plot-downloads.mjs';
@@ -21,17 +21,21 @@ const { values } = parseArgs({ options: {
   'panel-feedback-only': { type: 'boolean' },
   'clipboard-only': { type: 'boolean' },
   'picker-race': { type: 'string' },
+  'save-loss-only': { type: 'boolean' },
+  'save-warning-only': { type: 'boolean' },
 } });
 assert.ok(process.platform === 'linux' && values.output && values['tools-dir']);
 assert.ok(!values['reopen-only'] || values['existing-evidence'], 'Reopen-only requires verified existing archive evidence');
 assert.ok(!values['panel-only'] || values['existing-evidence'], 'Project controls need verified existing archive evidence');
 assert.equal(Boolean(values['cross-project']), Boolean(values['cross-evidence']), 'Both measured cross project and evidence are required');
-assert.ok([values['reopen-only'], values['panel-only'], values['cross-project'], values['commands-only'], values['panel-feedback-only'], values['clipboard-only'], values['picker-race']].filter(Boolean).length <= 1, 'Run a single focused native qualification mode');
+assert.ok([values['reopen-only'], values['panel-only'], values['cross-project'], values['commands-only'], values['panel-feedback-only'], values['clipboard-only'], values['picker-race'], values['save-loss-only'], values['save-warning-only']].filter(Boolean).length <= 1, 'Run a single focused native qualification mode');
 assert.ok(!values['figure-panel'] || (values['cross-project'] && ['magnitude', 'phase'].includes(values['figure-panel'])));
 assert.ok(!values['panel-resume'] || values['panel-only']);
 assert.ok(!(values['commands-only'] || values['panel-feedback-only']) || (values['existing-evidence'] && values['panel-evidence']));
 assert.ok(!values['clipboard-only'] || values['existing-evidence']);
 assert.ok(!values['picker-race'] || (values['existing-evidence'] && ['renderer', 'backend'].includes(values['picker-race'])));
+assert.ok(!values['save-loss-only'] || values['existing-evidence']);
+assert.ok(!values['save-warning-only'] || values['existing-evidence']);
 const root = values.root ? resolve(values.root) : resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const output = resolve(values.output);
 await mkdir(output);
@@ -182,20 +186,27 @@ async function checkRestoredPower(project) {
 
 // Pause delivery of one actual request or response without rewriting any
 // bytes, headers, status, or scientific result. Never inspect credentials.
-async function holdPost(endpoint, stage) {
+async function holdPost(endpoint, stage, allowDisconnected = false) {
   const session = await page.context().newCDPSession(page);
   let releasePaused;
   let resolveArrival;
   let released = false;
+  let automaticError;
   const arrived = new Promise(resolve => {
     resolveArrival = resolve;
   });
   const receive = event => {
-    const resume = () => session.send(stage === 'Response' ? 'Fetch.continueResponse' : 'Fetch.continueRequest', { requestId: event.requestId });
+    const resume = () => session.send(stage === 'Response' && event.responseStatusCode !== undefined
+      ? 'Fetch.continueResponse' : 'Fetch.continueRequest', { requestId: event.requestId });
     // Let the browser's real cross-origin preflight proceed unchanged. Only
     // the scientific operation itself should wait at the selected boundary.
     if (event.request.method !== 'POST' || releasePaused) {
-      void resume();
+      void resume().catch(error => {
+        // An unrelated automatically continued preflight can disappear from
+        // CDP while disabling interception. The held scientific POST is
+        // still continued and checked independently below.
+        if (!released && !allowDisconnected && !String(error).includes('Invalid InterceptionId')) automaticError = error;
+      });
       return;
     }
     assert.equal(new URL(event.request.url).pathname, endpoint);
@@ -214,7 +225,12 @@ async function holdPost(endpoint, stage) {
     async release() {
       if (released) return;
       released = true;
-      try { await releasePaused?.(); }
+      try {
+        if (automaticError) throw automaticError;
+        await releasePaused?.();
+      } catch (error) {
+        if (!allowDisconnected) throw error;
+      }
       finally {
         session.off('Fetch.requestPaused', receive);
         await session.send('Fetch.disable');
@@ -695,6 +711,135 @@ async function exercisePickerRace() {
   await checkpoint();
 }
 
+async function exerciseSaveLoss() {
+  const baseline = JSON.parse(await readFile(resolve(values['existing-evidence']), 'utf8'));
+  const a = baseline.projects.a;
+  assert.equal(await digest(a.path), a.sha256);
+  await launch('save-loss');
+  await responseAfter('/api/projects/open', () => chooseNative(() => menu(['File', 'Open Project...']), a.path));
+  await checkRestoredPower(a);
+  const capturedDraft = '0.125 snapshot before backend loss';
+  const newerDraft = '0.125 unsaved after backend loss';
+  await field('Time bin dt (s)').fill(capturedDraft);
+  const path = join(output, 'actual-before-loss.srproj');
+  const saving = page.waitForResponse(response => new URL(response.url()).pathname === '/api/projects/save' && response.request().method() === 'POST')
+    .then(response => response.json()).catch(() => null);
+  const held = await holdPost('/api/projects/save', 'Response', true);
+  const generation = (await page.evaluate(() => window.electronAPI.getBackendStatus())).generation;
+  const confirmation = page.getByRole('dialog', { name: 'Unsaved analysis work' });
+  try {
+    await chooseNative(() => button('Save analysis project').click(), path);
+    await held.arrived();
+    await until(() => stat(path).catch(() => null), value => !!value?.size, 'actual archive committed before loss');
+    await field('Time bin dt (s)').fill(newerDraft);
+    const children = execFileSync('ps', ['-o', 'pid=,ppid=,comm=', '--ppid', String(ownProcess.pid)], { encoding: 'utf8' })
+      .trim().split('\n').map(line => line.trim().split(/\s+/)).filter(([, , name]) => /^python(?:\d|$)/.test(name ?? ''));
+    assert.equal(children.length, 1);
+    assert.equal(Number(children[0][1]), ownProcess.pid);
+    const backendPid = Number(children[0][0]);
+    process.kill(backendPid, 'SIGKILL');
+    await until(() => page.evaluate(() => window.electronAPI.getBackendStatus()), status => status.phase === 'error', 'actual owned backend loss');
+    const restartingWhileHeld = page.evaluate(() => window.electronAPI.restartPython());
+    const blocked = await until(async () => {
+      if (await confirmation.isVisible()) return 'dirty';
+      if (await page.getByText(/Project operation in progress/i).first().isVisible()) return 'busy';
+      return null;
+    }, Boolean, 'actual native restart kept blocked or awaiting dirty approval');
+    if (blocked === 'dirty') await confirmation.getByRole('button', { name: 'Cancel' }).click();
+    await restartingWhileHeld;
+    assert.equal((await page.evaluate(() => window.electronAPI.getBackendStatus())).generation, generation);
+    evidence.restartWhileHeld = blocked;
+  } finally { await held.release(); }
+  const response = await Promise.race([saving, pause(3000).then(() => null)]);
+  if (response !== null) assert.equal(response.success, true);
+  evidence.lateReceiptDelivered = response !== null;
+  await until(() => field('Time bin dt (s)').inputValue(), value => value === newerDraft, 'latest unsent draft after genuine backend loss');
+  const cancelled = page.evaluate(() => window.electronAPI.restartPython());
+  await confirmation.waitFor();
+  await confirmation.getByRole('button', { name: 'Cancel' }).click();
+  await cancelled;
+  assert.equal((await page.evaluate(() => window.electronAPI.getBackendStatus())).generation, generation);
+  assert.equal(await field('Time bin dt (s)').inputValue(), newerDraft);
+  record('actual backend loss leaves newer draft unsaved and requires native restart confirmation, even with an already committed archive');
+  const restarting = page.evaluate(() => window.electronAPI.restartPython());
+  await confirmation.waitFor();
+  await confirmation.getByRole('button', { name: 'Discard changes and continue' }).click();
+  await restarting;
+  await until(() => page.evaluate(() => window.electronAPI.getBackendStatus()), status => status.phase === 'ready' && status.generation !== generation, 'fresh actual backend after explicit native discard', 120000);
+  await responseAfter('/api/projects/open', () => chooseNative(() => menu(['File', 'Open Project...']), path));
+  const archived = { path, sha256: await digest(path), draft: capturedDraft, result: a.result };
+  await checkRestoredPower(archived);
+  assert.equal(await digest(a.path), a.sha256);
+  evidence.archived = archived;
+  record('actual old archive remains complete with the captured measured result and its earlier independent unsent draft after real backend restart');
+  await quit();
+  await checkpoint();
+}
+
+async function exerciseSaveWarning() {
+  const baseline = JSON.parse(await readFile(resolve(values['existing-evidence']), 'utf8'));
+  const a = baseline.projects.a;
+  assert.equal(await digest(a.path), a.sha256);
+  const privateCopy = join(output, 'owned-measured-copy.srproj');
+  await copyFile(a.path, privateCopy, constants.COPYFILE_EXCL);
+  const copyMode = (await stat(privateCopy)).mode & 0o777;
+  assert.equal(await digest(privateCopy), a.sha256);
+  await launch('save-warning');
+  await responseAfter('/api/projects/open', () => chooseNative(() => menu(['File', 'Open Project...']), a.path));
+  await checkRestoredPower(a);
+  const draft = '0.125 snapshot with real cleanup warning';
+  const newer = '0.125 next unsent settings';
+  const path = join(output, 'warning-snapshot.srproj');
+  await field('Time bin dt (s)').fill(draft);
+  let inserted;
+  let failure;
+  let attempted = false;
+  const watcher = watch(output, (_event, name) => {
+    if (attempted || typeof name !== 'string' || !name.startsWith('.stingray-export-')) return;
+    attempted = true;
+    const destination = join(output, name, 'protected-measured-copy.srproj');
+    // Only link our own verified copy, never the authoritative archive. The
+    // genuine nonempty private staging directory must not be deleted blindly.
+    void link(privateCopy, destination).then(() => { inserted = destination; }).catch(error => { failure = error; });
+  });
+  const held = await holdPost('/api/projects/save', 'Response');
+  const response = page.waitForResponse(item => new URL(item.url()).pathname === '/api/projects/save' && item.request().method() === 'POST');
+  try {
+    await chooseNative(() => button('Save analysis project').click(), path);
+    await held.arrived();
+    if (failure) throw failure;
+    assert.ok(inserted, 'The actual private staging directory was not occupied before publication cleanup');
+    assert.equal(await digest(inserted), a.sha256);
+    await field('Time bin dt (s)').fill(newer);
+  } finally { watcher.close(); await held.release(); }
+  const published = await (await response).json();
+  assert.equal(published.success, true);
+  assert.ok(published.data.warnings.some(warning => /private staging artifact could not be removed safely/i.test(warning)));
+  await page.getByText(/changes made while it was saving are still unsaved.*private staging artifact could not be removed safely/i).first().waitFor();
+  assert.equal(await field('Time bin dt (s)').inputValue(), newer);
+  assert.equal(await digest(inserted), a.sha256);
+  assert.equal(await digest(privateCopy), a.sha256);
+  assert.equal((await stat(privateCopy)).mode & 0o777, copyMode);
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  // Remove only the test-created link, followed by its now empty private
+  // staging directory. Successful publication and original bytes remain.
+  await unlink(inserted);
+  await rmdir(dirname(inserted));
+  await unlink(privateCopy);
+  const project = { path, sha256: await digest(path), draft, result: a.result };
+  evidence.warning = { project, warnings: published.data.warnings, newerDraft: newer };
+  record('actual nonempty private staging cleanup warns after successful archive publication; later native draft remains dirty and own link untouched');
+  await quit();
+  await launch('warning-reopen');
+  await responseAfter('/api/projects/open', () => chooseNative(() => menu(['File', 'Open Project...']), path));
+  await checkRestoredPower(project);
+  assert.equal(await digest(a.path), a.sha256);
+  assert.equal(await digest(path), project.sha256);
+  record('actual warned project reopens exact captured measured identity, arrays and earlier unsent draft');
+  await quit();
+  await checkpoint();
+}
+
 try {
   if (values['panel-only']) {
     await exercisePanel();
@@ -706,6 +851,10 @@ try {
     await exerciseNativeClipboard();
   } else if (values['picker-race']) {
     await exercisePickerRace();
+  } else if (values['save-loss-only']) {
+    await exerciseSaveLoss();
+  } else if (values['save-warning-only']) {
+    await exerciseSaveWarning();
   } else if (values['cross-project']) {
     await exerciseCrossFigures();
   } else {

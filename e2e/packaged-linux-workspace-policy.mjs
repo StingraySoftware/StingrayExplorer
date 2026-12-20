@@ -27,10 +27,11 @@ assert.ok(!values.only || ['backend-policy', 'association'].includes(values.only
 const originalRoot = resolve(values['package-root']);
 const output = resolve(values.output);
 await mkdir(output);
-const root = join(output, 'package-copy');
-// All runtime mutations below concern this genuinely copied package; the
-// original release qualification artifact remains untouched.
-await run('/usr/bin/cp', ['-a', '--reflink=auto', originalRoot, root]);
+const root = values.only === 'association' ? originalRoot : join(output, 'package-copy');
+// Only deliberate fault checks need a real private derivative. A focused
+// association/reopen check can use the immutable package with a private
+// application profile, avoiding another large bundle copy.
+if (root !== originalRoot) await run('/usr/bin/cp', ['-a', '--reflink=auto', originalRoot, root]);
 const appPath = join(root, 'stingray-explorer');
 const relativeBackend = 'resources/python-backend/stingray-backend';
 const originalBackend = join(originalRoot, relativeBackend);

@@ -7,15 +7,9 @@
   },
   {
     "classname": "src/api/projectCommands.test.ts",
-    "name": "project command qualification gaps > preserves a real staging cleanup warning alongside a late save acknowledgement (requires a reproducible genuine publication cleanup failure)",
+    "name": "project command qualification gaps > rejects a genuine retained save response after a replacement backend has already started (actual successful old receipt after backend loss is stale; verified native busy gate blocks explicit restart until save settles; requires a legitimate replacement crossing)",
     "message": "",
-    "reason": "requires a reproducible genuine publication cleanup failure"
-  },
-  {
-    "classname": "src/api/projectCommands.test.ts",
-    "name": "project command qualification gaps > rejects a genuine retained save response after an actual owned backend restart (requires native in-flight response and backend loss/recovery)",
-    "message": "",
-    "reason": "requires native in-flight response and backend loss/recovery"
+    "reason": "actual successful old receipt after backend loss is stale; verified native busy gate blocks explicit restart until save settles; requires a legitimate replacement crossing"
   },
   {
     "classname": "src/api/pythonManager.test.ts",
