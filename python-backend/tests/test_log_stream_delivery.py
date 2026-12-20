@@ -5,9 +5,11 @@ from contextlib import aclosing, suppress
 import logging
 import warnings
 
+import numpy as np
 import pytest
 
 from services.analysis_helpers import collect_warnings
+from services.scientific_compatibility import compatible_event_lightcurve
 from tests.mission_session import grant_session as grant_session, run_async
 from tests.test_job_stream_delivery import mission_jobs
 from utils.log_stream import LogStreamManager
@@ -53,6 +55,32 @@ async def check_slow_reader():
     root.setLevel(logging.INFO)
     try:
         with mission_jobs(max_workers=2) as session:
+            requested, width = 0.06250001, 0.0625
+            measured = session.reference
+            # Compare the real upstream calculation at the effective detector
+            # width. Older Stingray releases do not warn when binning events,
+            # while recent versions may report even an exact clock multiple.
+            with warnings.catch_warnings(record=True) as direct_notices:
+                warnings.simplefilter("always")
+                direct = measured.to_lc(dt=width)
+            with warnings.catch_warnings(record=True) as expected_notices:
+                warnings.simplefilter("always")
+                expected = compatible_event_lightcurve(measured, requested)
+            assert direct.dt == expected.dt == width
+            np.testing.assert_array_equal(expected.time, direct.time)
+            np.testing.assert_array_equal(expected.counts, direct.counts)
+            edges = measured.gti[0, 0] + np.arange(len(expected.counts) + 1) * width
+            np.testing.assert_array_equal(
+                expected.counts, np.diff(np.searchsorted(measured.time, edges))
+            )
+            expected_messages = [str(item.message) for item in expected_notices]
+            assert all(
+                str(item.message) in expected_messages for item in direct_notices
+            )
+            assert any(
+                "time resolution" in message and f"dt ({width})" in message
+                for message in expected_messages
+            )
             manager.install(logging.INFO)
             async with (
                 aclosing(manager.stream_logs()) as fast,
@@ -92,29 +120,48 @@ async def check_slow_reader():
                     async with aclosing(manager.stream_logs()) as newcomer:
                         assert await logs(newcomer, 4) == fast_records[-4:]
                         assert manager.active_connections == 3
-                        # Exercise the actual Stingray warning hook using
-                        # incompatible requested binning of measured arrivals.
+                        # Run the actual application binning adapter under
+                        # the installed hook. Retain every real warning, including
+                        # optional upstream diagnostics when the release emits them.
                         with warnings.catch_warnings():
                             warnings.simplefilter("always")
-                            lc = session.reference.to_lc(dt=0.06250001)
-                        assert lc.dt == 0.0625 and len(lc.counts) > 0
-                        warning_slow = await next_log(slow)
-                        warning_new = await next_log(newcomer)
+                            lc = compatible_event_lightcurve(measured, requested)
+                        assert lc.dt == width
+                        np.testing.assert_array_equal(lc.time, direct.time)
+                        np.testing.assert_array_equal(lc.counts, direct.counts)
+                        warning_slow = await logs(slow, len(expected_messages))
+                        warning_new = await logs(newcomer, len(expected_messages))
                         assert warning_slow == warning_new
-                        assert warning_slow["level"] == "warn"
-                        assert "time resolution" in warning_slow["message"]
+                        for event, message in zip(
+                            warning_slow, expected_messages, strict=True
+                        ):
+                            assert event["level"] == "warn"
+                            assert event["message"].endswith(message)
                         async with asyncio.timeout(10):
-                            while fast_records[-1]["id"] != warning_slow["id"]:
+                            while fast_records[-1]["id"] != warning_slow[-1]["id"]:
                                 await asyncio.sleep(0.01)
-                        assert fast_records[-1] == warning_slow
+                        assert fast_records[-len(warning_slow) :] == warning_slow
                         # The application's installed warning hook must also
                         # remain compatible with scientific response capture.
                         installed_hook = warnings.showwarning
                         advisories = []
                         with collect_warnings(advisories):
-                            repeated = session.reference.to_lc(dt=0.06250001)
-                        assert repeated.dt == lc.dt
-                        assert any("time resolution" in advisory for advisory in advisories)
+                            repeated = compatible_event_lightcurve(measured, requested)
+                        np.testing.assert_array_equal(repeated.time, direct.time)
+                        np.testing.assert_array_equal(repeated.counts, direct.counts)
+                        assert repeated.dt == width
+
+                        def clock_key(message):
+                            return message.replace(
+                                ". Using a multiple of that as dt (",
+                                ". Using a multiple as dt (",
+                            )
+
+                        assert [clock_key(message) for message in advisories] == list(
+                            dict.fromkeys(
+                                clock_key(message) for message in expected_messages
+                            )
+                        )
                         assert warnings.showwarning is installed_hook
                 finally:
                     reader.cancel()
