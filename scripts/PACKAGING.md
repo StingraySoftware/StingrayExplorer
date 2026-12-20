@@ -35,7 +35,8 @@ To rebuild only the frozen backend:
 pixi run --locked npm run python:build
 ```
 
-The builder runs the exact `.pixi/envs/default` Python and installs the pinned
+On the existing macOS, Linux and Windows x64 targets, the builder runs the exact
+`.pixi/envs/default` Python and installs the pinned
 `python-backend/requirements-build.txt` tools into the ignored
 `python-backend/build/tooling` directory. It does not install build tools into or
 change the scientific runtime. PyInstaller creates one directory containing the
@@ -67,3 +68,50 @@ must match both the build host and the resulting Python receipt.
 See `e2e/README.md` and the development documentation for authenticated frozen
 worker and packaged desktop acceptance. A successful build alone is not an
 acceptance result.
+
+## Native Windows ARM64 dependency setup
+
+The Windows ARM64 scientific stack uses its dedicated locked workspace at
+`platforms/windows-arm64`. Its native Conda prefix supplies Python, Node.js,
+CMake, Ninja and the HDF5/compression build prerequisites. The exact official
+PyPI wheel hashes and official PyERFA, HDF5 and PyTables source archive hashes
+are recorded separately because the corresponding conda-forge Windows ARM64
+scientific packages are unavailable in the main lock.
+
+Use native Windows ARM64 Pixi, the official Microsoft C++ ARM64 build tools
+and Windows 11 SDK, and an initialized ARM64 Visual Studio developer command
+prompt. From the project root, run:
+
+```bat
+pixi install --manifest-path platforms/windows-arm64/pixi.toml --locked --no-config
+pixi run --manifest-path platforms/windows-arm64/pixi.toml --locked --no-config python "%CD%\scripts\setup_windows_arm64.py"
+pixi run --manifest-path platforms/windows-arm64/pixi.toml --locked --no-config npm --prefix "%CD%" ci
+pixi run --manifest-path platforms/windows-arm64/pixi.toml --locked --no-config node "%CD%\scripts\package.mjs" win --unsigned
+```
+
+The setup verifies the native interpreter and Node executable, installs the
+exact compatible official binary wheels, builds the two missing Python wheels
+from their official source releases, and retains the HDF5 and other upstream
+native-source notices. It creates a setup receipt bound to native package and
+compiler inputs, the installed distribution RECORD hashes, and the actual
+ARM64 scientific and PyInstaller images. Source build stages may be resumed
+individually with `prepare`, `pyerfa`, `hdf5`, `tables`, `repair`, `notices` and
+`complete`. The `verify` command checks the completed setup. Preserve verified
+source wheel output when diagnosing an interrupted build.
+
+For source development, launch with the same native workspace after verified setup:
+
+```bat
+pixi run --manifest-path platforms/windows-arm64/pixi.toml --locked --no-config npm --prefix "%CD%" run dev
+```
+
+The development desktop selects the native interpreter from that workspace.
+The package runner selects the dedicated native Python prefix and dedicated
+freeze tooling, validates the completed setup receipt and actual native images,
+and binds the setup receipt and declared native dependency inputs into the
+frozen backend receipt. Each architecture's locked runtime must match its
+Electron process. A verified native package still requires actual Windows
+ARM64 installation, portable startup, measured scientific workflows, project
+restoration/export/cancellation, native protection and release acceptance.
+``--unsigned`` creates only local beta artifacts; signing and publishing
+remain separate operations.

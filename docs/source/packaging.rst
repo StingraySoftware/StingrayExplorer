@@ -106,6 +106,35 @@ that guest. Native Windows ARM64 qualification requires ARM64 Electron and
 scientific dependencies. Physical Windows x86-64 acceptance remains a
 separate gate.
 
+For a native Windows ARM64 candidate, use native Pixi, the Microsoft C++
+ARM64 build tools and Windows 11 SDK from an initialized ARM64 Visual Studio
+developer command prompt. Run these commands from the project directory:
+
+.. code-block:: bat
+
+   pixi install --manifest-path platforms/windows-arm64/pixi.toml --locked --no-config
+   pixi run --manifest-path platforms/windows-arm64/pixi.toml --locked --no-config python "%CD%\scripts\setup_windows_arm64.py"
+   pixi run --manifest-path platforms/windows-arm64/pixi.toml --locked --no-config python "%CD%\scripts\setup_windows_arm64.py" verify
+   pixi run --manifest-path platforms/windows-arm64/pixi.toml --locked --no-config npm --prefix "%CD%" ci
+   pixi run --manifest-path platforms/windows-arm64/pixi.toml --locked --no-config node "%CD%\scripts\package.mjs" win --unsigned
+
+The dedicated workspace contains locked native Python and Node and the exact
+native scientific wheel and source hashes. The setup builds the missing
+PyERFA and PyTables wheels from their official releases with native HDF5 and
+compression libraries, preserves upstream notices, and seals the actual
+installed runtime and native freeze tools. Use the same setup command with
+``prepare``, ``pyerfa``, ``hdf5``, ``tables``, ``repair``, ``notices`` and
+``complete`` to resume individual stages in order after an interrupted build.
+Keep verified wheels and source/toolchain receipts; do not rebuild completed
+stages unless their verification fails. Once the official dependency caches
+and Pixi environment are present, add ``--offline`` to the Pixi run commands
+for offline reuse. Source development uses the same workspace with
+``npm --prefix "%CD%" run dev``.
+
+The native candidate must still pass actual Windows ARM64 desktop scientific
+workflows, native installer and portable lifecycles, saved project reopening,
+exports, cancellation and permission checks before the platform is qualified.
+
 Intel macOS release qualification is deferred. For future native Intel
 verification, use the retained ``osx-64`` environment on an actual Intel Mac
 and pass ``--arch=x64`` to the macOS command above. The existing
