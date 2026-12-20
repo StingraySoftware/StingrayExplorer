@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime
 import hashlib
+import importlib.metadata
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -19,10 +20,14 @@ import zipfile
 
 from build_backend import (
     PUBLIC_CA_STORES,
+    PYINSTALLER_VERSION,
     bundle_digest,
     is_public_ca_store,
     linux_elf_architecture,
+    runtime_architecture,
+    runtime_distributions,
     source_digest,
+    validate_frozen_architecture,
 )
 from qualification_evidence import clean_environment, path_identity, process_passed
 
@@ -225,6 +230,75 @@ def codesign(app, cwd, *, verify=True):
     }
 
 
+def validate_reused_backend(raw, receipt_sha):
+    """Verify an existing raw scientific bundle without falling back to freezing."""
+    from packaging_capabilities import optional_native_capabilities
+
+    raw = raw.resolve(strict=True)
+    require(
+        raw.is_dir()
+        and raw.name == "stingray-backend"
+        and not raw.is_relative_to(ROOT),
+        "Reuse requires an existing isolated raw scientific bundle",
+    )
+    receipt_path = raw / "build-receipt.json"
+    require(
+        receipt_path.is_file()
+        and not receipt_path.is_symlink()
+        and sha256(receipt_path) == receipt_sha,
+        "Raw backend receipt differs from the accepted original receipt",
+    )
+    receipt = read_json(receipt_path)
+    executable = raw / "stingray-backend"
+    require(
+        executable.is_file() and not executable.is_symlink(),
+        "Raw frozen launcher is missing",
+    )
+    pinned_tools = {
+        line.split("==", 1)[0]: line.split("==", 1)[1]
+        for line in (ROOT / "python-backend/requirements-build.txt")
+        .read_text()
+        .splitlines()
+        if "==" in line and not line.startswith("#")
+    }
+    expected = {
+        "schema": "stingray-explorer.frozen-backend.v1",
+        "stage": "PyInstaller bundle before Electron signing",
+        "source_sha256": source_digest(),
+        "python": platform.python_version(),
+        "platform": sys.platform,
+        "architecture": runtime_architecture(),
+        "versions": {
+            name: importlib.metadata.version(name) for name in receipt["versions"]
+        },
+        "runtime_distributions": runtime_distributions(),
+        "pyinstaller": PYINSTALLER_VERSION,
+        "build_tools": pinned_tools,
+        "optional_native_capabilities": optional_native_capabilities(),
+        "entry": "frozen_main.py",
+        "layout": "onedir/_internal",
+        "context_aware_warnings": True,
+    }
+    require(
+        all(receipt.get(key) == value for key, value in expected.items()),
+        "Reused raw bundle differs from the current locked scientific runtime or source",
+    )
+    validate_frozen_architecture(receipt, executable)
+    require(
+        receipt["executable_sha256"] == sha256(executable)
+        and receipt["bundle_sha256"] == bundle_digest(raw),
+        "Reused raw scientific executable or bundle bytes changed",
+    )
+    if sys.platform == "darwin":
+        from audit_frozen_bundle import audit_macos_bundle
+
+        require(
+            receipt.get("macho_closure") == audit_macos_bundle(raw),
+            "Reused raw Mach-O dependency closure differs from the accepted receipt",
+        )
+    print(f"Verified unchanged raw backend: {raw}", flush=True)
+
+
 def build_application(args):
     system, architecture = native_platform()
     work = args.work_directory
@@ -271,22 +345,47 @@ def build_application(args):
     require(
         (node_system, node_arch) == (system, node_architecture), "Node is not native"
     )
-    log_command(
-        [
-            runtime,
-            "-X",
-            "context_aware_warnings=1",
-            ROOT / "scripts/build_backend.py",
-            "--tools-directory",
-            work / "freeze-tools",
-            "--work-directory",
-            work / "freeze-work",
-            "--dist-directory",
-            frozen_dist,
-            "--force",
-        ],
-        cwd=work,
+    reused_receipt_sha = args.reuse_raw_receipt_sha256
+    require(
+        bool(args.reuse_raw_backend) == bool(reused_receipt_sha),
+        "Provide both an accepted raw backend and its original receipt digest",
     )
+    if args.reuse_raw_backend:
+        raw = args.reuse_raw_backend.resolve(strict=True)
+        require(
+            not raw.is_relative_to(work),
+            "Reused raw bundle must be outside the new build area",
+        )
+        log_command(
+            [
+                runtime,
+                "-B",
+                HERE,
+                "verify-raw",
+                "--reuse-raw-backend",
+                raw,
+                "--reuse-raw-receipt-sha256",
+                reused_receipt_sha,
+            ],
+            cwd=work,
+        )
+    else:
+        log_command(
+            [
+                runtime,
+                "-X",
+                "context_aware_warnings=1",
+                ROOT / "scripts/build_backend.py",
+                "--tools-directory",
+                work / "freeze-tools",
+                "--work-directory",
+                work / "freeze-work",
+                "--dist-directory",
+                frozen_dist,
+                "--force",
+            ],
+            cwd=work,
+        )
     receipt_path = raw / "build-receipt.json"
     receipt = read_json(receipt_path)
     require(
@@ -303,6 +402,8 @@ def build_application(args):
         "Raw backend receipt disagrees with bundle",
     )
     receipt_sha = sha256(receipt_path)
+    if reused_receipt_sha:
+        require(receipt_sha == reused_receipt_sha, "Reused raw backend receipt changed")
     notices = work / "notices"
     log_command(
         [
@@ -451,6 +552,8 @@ def build_application(args):
         "architecture": architecture,
         "signature": signature,
     }
+    if reused_receipt_sha:
+        report["reused_raw_receipt_sha256"] = reused_receipt_sha
     write_json(args.report_dir / APPLICATION_REPORT, report)
 
 
@@ -816,6 +919,18 @@ def app_report_for(run, args=None):
         "--work-directory",
         str(work_for(run, "candidate-build", report_dir)),
     ]
+    if report.get("reused_raw_receipt_sha256"):
+        require(
+            report["reused_raw_receipt_sha256"] == report["backend_receipt_sha256"]
+            and report["raw_backend"] in attempt["inputs_before"],
+            "Reused raw backend is not bound to the accepted watched build inputs",
+        )
+        build_command += [
+            "--reuse-raw-backend",
+            report["raw_backend"],
+            "--reuse-raw-receipt-sha256",
+            report["reused_raw_receipt_sha256"],
+        ]
     require(
         attempt["command"][1:] == build_command,
         "App evidence disagrees with build command",
@@ -879,6 +994,15 @@ def run_candidate(run, args):
         "Candidate and archive output paths must be outside the checkout",
     )
 
+    reused_raw = getattr(args, "reuse_raw_backend", None)
+    reused_receipt_sha = getattr(args, "reuse_raw_receipt_sha256", None)
+    require(
+        bool(reused_raw) == bool(reused_receipt_sha),
+        "Provide both an accepted raw backend and its original receipt digest",
+    )
+    if reused_raw:
+        reused_raw = reused_raw.resolve(strict=True)
+
     def build(attempt_dir):
         work = work_for(run, "candidate-build", attempt_dir)
         app = args.app or work / (
@@ -890,7 +1014,7 @@ def run_candidate(run, args):
                 else "linux-unpacked"
             )
         )
-        return [
+        command = [
             args.python,
             HERE,
             "build",
@@ -907,6 +1031,14 @@ def run_candidate(run, args):
             "--work-directory",
             work,
         ]
+        if reused_raw:
+            command += [
+                "--reuse-raw-backend",
+                reused_raw,
+                "--reuse-raw-receipt-sha256",
+                reused_receipt_sha,
+            ]
+        return command
 
     attempt = run.execute(
         "candidate-build",
@@ -917,6 +1049,7 @@ def run_candidate(run, args):
             executable_path(args.node).resolve(),
             executable_path(args.npm).resolve(),
             ROOT / "node_modules/electron/package.json",
+            *((reused_raw,) if reused_raw else ()),
         ),
     )
     verify_gate_attempt(run, "candidate-build", attempt)
@@ -1161,6 +1294,14 @@ def main():
     build.add_argument("--runtime", required=True)
     build.add_argument("--node", required=True)
     build.add_argument("--npm", required=True)
+    verify_raw = commands.add_parser("verify-raw")
+    for command in (build, verify_raw):
+        command.add_argument(
+            "--reuse-raw-backend", type=Path, required=command is verify_raw
+        )
+        command.add_argument(
+            "--reuse-raw-receipt-sha256", required=command is verify_raw
+        )
     archive = commands.add_parser("archive")
     archive.add_argument("--archive", type=Path, required=True)
     archive.add_argument("--manifest-sha256", required=True)
@@ -1171,6 +1312,8 @@ def main():
     args = parser.parse_args()
     if args.action == "build":
         build_application(args)
+    elif args.action == "verify-raw":
+        validate_reused_backend(args.reuse_raw_backend, args.reuse_raw_receipt_sha256)
     else:
         build_archive(args)
 

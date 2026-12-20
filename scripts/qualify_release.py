@@ -191,6 +191,8 @@ def parser_for_cli():
     parser.add_argument("--subset", choices=("full", "backend", "desktop", "static"), default="full")
     parser.add_argument("--python", "--source-python", default=sys.executable)
     parser.add_argument("--runtime", help="Locked scientific Python for freezing")
+    parser.add_argument("--reuse-raw-backend", type=Path, help="Reuse an accepted unchanged raw scientific bundle")
+    parser.add_argument("--reuse-raw-receipt-sha256", help="Original accepted raw backend receipt SHA-256")
     parser.add_argument("--node", default="node")
     parser.add_argument("--npm", default="npm")
     parser.add_argument("--docs-python")
@@ -265,7 +267,11 @@ def main():
                 args.npm = resolve_executable(args.npm)
         if args.stage in {"full", "candidate"} or args.runtime:
             args.runtime = resolve_executable(args.runtime or args.python)
-        for name in ("tools_dir", "app", "archive", "runtime_root"):
+        if bool(args.reuse_raw_backend) != bool(args.reuse_raw_receipt_sha256):
+            raise ValueError("Provide both --reuse-raw-backend and --reuse-raw-receipt-sha256")
+        if args.reuse_raw_backend and args.stage not in {"candidate", "full"}:
+            raise ValueError("Raw backend reuse is only available for building a candidate")
+        for name in ("tools_dir", "app", "archive", "runtime_root", "reuse_raw_backend"):
             value = getattr(args, name)
             if value is not None:
                 setattr(args, name, value.resolve())

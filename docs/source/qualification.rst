@@ -164,6 +164,15 @@ builds the application and archive.
 The runner also exposes individual ``compatibility``, ``candidate``, ``frozen``,
 ``native`` and ``portable`` steps. Use the same evidence and work directories
 for steps contributing to one manifest and pass the same candidate paths.
+
+When only Electron or renderer inputs change, ``candidate`` can reuse an
+accepted raw frozen backend outside the new work directory. Supply both
+``--reuse-raw-backend`` and ``--reuse-raw-receipt-sha256`` with the exact
+prior raw bundle and its accepted receipt digest. The runner verifies the
+scientific source and runtime identity, native architecture, full bundle
+bytes and dependency closure before rebuilding the application. The new
+candidate still receives its own application and archive receipts; the
+original raw bundle stays unchanged.
 ``collect --profile local-release`` checks that all required gates have current
 passing evidence. Use ``--help`` on a step for its options.
 
