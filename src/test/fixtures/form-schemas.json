@@ -168,7 +168,7 @@
       },
       "norm": {
         "default": "none",
-        "description": "'variance' divides by the light curves' variances",
+        "description": "Variance normalization uses noise-subtracted variances and can exceed one in magnitude.",
         "enum": [
           "none",
           "variance"
@@ -391,7 +391,7 @@
       },
       "norm": {
         "default": "none",
-        "description": "'variance' divides by the light curves' variances",
+        "description": "Variance normalization uses noise-subtracted variances and can exceed one in magnitude.",
         "enum": [
           "none",
           "variance"
