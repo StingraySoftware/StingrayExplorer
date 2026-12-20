@@ -42,12 +42,6 @@
     "reason": "requires actual main/renderer acknowledgement failure"
   },
   {
-    "classname": "src/components/analysis/NativeWorkspaceCommands.test.tsx",
-    "name": "remaining native workspace command qualification > protects unsaved changes arriving before an actual file association startup handshake (requires a fresh native launch and genuine edit before readiness)",
-    "message": "",
-    "reason": "requires a fresh native launch and genuine edit before readiness"
-  },
-  {
     "classname": "src/pages/DataIngestion/FileBrowserDialog.test.tsx",
     "name": "FileBrowserDialog secure archive download > keeps a confirmed measured completion when an extra adverse terminal event follows it",
     "message": "",

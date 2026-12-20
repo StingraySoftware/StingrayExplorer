@@ -828,6 +828,33 @@ selects a different snapshot from the one suggested by the event. Only
 the picker selection should be granted and restored. This exercises the
 running application without changing Launch Services registration.
 
+For the packaged macOS pre-readiness control, use
+`e2e/packaged-native-startup-association.mjs` in an available private desktop
+session. Supply the actual native app and an independently verified saved
+project (`modeling-workspace-copy.srproj`) from the measured RXTE M82
+`modeling-workflow.mjs` native workflow, plus their verified hashes, the locked Playwright directory and a Python executable
+with psutil:
+
+```sh
+node e2e/packaged-native-startup-association.mjs \
+  --app "$APP" --tools-dir "$PLAYWRIGHT_DIR" --python "$PYTHON" \
+  --output "$NEW_OUTPUT_DIR" --project "$M82_PROJECT" \
+  --project-sha256 "$VERIFIED_PROJECT_SHA256" \
+  --launcher-sha256 "$VERIFIED_LAUNCHER_SHA256" \
+  --asar-sha256 "$VERIFIED_ASAR_SHA256" --backend-sha256 "$VERIFIED_BACKEND_SHA256"
+```
+
+The driver launches once and edits an actual Power Spectrum form while the
+backend reports `starting`, if that timing is naturally available. A real
+Swift Open Documents event is sent only to that app. Both immediate event
+status receipts must still report `starting`. When the backend becomes ready,
+Cancel must preserve the draft before any native chooser or project POST.
+It checks normal protected quit, owned descendant cleanup, and unchanged
+application and archive hashes. If the startup timing is unobserved, the
+result is explicitly `startup-timing-unobserved` (exit 2). Do not inject a
+startup delay or keep retrying to force that timing. One actual packaged
+Apple Silicon run observed and verified the complete sequence.
+
 Use `--renderer-recovery` to check a renderer crash while the backend
 remains healthy. The workflow saves any outstanding edits before forcing
 the isolated window's renderer to exit. It reloads through the View menu,

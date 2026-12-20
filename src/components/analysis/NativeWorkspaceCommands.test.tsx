@@ -6,8 +6,8 @@ import { describe, it } from 'vitest';
 // e2e/native-workspace-commands.legacy-reference.txt. The real stale discard
 // reapproval check runs in e2e/packaged-native-discard-reapproval.mjs.
 // Real ready-status transport failure and recovery run in
-// e2e/packaged-native-status-guard.mjs.
+// e2e/packaged-native-status-guard.mjs. Actual macOS association during natural
+// backend startup runs in e2e/packaged-native-startup-association.mjs.
 describe('remaining native workspace command qualification', () => {
-  it.todo('protects unsaved changes arriving before an actual file association startup handshake (requires a fresh native launch and genuine edit before readiness)');
   it.todo('keeps dirty work when the real main process rejects or loses an explicit discard response (requires actual main/renderer acknowledgement failure)');
 });
