@@ -135,7 +135,10 @@ def test_windows_installer_hook_change_invalidates_source_evidence(
 
 
 @pytest.mark.parametrize(
-    "filename", ["native-workspace-runtime.cjs", "packaged-native-win32-manager.cjs"]
+    "filename", [
+        "native-workspace-runtime.cjs", "packaged-native-win32-manager.cjs",
+        "native-external-macos-harness.cjs",
+    ]
 )
 def test_native_commonjs_driver_change_invalidates_source_evidence(
     evidence, checkout, tmp_path, filename

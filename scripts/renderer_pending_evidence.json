@@ -1,11 +1,5 @@
 [
   {
-    "classname": "src/api/ipcHandlers.test.ts",
-    "name": "remaining native IPC qualification > dispatches permitted HTTPS and mailto links through the actual operating-system handler (requires approved real handler exercise; native refusal already verified)",
-    "message": "",
-    "reason": "requires approved real handler exercise; native refusal already verified"
-  },
-  {
     "classname": "src/api/projectCommands.test.ts",
     "name": "project command qualification gaps > rejects a genuine retained save response after a replacement backend has already started (actual successful old receipt after backend loss is stale; verified native busy gate blocks explicit restart until save settles; requires a legitimate replacement crossing)",
     "message": "",
