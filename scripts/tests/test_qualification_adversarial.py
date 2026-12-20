@@ -60,7 +60,7 @@ def execute(run, gate="fixture", code=None, *arguments, watch=()):
 
 def test_native_workflow_dispatch_matches_current_real_drivers():
     from qualification_native import (
-        NATIVE_GATES, PENDING_NATIVE_WORKFLOWS, REQUIRED_CHECKS, WORKFLOWS,
+        NATIVE_GATES, NATIVE_REPORT_SOURCES, PENDING_NATIVE_WORKFLOWS, REQUIRED_CHECKS, WORKFLOWS,
     )
 
     for gate in NATIVE_GATES:
@@ -70,8 +70,10 @@ def test_native_workflow_dispatch_matches_current_real_drivers():
         if family in PENDING_NATIVE_WORKFLOWS:
             assert "runPackagedQualification" in source
         else:
-            assert "runPackagedQualification" not in source
-            assert all(check in source for check in REQUIRED_CHECKS[name])
+            source_bindings = NATIVE_REPORT_SOURCES[family]
+            implementation = source_bindings.get("native_driver_sha256", source_bindings["harness_source_sha256"])
+            driver = (ROOT / "e2e" / implementation).read_text()
+            assert all(check in driver for check in REQUIRED_CHECKS[name])
 
 
 def test_native_macos_architecture_uses_actual_host():

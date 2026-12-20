@@ -19,7 +19,23 @@ FRESH_WORKFLOWS = ("assessment", "simulator", "pulsar")
 # These wrappers intentionally run measured source or frozen backend checks;
 # their named native desktop controls are still incomplete. The frozen gate
 # independently runs each actual checker, so never repeat it as a native gate.
-PENDING_NATIVE_WORKFLOWS = {"core", "modeling", "posterior", "assessment"}
+NATIVE_REPORT_SOURCES = {
+    "assessment": {
+        "harness_source_sha256": "assessment-workflow.mjs",
+        "native_driver_sha256": "assessment-native-workflow.mjs",
+        "reader_source_sha256": "check_assessment_exports.py",
+    },
+    "simulator": {
+        "harness_source_sha256": "simulator-workflow.mjs",
+        "reader_source_sha256": "check_simulator_exports.py",
+    },
+    "pulsar": {
+        "harness_source_sha256": "pulsar-workflow.mjs",
+        "reader_source_sha256": "verify_pulsar_exports.py",
+        "fixture_generator_sha256": "create_pulsar_fixture.py",
+    },
+}
+PENDING_NATIVE_WORKFLOWS = set(WORKFLOWS) - set(NATIVE_REPORT_SOURCES)
 NATIVE_GATES = tuple(f"native-{name}" for name in WORKFLOWS) + tuple(
     f"native-{name}-fresh" for name in FRESH_WORKFLOWS
 )
@@ -246,6 +262,28 @@ def verify_product(path, output, extension=None):
     return actual
 
 
+def verify_assessment_readback(report):
+    readback = next(
+        check for check in report["checks"] if check["name"] == REQUIRED_CHECKS["assessment"][-1]
+    )
+    trials = readback["trials"]
+    require(
+        readback.get("status") == "passed" and trials == 640 and readback["failed_trials"] == 0
+        and all(readback[name] == trials for name in (
+            "successful_trials", "gamma_replay_rows_checked", "physical_density_rows_checked",
+            "parent_posterior_draws_checked",
+        )) and readback["analytic_null_mle_rows_checked"] == trials + 1,
+        "Independent Assessment reader did not verify every successful measured trial",
+    )
+    copies = readback["exports"]
+    require(
+        len(copies) == 3 and {row["format"] for row in copies} == {"ecsv", "json", "fits"}
+        and all(row["rows"] == trials and row["full_numeric_columns_exact"] is True
+                and row["complete_metadata_exact"] is True for row in copies),
+        "Independent Assessment reader did not verify every reopened full-format export",
+    )
+
+
 def verify_exports(name, report, output):
     artifacts = report.get("artifacts", {})
     projects = [verify_product(artifacts.get(key), output, ".srproj") for key in ("project", "projectCopy")]
@@ -260,6 +298,8 @@ def verify_exports(name, report, output):
         require(set(exports) == {"ecsv", "json", "fits"}, f"Missing complete export formats for {group}")
         for fmt, path in exports.items():
             verify_product(path, output, f".{fmt}")
+    if name == "assessment":
+        verify_assessment_readback(report)
     if name == "pulsar":
         readback_path = verify_product(artifacts.get("independentReadback"), output, ".json")
         readback = load_json(readback_path)
@@ -323,7 +363,7 @@ def verify_native(gate_id, attempt, run, *, application=None, fresh_inputs=None)
         worker_marker="scientific_worker" if family == "pulsar" else "frozen_worker",
     )
     asar, executable, _, backend_receipt = app_files(app)
-    if family in ("simulator", "pulsar"):
+    if family in NATIVE_REPORT_SOURCES:
         binding = {
             "manifest_sha256": app_digest, "asar_sha256": sha256_file(asar), "executable_sha256": sha256_file(executable),
         }
@@ -332,13 +372,15 @@ def verify_native(gate_id, attempt, run, *, application=None, fresh_inputs=None)
         require(flag(command, "--app-manifest-sha256") == app_digest
                 and report.get("application_binding") == binding,
                 "Native harness processed the wrong App manifest or executable bytes")
-        reader_name = "verify_pulsar_exports.py" if family == "pulsar" else "check_simulator_exports.py"
-        require(report.get("reader_source_sha256") == sha256_file(run.root / "e2e" / reader_name),
-                "Independent reader source differs from the current workflow")
-        if family == "pulsar":
-            require(report.get("fixture_generator_sha256") == sha256_file(run.root / "e2e/create_pulsar_fixture.py"),
-                    "Measured Pulsar fixture preparation source differs from the current workflow")
-    if "harness_source_sha256" in report:
+        for field, filename in NATIVE_REPORT_SOURCES[family].items():
+            require(report.get(field) == sha256_file(run.root / "e2e" / filename),
+                    f"Native workflow source binding differs: {field}")
+        if family == "assessment":
+            require(report.get("reader_sources") == {
+                "measured": sha256_file(run.root / "e2e/check_assessment_native_parent.py"),
+                "trials": sha256_file(run.root / "e2e/check_assessment_exports.py"),
+            }, "Measured parent and independent trial reader source bindings differ")
+    elif "harness_source_sha256" in report:
         require(report["harness_source_sha256"] == sha256_file(harness), "Native harness version mismatch")
     if fresh:
         if fresh_inputs is None:
@@ -399,7 +441,7 @@ def execute_native(run, args, gate_id, application, *, fresh_inputs=(), addition
              Path(args.python).resolve(), *fresh_inputs, *additional_inputs)
     arguments = ["--app", app, "--tools-dir", args.tools_dir, "--python", args.python,
                  "--disconnect-inspector-on-quit"]
-    if family in ("simulator", "pulsar"):
+    if family in NATIVE_REPORT_SOURCES:
         arguments += ["--app-manifest-sha256", digest]
     if fresh_inputs:
         project, summary, draft = fresh_inputs
