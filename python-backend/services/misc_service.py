@@ -219,9 +219,13 @@ def _uniform_spacing_match(
     ordinary_tolerance = 1e-10 * abs(spacing) + 16 * np.finfo(float).eps * max(
         1.0, abs(spacing)
     )
-    endpoint_roundoff = 0.5 * (np.abs(np.spacing(x[:-1])) + np.abs(np.spacing(x[1:])))
-    subtraction_roundoff = 0.5 * np.abs(np.spacing(observed))
-    ulp_tolerance = endpoint_roundoff + subtraction_roundoff
+    # Spacing at zero or a subnormal coordinate is itself a valid subnormal
+    # rounding bound. Underflow in this half-ULP arithmetic is expected even
+    # when the caller (or Stingray's modeling module) enables NumPy warnings.
+    with np.errstate(under="ignore"):
+        endpoint_roundoff = 0.5 * (np.abs(np.spacing(x[:-1])) + np.abs(np.spacing(x[1:])))
+        subtraction_roundoff = 0.5 * np.abs(np.spacing(observed))
+        ulp_tolerance = endpoint_roundoff + subtraction_roundoff
     error = np.abs(observed - spacing)
     matches_ordinary = bool(np.all(error <= ordinary_tolerance))
     matches_with_ulps = bool(
@@ -429,10 +433,12 @@ class MiscService(BaseService):
                     "The covered input span is not representable as a positive "
                     "finite number"
                 )
-            span_tolerance = 8.0 * max(
-                abs(float(np.spacing(covered_span))),
-                abs(float(np.spacing(resolution))),
-            )
+            # A finite subnormal span still has a valid representational ULP.
+            with np.errstate(under="ignore"):
+                span_tolerance = 8.0 * max(
+                    abs(float(np.spacing(covered_span))),
+                    abs(float(np.spacing(resolution))),
+                )
             if resolution > covered_span + span_tolerance:
                 return self._invalid(
                     "dx_new is wider than the covered input span, so no complete "

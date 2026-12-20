@@ -7,6 +7,7 @@ import stingray
 
 import inspect
 import json
+import math
 import warnings
 import py_compile
 import shutil
@@ -316,7 +317,7 @@ def test_linear_rebin_without_uncertainties_allows_fractional_bins(service):
 def test_linear_rebin_scales_extreme_finite_values_without_overflow_or_underflow(
     service,
 ):
-    with warnings.catch_warnings(record=True) as caught:
+    with warnings.catch_warnings(record=True) as caught, np.errstate(under="warn"):
         warnings.simplefilter("always")
         result = service.linear_rebin(
             np.arange(4.0),
@@ -355,7 +356,7 @@ def test_linear_rebin_scales_large_single_sample_uncertainty(service):
 
 
 def test_linear_rebin_fails_closed_when_true_sum_exceeds_float_range(service):
-    with warnings.catch_warnings(record=True) as caught:
+    with warnings.catch_warnings(record=True) as caught, np.errstate(under="warn"):
         warnings.simplefilter("always")
         result = service.linear_rebin(
             [0.0, 1.0],
@@ -369,6 +370,32 @@ def test_linear_rebin_fails_closed_when_true_sum_exceeds_float_range(service):
     assert result["error"] is None
     assert "outside the finite float range" in result["message"]
     assert not [item for item in caught if issubclass(item.category, RuntimeWarning)]
+
+
+def test_linear_rebin_measured_zero_origin_preserves_numpy_underflow_policy(service):
+    # Four consecutive real M82 bins contain one recorded photon each.
+    # Re-express their centres in sample units and rescale y/sigma to exercise
+    # the finite-range boundary with the original measured sample identities.
+    centres, counts, sigma = measured_curve(1024, 1 / 16)
+    selected = slice(150, 154)
+    np.testing.assert_array_equal(centres[selected], [9.40625, 9.46875, 9.53125, 9.59375])
+    np.testing.assert_array_equal(counts[selected], [1, 1, 1, 1])
+    x = (centres[selected] - centres[150]) * 16
+    y = counts[selected].astype(float) * 1e308
+    errors = sigma[selected] * 1e-200
+    with np.errstate(under="raise"):
+        policy = np.geterr().copy()
+        result = service.linear_rebin(x, y, 2, method="mean", dx=1, y_error=errors)
+        assert np.geterr() == policy
+    assert result["success"], result
+    actual = result["data"]["rebinned"]
+    direct = rebin_data(x, y / 1e308, 2, method="mean", dx=1)
+    np.testing.assert_array_equal(actual["x"], direct[0])
+    np.testing.assert_allclose(actual["y"], direct[1] * 1e308)
+    np.testing.assert_allclose(actual["y"], y.reshape(-1, 2)[:, 0])
+    independent = [math.hypot(*group) / 2 for group in errors.reshape(-1, 2)]
+    np.testing.assert_allclose(actual["y_error"], independent, rtol=1e-12, atol=0)
+    assert_json_safe(result)
 
 
 @pytest.mark.parametrize("dx_new", [0.3, 1e308])
