@@ -75,13 +75,19 @@ def match_dialog():
     tree = listing.stdout
     for line in tree.splitlines():
         match = re.search(r'^\s*(0x[0-9a-f]+)\s+"([^"\n]+)"', line)
-        if match and re.search(
-            r'Select Event List Files|Open (?:analysis project|Scientific|Data|Project|File)|'
-            r'Save (?:analysis project|Stingray|Scientific|Project|As|File|Downloaded File)|'
-            r'Choose Analysis project|^Analysis project$|^Export [\w.-]+$|'
-            r'^(?:Open|Save) dashboard configuration$|^Export (?:dashboard report|Python replay)$',
-            match.group(2), re.I,
-        ):
+        if not match:
+            continue
+        if mode == 'dismiss-backend-error':
+            matches = re.fullmatch(r'Error|Python Backend Error', match.group(2), re.I) and 'stingray-explorer' in line.lower()
+        else:
+            matches = re.search(
+                r'Select Event List Files|Open (?:analysis project|Scientific|Data|Project|File)|'
+                r'Save (?:analysis project|Stingray|Scientific|Project|As|File|Downloaded File)|'
+                r'Choose Analysis project|^Analysis project$|^Export [\w.-]+$|'
+                r'^(?:Open|Save) dashboard configuration$|^Export (?:dashboard report|Python replay)$',
+                match.group(2), re.I,
+            )
+        if matches:
             window_id = int(match.group(1), 16)
             status = subprocess.run(['/usr/bin/xwininfo', '-id', match.group(1)], capture_output=True, text=True, check=False)
             if status.returncode == 0 and re.search(r'Map State:\s+IsViewable', status.stdout):
@@ -90,7 +96,7 @@ def match_dialog():
 
 
 mode, *args = sys.argv[1:]
-assert mode in ('select', 'select-held', 'cancel') and len(args) == (0 if mode == 'cancel' else 1)
+assert mode in ('select', 'select-held', 'cancel', 'dismiss-backend-error') and len(args) == (0 if mode in ('cancel', 'dismiss-backend-error') else 1)
 window = None
 for _ in range(150):
     candidate = match_dialog()
@@ -126,7 +132,9 @@ if mode == 'select-held':
     assert not focus_error and focused.value == window, 'Actual native chooser lost focus while waiting'
     if release == 'CANCEL':
         mode = 'cancel'
-if mode == 'cancel':
+if mode == 'dismiss-backend-error':
+    key('Return')
+elif mode == 'cancel':
     key('Escape')
 else:
     key('l', 'Control_L')
