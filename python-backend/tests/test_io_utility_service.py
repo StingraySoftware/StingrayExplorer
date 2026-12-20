@@ -2949,6 +2949,9 @@ def test_all_routes_are_registered_and_offload_to_threads():
         "/convert-event-list",
         "/exportable-objects",
         "/export",
+        "/inspect-table",
+        "/import-table",
+        "/export-table-adapter",
     }
     for route in io_utility_routes.router.routes:
         assert "asyncio.to_thread" in inspect.getsource(route.endpoint), route.path
