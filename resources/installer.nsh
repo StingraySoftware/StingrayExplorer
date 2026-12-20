@@ -5,8 +5,8 @@
 !define SRPROJECT_CLASS "Stingray project"
 !define SRPROJECT_EXTENSION "Software\Classes\.srproj"
 !define SRPROJECT_CLASS_KEY "Software\Classes\${SRPROJECT_CLASS}"
-!define SRPROJECT_COMMAND "$\"$INSTDIR\${APP_EXECUTABLE_FILENAME}$\" $\"%1$\""
-!define SRPROJECT_ICON "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
+!define SRPROJECT_COMMAND "$\"$INSTDIR\${PRODUCT_FILENAME}.exe$\" $\"%1$\""
+!define SRPROJECT_ICON "$INSTDIR\${PRODUCT_FILENAME}.exe,0"
 !define SRPROJECT_OPEN "Open with ${PRODUCT_NAME}"
 
 !macro registerFileAssociations

@@ -12,8 +12,9 @@ const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url),
 assert.equal(pkg.desktopName, `${pkg.name}.desktop`);
 assert.equal(pkg.build.linux.syncDesktopName, true);
 for (const platform of ['mac', 'linux']) {
-  assert.ok(pkg.build[platform].fileAssociations.some(({ ext, mimeType }) =>
-    ext === 'srproj' && mimeType === 'application/x-stingray-project'));
+  assert.ok(pkg.build[platform].fileAssociations.some(({ ext, name, role, mimeType }) =>
+    ext === 'srproj' && name === 'Stingray project' && role === 'Editor' &&
+    mimeType === 'application/x-stingray-project'));
 }
 // Windows registers the same ProgID through the NSIS hook. The electron-builder
 // global macro would overwrite existing defaults and leave dangling extensions.
