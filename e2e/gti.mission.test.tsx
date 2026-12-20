@@ -9,7 +9,7 @@ import { dataApi } from '@/api/dataApi';
 import { gtiApi } from '@/api/gtiApi';
 import { savedAnalyses } from '@/api/projectResults';
 import GTIPage from '@/pages/Utilities/GTI';
-import { intervalTrace } from '@/pages/Utilities/GTI/GtiCommon';
+import { exposureChunkTrace, intervalTrace } from '@/pages/Utilities/GTI/GtiCommon';
 import { modelingBackend } from './modelingBackend';
 
 const backend = modelingBackend('tests.serve_utility_forms');
@@ -217,6 +217,51 @@ it('runs fixed and exposure segmentation on selected observation windows and rej
     { path: prefix + 'segment/exposure', body: { gtis: [[0, 10], [20, 35]], exposure_per_chunk: 8, new_interval_if_gti_sep: 2, time_reference: 'relative_seconds' } },
   ]);
 });
+
+
+it('plots each measured exposure interval with its own backend duration and shared chunk index', async () => {
+  mount();
+  await tab('Segmentation');
+  const [[start, stop], second] = measured.gti;
+  const selected = [[start, start + 3], [start + 4, stop], second];
+  edit('GTIs to segment', selected.map(row => row.join(', ')).join('\n'));
+  await select('Time reference', /Relative seconds/);
+  edit('Exposure per chunk (s)', '9');
+  await userEvent.click(button('Split by exposure'));
+  await panel().findByRole('table', { name: 'Exposure chunks — exact intervals' });
+  expect(savedAnalyses()['Split GTIs by exposure'].result).toMatchObject({
+    chunks: [
+      { chunk_index: 1, intervals: [{ start: 0, stop: 3, length_s: 3 }, { start: 4, stop: 10, length_s: 6 }] },
+      { chunk_index: 2, intervals: [{ start: 12, stop: 20, length_s: 8 }] },
+    ], source_exposure_s: 17, output_exposure_s: 17,
+  });
+  await waitFor(() => {
+    const graph = document.querySelector<HTMLElement & { data?: { base: number[]; x: number[]; y: number[] }[] }>('.js-plotly-plot');
+    expect(graph?.data?.[0]).toMatchObject({ base: [0, 4, 12], x: [3, 6, 8], y: [1, 1, 2] });
+  }, { timeout: 15_000 });
+}, 45_000);
+
+
+it('keeps bounded measured exposure plot durations aligned to flattened interval stride', async () => {
+  const [[start], [secondStart]] = measured.gti;
+  const gtis: [number, number][] = [[start, start + 5 + 1 / 1024], [secondStart, secondStart + 5 + 1 / 1024]];
+  const response = await gtiApi.exposureSegments({
+    gtis, exposure_per_chunk: 1 / 512, time_reference: 'relative_seconds',
+  });
+  expect(response.success).toBe(true);
+  const result = response.data!;
+  expect(result.output_exposure_s).toBe(10 + 1 / 512);
+  expect(result.plot.source_points).toBeGreaterThan(5000);
+  expect(result.plot.stride).toBeGreaterThan(1);
+  const expected = result.chunks.flatMap(chunk => chunk.intervals.map(row => ({
+    ...row, chunkIndex: chunk.chunk_index,
+  }))).filter((_, index) => index % result.plot.stride === 0);
+  expect(new Set(expected.map(row => row.length_s)).size).toBeGreaterThan(1);
+  expect(exposureChunkTrace(result, 'Measured exposure')[0]).toMatchObject({
+    base: expected.map(row => row.start), x: expected.map(row => row.length_s),
+    y: expected.map(row => row.chunkIndex),
+  });
+}, 45_000);
 
 it('uses sanitized lengths from a deliberately corrupted stored interval rather than overflowing on render', async () => {
   const response = await gtiApi.validate({ gtis: measured.gti, time_reference: 'absolute_mission_time' });

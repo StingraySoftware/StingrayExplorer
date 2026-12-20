@@ -27,6 +27,7 @@ import {
   UtilityWarnings,
 } from '@/components/utilities/UtilityResult';
 import type {
+  GtiExposureSegmentsData,
   GtiIntervalPayload,
   GtiSetOperation,
   GtiTimeReference,
@@ -232,24 +233,40 @@ export const MetricCard: React.FC<{ label: string; value: string }> = ({ label, 
   </Paper>
 );
 
+function intervalBars(
+  starts: number[], lengths: Array<number | null>, indices: number[], name: string
+): Data[] {
+  return [
+    {
+      type: 'bar',
+      orientation: 'h',
+      x: lengths,
+      base: starts,
+      y: indices,
+      name,
+      marker: { color: '#00a98f' },
+      hovertemplate: 'start=%{base:.12g}s<br>length=%{x:.12g}s<extra></extra>',
+    } as Data,
+  ];
+}
+
+
 export function intervalTrace(payload: GtiIntervalPayload, name: string): Data[] {
   // Use the backend-sanitized duration values instead of subtracting extreme
   // finite endpoints again in JavaScript, where the difference can overflow.
   const lengths = payload.plot.interval_indices.map(
     (intervalIndex) => payload.lengths_s[intervalIndex - 1] ?? null
   );
-  return [
-    {
-      type: 'bar',
-      orientation: 'h',
-      x: lengths,
-      base: payload.plot.starts,
-      y: payload.plot.interval_indices,
-      name,
-      marker: { color: '#00a98f' },
-      hovertemplate: 'start=%{base:.12g}s<br>length=%{x:.12g}s<extra></extra>',
-    } as Data,
-  ];
+  return intervalBars(payload.plot.starts, lengths, payload.plot.interval_indices, name);
+}
+
+export function exposureChunkTrace(payload: GtiExposureSegmentsData, name: string): Data[] {
+  // The backend previews every stride-th interval in flattened chunk order.
+  // Several intervals can share one chunk index, so take their own lengths.
+  const allLengths = payload.chunks.flatMap(chunk => chunk.intervals.map(row => row.length_s));
+  const { starts, chunk_indices: chunkIndices, stride } = payload.plot;
+  const lengths = starts.map((_, previewIndex) => allLengths[previewIndex * stride] ?? null);
+  return intervalBars(starts, lengths, chunkIndices, name);
 }
 
 export const IntervalResult: React.FC<{

@@ -13,14 +13,13 @@ import {
   gtiApi,
   type GtiExposureSegmentsData,
   type GtiFixedSegmentsData,
-  type GtiIntervalPayload,
   type GtiTimeReference,
 } from '@/api/gtiApi';
 import {
   formatMetric,
   GtiRowsField,
   type InspectedGtiRows,
-  intervalTrace,
+  exposureChunkTrace,
   IntervalResult,
   MetricCard,
   parseStrictGtis,
@@ -110,25 +109,6 @@ const SegmentationPanel: React.FC<SegmentationPanelProps> = ({
         : [],
     [exposureRunner.result]
   );
-  const exposurePlotPayload: GtiIntervalPayload | null = exposureRunner.result
-    ? {
-        intervals: [],
-        interval_count: exposureRunner.result.interval_count,
-        lengths_s: [],
-        separations_s: [],
-        total_exposure_s: exposureRunner.result.output_exposure_s,
-        overall_time_span_s: 0,
-        duty_cycle: null,
-        plot: {
-          starts: exposureRunner.result.plot.starts,
-          stops: exposureRunner.result.plot.stops,
-          interval_indices: exposureRunner.result.plot.chunk_indices,
-          stride: exposureRunner.result.plot.stride,
-          source_points: exposureRunner.result.plot.source_points,
-        },
-      }
-    : null;
-
   const useInspectedRows = (): void => {
     if (!inspectedRows) return;
     onRowsChange(inspectedRows.rows);
@@ -284,7 +264,7 @@ const SegmentationPanel: React.FC<SegmentationPanelProps> = ({
         </Stack>
       ) : null}
       <RunnerError error={exposureRunner.error} warnings={exposureRunner.warnings} />
-      {exposureRunner.result && exposurePlotPayload ? (
+      {exposureRunner.result ? (
         <Stack spacing={2}>
           <Alert severity="info">
             Time reference: {TIME_REFERENCE_LABELS[exposureRunner.result.time_reference]}. Values
@@ -328,7 +308,7 @@ const SegmentationPanel: React.FC<SegmentationPanelProps> = ({
             <Typography variant="subtitle2" sx={{ px: 1, pt: 0.5 }}>
               Exposure chunks — bounded plot preview
             </Typography>
-            <PlotlyChart workspaceKey={gtiSegmentationFields.chart}               data={intervalTrace(exposurePlotPayload, 'Exposure chunks')}
+            <PlotlyChart workspaceKey={gtiSegmentationFields.chart}               data={exposureChunkTrace(exposureRunner.result, 'Exposure chunks')}
               height={320}
               layout={{
                 xaxis: { title: { text: 'Mission/relative time (s)' } },
