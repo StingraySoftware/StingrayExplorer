@@ -434,6 +434,60 @@ def test_concurrent_save_is_atomic():
     assert any("concurrently" in result["message"] for result in results if not result["success"])
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (0.0, "0x0.0000000000001p-1022"),
+        (-0.0, "0x0.0000000000001p-1022"),
+        (float.fromhex("0x0.0000000000001p-1022"), "0x0.0000000000001p-1022"),
+        (float.fromhex("0x0.fffffffffffffp-1022"), "0x0.0000000000001p-1022"),
+        (float.fromhex("0x1.0000000000000p-1022"), "0x0.0000000000001p-1022"),
+        (-1.0, "0x1.0000000000000p-52"),
+        (float.fromhex("0x1.fffffffffffffp+1023"), "0x1.0000000000000p+971"),
+    ],
+)
+def test_float64_ulp_is_exact_at_representational_boundaries(value, expected):
+    # These are binary64 numerical representation controls.
+    expected_ulp = float.fromhex(expected)
+    with np.errstate(under="raise", over="raise"):
+        spacing = gti_module._float64_ulp_tolerance(value, factor=1.0)
+        assert isinstance(spacing, np.float64)
+        assert spacing == expected_ulp
+        assert gti_module._float64_ulp_tolerance(value) == 4 * expected_ulp
+        if expected_ulp * 0.5 == 0:
+            # The scaled tolerance is genuinely unrepresentable here.
+            with pytest.raises(
+                FloatingPointError, match="underflow encountered in .*multiply"
+            ):
+                gti_module._float64_ulp_tolerance(value, factor=0.5)
+        else:
+            assert gti_module._float64_ulp_tolerance(value, factor=0.5) == expected_ulp * 0.5
+
+
+def test_measured_gti_zero_boundary_has_no_spurious_float_exception():
+    events = observed_window(((0, 5), (7, 12)))
+    gtis = events.gti
+    direct_starts, direct_stops = time_intervals_from_gtis(gtis, 2.0)
+    direct_split = split_gtis_by_exposure(gtis, 5.0)
+    service = GTIService(StateManager())
+    with np.errstate(under="raise", over="raise"):
+        fixed = service.fixed_segments(gtis, 2.0)
+        split = service.split_by_exposure(gtis, 5.0)
+        assert np.geterr()["under"] == np.geterr()["over"] == "raise"
+    assert fixed["success"] is True, fixed
+    assert split["success"] is True, split
+    np.testing.assert_array_equal(
+        _result_gtis(fixed), np.column_stack((direct_starts, direct_stops))
+    )
+    np.testing.assert_array_equal(_result_gtis(fixed), [[0, 2], [2, 4], [7, 9], [9, 11]])
+    assert split["data"]["chunk_count"] == len(direct_split)
+    for chunk, expected in zip(split["data"]["chunks"], direct_split, strict=True):
+        np.testing.assert_array_equal(
+            [[row["start"], row["stop"]] for row in chunk["intervals"]], expected
+        )
+    assert split["data"]["output_exposure_s"] == 10
+
+
 def test_fixed_segments_match_direct_stingray():
     gtis = observed_window(((0.0, 5.0), (7.0, 12.0))).gti
     starts, stops = time_intervals_from_gtis(gtis, 2.0)

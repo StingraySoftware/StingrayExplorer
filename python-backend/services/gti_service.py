@@ -334,15 +334,9 @@ def _float64_ulp_tolerance(*values: Any, factor: float = 4.0) -> np.float64:
         numeric = abs(float(value))
         if not math.isfinite(numeric):
             continue
-        if numeric == 0.0:
-            ulp = np.nextafter(0.0, 1.0)
-        else:
-            next_value = np.nextafter(numeric, math.inf)
-            if math.isfinite(float(next_value)):
-                ulp = float(next_value - numeric)
-            else:
-                ulp = float(numeric - np.nextafter(numeric, 0.0))
-        largest_ulp = max(largest_ulp, ulp)
+        # math.ulp returns the finite binary64 spacing directly, including
+        # zero, subnormals and the maximum finite float.
+        largest_ulp = max(largest_ulp, math.ulp(numeric))
     return np.float64(largest_ulp) * factor
 
 
