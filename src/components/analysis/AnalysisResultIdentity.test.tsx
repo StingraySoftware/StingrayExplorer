@@ -84,12 +84,37 @@ describe('AnalysisResultIdentity', () => {
   });
 
   it('explains the retained previous result and a stale backend separately', () => {
-    const view = render(<AnalysisResultIdentity inputs={inputs} identity={identity} status="previous" />);
+    const view = render(<AnalysisResultIdentity inputs={inputs} identity={identity} result={product} status="previous" />);
     expect(screen.getByText(/The latest request failed/)).toBeInTheDocument();
-    view.rerender(<AnalysisResultIdentity inputs={inputs} identity={identity} status="stale" />);
+    view.rerender(<AnalysisResultIdentity inputs={inputs} identity={identity} result={product} status="stale" exportType="spectrum" />);
     expect(screen.getByText(/previous backend session and is read-only/)).toBeInTheDocument();
     expect(screen.queryByText(/The latest request failed/)).not.toBeInTheDocument();
+    expect(screen.getByText(/run the calculation with a new name/)).toBeInTheDocument();
     expect(screen.getByText(/General I\/O/)).toHaveTextContent(/result ID/);
+    expect(screen.getByText(`Result ID: ${product.result_id}`)).toBeVisible();
+    expect(screen.getByText(`Stored result: ${product.name}`)).toBeVisible();
+    expect(screen.queryByRole('button', { name: /Export result/ })).not.toBeInTheDocument();
+  });
+
+  it('guides stale anonymous or legacy results to a new calculation without a stored export', () => {
+    const anonymousIdentity = {
+      resultId: anonymous.product.result_id,
+      backendGeneration: identity.backendGeneration,
+      backendSessionId: anonymous.product.backend_session_id,
+      completedAt: anonymous.product.created_at,
+    };
+    const view = render(
+      <AnalysisResultIdentity inputs={{ operation: product.operation, ...anonymous.request }}
+        identity={anonymousIdentity} result={anonymous.product} status="stale" exportType="spectrum" />,
+    );
+    expect(screen.getByText(/previous backend session and is read-only/)).toBeInTheDocument();
+    expect(screen.getByText(/Select the inputs again to run a new calculation/)).toBeInTheDocument();
+    expect(screen.queryByText(/General I\/O/)).not.toBeInTheDocument();
+    expect(screen.getByText(`Result ID: ${anonymous.product.result_id}`)).toBeVisible();
+    expect(screen.queryByRole('button', { name: /Export result/ })).not.toBeInTheDocument();
+    view.rerender(<AnalysisResultIdentity inputs={inputs} identity={identity} status="stale" />);
+    expect(screen.getByText(/Select the inputs again to run a new calculation/)).toBeInTheDocument();
+    expect(screen.queryByText(/General I\/O/)).not.toBeInTheDocument();
   });
 
   it('does not call a cancelled request a failure', () => {
