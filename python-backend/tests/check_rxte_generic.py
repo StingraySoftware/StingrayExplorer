@@ -13,7 +13,7 @@ from services.state_manager import StateManager
 from tests.check_mission_fft import read
 from tests.mission_rxte import OBSERVATION, reference_events
 from tests.mission_session import _start_session
-from tests.test_generic_event_fits import _export
+from tests.test_generic_event_fits import _export, _standard_fits_epoch
 
 
 def prepare(path):
@@ -41,6 +41,10 @@ def check(project, *, partial=False):
 
 def check_products(identity, source, curve, view, history, *, partial):
     original = reference_events()
+    # The standard generic FITS fixture deliberately uses the binary64
+    # epoch projection of the verified original split reference words.
+    # Its measured photon coordinates and GTIs remain unchanged.
+    original.mjdref = _standard_fits_epoch()
     if partial:
         limits = original.gti[0, 0] + np.array([2, 18])
         keep = (original.time >= limits[0]) & (original.time < limits[1])

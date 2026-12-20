@@ -920,7 +920,7 @@ class _MeasuredClock:
     pi: np.ndarray
     gti: np.ndarray
     dt: float
-    mjdref: float
+    mjdref: np.longdouble
     bounds: np.ndarray
     window: tuple[float, float]
 
@@ -936,7 +936,10 @@ def _write_slice_observation(path: Path, *, with_gti=True, large=False):
         source = tutorial_rows(524288)
         time, pi, gtis = source.time, source.pi, source.gti
         base = int(time[0] // 86400) * 86400
-        mjdref = float(source.mjdref) + base / 86400
+        with fits.open(NICER_TUTORIAL, memmap=True) as original:
+            h = original["EVENTS"].header
+            mjd_integer = int(h["MJDREFI"]) + base // 86400
+            mjd_fraction = h["MJDREFF"]
         dt = float(source.dt)
         system, reference = source.timesys.upper(), source.timeref.upper()
         bounds = np.asarray([time[0], time[-1]], dtype=np.longdouble)
@@ -948,7 +951,8 @@ def _write_slice_observation(path: Path, *, with_gti=True, large=False):
         base = int(time[0] // 86400) * 86400
         with fits.open(OBSERVATION, memmap=False) as original:
             h = original["EVENTS"].header
-            mjdref = h["MJDREFI"] + h["MJDREFF"] + base / 86400
+            mjd_integer = int(h["MJDREFI"]) + base // 86400
+            mjd_fraction = h["MJDREFF"]
             dt = h["TIMEDEL"]
             system, reference = h["TIMESYS"], h["TIMEREF"]
             bounds = np.array([h["TSTART"], h["TSTOP"]], dtype=np.longdouble) + h["TIMEZERO"]
@@ -967,7 +971,7 @@ def _write_slice_observation(path: Path, *, with_gti=True, large=False):
     ], name="EVENTS")
     events.header.update(
         TELESCOP="NICER", INSTRUME="XTI", OBS_ID=obsid,
-        MJDREFI=int(mjdref), MJDREFF=mjdref-int(mjdref), TIMESYS=system,
+        MJDREFI=mjd_integer, MJDREFF=mjd_fraction, TIMESYS=system,
         TIMEREF=reference, TIMEUNIT="s", TIMEDEL=dt, TIMEPIXR=0.5,
         TIMEZERO=0.0, TSTART=bounds[0], TSTOP=bounds[1],
     )
@@ -982,6 +986,14 @@ def _write_slice_observation(path: Path, *, with_gti=True, large=False):
         gti.header.update(TIMEUNIT="s", TIMEZERO=0.0)
         hdus.append(gti)
     fits.HDUList(hdus).writeto(path, checksum=True)
+    # Keep the original fractional-day word when moving the integer epoch.
+    # The independent oracle must decode the two actual persisted FITS
+    # cards at native precision, rather than pre-summing the epoch in float64.
+    with fits.open(path, memmap=False) as written:
+        header = written["EVENTS"].header
+        assert header["MJDREFI"] == mjd_integer
+        assert header["MJDREFF"] == mjd_fraction
+        mjdref = np.longdouble(header["MJDREFI"]) + np.longdouble(header["MJDREFF"])
     return _MeasuredClock(time, pi, gtis, dt, mjdref, bounds, window)
 
 

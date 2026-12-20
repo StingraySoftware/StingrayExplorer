@@ -1,5 +1,6 @@
 """Generic event FITS must round-trip real photon data and their exposure."""
 
+from copy import copy
 from fractions import Fraction
 from hashlib import sha256
 import sys
@@ -19,7 +20,8 @@ from services.io_utility_service import IOUtilityService
 from services.project_service import decode, encode
 from services.state_manager import StateManager
 from services.utility_helpers import GrantedReadFile
-from tests.mission_rxte import OBSERVATION, load_observation, reference_events
+from tests.extended_precision import rebuild_metadata
+from tests.mission_rxte import OBSERVATION, SHA256, load_observation, reference_events
 from tests.mission_session import grant, grant_session as grant_session
 
 
@@ -29,8 +31,57 @@ def _load(state, path, name="read"):
     )
 
 
-def _export(state, path):
-    original = load_observation(state)
+def _fits_binary64_times(values):
+    """Encode the measured RXTE times in FITS D without losing a photon tick."""
+    encoded = np.asarray(values, dtype=np.float64)
+    np.testing.assert_array_equal(encoded, values)
+    return encoded
+
+
+def _rxte_epoch_cards():
+    """Retain the two original FITS reference words on the native clock."""
+    with fits.open(OBSERVATION) as hdus:
+        header = hdus["XTE_SE"].header
+        return {key: header[key] for key in ("MJDREFI", "MJDREFF")}
+
+
+def _standard_fits_epoch():
+    cards = _rxte_epoch_cards()
+    exact = Fraction(cards["MJDREFI"]) + Fraction(cards["MJDREFF"])
+    projected = float(exact)
+    # This explicitly projected reference is for the ordinary FITS reader
+    # fixture only. Bound its physical clock shift by half the real RXTE tick.
+    assert abs(Fraction(projected) - exact) * 86400 < Fraction(2**-21)
+    return projected
+
+
+def _standard_fits_observation(state):
+    source_state = StateManager()
+    source = load_observation(source_state)
+    source_identity = source_state.get_event_identity("m82")
+    native_epoch = source.mjdref
+    projected = copy(source)
+    projected.mjdref = _standard_fits_epoch()
+    assert projected.mjdref == float(native_epoch)
+    projected.notes = (
+        f"Standard FITS binary64 epoch projection of verified M82 observation "
+        f"SHA256 {SHA256}; the original project retains the native split epoch."
+    )
+    for field in ("time", "energy", "pi", "detector_id", "gti", "dt"):
+        value = getattr(projected, field)
+        np.testing.assert_array_equal(value, getattr(source, field))
+        np.testing.assert_array_equal(value, np.asarray(value, dtype=np.float64))
+    state.add_event_data("m82", projected)
+    assert state.get_event_identity("m82") != source_identity
+    assert source_state.get_event_identity("m82") == source_identity
+    assert source.mjdref == native_epoch
+    return projected
+
+
+def _export(state, path, *, standard_wire=True):
+    original = (
+        _standard_fits_observation(state) if standard_wire else load_observation(state)
+    )
     identity = state.get_event_identity("m82")
     result = IOUtilityService(state).export_object(
         "event_list",
@@ -83,6 +134,7 @@ def _roundtrip(root):
         assert events.event_export_history[-1]["result_id"] == identity
         assert events.energy_calibration["method"] == "reader_derived"
         assert events.energy_unit == "keV" and events.time_unit == "s"
+        assert events.notes == raw.notes
     edges = gti[0, 0] + np.arange(793) / 8
     counts = np.diff(np.searchsorted(raw.time, edges))
     assert counts.sum() == 3415
@@ -94,6 +146,44 @@ def test_rxte_generic_fits_restores_photons_gti_clock_and_history(
     tmp_path, grant_session
 ):
     grant_session.submit(_roundtrip, tmp_path).result()
+
+
+def _native_precision_wire(root):
+    import json
+
+    state = StateManager()
+    path = root / "native-rxte.fits"
+    raw, identity = _export(state, path, standard_wire=False)
+    digest = sha256(path.read_bytes()).digest()
+    with fits.open(path) as hdus:
+        assert all(h.verify_checksum() == h.verify_datasum() == 1 for h in hdus)
+        metadata = json.loads(hdus["METADATA"].data["JSON"][0])
+        for field in ("time", "energy", "pi", "detector_id"):
+            np.testing.assert_array_equal(hdus["EVENTS"].data[field], getattr(raw, field))
+        np.testing.assert_array_equal(
+            np.column_stack([hdus["GTI"].data[key] for key in ("START", "STOP")]),
+            raw.gti,
+        )
+        assert rebuild_metadata(metadata, "mjdref") == raw.mjdref
+        assert metadata["event_export_history"][-1]["result_id"] == identity
+        split = raw.mjdref != np.longdouble(float(raw.mjdref))
+        assert bool(metadata.get("extended_precision")) == split
+    result = _load(state, path)
+    if split:
+        assert not result["success"]
+        assert "Split precision FITS values require the original project" in result["message"]
+        assert state.list_event_names() == ["m82"]
+    else:
+        assert result["success"], result["message"]
+        assert state.get_event_data("read").mjdref == raw.mjdref
+    assert state.get_event_identity("m82") == identity
+    assert sha256(path.read_bytes()).digest() == digest
+
+
+def test_native_rxte_fits_requires_project_when_epoch_needs_residual(
+    tmp_path, grant_session
+):
+    grant_session.submit(_native_precision_wire, tmp_path).result()
 
 
 def _interrupt_checksums(root):
@@ -174,11 +264,15 @@ def test_conflicting_export_is_not_published(tmp_path, grant_session, problem):
 def _plain(root):
     state = StateManager()
     raw = load_observation(state)
-    table = Table({"TIME": raw.time, "ENERGY": raw.energy * 1000, "PI": raw.pi})
+    table = Table({
+        "TIME": _fits_binary64_times(raw.time),
+        "ENERGY": np.asarray(raw.energy * 1000, dtype=np.float64),
+        "PI": raw.pi,
+    })
     table["TIME"].unit = "s"
     table["ENERGY"].unit = "eV"
     table.meta.update(
-        MJDREF=float(raw.mjdref), TIMESYS=raw.timesys, TIMEDEL=float(raw.dt)
+        **_rxte_epoch_cards(), TIMESYS=raw.timesys, TIMEDEL=float(raw.dt)
     )
     path = root / "plain.fits"
     table.write(path)
@@ -207,15 +301,15 @@ def _partial(root, mode, exported):
         order = np.arange(len(raw.time))[::-1]
         table = Table(
             {
-                "TIME": raw.time[order] - raw.time[0],
-                "ENERGY": raw.energy[order] * 1000,
+                "TIME": _fits_binary64_times(raw.time[order] - raw.time[0]),
+                "ENERGY": np.asarray(raw.energy[order] * 1000, dtype=np.float64),
                 "PI": raw.pi[order],
                 "DETECTOR_ID": raw.detector_id[order],
             }
         )
         table["ENERGY"].unit = "eV"
         table.meta.update(
-            MJDREF=float(raw.mjdref),
+            **_rxte_epoch_cards(),
             TIMEZERO=float(raw.time[0]),
             TIMEDEL=float(raw.dt),
             TIMESYS=raw.timesys,
@@ -402,8 +496,8 @@ def _plain_generic_with_mission(root, label_location):
     raw = load_observation(state)
     table = Table(
         {
-            "TIME": np.asarray(raw.time - raw.time[0], dtype=float),
-            "ENERGY": raw.energy * 1000,
+            "TIME": _fits_binary64_times(raw.time - raw.time[0]),
+            "ENERGY": np.asarray(raw.energy * 1000, dtype=np.float64),
             "PI": raw.pi,
             "DETECTOR_ID": raw.detector_id,
         }
@@ -415,7 +509,7 @@ def _plain_generic_with_mission(root, label_location):
         INSTRUME=raw.instr,
         TIMESYS=raw.timesys,
         TIMEREF=raw.timeref,
-        MJDREF=float(raw.mjdref),
+        **_rxte_epoch_cards(),
         TIMEZERO=float(raw.time[0]),
         TIMEDEL=float(raw.dt),
     )

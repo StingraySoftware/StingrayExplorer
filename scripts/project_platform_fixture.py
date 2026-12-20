@@ -72,7 +72,11 @@ def verify_fourier(state):
         fft = [np.fft.rfft(c, axis=1)[:, 1:-1] for c in blocks]
         expected = 2 * np.sum(fft[0].conj() * fft[second], axis=0)
         expected /= np.sqrt(blocks[0].sum() * blocks[second].sum())
-        np.testing.assert_array_equal(spectrum.freq, np.fft.rfftfreq(n, 0.125)[1:-1])
+        # Form the independent Fourier grid at the stored coordinate's
+        # precision. A Python float spacing would round the reciprocal to
+        # binary64 before NumPy builds a native extended-precision grid.
+        spacing = np.asarray(spectrum.freq).dtype.type(0.125)
+        np.testing.assert_array_equal(spectrum.freq, np.fft.rfftfreq(n, spacing)[1:-1])
         # Allow last-bit FFT and summation differences, including near nulls.
         for field in ("freq", "power", "power_err"):
             np.testing.assert_allclose(
