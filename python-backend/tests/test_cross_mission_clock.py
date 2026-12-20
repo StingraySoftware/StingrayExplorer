@@ -11,6 +11,7 @@ from stingray import AveragedCrossspectrum
 from services.spectrum_service import SpectrumService
 from services.timing_service import TimingService
 from tests.mission_astrosat import detector_pair
+from tests.clock_oracles import expected_fft_origin
 
 
 def _check(actual, reference):
@@ -66,9 +67,11 @@ def test_paired_cross_spectrum_keeps_original_gti(state_manager, pair):
     _check(data["power_phase"], np.angle(direct.power))
     _check(data["freq"], direct.freq)
     assert data["metadata"]["units"] == {"freq": "Hz", "power": "", "power_phase": "rad"}
-    assert float(data["parameters"]["fft_origin_s"]) == origin
+    assert np.longdouble(data["parameters"]["fft_origin_s"]) == expected_fft_origin(
+        state_manager.get_event_data("first").gti, direct.segment_size
+    )
     gti = state_manager.get_event_data("first").gti
-    np.testing.assert_array_equal(np.array(data["parameters"]["analysis_gti"], dtype=float), gti)
+    np.testing.assert_array_equal(np.array(data["parameters"]["analysis_gti"], dtype=np.longdouble), gti)
     stored = state_manager.get_spectrum_data("cross")
     for spectrum in (stored, stored.pds1, stored.pds2):
         np.testing.assert_array_equal(spectrum.gti, gti)
@@ -92,7 +95,9 @@ def test_paired_lags_use_relative_grid(state_manager, pair):
         _check(direct.phase_lag()[1][valid], errors[valid])
     assert data["metadata"]["units"]["time_lags_err"] == "s"
     assert data["metadata"]["units"]["phase_lags_err"] == "rad"
-    assert float(data["provenance"]["parameters"]["fft_origin_s"]) == origin
+    assert np.longdouble(data["provenance"]["parameters"]["fft_origin_s"]) == expected_fft_origin(
+        state_manager.get_event_data("first").gti, direct.segment_size
+    )
 
 
 def test_paired_coherence_uses_relative_grid(state_manager, pair):
@@ -109,4 +114,6 @@ def test_paired_coherence_uses_relative_grid(state_manager, pair):
         _check(measured, coherence)
         _check(reported, errors)
     assert data["metadata"]["units"]["coherence"] == "1"
-    assert float(data["provenance"]["parameters"]["fft_origin_s"]) == origin
+    assert np.longdouble(data["provenance"]["parameters"]["fft_origin_s"]) == expected_fft_origin(
+        state_manager.get_event_data("first").gti, direct.segment_size
+    )

@@ -54,7 +54,7 @@ def reference():
         a, b = [np.fft.rfft(row, axis=1)[:, 1:-1] for row in (first, second)]
         expected = np.mean(a.conj() * b, axis=0) * scale
         np.testing.assert_allclose(saved.power, expected, rtol=2e-13, atol=1e-12)
-        np.testing.assert_array_equal(saved.freq, np.fft.rfftfreq(n, 0.125)[1:-1])
+        np.testing.assert_array_equal(saved.freq, np.fft.rfftfreq(n, saved.dt)[1:-1])
         np.testing.assert_allclose(data["power"], abs(expected), rtol=2e-13, atol=1e-12)
         np.testing.assert_allclose(np.exp(1j*np.asarray(data["power_phase"])), np.exp(1j*np.angle(expected)), rtol=0, atol=1e-12)
         direct_lag = direct.time_lag()

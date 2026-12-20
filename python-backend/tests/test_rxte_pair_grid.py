@@ -14,7 +14,7 @@ def test_native_clock_pair(offset_ulps):
     events = reference_events()
     dt = events.dt
     start = events.time[100] - dt
-    assert dt == 2**-20 and np.spacing(start) == dt / 16
+    assert dt == 2**-20 and 0 < np.spacing(start) <= dt / 16
     state = StateManager()
     names = ["soft", "hard"]
     curves, amplitudes = [], []

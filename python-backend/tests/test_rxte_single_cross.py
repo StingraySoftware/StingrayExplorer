@@ -71,7 +71,7 @@ def test_single_cross_and_lags_respect_the_common_grid(selection):
     for field in ("freq", "power", "power_err", "unnorm_power", "gti"):
         np.testing.assert_array_equal(getattr(cs, field), getattr(direct, field))
     np.testing.assert_array_equal(lag["data"]["phase_lags"], direct.phase_lag())
-    np.testing.assert_array_equal(lag["data"]["time_lags"], direct.time_lag())
+    np.testing.assert_array_equal(lag["data"]["time_lags"], np.asarray(direct.time_lag(), dtype=float))
     assert lag["data"]["time_lags_err"] is None
     a, b = [np.diff(np.searchsorted(ev.time, edges)) for ev in bands]
     x, y = [np.fft.rfft(row)[1:-1] for row in (a, b)]
@@ -148,7 +148,7 @@ async def test_rxte_single_workers_use_identical_pi_windows(app, kind):
     else:
         product = state.get_analysis_result(kind)
         np.testing.assert_array_equal(product["phase_lags"], direct.phase_lag())
-        np.testing.assert_array_equal(product["time_lags"], direct.time_lag())
+        np.testing.assert_array_equal(product["time_lags"], np.asarray(direct.time_lag(), dtype=float))
         assert (
             product["provenance"]["result_id"] == result["stored_result"]["result_id"]
         )

@@ -1,7 +1,7 @@
 """Non-destructive operations on identified, binned light curves."""
 
 from copy import deepcopy
-from typing import Literal
+from typing import Annotated, Literal
 
 import numpy as np
 from astropy import units as u
@@ -45,7 +45,19 @@ class CurveTransformRequest(BaseModel):
     start: float | None = None
     stop: float | None = None
     offset: float | None = None
-    mjdref: float | None = None
+    # Decimal text preserves the exact native reference epoch shared by
+    # a different curve. Existing numeric clients keep their binary64 input.
+    mjdref: (
+        float
+        | Annotated[
+            str,
+            Field(
+                max_length=128,
+                pattern=r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$",
+            ),
+        ]
+        | None
+    ) = None
     smoothing: float | None = Field(default=None, gt=0, le=1e9)
     asymmetry: float | None = Field(default=None, gt=0, lt=1)
     iterations: int | None = Field(default=None, ge=1, le=100)
@@ -240,9 +252,9 @@ def _build(curves, indices, times, intervals, epoch):
     }:
         setattr(result, key, gather(key))
     _validate(result)
-    if not np.array_equal(result.time, times):
+    if not np.array_equal(result.time, times) or np.longdouble(result.mjdref) != epoch:
         raise ValueError(
-            "The installed light curve reader cannot preserve the transformed times"
+            "The installed light curve reader cannot preserve the transformed times or reference epoch"
         )
     return result
 
@@ -257,6 +269,8 @@ def _parts(curves, request, warnings, details):
         require_curve_samples(first, errors=True)
         if request.method == "epoch":
             new_epoch = np.longdouble(request.mjdref)
+            if not np.isfinite(new_epoch):
+                raise ValueError("Invalid reference epoch")
             offset = (epoch - new_epoch) * 86400
         else:
             new_epoch = epoch

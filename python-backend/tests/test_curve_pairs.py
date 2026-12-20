@@ -230,11 +230,16 @@ def test_pca_anode_epoch_alignment_and_delay_sign():
             name="31",
             expected_result_id=state.get_lightcurve_identity("31"),
             method="epoch",
-            mjdref=events.mjdref,
+            mjdref=str(events.mjdref),
             output_name="aligned",
         )
     )
     assert aligned["success"], aligned
+    corrected = state.get_lightcurve_data("aligned")
+    first_curve = state.get_lightcurve_data("11")
+    assert corrected.mjdref == first_curve.mjdref == events.mjdref
+    np.testing.assert_array_equal(corrected.time, first_curve.time)
+    np.testing.assert_array_equal(corrected.gti, first_curve.gti)
     for first, second, sign in (("11", "aligned", -1), ("aligned", "11", 1)):
         response = lag(first, second, "lag_" + first)
         assert response["success"], response

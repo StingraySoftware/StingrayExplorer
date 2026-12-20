@@ -87,7 +87,10 @@ export default function Transforms({ name, id, dt, bins, disabled, curves, onVie
   const low = parseNumber(start);
   const high = parseNumber(stop);
   const offset = parseNumber(shift);
-  const mjdref = parseNumber(epoch);
+  // Fractional MJDREFs need the exact decimal text, not a rounded JS number.
+  const epochNumber = parseNumber(epoch);
+  const mjdref = epochNumber === null ? null :
+    Number.isSafeInteger(epochNumber) && epoch.trim() === String(epochNumber) ? epochNumber : epoch.trim();
   const badRange = low === null || high === null || high <= low;
   const lag = parseNumber(delay);
   const span = parsePositiveNumber(width);

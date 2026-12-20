@@ -38,6 +38,13 @@ def reference():
     assert [row["dataset_id"] for row in data["inputs"]] == request["expected_dataset_ids"]
     raw = reference_events()
     photons = [raw.filter_energy_range(band, use_pi=True) for band in bands]
+    for row, selected in zip(data["inputs"], photons, strict=True):
+        np.testing.assert_array_equal(np.asarray(row["time_range"], dtype=np.longdouble),
+                                      [selected.time.min(), selected.time.max()])
+        np.testing.assert_array_equal(np.asarray(row["gti"], dtype=np.longdouble), selected.gti)
+        np.testing.assert_array_equal(np.asarray(row["selection"]["effective_gti"], dtype=np.longdouble), selected.gti)
+        assert np.longdouble(row["timing"]["mjdref"]) == selected.mjdref
+    np.testing.assert_array_equal(np.asarray(params["analysis_gti"], dtype=np.longdouble), raw.gti)
     start = raw.gti[0, 0]
     edges = start + np.arange(12*128 + 1)/16
     direct = AveragedCrossspectrum.from_events(*photons, dt=0.0625, segment_size=8, norm="frac", gti=np.array([[start, edges[-1]]]), silent=True)
@@ -65,9 +72,35 @@ def reference():
     ids = [row["result_id"] for row in pair["inputs"]]
     names = [row["name"] for row in pair["inputs"]]
     assert len(set(ids)) == 2
+    for row in pair["inputs"]:
+        curve = state.get_lightcurve_data(row["name"])
+        np.testing.assert_array_equal(np.asarray(row["time_range"], dtype=np.longdouble),
+                                      [curve.time.min(), curve.time.max()])
+        assert np.longdouble(row["mjdref"]) == curve.mjdref
+    origin = raw.gti[0, 0]
+    np.testing.assert_array_equal(np.asarray(pair["parameters"]["analysis_gti"], dtype=np.longdouble),
+                                  origin + np.asarray([[1, 8], [12, 20]], dtype=np.longdouble))
     request = {"operation": "averaged_cross_spectrum", "segment_size": 2,
                "lightcurve_names": names, "expected_lightcurve_ids": ids}
     return {"rounded": averaged, "curve": {"request": request, "sources": pair["inputs"], "parameters": pair["parameters"]}}
+
+
+def _capture_projection(value):
+    """The committed renderer fixture was captured on a binary64 clock.
+
+    Compare its decimal time fields at that historical measurement precision;
+    native readback above independently checks every exact current time value.
+    """
+    if isinstance(value, dict):
+        return {
+            key: (np.asarray(item, dtype=float).tolist()
+                  if key in {"time_range", "gti", "effective_gti", "analysis_gti", "mjdref"}
+                  and item is not None else _capture_projection(item))
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_capture_projection(item) for item in value]
+    return value
 
 
 def test_cross_handoff_reference():
@@ -80,9 +113,9 @@ def test_cross_handoff_reference():
         # Per-session identifiers are intentionally preserved in the fixture
         # but are different for each independent real generation.
         for first, second in zip(actual["sources"], recorded[key]["sources"], strict=True):
-            assert {k: v for k, v in first.items() if k != stable} == {k: v for k, v in second.items() if k != stable}
+            assert _capture_projection({k: v for k, v in first.items() if k != stable}) == _capture_projection({k: v for k, v in second.items() if k != stable})
         assert {k: v for k, v in actual["request"].items() if k != ids} == {k: v for k, v in recorded[key]["request"].items() if k != ids}
-        assert actual["parameters"] == recorded[key]["parameters"]
+        assert _capture_projection(actual["parameters"]) == _capture_projection(recorded[key]["parameters"])
         if key == "rounded":
             np.testing.assert_array_equal(actual["freq"], recorded[key]["freq"])
             for field in ("time_lags", "coherence"):

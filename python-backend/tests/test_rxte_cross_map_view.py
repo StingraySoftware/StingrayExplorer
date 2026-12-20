@@ -86,9 +86,16 @@ def test_rxte_cross_map_capture():
     expected = reference()
     capture = json.loads(CAPTURE.read_bytes())
     for key, data in expected.items():
-        for field in ("power_real", "power_imag", "phase"):
+        for field in ("power_real", "power_imag"):
             np.testing.assert_allclose(np.asarray(capture[key][field], dtype=float), np.asarray(data[field], dtype=float),
                                        rtol=2e-13, atol=1e-12, equal_nan=True)
+        actual_phase = np.asarray(data["phase"], dtype=float)
+        captured_phase = np.asarray(capture[key]["phase"], dtype=float)
+        np.testing.assert_array_equal(np.isnan(actual_phase), np.isnan(captured_phase))
+        defined = np.isfinite(actual_phase)
+        # The same negative real amplitude may be reported at +pi or -pi.
+        np.testing.assert_allclose(np.exp(1j * actual_phase[defined]),
+                                   np.exp(1j * captured_phase[defined]), rtol=0, atol=1e-12)
         for field in set(data) - {"power_real", "power_imag", "phase", "warnings"}:
             assert capture[key][field] == data[field]
     assert capture["zero_phase"]["phase"][4] is None

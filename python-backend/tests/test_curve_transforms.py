@@ -109,7 +109,7 @@ def test_shift_and_change_epoch(method, params, offset):
     base = state.get_lightcurve_data("base")
     before = base.time.copy()
     if method == "epoch":
-        params = dict(mjdref=float(base.mjdref) - 1)
+        params = dict(mjdref=str(base.mjdref - 1))
     apply(state, args, method, "output", **params)
     curve = state.get_lightcurve_data("output")
     np.testing.assert_array_equal(curve.time, before + offset)
@@ -117,11 +117,25 @@ def test_shift_and_change_epoch(method, params, offset):
     np.testing.assert_array_equal(base.time, before)
     np.testing.assert_array_equal(curve.counts_err, base.counts_err)
     assert curve.tstart == base.tstart + offset and curve.tseg == 6
-    assert curve.mjdref == params.get("mjdref", base.mjdref)
+    assert curve.mjdref == np.longdouble(params.get("mjdref", base.mjdref))
     if method == "epoch":
         np.testing.assert_array_equal(
             curve.time + (curve.mjdref - base.mjdref) * 86400, before
         )
+
+
+def test_epoch_keeps_historical_numeric_request_semantics():
+    state = StateManager()
+    args = install(state)
+    base = state.get_lightcurve_data("base")
+    target = float(base.mjdref) - 1
+    # Numeric JSON clients still explicitly request binary64 epochs.
+    offset = (np.longdouble(base.mjdref) - np.longdouble(target)) * 86400
+    apply(state, args, "epoch", "numeric_epoch", mjdref=target)
+    transformed = state.get_lightcurve_data("numeric_epoch")
+    assert transformed.mjdref == np.longdouble(target)
+    np.testing.assert_array_equal(transformed.time, base.time + offset)
+    np.testing.assert_array_equal(transformed.gti, base.gti + offset)
 
 
 def test_missing_gti_stays_missing_after_shift_and_split_tracks_sampling_gaps():

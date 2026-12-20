@@ -1,23 +1,29 @@
 """Independent delay-fit view for the measured M82 two-band cross spectrum."""
 
 import argparse
+from contextlib import contextmanager
 import json
 from pathlib import Path
 
 import numpy as np
+from astropy.table import Table
 from scipy.optimize import minimize_scalar
 
 from models.event_selection import EventSelection
 from services.cross_delay import DelayRequest, DelayService
+from services.io_utility_service import IOUtilityService
+from services.project_service import ProjectService
 from services.spectrum_service import SpectrumService
 from services.state_manager import StateManager
 from tests.mission_rxte import load_observation, reference_events
+from tests.extended_precision import rebuild_column
+from tests.mission_session import grant, grant_session as grant_session, run_async
+from tests.test_process_jobs import _client, _wait, worker_application
 
 CAPTURE = Path(__file__).parents[2] / "src/test/rxteCrossDelayView.json"
 
 
-def reference():
-    state = StateManager()
+def create_parent(state):
     load_observation(state)
     source_id = state.get_event_identity("m82")
     response = SpectrumService(state).create_cross_spectrum(
@@ -26,7 +32,12 @@ def reference():
         expected_dataset_ids=(source_id, source_id),
     )
     assert response["success"], response
-    parent = response["data"]["result_id"]
+    return response["data"]["result_id"]
+
+
+def reference():
+    state = StateManager()
+    parent = create_parent(state)
     params = dict(minimum_frequency=0.5, maximum_frequency=1.5, maximum_delay=0.5)
     request = DelayRequest(name="m82_cross_single", expected_result_id=parent, output_name="m82_delay_single", **params)
     result = DelayService(state).run(request)
@@ -99,6 +110,74 @@ def test_rxte_cross_delay_view():
             assert captured[field] == expected
         else:
             np.testing.assert_allclose(captured[field], expected, rtol=2e-12, atol=1e-12)
+
+
+def test_rxte_cross_delay_native_worker_project_and_export(grant_session, tmp_path):
+    grant_session.submit(run_async, _native_worker_project, tmp_path).result()
+
+
+async def _native_worker_project(tmp_path):
+    state = StateManager()
+    parent = create_parent(state)
+    spectrum = state.get_spectrum_data("m82_cross_single")
+    keep = (spectrum.freq >= 0.5) & (spectrum.freq <= 1.5)
+    frequency = spectrum.freq[keep].copy()
+    power = spectrum.power[keep].copy()
+    portable = np.array_equal(frequency, frequency.astype(float)) and np.array_equal(power, power.astype(complex))
+    if np.finfo(np.longdouble).nmant == 112:
+        assert not portable  # Measured binary128 FFT, not a fabricated precision case.
+    settings = dict(name="m82_cross_single", expected_result_id=parent,
+                    minimum_frequency=0.5, maximum_frequency=1.5, maximum_delay=0.5)
+    direct = DelayService(state).run(DelayRequest(**settings, output_name="direct"))
+    assert direct["success"], direct
+    with contextmanager(worker_application)(state) as app:
+        async with await _client(app) as client:
+            submitted = (await client.post("/api/modeling/cross-delay", json={
+                **settings, "output_name": "worker", "background": True,
+            })).json()
+            assert submitted["success"], submitted
+            job = await _wait(client, submitted["data"]["job_id"])
+            assert job["status"] == "completed", job
+            queued = (await client.get(f"/api/jobs/{job['id']}/result")).json()
+        assert queued["success"] and queued["data"] == direct["data"], queued
+    stored = state.get_analysis_result("worker")
+    before = state.get_analysis_result("direct")
+    fields = ["freq", "cross_real", "cross_imag", "model_real", "model_imag", "residual_real", "residual_imag"]
+    for key in fields:
+        np.testing.assert_array_equal(stored[key], before[key])
+        np.testing.assert_array_equal(np.asarray(stored[key], dtype=float), queued["data"][key])
+    np.testing.assert_array_equal(stored["freq"], frequency)
+    np.testing.assert_array_equal(stored["cross_real"], power.real)
+    np.testing.assert_array_equal(stored["cross_imag"], power.imag)
+    np.testing.assert_array_equal(spectrum.freq[keep], frequency)
+    np.testing.assert_array_equal(spectrum.power[keep], power)
+    assert stored["provenance"]["input_source"]["result_id"] == parent
+    assert not DelayService(state).run(DelayRequest(**settings, output_name="worker"))["success"]
+    project = tmp_path / "delay-native.srproj"
+    saved = ProjectService(state_manager=state).save(str(project), grant(project, "write"), {}, None)
+    assert saved["success"], saved
+    reopened = StateManager()
+    result = ProjectService(state_manager=reopened).reopen(str(project), grant(project, "read"))
+    assert result["success"], result
+    restored = reopened.get_analysis_result("worker")
+    assert restored["provenance"] == stored["provenance"]
+    for key in fields:
+        np.testing.assert_array_equal(restored[key], stored[key])
+    original = reopened.get_spectrum_data("m82_cross_single")
+    np.testing.assert_array_equal(original.freq[keep], frequency)
+    np.testing.assert_array_equal(original.power[keep], power)
+    export = tmp_path / "delay-native.ecsv"
+    result = IOUtilityService(reopened).export_object(
+        "analysis_result", "worker", "ecsv", str(export), grant(export, "write"),
+        expected_result_id=stored["provenance"]["result_id"],
+    )
+    assert result["success"], result
+    table = Table.read(export, format="ascii.ecsv")
+    for key in fields:
+        np.testing.assert_array_equal(rebuild_column(table, key), np.asarray(stored[key], dtype=np.longdouble))
+    if not portable:
+        assert any("_residual" in name for name in table.colnames)
+    assert table.meta["provenance"] == stored["provenance"]
 
 
 if __name__ == "__main__":

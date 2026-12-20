@@ -47,15 +47,15 @@ def capture(state, request):
         raise ValueError("Choose 3–65,536 original frequency bins")
     f = frequency[keep]
     z = np.asarray(spectrum.power)[keep]
-    if not np.array_equal(f, f.astype(float)) or not np.array_equal(
-        z, z.astype(complex)
-    ):
-        raise ValueError(
-            "Extended precision cross powers cannot be fitted without rounding"
-        )
+    # Retain today's binary64 calculation whenever both projections are
+    # exact. Otherwise preserve the native FFT inputs for every trial.
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        f64, z64 = f.astype(float), z.astype(complex)
+    portable = np.array_equal(f, f64) and np.array_equal(z, z64)
     return dict(
-        freq=f.astype(float),
-        power=z.astype(complex),
+        freq=f64 if portable else f,
+        power=z64 if portable else z,
+        native=not portable,
         parent=parent,
         norm=spectrum.norm,
         request=request.model_dump(),
@@ -78,11 +78,12 @@ def calculate(payload, emit=None):
         raise ValueError(
             "Use a uniform spectrum and at most half the Fourier segment duration"
         )
-    scale = float(np.max(np.abs(z)))
+    scale = np.max(np.abs(z))
     if not np.isfinite(scale) or scale <= 0:
         raise ValueError("No finite nonzero cross power in the selected band")
     power = z / scale
-    omega = 2 * np.pi * f
+    pi = np.arccos(np.longdouble(-1)) if payload.get("native") else np.pi
+    omega = 2 * pi * f
     if emit:
         emit("progress", (0.1, "Scanning delay in the complex plane"))
 
@@ -132,14 +133,18 @@ def calculate(payload, emit=None):
         messages.append(
             "Competing delays have comparable projections. The selected maximum may be ambiguous."
         )
+    if payload.get("native"):
+        messages.append(
+            "Native precision cross powers and frequencies are retained in the stored table; the delay parameter is binary64 and display values use binary64."
+        )
     return dict(
-        freq=f.tolist(),
-        cross_real=z.real.tolist(),
-        cross_imag=z.imag.tolist(),
-        model_real=predictions.real.tolist(),
-        model_imag=predictions.imag.tolist(),
-        residual_real=residual.real.tolist(),
-        residual_imag=residual.imag.tolist(),
+        freq=f,
+        cross_real=z.real.copy(),
+        cross_imag=z.imag.copy(),
+        model_real=predictions.real.copy(),
+        model_imag=predictions.imag.copy(),
+        residual_real=residual.real.copy(),
+        residual_imag=residual.imag.copy(),
         delay=float(delay),
         amplitude=float(amplitude * scale),
         relative_residual_power=ratio,
@@ -162,12 +167,31 @@ class DelayService(BaseService):
             identity = request.expected_result_id
 
             def publish(data):
+                # The public plot uses JavaScript numbers. The scientific
+                # product keeps the native arrays, including their residuals.
+                columns = {
+                    key: np.asarray(value) for key, value in data.items()
+                    if key == "freq" or key.endswith(("_real", "_imag"))
+                }
+                with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+                    projected = {key: value.astype(float) for key, value in columns.items()}
+                if (
+                    any(not np.isfinite(value).all() or np.any((columns[key] != 0) & (value == 0))
+                        for key, value in projected.items())
+                    or not np.all(np.diff(projected["freq"]) > 0)
+                    or not np.isfinite([data["delay"], data["amplitude"], data["relative_residual_power"]]).all()
+                    or data["amplitude"] <= 0
+                ):
+                    raise ValueError("The fitted powers are outside the finite display range")
+                public = {**data, **{key: value.tolist() for key, value in projected.items()}}
                 with self.state.guard_spectrum_source(request.name, identity):
                     live = capture(self.state, request)
                     if (
                         session != self.state.session_id
                         or data["parent_result_id"] != identity
                         or data["norm"] != live["norm"]
+                        or not np.array_equal(live["freq"], payload["freq"])
+                        or not np.array_equal(live["power"], payload["power"])
                         or not np.array_equal(live["freq"], data["freq"])
                         or not np.array_equal(live["power"].real, data["cross_real"])
                         or not np.array_equal(live["power"].imag, data["cross_imag"])
@@ -190,7 +214,8 @@ class DelayService(BaseService):
                     issue = publish_record(
                         self.state,
                         name,
-                        data,
+                        public,
+                        columns=columns if payload["native"] else None,
                         operation="cross_delay",
                         input_source=dict(
                             kind="spectrum",
@@ -214,7 +239,7 @@ class DelayService(BaseService):
                     result_id=stored.get("stored_result", {}).get("result_id", ""),
                 ), self.create_result(
                     True,
-                    {**data, "metadata": {"units": units}},
+                    {**public, "metadata": {"units": units}},
                     "Fitted cross-spectrum delay",
                     warnings=data["warnings"],
                     **stored,
