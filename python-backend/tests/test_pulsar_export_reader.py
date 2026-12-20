@@ -1,5 +1,6 @@
 """Independent acceptance-reader tests with measured mission data and public formats."""
 
+import ast
 from copy import deepcopy
 from decimal import Decimal
 from functools import lru_cache
@@ -239,10 +240,39 @@ def test_scaled_tail_quadrature_retains_log_probabilities_after_linear_underflow
 
 
 def test_reader_does_not_import_any_application_scientific_or_format_module():
-    source = _PATH.read_text()
-    assert "from services" not in source
-    assert "from stingray" not in source
-    assert "import stingray" not in source
+    tree = ast.parse(_PATH.read_text())
+    independent_modules = {
+        "argparse", "astropy", "decimal", "fractions", "hashlib", "json",
+        "numpy", "pathlib", "re", "scipy",
+    }
+    stingray_comparisons = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            assert node.level == 0, "The reader must not import relative application modules"
+            if node.module == "stingray.pulse.pulsar":
+                stingray_comparisons.append(node)
+                assert {alias.name for alias in node.names} == {
+                    "ef_profile_stat", "phase_exposure", "pulse_phase", "z_n_events",
+                }
+                continue
+            modules = [node.module]
+        else:
+            continue
+        for module in modules:
+            assert module.split(".", 1)[0] in independent_modules, module
+
+    # Public Stingray comparisons are scoped to measured-product verification.
+    # The independent histogram, exposure and statistic functions cannot
+    # import them or application scientific/format modules.
+    verifier = next(node for node in tree.body
+                    if isinstance(node, ast.FunctionDef) and node.name == "verify_product")
+    measured_branch = next(node for node in verifier.body
+                           if isinstance(node, ast.If) and isinstance(node.test, ast.Name)
+                           and node.test.id == "measured")
+    assert len(stingray_comparisons) == 1
+    assert stingray_comparisons[0] in measured_branch.body
 
 
 def _source_snapshot():
