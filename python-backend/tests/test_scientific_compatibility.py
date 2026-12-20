@@ -377,7 +377,20 @@ def test_deadtime_kernels_are_compiled_only_on_2_3_0_without_numba(fresh_zhang_c
 
     actual = fresh_zhang_coefficient()
     if Version(stingray.__version__) == Version("2.3.0") and not stingray.utils.HAS_NUMBA:
-        assert actual is not model.B and actual.py_func is model._safe_B_single_k
+        assert actual is not model.B
+        assert actual.py_func.__code__ is model._safe_B_single_k.__code__
+        assert actual.py_func.__globals__ is not vars(model)
+        assert actual.py_func.__globals__["e_m_x_x_over_factorial"] is not model.e_m_x_x_over_factorial
+        # Use the actual 24-second M82 observation window and the coarsened
+        # clock settings of the genuine instrument-bin-width regression.
+        # B0 exercises the Stirling term without the long complete model.
+        coarse = observed_window(((0, 24),))
+        assert len(coarse.time) == 836
+        rate = len(coarse.time) / 24
+        tau = 1 / model.r_in(0.0001, rate)
+        assert actual(0, rate, 0.0001, 0.6, tau, limit_k=20) == model.B(
+            0, rate, 0.0001, 0.6, tau, limit_k=20
+        )
     else:
         assert actual is model.B
     events = observed_window()

@@ -267,6 +267,23 @@ async def _zhang_reference(state, obs_id, name, selected, case, selection, direc
         direct.freq, dead_time, rate, bin_time=dt,
         background_rate=background_rate, limit_k=limit_k,
     )
+    if obs_id == "30001023002" and stingray_version == "2.3.0":
+        from stingray.utils import HAS_NUMBA
+        from stingray.deadtime import model as zhang
+        from services.scientific_compatibility import _zhang_coefficient
+
+        if not HAS_NUMBA:
+            # The actual selected NuSTAR rates expose cancellation in the
+            # high-order coefficients. The compiled compatibility path must
+            # retain every installed Python coefficient, including tiny ones.
+            detected = rate + background_rate
+            tau = 1 / zhang.r_in(dead_time, detected)
+            orders = range(min(2 * int(max(direct.freq.max(), 10)), limit_k))
+            coefficient = _zhang_coefficient()
+            np.testing.assert_array_equal(
+                [coefficient(k, detected, dead_time, dt, tau, limit_k=limit_k) for k in orders],
+                [zhang.B(k, detected, dead_time, dt, tau, limit_k=limit_k) for k in orders],
+            )
     bins = int(duration / dt)
     grid = np.arange(case["segments"] * bins + 1) * dt
     counts = np.diff(np.searchsorted(selected, grid)).reshape(case["segments"], bins)

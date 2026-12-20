@@ -655,10 +655,10 @@ def _zhang_coefficient():
 
     ``model.B(k, ...)`` gives the same values as the kernel it wraps, and runs
     compiled whenever Stingray's Numba import worked. Only Stingray 2.3.0 with
-    a broken Numba import uses the private kernels: registering the unchanged
-    upstream functions with Numba's public API compiles them without enabling
-    the separate broken 2.3.0 Fourier vectorize decorator, and without
-    modifying the upstream module namespace.
+    a broken Numba import uses private kernels. Rebind the upstream code in
+    a local namespace and retain Python's floating exponent arithmetic in
+    the probability term, without enabling the broken Fourier decorator
+    or modifying the installed module.
     """
     import stingray
     from packaging.version import Version
@@ -668,22 +668,104 @@ def _zhang_coefficient():
     if HAS_NUMBA or Version(stingray.__version__) != Version("2.3.0"):
         return model.B
     try:
+        from dis import get_instructions
+        from types import CodeType, FunctionType
+
         from numba import njit
         from numba.extending import register_jitable
-    except ImportError:
+
+        # Exact upstream 2.3.0 probability body. Compile, without executing
+        # module source, using this interpreter before comparing code shape.
+        # The import also preserves Python's module-call bytecode convention.
+        probability_source = """import numpy as np
+def e_m_x_x_over_factorial(x, m):
+    x = float(x)
+    if x == 0.0 and m == 0:
+        return 1.0
+    if m < 50 or (x > 1 and m * max(np.log10(x), 1) < 50):
+        return np.exp(-x) * x**m * __INVERSE_FACTORIALS[m]
+    return 1.0 / np.sqrt(TWOPI * m) * np.power(x * np.exp(1 - x / m) / m, m) / _stirling_factor(m)
+"""
+
+        def probability_code(source):
+            return next(
+                item for item in compile(
+                    source, "<Stingray 2.3.0 Zhang probability>", "exec",
+                    dont_inherit=True,
+                ).co_consts if isinstance(item, CodeType)
+            )
+
+        namespace = dict(vars(model))
+        installed_probability = namespace["e_m_x_x_over_factorial"]
+        kernels = (
+            "_stirling_factor", "_Gn", "_h", "A0", "A_single_k", "_B_raw",
+            "_safe_B_single_k",
+        )
+        if not isinstance(installed_probability, FunctionType) or not all(
+            isinstance(namespace[name], FunctionType) for name in kernels
+        ):
+            return model.B
+        expected = probability_code(probability_source)
+        installed = installed_probability.__code__
+        # Compare actual function semantics, independent of source formatting,
+        # docstrings and source availability in a sourceless installation.
+        code_fields = (
+            "co_names", "co_varnames", "co_argcount", "co_posonlyargcount",
+            "co_kwonlyargcount", "co_freevars", "co_cellvars", "co_exceptiontable",
+        )
+        if any(
+            getattr(installed, field) != getattr(expected, field)
+            for field in code_fields
+        ):
+            return model.B
+        # Python 3.14 also encodes docstring presence in the function flags
+        # and shifts constant indices. Compare executed instructions with
+        # resolved operands instead of raw byte offsets or unused metadata.
+        docstring_flag = getattr(inspect, "CO_HAS_DOCSTRING", 0)
+        if (installed.co_flags & ~docstring_flag) != (expected.co_flags & ~docstring_flag):
+            return model.B
+
+        def operations(code):
+            return tuple(
+                (instruction.opname, instruction.argrepr)
+                for instruction in get_instructions(code)
+            )
+
+        if operations(installed) != operations(expected):
+            return model.B
+        inverse_factorials = np.array(namespace["__INVERSE_FACTORIALS"], copy=True)
+        stirling_parameters = np.array(namespace["STERLING_PARAMETERS"], copy=True)
+        if inverse_factorials.shape != (100,) or stirling_parameters.shape != (4,):
+            return model.B
+        namespace["__INVERSE_FACTORIALS"] = inverse_factorials
+        namespace["STERLING_PARAMETERS"] = stirling_parameters
+        namespace["TWOPI"] = float(namespace["TWOPI"])
+    except (ImportError, AttributeError, KeyError, OSError, TypeError, ValueError, StopIteration):
         return model.B
-    for name in (
-        "_stirling_factor",
-        "e_m_x_x_over_factorial",
-        "_Gn",
-        "_h",
-        "A0",
-        "A_single_k",
-        "_B_raw",
-        "_safe_B_single_k",
-    ):
-        register_jitable(getattr(model, name))
-    return njit(model._safe_B_single_k)
+
+    def rebind(name):
+        upstream = namespace[name]
+        local = FunctionType(
+            upstream.__code__, namespace, name, upstream.__defaults__, upstream.__closure__
+        )
+        namespace[name] = register_jitable(local)
+
+    rebind("_stirling_factor")
+    # Python's upstream x**m uses floating power. Numba's integer exponent
+    # instead rounds a multiplication sequence, changing the near-zero B_k
+    # cancellation residuals. Retain the exact guarded upstream operation
+    # order and only specify floating exponents in its two probability paths.
+    floating_source = probability_source.replace("x**m", "x**float(m)").replace(
+        "/ m, m)", "/ m, float(m))"
+    )
+    probability = FunctionType(
+        probability_code(floating_source), namespace, installed_probability.__name__,
+        installed_probability.__defaults__, installed_probability.__closure__,
+    )
+    namespace["e_m_x_x_over_factorial"] = register_jitable(probability)
+    for name in kernels[1:]:
+        rebind(name)
+    return njit(namespace["_safe_B_single_k"])
 
 
 def cached_zhang_deadtime_model(
