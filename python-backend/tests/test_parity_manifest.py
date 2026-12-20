@@ -54,6 +54,30 @@ def test_walker_keys_methods_by_their_defining_class():
     assert not any(".tests." in symbol for symbol in installed)
 
 
+def test_progress_fallback_and_optional_dependency_keep_the_same_public_paths():
+    import stingray
+
+    installed = parity.public_symbols()
+    target = parity.load_manifest()[0]["target_stingray"]
+    for path in (
+        "stingray.pulse.accelsearch.show_progress",
+        "stingray.utils.show_progress",
+    ):
+        module_name, name = path.rsplit(".", 1)
+        progress = getattr(importlib.import_module(module_name), name, None)
+        if progress is None:
+            # Older releases can lack target-release API entries.
+            assert stingray.__version__ != target
+            continue
+        assert callable(progress)
+        if progress.__module__ != module_name:
+            from tqdm import tqdm
+
+            assert progress is tqdm
+        assert installed[path] == "function"
+        assert not any(symbol.startswith(path + ".") for symbol in installed)
+
+
 def test_renderer_routes_come_from_the_router():
     routes = parity.renderer_routes(parity.ROUTER.read_text(encoding="utf-8"))
     assert "quicklook/power-spectrum" in routes

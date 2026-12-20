@@ -35,6 +35,13 @@ ROUTED_KINDS = ("page", "panel", "option", "export")
 SKIPPED_BACKEND_PARTS = frozenset({"tests", "dist", "build", "__pycache__"})
 SKIPPED_MODULE_PARTS = ("tests", "conftest", "version")
 PLANNED = re.compile(r"phase-[3-9]")
+# These public callables are locally defined without tqdm and bound directly
+# to tqdm.tqdm when that optional dependency is available. The manifest
+# inventories their Stingray paths in both cases, not the tqdm class API.
+PROGRESS_ALIAS_PATHS = frozenset({
+    "stingray.pulse.accelsearch.show_progress",
+    "stingray.utils.show_progress",
+})
 
 
 def _public_module_names(package):
@@ -62,7 +69,8 @@ def public_symbols(package=None):
     """Map each public symbol's defining path to "class", "function" or "method".
 
     A symbol is keyed where it is defined, so a method inherited unchanged by a
-    subclass appears once, under the class that defines it.
+    subclass appears once, under its defining class. The conditional progress
+    aliases retain their callable Stingray paths when backed by optional tqdm.
     """
     if package is None:
         package = importlib.import_module("stingray")
@@ -70,6 +78,14 @@ def public_symbols(package=None):
     for module_name in _public_module_names(package):
         module = importlib.import_module(module_name)
         for name, value in vars(module).items():
+            path = f"{module_name}.{name}"
+            if (
+                path in PROGRESS_ALIAS_PATHS
+                and callable(value)
+                and value is getattr(sys.modules.get("tqdm"), "tqdm", None)
+            ):
+                symbols[path] = "function"
+                continue
             if (
                 name.startswith("_")
                 or getattr(value, "__module__", None) != module_name
