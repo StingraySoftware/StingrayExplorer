@@ -31,7 +31,7 @@ FROZEN_CHECKS = {
     "core": ("backend", 7, 1),
     "modeling": ("modeling", 12, 2),
     "posterior": ("posterior", 15, 2),
-    "assessment": ("assessment", 16, 2),
+    "assessment": ("assessment", 17, 2),
     "simulator": ("simulator", 20, 2),
     "pulsar": ("pulsar", 19, 2),
 }
@@ -982,7 +982,7 @@ def _validated_frozen_checks(kind, report):
             names == SIMULATOR_FROZEN_CHECK_NAMES,
             "simulator: missing required named frozen checks, including measured RXTE M82 rate conditioning",
         )
-    if kind in {"modeling", "posterior"}:
+    if kind in {"modeling", "posterior", "assessment"}:
         require(
             "measured RXTE M82 frozen parent and ECSV match direct Stingray and independent FFT"
             in names,

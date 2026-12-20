@@ -1,0 +1,84 @@
+{
+  "purpose": "Public check-name and outcome projection of genuine corrected frozen assessment receipt. Complete scientific and process identity receipts are retained separately; this projection verifies the qualification gate contract only.",
+  "source_revision": "1ef741618c58b7c8d98ee3bb577cd060be4d9034",
+  "backend_source_sha256": "43966606318ffb461bc8bca9bd78ddcf0cdc4b47464ab73dd5b304a0742337aa",
+  "frozen_executable_sha256": "f5cb93f3c93d1a06c55fc9d031ae420bf378712dded59c027619e408de3ac0ee",
+  "backend_receipt_sha256": "4c6ea8d74cde60a8df849d2840f0008536c7cb32b6443f248288398a12045eca",
+  "reports": {
+    "assessment": {
+      "report_sha256": "63d20f73369e70fb7f2f00168fac869e27f22f2b99276f906d1dbd2327412376",
+      "schema": "stingray-explorer.packaged-assessment-smoke.v1",
+      "status": "passed",
+      "checks": [
+        {
+          "name": "frozen PSD assessment routes retain session authentication",
+          "status": "passed"
+        },
+        {
+          "name": "measured RXTE M82 frozen parent and ECSV match direct Stingray and independent FFT",
+          "status": "passed"
+        },
+        {
+          "name": "real granted FITS and matching frozen fits establish exact assessment parents",
+          "status": "passed"
+        },
+        {
+          "name": "actual frozen sampler supplies a verified adequate null posterior",
+          "status": "passed"
+        },
+        {
+          "name": "actual frozen assessment worker completes the declared multidimensional search",
+          "status": "passed"
+        },
+        {
+          "name": "full frozen trials satisfy independent Gamma, refit-statistic and tail-count oracles",
+          "status": "passed"
+        },
+        {
+          "name": "a real fixed-template control completes every replicated fit and independent tail check",
+          "status": "passed"
+        },
+        {
+          "name": "cancelling the actual frozen assessment publishes no replacement product",
+          "status": "passed"
+        },
+        {
+          "name": "the full assessment and its renderer view save with a separate unsent draft",
+          "status": "passed"
+        },
+        {
+          "name": "original server and children quit cleanly",
+          "status": "passed"
+        },
+        {
+          "name": "a fresh frozen server restores the exact assessment and draft without recomputation",
+          "status": "passed"
+        },
+        {
+          "name": "fresh-reopened full ECSV preserves every trial, unit and metadata value",
+          "status": "passed"
+        },
+        {
+          "name": "fresh-reopened full JSON preserves every trial, unit and metadata value",
+          "status": "passed"
+        },
+        {
+          "name": "fresh-reopened full FITS preserves every trial, unit and metadata value",
+          "status": "passed"
+        },
+        {
+          "name": "all reopened trial exports pass independent reconstruction",
+          "status": "passed"
+        },
+        {
+          "name": "fresh project reopen preserves the complete fixed-template control and all trial rows",
+          "status": "passed"
+        },
+        {
+          "name": "reopened server and children quit cleanly",
+          "status": "passed"
+        }
+      ]
+    }
+  }
+}

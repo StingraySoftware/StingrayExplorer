@@ -616,12 +616,17 @@ def test_source_only_result_cannot_qualify_as_frozen_even_with_copied_backend_re
         candidate.verify_frozen("core", attempt, app_report)
 
 
-@pytest.mark.parametrize("kind", ["modeling", "posterior", "simulator", "pulsar"])
+@pytest.mark.parametrize(
+    "kind", ["modeling", "posterior", "simulator", "pulsar", "assessment"]
+)
 def test_frozen_measured_check_count_and_names_match_actual_receipts(evidence, kind):
     candidate = importlib.import_module("qualification_candidate")
-    fixture = json.loads(
-        Path(__file__).with_name("frozen_check_receipts_67d6ff1.json").read_text()
+    receipt_fixture = (
+        "frozen_check_receipts_1ef7416.json"
+        if kind == "assessment"
+        else "frozen_check_receipts_67d6ff1.json"
     )
+    fixture = json.loads(Path(__file__).with_name(receipt_fixture).read_text())
     report = fixture["reports"][kind]
     assert report["schema"] == candidate.FROZEN_SCHEMAS[kind]
     checks = candidate._validated_frozen_checks(kind, report)
