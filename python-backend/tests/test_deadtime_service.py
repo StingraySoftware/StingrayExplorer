@@ -1,3 +1,4 @@
+import copy
 import json
 
 import httpx
@@ -6,6 +7,7 @@ import pytest
 
 from models.event_selection import EventSelection
 from services.deadtime_service import DeadtimeService
+from services.scientific_compatibility import correct_pds_deadtime
 from tests.mission_astrosat import detector_pair
 from tests.mission_rxte import empty_pi_band, observed_window
 from tests.backend_auth import (
@@ -49,7 +51,9 @@ def test_pds_correction_recovers_leahy_white_noise(deadtime_state):
     fourier = np.fft.rfft(counts, axis=1)[:, 1:-1]
     expected = 2 * np.sum(np.abs(fourier)**2, axis=0) / counts.sum()
     direct = AveragedPowerspectrum.from_events(events, dt=dt, segment_size=8.0, norm="leahy")
-    corrected = direct.deadtime_correct(dead_time=0.0025, rate=2029 / 64, limit_k=250)
+    model_input = copy.copy(direct)
+    model_input.dt = float(direct.dt)
+    corrected = model_input.deadtime_correct(dead_time=0.0025, rate=2029 / 64, limit_k=250)
     np.testing.assert_array_equal(data["freq"], np.arange(1, 512) / 8)
     np.testing.assert_allclose(data["power_uncorrected"], expected, rtol=2e-12, atol=2e-14)
     np.testing.assert_allclose(data["power_corrected"], corrected.power, rtol=2e-12, atol=2e-14)
@@ -60,6 +64,49 @@ def test_pds_correction_recovers_leahy_white_noise(deadtime_state):
     # M82 is a white source or a calibration of RXTE's detector dead time.
     assert np.mean(data["power_uncorrected"]) < 1.9
     assert abs(np.mean(data["power_corrected"]) - 2.0) < 0.05
+
+
+
+def test_zhang_model_preserves_native_measured_fft_clock():
+    from stingray import AveragedPowerspectrum
+    from stingray.deadtime import non_paralyzable_dead_time_model
+
+    events = observed_window()
+    dt, segment = 1 / 16, 4.0
+    counts = np.diff(np.searchsorted(events.time, np.arange(1025) * dt)).reshape(16, 64)
+    assert counts.sum() == 2198
+    raw = np.fft.rfft(counts, axis=1)[:, 1:-1]
+    powers = 2 * np.sum(np.abs(raw) ** 2, axis=0) / counts.sum()
+    errors = powers / np.sqrt(16)
+    pds = AveragedPowerspectrum.from_events(events, dt=dt, segment_size=segment, norm="leahy")
+    assert pds.m == 16 and pds.dt == dt
+    original_dt, original_freq = pds.dt, pds.freq.copy()
+    original_power, original_error = pds.power.copy(), pds.power_err.copy()
+    options = dict(dead_time=0.0001, rate=2198 / 64, limit_k=20, background_rate=0.0)
+
+    # The genuine instrument-clock-compatible FFT promotes dt to native
+    # longdouble on extended-precision platforms. The upstream model's
+    # Numba signature accepts a binary64 bin width, not that scalar type.
+    # Compare its public method with precisely that model parameter while
+    # keeping the same measured frequency array and unmodified parent FFT.
+    model_input = copy.copy(pds)
+    model_input.dt = float(pds.dt)
+    direct = model_input.deadtime_correct(**options)
+    model = non_paralyzable_dead_time_model(pds.freq, bin_time=dt, **options)
+    corrected = correct_pds_deadtime(pds, **options)
+
+    assert type(corrected.dt) is type(original_dt) and corrected.dt == original_dt
+    assert type(pds.dt) is type(original_dt) and pds.dt == original_dt
+    np.testing.assert_array_equal(pds.freq, original_freq)
+    np.testing.assert_array_equal(corrected.freq, np.arange(1, 32) / segment)
+    np.testing.assert_array_equal(corrected.freq, original_freq)
+    assert corrected.freq.dtype == original_freq.dtype
+    np.testing.assert_array_equal(pds.power, original_power)
+    np.testing.assert_array_equal(pds.power_err, original_error)
+    np.testing.assert_allclose(corrected.power, direct.power, rtol=2e-12, atol=2e-14)
+    np.testing.assert_allclose(corrected.power_err, direct.power_err, rtol=2e-12, atol=2e-14)
+    np.testing.assert_allclose(corrected.power, 2 * powers / model, rtol=2e-12, atol=2e-14)
+    np.testing.assert_allclose(corrected.power_err, 2 * errors / model, rtol=2e-12, atol=2e-14)
 
 
 def test_pds_correction_missing_event_list_soft_fails(deadtime_state):

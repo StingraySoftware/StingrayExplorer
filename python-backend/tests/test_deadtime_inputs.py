@@ -121,9 +121,18 @@ def test_fad_default_on_short_segments_has_no_smoothing():
     measured = np.asarray(direct["freq"])
     np.testing.assert_array_equal(gaussian_filter1d(measured, duration * 3), measured)
     for field in ("pds1", "pds2", "ptot"):
-        np.testing.assert_allclose(
-            np.asarray(data[field], float), direct[field], rtol=2e-12
-        )
+        actual = np.asarray(data[field], float)
+        reference = np.asarray(direct[field], float)
+        finite = np.isfinite(reference)
+        # The unsmoothed measured Fourier differences can be singular.
+        # JSON publishes every upstream nonfinite value as null, retaining
+        # all finite bins and the genuine numerical diagnostics.
+        assert finite.any()
+        np.testing.assert_array_equal(np.isfinite(actual), finite)
+        np.testing.assert_allclose(actual[finite], reference[finite], rtol=2e-12)
+        assert all(value is None for value, valid in zip(data[field], finite, strict=True) if not valid)
+        if not finite.all():
+            assert any("divide by zero" in message or "invalid value" in message for message in data["warnings"])
     (warning,) = (w for w in data["warnings"] if "no smoothing" in w)
     assert "frequency bin" in warning
     assert warning in state.get_analysis_result("short")["warnings"]

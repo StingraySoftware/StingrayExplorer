@@ -1,6 +1,6 @@
 """Dead-time spectra on LAXPC rows. The user window is not a live-time GTI."""
 
-from copy import deepcopy
+from copy import copy, deepcopy
 
 import numpy as np
 from stingray import AveragedPowerspectrum
@@ -101,7 +101,12 @@ def test_fad_at_mission_epoch_matches_common_relative_histograms(state_manager):
     assert "independent" in warning and "simultaneous" in warning
     record = state_manager.get_analysis_result("pair")
     assert record["provenance"]["parameters"]["fad_tolerance"] == 0.05
-    assert float(record["provenance"]["parameters"]["fft_origin_s"]) == origin
+    # A distant mission epoch only needs localization when the native
+    # clock cannot represent the actual step. Quad precision can keep
+    # this original measured clock with no shifted bins.
+    increment = (np.longdouble(origin) + np.longdouble(bins * dt)) - np.longdouble(origin)
+    expected_origin = 0 if increment == bins * dt else origin
+    assert np.longdouble(record["provenance"]["parameters"]["fft_origin_s"]) == expected_origin
 
 
 def test_model_at_mission_epoch_uses_same_photons_as_relative_fft(state_manager):
@@ -120,8 +125,12 @@ def test_model_at_mission_epoch_uses_same_photons_as_relative_fft(state_manager)
     )
     # A user-specified response for a numerical check, not a calibration.
     dead_time = float(4 * events.dt)
-    corrected = direct.deadtime_correct(
-        dead_time=dead_time, rate=counts.sum() / (39 * duration), limit_k=12
+    model_input = copy(direct)
+    # The direct upstream Zhang JIT accepts the binary64 model bin width;
+    # it still evaluates the unchanged measured Fourier frequencies.
+    model_input.dt = float(direct.dt)
+    corrected = model_input.deadtime_correct(
+        dead_time=dead_time, rate=float(counts.sum()) / (39 * duration), limit_k=12
     )
     response = DeadtimeService(state_manager).calculate_pds_correction(
         "two", dt, duration, dead_time, limit_k=12, output_name="model"
@@ -137,4 +146,6 @@ def test_model_at_mission_epoch_uses_same_photons_as_relative_fft(state_manager)
         2 * expected / data["power_model"], corrected.power, rtol=2e-12
     )
     record = state_manager.get_analysis_result("model")
-    assert float(record["provenance"]["parameters"]["fft_origin_s"]) == origin
+    increment = (np.longdouble(origin) + np.longdouble(duration)) - np.longdouble(origin)
+    expected_origin = 0 if increment == duration else origin
+    assert np.longdouble(record["provenance"]["parameters"]["fft_origin_s"]) == expected_origin

@@ -802,13 +802,26 @@ def cached_zhang_deadtime_model(
 
 
 def correct_pds_deadtime(pds, **options):
+    """Use the model's binary64 bin width without altering the measured FFT."""
     import copy
     import stingray
     from packaging.version import Version
 
+    bin_time = float(pds.dt)
     if Version(stingray.__version__) != Version("2.3.0") or stingray.utils.HAS_NUMBA:
-        return pds.deadtime_correct(**options)
-    factor = 2 / cached_zhang_deadtime_model(pds.freq, bin_time=pds.dt, **options)
+        if np.asarray(pds.dt).dtype.itemsize <= np.dtype(float).itemsize:
+            return pds.deadtime_correct(**options)
+        # The event-clock-compatible FFT can retain a native longdouble dt.
+        # Numba cannot type that scalar on extended-precision platforms.
+        # Supply only the model's effective binary64 bin width, as used for
+        # the displayed Zhang model, preserving the original FFT arrays and
+        # the public method's correction of powers and their uncertainties.
+        model_input = copy.copy(pds)
+        model_input.dt = bin_time
+        corrected = model_input.deadtime_correct(**options)
+        corrected.dt = pds.dt
+        return corrected
+    factor = 2 / cached_zhang_deadtime_model(pds.freq, bin_time=bin_time, **options)
     result = copy.deepcopy(pds)
     result.power *= factor
     for attribute in ("unnorm_power", "power_err", "unnorm_power_err"):
